@@ -42,10 +42,13 @@ A control-plane entry that also carries **`clientName: <name>`** is a surface-�
 The controller Deployment ranges over the same values map and renders a
 `KUBECODER_CLIENT_TOKEN_<NAME>` for each one, taking the Secret and the key from that entry — so a
 single declaration both creates the leaf and registers the client with the controller
-([auth.md](../../controller/docs/architecture/auth.md)). That is what makes revoking a client one
-deletion in one stage's values file, reaching the leaf, its Secret and the controller's variable
-together and structurally unable to touch another client's. It is also why each client takes a leaf
-of its own rather than sharing one carrying two properties.
+([auth.md](../../controller/docs/architecture/auth.md)). That is what makes revoking a
+chart-provisioned client one deletion in one stage's values file, reaching the leaf, its Secret and
+the controller's variable together and structurally unable to touch another client's. It is also why
+each client takes a leaf of its own rather than sharing one carrying two properties. Only the two
+control-plane clients are declared this way; every other named client's credential is **minted by
+the controller** and never reaches OpenBao at all
+([client-credentials.md](../../controller/docs/architecture/client-credentials.md)).
 
 The controller's references to those Secrets are the chart's only **`optional:`** ones. A declared
 entry whose OpenBao path is unseeded materialises no Secret, and the controller has to boot with that
@@ -70,9 +73,12 @@ admissible names *are* those keys, which is why a manifest can name a key the mo
 it, and why caching would make the delay between an ESO update and admission unpredictable. A catalog
 **value** is never read into the controller.
 
-So minting, rotating and adding catalog entries are operator/ESO actions, never controller actions.
-The one Secret the controller does create per environment holds only that env's own tokens, which it
-generates itself ([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md)).
+So seeding, rotating and adding **OpenBao** entries are operator/ESO actions, never controller
+actions. What the controller generates itself never goes near this plane: the per-env tokens in the
+one Secret it creates per environment
+([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md)), and the
+minted surface-① client credentials, which live hashed on the ZFS share and in no Secret at all
+([client-credentials.md](../../controller/docs/architecture/client-credentials.md)).
 
 ## Who declares a key decides how it fails (D176)
 

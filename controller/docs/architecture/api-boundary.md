@@ -25,8 +25,9 @@ still crosses this boundary instead of mutating cluster state from inside the po
 
 Authorization is a **principal** resolved from the presented bearer, not a per-route token list:
 
-- a **named client** principal (the bot, the MCP adapter) holds a credential of its own and is
-  unrestricted;
+- a **named client** principal holds a credential of its own and is unrestricted — the
+  chart-provisioned bot and MCP adapter, and any machine the controller minted one for
+  ([client-credentials.md](client-credentials.md));
 - an **env-scoped** principal holds one environment's self-action token and is authorized only on
   that environment's whitelisted self-actions, default-deny everywhere else;
 - an **anonymous** caller reaches only the routes that declare no guard at all.
@@ -61,10 +62,11 @@ frame ([events.md](../surfaces/events.md)) and is always observable by polling t
   already-at-target case to answer, because it always schedules a bring-up.
 - **`stop`, `kill` and `start` are idempotent**: `200` when the environment is already in the target
   state, `202` when a transition was scheduled.
-- **A synchronous operation answers `200` with its result model** — `rename`, `repos/cleanup`, and
-  the buffered worker proxies.
+- **A synchronous operation answers `200` with its result model** — `rename`, `repos/cleanup`,
+  `POST /clients`, and the buffered worker proxies.
 - **`204` means done with nothing to return** — `DELETE .../tunnel`, `DELETE .../sessions/{name}`,
-  `POST .../sessions/headless/{name}/interrupt`.
+  `POST .../sessions/headless/{name}/interrupt`, `DELETE /clients/{name}` and the enrollment
+  approve/deny pair.
 - **`202` with no body** is the headless message send: the turn is accepted and its output is read
   back from the response stream.
 - **A command that runs and fails is not an HTTP error.** `POST .../projects/{verb}` answers `200`
@@ -75,6 +77,6 @@ Three responses stream. The headless response passthrough relays the worker's SS
 [fleet stream](../surfaces/fleet-stream.md) are the controller's own. The first two verify before the
 first byte — the passthrough its upstream status, the per-env state that the env projects at all —
 so a failure is still a problem+json rather than a `200` empty stream. The fleet stream has nothing
-to verify: it looks nothing up and opens carrying nothing, so attaching cannot fail. All three keep
-their frames flowing only because the controller pod's nginx sidecar sets `proxy_buffering off`
+to verify: it looks nothing up and opens carrying no environment, so attaching cannot fail. All three
+keep their frames flowing only because the controller pod's nginx sidecar sets `proxy_buffering off`
 ([controller-ingress.md](../../../docs/platform/controller-ingress.md)).

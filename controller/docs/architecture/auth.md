@@ -11,15 +11,17 @@ column in [route-inventory.md](route-inventory.md).
 
 `auth.py` reads the `Authorization: Bearer <token>` header and resolves it, in order:
 
-**The client principal.** The bearer is the credential of one of the **named clients** — the bot and
-the MCP adapter, each holding its own (D224). `ClientRegistry` holds one record per client the
-deployment declares ([settings.md](../config/settings.md)): that client's **name** beside the
-credential's SHA-256 digest, never the credential itself. Resolution digests the presented bearer
-once and `secrets.compare_digest`s it against **every** stored digest — a scan with no early break,
-so the time taken does not narrow down which client matched. A controller with **no** client
-registered rejects every client bearer — there is no "open when unset" fallback, because a
-config-delivery failure would otherwise silently publish the whole orchestration surface. A client principal is **unrestricted**: it authorizes every guarded
-route.
+**The client principal.** The bearer is the credential of one of the **named clients**, each holding
+its own (D224). The set has two halves and both resolve: the chart-provisioned `ClientRegistry`
+([settings.md](../config/settings.md)) and the durable store of credentials the controller minted
+itself ([client-credentials.md](client-credentials.md)). Either half holds one record per client —
+that client's **name** beside the credential's SHA-256 digest, never the credential itself.
+Resolution digests the presented bearer once and `secrets.compare_digest`s it against **every**
+stored digest, in both halves, with no early break anywhere — so the time taken narrows down neither
+which client matched nor which half it was in. A controller with **no** client registered over an
+empty store rejects every client bearer — there is no "open when unset" fallback, because a
+config-delivery failure would otherwise silently publish the whole orchestration surface. A client
+principal is **unrestricted**: it authorizes every guarded route.
 
 **The env-scoped principal.** A per-env **self-action token** `"<env-id>.<secret>"` is minted on
 first create, **reused** across later bring-ups rather than rotated (D128), and stored under the
@@ -43,7 +45,7 @@ per-env control token — `.`-free by construction — from ever resolving to on
 ## Why each client holds its own credential (D224)
 
 A credential is **fully opaque**: a bare random string with no structure, and nothing parses one. The
-client's identity is not in it — the name lives in the registry record beside the digest — so
+client's identity is not in it — the name lives in the record beside the digest — so
 replacing a credential swaps the secret and leaves the name, and durable per-client state keyed by
 that name survives the replacement. The one such state today is the fleet stream's notification
 cursor ([fleet-stream.md](../surfaces/fleet-stream.md)). A parseable credential would invite logic
@@ -55,12 +57,16 @@ rotate, at the cost that a credential is readable only at the moment it is creat
 Naming the clients buys **identity, not scoping**. Every named client authorizes every guarded
 route; per-client least privilege is a separate change with its own driver.
 
-The client set is a fact about the deployed chart rather than a list here: one ESO leaf per client,
-each declared in that stage's values ([secrets.md](../../../docs/conventions/secrets.md)). No route
-mints, rotates or revokes one. **Revoking a client is deleting its entry from the stage values and
-redeploying** — the leaf, the Secret it owns and the controller's variable go together, so the
-redeployed controller no longer holds the credential. It is not surgical: that redeploy rolls the
-controller, so every other client is cut off for the length of the roll.
+Which clients exist is never a list here. The **static** half is a fact about the deployed chart —
+one ESO leaf per client, declared in that stage's values
+([secrets.md](../../../docs/conventions/secrets.md)) — and revoking one is deleting that entry and
+redeploying: the leaf, the Secret it owns and the controller's variable go together, so the
+redeployed controller no longer holds the credential. It is not surgical, because that redeploy rolls
+the controller and cuts every other client off for the length of the roll. The **minted** half is a
+record in the controller's own store, revoked by one route call and effective on the next request —
+[client-credentials.md](client-credentials.md) carries both, and
+[client-enrollment.md](client-enrollment.md) carries how a machine holding no credential obtains its
+first.
 
 ## Both principals reach the handler
 
@@ -113,11 +119,14 @@ wins. The real security control is the env-scoped guard, whichever token carries
 
 ## The open surface is larger than the routes this API declares
 
-Six declared routes carry no guard, each deliberately: `/healthz` and `/readyz` are
+Eight declared routes carry no guard, each deliberately: `/healthz` and `/readyz` are
 machine-called Kubernetes probes; `GET .../tunnel/open`, `GET .../ssh/open` (both D089) and
 `GET /logs/{envId}` (D171) are browser-followed operator links
-([redirect-routes.md](redirect-routes.md)); and `GET /catalog` (D182) is the in-pod-facing catalog
-read.
+([redirect-routes.md](redirect-routes.md)); `GET /catalog` (D182) is the in-pod-facing catalog read;
+and `POST /clients/enrollments` with `GET /clients/enrollments/{requestId}` are the pair a machine
+holding no credential has no bearer to call anything else with
+([client-enrollment.md](client-enrollment.md)) — neither of which mints, since the approval that
+does is guarded.
 
 **Why `/catalog` is open.** An env principal *cannot* authenticate on it — the route has no
 `{env_id}` path param, so the guard resolves no route env and would `403` every env principal — and
@@ -128,19 +137,21 @@ Being open, it also accepts one keys-only cluster read per anonymous request, an
 unreadable catalog to an empty `secrets` list while still answering `200` — `/catalog` never returns
 an error status. The principal model and the whitelist are untouched by it.
 
-Those six are **not the whole unauthenticated surface**, and an audit must not stop there. FastAPI
+Those eight are **not the whole unauthenticated surface**, and an audit must not stop there. FastAPI
 serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc`, and the app factory overrides
-none of them, so the LAN-exposed open surface is **ten** routes: the six this API declares plus
+none of them, so the LAN-exposed open surface is **twelve** routes: the eight this API declares plus
 the four the framework adds, of which `/openapi.json` publishes every documented path, parameter and
 schema. The ingress catch-all carries them
 ([controller-ingress.md](../../../docs/platform/controller-ingress.md)). Both sets are pinned by
 `test_unauthenticated_surface_is_exactly_the_known_routes`, which probes every declared route
 without a token rather than inspecting its dependencies.
 
-Of the six, `/logs/{envId}` is the one that takes arbitrary unvalidated caller input; evaluate it
-on the two properties that bound its `Location` header rather than on a principal it deliberately
-has none of ([redirect-routes.md](redirect-routes.md)), and evaluate the framework's documentation
-routes separately, on what `/openapi.json` discloses.
+Of the eight, `/logs/{envId}` is the one that reflects unvalidated caller input into a response
+header; evaluate it on the two properties that bound its `Location` rather than on a principal it
+deliberately has none of ([redirect-routes.md](redirect-routes.md)). The enrollment pair takes
+caller input too, and both of its inputs are bounded before they reach anything: the requested name
+by the shared wire rule, the request id by being nothing but a lookup key in an in-memory map.
+Evaluate the framework's documentation routes separately, on what `/openapi.json` discloses.
 
 ## Outbound — surface ③
 

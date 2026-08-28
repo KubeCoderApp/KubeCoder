@@ -26,13 +26,22 @@ changing. Plan-writers assemble a slice's required reading from here.
   (validate synchronously → 202 + `Location` → async), and the status-code contract.
 - [architecture/route-inventory.md](architecture/route-inventory.md) — the complete surface-① table:
   every route with its auth class and whether it answers synchronously or 202s, including the two
-  state streams, the headless-drive and project-command proxies, `kill`, `restart`, `rename` and
-  `repos/cleanup`.
-- [architecture/auth.md](architecture/auth.md) — the principal model (D102): the named-client
-  registry and its opaque per-client credentials (D224), how a bearer resolves and reaches a handler,
-  the default-deny self-action guard, why the open surface is wider than the routes this API
-  declares, the unauthenticated `/catalog` (D182) and the env self-read whitelist (D184), plus the
-  per-hop outbound tokens (D004).
+  state streams, the headless-drive and project-command proxies, the client-credential and
+  enrollment routes, `kill`, `restart`, `rename` and `repos/cleanup`.
+- [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
+  named-client set and their opaque per-client credentials (D224), how a bearer resolves and reaches
+  a handler, the default-deny self-action guard, why the open surface is wider than the routes this
+  API declares, the unauthenticated `/catalog` (D182) and the env self-read whitelist (D184), plus
+  the per-hop outbound tokens (D004).
+- [architecture/client-credentials.md](architecture/client-credentials.md) — the named-client
+  credential lifecycle (D227): the chart-provisioned half beside the durable hashed store on the
+  share, why a minted credential resolves and a revoked one stops without a restart, one record per
+  name and what replacing it costs, the two refusals a static name earns, and the wire-level name
+  rule the routes apply before the store sees it.
+- [architecture/client-enrollment.md](architecture/client-enrollment.md) — how a machine holding no
+  credential gets one (D228): the two open routes and why they are acceptable, the request id as the
+  handoff's only secret and the verification code as the operator's check, the static-name refusal at
+  request time, the pending set's TTL and cap, and the mint-once / collect-once pair.
 - [architecture/redirect-routes.md](architecture/redirect-routes.md) — the three open 307s a browser
   follows from Telegram with no bearer: `tunnel/open` and `ssh/open` (D089) and the root-level
   `/logs/{envId}` (D171), why none may emit problem+json, why `ssh/open` reads the worker-status
@@ -153,7 +162,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   channel, and the clear rules.
 - [state/storage-and-metadata.md](state/storage-and-metadata.md) — the on-disk layout: the pool
   nested per project (D122), the env folder's `home/` / `sidecars/` / `work/` tiers (D096),
-  `ensure_env` and the per-tier chown policy, enumeration under the nested layout, and the repo MRU.
+  `ensure_env` and the per-tier chown policy, enumeration under the nested layout, and the small
+  deployment-wide files beside it — the repo MRU, the notification cursors and the minted client
+  credentials.
 - [state/ssh-host-identity.md](state/ssh-host-identity.md) — the controller-owned SSH host key and
   its step-ca certificate (D218): where the pair lives beside `metadata.json` and why the key raises
   where the certificate re-signs, the `step` call and the password that leaves with its scratch dir,
@@ -239,10 +250,11 @@ changing. Plan-writers assemble a slice's required reading from here.
   and the one-way lock-ordering invariant it rests on (D130), and the departure plus the two
   publishes reached from outside the transition machinery.
 - [surfaces/fleet-stream.md](surfaces/fleet-stream.md) — surface ①'s fleet-wide client stream,
-  `GET /stream`: how it differs from the per-env one, nothing on connect and the client's own fetch
-  as the reconcile (D024), per-env coalescing latest-wins and the departure that rides once (D025),
-  the bounded in-memory notification log, and the controller-held per-client cursor on the share with
-  the three cases it degrades through rather than refusing a connect.
+  `GET /stream`: how it differs from the per-env one, no environment on connect and the client's own
+  fetch as the reconcile (D024), per-env coalescing latest-wins and the departure that rides once
+  (D025), the bounded in-memory notification log, the controller-held per-client cursor on the share
+  with the three cases it degrades through rather than refusing a connect, and the enrollment channel
+  that is env-less, coalesced by request id and seeded on connect so no parked request is stranded.
 - [surfaces/env-state-stream.md](surfaces/env-state-stream.md) — surface ①'s per-env pushed
   environment state (D216): the SSE route an in-pod client holds instead of re-reading, the hub fed
   from the reconciler's chokepoint and its own whole-`Environment` change gate, the rename and

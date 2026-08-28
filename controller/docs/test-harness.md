@@ -35,9 +35,13 @@ to `make_context`.
   storage and metadata write to the same tree, and seeds the ESO catalog Secret unless the caller
   supplied one. Every optional seam — `core_v1`, `rbac_v1`, `metrics_v1`, `repo_items`, `git`,
   `watch_factory`, `clock`, `exit_fn`, `notifications_stream`, `stuck_env_clock`, `executor`,
-  `fleet_hub`, `reclaim_client` — falls through to the production default when omitted, so a test
+  `fleet_hub`, `reclaim_client`, `enrollments` — falls through to the production default when
+  omitted, so a test
   overrides one
-  seam without opting out of the real composition.
+  seam without opting out of the real composition. `enrollments` is how a test narrows the pending
+  enrollment set — a fake clock to age a request past its TTL, a capacity of one to reach the cap —
+  and it is assigned onto the fleet hub here exactly as the production root does, so a recording hub
+  sees the same connect seed a real subscriber gets.
 - **`make_store(...)`** builds just an `EnvironmentStore` and its `DeadWeightDetector` against the
   same aligned config, for a projection test that needs no app; **`storage_aligned_config`** is that
   alignment on its own.

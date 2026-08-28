@@ -32,6 +32,7 @@ The typed commands do the same jobs, and this is all of them:
 | `/create` | the Create flow |
 | `/ls` | the environment list |
 | `/capacity` | the capacity view |
+| `/clients` | [the clients that hold a credential](#clients-that-hold-a-credential) |
 | `/start`, `/help` | the intro — and a way out of any flow you are half-way through |
 
 There is nothing to memorise beyond that: any other command, and any stray text the bot is not
@@ -132,8 +133,8 @@ reachable or going away, setup progress, the Claude
 session opening or ending, a warning appearing or clearing. When something happens to an environment the chat has no
 card for (one created by automation, say), the bot posts a fresh one.
 
-There is **no Refresh button on the card** — the only one in the bot is on the [Sessions](#sessions)
-list. A card keeps itself current for the things it watches, but not for everything on it — a
+There is **no Refresh button on the card** — the only ones in the bot are on the
+[Sessions](#sessions) list and the [clients](#clients-that-hold-a-credential) list. A card keeps itself current for the things it watches, but not for everything on it — a
 rename made outside the bot ([`kc env rename`](../reference/cli/kc-env-rename.md), or
 [automation](automation.md)) leaves the old name sitting there. Re-open the environment from
 **Envs** to render it fresh. And a bot restart loses track of which message is an environment's
@@ -315,6 +316,54 @@ controller's log: a failed read leaves one warning naming what came back, where 
 permission and anything else — a 404, a 503, a timeout — is the metrics API itself not
 answering.
 
+## Clients that hold a credential
+
+Anything that drives KubeCoder from outside holds a credential of its own — the Telegram bot itself,
+the [automation adapter](automation.md), and any machine you have enrolled. `/clients` is where you
+see them and where you take one away.
+
+The list names every client, and says where its credential came from:
+
+- **minted** — KubeCoder created it, for a machine that asked. You can revoke it from here.
+- **static** — it came with the deployment. Revoking one of these means changing the deployment and
+  rolling it out, which is not something the chat can do; that client's screen says so rather than
+  offering a button that would only be refused.
+
+Tap a row to open that client's screen, and **Revoke** on a minted one. It confirms first —
+*Revoke the credential for `<name>`?* behind **Yes, revoke** — because there is nothing to put back:
+the credential stops working on the machine's very next request, and that machine has to enrol again
+to get another. A confirmed revoke lands you back on the list, with the client gone from it.
+
+The screen does not update itself, so use its **Refresh** — or `/clients` again — after something
+changes.
+
+**Nothing in the chat creates a credential**, and that is deliberate: a credential is shown exactly
+once, at the moment it is created, and a chat keeps its history for ever. New credentials arrive the
+other way round — the machine asks, and you approve.
+
+### Enrolling a machine
+
+A machine that holds no credential cannot ask for one the normal way, so it asks in the open and you
+are the gate. When it does, a prompt arrives in the chat carrying the **name** the machine is asking
+for, a six-digit **code**, and **Approve** / **Deny**.
+
+The machine is displaying that same code on its own screen. Compare the two, and approve only if they
+match: that comparison is the whole check — it is what ties the credential to the machine actually in
+front of you rather than to anything else that could have asked.
+
+**Approve** creates the credential, and the machine collects it on its next check — once, and only
+once. Where the name already has a credential the prompt says so, and approving **replaces** it: the
+old one stops working immediately, so whatever was holding it has to enrol again too.
+
+**Deny** creates nothing. It is also how you correct a name you do not want: the prompt cannot rename
+the request, so deny it and let the machine ask again under a better one.
+
+Either way the prompt rewrites itself into a plain line saying what happened, with its buttons gone.
+A request nobody answers expires after five minutes. Answering one that is already settled — because
+it expired, or because you answered it from another chat — says *Enrollment closed* and changes
+nothing. And if the bot restarts while a request is still waiting, the prompt arrives again as a new
+message: answer whichever copy you like, and the other one then reads as closed.
+
 ## When the controller says no
 
 A refused action — the node is full, the environment is in the wrong state for the verb, a name
@@ -325,7 +374,7 @@ own *Searching for …* / *Renaming…* line, which stays put.
 
 ## Messages the bot sends on its own
 
-Four kinds of message arrive without you asking:
+Five kinds of message arrive without you asking:
 
 - **Lifecycle updates** — the in-place card edits described above, or a fresh message when there
   is no card to edit.
@@ -345,6 +394,8 @@ Four kinds of message arrive without you asking:
   environment's card. It arrives once, when it happens; the card itself says only that the
   environment restarted, and stops saying even that at its next refresh. A restart that reports no
   reason passes without a message.
+- **A machine asking to be enrolled** — the approve/deny prompt above. It is the one message here
+  that is about no environment at all, and the only one that waits on an answer from you.
 
 **What you are told is what the bot watched happen.** The bot reads each environment's state as the
 controller pushes it, and announces the changes it *sees*. While it is restarting, or unreachable for
@@ -356,9 +407,10 @@ delivered when it comes back.
 
 **What buzzes your phone.** Lifecycle messages are sent *silently* — an environment coming up,
 going down, or restarting all arrive without a notification — with one exception: an environment the
-bot watches go to **error** is sent loud. Card *edits* never notify at all. The other three kinds
+bot watches go to **error** is sent loud. Card *edits* never notify at all. The other four kinds
 each arrive **loud**, because each is something to look at when it happens: an agent pinging you, an
-environment coming up with problems, an environment restarting on its own. So a phone that stays quiet is not a phone that
+environment coming up with problems, an environment restarting on its own, a machine waiting to be
+enrolled. So a phone that stays quiet is not a phone that
 missed something — it is one that has seen nothing but environments moving through their normal
 states.
 

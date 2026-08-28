@@ -19,8 +19,10 @@ orderings this bot depends on.
   `BotState`, `Settings` and `EventRenderer`. `message(text, …)` and `tap(callback_data, …)` build a
   real `telegram.Update` (a genuine `BOT_COMMAND` entity is attached when the text starts with `/`, so
   PTB's command filter fires) and feed it through `app.process_update`. `state_frame(env)`,
-  `gone_frame(env_id)` and `notification_frame(env_id, message)` call the renderer's three entry
-  points directly — it is not a PTB handler, so it is driven on its own.
+  `gone_frame(env_id)` and `notification_frame(env_id, message)` call three of the renderer's entry
+  points directly — it is not a PTB handler, so it is driven on its own. The fourth,
+  `handle_enrollment`, has no `Driver` shorthand: its frame carries no env, so a test builds the
+  payload with `make_enrollment` and calls the renderer or the subscriber with it.
 - **`Driver.seed(*envs)`** establishes the baseline the rest of the test is observed against, through
   the production entry point (`EventRenderer.seed`). It makes the same envs the `FakeController`'s
   answer to `list_environments`, so a handler rendering the list afterwards sees the fleet the bot
@@ -50,19 +52,28 @@ typing indicator is pinned, with no harness change.
 
 Per-method canned attributes (`recents`, `matches`, `list_result`, `by_id`, `create_result`, `tunnel`,
 `sessions`, `cwds`, `session_op`, `capacity_view`, `delete_returns`, `cleanup_returns`,
-`rename_returns`), a `calls` log, and `raise_on[method] = ControllerError(...)` to inject a refusal.
-The `controller` pytest fixture supplies a fresh one per test.
+`rename_returns`, `clients`), a `calls` log, and `raise_on[method] = ControllerError(...)` to inject a
+refusal. The `controller` pytest fixture supplies a fresh one per test.
+
+**`resolved_enrollments`** is the one attribute that is state rather than a canned answer: the real
+approve and deny routes resolve a request exactly once and answer `404` after, so the fake **burns**
+each request id it resolves and reports every later answer of it as `False`. Seed the set to model a
+request answered from another chat's copy of the prompt, or one that expired.
 
 ## Canned contract objects
 
 Builders for the wire models keep tests readable: `make_env`, `ready_env`, `restarted_env`,
 `failed_setup_env`, `env_issue`, `make_session`, `repo_item`,
-`scored`, and the prebuilt errors
+`scored`, `make_client`, `make_enrollment`, and the prebuilt errors
 (`admission_error`, `controller_down_error`, `name_conflict_error`, `invalid_config_error`,
-`repo_cleanup_conflict_error`). `sse_frame(kind, payload)` and its three shorthands —
-`state_frame_lines`, `gone_frame_lines`, `notification_frame_lines` — build the wire text a
-`FakeStream` attempt is made of, including the blank line that ends a frame. Extend these rather than
-hand-building pydantic models inline.
+`repo_cleanup_conflict_error`, `client_gone_error`). `sse_frame(kind, payload)` and its four
+shorthands — `state_frame_lines`, `gone_frame_lines`, `notification_frame_lines`,
+`enrollment_frame_lines` — build the wire text a `FakeStream` attempt is made of, including the blank
+line that ends a frame. Extend these rather than hand-building pydantic models inline.
+
+`make_enrollment`'s default `request_id` is **22 characters** — the width `secrets.token_urlsafe(16)`
+produces, which is the controller's own — so a test that addresses a button with it exercises the real
+`callback_data` size rather than a convenient short one.
 
 ## Observing a flow *mid*-round-trip
 

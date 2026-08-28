@@ -25,9 +25,11 @@ env-id. Under the project slug:
   `/var/lib/kubecoder-worker`; the controller provisions and chowns it but never reads it.
 - `repos/<repo-slug>/` — a **sibling of `envs/`**, holding the env-*shared* clones (D122).
 
-System state lives beside the project directories: the single shared home `/zfs/system/home`
-(mounted `/home/ubuntu` on every env pod, D061) and the repo MRU `/zfs/system/recents.json`. Full
-semantics: [storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md).
+System state lives beside the project directories, under `/zfs/system/`: the single shared home
+`home/` (mounted `/home/ubuntu` on every env pod, D061), the repo MRU `recents.json`, the fleet
+stream's per-client positions `notification-cursors.json`, and the minted surface-① credentials
+`client-credentials.json` — names and one-way digests, never a credential. Full semantics:
+[storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md).
 
 This is how you confirm an overlay was created or deduped, a sidecar data directory was made, or a
 lifecycle op wrote what it should have. Two facts make it the check for lifecycle work: **`reset`

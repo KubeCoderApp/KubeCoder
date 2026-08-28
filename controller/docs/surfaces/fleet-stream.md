@@ -8,28 +8,29 @@ codes are the contract's (`../KubeCoderSpecs/api/controller-api.md`, §`GET /str
 mechanism behind them.
 
 It sits **beside** the per-env [pushed environment state](env-state-stream.md) rather than replacing
-it, and every dimension differs: this one is fleet-wide, opens with nothing, and is authorized as a
-named client principal (`operator_only`, so an env-scoped self-action principal is refused before the
+it, and every dimension differs: this one is fleet-wide, opens with no environment, and is authorized
+as a named client principal (`operator_only`, so an env-scoped self-action principal is refused before the
 first byte); that one is per env, opens with a snapshot, and carries the `read` self-action. Merging
 them would have bent the per-env stream to a shape only a fleet client needs.
 
-Frames of both kinds ride one `event:`-tagged SSE stream, and the `: keepalive` interval is
+Every frame rides one `event:`-tagged SSE stream, and the `: keepalive` interval is
 `KEEPALIVE_SECONDS` **imported** from `env_state_stream` — one definition, because the two streams
 sit behind one ingress and a drift between them would be a drift against one read timeout.
 
-## Two channels, opposite policies
+## Three channels, three policies
 
 `state` and `gone` are the **state channel**: coalescing, unidentified, never replayed.
-`notification` is the **notification channel**: ordered, identified, replayed. They ride one
+`notification` is the **notification channel**: ordered, identified, replayed. `enrollment` is the
+**enrollment channel**: not env-keyed, coalescing by request id, and seeded on connect. They ride one
 subscription because a client wants one connection, not because they behave alike — the policy split
 is the point, and it is what keeps a snapshot a later fetch could recover from being paid for like a
 fact no fetch can.
 
-## The state channel: nothing on connect, and no event store (D024)
+## The state channel: no snapshot on connect, and no event store (D024)
 
-A subscriber that has just attached is sent **nothing**. The client's own `GET /environments` is its
-reconcile, and there is no server-side event store, no `Last-Event-ID` and no resume: a client that
-missed frames recovers from the last state it holds plus that fetch.
+A subscriber that has just attached is sent **no environment**. The client's own `GET /environments`
+is its reconcile, and there is no server-side event store, no `Last-Event-ID` and no resume: a client
+that missed frames recovers from the last state it holds plus that fetch.
 
 The connect sequence a client must run is therefore **subscribe, then fetch**. A change landing
 between the two is not lost, because a state frame carries the whole `Environment` and is idempotent,
@@ -78,13 +79,47 @@ replay are one code path.
 The log is in memory, and that is the accepted durability boundary: a **controller** restart loses
 entries no client had been sent yet.
 
+## The enrollment channel: seeded on connect, keyed by request id
+
+A machine holding no credential posts an unauthenticated enrollment request, and the operator's
+approve/deny prompt in Telegram is what answers it
+([client-enrollment.md](../architecture/client-enrollment.md)). The announcement rides here because
+surface ② is inverted — the controller has no callback path to the bot — so the request has to reach
+it on the stream the bot already holds open.
+
+**It is not env-keyed, and that is what shapes it.** An announcement is about a client and carries no
+env-id, so it holds no slot in the per-env coalescing map. Each subscriber gets a slot dict of its
+own keyed by **request id** instead, and `publish_enrollment` is the same O(1) shape as `publish`:
+one slot write per subscriber and a thread-safe wake. It is called from the enrollment route's own
+thread rather than the reconciler's, which needs no extra plumbing — the wake already crosses
+threads.
+
+**A connect is seeded, not replayed.** `pending_enrollments` — the still-parked set, wired at
+composition because the pending set is built above this hub — is read **after** the subscriber is
+registered, so a request parked in that window arrives through the slot *and* the snapshot under one
+key, and goes out as **one** frame rather than two. That seed is the whole of the no-stranding
+guarantee: a request is answerable only inside its TTL, so what a subscriber attaching is owed is
+exactly what is still pending, and a bot that reconnects mid-window ends up able to answer a request
+the operator would otherwise never see a prompt for. An approved, denied or expired request is not in
+the seed — what is settled raises no second prompt. A hub with nothing wired onto it seeds nothing,
+which is why both composition roots assign it and a both-roots parity test pins that they do.
+
+**Every subscriber gets every announcement**, and only the bot acts on one; no per-client filtering
+is built. What makes that acceptable is flat authorization: a subscriber is already an unrestricted
+named client, so nothing on the frame grants it authority it lacks. It is not nothing, though — the
+frame carries the request id, which is the one secret guarding the enrolling machine's unauthenticated
+handoff, so a second subscriber written against this channel must treat an announcement as sensitive
+rather than as a log line. No credential rides it: the mint happens on the approval, and the
+credential goes to the asking machine's own poll. The frame carries no `id:` either — the position
+this stream persists is the notification cursor's alone.
+
 ## The cursor is the controller's, keyed by the client principal
 
 `NotificationCursorStore` (`notification_cursors.py`) persists one small file on the share —
 `<zfs>/system/notification-cursors.json`, `{"cursors": {"<client>": <last-delivered id>}}` — beside
 the repo MRU, the share's idiom for durable state too small for a database (D046/D061). A request
 carries nothing that claims a position: `Last-Event-ID` is ignored and the key is
-`ClientPrincipal.name`, which lives in the registry record rather than in the credential, so
+`ClientPrincipal.name`, which lives in the client's record rather than in the credential, so
 re-issuing a client's credential leaves its position untouched.
 
 **A connect is never refused over the cursor.** One expression covers all three degrade cases:

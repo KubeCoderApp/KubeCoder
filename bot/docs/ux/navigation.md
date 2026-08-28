@@ -81,10 +81,16 @@ It is a **label** standard, not a target standard. The shared `_BACK` constant r
 | Session detail                                | the **Sessions list**           |
 | Session stop confirm                          | that **session's detail**       |
 | Launch-folder picker                          | the **Sessions list**           |
+| Clients list row → client detail              | the **clients list**            |
+| Client revoke confirm                         | that **client's detail**        |
 
-Two views deliberately carry **no** `« Back`: the button-less terminals that a superseded message is
-consumed into ([typed-input.md](typed-input.md)), and the stale-tap recovery `view_expired()`, whose
-one control is labelled **Envs** rather than `« Back` because it resolves to no env to go back to.
+Three views deliberately carry **no** `« Back`: the button-less terminals that a superseded message is
+consumed into ([typed-input.md](typed-input.md)), the three an answered enrollment prompt is edited
+into ([confirmations.md](confirmations.md)) — the request is settled, so there is nothing to go back
+to — and the stale-tap recovery `view_expired()`, whose one control is labelled **Envs** rather than
+`« Back` because it resolves to no env to go back to. A superseded **clients** tap lands on that same
+terminal, its generation token resolving to no env either; the operator's way back to the screen is
+`/clients`.
 The `deleted` line is button-less when a `gone` frame renders it, and the handler's own already-gone
 path wraps it with a `« Back` to the env list.
 

@@ -26,7 +26,7 @@ it is compared, belongs to the scope that enforces it.
 
 | Hop | Credential |
 | --- | --- |
-| bot, mcp-server → controller (①) | that client's **own** opaque credential, resolved to a named client principal — unrestricted ([controller auth.md](../../controller/docs/architecture/auth.md)) |
+| named client → controller (①) | that client's **own** opaque credential — chart-provisioned for the bot and the MCP adapter, minted by the controller for anything else — resolved to a named client principal, unrestricted ([controller auth.md](../../controller/docs/architecture/auth.md)) |
 | in-pod client → controller (①) | the per-env **self-action token** ([topology.md](topology.md)) |
 | controller → worker daemon (③) | the **per-env control token**, read back from the env Secret per call ([worker auth.md](../../worker/docs/api/auth.md)) |
 | MCP client → mcp-server | a static inbound bearer gating every HTTP request ([authorization.md](../../mcp-server/docs/authorization.md)) |

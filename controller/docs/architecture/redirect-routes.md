@@ -4,7 +4,7 @@ Surface ① declares three routes that answer a `307` and carry no auth guard:
 `GET /environments/{envId}/tunnel/open` and `GET /environments/{envId}/ssh/open` (both D089), and
 `GET /logs/{envId}` (D171). They share a shape —
 open, no problem+json, a bare 404 on every failure — for one reason, and they differ in what they
-resolve. The rest of the surface is [route-inventory.md](route-inventory.md); the other three open
+resolve. The rest of the surface is [route-inventory.md](route-inventory.md); the other five open
 routes and the framework's own are [auth.md](auth.md).
 
 ## Why they carry no bearer

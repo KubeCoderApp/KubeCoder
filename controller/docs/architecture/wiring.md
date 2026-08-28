@@ -49,7 +49,9 @@ dependency), `errors.py` (the problem+json handlers). Routes touch no cluster an
 
 **Service layer** — the lifecycle and projection logic. `environment_service.py` (create / stop /
 kill / start / delete / reset / restart), `env_gate.py` (the per-env lifecycle gate, D127),
-`rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`;
+`rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`; the credential lifecycle
+`client_credentials.py` (the minted-credential store on the share) and `client_enrollment.py` (the
+parked enrollment requests, process state);
 the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
 `dead_weight.py`; the

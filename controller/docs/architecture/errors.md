@@ -46,13 +46,13 @@ All fifteen slugs the controller raises, with the status each is raised at:
 | `unauthenticated` | 401 | no bearer, a malformed `Authorization` header, or a bearer that resolves to no principal |
 | `forbidden` | 403 | a recognized env principal on a non-whitelisted self-action, or on another env's route |
 | `namespace-not-whitelisted` | 403 | a create whose repo owner is not a whitelisted namespace |
-| `not-found` | 404 | unknown env id; unknown session; an unknown project verb or component |
-| `conflict` | 409 | the env is in the wrong state for the operation — not running, deleting, a `reset` outside `stopped` — or a repo cleanup that could not remove every copy |
+| `not-found` | 404 | unknown env id; unknown session; an unknown project verb or component; a client name the credential store holds no record for; an enrollment request that is no longer pending |
+| `conflict` | 409 | the env is in the wrong state for the operation — not running, deleting, a `reset` outside `stopped` — a repo cleanup that could not remove every copy; a chart-provisioned client name offered to mint, revoke or enrollment; a full pending-enrollment set |
 | `admission-blocked` | 409 | the target node already holds `maxEnvironments` — carrying `node`, `runningEnvironments` and `maxEnvironments` extensions — or it carries no cap entry at all, which is refused too (D140) and carries `node` alone |
 | `name-conflict` | 409 | a rename whose casefolded display name matches another environment's |
 | `session-busy` | 409 | a headless send while that session has an in-flight turn |
 | `capability-unavailable` | 409 | a worker-origin `409` on one of the three code-tunnel ops — the deployment composes no tunnel, so the env's worker config carries no `codeTunnel` block, and the worker's own slug is kept |
-| `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; a restart whose configuration the composer refused (a catalog-backed name the catalog does not hold included), or whose `.kubecoder/config.yaml` is gone from the checkout — one slug, told apart by `title` |
+| `validation-error` | 422 | request-model validation; a repo that is not `owner/Name`; a display name over the length cap or carrying control characters; a client name that fails the charset or length rule; a restart whose configuration the composer refused (a catalog-backed name the catalog does not hold included), or whose `.kubecoder/config.yaml` is gone from the checkout — one slug, told apart by `title` |
 | `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env whose record could not be read back after its own write — a worker-origin status with no mapping, or **any exception no handler maps**, through the backstop above |
 | `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the proxies' reader fails closed — or the worker call failed at the transport level |
 | `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |

@@ -1,6 +1,6 @@
 # The surface-① route table
 
-Every route `create_app` declares — 38 of them — with its authorization class and its success shape.
+Every route `create_app` declares — 45 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
 [auth.md](auth.md); the three open redirects have their own doc,
@@ -29,7 +29,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | `GET /environments` | list, optionally filtered by `status` and `repo` | operator | `200` |
 | `GET /environments/{envId}` | one environment snapshot | operator · env `read` (D184) | `200` |
 | `GET /environments/{envId}/state` | that snapshot **pushed**: an SSE stream carrying the whole `Environment` on connect and on every change ([env-state-stream.md](../surfaces/env-state-stream.md)) | operator · env `read` | `200` `text/event-stream`, or `404` before the first byte |
-| `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `notification` frames, nothing on connect ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
+| `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `notification` / `enrollment` frames, no env snapshot on connect ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
 | `POST /environments` | create from an `owner/Name` repo and schedule bring-up | operator | `202` + `Location` |
 | `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator · env `stop` | `200` if already stopped, else `202` |
 | `POST /environments/{envId}/kill` | force-tear the pod down at zero grace — the wedged-env escape hatch (D111) | operator | `200` if already stopped, else `202` |
@@ -91,6 +91,26 @@ interactive and headless sessions share the list, status and end operations.
 The `{verb}` is proxied one-for-one rather than validated here, so an unknown verb is the worker's
 404. A command that runs and fails is still a `200` — see [api-boundary.md](api-boundary.md).
 
+## Clients — the named-client credential lifecycle
+
+Both halves of the named-client set ([client-credentials.md](client-credentials.md)), plus the
+bootstrap a machine holding no credential uses to obtain one
+([client-enrollment.md](client-enrollment.md)).
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /clients` | list every named client, each carrying the `source` that says whether it is chart-provisioned or store-minted | operator | `200` |
+| `POST /clients` | mint a credential for a named client and return it — the one time anything sees it | operator | `200` `MintedClientCredential` |
+| `DELETE /clients/{name}` | revoke a minted record, effective on the next resolve | operator | `204`, `404` with no record, `409` on a static name |
+| `POST /clients/enrollments` | park a request from a machine holding no credential; returns its id and verification code | open | `200` `ClientEnrollmentTicket` |
+| `GET /clients/enrollments/{requestId}` | the poll: `pending` / `approved` (carrying the credential, once) / `denied` / `gone` | open | `200`, always |
+| `POST /clients/enrollments/{requestId}/approve` | mint against a parked request | operator | `204`, `404` when it is no longer pending |
+| `POST /clients/enrollments/{requestId}/deny` | refuse it; nothing is minted | operator | `204`, `404` when it is no longer pending |
+
+Minting is route-only: no `kc` command and no bot control mints, so a credential is never written
+into Telegram history. The bot offers list and revoke
+([../../../bot/docs/runtime/handler-topology.md](../../../bot/docs/runtime/handler-topology.md)).
+
 ## Repos, profiles, capacity, catalog, logs
 
 | Route | What it does | Auth | Answer |
@@ -110,6 +130,6 @@ sources and its degrade-to-empty rule are [catalogs.md](../config/catalogs.md) a
 
 FastAPI serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc` on its own, and the
 app factory overrides none of them, so the LAN-exposed unauthenticated surface is larger than the
-six *open* rows above. [auth.md](auth.md) accounts for the whole of it, and
+eight *open* rows above. [auth.md](auth.md) accounts for the whole of it, and
 `test_unauthenticated_surface_is_exactly_the_known_routes` pins both sets by probing every declared
 route without a token.

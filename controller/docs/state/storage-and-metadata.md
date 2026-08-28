@@ -27,6 +27,7 @@ folders and env-**shared** `repos/<repo-slug>/` clones.
 <zfs>/system/home                          # the one shared home, mounted on every env pod
 <zfs>/system/recents.json                  # the repo MRU
 <zfs>/system/notification-cursors.json     # each named client's fleet-stream notification position
+<zfs>/system/client-credentials.json       # the minted surface-① client credentials, hashed
 ```
 
 `<slug>, <hash>` is exactly `naming.split_env_id(env_id)`. **The env-id does not nest** — it stays

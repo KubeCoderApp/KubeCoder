@@ -67,7 +67,12 @@ clusters.
 
   It authorizes surface ① like any named client's credential; every `/environments…` route needs
   `Authorization: Bearer <token>`. `GET /healthz` and `GET /readyz` are open. Hand-verification and
-  the bot share this one credential, so revoking the bot takes these commands with it.
+  the bot share this one credential, so revoking the bot takes these commands with it — and, on the
+  [fleet stream](live-event-channels.md), borrowing it moves the bot's own notification cursor. Where
+  that matters, mint a credential of your own with `POST /clients` and revoke it with
+  `DELETE /clients/{name}` when you are done
+  ([client-credentials.md](../../controller/docs/architecture/client-credentials.md)); it is
+  displayed once, at the moment it is minted.
 - **Env pods are named after the env-id** and labelled `homelab.local/env-id=<env-id>`. An env-id is
   `<repo-slug>-<6 hex>`, minted per create. The main container is named `dev` (the deployed
   profile's `mainContainer.name`); catalog services and toolchains are further sidecars in the same
@@ -91,7 +96,7 @@ the forward alive; the `curl` runs in the dev container against the pod-scoped `
 The lifecycle routes are `POST /environments {"repo":"owner/Name"}` (create),
 `GET /environments`, `GET /environments/{id}`,
 `POST /environments/{id}/{stop,start,kill,reset,restart}`, `DELETE /environments/{id}`, plus the
-`…/tunnel` and `…/sessions` sub-surfaces and the two SSE streams
+`…/tunnel`, `…/sessions` and `/clients` sub-surfaces and the two SSE streams
 ([live-event-channels.md](live-event-channels.md)). The full inventory —
 including `/projects`, `/repos`, `/profiles`, `/capacity`, `/catalog` and `/logs/{envId}` —
 is [route-inventory.md](../../controller/docs/architecture/route-inventory.md).

@@ -57,8 +57,9 @@ models — plus `ProblemType`, merged in separately because `Problem.type` is ty
 unreachable transitively. The TypeScript projection has five roots of its own (`TS_ROOT_MODELS`) and
 emits their full closure, which reaches controller-side shapes the Go side never sees: `Environment`,
 `EnvStatus` and `PortType` produce a `.d.ts` diff and zero Go diff. The fleet stream's
-`EnvironmentGone` and `AgentNotification` are in neither closure and produce no diff at all — note
-that surface ③'s similarly named `AgentNotificationForward` **is** a Go root and does.
+`EnvironmentGone`, `AgentNotification` and `PendingClientEnrollment` are in neither closure and
+produce no diff at all — note that surface ③'s similarly named `AgentNotificationForward` **is** a Go
+root and does.
 
 **The root pytest suite mirrors the front half of this gate**, so drift that reaches an emitted
 artifact or a projection field name reds where the model was edited rather than on the push: it

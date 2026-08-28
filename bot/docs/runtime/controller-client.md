@@ -10,9 +10,10 @@ It wraps one shared `httpx.AsyncClient` created at boot with a **15 s** timeout
 ## Wire models pass through verbatim
 
 Every method returns the shared `kubecoder_contracts` model — `Environment`, `TunnelStatus`,
-`SessionView`, `CapacityView`, `RepoItem` — with no remodelling. Envelope-shaped
+`SessionView`, `CapacityView`, `RepoItem`, `ClientItem` — with no remodelling. Envelope-shaped
 responses are unwrapped to the thing the caller wants (`list_environments` returns the `items` list,
-`list_sessions` and `list_session_cwds` unwrap their response models), and that is the extent of it.
+`list_sessions`, `list_session_cwds` and `list_clients` unwrap their response models), and that is
+the extent of it.
 This is what keeps `render.py` a function of the contract rather than of a bot-local view type.
 
 ## `open_stream` is the one method outside all of this
@@ -45,17 +46,41 @@ render a refusal inline instead of raising. Three sources feed it:
   down therefore renders through the same refusal path as a deliberate refusal, never as a bare
   traceback.
 
-## The one deliberate special case
+## The two deliberate status special cases
 
 **`delete_environment` swallows a 404** and returns `None`. The controller treats delete-of-a-gone
-env as success, and the bot follows; the caller renders the terminal deleted line. Every other
-method swallows nothing: `restart_environment`'s refusals — an invalid config, an unreadable
-catalog, an env that is not running — all reach the generic refusal path, which already prints the
-problem's title and detail, so the composition error arrives intact.
+env as success, and the bot follows; the caller renders the terminal deleted line.
+
+**`approve_enrollment` / `deny_enrollment` translate a 404 into `False`** rather than raising. The
+controller answers `404` once it no longer holds the request as pending — answered from another
+chat's copy of the same broadcast prompt, or expired past its TTL — and that is a **terminal outcome
+of the flow, not a refusal**: the caller renders the closed prompt in place of the controls. Every
+other status still raises, which leaves the prompt's Approve and Deny in place to retry from when the
+controller is merely down.
+
+Every other method swallows nothing: `restart_environment`'s refusals — an invalid config, an
+unreadable catalog, an env that is not running — all reach the generic refusal path, which already
+prints the problem's title and detail, so the composition error arrives intact. `revoke_client` is
+deliberately *not* `delete_environment`'s shape: a name with no record (`404`) and a
+chart-provisioned one (`409`) both raise, because either means the screen the operator tapped no
+longer describes the store.
 
 `cleanup_repo` is worth noting for the same reason in reverse: an env with nothing left to remove is
 a `200` with the env unchanged, so "nothing to do" is success, and only a genuine `409` — a copy
 whose location the controller refuses to delete — raises.
+
+## The clients section has exactly two calls, and must gain no third
+
+`list_clients()` and `revoke_client(name)`. There is **no mint call and there must not be** — a
+minted credential is displayable exactly once (D224), so a bot control that minted one would write it
+into Telegram history. Minting is route-only
+([client-credentials.md](../../../controller/docs/architecture/client-credentials.md)).
+
+The enrollment pair (`approve_enrollment`, `deny_enrollment`) is separate and holds the same line
+from the other side: the credential an approval mints never comes back here — it waits for the asking
+machine's own unauthenticated poll, which burns it — so nothing in either section can put a
+credential in a chat. The enrollment **status** route is deliberately absent from this client: a bot
+poll would burn that one handoff.
 
 ## Bodies
 

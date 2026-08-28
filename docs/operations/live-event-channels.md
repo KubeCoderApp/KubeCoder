@@ -69,18 +69,22 @@ route, so it needs the controller port-forward and a client credential, both fro
 curl -sN -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/stream
 ```
 
-The property to check first is that **nothing arrives on connect**: the stream opens silent, and the
-`: keepalive` comment every 20s is the only traffic until something changes. Drive a lifecycle action
-from another shell and watch `event: state` frames carry the whole `Environment` per change, and an
-`event: gone` carry `{"envId": …}` on a delete. Semantics:
-[fleet-stream.md](../../controller/docs/surfaces/fleet-stream.md).
+The property to check first is that **no environment arrives on connect**: with nothing else going
+on the stream opens silent, and the `: keepalive` comment every 20s is the only traffic until
+something changes. Drive a lifecycle action from another shell and watch `event: state` frames carry
+the whole `Environment` per change, and an `event: gone` carry `{"envId": …}` on a delete. Two other
+kinds ride the same subscription: `event: notification` replays an agent's message from this client's
+cursor, and `event: enrollment` announces a parked client-enrollment request — that one **is** sent on
+connect, from whatever is still parked, so a subscription opened while one is waiting is not silent.
+Semantics: [fleet-stream.md](../../controller/docs/surfaces/fleet-stream.md).
 
 **Borrowing the bot's credential moves the bot's cursor.** The controller keys each client's
 notification position by the client its credential resolves to, and advances it as frames go out — so
 a hand-run subscription under `client-token-bot` writes the position the *bot* resumes from on its
 next connect. Live delivery to a connected bot is unaffected; what can shift is what it is handed
-after a reconnect. Use a credential of your own where the deployment has one, and prefer a short
-subscription where it does not.
+after a reconnect. [Mint a credential of your own](../../controller/docs/architecture/client-credentials.md)
+instead — `POST /clients {"name": "<yours>"}` returns one, once, and `DELETE /clients/<yours>`
+revokes it on the next request when you are done.
 
 ## Driving the worker's MCP tool directly
 

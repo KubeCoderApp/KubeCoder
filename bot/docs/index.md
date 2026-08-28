@@ -17,30 +17,35 @@ controller.
 
 - [runtime/handler-topology.md](runtime/handler-topology.md) — the registration order and why it is
   load-bearing: the group `-1` auth gate, the single merged create+rename `ConversationHandler`, the
-  callback dispatcher's four verb shapes, and the ack / refuse / last-resort-error trio.
+  callback dispatcher's five verb shapes, the ack / refuse / last-resort-error trio, and where each
+  entry point — including the `/clients` screen's single one — sends the operator.
 - [runtime/callback-data.md](runtime/callback-data.md) — the three `callback_data` addressing forms
-  under Telegram's 64-byte cap (D146): the env id inline, the `envtok`-keyed stash for env sub-items,
-  and the `/create` picker's per-render generation token — plus how each one degrades on a miss.
+  under Telegram's 64-byte cap (D146): the target's own id inline (an env, or an enrollment request
+  whose width the wire contract settles), the `envtok`-keyed stash for env sub-items, and the
+  per-render generation token the `/create` picker and the clients screen share — plus how each one
+  degrades on a miss.
 - [runtime/message-path.md](runtime/message-path.md) — `send_or_edit`, the single outbound path: edit
   vs. fresh send, the one-`reply_markup` rule, and why a bar-carrying message can never be edited.
 - [runtime/controller-client.md](runtime/controller-client.md) — surface ①: verbatim wire models, the
   three sources of a `ControllerError` including a synthesised `controller-unreachable`, the two
-  deliberate status special cases, and the one method that raises past all of it — the fleet stream,
-  on its own long-read timeout.
+  deliberate status special cases, the clients section's two calls and why it must gain no third, and
+  the one method that raises past all of it — the fleet stream, on its own long-read timeout.
 - [runtime/http-service.md](runtime/http-service.md) — the FastAPI app: the startup sequence, what the
   connect-time fleet fetch is and is not, what a restart actually costs, and the health probes that
   are the bot's whole inbound surface.
 - [runtime/fleet-subscription.md](runtime/fleet-subscription.md) — the one long-lived connection to
   `GET /stream`: subscribe-then-fetch, every failure a reconnect at a bounded backoff, frames
-  dispatched in arrival order on one task (D142) instead of ids and locks, and why the bot keeps no
-  cursor.
+  dispatched in arrival order on one task (D142) instead of ids and locks, the four edits a new frame
+  kind takes and the fallthrough-free ladder that makes a missed one reach nothing, and why the bot
+  keeps no cursor.
 - [runtime/fleet-view.md](runtime/fleet-view.md) — the fleet the bot holds and what it decides a
   change means: the replacing silent seed, the four arrival words, why `Restarted` comes from the
   pod's own facts and beats the arrival word, and the two standalone messages an observation fires.
 - [runtime/event-rendering.md](runtime/event-rendering.md) — rendering pushed state: edit-tracked vs.
   broadcast-fresh, why ordering is the subscription's and not this module's (D142), notification
-  loudness (D107) splitting by path, the three untracked standalone broadcasts, and the fleet-wide
-  env-list refresh off the held fleet with the one lock that orders every writer of it.
+  loudness (D107) splitting by path, the four untracked standalone broadcasts — including the
+  enrollment prompt, the one that names no env — and the fleet-wide env-list refresh off the held
+  fleet with the one lock that orders every writer of it.
 - [runtime/typing-indicator.md](runtime/typing-indicator.md) — the `sendChatAction` indicator (D174):
   why it waits 0.75 s before its first send, why the seam is the handler entry point, and why
   `_ACTIVE` is a process-lifetime flag whose release has to be structural.
@@ -78,8 +83,9 @@ How messages and buttons read to the operator.
   per-field caps, the two budget-driven sections, and the charging rule that makes failed setup
   steps give way rather than the message.
 - [ux/confirmations.md](ux/confirmations.md) — the `Yes, <verb>` dialogs and their copy, confirm-every-
-  create, the two selection steps that are not gates (D104), and the one destructive action
-  deliberately left ungated.
+  create, the two selection steps that are not gates (D104), the enrollment prompt that is itself the
+  gate with three button-less terminals behind it, and the one destructive action deliberately left
+  ungated.
 - [ux/refusals.md](ux/refusals.md) — how a `problem+json` refusal renders inline, the three
   special-cased types including the `internal` detail suppression, and the leak that suppression does
   **not** cover.

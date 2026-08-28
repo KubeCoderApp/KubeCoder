@@ -1,10 +1,12 @@
 # Rendering the controller's pushed state
 
 `EventRenderer` (`events.py`) turns one frame off the [fleet subscription](fleet-subscription.md) into
-a Telegram message. It is **not** a PTB handler — it has three entry points, one per frame kind:
-`handle_state`, `handle_gone` and `handle_notification`. What a frame *means* is decided upstream of
-the rendering, by the fleet the renderer holds ([fleet-view.md](fleet-view.md)); this doc is what
-happens to the message.
+a Telegram message. It is **not** a PTB handler — it has four entry points, one per frame kind:
+`handle_state`, `handle_gone`, `handle_notification` and `handle_enrollment`. The first three are
+env-keyed and everything below about tracking and the list refresh is theirs; the fourth names no env
+at all, so it touches neither the fleet nor the env list and only ever broadcasts. What a frame
+*means* is decided upstream of the rendering, by the fleet the renderer holds
+([fleet-view.md](fleet-view.md)); this doc is what happens to the message.
 
 ## Edit the tracked message, or broadcast fresh
 
@@ -51,9 +53,9 @@ refresh that tested outside would find no claim there, take none, and leave that
 standing with nothing scheduled to correct it. Waiting for the lock puts the refresh after it, on a
 later fleet.
 
-A `notification` frame takes no refresh — it changes no env state. Per-chat edit failures are isolated
-the way the card path's are, and re-rendering identical content is already a benign no-op
-([message-path.md](message-path.md)), so a frame that changes nothing visible needs no diffing guard.
+A `notification` or `enrollment` frame takes no refresh — neither changes any env state. Per-chat
+edit failures are isolated the way the card path's are, and re-rendering identical content is already
+a benign no-op ([message-path.md](message-path.md)), so a frame that changes nothing visible needs no diffing guard.
 
 `BotState` keys list tracking by **chat**, since a list message has no single `env_id`, and enforces
 **one message renders one view** on the message id: claiming a message for an env releases the chat's
@@ -70,19 +72,20 @@ list, which nothing re-broadcasts on its own.
 broadcast is silent for every change except one the bot watched arrive at `error` — the observation
 that earns the `Failed` word ([fleet-view.md](fleet-view.md)) is the same one that earns the buzz, so
 an env already failed when the bot seeded, or one re-rendering while still failed, posts silently.
-Edits inherently never notify, so the flag is irrelevant there. The three standalone broadcasts below
+Edits inherently never notify, so the flag is irrelevant there. The four standalone broadcasts below
 are all **loud**: a standalone message exists because the operator should see the thing now, and none
 of them opts out of `send_or_edit`'s default.
 
 The decision is made in `handle_state` and passed down as an opaque bool, keeping `_render_frame`
 ignorant of what was observed.
 
-## The three standalone broadcasts
+## The four standalone broadcasts
 
-All three are **fresh and untracked** on purpose — tracking one would re-point the env's later edits
-at it and orphan the real detail card. The last two share one send path (`_broadcast_fresh`), which
-is `send_or_edit`'s fresh send with the same per-chat error isolation as the card broadcast and no
-degrade branch: a bot-rendered message is already escaped and budgeted.
+All four are **fresh and untracked** on purpose — tracking one would re-point the env's later edits
+at it and orphan the real detail card, and the enrollment prompt is not an env card at all. The last
+three share one send path (`_broadcast_fresh`), which is `send_or_edit`'s fresh send with the same
+per-chat error isolation as the card broadcast and no degrade branch: a bot-rendered message is
+already escaped and budgeted.
 
 - **The agent notification** carries the agent's own text and is sent **verbatim** so the agent's
   Telegram HTML renders. On a Telegram `BadRequest` — malformed markup, or an over-length body — the
@@ -100,6 +103,16 @@ degrade branch: a bot-rendered message is already escaped and budgeted.
   message, which is over once read. Every restart the bot announces reports a reason — that is the
   announcement gate itself ([fleet-view.md](fleet-view.md)). Its content and its single control are
   in [../ux/env-card.md](../ux/env-card.md).
+- **The enrollment prompt** is the one broadcast that names no environment: a machine holding no
+  credential asked to be enrolled, and this is the operator's approve/deny gate in front of the
+  [mint](../../../controller/docs/architecture/client-enrollment.md). Everything it renders rides
+  the frame, so answering needs no follow-up fetch, and the verification code on it is the point:
+  the asking machine displays the same code, so comparing the two is what binds the credential to
+  the machine in front of the operator. Its copy and the three terminals a
+  tap edits it into are in [../ux/confirmations.md](../ux/confirmations.md). The controller
+  re-announces every still-pending request on each connect, so a reconnect posts a **fresh** prompt
+  for a request already on screen — by design, since every copy addresses the same request id and
+  whichever is answered second is told the request is closed.
 
 ## The header word
 

@@ -17,16 +17,19 @@ Anything destructive or expensive raises a confirm dialog first. The affirmative
 | Kill a stuck or errored env   | `Yes, kill`   | `kill_confirm`          |
 | Stop a session                | `Yes, stop`   | `session_stop_confirm`  |
 | Create an env (any repo pick) | `Yes, create` | `repo_create_confirm`   |
+| Revoke a client's credential  | `Yes, revoke` | `client_revoke_confirm` |
 
 Mechanically each is a **two-verb pair**: the trigger verb renders the dialog and calls nothing, and
 the `…ok` verb does the work. The env-level triggers GET the env purely to resolve the display label
-for the copy, so a GET failure refuses with no dialog and no side effect; the session one resolves the
-name from the stash instead ([../runtime/callback-data.md](../runtime/callback-data.md)).
+for the copy, so a GET failure refuses with no dialog and no side effect; the session and client ones
+resolve the name from the stash instead, and call nothing at all
+([../runtime/callback-data.md](../runtime/callback-data.md)).
 
 A confirm cancels back to the screen it was raised from, one level below the list: the env confirms to
-that env's detail, the session confirm to that **session's** detail. A confirmed session stop re-lists
-and renders the **Sessions list**: the stop removes the session, so there is no detail of it left to
-land on.
+that env's detail, the session confirm to that **session's** detail, the client confirm to that
+**client's** detail. A confirmed session stop re-lists and renders the **Sessions list**: the stop
+removes the session, so there is no detail of it left to land on, and a confirmed revoke re-lists the
+clients for the same reason.
 
 The **body copy is part of the language, not boilerplate** — it names exactly what the action does, so
 the operator is never surprised:
@@ -48,6 +51,11 @@ the operator is never surprised:
   ([button-rows.md](button-rows.md)).
 - `session_stop_confirm` names what is lost: the stop removes the session and its slot, and it will
   not be restored.
+- `client_revoke_confirm` names what is lost and what it costs to undo: the credential stops working
+  on the next request, and the machine holding it has to enrol again to get another. Only a
+  **minted** client's detail carries the control that raises it — a chart-provisioned client's detail
+  says how it *is* revoked (drop its chart entry and redeploy) instead of offering a button the
+  controller would refuse, so the missing control reads as a fact rather than an omission.
 
 ### Confirm every create
 
@@ -82,6 +90,23 @@ message the operator sends becomes the new display name. `Clear` renames to an e
 controller treats as a reset back to the `env_id`. Setting a name is non-destructive, so there is
 nothing to gate. Where the refreshed card lands, and what happens to the prompt afterwards, is in
 [typed-input.md](typed-input.md).
+
+### The enrollment prompt is the gate, and there is nothing behind it
+
+A machine holding no credential asks to be enrolled, and the bot broadcasts an approve/deny prompt
+([../runtime/event-rendering.md](../runtime/event-rendering.md)). **Approve** mints, immediately —
+there is no `Yes, …` step after it, because this message *is* the gate. It earns that by naming
+everything the operator needs before tapping: the name asking, the **verification code** to compare
+against the screen of the machine in front of them, and — when that name already holds a credential —
+that approving replaces it and the old one stops working at once.
+
+Both controls resolve the request, and the prompt is edited **in place** into one of three
+button-less terminals, so what happened is stated on the message that was tapped and it cannot be
+tapped twice: *approved* (the credential is minted and the machine collects it on its next poll,
+once), *denied* (nothing was minted; the machine can ask again under another name — denying is how a
+wrong name is corrected, since the prompt cannot rename it), and *closed*, for an answer the
+controller no longer holds a pending request for. The terminals name no client, and none is needed:
+the edited message is which request resolved.
 
 ### The one destructive action with no confirm
 

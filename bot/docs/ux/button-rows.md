@@ -82,10 +82,11 @@ pinned by its own test.
 
 The detail view carries **no manual Refresh button**. It is push-updated in place from the fleet
 stream ([../runtime/event-rendering.md](../runtime/event-rendering.md)), whose frames fire on **any**
-projected change and so cover exactly what a Refresh would have been for, making it redundant chrome. The Sessions **list** *does* carry
-one, because it is not push-updated. The session **detail** carries none: it renders from the row the
-list stashed, so refreshing it would mean re-listing — which is what the list's own Refresh does, and
-what a confirmed Stop already does on its own.
+projected change and so cover exactly what a Refresh would have been for, making it redundant chrome.
+The **Sessions** and **Clients** lists *do* carry one, because neither is push-updated. The session
+**detail** carries none: it renders from the row the list stashed, so refreshing it would mean
+re-listing — which is what the list's own Refresh does, and what a confirmed Stop already does on its
+own. The client detail is the same shape, and a confirmed Revoke re-lists for the same reason.
 
 ## The other keyboards
 
@@ -126,6 +127,20 @@ what a confirmed Stop already does on its own.
   a cleanup is pending — once nothing is pending it re-renders to a terminal, button-less line. It
   carries **no env-nav button**: this is a fresh, untracked broadcast, and a `CB_ENV` control on it
   would re-track the env-detail card onto the notification and orphan the real one.
+- **Clients list** (`clients_view`): one single-button row per named client, labelled
+  `{name} · {source}` — the wire's own word for where its credential comes from, beside the name the
+  way an env row carries its status, so which clients can be revoked is legible before the operator
+  taps — then `[Refresh]`. No `« Back`: the screen is a top level of its own, reached only by
+  `/clients`. With no clients the rows drop and the text says so over `[Refresh]`.
+- **Client detail** (`client_detail`): `[Revoke, « Back]` for a **minted** client, `[« Back]` alone
+  for a chart-provisioned one — the controller would refuse a revoke there, so the copy says how it
+  *is* revoked instead of offering a control that cannot work
+  ([confirmations.md](confirmations.md)). Both controls carry the `<gentoken>:<index>` pair the row
+  that opened the screen did, so row, detail, confirm and confirmed revoke all address one stashed
+  client.
+- **Enrollment prompt** (`enrollment_prompt`): one row, `[Approve, Deny]`, on a fresh untracked
+  broadcast. Like the issues notification it carries **no env-nav button** — it names no env at all —
+  and an answered prompt is edited into a button-less terminal.
 - **The action bar** (`action_keyboard`) is a `ReplyKeyboardMarkup`, not an inline keyboard — see
   [navigation.md](navigation.md). It carries no `« Back` (it *is* the always-available top level) and
   no Help.

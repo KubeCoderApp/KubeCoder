@@ -14,13 +14,16 @@ limit at a max-length (57-char) controller-minted env id.
 
 That headroom is thinner than it looks and it shapes the slugs. A max-length env id plus the colon
 leaves **6 bytes** for a Form-1 verb, which is why restart is `rt` / `rtok` rather than a spelled-out
-`restart`: a new env-level verb picks a short slug or it does not fit.
+`restart`: a new env-level verb picks a short slug or it does not fit. The one Form-1 id that is not
+an env id — the enrollment request id — is 22 characters by wire contract, so it is comfortable at
+any verb length; that width was settled with the controller route rather than discovered here, which
+is the point of settling it there.
 
 The dispatcher peels the verb with one `partition(":")`; a two-argument verb partitions the remaining
 `arg` on the next colon. Neither a hex token nor an integer index contains a colon, so the split
 round-trips unambiguously.
 
-## Form 1 — the env id inline
+## Form 1 — the target's own id inline
 
 `e:<envId>`, `stop:<envId>`, `rt:<envId>`, `ses:<envId>`, `cln:<envId>`, … Anything acting on a
 **whole env** carries the env id in the data. It fits, and it makes a stale tap safe by construction:
@@ -29,6 +32,15 @@ or on nothing.
 
 This is why the issues notification's `Clean up` is a plain `cln:<envId>` — the cleanup is env-level
 and bulk, so there is nothing to select and nothing to stash.
+
+**The enrollment prompt is the other user, and its id is not an env's.** `enrok:<requestId>` /
+`enrno:<requestId>` address a parked
+[client-enrollment request](../../../controller/docs/architecture/client-enrollment.md). Inline is
+not the cheap choice here, it is the safe one: the prompt is an **unsolicited broadcast**
+that can sit on screen across a bot restart, which drops the in-memory `chat_data` a stash lives in
+— and a stash miss degrades to `view_expired`, which for a request still inside its TTL would strand
+an enrollment the operator is looking at and can still answer. The id is unguessable by construction
+on the controller side, so it is safe to carry and safe to receive back.
 
 ## Form 2 — `<verb>:<envtok>:<index>`, resolved through a token-keyed stash
 
@@ -57,24 +69,36 @@ sub-item would overflow 64 bytes at a max-slug env id.
 A dict keyed by the token is what makes this safe; a single slot would let env B's list overwrite it
 and a stale env-A tap would then stop a session in env B.
 
-## Form 3 — `<verb>:<gentoken>:<index>`, the `/create` picker
+## Form 3 — `<verb>:<gentoken>:<index>`, for a list with no env to scope by
 
-The repo picker (`r:`), its confirm (`rok:`) and the confirm's back control (`rbk:`) use the same
-lookup and the same bounds guard, but differ in what keys the stash and in how long it lives.
+Two flows use it: the `/create` repo picker (`r:`, its confirm `rok:` and the confirm's back control
+`rbk:`) and the clients screen (`cld:`, `clrv:`, `clrvok:`). They use the same lookup and the same
+bounds guard as Form 2, but differ in what keys the stash and in how long it lives.
 
-- **The key is a per-render generation token** — fresh random hex minted by `_stash_candidates` on
-  every picker render — because the create flow has **no env yet** to derive a token from.
-- **Each render replaces `_CANDIDATES` wholesale**, so only the picker currently on screen resolves.
-  Where the env stashes keep one live entry per env, this keeps exactly one entry, period.
+- **The key is a per-render generation token** — fresh random hex minted on every list render — because
+  neither flow has an env to derive a token from: the create flow has no env *yet*, and a named client
+  belongs to no env at all.
+- **Each render replaces its stash wholesale** (`_CANDIDATES`, `_CLIENT_STASH`), so only the screen
+  currently on the operator's display resolves. Where the env stashes keep one live entry per env,
+  each of these keeps exactly one entry, period.
 
 That single-generation retention is the point. A confirm left on screen after a newer picker rendered
 carries a superseded token: its `Yes, create` **misses** and restarts the create flow, instead of
 resolving its old index against a rewritten candidate list and building an environment for the wrong
-repo. The picker's title rides in the stash value alongside the candidates, so `confirm_back`
-re-renders the exact picker the operator came from — recents or matches — with no controller call.
+repo. The clients screen carries the same hazard for the same reason — a mint or a revoke made
+elsewhere reorders the list, so a stale `Yes, revoke` resolving its index against the new one would
+revoke a different client's credential. The picker's title rides in the stash value alongside the
+candidates, so `confirm_back` re-renders the exact picker the operator came from — recents or matches
+— with no controller call.
+
+The two flows differ in how a miss recovers, and both recover to something that acts on nothing. The
+picker restarts the create flow. A client tap — a superseded generation **or** an out-of-range index,
+which are one case here because there is no env to degrade *within* — lands on `view_expired`, the
+same terminal a Form-2 token miss takes.
 
 ## What a new action should do
 
-Env-level and bodyless → form 1. Addressing a sub-item of an env → form 2, and stash at render time.
-Only reach for form 3 if the flow genuinely has no env to scope by. In every case, resolve from the
-stash and degrade on a miss; never re-fetch and index into the fresh result.
+Env-level and bodyless → form 1, and any other target whose id is bounded by the wire contract and
+whose button may outlive the bot's memory. Addressing a sub-item of an env → form 2, and stash at
+render time. Only reach for form 3 if the flow genuinely has no env to scope by. In every case,
+resolve from the stash and degrade on a miss; never re-fetch and index into the fresh result.

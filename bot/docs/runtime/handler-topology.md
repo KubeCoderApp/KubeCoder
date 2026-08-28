@@ -12,7 +12,7 @@ lowest-first and, within a group, tries handlers in registration order.
    unauthorised update produces no outbound Telegram or controller call at all. DM-only; group chats
    never pass.
 2. **The merged create + rename `ConversationHandler`** (below).
-3. **The commands** `/start`, `/help` (both → `show_intro`), `/ls`, `/capacity`.
+3. **The commands** `/start`, `/help` (both → `show_intro`), `/ls`, `/capacity`, `/clients`.
 4. **The idle action-bar hub taps** — `MessageHandler(Regex("^(Envs|Capacity)$"))` → `action_hub`,
    registered *before* the idle-text catch-all so a label routes to its hub action instead of
    re-dumping the intro. `Create` from idle is claimed by the conversation's entry point instead.
@@ -56,7 +56,7 @@ both to `_dispatch_callback` — a flat `if verb == render.CB_*` ladder. Adding 
 a `CB_*` constant, one branch, and a render function; do not grow a second router. The addressing the
 `arg` carries is in [callback-data.md](callback-data.md).
 
-Four shapes recur in that ladder and are worth naming, because a new verb should pick one:
+Five shapes recur in that ladder and are worth naming, because a new verb should pick one:
 
 - **Confirm-only verbs** (`stop`, `kill`, `del`, `rst`, `rt`, `sess`) make no lifecycle call.
   The env-level ones GET the env purely to resolve its display label for the dialog copy; the session
@@ -68,11 +68,18 @@ Four shapes recur in that ladder and are worth naming, because a new verb should
   not an `Environment`: they call the op, then GET or re-list, then render. A confirmed session stop
   re-lists and renders the **Sessions list** — the stop removes the session from it, so its detail is
   not a screen that can come back.
-- **Render-only verbs** (`sesd`, the session detail) call the controller not at all: the session is
-  the row the list already stashed. Surface ①'s per-session GET returns a `StatusSnapshot`, which
-  carries no `state` — the field this screen leads with — and a `SessionView` only ever arrives as
-  a list element; re-listing to render one screen would pick up a membership change and shift the
-  rows the operator's index addresses.
+- **Render-only verbs** (`sesd`, the session detail; `cld`, a client's detail) call the controller
+  not at all: the item is the row the list already stashed. Surface ①'s per-session GET returns a
+  `StatusSnapshot`, which carries no `state` — the field this screen leads with — and a `SessionView`
+  only ever arrives as a list element; re-listing to render one screen would pick up a membership
+  change and shift the rows the operator's index addresses. `/clients` has no per-client GET at all,
+  so its detail could only be re-derived from a fresh list, which is the same hazard.
+- **Answer-a-prompt verbs** (`enrok` / `enrno`, the enrollment approve and deny) call the controller
+  and edit the tapped message into a **button-less terminal** in place. They render no screen the
+  operator can come back to, because the thing they acted on is settled: the message the operator
+  tapped is what says which request resolved. A request the controller no longer holds pending is a
+  terminal outcome of the flow rather than a refusal — the client reports it as `False` and the
+  prompt closes ([controller-client.md](controller-client.md)).
 
 ## Ack, refuse, and the last-resort net
 
@@ -83,9 +90,10 @@ Four shapes recur in that ladder and are worth naming, because a new verb should
   `already_answered=True`, because Telegram invalidates a query on the first answer and a second
   would raise.
 - **`_refuse`** posts a controller refusal as a **fresh** message so the menu or detail it came from
-  stays put. `on_callback`, `cmd_ls`, `cmd_capacity` and `action_hub` each wrap their work in
-  `except ControllerError → _refuse`, which is what makes a controller outage operator-visible rather
-  than a pod-log traceback. What the message says is in [../ux/refusals.md](../ux/refusals.md).
+  stays put. `on_callback`, `cmd_ls`, `cmd_capacity`, `cmd_clients` and `action_hub` each wrap their
+  work in `except ControllerError → _refuse`, which is what makes a controller outage
+  operator-visible rather than a pod-log traceback. What the message says is in
+  [../ux/refusals.md](../ux/refusals.md).
 - **`on_error`** is registered with `add_error_handler` and catches whatever the typed handlers
   missed. It posts a generic "something went wrong" to the effective chat, and swallows a failure
   posting *that* so PTB's error machinery cannot loop back into it.
@@ -95,5 +103,10 @@ Four shapes recur in that ladder and are worth naming, because a new verb should
 `/ls`, the `Envs` label and `m:ls` all reach `_show_env_list`; `/capacity`, `Capacity` and `m:cap`
 all reach `_show_capacity`. The action bar is not a second implementation of the commands — it routes
 into the same two functions, which is why the two surfaces can never drift apart.
+
 `_show_capacity` additionally lists environments, because a `CapacityEnvironment` carries no name and
 the view needs an `env_id → label` map.
+
+`/clients` is the exception with only one way in: it has no action-bar label — the bar is the three
+everyday actions and credential administration is not one — and no menu tap either. The `cl` verb
+re-enters the same `_show_clients` for the screen's Refresh and for every « Back into it.

@@ -15,7 +15,7 @@ config file is parsed, since it supplies that file's path. Every name takes the 
 | `KUBECODER_CONFIG` | Path to the config file. Default `/etc/kubecoder/controller.yaml`. |
 | `KUBECODER_NAMESPACE` | The namespace whose `homelab.local/env-id`-labelled objects the controller reconciles. Default `kubecoder-prd`. |
 | `KUBECODER_NODE_NAME` | Downward API `spec.nodeName` — the node whose environment cap applies ([admission.md](../lifecycle/admission.md)). |
-| `KUBECODER_CLIENT_TOKEN_<NAME>` | One per surface-① **named client**: the value is that client's credential, the lowercased suffix its name ([auth.md](../architecture/auth.md)). |
+| `KUBECODER_CLIENT_TOKEN_<NAME>` | One per **chart-provisioned** surface-① named client: the value is that client's credential, the normalised suffix its name. The other half of the set is minted rather than delivered ([client-credentials.md](../architecture/client-credentials.md)). |
 | `KUBECODER_GITHUB_TOKEN` | The controller's read-only GitHub token, for enumeration ([repo-discovery.md](repo-discovery.md)) and cloning. |
 | `KUBECODER_CATALOG_SECRET` | Name of the ESO-materialised secret catalog. Default `kubecoder-secret-catalog` ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). |
 | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` | The step-ca provisioner password `step` reads when the controller signs an env's SSH host key ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
@@ -23,13 +23,14 @@ config file is parsed, since it supplies that file's path. Every name takes the 
 
 The config path, the namespace and the catalog Secret name carry
 literal defaults; every other name resolves to `None` when unset, and the surface
-that needs it answers for itself — a client registry with nothing in it denies every client bearer
-rather than opening surface ① ([auth.md](../architecture/auth.md)).
+that needs it answers for itself — a client registry with nothing in it over an empty minted store
+denies every client bearer rather than opening surface ① ([auth.md](../architecture/auth.md)).
 
 The client family is read by **prefix**, not by name: `load_settings` scans the same environment
-mapping for `KUBECODER_CLIENT_TOKEN_*` and registers each non-blank one under its lowercased suffix,
-so the set of clients is a property of the deployment rather than of this table and adding one costs
-no controller change. Absent **or blank** is a client that is not registered rather than a startup
+mapping for `KUBECODER_CLIENT_TOKEN_*` and registers each non-blank one under its suffix in the
+canonical spelling `auth.normalize_client_name` gives — stripped and lowercased, the one spelling
+every comparison in the credential lifecycle uses. So the set of chart-provisioned clients is a
+property of the deployment rather than of this table, and adding one costs no controller change. Absent **or blank** is a client that is not registered rather than a startup
 error — blank is how a Secret key that materialised empty arrives — and a registry that ends up empty
 logs a warning naming the prefix. The registered names log at startup; a credential never does.
 
