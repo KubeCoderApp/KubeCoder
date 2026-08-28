@@ -113,6 +113,20 @@ Code and product conventions:
   and manifest authoring: ImageVolume `subPath` is silently ignored, a mount nests inside an
   ImageVolume only where the mountpoint already exists, and `registry:5000` holds only the operator's
   own images.
+- [platform/dependencies.md](platform/dependencies.md) — the runtime dependency inventory scored
+  against a single-node k3s deployment: the Required / Optional / Pluggable categories and the
+  homelab-bound flag, then the cluster, storage, exposure, secrets and external-service tables, the
+  undecided DNS question, and what is explicitly not a dependency.
+- [platform/storage-requirements.md](platform/storage-requirements.md) — the G1–G11 filesystem
+  guarantees the share and the shared home rely on, what the product never uses (locks, xattrs,
+  hardlinks, free-space checks), the single-node coupling, and the three hazards on the
+  PVC-instead-of-hostPath route.
+- [platform/image-requirements.md](platform/image-requirements.md) — what KubeCoder requires of the
+  images it does not own (D217): the dev container's binaries and their switches, the toolchain
+  sidecar and local-home contracts, and the ImageVolume layout rule.
+- [platform/homelab-implementation.md](platform/homelab-implementation.md) — what the operator's
+  estate plugs into each pluggable slot and where each is configured, plus the eight places the
+  product still hard-codes it. One implementation, not a requirement.
 
 ## Operations (`operations/`)
 
@@ -145,6 +159,13 @@ Code and product conventions:
   credential moves), and speaking MCP to it directly.
 - [operations/live-image-checks.md](operations/live-image-checks.md) — proving a worker-binary or
   env-image change, which neither the API nor a chart bump puts in front of a pod on its own.
+- [operations/pipeline-dependencies.md](operations/pipeline-dependencies.md) — what building,
+  deploying and testing need, kept apart from runtime: the Jenkins chain and its out-of-repo shared
+  library, the HelmCharts deploy CLI, the pinned toolchains, what each of the five test suites needs
+  (no cluster, no network), and the one non-isolated step.
+- [operations/k3s-deployment.md](operations/k3s-deployment.md) — the setup guide for a fresh
+  single-node k3s VM, written as the target shape with every not-yet-built piece marked inline as a
+  gap.
 
 ## Maintaining this index
 

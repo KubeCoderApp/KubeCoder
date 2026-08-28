@@ -1,0 +1,71 @@
+# Pipeline dependencies — what building, deploying and testing need
+
+What it takes to *build* KubeCoder, *deploy* it and *run its tests* — kept separate from what it
+takes to **run** it ([../platform/dependencies.md](../platform/dependencies.md)). Nothing on this
+page is needed by a running deployment: an installer who takes prebuilt images needs none of it, and
+a fork that swaps the whole CI system changes nothing the product does. What each gate checks is
+[ci-gates.md](ci-gates.md); how a build reaches a cluster is
+[deploy-operations.md](deploy-operations.md).
+
+## Build and deploy
+
+| Dependency | Category | Where |
+| --- | --- | --- |
+| Jenkins (`jenkins.webathome.org`) — `KubeCoder/Build-Main`, `KubeCoder/Deploy-PRD`, `IaC/HelmCharts`, `DockerImages`, `AaC/*` | Pluggable, seam: aspirational — homelab-bound | `Jenkinsfile`, `Jenkinsfile.deploy-prd` |
+| `JenkinsPipelineUtils` — a shared Groovy library defined outside every repo, so the pipeline is not readable from any checkout | Required by the Jenkins path — homelab-bound | `Jenkinsfile:1` |
+| Agent pod templates `jenkins-agent kaniko`, plus the `k8s` and `modern-app-dev` container templates the library supplies | Required by the Jenkins path — homelab-bound | `Jenkinsfile:3-5` |
+| kaniko — all seven image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile:183,192,204,213,222,237,252` |
+| `crane` on the promotion agent — `Deploy-PRD` retags dev digests and rebuilds nothing | Required by the promotion path | `Jenkinsfile.deploy-prd:35` |
+| A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
+| The HelmCharts deploy CLI — `poetry run deploy`: Terraform → `helm upgrade --install` → Terraform | Required by the chart-side path — homelab-bound | `/work/HelmCharts/tools/deploy/` |
+| `terraform-backend-git` on `127.0.0.1:6061`, backed by `pvginkel/TerraformState` with sops+age | Required by that CLI — homelab-bound | `/work/HelmCharts/scripts/tf-backend.sh` |
+| `microk8s helm` where the binary exists, plain `helm` otherwise | Optional — homelab-bound | `/work/HelmCharts/tools/deploy/deploy_cli/helmops.py:28` |
+| GitHub — the push to `main` is the only build trigger | Required by the Jenkins path | [deploy-operations.md](deploy-operations.md) |
+| The devlock — a cooperative `flock` lease serialising the sessions that roll `kubecoder@dev` (D179) | Required by the run loop | `../KubeCoderSpecs/scripts/devlock.sh`, `.aiworkflowrc:16-17` |
+| `track_build.py` + `$JENKINS_TOKEN` — waits for a pushed build and the pipeline it triggers | Optional | `tools/ai_workflow/track_build.py`, shipped by `worker/Dockerfile:70` |
+| The architecture validator (`architecture.webathome.org`) — validates the hand-authored model and archives it; builds and deploys nothing | Optional — homelab-bound | `Jenkinsfile.architecture:26`, `scripts/arch-validate.py` |
+
+## Pinned toolchains
+
+A pin here fails the build rather than drifting; moving one is a deliberate edit with the gate
+re-checked against the new version.
+
+| Tool | Pin | Where |
+| --- | --- | --- |
+| Go | `1.26.0`, built in `golang:1.26-bookworm` | `worker/go.mod:3`, `Jenkinsfile:13` |
+| Python | `>=3.13`, driven by uv | every `pyproject.toml` `requires-python` |
+| Node | `node:24-bookworm`, plus the library's `modern-app-dev` container | `Jenkinsfile:16` |
+| `go-jsonschema` | `v0.22.0` — the contracts drift gate's generator | `Jenkinsfile:69` |
+| tmux | `tmux=3.3a-3` — a *test* dependency of the Go stage, not a convenience | `Jenkinsfile:148` |
+
+## What each test suite needs
+
+**No suite needs a cluster, a network or a running KubeCoder.** Every boundary is faked at the
+seam the component owns, so the whole set runs in a sandbox.
+
+| Suite | Needs | Boundary treatment |
+| --- | --- | --- |
+| controller | Python ≥3.13 venv + a tmpdir | `FakeCoreV1` for the Kubernetes API (`controller/src/kubecoder_controller/testing.py:398`), `httpx.MockTransport` for HTTP, recording fakes for git and `step` |
+| bot | the controller package (a dev-group dependency) | the real controller ASGI app in-process over `httpx.ASGITransport` on `FakeCoreV1` (`bot/tests/test_controller_app_crossapp.py:67`); the Telegram transport faked |
+| mcp-server | — | the real MCP SDK over an in-memory session and ASGI transport (`mcp-server/tests/conftest.py:26,134`) |
+| vscode-extension | `npm ci` | a real local HTTP server per test (`vscode-extension/test/controller.test.ts:61`) |
+| worker | **a real `tmux` and a real `git` on PATH** | everything else faked; the real-binary packages carry no skip guard, so a missing binary fails the suite rather than skipping it ([../conventions/real-implementation-testing.md](../conventions/real-implementation-testing.md)) |
+
+kaniko is never executed by a suite; the image-builder tests drive the daemon's protocol, not a
+build.
+
+## The one non-isolated step
+
+The run loop's test phase ends with **live checks against `kubecoder@dev`** — the verification items
+the sandbox suites cannot prove, run against a real rolled instance
+([slice-test-plan.md](slice-test-plan.md)). That step needs the whole platform: the node, the share,
+the registry, the chart and a Jenkins build. It is the only part of the development loop that does.
+
+## Where this is heading
+
+Jenkins is the **operator's implementation**, not the project's: the pipeline moves to GitHub Actions
+when the project goes public, and nothing in the product changes when it does. The live check is the
+last piece still bound to `/work/HelmCharts` — it moves once isolated CI exists, which means a
+Proxmox-provisioned VM running a full single-node k3s deployment of the chart, the five suites and
+one live check against it ([k3s-deployment.md](k3s-deployment.md)). The chart lives in HelmCharts
+today, and bringing it into this repo is what unblocks that.

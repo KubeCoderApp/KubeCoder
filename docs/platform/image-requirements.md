@@ -1,0 +1,42 @@
+# Requirements on operator-owned images
+
+Every image an environment runs — the dev container, the toolchain sidecars, the local-home
+ImageVolume — is **operator configuration KubeCoder does not own** (D217). What it may say about
+those images is therefore a *requirement*, never a claim about contents:
+[toolchain-scope.md](../conventions/toolchain-scope.md) is the rule, and this page is the list the
+rule produces. An image that does not meet a row below fails at the moment the feature is used, not
+at admission.
+
+## The dev container
+
+The one image the agent itself runs in. Each requirement is unconditional unless a switch is named.
+
+| Requirement | Why | Where relied on | Condition |
+| --- | --- | --- | --- |
+| `tmux` | every interactive session is a tmux session | `worker/internal/session/session.go:78-129` | always |
+| `bash` | `cexec` runs every remote command under a login shell | `worker/internal/cexec/cexec.go:331` | always |
+| `sh` | single-string command steps | `worker/internal/exec/run.go:39` | always |
+| `git` | identity and credential setup, and HEAD reads per working dir | `worker/internal/setup/github.go:50-133`, `worker/internal/cwds/cwds.go:53` | always |
+| `curl` | the SessionStart hook POSTs the session report back to the worker | `worker/internal/setup/claude.go:67` | always |
+| `sudo` and `/usr/bin/apt-get` | the advisory package-install path | `worker/internal/setup/advisory.go:22,103` | always |
+| `/opt/kubecoder` as an ordinary directory | two ImageVolumes mount as siblings inside it, and the kubelet will not create a mountpoint in an image | `worker/internal/execsock/daemon.go:77`, [cluster-quirks.md](cluster-quirks.md) | always |
+| `/usr/sbin/sshd` | the in-pod SSH transport | `worker/internal/capability/sshd.go:28` | `sshd.enabled` |
+| `code` | the VS Code tunnel, and the Remote-SSH server download | `worker/internal/capability/codetunnel.go:558` | `codeTunnel.enabled` or an SSH login |
+
+## The other images
+
+| Image | Requirement | Where relied on |
+| --- | --- | --- |
+| Toolchain sidecar | `bash`, and nothing else. It must define **no** `command`/`args` — the composer supplies the exec daemon's ([cexec-tool-activation.md](../../worker/docs/cexec-tool-activation.md)) | [sidecars.md](../../controller/docs/kubernetes/sidecars.md) |
+| `images.localHome` | `claude` reachable at `bin/claude` from the image root, which mounts at `$HOME/.local` (D075) | [home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md) |
+| `kaniko.image` | `/kaniko/executor` | [image-builder.md](image-builder.md) |
+| `samba.image` | an init script that reads the credential from the injected environment | `podcomposer.py:1854` |
+| The tunnel-reclaim sidecar | reads the shared tunnel login through the controller's PVC | [controller-pod-containers.md](controller-pod-containers.md) |
+
+**Any ImageVolume must be laid out so the image root is exactly what the mount path should contain**
+— `subPath` is silently ignored on this cluster ([cluster-quirks.md](cluster-quirks.md)), so
+narrowing is not available.
+
+The two ship images are **KubeCoder's own**, not operator configuration: the worker image is
+`scratch` plus a static Go binary (`worker/Dockerfile:73`), and the vsix image holds
+`extension.vsix` alone.

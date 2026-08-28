@@ -1,0 +1,202 @@
+# Deploying KubeCoder on a single-node k3s VM
+
+This doc is the **target deployment shape**: how one fresh VM becomes a KubeCoder deployment once the
+dependency gaps are closed. Pieces that do not exist yet are marked inline as `> **Gap n** — …`, each
+pointing at that gap's entry in `../KubeCoderSpecs/handovers/k3s-deployment-gaps.md` (Operator Actions
+card #732). The operator ruled that this file **may describe unbuilt pieces** — a deliberate exception
+to the documentation model's "ground every claim" rule, confined to this file. **When a gap closes,
+delete its note here.** What the product requires of a cluster is
+[dependencies.md](../platform/dependencies.md); the filesystem guarantees behind step 3 are
+[storage-requirements.md](../platform/storage-requirements.md); the operator's homelab as *one*
+implementation of these slots is [homelab-implementation.md](../platform/homelab-implementation.md).
+
+## 1. The VM
+
+Ubuntu 24.04 LTS running **rootful** k3s — 24.04's AppArmor restriction on unprivileged user
+namespaces only bites rootless runtimes. Size it from the homelab node: **8 vCPU, 20 GiB RAM**, plus a
+**separate disk** for env storage, which grows with every environment's `work/` tree, home overlays and
+sidecar data. Give the VM the hostname the cluster should know the node by — it becomes a key in
+`controllerConfig.nodes` (step 7).
+
+## 2. k3s
+
+```bash
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.36.4+k3s1 sh -
+```
+
+Kubernetes **1.36** is the version to want: `ImageVolume` is GA and locked on, and KubeCoder needs it
+unconditionally — every env pod mounts three (worker binaries, the packaged extension, the `~/.local`
+overlay). Its containerd is 2.3.4, past the ≥2.1 image volumes require. On k3s ≤ 1.34 the feature is
+beta and off, so enable the gate on both the API server and the kubelet:
+`--kube-apiserver-arg=feature-gates=ImageVolume=true --kubelet-arg=feature-gates=ImageVolume=true`.
+What k3s bundles, and what KubeCoder does with it:
+
+- **Traefik** — IngressClass `traefik`, the default class; the ingress controller step 6 targets.
+- **CoreDNS** — required; controller and env pods resolve Services by name.
+- **metrics-server** — optional; node metrics reads degrade to unknown without it (`k8s.py:366,378`).
+- **ServiceLB** — usable, not assumed: it publishes a LoadBalancer Service through a hostPort, so **two
+  LB Services on the same port cannot coexist on one node** — exactly the shape a per-env LoadBalancer
+  takes, and why the default here is Ingress + NodePort. `--disable=servicelb` is fine.
+- **local-path-provisioner** — *not* KubeCoder's route: it places volumes at provisioner-chosen paths,
+  and the env share must be a **known host path** both controller and env pods address (step 3).
+
+Smoke-test image volumes first — k3s#14323 reports them mounting empty on a 1.36 build. A throwaway pod
+with a `volumes[].image` source and an `ls` of the mount is enough; empty means no env will ever start.
+
+## 3. Storage
+
+One directory on the data disk — say `/srv/kubecoder` — owned `1000:1000` (the controller's `homeUid`,
+`config.py:325`). Everything KubeCoder persists lives under it: per-env `work/` and `state/`, home
+overlays, sidecar data, and the shared home at `<share>/system/home`. The requirement is a set of
+guarantees, not a filesystem product — [storage-requirements.md](../platform/storage-requirements.md)
+states them; ZFS, ext4 and xfs on a local disk all qualify. The chart creates a local PersistentVolume
+and PVC from that host path for the controller, or binds an existing claim you name; env pods use no
+PVC at all, hostPath-mounting subtrees of the same directory (`podcomposer.py:2413`), which is what
+makes controller and env pods see one coherent filesystem.
+
+> **Gap 1** — no chart in this repo yet; today's lives in the operator's HelmCharts repo and hard-binds
+> a pre-provisioned ZFS PV. **Gap 6** — the configurable local-PV-from-host-path route, and the
+> PVC+subPath alternative's hazards, are unsettled.
+
+## 4. Registry
+
+Any registry the node can pull from and CI can push to: in-cluster `registry:2`, one on the VM, or an
+external one. For plain HTTP, declare it in `/etc/rancher/k3s/registries.yaml` with an `http://`
+endpoint and restart k3s — k3s's embedded distributed mirror is **read-only** and no substitute. Push
+the seven component images this repo's `Jenkinsfile` builds (controller, worker, vsix, bot, mcp,
+manual, ingress) plus your own **dev container**, **toolchain** and **localHome** images; what
+KubeCoder requires *of* those images — never what they contain (D217) — is
+[image-requirements.md](../platform/image-requirements.md).
+
+> **Gap 2** — four component Dockerfiles are `FROM registry:5000/python` and the controller's copies a
+> homelab root CA, so they build only inside the operator's network. **Gap 9** — the dev container's
+> advisory path shells `sudo /usr/bin/apt-get`, so the image requirement is apt specifically rather
+> than a configurable run-command.
+
+## 5. Secrets
+
+Plain Kubernetes Secrets in the release namespace. Nothing in the product reaches for a secret manager:
+it consumes ordinary `secretKeyRef`s and Secret volumes **by name**, so author them from chart values
+or create them however you like (`kubectl`, sealed-secrets, sops). ESO is one alternative, not the
+default.
+
+| Secret material | Consumed as |
+| --- | --- |
+| Telegram bot token | `KUBECODER_BOT_TOKEN` (bot) |
+| Client token, bot | `KUBECODER_CLIENT_TOKEN_BOT` (controller) + `KUBECODER_API_TOKEN` (bot) |
+| Client token, mcp | `KUBECODER_CLIENT_TOKEN_MCP` (controller) + `KUBECODER_API_TOKEN` (mcp) |
+| MCP bearer token | `KUBECODER_MCP_AUTH_TOKEN` (mcp) |
+| GitHub PAT | `KUBECODER_GITHUB_TOKEN` (controller) |
+| step-ca provisioner password | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` — only with `sshd.stepCa` |
+| The **catalog** Secret | named by `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog` |
+
+The catalog is validated at bring-up: a missing required key fails the environment, not just a feature.
+Add the samba credential key when samba is on, and one key per `controllerConfig.services` entry that
+declares `secrets:`.
+
+> **Gap 1** — inline / existing-Secret authoring is a chart feature that does not exist. **Gap 8** —
+> the required catalog key set names two kubeconfigs and a GitHub credential unconditionally, a
+> homelab shape rather than a single-cluster one.
+
+## 6. Ingress and DNS
+
+The controller sits behind a standard `Ingress` on class `traefik` at the host in
+`controllerConfig.externalBaseUrl`. Environments need two exposures: **HTTP ports** as Ingress hosts
+`<port>.<env-id>.<suffix>`, and **ssh / samba** as NodePorts (or a LoadBalancer where one exists,
+subject to step 2's ServiceLB caveat).
+
+> **Gap 4** — env Services are hard-coded `type: LoadBalancer` with homelab nginx/dns annotations
+> (`podcomposer.py:1133`, `:1144-1182`); Ingress-based exposure does not exist. **Gap 3** — the suffix
+> is hard-coded `.home` (`naming.py:81,91`, `store.py:746`, `ssh_identity.py:297`).
+
+DNS for the wildcard `*.<suffix>` is **undecided**:
+
+- **A wildcard A record in DNS you control** → the node IP: cleanest, works offline.
+- **`nip.io` / `sslip.io`**: zero setup, internet-dependent, shares Let's Encrypt rate limits.
+- **dnsmasq on the node**, `address=/<suffix>/<node-ip>`: trivial, but clients must use that resolver.
+- **A DNS controller watching Service annotations**: what the homelab runs, and why the composer stamps
+  that annotation at all.
+
+> **Gap 5** — a decision to make, not a feature to build.
+
+## 7. Install the chart
+
+```bash
+helm upgrade --install kubecoder <chart> -n kubecoder --create-namespace -f values.yaml
+```
+
+```yaml
+storage: { hostPath: /srv/kubecoder }              # Gap 1 — replaces the ZFS PV binding
+images: { controller: myreg/kubecoder-controller:latest }  # …and bot, mcp, ingress, manual, tunnelReclaim
+controllerConfig:
+  externalBaseUrl: https://kubecoder.example
+  internalBaseUrl: http://kubecoder-controller:8080
+  defaultProfile: claude-dev
+  images:                                          # the three ImageVolumes every env pod mounts
+    worker: myreg/kubecoder-worker:latest
+    vsix: myreg/kubecoder-vsix:latest
+    localHome: myreg/kube-coder-dev-local-home:latest
+  placement: {}                                    # one untainted node: no affinity, no tolerations
+  nodes: { my-k3s-node: { maxEnvironments: 5 } }
+  whitelist: [{ namespace: <github-owner>, kind: user }]
+  github: { apiBaseUrl: https://api.github.com, token: <ref> }   # Gap 1 — token wiring
+bot: { enabled: true, allowedChatIds: [123456789] }              # Gap 1 — `enabled`
+mcp: { enabled: true }                                           # Gap 1 — `enabled`
+```
+
+Every `controllerConfig` key above exists today and is rendered verbatim into the controller's config
+file; `storage.hostPath`, `github.token`, `bot.enabled` and `mcp.enabled` do not.
+
+> **Gap 7** — the controller disables API-server certificate verification unless
+> `KUBECODER_K8S_VERIFY_SSL` is set (`k8s.py:288-296`), a MicroK8s CA workaround; on k3s the default
+> should be *on*. **Gap 10** — an empty `placement` does not work today: `CapacityService.target_node()` resolves
+> the node from the placement labels and raises when they match nothing (`capacity.py:93-108`), so a
+> single untainted node still needs a label pair and a matching `placement.nodeAffinity`.
+
+## 8. Seed the shared home
+
+`<share>/system/home` is operator-seeded; the controller only creates and re-owns the directory and the
+overlay mountpoints
+([shared-home-provisioning.md](../../controller/docs/state/shared-home-provisioning.md)). Put into it
+the **Anthropic credential** — `~/.claude/.credentials.json`, from logging Claude Code in once and
+copying the file in; there is no configuration for it and every env pod reads this one file — a **git
+identity** (`GIT_USER_NAME` / `GIT_USER_EMAIL` in the profile's `env:`, or a `.gitconfig`), and, if
+`controllerConfig.codeTunnel.enabled`, the **VS Code tunnel device login**: a one-time device flow
+whose token lands in `.vscode-cli-shared/` and is shared by every tunnel.
+
+## 9. Optional pieces
+
+Each is a `controllerConfig` block; absent means the feature is absent.
+
+- **`samba`** — SMB over each env's `/work`; presence is the whole switch
+  ([samba-work-share.md](../platform/samba-work-share.md)).
+- **`sshd.enabled`** — in-pod sshd; a non-empty `sshd.authorizedKeys` is mandatory with it
+  ([ssh-transport.md](../platform/ssh-transport.md)). **`sshd.stepCa`** adds SSH host certificates
+  from a smallstep CA; without it clients TOFU per env.
+- **`codeTunnel.enabled`** — VS Code dev tunnels through Microsoft's relay; off by default (D219).
+- **`kaniko`** — the image-builder sidecar; a repo opts in too, with `imageBuilder: true`
+  ([image-builder.md](../platform/image-builder.md)).
+- **`headlampLogsUrl`** — a deep link to a log viewer; unset ⇒ no log link is rendered.
+
+## 10. First environment
+
+Whitelist the GitHub owner (`controllerConfig.whitelist`), then create the environment through the
+Telegram bot or, from inside an existing env, with `kc`. Check: the env pod reaches `Running` with all
+its sidecars, its Service and Ingress exist, and `<share>/envs/<env-id>/` holds a `work/` tree with the
+repo cloned into it. The repo must be on **GitHub** — enumeration goes through the GitHub API and clones
+embed the PAT into `https://github.com/…` URLs specifically; `github.apiBaseUrl` retargets the API at a
+GitHub Enterprise host, but generic git hosting is not part of this target.
+
+> **Gap 12** — the bot is the only enrollment-approval UI, so a deployment without Telegram has no
+> approval path. **Gap 15** — generic (non-GitHub) repo hosting is explicitly below the line.
+
+## 11. As a CI target
+
+These same steps are the shape of an isolated CI run: clone a VM from a Proxmox template (`qm clone`,
+`POST /nodes/{node}/qemu/{vmid}/clone` with cloud-init, or Terraform's `bpg/proxmox`), run steps 2–7
+unattended, then run the suites and a live check. The five suites need **neither cluster nor network**
+([pipeline-dependencies.md](pipeline-dependencies.md)) — what a VM buys is the live check that today
+only `kubecoder@dev` can serve. GitHub Actions is the intended driver once the project goes public.
+
+> **Gap 13** — none of this exists. **Gap 14** — until it does, live verification stays bound to the
+> operator's dev deployment.

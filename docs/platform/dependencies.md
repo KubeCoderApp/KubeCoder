@@ -1,0 +1,113 @@
+# Runtime dependency inventory
+
+What a KubeCoder deployment actually needs in order to run — for an installer standing one up, and
+for anyone judging what an isolated deployment or a CI environment has to provide. The frame is a
+**single-node k3s deployment on one VM**: everything below is scored against that, and the
+operator's estate is treated as *one implementation* of the pluggable slots rather than as a
+dependency ([homelab-implementation.md](homelab-implementation.md)). Build, deploy and test
+dependencies are separate and live in
+[pipeline-dependencies.md](../operations/pipeline-dependencies.md).
+
+## Categories
+
+- **Required** — no switch and no seam. KubeCoder does not run without it.
+- **Optional** — there is a documented switch. Absent means that one feature is absent and nothing
+  else changes.
+- **Pluggable** — the *role* is required, the *product* is not. **seam: yes** means swapping is
+  configuration or chart-side; **seam: aspirational** means it needs a code change at a named site.
+- **homelab-bound** is a flag, not a category: the row's current *value* is a homelab artifact
+  (`*.home`, `webathome.org`, `registry:5000`, `zpool5`, `srvk8s4`).
+
+A **gap** note marks a row whose binding today is tighter than it should be; the guide that closes
+them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
+
+## Cluster
+
+| Dependency | Category | Switch / seam | Where |
+| --- | --- | --- | --- |
+| A Kubernetes API server; the state model *is* the cluster (D019/D046) | Required | none | `k8s.py:256` |
+| Namespaced create/read/list/delete on pods, services, secrets, configmaps, in the controller's own namespace | Required | none | `k8s.py:317-664` |
+| Cluster-scoped read/list on nodes — placement and the capacity gate | Required | none | `k8s.py`, `capacity.py` |
+| **ImageVolume** — three per env pod (`worker`, `vsix`, `home-local`) | Required | none | `podcomposer.py:124,134,1702`; needs the feature on — beta-by-default from 1.35, GA 1.36 |
+| **Native sidecars** — `initContainers` with `restartPolicy: Always` | Required | none | `podcomposer.py:1255,1276` |
+| Downward API — namespace and node name into the controller | Required | none | chart `controller-deployment.yaml:58-63` |
+| metrics-server | Optional | reads return `None` when absent | `k8s.py:366,378` |
+| In-cluster API certificate verification | Optional | `KUBECODER_K8S_VERIFY_SSL`, **off by default** | `k8s.py:288-296` — the only MicroK8s coupling in the product; *gap* |
+| CRDs, Ingress objects, PVCs for env pods, `pods/exec` | **not used** | — | `k8s.py:4,6` |
+
+## Node and storage
+
+| Dependency | Category | Switch / seam | Where |
+| --- | --- | --- | --- |
+| A filesystem meeting the G1–G11 guarantees | Required | any local storage that meets them | [storage-requirements.md](storage-requirements.md) |
+| `controllerConfig.storage.zfsHostPath` — the node path env pods mount | Required, no default | config key | `config.py:319` |
+| One node — RWO local PV with hostname affinity, the env `placement.nodeAffinity` stamp, and a per-node admission cap | Required today | none | [storage-requirements.md](storage-requirements.md#the-single-node-coupling); *gap* |
+| ZFS specifically | **not a dependency** | no `zfs`/`zpool` call exists | [storage-requirements.md](storage-requirements.md) |
+
+## Exposure — Services, ingress, DNS
+
+| Dependency | Category | Switch / seam | Where |
+| --- | --- | --- | --- |
+| A Service per env that declares ports; none is composed when there are no ports | Required | none | `podcomposer.py:1125` |
+| `type: LoadBalancer` with `externalTrafficPolicy: Local` | Required today | hard-coded, no Service-type key | `podcomposer.py:1133,1136` — *gap*: the default must not require an LB; HTTP through a standard Ingress, ssh/samba through NodePort |
+| A LoadBalancer implementation (MetalLB here) | Pluggable, seam: aspirational — homelab-bound | follows the row above | on k3s, ServiceLB binds node ports, so **two env Services cannot share a port on one node** |
+| HTTP front end + TLS termination via `nginx.webathome.org/*` annotations on per-port ClusterIP front Services | Pluggable, seam: aspirational — homelab-bound | manifest port `sslOffload` selects a port into it | `podcomposer.py:1144-1184`; target: a standard `Ingress` with a configurable class, this becoming one optional exposure provider |
+| DNS resolving `<env-id>.<suffix>` to the env | Required | suffix hard-coded `.home` | `naming.py:81,91`, `store.py:746`, `ssh_identity.py:297` — *gap*, and the provider is **undecided** (below) |
+| The `dns.webathome.org/hostname` annotation — the only thing that mints a DNS name today | Pluggable, seam: aspirational — homelab-bound | none | `podcomposer.py:1127`, consumed back at `live.py:573-577` |
+| Controller REST API exposure | Optional | chart `service.controller.{type,serverName,dnsName,isPublic}`, default `ClusterIP` | chart `values.yaml:528-537` |
+| MCP adapter exposure | **not a dependency** | ClusterIP only, no ingress | chart `values.yaml:537-538` |
+
+**The DNS provider is undecided.** Four options, each viable:
+
+- **A wildcard `A` record** `*.<suffix>` → the node IP: one static record, needs a zone you control.
+- **`nip.io` / `sslip.io`**: zero setup, but the node IP becomes part of every hostname.
+- **dnsmasq on the node**: self-contained, but every client must be pointed at it as its resolver.
+- **The `dns.webathome.org/hostname` controller**: what runs today, and needs that controller.
+
+## Secrets
+
+The product consumes ordinary `secretKeyRef`s and Secret volumes **by name** and holds no
+OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to ESO.
+
+| Dependency | Category | Switch / seam | Where |
+| --- | --- | --- | --- |
+| A Secret holding all of `github-rw`, `kubeconfig`, `kubeconfig-dev-write`, `kubeconfig-prd-write` — missing any is `CatalogUnavailable` | Required | name from `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog` | `podcomposer.py:559-566`, `config.py:995` — the two-cluster key set is a *gap* |
+| The named Secrets the deployment supplies — bot token, the surface-① client tokens, the MCP auth token, the GitHub token, the step-ca provisioner password, the samba credential | Required (each with its feature) | by name | [secrets.md](../conventions/secrets.md) |
+| Per-client tokens `KUBECODER_CLIENT_TOKEN_<NAME>` | Optional | the only `optional: true` ref in the chart | `config.py:75,946` |
+| **ESO + OpenBao** | Pluggable, **seam: yes** — homelab-bound | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml:565-570` |
+
+## External services
+
+| Dependency | Category | Switch / seam | Where |
+| --- | --- | --- | --- |
+| An OCI registry the node can pull from | Required | all refs come from chart values | `config.py:347-359` |
+| **Telegram** — the bot is the only enrollment-approval UI | Required today | no `bot.enabled` key exists; a token-less boot and `replicas: 0` both work | `bot/src/kubecoder_bot/app.py:78` — *gap*: it should become optional |
+| MCP consumers of the adapter | Optional | bearer `KUBECODER_MCP_AUTH_TOKEN`; the adapter refuses to start without `KUBECODER_API_TOKEN` | `mcp-server/src/kubecoder_mcp/auth.py:22`, `main.py:32-34` |
+| **Microsoft dev-tunnel relay** — `code tunnel`, shared device login (D110) | Optional | `codeTunnel.enabled`, default **off** (D219) | `config.py:471`, `worker/internal/capability/codetunnel.go:558` |
+| **VS Code Remote-SSH** server download from Microsoft | Optional | `sshd.enabled` | `config.py:455` |
+| **step-ca** — signs each env's SSH host certificate; absent means clients fall back to TOFU | Optional, smallstep-specific | `sshd.stepCa` | `config.py:460`, `ssh_identity.py:155-159` |
+| **Headlamp** — the pod-log deep link | Optional | `headlampLogsUrl` | `config.py:511,670` |
+| Public registry egress — only for catalog services and the kaniko executor image | Optional | follows the catalog and `kaniko` block | chart `controllerConfig.services` / `kaniko` |
+| **GitHub** — repo enumeration over the API, HTTPS clones, a classic PAT | Required; Pluggable, seam: aspirational | `github.apiBaseUrl` retargets GHE; the PAT is embedded only for `https://github.com/` and other hosts are refused | `repos.py:59,74-158`, `config.py:344`, `gitclient.py:35,55,115` |
+| **Anthropic / Claude Code** — the agent itself | Required; Pluggable, seam: aspirational | none | `worker/internal/headless/process.go:66`; the credential is seeded by hand into the shared home |
+
+**Those last two rows are deliberately last.** Making the agent pluggable (an LLM seam) and making
+repo hosting generic git are aspirations with no prework and no plan; neither is part of the
+single-node k3s target, which still assumes Claude Code and still needs a GitHub PAT. The device
+login the tunnel drives is already provider-agnostic in code — only the stdout regex assumes
+GitHub's device URL (`worker/internal/capability/codetunnel.go:23`).
+
+## Requirements on operator-owned images
+
+KubeCoder states **requirements** on the dev container, the toolchain sidecars and the local-home
+image, and never asserts what they contain (D217). The list, with each conditional requirement
+marked by its switch, is [image-requirements.md](image-requirements.md).
+
+## Explicitly not dependencies
+
+None of these appears anywhere in the product, and adding one would be a design change rather than a
+configuration: **cert-manager**, **Argo CD** (D145 is pending and nothing is built), **a database**
+([no-database.md](../conventions/no-database.md)), **a Docker daemon**, the **`gh` CLI**,
+**Prometheus** or any metrics endpoint, **host Samba or NFS** (samba is a pod sidecar,
+[samba-work-share.md](samba-work-share.md)), a **GPU**, **`pods/exec`** (replaced by the exec socket,
+D125), and **OIDC**.
