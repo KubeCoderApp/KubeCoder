@@ -561,9 +561,7 @@ test('a row carries its icon, its hover and its resource identity', async () => 
     assert.strictEqual(row.iconPath?.id, 'vm-outline');
     assert.strictEqual(row.iconPath?.color?.id, 'disabledForeground');
     assert.strictEqual(row.resourceUri?.toString(), 'kubecoder-env:/env-a');
-    // `$(…)` in the card only renders under supportThemeIcons, and the header leads with one.
-    assert.strictEqual(row.tooltip?.supportThemeIcons, true);
-    assert.match(row.tooltip?.value ?? '', /^\$\(vm-outline\) \*\*Stopped\*\*/);
+    assert.match(row.tooltip?.value ?? '', /^\*\*Stopped\*\*/);
   } finally {
     await harness.close();
   }
@@ -589,6 +587,32 @@ test('a row keeps its identity across a state frame', async () => {
     const [row] = await items(harness);
     assert.strictEqual(row.id, 'env-a');
     assert.strictEqual(row.iconPath?.id, 'error');
+  } finally {
+    await harness.close();
+  }
+});
+
+// `supportThemeIcons` turns every `$(name)` in a hover's value into a glyph, and the value is
+// built out of wire text — a setup command's `$(date)` would reach the operator as `echo ` and a
+// calendar. Nothing in the card needs the flag, so the string does not carry it.
+test('the hover is not icon-bearing, so a command off the wire stays text', async () => {
+  const broken = snapshot('env-a', {
+    name: 'alpha',
+    setup: {
+      overall: 'failed',
+      steps: [{ name: 'deps', command: 'echo $(date)', status: 'running' }],
+    },
+  });
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: { items: [broken] } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    const [row] = await items(harness);
+
+    assert.strictEqual(row.tooltip?.supportThemeIcons, undefined);
+    assert.ok(row.tooltip?.value.includes('Setup running: `echo $(date)`'), row.tooltip?.value);
   } finally {
     await harness.close();
   }

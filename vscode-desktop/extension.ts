@@ -78,9 +78,10 @@ class FleetTree implements vscode.TreeDataProvider<Environment> {
     // Synthetic, and addressed by nothing: it is what P9's decoration provider keys the
     // attached-environment marker on (R15).
     item.resourceUri = vscode.Uri.parse(environmentResourceUri(environment));
-    // `supportThemeIcons` is what renders the `$(…)` glyphs the card's header and issue lines
-    // lead with. The card carries no `command:` link, so the string stays untrusted.
-    item.tooltip = new vscode.MarkdownString(environmentTooltip(environment), true);
+    // Plain markdown: the card carries no `command:` link, so the string stays untrusted, and it
+    // is not flagged `supportThemeIcons` — that flag would iconify the `$(…)` sequences wire
+    // text carries into the hover (env-row.ts), which no code span can escape.
+    item.tooltip = new vscode.MarkdownString(environmentTooltip(environment));
     return item;
   }
 

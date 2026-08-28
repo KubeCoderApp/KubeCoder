@@ -12,6 +12,12 @@
 // Headlamp is the third: the bot renders `logsUrl` only inside its setup-failed block, and here
 // it is a card fact of its own, rendered iff the snapshot carries the link (R14).
 //
+// The hover carries no `$(…)` glyph and the entry point does not flag it `supportThemeIcons`:
+// that flag iconifies every `$(name)` in the value, and the value is built out of wire text a
+// code span cannot escape — a backslash inside a code span is a backslash, so a setup command's
+// `echo $(date)` would reach the operator as `echo ` and a glyph. Severity and status are carried
+// by their words instead.
+//
 // `vscode`-free like the rest of lib/: the icon and its colour are ids the entry point turns into
 // a `ThemeIcon`/`ThemeColor`, and the hover is Markdown source it wraps in a `MarkdownString`.
 
@@ -52,11 +58,6 @@ const STATUS_ICONS: Record<EnvStatus, RowIcon> = {
   error: { icon: 'error', color: 'charts.red' },
 };
 
-const ISSUE_ICONS: Record<IssueSeverity, string> = {
-  error: 'error',
-  warning: 'warning',
-};
-
 const ISSUE_WORDS: Record<IssueSeverity, string> = {
   error: 'Error',
   warning: 'Warning',
@@ -84,7 +85,7 @@ const RECOVERY_WORD = 'Recovery mode';
 export function statusIcon(env: Environment): RowIcon {
   const warned = (env.issues || []).some((issue) => issue.severity === 'warning');
   if (env.status === 'running' && warned) {
-    return { icon: ISSUE_ICONS.warning, color: 'charts.yellow' };
+    return { icon: 'warning', color: 'charts.yellow' };
   }
   return STATUS_ICONS[env.status];
 }
@@ -148,17 +149,11 @@ function issueTime(value: string): string {
   );
 }
 
-// One issue, whole: the severity leads with its own icon and bold word, so an entry is scannable
-// at a glance. `detail` absent is normal (a title-only entry is valid) and `time` is set only for
-// an entry recorded when it happened — a warning re-derived on every read carries none.
+// One issue, whole: the severity leads in bold, so an entry is scannable at a glance. `detail`
+// absent is normal (a title-only entry is valid) and `time` is set only for an entry recorded
+// when it happened — a warning re-derived on every read carries none.
 function issueLine(issue: EnvIssue): string {
-  let line =
-    '$(' +
-    ISSUE_ICONS[issue.severity] +
-    ') **' +
-    ISSUE_WORDS[issue.severity] +
-    ':** ' +
-    escapeMarkdown(issue.title);
+  let line = '**' + ISSUE_WORDS[issue.severity] + ':** ' + escapeMarkdown(issue.title);
   if (issue.detail) {
     line += ' — ' + escapeMarkdown(issue.detail);
   }
@@ -247,8 +242,7 @@ const HARD_BREAK = '  \n';
 // The whole hover, in the card's order: the status header, the label, the meta line, the issues
 // channel, the setup section, the port links, the samba share and the Headlamp link.
 export function environmentTooltip(env: Environment): string {
-  const icon = statusIcon(env);
-  let header = '$(' + icon.icon + ') **' + STATUS_WORDS[env.status] + '**';
+  let header = '**' + STATUS_WORDS[env.status] + '**';
   if (env.mode === 'recovery') {
     header += ' · **' + RECOVERY_WORD + '**';
   }

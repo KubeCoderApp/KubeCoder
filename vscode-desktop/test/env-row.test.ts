@@ -90,9 +90,9 @@ test('a row addresses itself under the extension scheme', () => {
 
 // --- the header ---------------------------------------------------------------------------
 
-test('the header leads with the row icon and the status word', () => {
-  assert.strictEqual(lines(environment({ status: 'starting' }))[0], '$(play-circle) **Starting…**');
-  assert.strictEqual(lines(environment({ status: 'stopped' }))[0], '$(vm-outline) **Stopped**');
+test('the header leads with the status word', () => {
+  assert.strictEqual(lines(environment({ status: 'starting' }))[0], '**Starting…**');
+  assert.strictEqual(lines(environment({ status: 'stopped' }))[0], '**Stopped**');
 });
 
 test('recovery mode and the status reason ride the header', () => {
@@ -100,7 +100,7 @@ test('recovery mode and the status reason ride the header', () => {
 
   assert.strictEqual(
     lines(env)[0],
-    '$(vm-running) **Running** · **Recovery mode** — config rejected'
+    '**Running** · **Recovery mode** — config rejected'
   );
 });
 
@@ -124,7 +124,7 @@ test('the meta line carries the ref only when the snapshot has one', () => {
 
 // --- the issues channel -------------------------------------------------------------------
 
-test('an issue leads with its severity icon and word, and carries its detail and time', () => {
+test('an issue leads with its severity word, and carries its detail and time', () => {
   const env = environment({
     issues: [
       {
@@ -138,8 +138,8 @@ test('an issue leads with its severity icon and word, and carries its detail and
   });
 
   assert.deepStrictEqual(lines(env).slice(4), [
-    '$(error) **Error:** the pod is gone — evicted by the kubelet (2026-08-27 14:05 UTC)',
-    '$(warning) **Warning:** dead weight',
+    '**Error:** the pod is gone — evicted by the kubelet (2026-08-27 14:05 UTC)',
+    '**Warning:** dead weight',
   ]);
 });
 
@@ -355,8 +355,8 @@ test('nothing is clamped', () => {
   });
 
   const rendered = lines(env);
-  assert.strictEqual(rendered[0], '$(vm-running) **Running** — ' + reason);
-  assert.strictEqual(rendered[4], '$(error) **Error:** ' + title + ' — ' + detail);
+  assert.strictEqual(rendered[0], '**Running** — ' + reason);
+  assert.strictEqual(rendered[4], '**Error:** ' + title + ' — ' + detail);
   assert.deepStrictEqual(rendered.slice(5), [
     'Setup failed:',
     '• `' + command + '`',
@@ -372,5 +372,54 @@ test('operator-facing prose is escaped rather than read as markup', () => {
     '**\\_alpha\\_ \\*two\\***',
     'kubecoder\\-a1b2c3',
     'pvginkel/Kube\\_Coder · default',
+  ]);
+});
+
+// --- the hover is text, not glyphs --------------------------------------------------------
+
+// The hover is not handed to the host as an icon-bearing string (`supportThemeIcons`,
+// extension.ts), and it cannot be: that flag iconifies every `$(name)` in the value, and the
+// value carries wire text. A setup command's `$(date)` has no escape inside a code span — a
+// backslash there is a backslash — so the only guard is that the string is never flagged, and
+// that holds only while the card emits no `$(…)` of its own.
+test('the card emits no theme-icon syntax of its own', () => {
+  const env = environment({
+    status: 'starting',
+    mode: 'recovery',
+    statusReason: 'still pulling',
+    issues: [
+      { severity: 'error', title: 'the pod is gone', detail: 'evicted' },
+      { severity: 'warning', title: 'dead weight' },
+    ],
+    setup: {
+      overall: 'failed',
+      steps: [{ name: 'deps', command: 'npm ci', status: 'failed', outputTail: 'ERR!' }],
+    },
+    logsUrl: 'https://kubecoder.home/logs/kubecoder-a1b2c3',
+  });
+
+  assert.ok(!environmentTooltip(env).includes('$('), environmentTooltip(env));
+});
+
+// Shell substitution is the ordinary form of a setup command, and `date` is codicon-shaped: under
+// an icon-bearing hover the operator would be shown `echo ` and a glyph, with the substitution
+// gone from the text of the command they are reading to find out why the env is broken.
+test('a shell substitution off the wire survives the hover as its own text', () => {
+  const env = environment({
+    setup: {
+      overall: 'failed',
+      steps: [
+        { name: 'deps', command: 'echo $(date)', status: 'failed', outputTail: 'in $(pwd)' },
+      ],
+    },
+    statusReason: 'boom $(error) here',
+  });
+
+  const rendered = lines(env);
+  assert.strictEqual(rendered[0], '**Running** — boom $\\(error\\) here');
+  assert.deepStrictEqual(rendered.slice(4), [
+    'Setup failed:',
+    '• `echo $(date)`',
+    '```\nin $(pwd)\n```',
   ]);
 });
