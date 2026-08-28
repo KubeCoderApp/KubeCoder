@@ -17,18 +17,34 @@ import {
   KILL_ENVIRONMENT_COMMAND_ID,
   NOTICE_ROW_CONTEXT,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+  OPEN_ENVIRONMENT_SSH_COMMAND_ID,
+  OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
+  OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
+  OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
   RENAME_ENVIRONMENT_COMMAND_ID,
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
   SESSION_ROW_CONTEXT,
+  SHOW_SSH_ACTIONS_SETTING,
+  SHOW_TUNNEL_ACTIONS_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   VIEW_CONTAINER_ID,
   environmentRowWhen,
 } from '../lib/views';
-import { environmentContextValue } from '../lib/env-actions';
+import {
+  SSH_OPEN_NEW_TOKEN,
+  SSH_OPEN_TOKEN,
+  TUNNEL_OPEN_NEW_TOKEN,
+  TUNNEL_OPEN_TOKEN,
+  environmentContextValue,
+} from '../lib/env-actions';
+import type { OpenActions } from '../lib/env-actions';
 import type { EnvStatus, Environment } from '../contracts/contracts';
+
+// Both visibility settings on and this window attached to nothing — the out-of-the-box install.
+const OPEN_ON: OpenActions = { ssh: true, tunnel: true };
 
 // What these assertions read off each manifest. Only the members compared below are named: a
 // manifest carries more, and naming what is not read would invite an assertion that drifts.
@@ -104,8 +120,17 @@ const inPod: InPodManifest = require('../../../vscode-extension/package.json');
 
 const PROJECT_DIR = path.resolve(__dirname, '../..');
 
+// The four open verbs, in the order the row carries them (R23: SSH pair first).
+const OPEN_VERBS = [
+  OPEN_ENVIRONMENT_SSH_COMMAND_ID,
+  OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
+  OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
+  OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
+];
+
 // R16's row verbs, in the order the manifest contributes them. None is reachable from the palette.
 const ROW_VERBS = [
+  ...OPEN_VERBS,
   START_ENVIRONMENT_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
@@ -194,6 +219,7 @@ test('contributes the create verb, the credential commands and the row verbs', (
       CREATE_ENVIRONMENT_COMMAND_ID,
       ENTER_CREDENTIAL_COMMAND_ID,
       CLEAR_CREDENTIAL_COMMAND_ID,
+      ...OPEN_VERBS,
       START_ENVIRONMENT_COMMAND_ID,
       RETRY_ENVIRONMENT_COMMAND_ID,
       STOP_ENVIRONMENT_COMMAND_ID,
@@ -316,6 +342,22 @@ test('contributes the controller URL as an application-scoped setting', () => {
   assert.strictEqual(setting.scope, 'application');
 });
 
+// R19: two settings, both defaulting ON, so an untouched install shows exactly what the deployment
+// composes. They live in the section this extension reads (P3's), not the in-pod extension's
+// `kubecoder.` one, and they are `application`-scoped for the same reason the controller URL is —
+// one fleet panel, identical in every window.
+test('contributes the two open-action settings, both defaulting on', () => {
+  for (const key of [SHOW_SSH_ACTIONS_SETTING, SHOW_TUNNEL_ACTIONS_SETTING]) {
+    const id = CONFIG_SECTION + '.' + key;
+    const setting = manifest.contributes.configuration.properties[id];
+
+    assert.ok(setting !== undefined, id + ' is not contributed');
+    assert.strictEqual(setting.type, 'boolean');
+    assert.strictEqual(setting.default, true, id + ' does not default on');
+    assert.strictEqual(setting.scope, 'application');
+  }
+});
+
 // R16: what an environment row offers, and where. `inline` is the row's own strip of buttons and
 // every other group is the `…` overflow, so the group name is the whole of the visible/overflow
 // split — Start, Stop, Kill and Retry are inline and Restart, Reset, Delete and Rename are not.
@@ -325,6 +367,26 @@ test('contributes the controller URL as an application-scoped setting', () => {
 // create-session, 8 the Samba folder. A gap is a reservation, not an omission.
 test('an environment row carries the lifecycle slot inline and the rest in the overflow', () => {
   assert.deepStrictEqual(manifest.contributes.menus['view/item/context'], [
+    {
+      command: OPEN_ENVIRONMENT_SSH_COMMAND_ID,
+      when: environmentRowWhen(SSH_OPEN_TOKEN),
+      group: 'inline@1',
+    },
+    {
+      command: OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
+      when: environmentRowWhen(SSH_OPEN_NEW_TOKEN),
+      group: 'inline@2',
+    },
+    {
+      command: OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
+      when: environmentRowWhen(TUNNEL_OPEN_TOKEN),
+      group: 'inline@3',
+    },
+    {
+      command: OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
+      when: environmentRowWhen(TUNNEL_OPEN_NEW_TOKEN),
+      group: 'inline@4',
+    },
     {
       command: START_ENVIRONMENT_COMMAND_ID,
       when: environmentRowWhen('start'),
@@ -460,7 +522,7 @@ test('the manifest matches a row value into the button set that status calls for
   ];
 
   for (const row of rows) {
-    const contextValue = environmentContextValue(environment({ status: row.status }));
+    const contextValue = environmentContextValue(environment({ status: row.status }), OPEN_ON);
     assert.deepStrictEqual(
       buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue),
       [...row.slot, ...OVERFLOW],
@@ -469,11 +531,80 @@ test('the manifest matches a row value into the button set that status calls for
   }
 });
 
+// R17/R18/R19/R22, matched by the host rather than compared to itself: the same table
+// attachments/row-actions.md states, run through the manifest's own raw clauses against the value
+// a row really emits. A pair is present iff the deployment composes that transport AND its setting
+// is on; the attached row loses one arrow and nothing else.
+test('the manifest matches the open pairs the deployment and the settings allow', () => {
+  const running = environment({ status: 'running' });
+  const composing = (sshd: boolean, codeTunnel: boolean): Environment => ({
+    ...running,
+    capabilities: {
+      ...running.capabilities,
+      sshd: { enabled: sshd },
+      codeTunnel: { enabled: codeTunnel },
+    },
+  });
+  const tail = [STOP_ENVIRONMENT_COMMAND_ID, OPEN_ENVIRONMENT_FILES_COMMAND_ID, ...OVERFLOW];
+  const [sshHere, sshNew, tunnelHere, tunnelNew] = OPEN_VERBS;
+
+  const cases: Array<{ name: string; env: Environment; open: OpenActions; buttons: string[] }> = [
+    { name: 'neither composed', env: composing(false, false), open: OPEN_ON, buttons: [] },
+    { name: 'sshd alone', env: composing(true, false), open: OPEN_ON, buttons: [sshHere, sshNew] },
+    {
+      name: 'tunnel alone',
+      env: composing(false, true),
+      open: OPEN_ON,
+      buttons: [tunnelHere, tunnelNew],
+    },
+    {
+      name: 'both composed',
+      env: composing(true, true),
+      open: OPEN_ON,
+      buttons: [sshHere, sshNew, tunnelHere, tunnelNew],
+    },
+    {
+      name: 'both composed, the SSH setting off',
+      env: composing(true, true),
+      open: { ssh: false, tunnel: true },
+      buttons: [tunnelHere, tunnelNew],
+    },
+    {
+      name: 'both composed, the tunnel setting off',
+      env: composing(true, true),
+      open: { ssh: true, tunnel: false },
+      buttons: [sshHere, sshNew],
+    },
+    {
+      name: 'attached over SSH',
+      env: composing(true, true),
+      open: { ...OPEN_ON, attachedOver: 'ssh' },
+      buttons: [sshNew, tunnelHere, tunnelNew],
+    },
+    {
+      name: 'attached over the tunnel',
+      env: composing(true, true),
+      open: { ...OPEN_ON, attachedOver: 'tunnel' },
+      buttons: [sshHere, sshNew, tunnelNew],
+    },
+  ];
+
+  for (const row of cases) {
+    const contextValue = environmentContextValue(row.env, row.open);
+    assert.deepStrictEqual(
+      buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue),
+      [...row.buttons, ...tail],
+      row.name + ' carries the wrong buttons for ' + JSON.stringify(contextValue)
+    );
+  }
+});
+
 // The Samba folder is the one button off the status: it rides the share's three gates, so a
 // running environment whose deployment composes no Samba loses it and keeps the rest.
 test('a row with no share is matched by every clause but the Samba one', () => {
   const contextValue = environmentContextValue(
-    environment({ capabilities: { ...environment().capabilities, samba: { enabled: false } } })
+    environment({ capabilities: { ...environment().capabilities, samba: { enabled: false } } }),
+    OPEN_ON
   );
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue), [
     STOP_ENVIRONMENT_COMMAND_ID,
@@ -489,6 +620,16 @@ test('no clause matches a token inside a longer word', () => {
     buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' restart'),
     OVERFLOW
   );
+  // The open tokens are camelCase pairs sharing a prefix, so each has to match itself alone: a
+  // row offering only the new-window half must not draw the arrow.
+  assert.deepStrictEqual(
+    buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' ' + SSH_OPEN_NEW_TOKEN),
+    [OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID, ...OVERFLOW]
+  );
+  assert.deepStrictEqual(
+    buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' ' + TUNNEL_OPEN_NEW_TOKEN),
+    [OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID, ...OVERFLOW]
+  );
 });
 
 // The other two row kinds and the other view. An environment's buttons may reach neither the
@@ -496,5 +637,8 @@ test('no clause matches a token inside a longer word', () => {
 test('no environment button reaches another row kind or the capacity view', () => {
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, SESSION_ROW_CONTEXT), []);
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, NOTICE_ROW_CONTEXT), []);
-  assert.deepStrictEqual(buttonsOn(CAPACITY_VIEW_ID, environmentContextValue(environment())), []);
+  assert.deepStrictEqual(
+    buttonsOn(CAPACITY_VIEW_ID, environmentContextValue(environment(), OPEN_ON)),
+    []
+  );
 });

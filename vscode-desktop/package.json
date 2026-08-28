@@ -77,6 +77,30 @@
         "title": "KubeCoder: Clear Credential"
       },
       {
+        "command": "kubecoderDesktop.openEnvironmentOverSsh",
+        "title": "Open over SSH",
+        "category": "KubeCoder",
+        "icon": "$(arrow-right)"
+      },
+      {
+        "command": "kubecoderDesktop.openEnvironmentOverSshInNewWindow",
+        "title": "Open over SSH in a New Window",
+        "category": "KubeCoder",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "kubecoderDesktop.openEnvironmentOverTunnel",
+        "title": "Open over the Tunnel",
+        "category": "KubeCoder",
+        "icon": "$(arrow-right)"
+      },
+      {
+        "command": "kubecoderDesktop.openEnvironmentOverTunnelInNewWindow",
+        "title": "Open over the Tunnel in a New Window",
+        "category": "KubeCoder",
+        "icon": "$(empty-window)"
+      },
+      {
         "command": "kubecoderDesktop.startEnvironment",
         "title": "Start Environment",
         "category": "KubeCoder",
@@ -145,6 +169,22 @@
           "when": "kubecoderDesktop.credentialState != none"
         },
         {
+          "command": "kubecoderDesktop.openEnvironmentOverSsh",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.openEnvironmentOverSshInNewWindow",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.openEnvironmentOverTunnel",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.openEnvironmentOverTunnelInNewWindow",
+          "when": "false"
+        },
+        {
           "command": "kubecoderDesktop.startEnvironment",
           "when": "false"
         },
@@ -182,6 +222,26 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "kubecoderDesktop.openEnvironmentOverSsh",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bsshHere\\b/",
+          "group": "inline@1"
+        },
+        {
+          "command": "kubecoderDesktop.openEnvironmentOverSshInNewWindow",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bsshNew\\b/",
+          "group": "inline@2"
+        },
+        {
+          "command": "kubecoderDesktop.openEnvironmentOverTunnel",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\btunnelHere\\b/",
+          "group": "inline@3"
+        },
+        {
+          "command": "kubecoderDesktop.openEnvironmentOverTunnelInNewWindow",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\btunnelNew\\b/",
+          "group": "inline@4"
+        },
         {
           "command": "kubecoderDesktop.startEnvironment",
           "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bstart\\b/",
@@ -236,7 +296,19 @@
           "type": "string",
           "default": "https://kubecoder.home",
           "scope": "application",
-          "markdownDescription": "The KubeCoder controller this window talks to \u2014 the origin its REST API and its state stream are served on, scheme included. One controller, one fleet: this is a user setting and has no per-window override."
+          "markdownDescription": "The KubeCoder controller this window talks to — the origin its REST API and its state stream are served on, scheme included. One controller, one fleet: this is a user setting and has no per-window override."
+        },
+        "kubecoderDesktop.showSshActions": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Show the buttons that open an environment over SSH — one to open it in this window, one to open it in a new one. They appear only where the deployment composes an sshd; turning this off hides them everywhere."
+        },
+        "kubecoderDesktop.showTunnelActions": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Show the buttons that open an environment over its VS Code tunnel — one to open it in this window, one to open it in a new one. They appear only where the deployment composes a tunnel; turning this off hides them everywhere."
         }
       }
     }

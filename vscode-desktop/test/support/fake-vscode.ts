@@ -117,8 +117,23 @@ export interface FakeHost {
   // unscripted call answers true — the desktop took it.
   openedExternally: string[];
   openExternalAnswers: boolean[];
+  // Every `vscode.openFolder` the extension executed: the URI it composed and the flag that says
+  // which window it asked for. What a real host then does with either is not reachable from here.
+  openedFolders: Array<{ uri: string; forceNewWindow: boolean }>;
+  // The file-decoration providers the extension registered. A row's badge is read by calling one
+  // with the row's own `resourceUri`, which is what the workbench does.
+  decorationProviders: RecordedDecorationProvider[];
+  // The window's one workspace folder authority, as `workspace.workspaceFolders[0].uri.authority`
+  // reports it. Undefined is a window with no folder open, which is not attached to anything.
+  workspaceAuthority?: string;
   // Settings by their full id (`<section>.<key>`), the way the manifest declares them.
   settings: Map<string, unknown>;
+  // Whoever subscribed to `onDidChangeConfiguration`. The extension is the only subscriber; the
+  // list is what `changeSetting` fires.
+  configurationListeners: ConfigurationListener[];
+  // Writes a setting and fires `onDidChangeConfiguration` the way the host does when the operator
+  // edits one.
+  changeSetting(id: string, value: unknown): void;
   // The window's secret storage, as it stands. Asserting on this is asserting on what the
   // extension put in front of the host, which is the whole of what it stores.
   secrets: Map<string, string>;
@@ -143,8 +158,27 @@ export interface FakeExtensionContext {
   secrets: FakeSecretStorage;
 }
 
+// A subscriber to `onDidChangeConfiguration`. `affectsConfiguration` answers the real one's
+// question — is the key that moved inside the section asked about — so an exact id and the
+// section above it both answer true.
+export type ConfigurationListener = (event: {
+  affectsConfiguration(section: string): boolean;
+}) => void;
+
+// One `registerFileDecorationProvider` call. The provider is kept so a test can ask it for a
+// row's decoration the way the workbench does, and the event it fires is subscribed to here so a
+// test can count the re-decorations it asked for.
+export interface RecordedDecorationProvider {
+  provider: vscode.FileDecorationProvider;
+  // Every `onDidChangeFileDecorations` fire, by the URI strings it named.
+  refreshes: string[][];
+  disposals: number;
+}
+
 export interface FakeHostSeed {
   secrets?: Record<string, string>;
+  // The window's remote authority, as its first workspace folder carries it.
+  workspaceAuthority?: string;
   // Leaves the `secrets.get` gate closed, so activation's read stays in flight until
   // `releaseSecretRead`.
   holdSecretRead?: boolean;
@@ -181,7 +215,20 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
     errors: [],
     openedExternally: [],
     openExternalAnswers: seed && seed.openExternalAnswers ? seed.openExternalAnswers.slice() : [],
+    openedFolders: [],
+    decorationProviders: [],
+    workspaceAuthority: seed && seed.workspaceAuthority,
     settings: new Map(Object.entries((seed && seed.settings) || {})),
+    configurationListeners: [],
+    changeSetting(id: string, value: unknown): void {
+      this.settings.set(id, value);
+      for (const listener of [...this.configurationListeners]) {
+        listener({
+          affectsConfiguration: (section: string): boolean =>
+            id === section || id.startsWith(section + '.'),
+        });
+      }
+    },
     secrets: new Map(Object.entries((seed && seed.secrets) || {})),
     secretRead,
     releaseSecretRead: open,
@@ -339,17 +386,32 @@ export class FakeMarkdownString {
   ) {}
 }
 
-// A row's `resourceUri`. The extension parses one string and hands it straight to the host, so
-// the fake keeps that string — an assertion reads back exactly what the row addressed.
+// A URI, decomposed the way the real one is: the extension both PARSES one (a row's
+// `resourceUri`, a Samba share) and COMPOSES one out of parts (the remote folder an open button
+// hands to `vscode.openFolder`), and the decoration provider then reads `scheme` and `path` back
+// off it. Nothing here percent-encodes — what an assertion reads is the string the extension
+// addressed, which is the whole of what a recorder can say.
 export class FakeUri {
-  constructor(readonly value: string) {}
+  constructor(
+    readonly scheme: string,
+    readonly authority: string,
+    readonly path: string
+  ) {}
 
   static parse(value: string): FakeUri {
-    return new FakeUri(value);
+    const parsed = /^([^:]+):(?:\/\/([^/]*))?(\/.*)?$/.exec(value);
+    if (parsed === null) {
+      throw new Error('not a URI: ' + value);
+    }
+    return new FakeUri(parsed[1], parsed[2] || '', parsed[3] || '');
+  }
+
+  static from(components: { scheme: string; authority?: string; path?: string }): FakeUri {
+    return new FakeUri(components.scheme, components.authority || '', components.path || '');
   }
 
   toString(): string {
-    return this.value;
+    return this.scheme + ':' + (this.authority === '' ? '' : '//' + this.authority) + this.path;
   }
 }
 
@@ -370,6 +432,26 @@ export class FakeTreeItem {
   contextValue?: string;
 
   constructor(readonly label: string) {}
+}
+
+// A row's decoration, as the workbench reads one: the registered provider, called with the row's
+// own `resourceUri`. The real signature carries a cancellation token this provider never reads, and
+// the recorder has none to hand it.
+export function decorationFor(
+  host: FakeHost,
+  resourceUri: string
+): vscode.FileDecoration | undefined {
+  const registered = host.decorationProviders[0];
+  if (registered === undefined) {
+    return undefined;
+  }
+  // Two casts, and the seam is what they cost: the recorder's URI is a subset of the real one, and
+  // this provider reads neither the cancellation token nor a member FakeUri does not carry.
+  const uri = FakeUri.parse(resourceUri) as unknown as vscode.Uri;
+  const token = undefined as unknown as vscode.CancellationToken;
+  return registered.provider.provideFileDecoration(uri, token) as
+    | vscode.FileDecoration
+    | undefined;
 }
 
 // A row's hover read as Markdown. A row builds one of two hovers — a MarkdownString over wire
@@ -442,6 +524,24 @@ export function createFakeVscode(host: FakeHost): unknown {
         host.errors.push(message);
         return Promise.resolve(undefined);
       },
+      // R15's marker. The workbench calls a provider for every resource it renders; the recorder
+      // keeps the provider so a test can ask it about one row, and subscribes to its change event
+      // so a re-decoration the extension asked for is a recorded fact.
+      registerFileDecorationProvider(provider: vscode.FileDecorationProvider): { dispose(): void } {
+        const recorded: RecordedDecorationProvider = { provider, refreshes: [], disposals: 0 };
+        if (provider.onDidChangeFileDecorations !== undefined) {
+          provider.onDidChangeFileDecorations((changed) => {
+            const uris = changed === undefined ? [] : Array.isArray(changed) ? changed : [changed];
+            recorded.refreshes.push(uris.map((uri) => uri.toString()));
+          });
+        }
+        host.decorationProviders.push(recorded);
+        return {
+          dispose(): void {
+            recorded.disposals += 1;
+          },
+        };
+      },
       createStatusBarItem(
         id: string,
         alignment: number,
@@ -501,11 +601,20 @@ export function createFakeVscode(host: FakeHost): unknown {
           },
         };
       },
-      // `setContext` is the only workbench command this extension executes, and the only one
-      // recorded. Anything else reaching here answers undefined and is not.
+      // Two workbench commands this extension executes, each recorded on its own channel:
+      // `setContext` publishes the key the manifest's `when` clauses read, and `vscode.openFolder`
+      // is the open verbs' whole mechanism. Anything else reaching here answers undefined and is
+      // recorded nowhere.
       executeCommand(command: string, ...args: unknown[]): Promise<undefined> {
         if (command === 'setContext') {
           host.contexts.push({ key: args[0] as string, value: args[1] });
+        }
+        if (command === 'vscode.openFolder') {
+          const options = args[1] as { forceNewWindow?: boolean } | undefined;
+          host.openedFolders.push({
+            uri: (args[0] as FakeUri).toString(),
+            forceNewWindow: options !== undefined && options.forceNewWindow === true,
+          });
         }
         return Promise.resolve(undefined);
       },
@@ -515,6 +624,24 @@ export function createFakeVscode(host: FakeHost): unknown {
         return {
           get(key: string): unknown {
             return host.settings.get(section + '.' + key);
+          },
+        };
+      },
+      // The window's folders. A UI extension reads the authority off the first one, which is what
+      // says which environment this window is attached to; `undefined` is a window with none open.
+      get workspaceFolders(): Array<{ uri: FakeUri }> | undefined {
+        return host.workspaceAuthority === undefined
+          ? undefined
+          : [{ uri: new FakeUri('vscode-remote', host.workspaceAuthority, '/work/project') }];
+      },
+      onDidChangeConfiguration(listener: ConfigurationListener): { dispose(): void } {
+        host.configurationListeners.push(listener);
+        return {
+          dispose(): void {
+            const index = host.configurationListeners.indexOf(listener);
+            if (index !== -1) {
+              host.configurationListeners.splice(index, 1);
+            }
           },
         };
       },

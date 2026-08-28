@@ -75,10 +75,12 @@ export interface FakeStream {
   holding(): number;
 }
 
-// One route's scripted answer.
+// One route's scripted answer. `headers` is what the two `open` redirects are scripted with: the
+// client reads their `Location` and never follows it, so the header IS the answer.
 export interface FakeAnswer {
   status: number;
   body: unknown;
+  headers?: Record<string, string>;
 }
 
 // The controller as one test owns it: what it saw, and what it answers next. A test rewrites
@@ -108,6 +110,9 @@ export interface HarnessOptions {
   warningAnswers?: Array<string | undefined>;
   // What the desktop answers each `env.openExternal`, in order. Absent, it takes them.
   openExternalAnswers?: boolean[];
+  // The window's remote authority, as its first workspace folder carries it. Absent, the window
+  // has no folder open and is attached to nothing.
+  workspaceAuthority?: string;
   controller?: FakeAnswer;
   // Per-path answers, by the path the client asks for. Anything unlisted falls to `controller`.
   routes?: Record<string, FakeAnswer>;
@@ -253,6 +258,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
       const ok = answer.status >= 200 && answer.status < 300;
       res.writeHead(answer.status, {
         'content-type': ok ? 'application/json' : 'application/problem+json',
+        ...((answer as FakeAnswer).headers || {}),
       });
       const body = answer.body;
       res.end(typeof body === 'string' ? body : JSON.stringify(body));
@@ -272,6 +278,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     messageAnswers: options && options.messageAnswers,
     warningAnswers: options && options.warningAnswers,
     openExternalAnswers: options && options.openExternalAnswers,
+    workspaceAuthority: options && options.workspaceAuthority,
   });
   const context = createContext(host);
   const extension = loadExtension({ vscode: createFakeVscode(host) });

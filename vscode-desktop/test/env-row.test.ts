@@ -79,12 +79,12 @@ test('only a warning displaces a running icon, and only on a running env', () =>
 
 test('a row addresses itself under the extension scheme', () => {
   assert.strictEqual(
-    environmentResourceUri(environment()),
+    environmentResourceUri(environment().envId),
     ENV_ROW_SCHEME + ':/kubecoder-a1b2c3'
   );
   assert.notStrictEqual(
-    environmentResourceUri(environment({ envId: 'other-000000' })),
-    environmentResourceUri(environment())
+    environmentResourceUri('other-000000'),
+    environmentResourceUri(environment().envId)
   );
 });
 

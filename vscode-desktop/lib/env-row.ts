@@ -34,15 +34,16 @@ import { HARD_BREAK, codeBlock, codeSpan, escapeMarkdown, linkTarget } from './r
 import type { RowIcon } from './rows';
 
 // The scheme of a row's synthetic `resourceUri`. It addresses no file and nothing opens it: it
-// exists so P9's FileDecorationProvider has a resource to key the attached-environment marker on,
+// exists so the FileDecorationProvider has a resource to key the attached-environment marker on,
 // the mechanism git tints Explorer rows with (R15). A provider is called for every resource in
 // the workbench, so the scheme is what tells this extension's rows from everything else's.
 export const ENV_ROW_SCHEME = 'kubecoder-env';
 
 // Env-ids are DNS-label-safe (D027, controller/src/kubecoder_controller/naming.py), so the id
-// needs no escaping to sit in a URI path.
-export function environmentResourceUri(env: Environment): string {
-  return ENV_ROW_SCHEME + ':/' + env.envId;
+// needs no escaping to sit in a URI path — and the decoration provider recovers it by taking the
+// leading slash back off.
+export function environmentResourceUri(envId: string): string {
+  return ENV_ROW_SCHEME + ':/' + envId;
 }
 
 const STATUS_ICONS: Record<EnvStatus, RowIcon> = {

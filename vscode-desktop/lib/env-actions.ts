@@ -19,6 +19,7 @@
 // `vscode`-free like the rest of lib/.
 
 import type { EnvStatus, Environment } from '../contracts/contracts';
+import type { OpenTransport } from './open';
 import { ENVIRONMENT_ROW_CONTEXT } from './views';
 
 // The four verbs the one slot carries.
@@ -30,6 +31,54 @@ export type ConfirmedVerb = 'kill' | 'restart' | 'reset' | 'delete';
 
 // The token a row carries when the Samba folder button is on it.
 export const SAMBA_TOKEN = 'samba';
+
+// The four tokens the open pairs ride on: per transport, the arrow that opens the environment in
+// THIS window and the window-with-plus that opens it in a new one. Word characters throughout, so
+// views.ts's `\b` boundaries match a whole token and never a piece of a longer one.
+export const SSH_OPEN_TOKEN = 'sshHere';
+export const SSH_OPEN_NEW_TOKEN = 'sshNew';
+export const TUNNEL_OPEN_TOKEN = 'tunnelHere';
+export const TUNNEL_OPEN_NEW_TOKEN = 'tunnelNew';
+
+// What a row may offer beyond its status: R19's two visibility settings as they stand, and the
+// transport this window is attached to THIS environment over (R22), where it is attached to it at
+// all.
+export interface OpenActions {
+  ssh: boolean;
+  tunnel: boolean;
+  attachedOver?: OpenTransport;
+}
+
+// Which open buttons a row carries. A pair is present iff the deployment COMPOSES that transport —
+// `capabilities.sshd.enabled` and `capabilities.codeTunnel.enabled` mirror the controller's own
+// config, so they are identical on every environment in a snapshot and a pair appears and
+// disappears fleet-wide — and iff its setting is on. Its absence is silent: no disabled ghost
+// button, no explanatory row.
+//
+// The arrow alone comes off where this window is already attached to this environment over that
+// same transport, since opening the folder it already holds is a no-op. The OTHER transport's
+// arrow stays: it re-opens on a different authority and is not one.
+//
+// Transport LIVENESS gates nothing here. `sshd.state` and `codeTunnel.state` are what the buttons
+// act on — a down sshd gives a press that says so, a tunnel that is not `active` gives a press
+// that starts one — because hiding a button on a transport that is merely down would make the row
+// flicker as environments come and go.
+export function openTokens(env: Environment, open: OpenActions): string[] {
+  const tokens: string[] = [];
+  if (open.ssh && env.capabilities.sshd.enabled) {
+    if (open.attachedOver !== 'ssh') {
+      tokens.push(SSH_OPEN_TOKEN);
+    }
+    tokens.push(SSH_OPEN_NEW_TOKEN);
+  }
+  if (open.tunnel && env.capabilities.codeTunnel.enabled) {
+    if (open.attachedOver !== 'tunnel') {
+      tokens.push(TUNNEL_OPEN_TOKEN);
+    }
+    tokens.push(TUNNEL_OPEN_NEW_TOKEN);
+  }
+  return tokens;
+}
 
 // The slot's contents per status. Every state but `deleting` offers something: `deleting` is on
 // its way out and the slot renders inert rather than moving. The transitional states offer Kill —
@@ -81,8 +130,12 @@ export function sambaUri(env: Environment, platform: string): string | undefined
 // The row's `contextValue`: the kind marker every environment row carries, then one token per
 // verb the row offers. The host matches it against the `when` clauses views.ts builds, so a token
 // that is absent takes its button off the row — silently, with no disabled ghost button.
-export function environmentContextValue(env: Environment): string {
-  const tokens: string[] = [ENVIRONMENT_ROW_CONTEXT, ...lifecycleSlot(env.status)];
+export function environmentContextValue(env: Environment, open: OpenActions): string {
+  const tokens: string[] = [
+    ENVIRONMENT_ROW_CONTEXT,
+    ...openTokens(env, open),
+    ...lifecycleSlot(env.status),
+  ];
   if (sambaHost(env) !== undefined) {
     tokens.push(SAMBA_TOKEN);
   }

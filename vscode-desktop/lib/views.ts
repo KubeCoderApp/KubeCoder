@@ -25,11 +25,18 @@ export const CLEAR_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'clearCredential';
 // asked for it — and a palette entry beside it.
 export const CREATE_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'createEnvironment';
 
-// The settings section and the one key in it: the controller this window talks to. One
-// controller, one fleet (R4) — no per-window override, which is what the manifest's
-// `application` scope on the key states.
+// The settings section and the keys in it. The controller this window talks to: one controller,
+// one fleet (R4) — no per-window override, which is what the manifest's `application` scope on the
+// key states.
 export const CONFIG_SECTION = 'kubecoderDesktop';
 export const CONTROLLER_URL_SETTING = 'controllerUrl';
+
+// R19's two visibility gates, both defaulting on. They gate VISIBILITY only, and intersect with
+// the deployment-wide capability flag — a pair shows iff the deployment composes that transport
+// and its setting is on, so an untouched install shows exactly what is configured. Neither reaches
+// transport liveness, which is what the buttons act on rather than what hides them.
+export const SHOW_SSH_ACTIONS_SETTING = 'showSshActions';
+export const SHOW_TUNNEL_ACTIONS_SETTING = 'showTunnelActions';
 
 // The context key the environment view's welcome contents are gated on. Its values are
 // lib/credential.ts's CredentialState, published with `setContext` on every change; a view
@@ -43,6 +50,17 @@ export const CREDENTIAL_STATE_CONTEXT_KEY = 'kubecoderDesktop.credentialState';
 //
 // Start and Retry are two commands over ONE route: the controller has no retry, the bot's Retry
 // posts `start`, and the label is the only thing that differs (lib/env-actions.ts).
+
+// The open pairs (R16/R17), one per transport: an arrow that opens the environment in THIS window
+// and a window-with-plus that opens it in a new one. Both pairs wear the same two icons, SSH
+// first, and are told apart by their titles — which is what the row's tooltips read (R23).
+export const OPEN_ENVIRONMENT_SSH_COMMAND_ID = COMMAND_PREFIX + 'openEnvironmentOverSsh';
+export const OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID =
+  COMMAND_PREFIX + 'openEnvironmentOverSshInNewWindow';
+export const OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID = COMMAND_PREFIX + 'openEnvironmentOverTunnel';
+export const OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID =
+  COMMAND_PREFIX + 'openEnvironmentOverTunnelInNewWindow';
+
 export const START_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'startEnvironment';
 export const RETRY_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'retryEnvironment';
 export const STOP_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'stopEnvironment';

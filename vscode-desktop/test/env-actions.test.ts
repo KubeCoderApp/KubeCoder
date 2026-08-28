@@ -1,15 +1,40 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
 import {
+  SSH_OPEN_NEW_TOKEN,
+  SSH_OPEN_TOKEN,
+  TUNNEL_OPEN_NEW_TOKEN,
+  TUNNEL_OPEN_TOKEN,
   confirmation,
   environmentContextValue,
   lifecycleSlot,
+  openTokens,
   sambaHost,
   sambaUri,
 } from '../lib/env-actions';
 import { ENVIRONMENT_ROW_CONTEXT } from '../lib/views';
-import type { ConfirmedVerb } from '../lib/env-actions';
+import type { ConfirmedVerb, OpenActions } from '../lib/env-actions';
 import type { EnvStatus, Environment } from '../contracts/contracts';
+
+// Both settings on, this window attached to nothing — the out-of-the-box install (R19). Every
+// assertion that is not about the settings or the attachment passes this.
+const OPEN_ON: OpenActions = { ssh: true, tunnel: true };
+
+// A deployment that composes one transport, the other, or both. `enabled` is deployment-wide, so
+// these are properties of the snapshot and never of one row (R18).
+function composing(
+  overrides: { sshd?: boolean; codeTunnel?: boolean },
+  env: Environment = environment()
+): Environment {
+  return {
+    ...env,
+    capabilities: {
+      ...env.capabilities,
+      sshd: { ...env.capabilities.sshd, enabled: overrides.sshd === true },
+      codeTunnel: { ...env.capabilities.codeTunnel, enabled: overrides.codeTunnel === true },
+    },
+  };
+}
 
 function environment(overrides: Partial<Environment> = {}): Environment {
   return {
@@ -79,15 +104,15 @@ test('every status resolves to a slot', () => {
 // leading it, then one token per verb the row offers.
 test('the context value leads with the row kind and carries the slot', () => {
   assert.strictEqual(
-    environmentContextValue(environment({ status: 'stopped' })),
+    environmentContextValue(environment({ status: 'stopped' }), OPEN_ON),
     ENVIRONMENT_ROW_CONTEXT + ' start'
   );
   assert.strictEqual(
-    environmentContextValue(environment({ status: 'error' })),
+    environmentContextValue(environment({ status: 'error' }), OPEN_ON),
     ENVIRONMENT_ROW_CONTEXT + ' retry kill'
   );
   assert.strictEqual(
-    environmentContextValue(environment({ status: 'deleting' })),
+    environmentContextValue(environment({ status: 'deleting' }), OPEN_ON),
     ENVIRONMENT_ROW_CONTEXT
   );
 });
@@ -96,24 +121,109 @@ test('the context value leads with the row kind and carries the slot', () => {
 // that names the share appear together or not at all.
 test('the samba token follows the share, not the status alone', () => {
   assert.strictEqual(
-    environmentContextValue(environment()),
+    environmentContextValue(environment(), OPEN_ON),
     ENVIRONMENT_ROW_CONTEXT + ' stop samba'
   );
   assert.strictEqual(
-    environmentContextValue(environment({ status: 'stopped' })),
+    environmentContextValue(environment({ status: 'stopped' }), OPEN_ON),
     ENVIRONMENT_ROW_CONTEXT + ' start'
   );
   assert.strictEqual(
     environmentContextValue(
       environment({
         capabilities: { ...environment().capabilities, samba: { enabled: false } },
-      })
+      }),
+      OPEN_ON
     ),
     ENVIRONMENT_ROW_CONTEXT + ' stop'
   );
   assert.strictEqual(
-    environmentContextValue(environment({ endpoints: { dnsName: '' } })),
+    environmentContextValue(environment({ endpoints: { dnsName: '' } }), OPEN_ON),
     ENVIRONMENT_ROW_CONTEXT + ' stop'
+  );
+});
+
+// --- the open pairs (R17-R19, R22) ----------------------------------------------------------
+
+// R17/R18: one pair per transport, and a pair is present iff the DEPLOYMENT composes it.
+// `enabled` mirrors the controller's own config, so a pair appears and disappears fleet-wide.
+test('a pair rides the deployment capability, one per transport', () => {
+  assert.deepStrictEqual(openTokens(composing({}), OPEN_ON), []);
+  assert.deepStrictEqual(openTokens(composing({ sshd: true }), OPEN_ON), [
+    SSH_OPEN_TOKEN,
+    SSH_OPEN_NEW_TOKEN,
+  ]);
+  assert.deepStrictEqual(openTokens(composing({ codeTunnel: true }), OPEN_ON), [
+    TUNNEL_OPEN_TOKEN,
+    TUNNEL_OPEN_NEW_TOKEN,
+  ]);
+  // R23: SSH first, so the four-button row reads the same way round every time.
+  assert.deepStrictEqual(openTokens(composing({ sshd: true, codeTunnel: true }), OPEN_ON), [
+    SSH_OPEN_TOKEN,
+    SSH_OPEN_NEW_TOKEN,
+    TUNNEL_OPEN_TOKEN,
+    TUNNEL_OPEN_NEW_TOKEN,
+  ]);
+});
+
+// R19: the settings gate visibility and INTERSECT with the capability — a pair shows iff the
+// deployment composes that transport and its setting is on. A setting cannot conjure a pair the
+// deployment does not compose.
+test('a setting can only take a pair away, never add one', () => {
+  const both = composing({ sshd: true, codeTunnel: true });
+
+  assert.deepStrictEqual(openTokens(both, { ssh: false, tunnel: true }), [
+    TUNNEL_OPEN_TOKEN,
+    TUNNEL_OPEN_NEW_TOKEN,
+  ]);
+  assert.deepStrictEqual(openTokens(both, { ssh: true, tunnel: false }), [
+    SSH_OPEN_TOKEN,
+    SSH_OPEN_NEW_TOKEN,
+  ]);
+  assert.deepStrictEqual(openTokens(both, { ssh: false, tunnel: false }), []);
+  assert.deepStrictEqual(openTokens(composing({}), { ssh: true, tunnel: true }), []);
+});
+
+// R18: liveness is what the buttons ACT on, never what hides them. A pair on an environment whose
+// transport is down, or that holds no pod at all, is the same pair.
+test('transport liveness gates nothing', () => {
+  const down = composing({ sshd: true, codeTunnel: true }, environment({ status: 'stopped' }));
+  const live: Environment = {
+    ...down,
+    status: 'running',
+    capabilities: {
+      ...down.capabilities,
+      sshd: { enabled: true, state: 'running' },
+      codeTunnel: { enabled: true, state: 'active' },
+    },
+  };
+  assert.deepStrictEqual(openTokens(down, OPEN_ON), openTokens(live, OPEN_ON));
+});
+
+// R22: on the attached row only the arrow for the transport this window came in over is dropped.
+// The other transport's arrow re-opens on a different authority and is not a no-op, and neither
+// new-window button is one either.
+test('the attached row drops one arrow and keeps the rest', () => {
+  const both = composing({ sshd: true, codeTunnel: true });
+
+  assert.deepStrictEqual(openTokens(both, { ...OPEN_ON, attachedOver: 'ssh' }), [
+    SSH_OPEN_NEW_TOKEN,
+    TUNNEL_OPEN_TOKEN,
+    TUNNEL_OPEN_NEW_TOKEN,
+  ]);
+  assert.deepStrictEqual(openTokens(both, { ...OPEN_ON, attachedOver: 'tunnel' }), [
+    SSH_OPEN_TOKEN,
+    SSH_OPEN_NEW_TOKEN,
+    TUNNEL_OPEN_NEW_TOKEN,
+  ]);
+});
+
+// The tokens lead the row's value, ahead of the lifecycle slot — the order the manifest's `@N`
+// numbers put the buttons in.
+test('the open tokens lead the context value', () => {
+  assert.strictEqual(
+    environmentContextValue(composing({ sshd: true }, environment({ status: 'stopped' })), OPEN_ON),
+    ENVIRONMENT_ROW_CONTEXT + ' ' + SSH_OPEN_TOKEN + ' ' + SSH_OPEN_NEW_TOKEN + ' start'
   );
 });
 

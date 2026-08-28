@@ -12,11 +12,17 @@ import {
   KILL_ENVIRONMENT_COMMAND_ID,
   NOTICE_ROW_CONTEXT,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+  OPEN_ENVIRONMENT_SSH_COMMAND_ID,
+  OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
+  OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
+  OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
   RENAME_ENVIRONMENT_COMMAND_ID,
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
   SESSION_ROW_CONTEXT,
+  SHOW_SSH_ACTIONS_SETTING,
+  SHOW_TUNNEL_ACTIONS_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
 } from './lib/views';
@@ -40,6 +46,8 @@ import {
   listSessions,
   readCapacity,
   readControllerConfig,
+  readSshOpenLink,
+  readTunnelOpenLink,
   renameEnvironment,
   resetEnvironment,
   restartEnvironment,
@@ -54,14 +62,27 @@ import type {
 } from './lib/controller';
 import { FleetStore, applyFrame, displayName } from './lib/fleet';
 import type { FleetChange } from './lib/fleet';
-import { environmentResourceUri, environmentTooltip, statusIcon } from './lib/env-row';
+import {
+  ENV_ROW_SCHEME,
+  environmentResourceUri,
+  environmentTooltip,
+  statusIcon,
+} from './lib/env-row';
 import {
   confirmation,
   environmentContextValue,
   lifecycleSlot,
   sambaUri,
 } from './lib/env-actions';
-import type { ConfirmedVerb, LifecycleVerb } from './lib/env-actions';
+import type { ConfirmedVerb, LifecycleVerb, OpenActions } from './lib/env-actions';
+import {
+  REMOTE_URI_SCHEME,
+  remoteTarget,
+  sshAttachment,
+  tunnelCandidates,
+  windowAuthority,
+} from './lib/open';
+import type { OpenTransport } from './lib/open';
 import { capacityRows } from './lib/capacity';
 import type { CapacityRow } from './lib/capacity';
 import { RepoSearch } from './lib/create';
@@ -113,10 +134,21 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
 
   constructor(
     load: SessionLoad,
-    private readonly observe: (change: FleetChange) => void
+    private readonly observe: (change: FleetChange) => void,
+    // Which open buttons a row may carry, as the settings and this window's attachment stand at
+    // the moment it is rendered (R17-R19, R22). Neither is on the snapshot, so neither can be
+    // computed from the element the host hands back.
+    private readonly openActions: (env: Environment) => OpenActions
   ) {
     this.sessions = new SessionStore(load, { changed: () => this.changed.fire() });
     this.fleet = new FleetStore((change) => this.fold(change));
+  }
+
+  // Re-render from what the store already holds. The rows are a function of more than the fleet —
+  // a setting the operator edited and the attachment resolving both change which buttons a row
+  // offers without any environment moving.
+  refresh(): void {
+    this.changed.fire();
   }
 
   getChildren(element?: FleetNode): FleetNode[] | Promise<FleetNode[]> {
@@ -164,10 +196,10 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     // (R16). An environment and the sessions under it are rows in the same view, so the kind
     // marker leading this value is what keeps an environment's buttons off its children
     // (lib/env-actions.ts, lib/views.ts).
-    item.contextValue = environmentContextValue(environment);
-    // Synthetic, and addressed by nothing: it is what P9's decoration provider keys the
+    item.contextValue = environmentContextValue(environment, this.openActions(environment));
+    // Synthetic, and addressed by nothing: it is what the decoration provider keys the
     // attached-environment marker on (R15).
-    item.resourceUri = vscode.Uri.parse(environmentResourceUri(environment));
+    item.resourceUri = vscode.Uri.parse(environmentResourceUri(environment.envId));
     // Plain markdown: the card carries no `command:` link, so the string stays untrusted, and it
     // is not flagged `supportThemeIcons` — that flag would iconify the `$(…)` sequences wire
     // text carries into the hover (env-row.ts), which no code span can escape.
@@ -331,6 +363,155 @@ class CapacityTree implements vscode.TreeDataProvider<CapacityRow> {
     } finally {
       this.reading = false;
     }
+  }
+}
+
+// R19's two visibility settings, read at render rather than at activation: an edited setting takes
+// effect on the next re-render, the way the controller URL takes effect on the next call. An unset
+// one is ON, which is what the manifest's `default: true` says — so an untouched install shows
+// exactly what the deployment composes.
+function openSettings(): { ssh: boolean; tunnel: boolean } {
+  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
+  return {
+    ssh: config.get<boolean>(SHOW_SSH_ACTIONS_SETTING) !== false,
+    tunnel: config.get<boolean>(SHOW_TUNNEL_ACTIONS_SETTING) !== false,
+  };
+}
+
+// This window's own remote authority. A UI extension can read it because the workspace is shared
+// across the window's two extension hosts; a window with no folder open carries none and is not
+// attached to anything (lib/open.ts).
+function workspaceAuthority(): string | undefined {
+  const folders = vscode.workspace.workspaceFolders;
+  return folders === undefined || folders.length === 0 ? undefined : folders[0].uri.authority;
+}
+
+// Which environment THIS window is attached to (R15/R22), resolved once and shared: the row's
+// decoration and the arrow the attached row drops both read this one answer.
+//
+// SSH matches straight off the snapshot — `ssh-remote+ubuntu@<dnsName>` against
+// `endpoints.dnsName`. The tunnel authority has no surface-① counterpart, so each environment
+// whose tunnel is ACTIVE is probed through the same `307`-`Location` read the open buttons perform
+// (attachments/open-mechanism.md).
+//
+// A probe that got an ANSWER is never repeated: the tunnel name is minted per pod and this
+// window's authority does not move, so the whole resolution costs at most one request per
+// environment. A probe that FAILED is not recorded, which is what lets a window that came up
+// before the controller was reachable settle later.
+class AttachedWindow {
+  private readonly resolved = new vscode.EventEmitter<string>();
+  readonly onDidResolve = this.resolved.event;
+  private readonly probed = new Set<string>();
+  private attached: { envId: string; transport: OpenTransport } | undefined;
+  private probing = false;
+
+  constructor(
+    private readonly readTunnelLink: (envId: string) => Promise<ControllerOutcome<string>>
+  ) {}
+
+  // The transport this window is attached to `envId` over, and undefined for every other row.
+  transportFor(envId: string): OpenTransport | undefined {
+    return this.attached !== undefined && this.attached.envId === envId
+      ? this.attached.transport
+      : undefined;
+  }
+
+  // Re-run against the fleet as it stands. Once it has settled there is nothing left to look for:
+  // the environment behind an authority does not change while the window is open.
+  refresh(environments: Environment[]): void {
+    if (this.attached !== undefined) {
+      return;
+    }
+    const authority = windowAuthority(workspaceAuthority());
+    if (authority === undefined) {
+      return;
+    }
+    if (authority.transport === 'ssh') {
+      const envId = sshAttachment(authority.authority, environments);
+      if (envId !== undefined) {
+        this.settle(envId, 'ssh');
+      }
+      return;
+    }
+    void this.probe(authority.authority, tunnelCandidates(environments));
+  }
+
+  dispose(): void {
+    this.resolved.dispose();
+  }
+
+  // One sweep at a time: a burst of frames must not put the same environment on the wire twice.
+  // Whatever a sweep misses, the next fleet change brings round again.
+  private async probe(authority: string, candidates: string[]): Promise<void> {
+    if (this.probing) {
+      return;
+    }
+    this.probing = true;
+    try {
+      for (const envId of candidates) {
+        if (this.attached !== undefined || this.probed.has(envId)) {
+          continue;
+        }
+        const outcome = await this.readTunnelLink(envId);
+        if (outcome.outcome !== 'ok') {
+          continue;
+        }
+        const target = remoteTarget(outcome.body);
+        if (target === undefined) {
+          continue;
+        }
+        this.probed.add(envId);
+        if (target.authority === authority) {
+          this.settle(envId, 'tunnel');
+        }
+      }
+    } finally {
+      this.probing = false;
+    }
+  }
+
+  private settle(envId: string, transport: OpenTransport): void {
+    this.attached = { envId, transport };
+    this.resolved.fire(envId);
+  }
+}
+
+// R15's marker: the row of the environment this window is attached to carries a badge and a
+// colour, put there by a FileDecorationProvider over the row's synthetic `resourceUri` — the
+// mechanism git tints Explorer rows with, so it reads as native rather than as a second label.
+const ATTACHED_DECORATION_BADGE = '●';
+const ATTACHED_DECORATION_TOOLTIP = 'This window is attached to this environment';
+
+class AttachedDecorations implements vscode.FileDecorationProvider {
+  private readonly changed = new vscode.EventEmitter<vscode.Uri[]>();
+  readonly onDidChangeFileDecorations = this.changed.event;
+
+  constructor(private readonly attached: AttachedWindow) {}
+
+  // The host calls this for every resource it renders, this extension's rows and every file in the
+  // window alike, so the scheme is the first gate — it is what tells one from the other.
+  provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
+    if (uri.scheme !== ENV_ROW_SCHEME) {
+      return undefined;
+    }
+    if (this.attached.transportFor(uri.path.slice(1)) === undefined) {
+      return undefined;
+    }
+    return {
+      badge: ATTACHED_DECORATION_BADGE,
+      tooltip: ATTACHED_DECORATION_TOOLTIP,
+      color: new vscode.ThemeColor('charts.blue'),
+    };
+  }
+
+  // The attachment resolves after the first rows are already drawn — the SSH match needs the
+  // fleet and the tunnel probe is a request — so the row is re-decorated when it does.
+  refresh(envId: string): void {
+    this.changed.fire([vscode.Uri.parse(environmentResourceUri(envId))]);
+  }
+
+  dispose(): void {
+    this.changed.dispose();
   }
 }
 
@@ -597,6 +778,23 @@ const LIFECYCLE_ROUTES: Record<
   kill: killEnvironment,
 };
 
+// The two open routes, by transport. Both are unauthenticated redirects this client READS rather
+// than follows (lib/controller.ts).
+const OPEN_LINK_ROUTES: Record<
+  OpenTransport,
+  (config: ControllerConfig, envId: string) => Promise<ControllerOutcome<string>>
+> = {
+  ssh: readSshOpenLink,
+  tunnel: readTunnelOpenLink,
+};
+
+// How a failed open names the transport it was over. The row shows nothing of the asymmetry
+// between the two (R20), but a refusal has to say which button was pressed.
+const TRANSPORT_WORDS: Record<OpenTransport, string> = {
+  ssh: 'over SSH',
+  tunnel: 'over the tunnel',
+};
+
 // The three verbs the row's `…` overflow carries besides Rename.
 type ManagementVerb = 'restart' | 'reset' | 'delete';
 
@@ -711,6 +909,55 @@ class EnvironmentVerbs {
     );
   }
 
+  // R16/R17: one open pair per transport, and both halves of both pairs are THIS path. The deep
+  // link the controller redirects to is the same either way and `forceNewWindow` is the whole of
+  // the difference — built with no window-reuse or de-duplication check (R21).
+  //
+  // The link is read off the `307` rather than composed: the authority carries a worker constant
+  // and a controller-minted tunnel name that is on no surface-① field, and the path names the
+  // single `.code-workspace` file in the project root where there is one, which is an in-pod scan
+  // no client can reproduce (attachments/open-mechanism.md).
+  async open(transport: OpenTransport, node: Environment, newWindow: boolean): Promise<void> {
+    const env = this.resolve(node);
+    if (env === undefined) {
+      return;
+    }
+    const outcome = await this.access.call((config) =>
+      OPEN_LINK_ROUTES[transport](config, env.envId)
+    );
+    if (outcome.outcome !== 'ok') {
+      // Transport liveness is not a visibility gate, so this is where a down transport is
+      // reported: both routes answer a bare 404 for one that is not up.
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not open ' +
+          displayName(env) +
+          ' ' +
+          TRANSPORT_WORDS[transport] +
+          ' — ' +
+          failureCause(outcome)
+      );
+      return;
+    }
+    const target = remoteTarget(outcome.body);
+    if (target === undefined) {
+      vscode.window.showErrorMessage(
+        'KubeCoder: the controller answered for ' +
+          displayName(env) +
+          ' with a link this window cannot open.'
+      );
+      return;
+    }
+    await vscode.commands.executeCommand(
+      'vscode.openFolder',
+      vscode.Uri.from({
+        scheme: REMOTE_URI_SCHEME,
+        authority: target.authority,
+        path: target.path,
+      }),
+      { forceNewWindow: newWindow }
+    );
+  }
+
   async openFiles(node: Environment): Promise<void> {
     const env = this.resolve(node);
     if (env === undefined) {
@@ -758,6 +1005,13 @@ class EnvironmentVerbs {
 export function activate(context: vscode.ExtensionContext): void {
   const indicator = new ConnectionIndicator();
 
+  // `access` is initialized further down and this closure only ever runs from a fleet change,
+  // which cannot precede it.
+  const attached = new AttachedWindow((envId) =>
+    access.call((config) => readTunnelOpenLink(config, envId))
+  );
+  const decorations = new AttachedDecorations(attached);
+
   // `tree` is initialized just below and this lookup only ever runs from a render: a
   // `CapacityEnvironment` carries no name, so the label is the one the fleet tree draws for the
   // same env, and an env the window does not hold falls back to its id.
@@ -773,8 +1027,17 @@ export function activate(context: vscode.ExtensionContext): void {
     (envId) => access.call((config) => listSessions(config, envId)),
     // Capacity is a function of which environments hold a pod, so a fleet that moved is figures
     // that moved. A change that dropped the fleet reads nothing: `setReady` has already cleared
-    // the panel by the time one arrives.
-    () => capacity.refresh()
+    // the panel by the time one arrives. The attachment is re-run off the same change: the SSH
+    // match needs a snapshot to match against, and an environment whose tunnel has just come up
+    // is a new candidate to probe.
+    () => {
+      capacity.refresh();
+      attached.refresh(tree.fleet.list());
+    },
+    (environment) => ({
+      ...openSettings(),
+      attachedOver: attached.transportFor(environment.envId),
+    })
   );
 
   // `session` is initialized further down and this hook only ever runs later: the SecretStorage
@@ -832,6 +1095,23 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     environments,
     capacityView,
+    vscode.window.registerFileDecorationProvider(decorations),
+    // The attachment settles after the first rows are drawn, and it changes both what a row is
+    // decorated with and which arrow it carries — so it re-decorates and re-renders.
+    attached.onDidResolve((envId) => {
+      decorations.refresh(envId);
+      tree.refresh();
+    }),
+    // R19's two settings are not on the snapshot, so nothing on the stream announces an edit to
+    // one: the rows are what carry them, and they are rebuilt when one moves.
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (
+        event.affectsConfiguration(CONFIG_SECTION + '.' + SHOW_SSH_ACTIONS_SETTING) ||
+        event.affectsConfiguration(CONFIG_SECTION + '.' + SHOW_TUNNEL_ACTIONS_SETTING)
+      ) {
+        tree.refresh();
+      }
+    }),
     environments.onDidCollapseElement((event) => tree.collapsed(event.element)),
     environments.onDidChangeVisibility((event) => tree.setVisible(event.visible)),
     capacityView.onDidChangeVisibility((event) => capacity.setVisible(event.visible)),
@@ -840,6 +1120,20 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),
+    vscode.commands.registerCommand(OPEN_ENVIRONMENT_SSH_COMMAND_ID, (node: Environment) =>
+      verbs.open('ssh', node, false)
+    ),
+    vscode.commands.registerCommand(
+      OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
+      (node: Environment) => verbs.open('ssh', node, true)
+    ),
+    vscode.commands.registerCommand(OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID, (node: Environment) =>
+      verbs.open('tunnel', node, false)
+    ),
+    vscode.commands.registerCommand(
+      OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
+      (node: Environment) => verbs.open('tunnel', node, true)
+    ),
     vscode.commands.registerCommand(START_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
       verbs.lifecycle('start', node)
     ),
@@ -870,6 +1164,8 @@ export function activate(context: vscode.ExtensionContext): void {
     tree,
     capacity,
     indicator,
+    decorations,
+    attached,
     // The subscription holds the window's one connection open, so disposal is what ends it: an
     // unloaded extension leaves no socket and no reconnect timer behind.
     { dispose: () => session.stop() }

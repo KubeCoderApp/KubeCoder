@@ -13,6 +13,8 @@ import {
   listSessions,
   readCapacity,
   readControllerConfig,
+  readSshOpenLink,
+  readTunnelOpenLink,
   searchRepos,
 } from '../lib/controller';
 import type { SseFrame } from '../lib/sse';
@@ -82,6 +84,25 @@ function scriptedServer(status: number, body: unknown, seen: SeenRequest): Promi
         'content-type': ok ? 'application/json' : 'application/problem+json',
       });
       res.end(typeof body === 'string' ? body : JSON.stringify(body));
+    });
+  });
+}
+
+// A server that answers with a status and a set of headers and no body at all — what both `open`
+// routes do. The `307` carries the worker's deep link in `Location`; the `404` carries nothing.
+function redirectServer(
+  status: number,
+  headers: Record<string, string>,
+  seen: SeenRequest
+): Promise<StartedServer> {
+  return startServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      seen.method = req.method;
+      seen.url = req.url;
+      seen.authorization = req.headers.authorization;
+      res.writeHead(status, headers);
+      res.end();
     });
   });
 }
@@ -669,4 +690,103 @@ test('an unusable base URL resolves rather than throwing on the dial', async () 
     () => undefined
   );
   assert.strictEqual(outcome.outcome, 'failed');
+});
+
+// --- the two open redirects (R40) ------------------------------------------------------------
+
+const SSH_DEEP_LINK =
+  'vscode://vscode-remote/ssh-remote+ubuntu@env-a.home/work/proj?windowId=_blank';
+const TUNNEL_DEEP_LINK =
+  'vscode://vscode-remote/tunnel+kubecoder-a1b2c3/work/proj?windowId=_blank';
+
+// The redirect is READ, not followed: Node follows none on its own, so the `Location` header is
+// the whole answer and the deep link crosses back verbatim.
+test('the ssh open route hands back the location it redirects to', async () => {
+  const seen: SeenRequest = {};
+  const server = await redirectServer(307, { location: SSH_DEEP_LINK }, seen);
+  try {
+    const outcome = await readSshOpenLink(configFor(server.port), 'env-a');
+
+    assert.deepStrictEqual(outcome, { outcome: 'ok', body: SSH_DEEP_LINK });
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/environments/env-a/ssh/open');
+  } finally {
+    await server.close();
+  }
+});
+
+test('the tunnel open route hands back the location it redirects to', async () => {
+  const seen: SeenRequest = {};
+  const server = await redirectServer(307, { location: TUNNEL_DEEP_LINK }, seen);
+  try {
+    const outcome = await readTunnelOpenLink(configFor(server.port), 'env-a');
+
+    assert.deepStrictEqual(outcome, { outcome: 'ok', body: TUNNEL_DEEP_LINK });
+    assert.strictEqual(seen.url, '/environments/env-a/tunnel/open');
+  } finally {
+    await server.close();
+  }
+});
+
+// Both routes answer a BARE 404 for a transport that is not up — deliberately indistinguishable
+// from an unknown environment — so the cause names both readings rather than picking one, and the
+// empty body does not read as an undecodable one.
+test('a transport that is not up is a named cause, not a decode failure', async () => {
+  const seen: SeenRequest = {};
+  const server = await redirectServer(404, {}, seen);
+  try {
+    for (const read of [readSshOpenLink, readTunnelOpenLink]) {
+      const outcome = await read(configFor(server.port), 'env-a');
+      assert.strictEqual(outcome.outcome, 'failed');
+      if (outcome.outcome === 'failed') {
+        assert.match(outcome.reason, /the transport is not up, or the environment is gone/);
+      }
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+// A redirect with no `Location` is a refusal, not an open of nothing.
+test('a redirect carrying no location is a failure', async () => {
+  const seen: SeenRequest = {};
+  const server = await redirectServer(307, {}, seen);
+  try {
+    const outcome = await readSshOpenLink(configFor(server.port), 'env-a');
+    assert.deepStrictEqual(outcome, {
+      outcome: 'failed',
+      reason: 'the controller redirected to nowhere',
+    });
+  } finally {
+    await server.close();
+  }
+});
+
+// The route is unauthenticated at the controller, but a 401 raised by anything in front of it is
+// the same refusal every other call reports — which is what puts the panel into its first-run
+// state through the one seam.
+test('a 401 on an open route is the credential refusal', async () => {
+  const seen: SeenRequest = {};
+  const server = await redirectServer(401, {}, seen);
+  try {
+    const outcome = await readSshOpenLink(configFor(server.port), 'env-a');
+    assert.deepStrictEqual(outcome, { outcome: 'unauthenticated' });
+  } finally {
+    await server.close();
+  }
+});
+
+// A 200 is not the deep link the caller asked for, and must not be handed back as one.
+test('a 2xx on an open route carries no deep link', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(200, { url: SSH_DEEP_LINK }, seen);
+  try {
+    const outcome = await readSshOpenLink(configFor(server.port), 'env-a');
+    assert.deepStrictEqual(outcome, {
+      outcome: 'failed',
+      reason: 'HTTP 200 carries no deep link',
+    });
+  } finally {
+    await server.close();
+  }
 });

@@ -235,15 +235,42 @@ function openRequest(
     : http.request(target, { method, headers });
 }
 
-// One request against surface ①. The promise settles exactly once: a single-settle guard makes
-// any second event (e.g. the late 'error' emitted by the timeout-driven socket destroy) a
-// harmless no-op, and on every terminal path the listeners are removed and the socket destroyed
-// so no late callback runs and `node --test` exits cleanly.
+// How one answer becomes an outcome. Every route but the two `open` redirects decodes its BODY;
+// those two decode a header instead, which is what keeps the `307` from being followed.
+type Decoder<T> = (
+  status: number,
+  headers: http.IncomingHttpHeaders,
+  text: string
+) => ControllerOutcome<T>;
+
+// One JSON request against surface ①: the ordinary shape, body-decoded.
 function sendRequest<T>(
   config: ControllerConfig,
   method: string,
   path: string,
   payload: unknown,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<T>> {
+  return send<T>(
+    config,
+    method,
+    path,
+    payload,
+    (status, _headers, text) => decodeResponse<T>(status, text),
+    options
+  );
+}
+
+// One request against surface ①. The promise settles exactly once: a single-settle guard makes
+// any second event (e.g. the late 'error' emitted by the timeout-driven socket destroy) a
+// harmless no-op, and on every terminal path the listeners are removed and the socket destroyed
+// so no late callback runs and `node --test` exits cleanly.
+function send<T>(
+  config: ControllerConfig,
+  method: string,
+  path: string,
+  payload: unknown,
+  decode: Decoder<T>,
   options?: ControllerCallOptions
 ): Promise<ControllerOutcome<T>> {
   const timeoutMs =
@@ -291,7 +318,7 @@ function sendRequest<T>(
         text += chunk;
       });
       res.on('end', () => {
-        settle(decodeResponse<T>(status, text));
+        settle(decode(status, res.headers, text));
       });
       res.on('error', () => {
         settle({ outcome: 'failed', reason: 'response stream error' });
@@ -509,6 +536,75 @@ export function readCapacity(
   options?: ControllerCallOptions
 ): Promise<ControllerOutcome<CapacityView>> {
   return sendRequest<CapacityView>(config, 'GET', '/capacity', null, options);
+}
+
+// A press against a transport that is not up. Both `open` routes answer a BARE 404 with no body,
+// deliberately indistinguishable from an unknown environment (controller/src/kubecoder_controller/
+// app.py), so the cause names both readings rather than picking one.
+const NO_OPEN_LINK =
+  'the controller offers no link for it — the transport is not up, or the environment is gone';
+
+// The redirect, read rather than followed. The whole answer is one header: a `307` carries the
+// worker's own deep link in `Location`, and nothing else on the response matters.
+function decodeOpenRedirect(
+  status: number,
+  headers: http.IncomingHttpHeaders,
+  text: string
+): ControllerOutcome<string> {
+  if (status === 307) {
+    const location = headers.location;
+    return typeof location === 'string' && location !== ''
+      ? { outcome: 'ok', body: location }
+      : { outcome: 'failed', reason: 'the controller redirected to nowhere' };
+  }
+  if (status === 404) {
+    return { outcome: 'failed', reason: NO_OPEN_LINK };
+  }
+  // Every other answer decodes as any other route's does — a `401` reaches the credential state
+  // through the same arm a refused fetch does — except that a 2xx here is not the deep link the
+  // caller asked for.
+  const outcome = decodeResponse<never>(status, text);
+  return outcome.outcome === 'ok'
+    ? { outcome: 'failed', reason: 'HTTP ' + status + ' carries no deep link' }
+    : outcome;
+}
+
+// The two open routes (R40). Both are UNAUTHENTICATED and both answer `307` with the WORKER's own
+// deep link in `Location` — the only source that is right in every case. The authority carries a
+// worker constant and a controller-minted tunnel name, and the path names the single
+// `.code-workspace` file in the project root where there is one, which is an in-pod scan no
+// client can reproduce; nothing here composes either locally.
+//
+// Node follows no redirect on its own, which is what makes reading the `Location` the whole call:
+// the deep link carries `windowId=_blank`, so following it could only ever open a NEW window.
+export function readSshOpenLink(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<string>> {
+  return send<string>(
+    config,
+    'GET',
+    '/environments/' + envId + '/ssh/open',
+    null,
+    decodeOpenRedirect,
+    options
+  );
+}
+
+export function readTunnelOpenLink(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<string>> {
+  return send<string>(
+    config,
+    'GET',
+    '/environments/' + envId + '/tunnel/open',
+    null,
+    decodeOpenRedirect,
+    options
+  );
 }
 
 // The fleet stream's dial (R6): `GET /stream`, one connection held open for the life of the

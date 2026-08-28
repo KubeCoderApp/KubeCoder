@@ -3,7 +3,7 @@ import type * as vscode from 'vscode';
 import * as assert from 'node:assert';
 import { settle, startHarness, waitFor } from './support/harness';
 import type { Harness } from './support/harness';
-import { markdownTooltip, publishedContext } from './support/fake-vscode';
+import { decorationFor, markdownTooltip, publishedContext } from './support/fake-vscode';
 import type { FakeTreeItem, RecordedQuickPick } from './support/fake-vscode';
 import {
   CAPACITY_VIEW_ID,
@@ -19,6 +19,10 @@ import {
   KILL_ENVIRONMENT_COMMAND_ID,
   NOTICE_ROW_CONTEXT,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+  OPEN_ENVIRONMENT_SSH_COMMAND_ID,
+  OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
+  OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
+  OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
   RENAME_ENVIRONMENT_COMMAND_ID,
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
@@ -28,6 +32,13 @@ import {
   STOP_ENVIRONMENT_COMMAND_ID,
 } from '../lib/views';
 import { CREDENTIAL_SECRET_KEY } from '../lib/credential';
+import {
+  SSH_OPEN_NEW_TOKEN,
+  SSH_OPEN_TOKEN,
+  TUNNEL_OPEN_NEW_TOKEN,
+  TUNNEL_OPEN_TOKEN,
+} from '../lib/env-actions';
+import { ENV_ROW_SCHEME } from '../lib/env-row';
 import type { Environment } from '../contracts/contracts';
 
 // A fabricated credential, and the sentinel the "never echoed" assertions look for.
@@ -62,6 +73,10 @@ test('activation registers every contributed command', async () => {
         CREATE_ENVIRONMENT_COMMAND_ID,
         ENTER_CREDENTIAL_COMMAND_ID,
         CLEAR_CREDENTIAL_COMMAND_ID,
+        OPEN_ENVIRONMENT_SSH_COMMAND_ID,
+        OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
+        OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
+        OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
         START_ENVIRONMENT_COMMAND_ID,
         RETRY_ENVIRONMENT_COMMAND_ID,
         STOP_ENVIRONMENT_COMMAND_ID,
@@ -94,7 +109,7 @@ test('every registration is disposed with the extension context', async () => {
       harness.host.commands.map((entry) => entry.disposals),
       harness.host.commands.map(() => 1)
     );
-    assert.strictEqual(harness.host.commands.length, 12);
+    assert.strictEqual(harness.host.commands.length, 16);
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
       [1]
@@ -1799,6 +1814,467 @@ test('every row verb carries the credential and never echoes it', async () => {
   });
   try {
     await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    for (const seen of harness.controller.requests) {
+      assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL, seen.url);
+    }
+    assert.strictEqual(harness.host.errors.length, 1);
+    assert.ok(!harness.host.errors[0].includes(CREDENTIAL), 'the credential was echoed');
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Opening an environment, and the window's own attachment (R15, R17-R23, R40)
+// ---------------------------------------------------------------------------------------------
+
+// The two deep links the worker builds and the controller redirects to, verbatim in shape:
+// `windowId=_blank` and all (worker/internal/capability/sshd.go, codetunnel.go).
+const SSH_DEEP_LINK =
+  'vscode://vscode-remote/ssh-remote+ubuntu@env-a.home/work/proj?windowId=_blank';
+const TUNNEL_DEEP_LINK =
+  'vscode://vscode-remote/tunnel+kubecoder-a1b2c3/work/proj?windowId=_blank';
+
+const SSH_OPEN_PATH = '/environments/env-a/ssh/open';
+const TUNNEL_OPEN_PATH = '/environments/env-a/tunnel/open';
+
+// An environment on a deployment that composes both transports, so its row carries all four open
+// buttons — the rare row, and the one every rule below is easiest to read on.
+function connectable(envId = 'env-a', overrides: Partial<Environment> = {}): Environment {
+  const base = snapshot(envId, { name: envId, status: 'running', ...overrides });
+  return {
+    ...base,
+    capabilities: {
+      ...base.capabilities,
+      sshd: { enabled: true, state: 'running' },
+      codeTunnel: { enabled: true, state: 'active' },
+      ...(overrides.capabilities || {}),
+    },
+  };
+}
+
+// The re-renders the environment view asked the host for, counted from now. A row is a function of
+// more than the fleet — a visibility setting and this window's attachment both change what it
+// offers with nothing on the stream behind them — so a change to either has to fire this, or the
+// host goes on drawing the row it already has.
+function renderCount(harness: Harness): () => number {
+  let fires = 0;
+  const changed = provider(harness).onDidChangeTreeData;
+  assert.ok(changed !== undefined, 'the view fires no change event');
+  changed(() => {
+    fires += 1;
+  });
+  return () => fires;
+}
+
+// A window holding a fleet, with the two open routes answering their redirects.
+async function openHarness(
+  fleet: Environment[],
+  options?: {
+    workspaceAuthority?: string;
+    settings?: Record<string, unknown>;
+    routes?: Record<string, { status: number; body: unknown; headers?: Record<string, string> }>;
+  }
+): Promise<Harness> {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    workspaceAuthority: options && options.workspaceAuthority,
+    settings: options && options.settings,
+    routes: {
+      '/environments': { status: 200, body: { items: fleet } },
+      [SSH_OPEN_PATH]: { status: 307, body: '', headers: { location: SSH_DEEP_LINK } },
+      [TUNNEL_OPEN_PATH]: { status: 307, body: '', headers: { location: TUNNEL_DEEP_LINK } },
+      ...((options && options.routes) || {}),
+    },
+  });
+  await rowsSettle(harness, fleet.length);
+  return harness;
+}
+
+// R40: the in-window half opens THIS window and the new-window half opens a new one, over one
+// path and one flag. The URI is the redirect rewritten — the handler prefix becomes the scheme,
+// the relative path gets its slash back and `windowId=_blank` goes, because that query is exactly
+// what would force a new window on the in-window half.
+test('the ssh pair opens the folder the redirect names, here and in a new window', async () => {
+  const harness = await openHarness([connectable()]);
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_SSH_COMMAND_ID, environmentRow(harness, 'env-a'));
+    await harness.invoke(
+      OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
+      environmentRow(harness, 'env-a')
+    );
+
+    assert.deepStrictEqual(harness.host.openedFolders, [
+      { uri: 'vscode-remote://ssh-remote+ubuntu@env-a.home/work/proj', forceNewWindow: false },
+      { uri: 'vscode-remote://ssh-remote+ubuntu@env-a.home/work/proj', forceNewWindow: true },
+    ]);
+    assert.deepStrictEqual(
+      harness.controller.requests.filter((seen) => seen.url === SSH_OPEN_PATH).length,
+      2
+    );
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The tunnel pair reaches the same mechanism over the other route, and its authority is the
+// controller-minted name the snapshot never carries — which is the whole reason the link is read
+// rather than composed.
+test('the tunnel pair opens the folder its own redirect names', async () => {
+  const harness = await openHarness([connectable()]);
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID, environmentRow(harness, 'env-a'));
+    await harness.invoke(
+      OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
+      environmentRow(harness, 'env-a')
+    );
+
+    assert.deepStrictEqual(harness.host.openedFolders, [
+      { uri: 'vscode-remote://tunnel+kubecoder-a1b2c3/work/proj', forceNewWindow: false },
+      { uri: 'vscode-remote://tunnel+kubecoder-a1b2c3/work/proj', forceNewWindow: true },
+    ]);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Liveness is not a visibility gate (R18), so this is where a down transport lands: both routes
+// answer a bare 404 for one, and the press says so instead of failing silently.
+test('a press against a transport that is not up is reported and opens nothing', async () => {
+  const harness = await openHarness([connectable()], {
+    routes: { [SSH_OPEN_PATH]: { status: 404, body: '' } },
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_SSH_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(harness.host.openedFolders, []);
+    assert.strictEqual(harness.host.errors.length, 1);
+    assert.match(harness.host.errors[0], /could not open env-a over SSH/);
+    assert.match(harness.host.errors[0], /the transport is not up/);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A link in any other shape opens nothing: the rewrite is a parse over wire text, not a compose.
+test('a redirect this window cannot rewrite opens nothing', async () => {
+  const harness = await openHarness([connectable()], {
+    routes: {
+      [TUNNEL_OPEN_PATH]: {
+        status: 307,
+        body: '',
+        headers: { location: 'https://kubecoder.home/somewhere-else' },
+      },
+    },
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(harness.host.openedFolders, []);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: the controller answered for env-a with a link this window cannot open.',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The same stale-press guard every other row verb runs: the element the host hands a command is
+// the row as it was RENDERED, so a row whose environment has left the fleet says so.
+test('an open press on a row that has left the fleet asks the controller nothing', async () => {
+  const harness = await openHarness([connectable()]);
+  try {
+    const row = environmentRow(harness, 'env-a');
+    harness.controller.stream.push('gone', { envId: 'env-a' });
+    await rowsSettle(harness, 0);
+
+    await harness.invoke(OPEN_ENVIRONMENT_SSH_COMMAND_ID, row);
+
+    assert.deepStrictEqual(harness.host.openedFolders, []);
+    assert.deepStrictEqual(
+      harness.controller.requests.filter((seen) => seen.url === SSH_OPEN_PATH),
+      []
+    );
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: env-a is no longer in the fleet.',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R17/R18: the pairs are on the row iff the deployment composes them, and that is a
+// deployment-wide fact — so the whole fleet gains and loses them together, never one row at a
+// time.
+test('the open pairs ride the deployment capability, fleet-wide', async () => {
+  const harness = await openHarness([connectable('env-a'), connectable('env-b')]);
+  try {
+    for (const item of await items(harness)) {
+      assert.strictEqual(
+        item.contextValue,
+        ENVIRONMENT_ROW_CONTEXT +
+          ' ' +
+          [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+          ' stop'
+      );
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+// R19: both settings default ON — an unset one is on, which is what the manifest says — and each
+// only takes its own pair away. An edit re-renders the rows: nothing on the stream announces one.
+test('the two settings gate the pairs and an edit re-renders the rows', async () => {
+  const harness = await openHarness([connectable()], {
+    settings: { 'kubecoderDesktop.showTunnelActions': false },
+  });
+  try {
+    const [initial] = await items(harness);
+    assert.strictEqual(
+      initial.contextValue,
+      ENVIRONMENT_ROW_CONTEXT + ' ' + SSH_OPEN_TOKEN + ' ' + SSH_OPEN_NEW_TOKEN + ' stop'
+    );
+
+    const renders = renderCount(harness);
+    harness.host.changeSetting('kubecoderDesktop.showSshActions', false);
+    assert.strictEqual(renders(), 1, 'an edited setting did not re-render the view');
+    const [none] = await items(harness);
+    assert.strictEqual(none.contextValue, ENVIRONMENT_ROW_CONTEXT + ' stop');
+
+    harness.host.changeSetting('kubecoderDesktop.showTunnelActions', true);
+    const [tunnelOnly] = await items(harness);
+    assert.strictEqual(
+      tunnelOnly.contextValue,
+      ENVIRONMENT_ROW_CONTEXT + ' ' + TUNNEL_OPEN_TOKEN + ' ' + TUNNEL_OPEN_NEW_TOKEN + ' stop'
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// R15/R22, resolved the way the 2026-08-28 ruling says: off the workspace folder's AUTHORITY,
+// matched against the snapshot. The marked row is the one the authority names — not every row of
+// a remote window — and it loses the SSH arrow alone.
+test('an ssh window marks the environment its authority names and drops that arrow', async () => {
+  const harness = await openHarness([connectable('env-a'), connectable('env-b')], {
+    workspaceAuthority: 'ssh-remote+ubuntu@env-b.home',
+  });
+  try {
+    await waitFor(
+      () => decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-b') !== undefined,
+      'the attachment to resolve'
+    );
+
+    // The attachment settles after the rows are already drawn, so it has to say so twice: the
+    // decoration is re-asked for that one row, and the view is re-rendered for the arrow it drops.
+    assert.deepStrictEqual(harness.host.decorationProviders[0].refreshes, [
+      [ENV_ROW_SCHEME + ':/env-b'],
+    ]);
+
+    // And says so once: the environment behind an authority does not change while the window is
+    // open, so a moving fleet must not re-decorate the same row on every frame.
+    harness.controller.stream.push('state', connectable('env-a', { name: 'renamed' }));
+    await labelsSettle(harness, ['env-b', 'renamed']);
+    assert.strictEqual(harness.host.decorationProviders[0].refreshes.length, 1);
+
+    const decoration = decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-b');
+    assert.ok(decoration !== undefined);
+    assert.ok((decoration.badge || '') !== '', 'the marked row carries no badge');
+    assert.ok(decoration.color !== undefined, 'the marked row carries no colour');
+    assert.strictEqual(decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-a'), undefined);
+
+    const rendered = await items(harness);
+    const attachedRow = rendered.find((item) => item.id === 'env-b');
+    const otherRow = rendered.find((item) => item.id === 'env-a');
+    assert.strictEqual(
+      attachedRow && attachedRow.contextValue,
+      ENVIRONMENT_ROW_CONTEXT +
+        ' ' +
+        [SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        ' stop'
+    );
+    assert.strictEqual(
+      otherRow && otherRow.contextValue,
+      ENVIRONMENT_ROW_CONTEXT +
+        ' ' +
+        [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        ' stop'
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// The attachment settles AFTER the rows are drawn — the SSH match needs a snapshot to match
+// against — so resolving it has to re-render the view itself. Without that the host goes on
+// drawing the arrow the attached row no longer offers until something else moves the fleet.
+test('resolving the attachment re-renders the view', async () => {
+  const harness = await openHarness([], { workspaceAuthority: 'ssh-remote+ubuntu@env-a.home' });
+  try {
+    const renders = renderCount(harness);
+    harness.controller.stream.push('state', connectable('env-a'));
+    await rowsSettle(harness, 1);
+    await waitFor(
+      () => decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-a') !== undefined,
+      'the attachment to resolve'
+    );
+
+    // Two: the frame itself, and the attachment that frame let settle.
+    assert.strictEqual(renders(), 2, 'the settled attachment did not re-render the view');
+    const [row] = await items(harness);
+    assert.strictEqual(
+      row.contextValue,
+      ENVIRONMENT_ROW_CONTEXT +
+        ' ' +
+        [SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        ' stop'
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// A decoration provider is called for every resource in the workbench, so a resource that is not
+// one of this extension's rows must answer nothing whatever the attachment says.
+test('the decoration provider answers nothing outside its own scheme', async () => {
+  const harness = await openHarness([connectable()], {
+    workspaceAuthority: 'ssh-remote+ubuntu@env-a.home',
+  });
+  try {
+    await waitFor(
+      () => decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-a') !== undefined,
+      'the attachment to resolve'
+    );
+    // A path that would recover the same id under a provider that skipped the scheme check: the
+    // provider is called for every resource the workbench renders, not for this view's alone.
+    assert.strictEqual(decorationFor(harness.host, 'file:///env-a'), undefined);
+    assert.strictEqual(decorationFor(harness.host, 'file:///home/ubuntu/env-a'), undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The tunnel authority is on no surface-① field, so it is resolved through the same 307 the open
+// buttons read — over the environments whose tunnel is ACTIVE, and once per environment.
+test('a tunnel window resolves through the open redirect, probing once per env', async () => {
+  // The environment whose tunnel is NOT active sorts FIRST, so a probe that ignored liveness would
+  // reach it before the match rather than after — the rows are ordered by the store, not by the
+  // order the seed happened to list them in.
+  const inactive = connectable('env-0', {
+    capabilities: {
+      ...connectable('env-0').capabilities,
+      codeTunnel: { enabled: true, state: 'inactive' },
+    },
+  });
+  const harness = await openHarness([inactive, connectable('env-a')], {
+    workspaceAuthority: 'tunnel+kubecoder-a1b2c3',
+  });
+  try {
+    await waitFor(
+      () => decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-a') !== undefined,
+      'the tunnel attachment to resolve'
+    );
+
+    // The environment whose tunnel is not active was never asked about.
+    assert.deepStrictEqual(
+      harness.controller.requests.filter((seen) => seen.url === '/environments/env-0/tunnel/open'),
+      []
+    );
+    assert.strictEqual(decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-0'), undefined);
+
+    const asks = asked(harness, TUNNEL_OPEN_PATH);
+    // A settled attachment stops looking: further fleet changes cost no further reads. The frame
+    // is waited out by what it renames, so the fold it drives has certainly run first.
+    harness.controller.stream.push('state', connectable('env-a', { name: 'renamed' }));
+    await labelsSettle(harness, ['env-0', 'renamed']);
+    await settle();
+    assert.strictEqual(asked(harness, TUNNEL_OPEN_PATH), asks);
+
+    const attachedRow = (await items(harness)).find((item) => item.id === 'env-a');
+    assert.strictEqual(
+      attachedRow && attachedRow.contextValue,
+      ENVIRONMENT_ROW_CONTEXT +
+        ' ' +
+        [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        ' stop'
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// A `tunnel+` window whose authority matches nothing never settles, so the probe has to remember
+// what it already asked: without that, every frame would cost one redirect read per active tunnel
+// in the fleet, and nothing announces a session or a tunnel to bound it.
+test('a tunnel probe that was answered is not repeated on the next frame', async () => {
+  const harness = await openHarness([connectable('env-a')], {
+    workspaceAuthority: 'tunnel+kubecoder-somewhere-else',
+  });
+  try {
+    await waitFor(() => asked(harness, TUNNEL_OPEN_PATH) === 1, 'the first probe');
+
+    // The frame is waited out by what it renames, so the fold it drives has certainly run — and
+    // then a full round trip against the same controller, so any probe that fold issued has
+    // certainly reached it.
+    harness.controller.stream.push('state', connectable('env-a', { name: 'renamed' }));
+    await labelsSettle(harness, ['renamed']);
+    await harness.invoke(OPEN_ENVIRONMENT_SSH_COMMAND_ID, environmentRow(harness, 'env-a'));
+    await settle();
+
+    assert.strictEqual(asked(harness, TUNNEL_OPEN_PATH), 1);
+    assert.strictEqual(decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-a'), undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A window with no folder open, and one whose authority matches no environment, are both NOT
+// attached — which is the right answer, and the failure the 2026-08-28 ruling exists to prevent:
+// keying on "this is a remote window" would mark a row on every one of them.
+test('a window with no folder and an unmatched authority mark nothing', async () => {
+  const detached = await openHarness([connectable('env-a')]);
+  try {
+    await settle();
+    assert.strictEqual(decorationFor(detached.host, ENV_ROW_SCHEME + ':/env-a'), undefined);
+    assert.deepStrictEqual(
+      detached.controller.requests.filter((seen) => seen.url === TUNNEL_OPEN_PATH),
+      []
+    );
+  } finally {
+    await detached.close();
+  }
+
+  const elsewhere = await openHarness([connectable('env-a')], {
+    workspaceAuthority: 'ssh-remote+ubuntu@somewhere-else.home',
+  });
+  try {
+    await settle();
+    assert.strictEqual(decorationFor(elsewhere.host, ENV_ROW_SCHEME + ':/env-a'), undefined);
+    const [row] = await items(elsewhere);
+    assert.strictEqual(
+      row.contextValue,
+      ENVIRONMENT_ROW_CONTEXT +
+        ' ' +
+        [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        ' stop'
+    );
+  } finally {
+    await elsewhere.close();
+  }
+});
+
+// Both open routes are unauthenticated at the controller, and this client presents the credential
+// on them anyway — one seam for every call — while nothing it reports back carries it.
+test('an open press carries the credential and never echoes it', async () => {
+  const harness = await openHarness([connectable()], {
+    routes: { [SSH_OPEN_PATH]: { status: 404, body: '' } },
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_SSH_COMMAND_ID, environmentRow(harness, 'env-a'));
 
     for (const seen of harness.controller.requests) {
       assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL, seen.url);
