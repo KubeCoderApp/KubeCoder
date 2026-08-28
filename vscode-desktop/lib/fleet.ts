@@ -12,6 +12,16 @@
 import type { Environment } from '../contracts/contracts';
 import type { SseFrame } from './sse';
 
+// What moved, handed to the store's owner with every change. The environment view re-renders
+// whole either way, but an env's sessions are NOT on the stream (sessions.ts): the id is the
+// only signal the window gets that one env's session list may have moved, and `cleared` is the
+// one change that must not send the window back to the controller — it is the credential going.
+export type FleetChange =
+  | { kind: 'seeded' }
+  | { kind: 'cleared' }
+  | { kind: 'state'; envId: string }
+  | { kind: 'gone'; envId: string };
+
 // The row's label: the env's name when it is set, else its env-id — the fleet-wide rule of
 // record (`display_label_or`, bot/src/kubecoder_bot/render.py:188). Both `null` and the empty
 // string are unset.
@@ -34,7 +44,7 @@ function compareEnvironments(left: Environment, right: Environment): number {
 export class FleetStore {
   private readonly environments = new Map<string, Environment>();
 
-  constructor(private readonly onChange: () => void) {}
+  constructor(private readonly onChange: (change: FleetChange) => void) {}
 
   // The client's own fetch, adopted whole: it is the reconcile, so an env it does not carry is
   // one that left while this window was not listening.
@@ -43,17 +53,17 @@ export class FleetStore {
     for (const environment of items) {
       this.environments.set(environment.envId, environment);
     }
-    this.onChange();
+    this.onChange({ kind: 'seeded' });
   }
 
   applyState(environment: Environment): void {
     this.environments.set(environment.envId, environment);
-    this.onChange();
+    this.onChange({ kind: 'state', envId: environment.envId });
   }
 
   applyGone(envId: string): void {
     this.environments.delete(envId);
-    this.onChange();
+    this.onChange({ kind: 'gone', envId });
   }
 
   // Drops the fleet. The view holds rows only while the credential is one the controller accepts:
@@ -62,7 +72,7 @@ export class FleetStore {
   // gone or refused.
   clear(): void {
     this.environments.clear();
-    this.onChange();
+    this.onChange({ kind: 'cleared' });
   }
 
   list(): Environment[] {

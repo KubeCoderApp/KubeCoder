@@ -11,11 +11,19 @@
 
 import type * as vscode from 'vscode';
 
-// One `createTreeView` call, as the extension made it.
+// One `createTreeView` call, as the extension made it — and the handle it was given back. The
+// two host moves the extension listens for are driven from here: a view whose visibility changed
+// (the container opened, the section collapsed) and a row the operator folded shut.
 export interface RecordedTreeView {
   viewId: string;
   options: vscode.TreeViewOptions<unknown>;
   disposals: number;
+  visible: boolean;
+  onDidChangeVisibility(listener: (event: { visible: boolean }) => void): { dispose(): void };
+  onDidCollapseElement(listener: (event: { element: unknown }) => void): { dispose(): void };
+  setVisible(visible: boolean): void;
+  collapse(element: unknown): void;
+  dispose(): void;
 }
 
 // One `registerCommand` call. The callback is kept so a test can invoke the command the way the
@@ -228,22 +236,49 @@ export class FakeTreeItem {
   description?: string;
   iconPath?: FakeThemeIcon;
   resourceUri?: FakeUri;
-  tooltip?: FakeMarkdownString;
+  // A hover built out of wire text is a MarkdownString; a hover the extension authors whole is a
+  // plain string, which markdown cannot be read out of.
+  tooltip?: FakeMarkdownString | string;
+  collapsibleState?: number;
 
   constructor(readonly label: string) {}
+}
+
+// A row's hover read as Markdown. A row builds one of two hovers — a MarkdownString over wire
+// text, or a plain string the extension authored whole (the capacity view) — so a test asking for
+// the markdown of a row that carries neither gets undefined and asserts on that.
+export function markdownTooltip(item: FakeTreeItem): FakeMarkdownString | undefined {
+  return item.tooltip instanceof FakeMarkdownString ? item.tooltip : undefined;
 }
 
 export function createFakeVscode(host: FakeHost): unknown {
   return {
     window: {
-      createTreeView(viewId: string, options: vscode.TreeViewOptions<unknown>): { dispose(): void } {
-        const recorded: RecordedTreeView = { viewId, options, disposals: 0 };
-        host.treeViews.push(recorded);
-        return {
+      createTreeView(viewId: string, options: vscode.TreeViewOptions<unknown>): RecordedTreeView {
+        const visibility = new FakeEventEmitter<{ visible: boolean }>();
+        const collapsed = new FakeEventEmitter<{ element: unknown }>();
+        const recorded: RecordedTreeView = {
+          viewId,
+          options,
+          disposals: 0,
+          // A view comes up invisible: the Activity Bar container is not open until the operator
+          // opens it, and the host says so by firing the event.
+          visible: false,
+          onDidChangeVisibility: visibility.event,
+          onDidCollapseElement: collapsed.event,
+          setVisible(visible: boolean): void {
+            recorded.visible = visible;
+            visibility.fire({ visible });
+          },
+          collapse(element: unknown): void {
+            collapsed.fire({ element });
+          },
           dispose(): void {
             recorded.disposals += 1;
           },
         };
+        host.treeViews.push(recorded);
+        return recorded;
       },
       showInputBox(options: vscode.InputBoxOptions): Promise<string | undefined> {
         host.inputBoxes.push(options);
@@ -288,6 +323,7 @@ export function createFakeVscode(host: FakeHost): unknown {
     // The real enum's own values, so an item recorded as `1` is one the host would put on the
     // left.
     StatusBarAlignment: { Left: 1, Right: 2 },
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     commands: {
       registerCommand(
         id: string,

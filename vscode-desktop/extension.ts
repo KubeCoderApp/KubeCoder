@@ -21,6 +21,8 @@ import {
   connectFleetStream,
   failureCause,
   listEnvironments,
+  listSessions,
+  readCapacity,
   readControllerConfig,
 } from './lib/controller';
 import type {
@@ -29,52 +31,98 @@ import type {
   ControllerOutcome,
 } from './lib/controller';
 import { FleetStore, applyFrame, displayName } from './lib/fleet';
+import type { FleetChange } from './lib/fleet';
 import { environmentResourceUri, environmentTooltip, statusIcon } from './lib/env-row';
+import { capacityRows } from './lib/capacity';
+import type { CapacityRow } from './lib/capacity';
+import {
+  SessionStore,
+  displayCwd,
+  sessionIcon,
+  sessionRowId,
+  sessionTooltip,
+} from './lib/sessions';
+import type { EnvChild, SessionLoad } from './lib/sessions';
+import type { RowIcon } from './lib/rows';
 import { FleetSession } from './lib/stream';
 import type { ConnectionState } from './lib/stream';
-import type { Environment } from './contracts/contracts';
+import type { CapacityView, Environment } from './contracts/contracts';
 
 // The status-bar item's id — stable, so the operator can hide it from the status bar's own
 // context menu, where `name` is what labels it.
 const CONNECTION_ITEM_ID = 'kubecoderDesktop.connection';
 
-// A tree with no rows. Both contributed views are registered from activation: a view the
-// manifest contributes and no provider ever registers against renders a loading spinner
-// that never resolves.
-class EmptyTree implements vscode.TreeDataProvider<never> {
-  getChildren(): never[] {
-    return [];
-  }
+// A row's icon, as lib/ describes it and the host takes it.
+function themeIcon(icon: RowIcon): vscode.ThemeIcon {
+  return new vscode.ThemeIcon(icon.icon, new vscode.ThemeColor(icon.color));
+}
 
-  getTreeItem(element: never): vscode.TreeItem {
-    return element;
-  }
+// The environment view's two levels: an environment, or one of the rows an expanded environment
+// carries. The wire's `Environment` has no discriminator of its own, so the children carry one.
+type FleetNode = Environment | EnvChild;
+
+function isEnvironment(node: FleetNode): node is Environment {
+  return !('kind' in node);
 }
 
 // The environment view: the fleet the window holds, rendered from state. Every mutation of the
 // store fires the whole view's change event — a `state` frame is a whole replacement and there is
 // no edit tracking (R6) — and the rows are rebuilt from what the store holds at that moment.
 //
-// A row carries the bare display name and no description (R13): what the row says beyond its
-// label is its icon, and what it says beyond that is in the hover.
-class FleetTree implements vscode.TreeDataProvider<Environment> {
+// An environment row carries the bare display name and no description (R13): what the row says
+// beyond its label is its icon, and what it says beyond that is in the hover. Its children are
+// its sessions, which are not on the stream and are read per environment — the cache in
+// SessionStore is what keeps a whole-tree re-render from re-asking the controller for every one
+// of them.
+class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
-  readonly fleet = new FleetStore(() => this.changed.fire());
+  readonly fleet: FleetStore;
+  private readonly sessions: SessionStore;
 
-  getChildren(element?: Environment): Environment[] {
-    return element === undefined ? this.fleet.list() : [];
+  constructor(
+    load: SessionLoad,
+    private readonly observe: (change: FleetChange) => void
+  ) {
+    this.sessions = new SessionStore(load);
+    this.fleet = new FleetStore((change) => this.fold(change));
   }
 
-  getTreeItem(environment: Environment): vscode.TreeItem {
+  getChildren(element?: FleetNode): FleetNode[] | Promise<FleetNode[]> {
+    if (element === undefined) {
+      return this.fleet.list();
+    }
+    if (!isEnvironment(element)) {
+      return [];
+    }
+    return this.sessions.children(element.envId);
+  }
+
+  getTreeItem(node: FleetNode): vscode.TreeItem {
+    return isEnvironment(node) ? this.environmentItem(node) : childItem(node);
+  }
+
+  // The host's own collapse. A cached list lives exactly as long as the row is open, so opening
+  // one is the read — which is the whole of the policy, there being no refresh button to press
+  // instead (R11).
+  collapsed(node: FleetNode): void {
+    if (isEnvironment(node)) {
+      this.sessions.forget(node.envId);
+    }
+  }
+
+  dispose(): void {
+    this.changed.dispose();
+  }
+
+  private environmentItem(environment: Environment): vscode.TreeItem {
     const item = new vscode.TreeItem(displayName(environment));
     // The row's identity across a re-render. Every fold rebuilds the whole tree from the store,
     // and a `state` frame replaces the element object outright, so without an explicit id the
     // host has nothing to recognize the row it was already showing by — selection and expansion
     // would reset under a fleet that is merely moving.
     item.id = environment.envId;
-    const icon = statusIcon(environment);
-    item.iconPath = new vscode.ThemeIcon(icon.icon, new vscode.ThemeColor(icon.color));
+    item.iconPath = themeIcon(statusIcon(environment));
     // Synthetic, and addressed by nothing: it is what P9's decoration provider keys the
     // attached-environment marker on (R15).
     item.resourceUri = vscode.Uri.parse(environmentResourceUri(environment));
@@ -82,11 +130,159 @@ class FleetTree implements vscode.TreeDataProvider<Environment> {
     // is not flagged `supportThemeIcons` — that flag would iconify the `$(…)` sequences wire
     // text carries into the hover (env-row.ts), which no code span can escape.
     item.tooltip = new vscode.MarkdownString(environmentTooltip(environment));
+    // Sessions are reachable only while the env is running: every route in the worker-proxied
+    // family runs one gate, and it answers `409 conflict` for an env at any other status
+    // (api/controller-api.md, "Worker-proxied families"). A twistie on a stopped env could only
+    // ever open on that refusal.
+    item.collapsibleState =
+      environment.status === 'running'
+        ? vscode.TreeItemCollapsibleState.Collapsed
+        : vscode.TreeItemCollapsibleState.None;
     return item;
   }
 
+  // Folds one change into the view. The tree re-renders whole either way; what the change's own
+  // identity decides is which session lists survive it, and whether capacity is worth re-reading.
+  private fold(change: FleetChange): void {
+    if (change.kind === 'state' || change.kind === 'gone') {
+      this.sessions.forget(change.envId);
+    } else {
+      this.sessions.clear();
+    }
+    this.changed.fire();
+    this.observe(change);
+  }
+}
+
+// One session under its environment, or the notice an expanded environment shows in place of a
+// list it has none of or could not read.
+function childItem(child: EnvChild): vscode.TreeItem {
+  if (child.kind === 'notice') {
+    const item = new vscode.TreeItem(child.label);
+    item.id = child.id;
+    item.description = child.description;
+    item.iconPath = themeIcon(child.icon);
+    return item;
+  }
+  const session = child.session;
+  const item = new vscode.TreeItem(session.title);
+  item.id = sessionRowId(child.envId, session.name);
+  // The folder in the TUI's display form (D087): relative under `/work`, absolute outside it.
+  item.description = displayCwd(session.cwd);
+  item.iconPath = themeIcon(sessionIcon(session));
+  // Not flagged `supportThemeIcons`, for the reason the environment hover is not: the title is
+  // free text off a Claude transcript, and a `$(…)` in it must reach the operator as text.
+  item.tooltip = new vscode.MarkdownString(sessionTooltip(session, Date.now()));
+  return item;
+}
+
+// The capacity view: the second panel in the container, pinned to the bottom (R9). Capacity is
+// not on the state stream, so it is read — and the read is bounded by two facts rather than by a
+// button the operator presses (R11):
+//
+//   * it is read only while the view is VISIBLE. A view collapsed to its header, or one whose
+//     container is not open, costs the controller nothing — which is also what makes remembering
+//     the collapsed state worth something;
+//   * while it is visible, every move of the fleet re-reads it, since the figures are a function
+//     of which environments hold a pod.
+//
+// A burst of frames collapses into one further read: a change arriving under a read in flight
+// marks the figures stale and the loop goes round once more when that read lands.
+class CapacityTree implements vscode.TreeDataProvider<CapacityRow> {
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changed.event;
+  private rows: CapacityRow[] = [];
+  private visible = false;
+  private ready = false;
+  private reading = false;
+  private stale = false;
+  // Bumped by every drop of the figures. A read that started before one is answering a question
+  // that no longer stands — the credential it was made with is gone — so its rows are discarded.
+  private generation = 0;
+  private disposed = false;
+
+  constructor(
+    private readonly load: () => Promise<ControllerOutcome<CapacityView>>,
+    private readonly labelFor: (envId: string) => string
+  ) {}
+
+  getChildren(element?: CapacityRow): CapacityRow[] {
+    return element === undefined ? this.rows : element.children || [];
+  }
+
+  getTreeItem(row: CapacityRow): vscode.TreeItem {
+    const item = new vscode.TreeItem(row.label);
+    item.id = row.id;
+    item.description = row.description;
+    item.tooltip = row.tooltip;
+    item.iconPath = themeIcon(row.icon);
+    // The per-env breakdown folds into the row that states the count. Its expansion is the
+    // host's to remember, which is what the stable id above is for.
+    item.collapsibleState =
+      row.children && row.children.length > 0
+        ? vscode.TreeItemCollapsibleState.Collapsed
+        : vscode.TreeItemCollapsibleState.None;
+    return item;
+  }
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    this.refresh();
+  }
+
+  // The window holds a credential the controller has not refused. Until it does there is nothing
+  // to ask with, and the figures are not the panel's first-run surface (R12) — so they go.
+  setReady(ready: boolean): void {
+    this.ready = ready;
+    if (ready) {
+      this.refresh();
+      return;
+    }
+    this.clear();
+  }
+
+  refresh(): void {
+    if (!this.visible || !this.ready) {
+      return;
+    }
+    this.stale = true;
+    if (this.reading) {
+      return;
+    }
+    void this.read();
+  }
+
   dispose(): void {
+    this.disposed = true;
     this.changed.dispose();
+  }
+
+  private clear(): void {
+    this.generation += 1;
+    this.stale = false;
+    if (this.rows.length === 0) {
+      return;
+    }
+    this.rows = [];
+    this.changed.fire();
+  }
+
+  private async read(): Promise<void> {
+    this.reading = true;
+    try {
+      while (this.stale) {
+        this.stale = false;
+        const generation = this.generation;
+        const outcome = await this.load();
+        if (this.disposed || generation !== this.generation) {
+          return;
+        }
+        this.rows = capacityRows(outcome, this.labelFor);
+        this.changed.fire();
+      }
+    } finally {
+      this.reading = false;
+    }
   }
 }
 
@@ -247,13 +443,32 @@ class ControllerAccess {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  const tree = new FleetTree();
   const indicator = new ConnectionIndicator();
+
+  // `tree` is initialized just below and this lookup only ever runs from a render: a
+  // `CapacityEnvironment` carries no name, so the label is the one the fleet tree draws for the
+  // same env, and an env the window does not hold falls back to its id.
+  const capacity = new CapacityTree(
+    () => access.call(readCapacity),
+    (envId) => {
+      const environment = tree.fleet.environment(envId);
+      return environment === undefined ? envId : displayName(environment);
+    }
+  );
+
+  const tree = new FleetTree(
+    (envId) => access.call((config) => listSessions(config, envId)),
+    // Capacity is a function of which environments hold a pod, so a fleet that moved is figures
+    // that moved. A change that dropped the fleet reads nothing: `setReady` has already cleared
+    // the panel by the time one arrives.
+    () => capacity.refresh()
+  );
 
   // `session` is initialized further down and this hook only ever runs later: the SecretStorage
   // read that publishes the first state is started by the constructor below and cannot land
   // before this function returns, and every other call site is a command press.
   function applyCredentialState(state: CredentialState): void {
+    capacity.setReady(state === 'ready');
     if (state === 'ready') {
       // Stopped first: `ready` is published afresh by every credential entry, and a connection
       // opened with the credential that was just replaced would go on holding the fleet with it.
@@ -286,15 +501,29 @@ export function activate(context: vscode.ExtensionContext): void {
     onConnection: (state) => indicator.update(state),
   });
 
+  const environments = vscode.window.createTreeView(ENVIRONMENTS_VIEW_ID, {
+    treeDataProvider: tree,
+  });
+  const capacityView = vscode.window.createTreeView(CAPACITY_VIEW_ID, {
+    treeDataProvider: capacity,
+  });
+
   context.subscriptions.push(
-    vscode.window.createTreeView(ENVIRONMENTS_VIEW_ID, { treeDataProvider: tree }),
-    vscode.window.createTreeView(CAPACITY_VIEW_ID, { treeDataProvider: new EmptyTree() }),
+    environments,
+    capacityView,
+    environments.onDidCollapseElement((event) => tree.collapsed(event.element)),
+    capacityView.onDidChangeVisibility((event) => capacity.setVisible(event.visible)),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),
     tree,
+    capacity,
     indicator,
     // The subscription holds the window's one connection open, so disposal is what ends it: an
     // unloaded extension leaves no socket and no reconnect timer behind.
     { dispose: () => session.stop() }
   );
+
+  // The view's visibility as it stands: a container the operator already had open does not fire
+  // the event again for this window.
+  capacity.setVisible(capacityView.visible);
 }

@@ -29,6 +29,8 @@ import type {
   SetupStatus,
 } from '../contracts/contracts';
 import { displayName } from './fleet';
+import { HARD_BREAK, codeBlock, codeSpan, escapeMarkdown, linkTarget } from './rows';
+import type { RowIcon } from './rows';
 
 // The scheme of a row's synthetic `resourceUri`. It addresses no file and nothing opens it: it
 // exists so P9's FileDecorationProvider has a resource to key the attached-environment marker on,
@@ -40,12 +42,6 @@ export const ENV_ROW_SCHEME = 'kubecoder-env';
 // needs no escaping to sit in a URI path.
 export function environmentResourceUri(env: Environment): string {
   return ENV_ROW_SCHEME + ':/' + env.envId;
-}
-
-export interface RowIcon {
-  // A codicon id, and a registered theme-colour id to tint it with.
-  icon: string;
-  color: string;
 }
 
 const STATUS_ICONS: Record<EnvStatus, RowIcon> = {
@@ -78,6 +74,13 @@ const STATUS_WORDS: Record<EnvStatus, string> = {
 // it rides the header rather than displacing the status icon.
 const RECOVERY_WORD = 'Recovery mode';
 
+// The icon for a status alone. The capacity view's per-env rows reach it through here — a
+// `CapacityEnvironment` carries a status and no issues channel — so the two views never draw one
+// env with two different icons.
+export function statusRowIcon(status: EnvStatus): RowIcon {
+  return STATUS_ICONS[status];
+}
+
 // The icon a row shows — a function of the status AND the issues channel, not the status alone
 // (`_env_icon`, bot/src/kubecoder_bot/render.py:998): a running env carrying a warning takes the
 // warning icon its hover's `Warning:` line leads with, so the row cannot read healthy while the
@@ -87,47 +90,7 @@ export function statusIcon(env: Environment): RowIcon {
   if (env.status === 'running' && warned) {
     return { icon: 'warning', color: 'charts.yellow' };
   }
-  return STATUS_ICONS[env.status];
-}
-
-// Every operator-facing string off the wire is escaped before it lands in the hover's Markdown:
-// a repo, a name or an issue title is prose, not markup, and an underscore in it must not turn
-// the rest of the line into emphasis.
-function escapeMarkdown(value: string): string {
-  return value.replace(/[\\`*_{}[\]()#+\-.!<>|~]/g, '\\$&');
-}
-
-// A link destination inside `[label](…)`: the characters that would end the destination early or
-// start a title, percent-encoded. Everything else is the controller's own link, verbatim.
-function linkTarget(url: string): string {
-  return url.replace(
-    /[()<> ]/g,
-    (character) => '%' + character.charCodeAt(0).toString(16).toUpperCase()
-  );
-}
-
-function longestBacktickRun(value: string): number {
-  let longest = 0;
-  for (const run of value.match(/`+/g) || []) {
-    longest = Math.max(longest, run.length);
-  }
-  return longest;
-}
-
-// An inline code span around an arbitrary string. The delimiter is one backtick longer than the
-// longest run inside it and content that starts or ends with a backtick is padded — markdown's
-// own rule for embedding backticks, so a command carrying one survives the span rather than
-// closing it early.
-function codeSpan(value: string): string {
-  const fence = '`'.repeat(longestBacktickRun(value) + 1);
-  const pad = value.startsWith('`') || value.endsWith('`') ? ' ' : '';
-  return fence + pad + value + pad + fence;
-}
-
-// A fenced block, for the setup tail. Same rule, floored at the three backticks a fence needs.
-function codeBlock(value: string): string {
-  const fence = '`'.repeat(Math.max(longestBacktickRun(value) + 1, 3));
-  return fence + '\n' + value + '\n' + fence;
+  return statusRowIcon(env.status);
 }
 
 // An issue's recorded time in the bot's `YYYY-MM-DD HH:MM UTC` form, converted to UTC — so the
@@ -233,11 +196,6 @@ function sambaLine(env: Environment): string | undefined {
   }
   return 'Files (SMB): ' + codeSpan('\\\\' + env.endpoints.dnsName + '\\work');
 }
-
-// Lines are joined by a markdown hard break rather than a blank line, so the hover reads as one
-// card instead of a stack of paragraphs. Bullets are the bot's `•` and not a markdown list, which
-// would need block boundaries the hard breaks do not give.
-const HARD_BREAK = '  \n';
 
 // The whole hover, in the card's order: the status header, the label, the meta line, the issues
 // channel, the setup section, the port links, the samba share and the Headlamp link.

@@ -19,6 +19,7 @@ import {
 interface ContributedView {
   id: string;
   name: string;
+  visibility?: string;
 }
 
 interface ContributedContainer {
@@ -102,6 +103,17 @@ test('contributes one activity bar container holding the two views, capacity las
     manifest.contributes.views[VIEW_CONTAINER_ID].map((view) => view.id),
     [ENVIRONMENTS_VIEW_ID, CAPACITY_VIEW_ID]
   );
+});
+
+// R9: the capacity view's collapsed state is remembered across restarts, and remembering it is
+// the host's job. A `visibility` on a view contribution is an INITIAL state — declared, it is what
+// the view comes up as the first time the container is rendered — and neither view declares one,
+// so what the panel comes up as is what the operator last left it as. Nothing in the extension
+// sets it either: the tree API offers no way to collapse a view, and this one asks for none.
+test('neither view declares an initial state over the one the host remembers', () => {
+  for (const view of manifest.contributes.views[VIEW_CONTAINER_ID]) {
+    assert.strictEqual(view.visibility, undefined, view.id + ' declares an initial visibility');
+  }
 });
 
 // R11: no refresh affordance anywhere — not a command, not a view-title button, not a menu entry.

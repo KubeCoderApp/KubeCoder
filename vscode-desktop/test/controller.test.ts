@@ -8,6 +8,8 @@ import {
   connectFleetStream,
   failureCause,
   listEnvironments,
+  listSessions,
+  readCapacity,
   readControllerConfig,
 } from '../lib/controller';
 import type { SseFrame } from '../lib/sse';
@@ -148,6 +150,67 @@ test('the fleet read is a GET carrying the credential as a bearer', async () => 
     assert.strictEqual(seen.accept, 'application/json');
     // A request-less GET writes no body, so it declares no content type.
     assert.strictEqual(seen.contentType, undefined);
+  } finally {
+    await server.close();
+  }
+});
+
+// One env's sessions, by the env-id in the path. Env-ids are DNS-label-safe (D027), so the id
+// goes in as it stands and reaches the controller as itself.
+test('the session list is a GET under the environment it belongs to', async () => {
+  const seen: SeenRequest = {};
+  const sessions = { sessions: [] };
+  const server = await scriptedServer(200, sessions, seen);
+  try {
+    const outcome = await listSessions(configFor(server.port), 'pvginkel-kubecoder-90d8b7');
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, sessions);
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/environments/pvginkel-kubecoder-90d8b7/sessions');
+    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+  } finally {
+    await server.close();
+  }
+});
+
+// The env gate the whole worker-proxied family runs answers `409 conflict` for an env that is not
+// running. It is a problem document like any other and reaches the caller by its slug.
+test('a session list refused by the env gate is a problem, not a failure', async () => {
+  const problem: Problem = {
+    type: 'conflict',
+    title: 'Conflict',
+    status: 409,
+    detail: 'the environment is not running',
+  };
+  const server = await scriptedServer(409, problem, {});
+  try {
+    const outcome = await listSessions(configFor(server.port), 'env-a');
+
+    assert.strictEqual(outcome.outcome, 'problem');
+    assert.strictEqual(outcome.outcome === 'problem' && outcome.type, 'conflict');
+  } finally {
+    await server.close();
+  }
+});
+
+test('the capacity read is a GET carrying the credential as a bearer', async () => {
+  const seen: SeenRequest = {};
+  const capacity = {
+    node: 'srvk8s4',
+    allocatableMemory: '60Gi',
+    committedMemory: '9Gi',
+    runningEnvironments: 1,
+  };
+  const server = await scriptedServer(200, capacity, seen);
+  try {
+    const outcome = await readCapacity(configFor(server.port));
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, capacity);
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/capacity');
+    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
   } finally {
     await server.close();
   }

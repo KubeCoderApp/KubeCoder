@@ -34,7 +34,12 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
 
-import type { ListResponse_Environment_, Problem } from '../contracts/contracts';
+import type {
+  CapacityView,
+  ListResponse_Environment_,
+  Problem,
+  SessionListResponse,
+} from '../contracts/contracts';
 import { createSseReader } from './sse';
 import type { SseFrame } from './sse';
 
@@ -315,6 +320,33 @@ export function listEnvironments(
   options?: ControllerCallOptions
 ): Promise<ControllerOutcome<ListResponse_Environment_>> {
   return sendRequest<ListResponse_Environment_>(config, 'GET', '/environments', null, options);
+}
+
+// One environment's sessions — the unified list across both kinds, each entry carrying its own
+// `mode` discriminator. The env-id goes into the path as it stands: env-ids are DNS-label-safe
+// (D027), so there is nothing in one to encode. The route sits behind the worker-proxied family's
+// shared gate, which answers `409 conflict` for an env whose status is not `running`.
+export function listSessions(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<SessionListResponse>> {
+  return sendRequest<SessionListResponse>(
+    config,
+    'GET',
+    '/environments/' + envId + '/sessions',
+    null,
+    options
+  );
+}
+
+// The node's capacity view — the whole model of the panel pinned to the bottom of the container
+// (R9). Read-only, and operator-guarded like the fleet.
+export function readCapacity(
+  config: ControllerConfig,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<CapacityView>> {
+  return sendRequest<CapacityView>(config, 'GET', '/capacity', null, options);
 }
 
 // The fleet stream's dial (R6): `GET /stream`, one connection held open for the life of the

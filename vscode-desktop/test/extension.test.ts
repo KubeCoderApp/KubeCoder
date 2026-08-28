@@ -3,7 +3,7 @@ import type * as vscode from 'vscode';
 import * as assert from 'node:assert';
 import { settle, startHarness, waitFor } from './support/harness';
 import type { Harness } from './support/harness';
-import { publishedContext } from './support/fake-vscode';
+import { markdownTooltip, publishedContext } from './support/fake-vscode';
 import type { FakeTreeItem } from './support/fake-vscode';
 import {
   CAPACITY_VIEW_ID,
@@ -313,6 +313,86 @@ function rowsSettle(harness: Harness, count: number): Promise<void> {
   return waitFor(() => rows(harness).length === count, count + ' rows');
 }
 
+// The row the view is holding for one environment. Every fold rebuilds the tree from the store,
+// so the element the host would hand back to `getChildren` is re-read rather than remembered.
+function environmentRow(harness: Harness, envId: string): unknown {
+  const found = rows(harness).find((row) => (row as Environment).envId === envId);
+  assert.ok(found !== undefined, envId + ' is not a row');
+  return found;
+}
+
+// One node's children, read the way VS Code reads them when the operator opens it.
+async function childrenOf(harness: Harness, node: unknown): Promise<unknown[]> {
+  const children = await provider(harness).getChildren(node);
+  return Array.isArray(children) ? children : [];
+}
+
+async function childItems(harness: Harness, node: unknown): Promise<FakeTreeItem[]> {
+  const children = await childrenOf(harness, node);
+  const rendered = await Promise.all(
+    children.map((child) => provider(harness).getTreeItem(child))
+  );
+  return rendered as unknown as FakeTreeItem[];
+}
+
+// How many times the window has asked for one path.
+function asked(harness: Harness, url: string): number {
+  return harness.controller.requests.filter((seen) => seen.url === url).length;
+}
+
+// The capacity view: the second registration, and the host handle its visibility is driven from.
+function capacityProvider(harness: Harness): vscode.TreeDataProvider<unknown> {
+  return harness.host.treeViews[1].options.treeDataProvider;
+}
+
+async function capacityItems(harness: Harness, node?: unknown): Promise<FakeTreeItem[]> {
+  const children = await capacityProvider(harness).getChildren(node);
+  const rendered = await Promise.all(
+    (Array.isArray(children) ? children : []).map((child) =>
+      capacityProvider(harness).getTreeItem(child)
+    )
+  );
+  return rendered as unknown as FakeTreeItem[];
+}
+
+const SESSIONS_PATH = '/environments/env-a/sessions';
+
+// A running environment, which is the only status the worker-proxied session route answers for.
+const RUNNING = { items: [snapshot('env-a', { name: 'alpha', status: 'running' })] };
+
+const TWO_SESSIONS = {
+  sessions: [
+    {
+      name: 'claude',
+      title: 'Reviewing the deploy chart',
+      state: 'running',
+      mode: 'interactive',
+      cwd: '/work/DesignAssistant',
+      lastActivityAt: '2026-08-01T09:00:00Z',
+    },
+    {
+      name: 'claude-2',
+      title: 'Porting the title algorithm',
+      state: 'stopped',
+      mode: 'headless',
+      cwd: '/home/ubuntu',
+      lastActivityAt: '2026-08-01T08:00:00Z',
+    },
+  ],
+};
+
+const CAPACITY = {
+  node: 'srvk8s4',
+  allocatableMemory: '60Gi',
+  usedMemory: '21Gi',
+  committedMemory: '9Gi',
+  runningEnvironments: 1,
+  maxEnvironments: 5,
+  environments: [
+    { envId: 'env-a', status: 'running', committedMemory: '9Gi', usedMemory: '1200Mi' },
+  ],
+};
+
 // Polls the rendered labels until they are the ones expected, and asserts them on the way out so a
 // view that never gets there fails on the difference rather than on a timeout.
 async function labelsSettle(harness: Harness, expected: unknown[]): Promise<void> {
@@ -561,7 +641,7 @@ test('a row carries its icon, its hover and its resource identity', async () => 
     assert.strictEqual(row.iconPath?.id, 'vm-outline');
     assert.strictEqual(row.iconPath?.color?.id, 'disabledForeground');
     assert.strictEqual(row.resourceUri?.toString(), 'kubecoder-env:/env-a');
-    assert.match(row.tooltip?.value ?? '', /^\*\*Stopped\*\*/);
+    assert.match(markdownTooltip(row)?.value ?? '', /^\*\*Stopped\*\*/);
   } finally {
     await harness.close();
   }
@@ -611,8 +691,319 @@ test('the hover is not icon-bearing, so a command off the wire stays text', asyn
     await rowsSettle(harness, 1);
     const [row] = await items(harness);
 
-    assert.strictEqual(row.tooltip?.supportThemeIcons, undefined);
-    assert.ok(row.tooltip?.value.includes('Setup running: `echo $(date)`'), row.tooltip?.value);
+    const tooltip = markdownTooltip(row);
+    assert.strictEqual(tooltip?.supportThemeIcons, undefined);
+    assert.ok(tooltip?.value.includes('Setup running: `echo $(date)`'), tooltip?.value);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R24: an environment opens on its sessions. The row is the session's title, the folder rides it
+// in the TUI's display form (D087), and the icon is the sparkle the in-pod extension gives the
+// same session's terminal panel.
+test('an environment opens on its sessions', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    const children = await childItems(harness, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(
+      children.map((item) => item.label),
+      ['Reviewing the deploy chart', 'Porting the title algorithm']
+    );
+    assert.deepStrictEqual(
+      children.map((item) => item.description),
+      ['DesignAssistant', '/home/ubuntu']
+    );
+    assert.deepStrictEqual(
+      children.map((item) => item.iconPath?.id),
+      ['sparkle', 'sparkle']
+    );
+    assert.deepStrictEqual(
+      children.map((item) => item.iconPath?.color?.id),
+      ['charts.green', 'disabledForeground']
+    );
+    // The child ids sit under the env-id, out of the id space the environment rows use.
+    assert.deepStrictEqual(
+      children.map((item) => item.id),
+      ['env-a::claude', 'env-a::claude-2']
+    );
+    // A session is a leaf: nothing hangs off it.
+    assert.deepStrictEqual(await childrenOf(harness, (await childrenOf(harness, environmentRow(harness, 'env-a')))[0]), []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The hover over a session, and the flag it must not carry: the title is free text off a Claude
+// transcript, so a `$(…)` in it would become a glyph under `supportThemeIcons`.
+test('a session hover is markdown and is not icon-bearing', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    const [first] = await childItems(harness, environmentRow(harness, 'env-a'));
+    const tooltip = markdownTooltip(first);
+
+    assert.ok(tooltip?.value.startsWith('**Reviewing the deploy chart**'), tooltip?.value);
+    assert.ok(tooltip?.value.includes('`/work/DesignAssistant`'), tooltip?.value);
+    assert.strictEqual(tooltip?.supportThemeIcons, undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The session routes sit behind the worker-proxied family's shared gate, which answers
+// `409 conflict` for an env at any status but `running`: a twistie on a stopped env could only
+// ever open on that refusal, so it does not carry one.
+test('only a running environment opens', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: {
+      status: 200,
+      body: {
+        items: [
+          snapshot('env-a', { name: 'alpha', status: 'running' }),
+          snapshot('env-b', { name: 'bravo', status: 'stopped' }),
+          snapshot('env-c', { name: 'charlie', status: 'error' }),
+        ],
+      },
+    },
+  });
+  try {
+    await rowsSettle(harness, 3);
+
+    assert.deepStrictEqual(
+      (await items(harness)).map((item) => item.collapsibleState),
+      [1, 0, 0]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// An expanded list is held: the host re-reads an open node's children on every one of the
+// re-renders a moving fleet fires, and the controller must not see one call per fold.
+test('an open environment is not re-read on every frame', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    await childrenOf(harness, environmentRow(harness, 'env-a'));
+    assert.strictEqual(asked(harness, SESSIONS_PATH), 1);
+
+    harness.controller.stream.push('state', snapshot('env-b', { name: 'bravo' }));
+    await rowsSettle(harness, 2);
+    await childrenOf(harness, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(asked(harness, SESSIONS_PATH), 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The env's own state moving IS the signal that its sessions may have: starting or stopping one
+// moves `capabilities.claudeCode.sessionState` on the projection, which is pushed. There is no
+// refresh button to press instead (R11).
+test('an environment whose state moves is read again', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    await childrenOf(harness, environmentRow(harness, 'env-a'));
+
+    harness.controller.routes.set(SESSIONS_PATH, { status: 200, body: { sessions: [] } });
+    harness.controller.stream.push(
+      'state',
+      snapshot('env-a', { name: 'renamed', status: 'running' })
+    );
+    await labelsSettle(harness, ['renamed']);
+    const children = await childItems(harness, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(asked(harness, SESSIONS_PATH), 2);
+    assert.deepStrictEqual(
+      children.map((item) => item.label),
+      ['No sessions']
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// Collapsing a row drops its list, so opening one is the read.
+test('a collapsed environment is read again when it is opened', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    const row = environmentRow(harness, 'env-a');
+    await childrenOf(harness, row);
+
+    harness.host.treeViews[0].collapse(row);
+    await childrenOf(harness, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(asked(harness, SESSIONS_PATH), 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A list that could not be read is a row under the environment, not a popup: the operator opened
+// this node, so the answer belongs in it.
+test('a refused session list is a row under the environment', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: {
+      [SESSIONS_PATH]: {
+        status: 502,
+        body: {
+          type: 'worker-unreachable',
+          title: 'Worker unreachable',
+          status: 502,
+        },
+      },
+    },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    const children = await childItems(harness, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(
+      children.map((item) => item.label),
+      ['Sessions unavailable']
+    );
+    assert.strictEqual(children[0].description, 'Worker unreachable');
+    assert.deepStrictEqual(harness.host.warnings, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R9: capacity is read while the operator can see it, and not otherwise. A view collapsed to its
+// header — or one whose container was never opened — is `visible === false`, and costs the
+// controller nothing.
+test('capacity is read when the panel becomes visible, and not before', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: { '/capacity': { status: 200, body: CAPACITY } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    assert.strictEqual(asked(harness, '/capacity'), 0);
+    assert.deepStrictEqual(await capacityItems(harness), []);
+
+    harness.host.treeViews[1].setVisible(true);
+    await waitFor(() => asked(harness, '/capacity') === 1, 'capacity to be read');
+    const shown = await capacityItems(harness);
+
+    assert.deepStrictEqual(
+      shown.map((item) => item.label),
+      ['Memory', 'Committed', 'Running environments', 'Node']
+    );
+    assert.deepStrictEqual(
+      shown.map((item) => item.description),
+      ['21.0Gi / 60.0Gi · 35.0%', '9.0Gi', '1 / 5', 'srvk8s4']
+    );
+    // The breakdown folds into the count row, whose stable id is what lets the host remember
+    // whether the operator had it open.
+    assert.deepStrictEqual(
+      shown.map((item) => item.collapsibleState),
+      [0, 0, 1, 0]
+    );
+    assert.deepStrictEqual(
+      shown.map((item) => item.id),
+      ['memory', 'committed', 'environments', 'node']
+    );
+    const breakdown = await capacityItems(
+      harness,
+      ((await capacityProvider(harness).getChildren()) as unknown[])[2]
+    );
+    // The env is labelled by the name the fleet tree draws for it, not by its id.
+    assert.deepStrictEqual(
+      breakdown.map((item) => item.label),
+      ['alpha']
+    );
+    assert.strictEqual(breakdown[0].description, '1.2Gi / 9.0Gi');
+  } finally {
+    await harness.close();
+  }
+});
+
+// The figures are a function of which environments hold a pod, so a fleet that moved is figures
+// that moved — and the stream is what says so.
+test('a visible panel is re-read when the fleet moves', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: { '/capacity': { status: 200, body: CAPACITY } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    harness.host.treeViews[1].setVisible(true);
+    await waitFor(() => asked(harness, '/capacity') === 1, 'capacity to be read');
+
+    harness.controller.stream.push('state', snapshot('env-b', { name: 'bravo' }));
+    await waitFor(() => asked(harness, '/capacity') === 2, 'capacity to be re-read');
+
+    harness.controller.stream.push('gone', { envId: 'env-b' });
+    await waitFor(() => asked(harness, '/capacity') === 3, 'capacity to be re-read');
+  } finally {
+    await harness.close();
+  }
+});
+
+// A machine with no credential has nothing to ask with, and the figures are not the panel's
+// first-run surface: the view stays empty rather than showing a refusal row.
+test('a machine holding no credential reads no capacity, open panel or not', async () => {
+  const harness = await startHarness();
+  try {
+    harness.host.treeViews[1].setVisible(true);
+    await settle();
+
+    assert.deepStrictEqual(harness.controller.requests, []);
+    assert.deepStrictEqual(await capacityItems(harness), []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The credential going takes the figures with it, the way it takes the fleet: they were read with
+// a credential the window no longer holds.
+test('clearing the credential empties the capacity panel', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: { '/capacity': { status: 200, body: CAPACITY } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    harness.host.treeViews[1].setVisible(true);
+    await waitFor(() => asked(harness, '/capacity') === 1, 'capacity to be read');
+
+    await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+    await settle();
+
+    assert.deepStrictEqual(await capacityItems(harness), []);
+    assert.strictEqual(asked(harness, '/capacity'), 1);
   } finally {
     await harness.close();
   }
