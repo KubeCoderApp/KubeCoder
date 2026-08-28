@@ -3958,6 +3958,25 @@ def test_client_row_opens_its_detail_with_no_second_fetch(controller) -> None:  
     drive(controller, body)
 
 
+def test_client_detail_back_returns_to_a_freshly_fetched_list(controller) -> None:  # 187 V08
+    # The screen's one navigation control — the list's Refresh and the « Back on both arms of a
+    # client's detail carry the same bodyless verb — re-fetches and re-renders the list, so the
+    # operator leaves a detail by the only exit it has and sees the set as it now stands.
+    controller.clients = [make_client("laptop"), make_client("desktop")]
+
+    async def body(d) -> None:
+        await d.message("/clients")
+        token = _clients_token(d)
+        await d.tap(cb2(render.CB_CLIENT, token, "0"), message_id=80)
+        assert cb(render.CB_CLIENTS) in d.rec.last_callback_data()  # the detail's « Back
+        controller.clients = [make_client("laptop")]  # revoked from elsewhere meanwhile
+        await d.tap(cb(render.CB_CLIENTS), message_id=80)
+        assert [c for c in controller.calls if c[0] == "list_clients"] == [("list_clients",)] * 2
+        assert d.rec.last_button_text()[:1] == ["laptop · minted"]  # the re-fetched list
+
+    drive(controller, body)
+
+
 def test_client_revoke_confirms_first_then_revokes_and_relists(controller) -> None:  # 187 V08/V26
     # The two-verb confirm pair: the trigger renders the dialog and calls nothing; the affirmative
     # revokes the client by name and lands the operator back on a freshly fetched list, from which
