@@ -6,6 +6,7 @@ import {
   CAPACITY_VIEW_ID,
   CLEAR_CREDENTIAL_COMMAND_ID,
   COMMAND_PREFIX,
+  CREATE_ENVIRONMENT_COMMAND_ID,
   CONFIG_SECTION,
   CONTROLLER_URL_SETTING,
   CREDENTIAL_STATE_CONTEXT_KEY,
@@ -31,6 +32,7 @@ interface ContributedContainer {
 interface ContributedCommand {
   command: string;
   title?: string;
+  icon?: string;
 }
 
 interface ContributedWelcome {
@@ -42,6 +44,7 @@ interface ContributedWelcome {
 interface ContributedMenuEntry {
   command: string;
   when?: string;
+  group?: string;
 }
 
 interface ContributedSetting {
@@ -61,7 +64,7 @@ interface DesktopManifest {
     views: Record<string, ContributedView[]>;
     viewsWelcome: ContributedWelcome[];
     commands?: ContributedCommand[];
-    menus: { commandPalette: ContributedMenuEntry[] };
+    menus: { 'view/title': ContributedMenuEntry[]; commandPalette: ContributedMenuEntry[] };
     configuration: { properties: Record<string, ContributedSetting> };
   };
 }
@@ -147,13 +150,13 @@ test('declares no runtime dependency', () => {
   assert.strictEqual(manifest.dependencies, undefined);
 });
 
-// R33: the two palette entries the credential is held behind. Their ids are the same constants
-// the host registrations use (test/extension.test.ts pins that half), so a rename on either side
-// leaves a contributed command with nothing behind it and reddens here.
-test('contributes the two credential commands', () => {
+// R30/R33: the create verb, and the two palette entries the credential is held behind. Their ids
+// are the same constants the host registrations use (test/extension.test.ts pins that half), so a
+// rename on either side leaves a contributed command with nothing behind it and reddens here.
+test('contributes the create verb and the two credential commands', () => {
   assert.deepStrictEqual(
     (manifest.contributes.commands || []).map((entry) => entry.command),
-    [ENTER_CREDENTIAL_COMMAND_ID, CLEAR_CREDENTIAL_COMMAND_ID]
+    [CREATE_ENVIRONMENT_COMMAND_ID, ENTER_CREDENTIAL_COMMAND_ID, CLEAR_CREDENTIAL_COMMAND_ID]
   );
   for (const entry of manifest.contributes.commands || []) {
     assert.ok(
@@ -198,10 +201,41 @@ test('every welcome button names a contributed command', () => {
   assert.ok(links > 0, 'no welcome entry offers a way out of the first-run state');
 });
 
-// Nothing to clear is not worth offering: the palette entry is hidden until a credential is held,
-// off the same key the welcome contents read.
-test('clearing is offered only while a credential is held', () => {
+// R10: the environment view's title carries exactly two actions. This is one of them — the `+`,
+// contributed here, drawn as an icon because it sits in the `navigation` group and carries one.
+// The other is collapse-all, which the host draws for a tree view created with `showCollapseAll`
+// (test/extension.test.ts pins that half) and which is contributed nowhere. So this menu holding
+// one entry, for this view, IS the two-action rule: a third action could only arrive here.
+test('the environment view title carries the create action and nothing else', () => {
+  assert.deepStrictEqual(manifest.contributes.menus['view/title'], [
+    {
+      command: CREATE_ENVIRONMENT_COMMAND_ID,
+      when:
+        'view == ' +
+        ENVIRONMENTS_VIEW_ID +
+        ' && ' +
+        CREDENTIAL_STATE_CONTEXT_KEY +
+        ' == ready',
+      group: 'navigation',
+    },
+  ]);
+
+  const create = (manifest.contributes.commands || []).find(
+    (entry) => entry.command === CREATE_ENVIRONMENT_COMMAND_ID
+  );
+  // A title action with no icon renders as a text label in the overflow rather than as a button.
+  assert.strictEqual(create && create.icon, '$(add)');
+});
+
+// A verb that cannot work is not offered: creating needs a credential the controller has not
+// refused, and clearing needs one to be held at all. Both read the same key the welcome contents
+// are gated on.
+test('the palette offers each verb only where it can work', () => {
   assert.deepStrictEqual(manifest.contributes.menus.commandPalette, [
+    {
+      command: CREATE_ENVIRONMENT_COMMAND_ID,
+      when: CREDENTIAL_STATE_CONTEXT_KEY + ' == ready',
+    },
     { command: CLEAR_CREDENTIAL_COMMAND_ID, when: CREDENTIAL_STATE_CONTEXT_KEY + ' != none' },
   ]);
 });

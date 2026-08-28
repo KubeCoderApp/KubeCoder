@@ -6,11 +6,14 @@ import type { Environment, ListResponse_Environment_, Problem } from '../contrac
 import type { ControllerConfig, ControllerOutcome } from '../lib/controller';
 import {
   connectFleetStream,
+  createEnvironment,
   failureCause,
   listEnvironments,
+  listRecentRepos,
   listSessions,
   readCapacity,
   readControllerConfig,
+  searchRepos,
 } from '../lib/controller';
 import type { SseFrame } from '../lib/sse';
 
@@ -35,6 +38,8 @@ interface SeenRequest {
   authorization?: string;
   accept?: string;
   contentType?: string;
+  // The request body as it crossed the socket, or undefined where none was written.
+  payload?: string;
 }
 
 function startServer(handler: RequestListener): Promise<StartedServer> {
@@ -60,8 +65,13 @@ function startServer(handler: RequestListener): Promise<StartedServer> {
 // deliberately undecodable one.
 function scriptedServer(status: number, body: unknown, seen: SeenRequest): Promise<StartedServer> {
   return startServer((req, res) => {
-    req.resume();
+    let payload = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk: string) => {
+      payload += chunk;
+    });
     req.on('end', () => {
+      seen.payload = payload === '' ? undefined : payload;
       seen.method = req.method;
       seen.url = req.url;
       seen.authorization = req.headers.authorization;
@@ -169,6 +179,92 @@ test('the session list is a GET under the environment it belongs to', async () =
     assert.strictEqual(seen.method, 'GET');
     assert.strictEqual(seen.url, '/environments/pvginkel-kubecoder-90d8b7/sessions');
     assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+  } finally {
+    await server.close();
+  }
+});
+
+// The controller's own MRU, seeding the create picker before anything is typed.
+test('the recents read is a GET on the controller MRU', async () => {
+  const seen: SeenRequest = {};
+  const recents = { items: [{ repo: 'pvginkel/KubeCoder', namespace: 'pvginkel', name: 'KubeCoder' }] };
+  const server = await scriptedServer(200, recents, seen);
+  try {
+    const outcome = await listRecentRepos(configFor(server.port));
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, recents);
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/repos/recent');
+    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+  } finally {
+    await server.close();
+  }
+});
+
+// The search query is the operator's raw text — the one value this client puts on the wire that
+// is not a contract-shaped id — so it is percent-encoded rather than concatenated. A `+` reaching
+// the controller unencoded would decode as a space and search for something else; a `&` would
+// start a second parameter.
+test('the repo search encodes the typed text into the query string', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(200, { items: [] }, seen);
+  try {
+    await searchRepos(configFor(server.port), 'design a+b&c');
+
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/repos?q=design%20a%2Bb%26c');
+  } finally {
+    await server.close();
+  }
+});
+
+// The GitHub reference is the ONLY input (D027, D038): the profile, branch, services, ports and
+// memory all come off the repo's own manifest during bring-up and are never sent here. The `202`
+// carries a provisioning env — nothing is built yet.
+test('a create posts the reference and nothing else', async () => {
+  const seen: SeenRequest = {};
+  const created: Pick<Environment, 'envId' | 'status'> = {
+    envId: 'kubecoder-4f2a1b',
+    status: 'provisioning',
+  };
+  const server = await scriptedServer(202, created, seen);
+  try {
+    const outcome = await createEnvironment(configFor(server.port), 'pvginkel/KubeCoder');
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, created);
+    assert.strictEqual(seen.method, 'POST');
+    assert.strictEqual(seen.url, '/environments');
+    assert.strictEqual(seen.contentType, 'application/json');
+    assert.deepStrictEqual(JSON.parse(seen.payload || ''), { repo: 'pvginkel/KubeCoder' });
+  } finally {
+    await server.close();
+  }
+});
+
+// Every synchronous refusal a create can take — the reference's shape, the namespace whitelist,
+// the admission gate (D023, D140) — is a problem document, and it reaches the caller whole:
+// the extension pre-empts none of those rules and reports what the controller answered.
+test('a create the admission gate blocks is a problem carrying its own document', async () => {
+  const seen: SeenRequest = {};
+  const problem: Problem = {
+    type: 'admission-blocked',
+    title: 'Admission blocked',
+    status: 409,
+    detail: 'srvk8s4 has reached its configured maxEnvironments',
+  };
+  const server = await scriptedServer(409, problem, seen);
+  try {
+    const outcome = await createEnvironment(configFor(server.port), 'pvginkel/KubeCoder');
+
+    assert.strictEqual(outcome.outcome, 'problem');
+    assert.strictEqual(outcome.outcome === 'problem' && outcome.type, 'admission-blocked');
+    assert.deepStrictEqual(outcome.outcome === 'problem' && outcome.problem, problem);
+    assert.strictEqual(
+      failureCause(outcome),
+      'Admission blocked — srvk8s4 has reached its configured maxEnvironments'
+    );
   } finally {
     await server.close();
   }

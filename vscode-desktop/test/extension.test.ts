@@ -4,12 +4,13 @@ import * as assert from 'node:assert';
 import { settle, startHarness, waitFor } from './support/harness';
 import type { Harness } from './support/harness';
 import { markdownTooltip, publishedContext } from './support/fake-vscode';
-import type { FakeTreeItem } from './support/fake-vscode';
+import type { FakeTreeItem, RecordedQuickPick } from './support/fake-vscode';
 import {
   CAPACITY_VIEW_ID,
   CLEAR_CREDENTIAL_COMMAND_ID,
   CONFIG_SECTION,
   CONTROLLER_URL_SETTING,
+  CREATE_ENVIRONMENT_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
@@ -38,14 +39,14 @@ test('activation registers a provider for both contributed views', async () => {
   }
 });
 
-// Both palette commands answer under the ids the manifest contributes: a contributed command with
-// no registration behind it fails at the press, and the manifest test pins the other half.
-test('activation registers both contributed commands', async () => {
+// Every contributed command answers under the id the manifest contributes: a contributed command
+// with no registration behind it fails at the press, and the manifest test pins the other half.
+test('activation registers every contributed command', async () => {
   const harness = await startHarness();
   try {
     assert.deepStrictEqual(
       harness.host.commands.map((entry) => entry.id),
-      [ENTER_CREDENTIAL_COMMAND_ID, CLEAR_CREDENTIAL_COMMAND_ID]
+      [CREATE_ENVIRONMENT_COMMAND_ID, ENTER_CREDENTIAL_COMMAND_ID, CLEAR_CREDENTIAL_COMMAND_ID]
     );
   } finally {
     await harness.close();
@@ -66,7 +67,7 @@ test('every registration is disposed with the extension context', async () => {
     );
     assert.deepStrictEqual(
       harness.host.commands.map((entry) => entry.disposals),
-      [1, 1]
+      [1, 1, 1]
     );
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
@@ -1037,6 +1038,287 @@ test('clearing the credential empties the capacity panel', async () => {
 
     assert.deepStrictEqual(await capacityItems(harness), []);
     assert.strictEqual(asked(harness, '/capacity'), 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+// --- the create verb (R10, R30) ------------------------------------------------------------
+
+// One repo, as the controller's MRU and its search both surface one.
+const RECENT_REPOS = {
+  items: [
+    { repo: 'pvginkel/KubeCoder', namespace: 'pvginkel', name: 'KubeCoder' },
+    { repo: 'pvginkel/DesignAssistant', namespace: 'pvginkel', name: 'DesignAssistant' },
+  ],
+};
+
+// A create the admission gate refuses (D023): a problem document, reported with the controller's
+// own words.
+const ADMISSION_BLOCKED = {
+  type: 'admission-blocked',
+  title: 'Admission blocked',
+  status: 409,
+  detail: 'srvk8s4 has reached its configured maxEnvironments',
+};
+
+// The picker the create verb opened, once the host has been handed it.
+async function openedPicker(harness: Harness): Promise<RecordedQuickPick> {
+  await waitFor(() => harness.host.quickPicks.length === 1, 'the repo picker to open');
+  return harness.host.quickPicks[0];
+}
+
+// The rows on screen: the picker's last assigned list, read as the picks lib/create.ts built.
+function pickerRows(picker: RecordedQuickPick): Array<{ label: string; repo?: string }> {
+  return picker.items as Array<{ label: string; repo?: string }>;
+}
+
+async function pickerSettled(harness: Harness, picker: RecordedQuickPick): Promise<void> {
+  await waitFor(() => asked(harness, '/repos/recent') === 1, 'the recents to be read');
+  await waitFor(() => picker.busy === false, 'the picker to settle');
+}
+
+// A window that can create: a credential, an empty fleet, and the MRU behind the picker.
+function creatingHarness(controller?: { status: number; body: unknown }): Promise<Harness> {
+  return startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: controller || { status: 200, body: { items: [] } },
+    routes: { '/repos/recent': { status: 200, body: RECENT_REPOS } },
+    messageAnswers: ['Create'],
+  });
+}
+
+// R10: the title's second action. Collapse-all is drawn and run by the host for a tree view that
+// asks for it, which is why it is contributed nowhere — the manifest test pins that half. The
+// capacity view asks for none: it holds one collapsible group, not a tree.
+test('the environment view asks the host for a collapse-all and capacity does not', async () => {
+  const harness = await startHarness();
+  try {
+    assert.strictEqual(harness.host.treeViews[0].options.showCollapseAll, true);
+    assert.strictEqual(harness.host.treeViews[1].options.showCollapseAll, undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R30: the picker opens on the controller's own MRU. Every row is `alwaysShow` — the controller
+// ranked the answer and the QuickPick must not run a second match over it.
+test('creating opens a picker on the controller recents', async () => {
+  const harness = await creatingHarness();
+  try {
+    const pressed = harness.invoke(CREATE_ENVIRONMENT_COMMAND_ID);
+    const picker = await openedPicker(harness);
+    await pickerSettled(harness, picker);
+
+    assert.strictEqual(picker.title, 'Create an environment');
+    assert.deepStrictEqual(picker.visibility, [true]);
+    assert.deepStrictEqual(pickerRows(picker), [
+      { label: 'pvginkel/KubeCoder', alwaysShow: true, repo: 'pvginkel/KubeCoder' },
+      { label: 'pvginkel/DesignAssistant', alwaysShow: true, repo: 'pvginkel/DesignAssistant' },
+    ]);
+    // The spinner ran while the read was in flight and got out of the way when it landed.
+    assert.deepStrictEqual(picker.busyStates, [true, false]);
+
+    picker.hide();
+    await pressed;
+  } finally {
+    await harness.close();
+  }
+});
+
+// Typing refines through the controller's fuzzy search (D076), which is the only thing that
+// matches: the extension sends the text and renders what comes back.
+test('typing in the picker searches the controller', async () => {
+  const harness = await creatingHarness();
+  try {
+    const pressed = harness.invoke(CREATE_ENVIRONMENT_COMMAND_ID);
+    const picker = await openedPicker(harness);
+    await pickerSettled(harness, picker);
+
+    picker.type('design');
+    await waitFor(() => asked(harness, '/repos?q=design') === 1, 'the search to be issued');
+
+    picker.hide();
+    await pressed;
+  } finally {
+    await harness.close();
+  }
+});
+
+// The whole verb: pick, confirm in a modal, post. The confirmation names the exact reference the
+// controller will be given, and the request carries that reference and nothing else.
+test('accepting a repo confirms it in a modal and posts the reference', async () => {
+  const harness = await creatingHarness();
+  try {
+    const pressed = harness.invoke(CREATE_ENVIRONMENT_COMMAND_ID);
+    const picker = await openedPicker(harness);
+    await pickerSettled(harness, picker);
+
+    picker.accept(pickerRows(picker)[1]);
+    await pressed;
+
+    assert.deepStrictEqual(harness.host.messages, [
+      {
+        message: 'Create an environment for pvginkel/DesignAssistant?',
+        modal: true,
+        items: ['Create'],
+      },
+    ]);
+    const posted = harness.controller.requests.filter((seen) => seen.method === 'POST');
+    assert.strictEqual(posted.length, 1);
+    assert.strictEqual(posted[0].url, '/environments');
+    assert.deepStrictEqual(JSON.parse(posted[0].body || ''), { repo: 'pvginkel/DesignAssistant' });
+    assert.deepStrictEqual(harness.host.errors, []);
+    // The picker is the host's to hold and the extension's to release.
+    assert.strictEqual(picker.disposals, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The environment reaches the panel the way every other move does — on the stream (R6). Nothing
+// is inserted locally, so a window whose stream has not carried it yet shows no row for it.
+test('a created environment reaches the tree on the stream, not by a local insert', async () => {
+  const harness = await creatingHarness();
+  try {
+    const pressed = harness.invoke(CREATE_ENVIRONMENT_COMMAND_ID);
+    const picker = await openedPicker(harness);
+    await pickerSettled(harness, picker);
+    picker.accept(pickerRows(picker)[0]);
+    await pressed;
+    await settle();
+
+    assert.deepStrictEqual(await labels(harness), []);
+
+    harness.controller.stream.push('state', snapshot('env-new', { name: 'new-one' }));
+    await labelsSettle(harness, ['new-one']);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A dismissed confirmation creates nothing. The modal is where a create is committed, so backing
+// out of it is a create that never happened.
+test('a dismissed confirmation creates nothing', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    routes: { '/repos/recent': { status: 200, body: RECENT_REPOS } },
+    messageAnswers: [undefined],
+  });
+  try {
+    const pressed = harness.invoke(CREATE_ENVIRONMENT_COMMAND_ID);
+    const picker = await openedPicker(harness);
+    await pickerSettled(harness, picker);
+
+    picker.accept(pickerRows(picker)[0]);
+    await pressed;
+
+    assert.strictEqual(harness.host.messages.length, 1);
+    assert.deepStrictEqual(
+      harness.controller.requests.filter((seen) => seen.method === 'POST'),
+      []
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// A dismissed picker never reaches the confirmation at all.
+test('a dismissed picker creates nothing', async () => {
+  const harness = await creatingHarness();
+  try {
+    const pressed = harness.invoke(CREATE_ENVIRONMENT_COMMAND_ID);
+    const picker = await openedPicker(harness);
+    await pickerSettled(harness, picker);
+
+    picker.hide();
+    await pressed;
+
+    assert.deepStrictEqual(harness.host.messages, []);
+    assert.deepStrictEqual(
+      harness.controller.requests.filter((seen) => seen.method === 'POST'),
+      []
+    );
+    assert.strictEqual(picker.disposals, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A notice row is not a repo: an empty answer says so in the list, and accepting it leaves the
+// picker open on the row that says it rather than confirming a create of nothing.
+test('accepting a notice row leaves the picker open and creates nothing', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    routes: { '/repos/recent': { status: 200, body: { items: [] } } },
+    messageAnswers: ['Create'],
+  });
+  try {
+    const pressed = harness.invoke(CREATE_ENVIRONMENT_COMMAND_ID);
+    const picker = await openedPicker(harness);
+    await pickerSettled(harness, picker);
+
+    const rendered = pickerRows(picker);
+    assert.strictEqual(rendered.length, 1);
+    assert.strictEqual(rendered[0].repo, undefined);
+
+    picker.accept(rendered[0]);
+    await settle();
+    assert.deepStrictEqual(picker.visibility, [true], 'the picker closed on a notice row');
+    assert.deepStrictEqual(harness.host.messages, []);
+
+    picker.hide();
+    await pressed;
+    assert.deepStrictEqual(
+      harness.controller.requests.filter((seen) => seen.method === 'POST'),
+      []
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// The refusal rules are the controller's — the reference's shape, the namespace whitelist, the
+// admission gate — and a refusal is reported with the document it answered with. Reporting it is
+// the reply to an action the operator took, which is not the notification delivery v1 leaves out
+// (R31).
+test('a refused create is reported with the controller own detail', async () => {
+  const harness = await creatingHarness({ status: 409, body: ADMISSION_BLOCKED });
+  try {
+    const pressed = harness.invoke(CREATE_ENVIRONMENT_COMMAND_ID);
+    const picker = await openedPicker(harness);
+    await pickerSettled(harness, picker);
+
+    picker.accept(pickerRows(picker)[0]);
+    await pressed;
+
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: the environment was not created — Admission blocked — srvk8s4 has reached its' +
+        ' configured maxEnvironments',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The credential rides the create's reads and its post alike, and no part of it reaches the
+// operator-facing report.
+test('every call the create verb makes carries the credential and never echoes it', async () => {
+  const harness = await creatingHarness({ status: 409, body: ADMISSION_BLOCKED });
+  try {
+    const pressed = harness.invoke(CREATE_ENVIRONMENT_COMMAND_ID);
+    const picker = await openedPicker(harness);
+    await pickerSettled(harness, picker);
+    picker.accept(pickerRows(picker)[0]);
+    await pressed;
+
+    for (const seen of harness.controller.requests) {
+      assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL, seen.url);
+    }
+    assert.ok(
+      !JSON.stringify(harness.host.errors).includes(CREDENTIAL),
+      'the credential was echoed to the operator'
+    );
   } finally {
     await harness.close();
   }

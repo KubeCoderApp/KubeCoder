@@ -54,6 +54,8 @@ export interface SeenRequest {
   url?: string;
   authorization?: string;
   accept?: string;
+  // The request body as it crossed the socket, or undefined where none was written.
+  body?: string;
 }
 
 // The fleet stream as a test scripts it. `GET /stream` is answered apart from every other route:
@@ -100,6 +102,8 @@ export interface HarnessOptions {
   // Settings by full id. `kubecoderDesktop.controllerUrl` defaults to the fake controller.
   settings?: Record<string, unknown>;
   inputBoxAnswers?: Array<string | undefined>;
+  // Scripted answers to the modal confirmations, one per `showInformationMessage` in order.
+  messageAnswers?: Array<string | undefined>;
   controller?: FakeAnswer;
   // Per-path answers, by the path the client asks for. Anything unlisted falls to `controller`.
   routes?: Record<string, FakeAnswer>;
@@ -211,13 +215,18 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
   };
 
   const { server, port } = await listen((req, res) => {
-    req.resume();
+    let payload = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk: string) => {
+      payload += chunk;
+    });
     req.on('end', () => {
       requests.push({
         method: req.method,
         url: req.url,
         authorization: req.headers.authorization,
         accept: req.headers.accept,
+        body: payload === '' ? undefined : payload,
       });
       if (req.url === '/stream' && stream.status === 200) {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
@@ -256,6 +265,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     holdSecretRead: options && options.holdSecretRead,
     settings,
     inputBoxAnswers: options && options.inputBoxAnswers,
+    messageAnswers: options && options.messageAnswers,
   });
   const context = createContext(host);
   const extension = loadExtension({ vscode: createFakeVscode(host) });

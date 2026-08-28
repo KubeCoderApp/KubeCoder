@@ -58,16 +58,55 @@ export interface RecordedStatusBarItem {
   dispose(): void;
 }
 
+// One `createQuickPick` call, as the extension configured and drove it. The list is recorded as a
+// HISTORY of assignments: what the operator saw across a search is the sequence, and a test
+// looking only at the final list would miss the recents the picker opened on.
+export interface RecordedQuickPick {
+  title?: string;
+  placeholder?: string;
+  busy: boolean;
+  // Every assignment to `busy` and to `items`, in order: what the operator saw across a search is
+  // the SEQUENCE, and a test reading only the settled list would miss the recents the picker
+  // opened on and the spinner that ran between them.
+  busyStates: boolean[];
+  items: readonly unknown[];
+  lists: Array<readonly unknown[]>;
+  selectedItems: readonly unknown[];
+  visibility: boolean[];
+  disposals: number;
+  show(): void;
+  hide(): void;
+  dispose(): void;
+  // What the operator does, driven by a test: typing into the box, and accepting the row given
+  // (or accepting with nothing selected, which is what an empty list does).
+  type(value: string): void;
+  accept(item?: unknown): void;
+}
+
+// One modal the extension raised, and the labels it offered. `modal` is recorded rather than
+// assumed: a confirmation that is not modal is dismissible by looking away.
+export interface RecordedMessage {
+  message: string;
+  modal: boolean;
+  items: string[];
+}
+
 export interface FakeHost {
   treeViews: RecordedTreeView[];
   commands: RecordedCommand[];
   contexts: RecordedContext[];
   statusBarItems: RecordedStatusBarItem[];
+  quickPicks: RecordedQuickPick[];
   inputBoxes: vscode.InputBoxOptions[];
   // Scripted answers to `showInputBox`, one per call in order. A call past the end answers
   // undefined — which is what a dismissed box does, so an unscripted test is a dismissed one.
   inputBoxAnswers: Array<string | undefined>;
+  // `showInformationMessage` calls, and the scripted answers to them. A call past the end of the
+  // answers resolves undefined, which is a dismissed dialog.
+  messages: RecordedMessage[];
+  messageAnswers: Array<string | undefined>;
   warnings: string[];
+  errors: string[];
   // Settings by their full id (`<section>.<key>`), the way the manifest declares them.
   settings: Map<string, unknown>;
   // The window's secret storage, as it stands. Asserting on this is asserting on what the
@@ -101,6 +140,7 @@ export interface FakeHostSeed {
   holdSecretRead?: boolean;
   settings?: Record<string, unknown>;
   inputBoxAnswers?: Array<string | undefined>;
+  messageAnswers?: Array<string | undefined>;
 }
 
 export function createHost(seed?: FakeHostSeed): FakeHost {
@@ -119,9 +159,13 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
     commands: [],
     contexts: [],
     statusBarItems: [],
+    quickPicks: [],
     inputBoxes: [],
     inputBoxAnswers: seed && seed.inputBoxAnswers ? seed.inputBoxAnswers.slice() : [],
+    messages: [],
+    messageAnswers: seed && seed.messageAnswers ? seed.messageAnswers.slice() : [],
     warnings: [],
+    errors: [],
     settings: new Map(Object.entries((seed && seed.settings) || {})),
     secrets: new Map(Object.entries((seed && seed.secrets) || {})),
     secretRead,
@@ -190,6 +234,72 @@ class FakeEventEmitter<T> {
 
   dispose(): void {
     this.listeners.length = 0;
+  }
+}
+
+// The QuickPick the create flow drives (extension.ts). Unlike the row types below it is not
+// constructed by the extension but handed to it by `createQuickPick`, and unlike the tree view it
+// carries state the extension WRITES — so `busy` and `items` are accessors that keep the history
+// of what was written, and the three events are the ones the flow subscribes to.
+class FakeQuickPick implements RecordedQuickPick {
+  title?: string;
+  placeholder?: string;
+  busyStates: boolean[] = [];
+  lists: Array<readonly unknown[]> = [];
+  selectedItems: readonly unknown[] = [];
+  visibility: boolean[] = [];
+  disposals = 0;
+
+  private currentBusy = false;
+  private currentItems: readonly unknown[] = [];
+  private readonly changed = new FakeEventEmitter<string>();
+  private readonly accepted = new FakeEventEmitter<void>();
+  private readonly hidden = new FakeEventEmitter<void>();
+
+  readonly onDidChangeValue = this.changed.event;
+  readonly onDidAccept = this.accepted.event;
+  readonly onDidHide = this.hidden.event;
+
+  get busy(): boolean {
+    return this.currentBusy;
+  }
+
+  set busy(value: boolean) {
+    this.currentBusy = value;
+    this.busyStates.push(value);
+  }
+
+  get items(): readonly unknown[] {
+    return this.currentItems;
+  }
+
+  set items(value: readonly unknown[]) {
+    this.currentItems = value;
+    this.lists.push(value);
+  }
+
+  show(): void {
+    this.visibility.push(true);
+  }
+
+  // Both ways out of a picker end here: the real host fires onDidHide for a dismissal and for the
+  // extension's own hide() alike.
+  hide(): void {
+    this.visibility.push(false);
+    this.hidden.fire(undefined);
+  }
+
+  dispose(): void {
+    this.disposals += 1;
+  }
+
+  type(value: string): void {
+    this.changed.fire(value);
+  }
+
+  accept(item?: unknown): void {
+    this.selectedItems = item === undefined ? [] : [item];
+    this.accepted.fire(undefined);
   }
 }
 
@@ -284,8 +394,25 @@ export function createFakeVscode(host: FakeHost): unknown {
         host.inputBoxes.push(options);
         return Promise.resolve(host.inputBoxAnswers.shift());
       },
+      createQuickPick(): RecordedQuickPick {
+        const picker = new FakeQuickPick();
+        host.quickPicks.push(picker);
+        return picker;
+      },
+      showInformationMessage(
+        message: string,
+        options: vscode.MessageOptions,
+        ...items: string[]
+      ): Promise<string | undefined> {
+        host.messages.push({ message, modal: options.modal === true, items });
+        return Promise.resolve(host.messageAnswers.shift());
+      },
       showWarningMessage(message: string): Promise<undefined> {
         host.warnings.push(message);
+        return Promise.resolve(undefined);
+      },
+      showErrorMessage(message: string): Promise<undefined> {
+        host.errors.push(message);
         return Promise.resolve(undefined);
       },
       createStatusBarItem(

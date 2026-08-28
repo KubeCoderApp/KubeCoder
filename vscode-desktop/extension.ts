@@ -4,6 +4,7 @@ import {
   CLEAR_CREDENTIAL_COMMAND_ID,
   CONFIG_SECTION,
   CONTROLLER_URL_SETTING,
+  CREATE_ENVIRONMENT_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
@@ -19,11 +20,14 @@ import {
 import type { CredentialState } from './lib/credential';
 import {
   connectFleetStream,
+  createEnvironment,
   failureCause,
   listEnvironments,
+  listRecentRepos,
   listSessions,
   readCapacity,
   readControllerConfig,
+  searchRepos,
 } from './lib/controller';
 import type {
   ControllerConfig,
@@ -35,6 +39,8 @@ import type { FleetChange } from './lib/fleet';
 import { environmentResourceUri, environmentTooltip, statusIcon } from './lib/env-row';
 import { capacityRows } from './lib/capacity';
 import type { CapacityRow } from './lib/capacity';
+import { RepoSearch } from './lib/create';
+import type { RepoCatalog, RepoPick } from './lib/create';
 import {
   SessionStore,
   displayCwd,
@@ -451,6 +457,91 @@ class ControllerAccess {
   }
 }
 
+// The modal's own affirmative. A modal dialog draws its Cancel button itself, so this is the only
+// label the extension authors, and it is what the answer is compared against — a dismissed dialog
+// answers undefined and creates nothing.
+const CREATE_CONFIRM = 'Create';
+
+// The repo picker (R30): the controller's MRU, refining into its fuzzy search as the operator
+// types. Resolves to the `owner/Name` that was accepted, or undefined for a picker that was
+// dismissed. Everything the list holds and every read behind it is lib/create.ts's; this is the
+// host half — the QuickPick, its events, and the disposal that ends both.
+function pickRepo(catalog: RepoCatalog): Promise<string | undefined> {
+  const picker = vscode.window.createQuickPick<RepoPick>();
+  picker.title = 'Create an environment';
+  picker.placeholder = 'Pick a recent repository, or type to search';
+
+  // The list the host is currently showing. A busy render hands back the SAME array — the answer
+  // that is still on screen under the spinner — so comparing the reference is what keeps a
+  // keystroke from re-assigning `items` and resetting the operator's place in the list.
+  let shown: RepoPick[] | undefined;
+  const search = new RepoSearch(catalog, (listing) => {
+    picker.busy = listing.busy;
+    if (shown !== listing.picks) {
+      shown = listing.picks;
+      picker.items = listing.picks;
+    }
+  });
+
+  return new Promise<string | undefined>((resolve) => {
+    let picked: string | undefined;
+
+    picker.onDidChangeValue((value) => search.query(value));
+    picker.onDidAccept(() => {
+      const selected = picker.selectedItems[0];
+      // A notice row — an empty answer, or a refusal — carries no repo, so accepting one leaves
+      // the picker open on the row that says why.
+      if (selected === undefined || selected.repo === undefined) {
+        return;
+      }
+      picked = selected.repo;
+      picker.hide();
+    });
+    // Both ways out land here: the accept above hides the picker, and so does dismissing it.
+    picker.onDidHide(() => {
+      search.dispose();
+      picker.dispose();
+      resolve(picked);
+    });
+
+    picker.show();
+    search.start();
+  });
+}
+
+// The create verb, whole (R30): pick a repo off the controller's own lists, confirm it in a modal,
+// post it. Nothing is inserted locally — the new environment reaches the tree on the stream, the
+// way every other move does (R6).
+async function runCreateEnvironment(access: ControllerAccess): Promise<void> {
+  const repo = await pickRepo({
+    recents: () => access.call(listRecentRepos),
+    search: (query) => access.call((config) => searchRepos(config, query)),
+  });
+  if (repo === undefined) {
+    return;
+  }
+
+  const confirmed = await vscode.window.showInformationMessage(
+    'Create an environment for ' + repo + '?',
+    { modal: true },
+    CREATE_CONFIRM
+  );
+  if (confirmed !== CREATE_CONFIRM) {
+    return;
+  }
+
+  const outcome = await access.call((config) => createEnvironment(config, repo));
+  if (outcome.outcome !== 'ok') {
+    // The refusal rules are the controller's — the reference's own shape, a namespace off the
+    // whitelist, the admission gate (D023, D140) — and this reports the document it answered
+    // with rather than pre-empting any of them. Reporting it at all is the reply to an action the
+    // operator took, which is not the notification delivery v1 leaves out (R31).
+    vscode.window.showErrorMessage(
+      'KubeCoder: the environment was not created — ' + failureCause(outcome)
+    );
+  }
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const indicator = new ConnectionIndicator();
 
@@ -512,6 +603,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const environments = vscode.window.createTreeView(ENVIRONMENTS_VIEW_ID, {
     treeDataProvider: tree,
+    // The second of the environment view's two title actions (R10). The host draws and runs this
+    // one itself; the other, the `+`, is the command registered below and contributed into
+    // `view/title`. Nothing else is contributed there — there is no refresh button (R11).
+    showCollapseAll: true,
   });
   const capacityView = vscode.window.createTreeView(CAPACITY_VIEW_ID, {
     treeDataProvider: capacity,
@@ -523,6 +618,9 @@ export function activate(context: vscode.ExtensionContext): void {
     environments.onDidCollapseElement((event) => tree.collapsed(event.element)),
     environments.onDidChangeVisibility((event) => tree.setVisible(event.visible)),
     capacityView.onDidChangeVisibility((event) => capacity.setVisible(event.visible)),
+    vscode.commands.registerCommand(CREATE_ENVIRONMENT_COMMAND_ID, () =>
+      runCreateEnvironment(access)
+    ),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),
     tree,

@@ -20,6 +20,11 @@ export const COMMAND_PREFIX = 'kubecoderDesktop.';
 export const ENTER_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'enterCredential';
 export const CLEAR_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'clearCredential';
 
+// The create verb (R30). It is the `+` in the environment view's title — one of the two actions
+// that title carries (R10), the other being the collapse-all the host draws for a tree view that
+// asked for it — and a palette entry beside it.
+export const CREATE_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'createEnvironment';
+
 // The settings section and the one key in it: the controller this window talks to. One
 // controller, one fleet (R4) — no per-window override, which is what the manifest's
 // `application` scope on the key states.

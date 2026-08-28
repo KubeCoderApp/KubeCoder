@@ -36,7 +36,11 @@ import * as https from 'node:https';
 
 import type {
   CapacityView,
+  CreateEnvironmentRequest,
+  Environment,
   ListResponse_Environment_,
+  ListResponse_RepoItem_,
+  ListResponse_ScoredRepoItem_,
   Problem,
   SessionListResponse,
 } from '../contracts/contracts';
@@ -320,6 +324,46 @@ export function listEnvironments(
   options?: ControllerCallOptions
 ): Promise<ControllerOutcome<ListResponse_Environment_>> {
   return sendRequest<ListResponse_Environment_>(config, 'GET', '/environments', null, options);
+}
+
+// The controller's own MRU: the last repos an environment was created for. It seeds the create
+// picker before the operator has typed anything, and carries `repo`/`namespace`/`name` only.
+export function listRecentRepos(
+  config: ControllerConfig,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<ListResponse_RepoItem_>> {
+  return sendRequest<ListResponse_RepoItem_>(config, 'GET', '/repos/recent', null, options);
+}
+
+// The controller's fuzzy match over the whitelisted namespaces (D076). The query is the
+// operator's raw text — the one value this client puts on the wire that is not drawn from a
+// contract-shaped id, so it is percent-encoded into the query string.
+export function searchRepos(
+  config: ControllerConfig,
+  query: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<ListResponse_ScoredRepoItem_>> {
+  return sendRequest<ListResponse_ScoredRepoItem_>(
+    config,
+    'GET',
+    '/repos?q=' + encodeURIComponent(query),
+    null,
+    options
+  );
+}
+
+// Create an environment. The GitHub reference is the ONLY input (D027, D038): the profile, the
+// branch, the services, the ports and the memory all come from the repo's own manifest, read
+// during bring-up and never sent over this surface. Validated synchronously and executed
+// asynchronously, so the `202` carries a `provisioning` env and the pod does not exist yet — the
+// environment reaches the panel on the stream, like every other move (R6).
+export function createEnvironment(
+  config: ControllerConfig,
+  repo: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<Environment>> {
+  const request: CreateEnvironmentRequest = { repo };
+  return sendRequest<Environment>(config, 'POST', '/environments', request, options);
 }
 
 // One environment's sessions — the unified list across both kinds, each entry carrying its own
