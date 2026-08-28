@@ -266,3 +266,23 @@ def test_both_composition_roots_wire_the_tunnel_gate_from_config(
     for context in (production, test_root):
         assert context.tunnel_reservations._tunnel_enabled is enabled
         assert context.tunnel_reservations._max_tunnels == 7
+
+
+def test_both_composition_roots_wire_the_enrollment_seed_to_the_pending_set(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 187: the fleet stream's connect seed is an assigned seam with a no-op default, so a root
+    # that forgot the wiring degrades silently — the hub keeps ``_no_pending_enrollments``, every
+    # subscriber connects seeded with nothing, and the whole suite stays green while a bot that
+    # reconnects inside a parked request's window is never told about it (V17). Both roots must bind
+    # it to the pending set they own, and the test root must stay equivalent to production.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    production = build_context(settings, config, k8s)
+    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+
+    for context in (production, test_root):
+        parked = context.enrollments.park("laptop", replaces_existing=False)
+        assert context.fleet_stream_hub.pending_enrollments() == (parked,)
