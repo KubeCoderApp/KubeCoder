@@ -35,10 +35,13 @@ from typing import Any
 
 import pytest
 
+from tools.contracts_codegen import __main__ as contracts_main
 from tools.contracts_codegen.__main__ import (
     build_schema,
+    build_typescript_declarations,
     default_output_dir,
     default_typescript_output_dirs,
+    main,
     write_artifacts,
     write_typescript_artifacts,
 )
@@ -378,6 +381,28 @@ def test_the_typescript_consumers_are_the_two_committed_extension_directories() 
         path.relative_to(_REPO_ROOT).as_posix() for path in default_typescript_output_dirs()
     ]
     assert consumers == ["vscode-extension/contracts", "vscode-desktop/contracts"]
+
+
+def test_main_writes_the_declarations_into_every_consumer_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The WRITE path, which no test above can reach: every one of them hands
+    # write_typescript_artifacts a directory of its own, so an emitter narrowed to one consumer
+    # stays green for as long as both committed copies happen to be correct — and the next model
+    # change then reds the mirror on an artifact whose regeneration command no longer writes it.
+    # Redirected onto tmpdirs, main() must write the projection into EVERY directory the tuple
+    # names. Three of them, so an emitter that writes `[0]` — or any fixed slice — reds on the
+    # rest rather than on none.
+    consumers = tuple(tmp_path / f"consumer{index}" for index in range(3))
+    monkeypatch.setattr(contracts_main, "default_output_dir", lambda: tmp_path / "go")
+    monkeypatch.setattr(contracts_main, "default_typescript_output_dirs", lambda: consumers)
+
+    assert main() == 0
+
+    declarations = build_typescript_declarations()
+    assert {
+        directory.name: _collect_committed_declarations(directory) for directory in consumers
+    } == {directory.name: {"contracts.d.ts": declarations} for directory in consumers}
 
 
 @_TS_CONSUMERS
