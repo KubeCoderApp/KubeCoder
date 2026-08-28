@@ -81,6 +81,48 @@ class MintedClientCredential(CamelModel):
     replaced: bool
 
 
+class EnrollClientRequest(CamelModel):
+    """`POST /clients/enrollments` — a machine holding no credential asking for one, under the
+    name it proposes for itself. Unauthenticated, and it mints nothing: an operator approves every
+    credential, in a prompt carrying the ticket's verification code."""
+
+    name: str  # the client's stable name; the controller normalises it (trimmed, lowercased)
+
+
+class ClientEnrollmentTicket(CamelModel):
+    """What the asking machine holds while it waits: the id it polls by and the code it displays.
+
+    It says nothing about the client set — whether the name already holds a record is the
+    operator's to see in the prompt, not an unauthenticated caller's to read back out of this.
+    """
+
+    request_id: str  # opaque and unguessable: the only secret protecting the one-time handoff
+    # Displayed by the asking machine; the operator compares it against the prompt's copy.
+    verification_code: str
+    name: str  # the normalised name the request is parked under
+
+
+class EnrollmentState(StrEnum):
+    """The four outcomes a polling client tells apart. `gone` is one answer for three histories —
+    expired, already collected, never held — so an id that never existed is indistinguishable from
+    one that has been spent."""
+
+    pending = "pending"
+    approved = "approved"
+    denied = "denied"
+    gone = "gone"
+
+
+class ClientEnrollmentStatus(CamelModel):
+    """`GET /clients/enrollments/{requestId}` — the poll. The read that answers `approved` carries
+    the credential and burns the request, so a second poll answers `gone` and no surface returns
+    that credential again (D224)."""
+
+    state: EnrollmentState
+    name: str | None = None  # the requested name; absent only when the request is `gone`
+    credential: str | None = None  # `approved` only, on that one response
+
+
 class RenameEnvironmentRequest(CamelModel):
     name: str  # the new display name; empty string is a valid clear (controller trims/validates)
 

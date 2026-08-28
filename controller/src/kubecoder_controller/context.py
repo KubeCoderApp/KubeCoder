@@ -13,6 +13,7 @@ import httpx
 
 from .capacity import CapacityService
 from .client_credentials import ClientCredentialStore
+from .client_enrollment import PendingEnrollments
 from .config import ControllerConfig, Settings
 from .dead_weight import DeadWeightDetector
 from .departure import DepartureDetector
@@ -73,6 +74,10 @@ class ControllerContext:
     # It hangs off the context rather than the frozen Settings because minting and revoking are
     # live: a record added resolves on the next request and a removed one stops, with no restart.
     client_credentials: ClientCredentialStore
+    # 187 — the parked enrollment requests: process state with a TTL and a cap, never the share.
+    # A request lives for minutes and a restart legitimately loses it; only the record it mints is
+    # durable.
+    enrollments: PendingEnrollments
     cache: LiveCache
     worker_status_cache: WorkerStatusCache
     store: EnvironmentStore
@@ -138,6 +143,7 @@ def build_context(
     # Seeded with the static names so a chart value added for a name the store already holds drops
     # the shadowed record here rather than leaving the resolver two matches to arbitrate.
     client_credentials = ClientCredentialStore(metadata_store.root, settings.clients.names)
+    enrollments = PendingEnrollments()
     storage = StorageManager(config)
     # 058 — the dead-weight detector (shared-repo model): injected into the store so every
     # projection derives its dead-weight warning and `cleanup_pending` from a fresh detection, and
@@ -343,6 +349,7 @@ def build_context(
         k8s=k8s,
         metadata_store=metadata_store,
         client_credentials=client_credentials,
+        enrollments=enrollments,
         cache=cache,
         worker_status_cache=worker_status_cache,
         store=store,

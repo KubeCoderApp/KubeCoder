@@ -836,9 +836,11 @@ def make_context(
     executor: Any | None = None,
     fleet_hub: Any | None = None,
     reclaim_client: Any | None = None,
+    enrollments: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
     from kubecoder_controller.client_credentials import ClientCredentialStore
+    from kubecoder_controller.client_enrollment import PendingEnrollments
     from kubecoder_controller.dead_weight import DeadWeightDetector
     from kubecoder_controller.departure import DepartureDetector
     from kubecoder_controller.env_state_stream import EnvStateHub
@@ -884,6 +886,9 @@ def make_context(
     # 187 — the minted-credential store on the share, wired exactly as the production root
     # (context.py): a test that mints or revokes drives the real store over its tmp share.
     client_credentials = ClientCredentialStore(metadata_store.root, settings.clients.names)
+    # 187 — the real pending set unless a test needs a narrower one (a fake clock to age a request
+    # past its TTL, a capacity of one to reach the cap).
+    pending_enrollments = enrollments or PendingEnrollments()
     storage = StorageManager(config)
     detector = DeadWeightDetector(metadata_store, storage)
     store = EnvironmentStore(
@@ -1056,6 +1061,7 @@ def make_context(
         k8s=k8s,
         metadata_store=metadata_store,
         client_credentials=client_credentials,
+        enrollments=pending_enrollments,
         cache=cache,
         worker_status_cache=worker_status_cache,
         store=store,

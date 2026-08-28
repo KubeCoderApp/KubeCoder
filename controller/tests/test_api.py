@@ -27,6 +27,7 @@ from kubecoder_contracts import (
 )
 from kubecoder_controller.app import create_app
 from kubecoder_controller.auth import credential_digest
+from kubecoder_controller.client_enrollment import PendingEnrollments
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import INTERNAL_DETAIL, INTERNAL_TITLE, ProblemException
@@ -1810,9 +1811,13 @@ def test_unauthenticated_surface_is_exactly_the_known_routes(
             if client.request(method, probe_path).status_code != 401:
                 declared_open.add(f"{method} {route.path}")
 
-    # The six surface ① declares. Anything else reaching this set is a route that forgot its guard;
-    # anything leaving it is a redirect (or /catalog) that has been wrapped in one — which would
-    # break the operator's Telegram links / the in-pod catalog read, since neither carries a bearer.
+    # The eight surface ① declares. Anything else reaching this set is a route that forgot its
+    # guard; anything leaving it is a redirect (or /catalog, or an enrollment route) that has been
+    # wrapped in one — which would break the operator's Telegram links, the in-pod catalog read or
+    # the enrollment bootstrap, since none of them carries a bearer. The enrollment pair is open by
+    # ruling (187/R4): a machine holding no credential has none to present, and neither route mints
+    # — the approve/deny pair that does is guarded, and is asserted absent from this set by being
+    # absent from it.
     assert declared_open == {
         "GET /healthz",
         "GET /readyz",
@@ -1820,6 +1825,8 @@ def test_unauthenticated_surface_is_exactly_the_known_routes(
         "GET /environments/{env_id}/ssh/open",
         "GET /logs/{env_id}",
         "GET /catalog",
+        "POST /clients/enrollments",
+        "GET /clients/enrollments/{request_id}",
     }
 
     # NOT the whole unauthenticated surface: FastAPI serves its own documentation routes and the app
@@ -2317,4 +2324,199 @@ def test_no_log_line_carries_a_minted_credential(
     logged = "\n".join(record.getMessage() for record in caplog.records)
     assert body["credential"] not in logged
     assert credential_digest(body["credential"]).hex() not in logged
+    assert "laptop" in logged  # the lifecycle IS audited — by name, which is the loggable half
+
+
+# --- client enrollment: the bootstrap for a machine holding no credential (187) -----------
+
+
+def _enrollment_client(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    enrollments: PendingEnrollments | None = None,
+) -> tuple[TestClient, ControllerContext]:
+    context = make_context(
+        config, settings, metadata_store, core_v1=FakeCoreV1(), enrollments=enrollments
+    )
+    return TestClient(create_app(context)), context
+
+
+def _enroll(client: TestClient, name: str) -> dict[str, Any]:
+    resp = client.post("/clients/enrollments", json={"name": name})
+    assert resp.status_code == 200
+    return resp.json()
+
+
+def test_enrollment_runs_end_to_end_without_the_client_ever_holding_a_bearer(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V09/V12/V16: the whole R4 flow from the asking machine's side — park with NO Authorization
+    # header, poll while it waits, and collect the credential once the operator approves. The
+    # credential resolves as an unrestricted named client from then on (V04).
+    client, context = _enrollment_client(config, settings, metadata_store)
+
+    ticket = _enroll(client, "laptop")
+
+    # The ticket carries what the machine displays and polls by, and NOTHING about the client set:
+    # `replacesExisting` is the operator's to see in the prompt, not an unauthenticated caller's.
+    assert set(ticket) == {"requestId", "verificationCode", "name"}
+    assert ticket["name"] == "laptop" and ticket["verificationCode"].isdigit()
+    poll = f"/clients/enrollments/{ticket['requestId']}"
+    assert client.get(poll).json() == {"state": "pending", "name": "laptop", "credential": None}
+
+    assert client.post(f"{poll}/approve", headers=AUTH).status_code == 204
+
+    answered = client.get(poll).json()
+    assert answered["state"] == "approved" and answered["name"] == "laptop"
+    minted = {"Authorization": f"Bearer {answered['credential']}"}
+    assert client.get("/environments", headers=minted).status_code == 200
+    assert context.client_credentials.names == ("laptop",)
+    # V12: burnt — the credential is on the wire exactly once, and a lost poll is `gone` (V16).
+    assert client.get(poll).json() == {"state": "gone", "name": None, "credential": None}
+
+
+def test_a_denied_enrollment_says_denied_and_mints_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V16: `denied` is a distinct outcome from `gone`, because asking again is the recovery and the
+    # client can only offer it if it is told which happened.
+    client, context = _enrollment_client(config, settings, metadata_store)
+    ticket = _enroll(client, "laptop")
+    poll = f"/clients/enrollments/{ticket['requestId']}"
+
+    assert client.post(f"{poll}/deny", headers=AUTH).status_code == 204
+
+    assert client.get(poll).json() == {"state": "denied", "name": "laptop", "credential": None}
+    assert context.client_credentials.names == ()
+    # Answered once and for all: the denial cannot be talked back into an approval.
+    assert client.post(f"{poll}/approve", headers=AUTH).status_code == 404
+
+
+def test_answering_a_request_that_is_no_longer_pending_is_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The bot renders a prompt into a chat and the operator may tap it much later — after the TTL,
+    # or after the other button. It learns the request is gone rather than reporting an approval
+    # that minted nothing.
+    client, _ = _enrollment_client(config, settings, metadata_store)
+
+    for verb in ("approve", "deny"):
+        resp = client.post(f"/clients/enrollments/never-held/{verb}", headers=AUTH)
+        assert resp.status_code == 404
+        assert resp.headers["content-type"] == "application/problem+json"
+        assert resp.json()["type"] == "not-found"
+
+
+def test_the_enrollment_answer_routes_are_operator_guarded(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V14/R4: the open pair parks and collects; the pair that MINTS takes a bearer, so no LAN
+    # caller can approve its own request.
+    client, context = _enrollment_client(config, settings, metadata_store)
+    ticket = _enroll(client, "laptop")
+    poll = f"/clients/enrollments/{ticket['requestId']}"
+
+    for headers in ({}, {"Authorization": "Bearer wrong"}):
+        assert client.post(f"{poll}/approve", headers=headers).status_code == 401
+        assert client.post(f"{poll}/deny", headers=headers).status_code == 401
+
+    assert context.client_credentials.names == ()
+    assert client.get(poll).json()["state"] == "pending"
+
+
+@pytest.mark.parametrize("requested", ["bot", "BOT", " Bot "])
+def test_enrollment_cannot_claim_a_chart_provisioned_name(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    requested: str,
+) -> None:
+    # V19: refused when the request is MADE, so the operator is never shown a prompt that would be
+    # wrong to approve. The comparison is the registry's normalisation, not `==`.
+    client, context = _enrollment_client(config, settings, metadata_store)
+
+    resp = client.post("/clients/enrollments", json={"name": requested})
+
+    assert resp.status_code == 409
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "conflict"
+    assert context.client_credentials.names == ()
+    assert client.get("/environments", headers=AUTH).status_code == 200  # `bot` still resolves
+
+
+@pytest.mark.parametrize("requested", ["", "   ", "-laptop", "my laptop", "lap/top", "l" * 41])
+def test_enrollment_refuses_a_name_the_wire_check_rejects(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    requested: str,
+) -> None:
+    # The same wire-level check the mint route makes — one spelling of the rule, on both doors into
+    # the store. A name reaches Telegram prompts, log lines and the share's JSON.
+    client, _ = _enrollment_client(config, settings, metadata_store)
+
+    resp = client.post("/clients/enrollments", json={"name": requested})
+
+    assert resp.status_code == 422
+    assert resp.json()["type"] == "validation-error"
+
+
+def test_approving_a_re_enrolment_replaces_the_existing_record(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V18: a re-imaged laptop enrols under the name it already holds; approving mints a fresh
+    # credential and the old one stops working immediately, with no separate revoke step.
+    client, _ = _enrollment_client(config, settings, metadata_store)
+    minted = client.post("/clients", headers=AUTH, json={"name": "laptop"}).json()
+    old = {"Authorization": f"Bearer {minted['credential']}"}
+    ticket = _enroll(client, "laptop")
+    poll = f"/clients/enrollments/{ticket['requestId']}"
+
+    assert client.post(f"{poll}/approve", headers=AUTH).status_code == 204
+
+    new = {"Authorization": f"Bearer {client.get(poll).json()['credential']}"}
+    assert client.get("/environments", headers=old).status_code == 401
+    assert client.get("/environments", headers=new).status_code == 200
+    names = [item["name"] for item in client.get("/clients", headers=AUTH).json()["items"]]
+    assert names.count("laptop") == 1
+
+
+def test_the_pending_cap_refuses_the_new_request(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V13: an unauthenticated route feeds the pending set, so it is bounded — and reaching the
+    # bound refuses the arrival rather than displacing a request the operator may be answering.
+    client, _ = _enrollment_client(
+        config, settings, metadata_store, enrollments=PendingEnrollments(capacity=1)
+    )
+    ticket = _enroll(client, "laptop")
+
+    resp = client.post("/clients/enrollments", json={"name": "desktop"})
+
+    assert resp.status_code == 409
+    assert resp.json()["type"] == "conflict"
+    assert client.get(f"/clients/enrollments/{ticket['requestId']}").json()["state"] == "pending"
+
+
+def test_no_log_line_carries_an_enrolled_credential(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # V03: the enrollment path is the second door into the store, audited by name exactly like the
+    # mint route — never by credential, digest or request id (the id is the handoff's only secret).
+    client, _ = _enrollment_client(config, settings, metadata_store)
+
+    with caplog.at_level(logging.DEBUG, logger="kubecoder_controller"):
+        ticket = _enroll(client, "laptop")
+        poll = f"/clients/enrollments/{ticket['requestId']}"
+        client.post(f"{poll}/approve", headers=AUTH)
+        credential = client.get(poll).json()["credential"]
+
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert credential not in logged
+    assert credential_digest(credential).hex() not in logged
+    assert ticket["requestId"] not in logged
     assert "laptop" in logged  # the lifecycle IS audited — by name, which is the loggable half

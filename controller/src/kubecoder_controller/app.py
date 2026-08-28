@@ -2,10 +2,15 @@
 
 Phase 3a wires the read surface — environments (list/get), repo discovery, profiles,
 capacity, health — against a :class:`~kubecoder_controller.context.ControllerContext`.
-This module declares six unauthenticated routes — the two k8s probes (``/healthz``, ``/readyz``),
-the three browser-followed redirects (``/environments/{env_id}/tunnel/open`` and
-``/environments/{env_id}/ssh/open``, D089; ``/logs/{env_id}``, D171), and the in-pod-facing catalog
-read (``/catalog``, D182); every other route declared here requires the surface ① bearer token.
+This module declares eight unauthenticated routes — the two k8s probes (``/healthz``,
+``/readyz``), the three browser-followed redirects (``/environments/{env_id}/tunnel/open`` and
+``/environments/{env_id}/ssh/open``, D089; ``/logs/{env_id}``, D171), the in-pod-facing catalog
+read (``/catalog``, D182), and the two client-enrollment routes a machine holding no credential has
+no bearer to call anything else with (``POST /clients/enrollments`` and
+``GET /clients/enrollments/{request_id}``, 187 — neither mints, an operator approves every
+credential); every other route declared here requires the surface ① bearer token. This list is the
+one enumeration of the open set in this module: the routes themselves point back at it rather than
+each naming the others.
 FastAPI additionally serves ``/openapi.json``, ``/docs`` and ``/redoc`` without a bearer (not
 overridden below) — see ``controller/docs/architecture/auth.md`` for the full open surface. The
 mutating endpoints (create/stop/start/delete + the tunnel proxy) land in 3b.
@@ -33,9 +38,12 @@ from kubecoder_contracts import (
     CatalogServiceView,
     CatalogToolchainView,
     CatalogView,
+    ClientEnrollmentStatus,
+    ClientEnrollmentTicket,
     ClientItem,
     ClientSource,
     CreateEnvironmentRequest,
+    EnrollClientRequest,
     Environment,
     EnvStatus,
     HeadlessCreateRequest,
@@ -70,6 +78,7 @@ from .auth import (
     make_self_action_guard,
 )
 from .client_credentials import ClientNameRefused, validate_client_name
+from .client_enrollment import EnrollmentCapacityReached
 from .config import profile_memory_limit
 from .context import ControllerContext
 from .errors import (
@@ -378,8 +387,8 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     @app.get("/environments/{env_id}/tunnel/open")
     async def tunnel_open(env_id: str) -> Response:
-        # UNAUTHENTICATED (joins /healthz, /readyz, ssh/open and /logs/{env_id} — no auth
-        # dependency): a tappable https link that 307-redirects to the worker's RAW vscode:// deep
+        # UNAUTHENTICATED (no auth dependency; the module docstring holds the open set): a
+        # tappable https link that 307-redirects to the worker's RAW vscode:// deep
         # link (D089). The live path stays RAW (no-loop, D4) — TunnelService.status returns the
         # vscode:// value, so the redirect target is the deep link, never this route. Every
         # non-redirect outcome collapses to a BARE 404 with no body so an unauthenticated caller
@@ -404,9 +413,9 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     @app.get("/environments/{env_id}/ssh/open")
     async def ssh_open(env_id: str) -> Response:
-        # UNAUTHENTICATED (joins /healthz, /readyz, tunnel/open and /logs/{env_id} — no auth
-        # dependency): the operator taps this from a Telegram button, in a browser, which carries
-        # no token. 307 to the WORKER's raw vscode://…/ssh-remote+ubuntu@<host>/… deep link (D089),
+        # UNAUTHENTICATED (no auth dependency; the module docstring holds the open set): the
+        # operator taps this from a Telegram button, in a browser, which carries no token. 307 to
+        # the WORKER's raw vscode://…/ssh-remote+ubuntu@<host>/… deep link (D089),
         # which is why the source is the worker-status cache rather than the projection: the
         # projected `capabilities.sshd.url` is this very route (no-loop, D4).
         #
@@ -428,9 +437,9 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     @app.get("/logs/{env_id}")
     async def logs_open(env_id: str) -> Response:
-        # UNAUTHENTICATED (joins /healthz, /readyz, tunnel/open and ssh/open — no auth
-        # dependency): the operator follows this link from a Telegram message, in a browser, which
-        # carries no token; the controller Service is published LAN-only (isPublic: false) and the
+        # UNAUTHENTICATED (no auth dependency; the module docstring holds the open set): the
+        # operator follows this link from a Telegram message, in a browser, which carries no
+        # token; the controller Service is published LAN-only (isPublic: false) and the
         # target is the operator's own Headlamp (D171). The path is
         # deliberately NOT under /environments/{env_id}/ — the whole point is a SHORT url, since an
         # unbounded Headlamp deep link in the message body is what pushes the env-detail card past
@@ -721,6 +730,88 @@ def create_app(context: ControllerContext) -> FastAPI:
                 404, ProblemType.not_found, f"no minted credential for client {client!r}"
             )
         logger.info("revoked the surface ① credential for client %s", client)
+        return Response(status_code=204)
+
+    # --- client enrollment (187) --------------------------------------------------------
+    # R4's bootstrap: a machine holding NO credential has no bearer to present, so the two routes
+    # it calls — park a request, collect the answer — are UNAUTHENTICATED (no auth dependency; the
+    # module docstring holds the full open set). Neither mints: parking hands back an id and a
+    # verification code, and the credential appears only when the operator, comparing that code
+    # against the screen in front of them, calls the guarded approval below. The Service is
+    # published LAN-only (isPublic: false, D171), so the open pair is reachable from the LAN and a
+    # human still stands between every request and every credential.
+
+    @app.post("/clients/enrollments", response_model=ClientEnrollmentTicket)
+    def request_client_enrollment(body: EnrollClientRequest) -> ClientEnrollmentTicket:
+        name = _client_name(body.name)
+        if context.client_credentials.is_static(name):
+            # Refused HERE, not at approval: a chart-provisioned name keys durable per-client state
+            # and an unauthenticated caller must not be able to put that name in front of the
+            # operator at all (V19).
+            raise ProblemException(
+                409,
+                ProblemType.conflict,
+                "that client is chart-provisioned",
+                detail=(
+                    f"{name!r} is a chart-provisioned client: its credential comes from the chart "
+                    "and is never enrolled or minted here"
+                ),
+            )
+        # Whether the name already holds a record rides the operator's prompt and NOT this
+        # response: answering it here would publish, to an unauthenticated caller, the client list
+        # `GET /clients` keeps behind the guard.
+        replaces = name in context.client_credentials.names
+        try:
+            request = context.enrollments.park(name, replaces_existing=replaces)
+        except EnrollmentCapacityReached as exc:
+            raise ProblemException(
+                409, ProblemType.conflict, "too many pending enrollment requests", detail=str(exc)
+            ) from exc
+        logger.info("parked an enrollment request for client %s", request.name)
+        return ClientEnrollmentTicket(
+            request_id=request.request_id,
+            verification_code=request.verification_code,
+            name=request.name,
+        )
+
+    @app.get("/clients/enrollments/{request_id}", response_model=ClientEnrollmentStatus)
+    def client_enrollment_status(request_id: str) -> ClientEnrollmentStatus:
+        # UNAUTHENTICATED, and the id is the only secret guarding it — which is why it is 128 bits
+        # of randomness (`client_enrollment.REQUEST_ID_ENTROPY_BYTES`). The four outcomes a client
+        # tells apart are R7's: `pending`, `approved` carrying the credential, `denied`, and `gone`.
+        # This read BURNS an approved request, so the credential is on the wire exactly once.
+        outcome = context.enrollments.collect(request_id)
+        return ClientEnrollmentStatus(
+            state=outcome.state, name=outcome.name, credential=outcome.credential
+        )
+
+    @app.post(
+        "/clients/enrollments/{request_id}/approve", status_code=204, dependencies=operator_only
+    )
+    async def approve_client_enrollment(request_id: str) -> Response:
+        # The mint, and the only one nobody typed a name for: the operator approved THIS request,
+        # having compared its verification code. `issue` replaces any record the name already held,
+        # so a re-enrolment kills the old credential as it lands (V18). The credential never comes
+        # back here — it waits for the asking machine's poll — so nothing this route returns or
+        # logs could carry it into Telegram.
+        approved = await anyio.to_thread.run_sync(
+            context.enrollments.approve, request_id, context.client_credentials.issue
+        )
+        if approved is None:
+            raise ProblemException(
+                404, ProblemType.not_found, "that enrollment request is no longer pending"
+            )
+        logger.info("approved the enrollment of client %s", approved.name)
+        return Response(status_code=204)
+
+    @app.post("/clients/enrollments/{request_id}/deny", status_code=204, dependencies=operator_only)
+    def deny_client_enrollment(request_id: str) -> Response:
+        denied = context.enrollments.deny(request_id)
+        if denied is None:
+            raise ProblemException(
+                404, ProblemType.not_found, "that enrollment request is no longer pending"
+            )
+        logger.info("denied the enrollment of client %s", denied.name)
         return Response(status_code=204)
 
     # --- catalog (read-only, UNAUTHENTICATED) ------------------------------------------
