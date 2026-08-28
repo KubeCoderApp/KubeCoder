@@ -33,10 +33,28 @@ export interface RecordedContext {
   value: unknown;
 }
 
+// The one status-bar item the extension creates, as it stands plus how its visibility moved. The
+// history is what an assertion about "while connecting" reads: the item is hidden again the moment
+// the fleet lands, so a test looking only at the current state would see a connection it missed.
+export interface RecordedStatusBarItem {
+  id: string;
+  alignment: number;
+  priority?: number;
+  text: string;
+  name?: string;
+  tooltip?: string;
+  visibility: boolean[];
+  disposals: number;
+  show(): void;
+  hide(): void;
+  dispose(): void;
+}
+
 export interface FakeHost {
   treeViews: RecordedTreeView[];
   commands: RecordedCommand[];
   contexts: RecordedContext[];
+  statusBarItems: RecordedStatusBarItem[];
   inputBoxes: vscode.InputBoxOptions[];
   // Scripted answers to `showInputBox`, one per call in order. A call past the end answers
   // undefined — which is what a dismissed box does, so an unscripted test is a dismissed one.
@@ -92,6 +110,7 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
     treeViews: [],
     commands: [],
     contexts: [],
+    statusBarItems: [],
     inputBoxes: [],
     inputBoxAnswers: seed && seed.inputBoxAnswers ? seed.inputBoxAnswers.slice() : [],
     warnings: [],
@@ -135,6 +154,43 @@ export function publishedContext(host: FakeHost, key: string): unknown {
   return undefined;
 }
 
+// The subset of `vscode.EventEmitter` a tree data provider needs: subscribe, fire, drop. The real
+// one is a class the extension CONSTRUCTS, so the fake host has to carry a constructible stand-in
+// rather than a recorded call.
+class FakeEventEmitter<T> {
+  private readonly listeners: Array<(value: T) => void> = [];
+
+  readonly event = (listener: (value: T) => void): { dispose(): void } => {
+    this.listeners.push(listener);
+    return {
+      dispose: (): void => {
+        const index = this.listeners.indexOf(listener);
+        if (index !== -1) {
+          this.listeners.splice(index, 1);
+        }
+      },
+    };
+  };
+
+  // Over a copy: a listener that unsubscribes as it fires must not shift the list underneath the
+  // walk.
+  fire(value: T): void {
+    for (const listener of [...this.listeners]) {
+      listener(value);
+    }
+  }
+
+  dispose(): void {
+    this.listeners.length = 0;
+  }
+}
+
+// The subset of `vscode.TreeItem` the extension builds. A row is its label and nothing else
+// (R13), so that is the whole of what a test can read back off one.
+class FakeTreeItem {
+  constructor(readonly label: string) {}
+}
+
 export function createFakeVscode(host: FakeHost): unknown {
   return {
     window: {
@@ -155,7 +211,37 @@ export function createFakeVscode(host: FakeHost): unknown {
         host.warnings.push(message);
         return Promise.resolve(undefined);
       },
+      createStatusBarItem(
+        id: string,
+        alignment: number,
+        priority?: number
+      ): RecordedStatusBarItem {
+        const item: RecordedStatusBarItem = {
+          id,
+          alignment,
+          priority,
+          text: '',
+          visibility: [],
+          disposals: 0,
+          show(): void {
+            item.visibility.push(true);
+          },
+          hide(): void {
+            item.visibility.push(false);
+          },
+          dispose(): void {
+            item.disposals += 1;
+          },
+        };
+        host.statusBarItems.push(item);
+        return item;
+      },
     },
+    EventEmitter: FakeEventEmitter,
+    TreeItem: FakeTreeItem,
+    // The real enum's own values, so an item recorded as `1` is one the host would put on the
+    // left.
+    StatusBarAlignment: { Left: 1, Right: 2 },
     commands: {
       registerCommand(
         id: string,

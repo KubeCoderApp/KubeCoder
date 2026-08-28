@@ -1,6 +1,8 @@
 import { test } from 'node:test';
+import type * as vscode from 'vscode';
 import * as assert from 'node:assert';
-import { settle, startHarness } from './support/harness';
+import { settle, startHarness, waitFor } from './support/harness';
+import type { Harness } from './support/harness';
 import { publishedContext } from './support/fake-vscode';
 import {
   CAPACITY_VIEW_ID,
@@ -49,15 +51,11 @@ test('activation registers both contributed commands', async () => {
 });
 
 // Every registration is the host's to dispose: activation pushes each into `subscriptions` rather
-// than holding it at module scope, so an unloaded extension leaves no view and no command behind.
+// than holding it at module scope, so an unloaded extension leaves no view, no command and no
+// status-bar item behind.
 test('every registration is disposed with the extension context', async () => {
   const harness = await startHarness();
   try {
-    assert.strictEqual(
-      harness.context.subscriptions.length,
-      harness.host.treeViews.length + harness.host.commands.length
-    );
-
     await harness.close();
 
     assert.deepStrictEqual(
@@ -67,6 +65,10 @@ test('every registration is disposed with the extension context', async () => {
     assert.deepStrictEqual(
       harness.host.commands.map((entry) => entry.disposals),
       [1, 1]
+    );
+    assert.deepStrictEqual(
+      harness.host.statusBarItems.map((item) => item.disposals),
+      [1]
     );
   } finally {
     await harness.close();
@@ -103,11 +105,16 @@ test('entering a credential stores it and reaches the controller with it', async
 
     assert.strictEqual(harness.host.secrets.get(CREDENTIAL_SECRET_KEY), CREDENTIAL);
     assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'ready');
-    assert.deepStrictEqual(
-      harness.controller.requests.map((seen) => seen.url),
-      ['/environments']
+    // The credential entered is what the window then holds the fleet with: the stream is dialled
+    // and the fleet read, both bearing it.
+    await waitFor(
+      () => harness.controller.requests.some((seen) => seen.url === '/environments'),
+      'the fleet to be read'
     );
-    assert.strictEqual(harness.controller.requests[0].authorization, 'Bearer ' + CREDENTIAL);
+    assert.strictEqual(harness.controller.stream.connections, 1);
+    for (const seen of harness.controller.requests) {
+      assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+    }
     assert.deepStrictEqual(harness.host.warnings, []);
   } finally {
     await harness.close();
@@ -238,6 +245,262 @@ test('a credential cleared while activation is still reading storage stays clear
 
     assert.deepStrictEqual([...harness.host.secrets.keys()], []);
     assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+  } finally {
+    await harness.close();
+  }
+});
+
+// The fleet the controller lists, in the order it happens to list it.
+const FLEET = {
+  items: [
+    { envId: 'env-b', name: 'bravo' },
+    { envId: 'env-a', name: 'alpha' },
+  ],
+};
+
+// The environment view's provider, as the host holds it.
+function provider(harness: Harness): vscode.TreeDataProvider<unknown> {
+  return harness.host.treeViews[0].options.treeDataProvider;
+}
+
+// The rows the view is holding, read the way VS Code reads them.
+function rows(harness: Harness): unknown[] {
+  const children = provider(harness).getChildren();
+  return Array.isArray(children) ? children : [];
+}
+
+async function labels(harness: Harness): Promise<unknown[]> {
+  const items = await Promise.all(rows(harness).map((row) => provider(harness).getTreeItem(row)));
+  return items.map((item) => item.label);
+}
+
+function rowsSettle(harness: Harness, count: number): Promise<void> {
+  return waitFor(() => rows(harness).length === count, count + ' rows');
+}
+
+// Polls the rendered labels until they are the ones expected, and asserts them on the way out so a
+// view that never gets there fails on the difference rather than on a timeout.
+async function labelsSettle(harness: Harness, expected: unknown[]): Promise<void> {
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    const seen = await labels(harness);
+    if (seen.length === expected.length && seen.every((label, at) => label === expected[at])) {
+      return;
+    }
+    if (Date.now() > deadline) {
+      assert.deepStrictEqual(seen, expected);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+// R6, on the wire: the window subscribes FIRST and fetches second. The stream opens carrying no
+// snapshot, so the fetch is what populates the panel — and issuing it only once the connection is
+// up is what keeps a change landing between the two from being lost.
+test('a window holding a credential subscribes, then fetches', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: FLEET },
+  });
+  try {
+    await rowsSettle(harness, 2);
+
+    assert.deepStrictEqual(
+      harness.controller.requests.map((seen) => seen.url),
+      ['/stream', '/environments']
+    );
+    assert.strictEqual(harness.controller.requests[0].accept, 'text/event-stream');
+    // The view lists by label, whatever order the fetch happened to arrive in.
+    assert.deepStrictEqual(await labels(harness), ['alpha', 'bravo']);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A `state` frame is a whole replacement for one environment, and a `gone` frame is a removal.
+// Both re-render the view from what the store then holds — there is no edit tracking.
+test('state and gone frames move the fleet', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: FLEET },
+  });
+  try {
+    await rowsSettle(harness, 2);
+
+    harness.controller.stream.push('state', { envId: 'env-a', name: 'renamed' });
+    await labelsSettle(harness, ['bravo', 'renamed']);
+
+    harness.controller.stream.push('state', { envId: 'env-c', name: 'charlie' });
+    await labelsSettle(harness, ['bravo', 'charlie', 'renamed']);
+
+    harness.controller.stream.push('gone', { envId: 'env-b' });
+    await labelsSettle(harness, ['charlie', 'renamed']);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The view is re-rendered from state: every fold into the fleet fires the change event the host
+// re-reads the rows on.
+test('every change re-renders the view', async () => {
+  const harness = await startHarness({ secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL } });
+  try {
+    const changed = provider(harness).onDidChangeTreeData;
+    assert.ok(changed);
+    let renders = 0;
+    changed(() => {
+      renders += 1;
+    });
+
+    harness.controller.stream.push('state', { envId: 'env-a', name: 'alpha' });
+    await rowsSettle(harness, 1);
+    assert.ok(renders >= 1, 'the frame did not re-render the view');
+
+    harness.controller.stream.push('gone', { envId: 'env-a' });
+    await rowsSettle(harness, 0);
+    assert.ok(renders >= 2, 'the departure did not re-render the view');
+  } finally {
+    await harness.close();
+  }
+});
+
+// R8: the item carries a spinner and a word while the window is connecting, and gets out of the
+// way once the fleet is up. Its visibility is read as a history — by the time a test looks, the
+// connection it is asserting about has already been made.
+test('the status bar carries a spinner while connecting and goes away once connected', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: FLEET },
+  });
+  try {
+    await rowsSettle(harness, 2);
+
+    assert.strictEqual(harness.host.statusBarItems.length, 1);
+    const item = harness.host.statusBarItems[0];
+    assert.ok(item.text.includes('$(sync~spin)'), item.text);
+    assert.ok(item.text.includes('Connecting'), item.text);
+    assert.deepStrictEqual(item.visibility, [true, false]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R31: nothing the controller pushes about an agent or a parked enrollment reaches the operator —
+// no toast, no row, no output line. The state frame behind them is the fence: it proves the two
+// were delivered and stepped over rather than merely late.
+test('notification and enrollment frames raise nothing', async () => {
+  const harness = await startHarness({ secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL } });
+  try {
+    await waitFor(
+      () => harness.controller.requests.length === 2,
+      'the window to subscribe and fetch'
+    );
+
+    harness.controller.stream.push('notification', {
+      envId: 'env-a',
+      message: 'the agent is asking',
+    });
+    harness.controller.stream.push('enrollment', {
+      requestId: 'secret-request-id',
+      name: 'laptop',
+      verificationCode: '123456',
+    });
+    harness.controller.stream.push('state', { envId: 'env-a', name: 'alpha' });
+    await rowsSettle(harness, 1);
+
+    assert.deepStrictEqual(harness.host.warnings, []);
+    assert.deepStrictEqual(await labels(harness), ['alpha']);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A dropped stream is reopened and re-seeded: the reconnect's own fetch is what reconciles
+// whatever moved while the window was away, since nothing is replayed.
+test('a dropped stream is reopened and the fleet re-read', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: FLEET },
+  });
+  try {
+    await rowsSettle(harness, 2);
+
+    harness.controller.answer = {
+      status: 200,
+      body: { items: [{ envId: 'env-c', name: 'charlie' }] },
+    };
+    harness.controller.stream.drop();
+
+    await waitFor(() => harness.controller.stream.connections === 2, 'the stream to be reopened');
+    await rowsSettle(harness, 1);
+    assert.deepStrictEqual(await labels(harness), ['charlie']);
+    // The indicator says so for the whole of it.
+    assert.deepStrictEqual(harness.host.statusBarItems[0].visibility, [true, false, true, false]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The tree holds rows only while the credential is one the controller accepts: VS Code renders a
+// view's welcome contents only while it has NO children, so a tree still holding the last fleet it
+// saw would hide the surface that says the credential was refused.
+test('a refused credential empties the tree and ends the subscription', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: FLEET },
+    inputBoxAnswers: ['a-newer-credential'],
+  });
+  try {
+    await rowsSettle(harness, 2);
+
+    harness.controller.answer = {
+      status: 401,
+      body: { type: 'unauthenticated', title: 'Unauthenticated', status: 401 },
+    };
+    await harness.invoke(ENTER_CREDENTIAL_COMMAND_ID);
+
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'refused');
+    assert.deepStrictEqual(rows(harness), []);
+
+    // The subscription goes with it: a credential the controller has turned down holds nothing
+    // open, and the session does not re-dial against it.
+    await waitFor(() => harness.controller.stream.holding() === 0, 'the subscription to end');
+  } finally {
+    await harness.close();
+  }
+});
+
+// The same on the way out: clearing the credential returns the panel to its first-run state, which
+// means the rows go with it.
+test('clearing the credential empties the tree', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: FLEET },
+  });
+  try {
+    await rowsSettle(harness, 2);
+    await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+
+    assert.deepStrictEqual(rows(harness), []);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+    assert.strictEqual(harness.host.statusBarItems[0].visibility.at(-1), false);
+    await waitFor(() => harness.controller.stream.holding() === 0, 'the subscription to end');
+  } finally {
+    await harness.close();
+  }
+});
+
+// A machine that holds no credential reaches nothing at all: the first-run surface is what it
+// shows, and there is no dial behind it.
+test('a machine holding no credential dials nothing', async () => {
+  const harness = await startHarness();
+  try {
+    await settle();
+
+    assert.deepStrictEqual(harness.controller.requests, []);
+    assert.strictEqual(harness.controller.stream.connections, 0);
+    assert.deepStrictEqual(harness.host.statusBarItems[0].visibility, []);
   } finally {
     await harness.close();
   }

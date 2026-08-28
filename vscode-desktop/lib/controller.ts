@@ -19,6 +19,9 @@
 //   { outcome: 'problem', status, type, problem }           an RFC 9457 problem+json answer
 //   { outcome: 'failed',  reason }                          a named transport/decode cause
 //
+// The fleet stream's dial settles on the same four shapes, decided on its response headers: a
+// stream that opened is `ok` and carries the live connection.
+//
 // `unauthenticated` is its own arm rather than a problem the caller status-matches, because the
 // panel's first-run state hangs off it and a 401 raised by anything between here and the
 // controller carries no problem document to match on. Every other non-2xx hands back the stable
@@ -32,6 +35,8 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 
 import type { ListResponse_Environment_, Problem } from '../contracts/contracts';
+import { createSseReader } from './sse';
+import type { SseFrame } from './sse';
 
 // `kc`'s controller client applies one 10s timeout to every verb; this one follows it.
 const DEFAULT_TIMEOUT_MS = 10000;
@@ -310,4 +315,147 @@ export function listEnvironments(
   options?: ControllerCallOptions
 ): Promise<ControllerOutcome<ListResponse_Environment_>> {
   return sendRequest<ListResponse_Environment_>(config, 'GET', '/environments', null, options);
+}
+
+// The fleet stream's dial (R6): `GET /stream`, one connection held open for the life of the
+// window. The response headers alone decide the outcome — a stream's body has not started when
+// the answer is known — so a `401` on the dial reaches the same credential state a refused fetch
+// does, through the same caller.
+//
+// `ok` carries the live connection: `closed` resolves when it ends, however it ends, and `close()`
+// ends it. Each parsed frame is handed to `onFrame` as it arrives; what a frame MEANS is
+// lib/fleet.ts's, and the reconnect policy is lib/stream.ts's.
+export interface StreamHandle {
+  closed: Promise<void>;
+  close(): void;
+}
+
+// The stream's inactivity timeout. The controller writes a `: keepalive` comment every 20s
+// (api/controller-api.md, `GET /stream`), so a connection that has delivered nothing for a whole
+// minute is a half-open socket rather than a quiet fleet — the timeout is what turns it back into
+// a reconnect instead of a panel that silently stops moving.
+const STREAM_IDLE_TIMEOUT_MS = 60000;
+
+export function connectFleetStream(
+  config: ControllerConfig,
+  onFrame: (frame: SseFrame) => void
+): Promise<ControllerOutcome<StreamHandle>> {
+  // As in sendRequest: building the request is the one part that throws synchronously, and
+  // catching it here is what makes the never-rejects contract hold.
+  let req: http.ClientRequest;
+  try {
+    req = openRequest(config, 'GET', '/stream', null, 'text/event-stream');
+  } catch (err) {
+    return Promise.resolve({ outcome: 'failed', reason: failureReason(err) });
+  }
+
+  return new Promise((resolve) => {
+    // One parser per connection: its line buffer holds the tail of a frame split across chunks,
+    // and a reconnect takes a new one.
+    const push = createSseReader(onFrame);
+    let settled = false;
+    let ended = false;
+    // Resolves the handle's `closed`. A Promise executor runs synchronously, so this is the real
+    // resolve from the next statement on.
+    let end: () => void = () => undefined;
+    const closed = new Promise<void>((resolveClosed) => {
+      end = resolveClosed;
+    });
+
+    // Ends the connection, once. The handlers below are guarded on `ended` rather than detached,
+    // so data already buffered in the socket cannot deliver a frame after the caller closed. Both
+    // 'error' listeners stay attached deliberately: destroying the request emits a late 'error',
+    // and a ClientRequest with no listener for it throws that as an unhandled exception.
+    function finish(): void {
+      if (ended) {
+        return;
+      }
+      ended = true;
+      req.removeListener('response', onResponse);
+      req.removeListener('timeout', onTimeout);
+      req.destroy();
+      end();
+    }
+
+    function settle(outcome: ControllerOutcome<StreamHandle>): void {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (outcome.outcome !== 'ok') {
+        finish();
+      }
+      resolve(outcome);
+    }
+
+    function onResponse(response: http.IncomingMessage): void {
+      const status = response.statusCode as number;
+      response.setEncoding('utf8');
+      // Attached before the non-200 return: finish() destroys the socket under an in-flight
+      // response, and an IncomingMessage with no 'error' listener throws that.
+      response.on('error', onStreamError);
+
+      if (status !== 200) {
+        // Not a stream. The body is read to the end and decoded as any other answer, so a refusal
+        // arrives on the arm it belongs on — the 401 the credential state hangs off, or the
+        // problem document a caller reports.
+        let text = '';
+        response.on('data', (chunk: string) => {
+          text += chunk;
+        });
+        response.on('end', () => {
+          const outcome = decodeResponse<never>(status, text);
+          settle(
+            outcome.outcome === 'ok'
+              ? { outcome: 'failed', reason: 'HTTP ' + status + ' is not a stream' }
+              : outcome
+          );
+        });
+        return;
+      }
+
+      response.on('data', (chunk: string) => {
+        if (!ended) {
+          push(chunk);
+        }
+      });
+      response.on('end', () => {
+        finish();
+      });
+      // The controller flushes the 200 and its headers before any frame, so this is the whole of
+      // "connected" — there is no snapshot to wait for (R6).
+      settle({ outcome: 'ok', body: { closed, close: finish } });
+    }
+
+    function onStreamError(): void {
+      if (settled) {
+        finish();
+        return;
+      }
+      settle({ outcome: 'failed', reason: 'response stream error' });
+    }
+
+    function onError(err: unknown): void {
+      if (settled) {
+        finish();
+        return;
+      }
+      settle({ outcome: 'failed', reason: failureReason(err) });
+    }
+
+    function onTimeout(): void {
+      if (settled) {
+        // An open stream that has gone quiet past the keepalive interval: end it, and let the
+        // caller's reconnect open a fresh one.
+        finish();
+        return;
+      }
+      settle({ outcome: 'failed', reason: 'timeout after ' + STREAM_IDLE_TIMEOUT_MS + 'ms' });
+    }
+
+    req.on('response', onResponse);
+    req.on('error', onError);
+    req.setTimeout(STREAM_IDLE_TIMEOUT_MS, onTimeout);
+    req.end();
+  });
 }

@@ -1,10 +1,16 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
-import type { RequestListener } from 'node:http';
+import type { RequestListener, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Environment, ListResponse_Environment_, Problem } from '../contracts/contracts';
 import type { ControllerConfig, ControllerOutcome } from '../lib/controller';
-import { failureCause, listEnvironments, readControllerConfig } from '../lib/controller';
+import {
+  connectFleetStream,
+  failureCause,
+  listEnvironments,
+  readControllerConfig,
+} from '../lib/controller';
+import type { SseFrame } from '../lib/sse';
 
 const http: typeof import('node:http') = require('node:http');
 
@@ -330,4 +336,178 @@ test('an envelope with no items rides through as it arrived', async () => {
   } finally {
     await server.close();
   }
+});
+
+// The controller's end of an open stream: what it recorded off the dial, and the two things it
+// can do once the connection is up.
+interface StreamServer extends StartedServer {
+  push(event: string, data: string): void;
+  end(): void;
+}
+
+// A server that answers `GET /stream` the way the controller does — 200 and the headers flushed
+// before any frame — and then holds the connection.
+async function streamServer(seen: SeenRequest): Promise<StreamServer> {
+  let held: ServerResponse | null = null;
+  const started = await startServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      seen.method = req.method;
+      seen.url = req.url;
+      seen.authorization = req.headers.authorization;
+      seen.accept = req.headers.accept;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(': keepalive\n\n');
+      held = res;
+    });
+  });
+  return {
+    port: started.port,
+    close: started.close,
+    push(event: string, data: string): void {
+      if (held) {
+        held.write('event: ' + event + '\ndata: ' + data + '\n\n');
+      }
+    },
+    end(): void {
+      if (held) {
+        held.end();
+      }
+    },
+  };
+}
+
+// Polls until `predicate` holds. Frames cross a socket, so nothing here can await them directly.
+function waitFor(predicate: () => boolean, description: string): Promise<void> {
+  const deadline = Date.now() + 2000;
+  return new Promise((resolve, reject) => {
+    function poll(): void {
+      if (predicate()) {
+        resolve();
+        return;
+      }
+      if (Date.now() > deadline) {
+        reject(new Error('timed out waiting for ' + description));
+        return;
+      }
+      setTimeout(poll, 5);
+    }
+    poll();
+  });
+}
+
+// The dial is an ordinary authenticated GET that asks for the SSE media type, and its outcome is
+// decided on the headers alone — the frames come after.
+test('the stream dial carries the credential and asks for events', async () => {
+  const seen: SeenRequest = {};
+  const server = await streamServer(seen);
+  const frames: SseFrame[] = [];
+  try {
+    const outcome = await connectFleetStream(configFor(server.port), (frame) => frames.push(frame));
+    assert.strictEqual(outcome.outcome, 'ok');
+
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/stream');
+    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+    assert.strictEqual(seen.accept, 'text/event-stream');
+
+    server.push('state', '{"envId":"env-a"}');
+    await waitFor(() => frames.length === 1, 'the frame to arrive');
+    assert.deepStrictEqual(frames[0], { event: 'state', data: '{"envId":"env-a"}' });
+
+    if (outcome.outcome === 'ok') {
+      outcome.body.close();
+      await outcome.body.closed;
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+// The controller closing the stream — a restart, an ingress timeout — resolves the connection's
+// `closed`, which is the caller's signal to reconnect.
+test('a stream the controller ends resolves closed', async () => {
+  const seen: SeenRequest = {};
+  const server = await streamServer(seen);
+  try {
+    const outcome = await connectFleetStream(configFor(server.port), () => undefined);
+    assert.strictEqual(outcome.outcome, 'ok');
+
+    server.end();
+    if (outcome.outcome === 'ok') {
+      await outcome.body.closed;
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+// The dial lands on the same arms every other call does, so a 401 on it reaches the credential
+// state through the one place that reads it.
+test('a 401 on the dial is a refused credential', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(401, '<html>not a problem document</html>', seen);
+  try {
+    const outcome = await connectFleetStream(configFor(server.port), () => undefined);
+    assert.deepStrictEqual(outcome, { outcome: 'unauthenticated' });
+  } finally {
+    await server.close();
+  }
+});
+
+test('a problem answer on the dial keeps its slug and its document', async () => {
+  const seen: SeenRequest = {};
+  const problem: Problem = {
+    type: 'forbidden',
+    title: 'Forbidden',
+    status: 403,
+    detail: 'an env-scoped principal has no business reading the whole fleet',
+  };
+  const server = await scriptedServer(403, problem, seen);
+  try {
+    const outcome = await connectFleetStream(configFor(server.port), () => undefined);
+    assert.strictEqual(outcome.outcome, 'problem');
+    if (outcome.outcome === 'problem') {
+      assert.strictEqual(outcome.type, 'forbidden');
+      assert.deepStrictEqual(outcome.problem, problem);
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+// Only a 200 is a stream: anything else in the 2xx range answered a different question, and the
+// caller must not be handed a connection that will never carry a frame.
+test('a 2xx that is not 200 is a named failure', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(202, {}, seen);
+  try {
+    const outcome = await connectFleetStream(configFor(server.port), () => undefined);
+    assert.deepStrictEqual(outcome, { outcome: 'failed', reason: 'HTTP 202 is not a stream' });
+  } finally {
+    await server.close();
+  }
+});
+
+// A controller that cannot be dialled at all resolves like every other failure — never a throw,
+// and never with the credential in the reason.
+test('an unreachable controller fails the dial by name', async () => {
+  // Port 1 is reserved and nothing listens on it: the connection is refused, not timed out.
+  const outcome = await connectFleetStream(
+    { baseUrl: 'http://127.0.0.1:1', credential: CREDENTIAL },
+    () => undefined
+  );
+  assert.strictEqual(outcome.outcome, 'failed');
+  if (outcome.outcome === 'failed') {
+    assert.ok(outcome.reason.includes('ECONNREFUSED'), outcome.reason);
+    assert.ok(!outcome.reason.includes(CREDENTIAL), 'the credential was echoed');
+  }
+});
+
+test('an unusable base URL resolves rather than throwing on the dial', async () => {
+  const outcome = await connectFleetStream(
+    { baseUrl: 'not-a-url', credential: CREDENTIAL },
+    () => undefined
+  );
+  assert.strictEqual(outcome.outcome, 'failed');
 });

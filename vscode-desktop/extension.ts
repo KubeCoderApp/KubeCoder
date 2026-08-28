@@ -16,12 +16,26 @@ import {
   trimCredential,
   writeCredential,
 } from './lib/credential';
-import { failureCause, listEnvironments, readControllerConfig } from './lib/controller';
+import type { CredentialState } from './lib/credential';
+import {
+  connectFleetStream,
+  failureCause,
+  listEnvironments,
+  readControllerConfig,
+} from './lib/controller';
 import type {
   ControllerConfig,
   ControllerConfigRead,
   ControllerOutcome,
 } from './lib/controller';
+import { FleetStore, applyFrame, displayName } from './lib/fleet';
+import { FleetSession } from './lib/stream';
+import type { ConnectionState } from './lib/stream';
+import type { Environment } from './contracts/contracts';
+
+// The status-bar item's id — stable, so the operator can hide it from the status bar's own
+// context menu, where `name` is what labels it.
+const CONNECTION_ITEM_ID = 'kubecoderDesktop.connection';
 
 // A tree with no rows. Both contributed views are registered from activation: a view the
 // manifest contributes and no provider ever registers against renders a loading spinner
@@ -33,6 +47,62 @@ class EmptyTree implements vscode.TreeDataProvider<never> {
 
   getTreeItem(element: never): vscode.TreeItem {
     return element;
+  }
+}
+
+// The environment view: the fleet the window holds, rendered from state. Every mutation of the
+// store fires the whole view's change event — a `state` frame is a whole replacement and there is
+// no edit tracking (R6) — and the rows are rebuilt from what the store holds at that moment.
+//
+// A row carries the bare display name and no description (R13).
+class FleetTree implements vscode.TreeDataProvider<Environment> {
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changed.event;
+  readonly fleet = new FleetStore(() => this.changed.fire());
+
+  getChildren(element?: Environment): Environment[] {
+    return element === undefined ? this.fleet.list() : [];
+  }
+
+  getTreeItem(environment: Environment): vscode.TreeItem {
+    return new vscode.TreeItem(displayName(environment));
+  }
+
+  dispose(): void {
+    this.changed.dispose();
+  }
+}
+
+// The connection indicator (R8): a status-bar item carrying a spinner and a word while the window
+// is connecting or reconnecting, and nothing at all the rest of the time. It reports the
+// connection and only the connection — capacity has its own view and never returns to the status
+// bar (R9).
+class ConnectionIndicator {
+  private readonly item: vscode.StatusBarItem;
+
+  constructor() {
+    this.item = vscode.window.createStatusBarItem(
+      CONNECTION_ITEM_ID,
+      vscode.StatusBarAlignment.Left,
+      0
+    );
+    // `$(sync~spin)` is the spinning codicon — the spinner is the whole point of the item, since
+    // it is what draws the eye to a window that has lost the fleet.
+    this.item.text = '$(sync~spin) Connecting to KubeCoder…';
+    this.item.name = 'KubeCoder connection';
+    this.item.tooltip = 'KubeCoder: connecting to the controller';
+  }
+
+  update(state: ConnectionState): void {
+    if (state === 'connecting') {
+      this.item.show();
+      return;
+    }
+    this.item.hide();
+  }
+
+  dispose(): void {
+    this.item.dispose();
   }
 }
 
@@ -53,7 +123,10 @@ class ControllerAccess {
   // panel then reports as absent, a cleared one the window goes on presenting.
   private readonly loaded: Promise<void>;
 
-  constructor(private readonly secrets: vscode.SecretStorage) {
+  constructor(
+    private readonly secrets: vscode.SecretStorage,
+    private readonly onCredentialState: (state: CredentialState) => void
+  ) {
     this.loaded = this.load();
   }
 
@@ -63,9 +136,10 @@ class ControllerAccess {
     await this.publish();
   }
 
-  // Every controller call this extension makes goes through here, so the one answer that changes
-  // what the panel shows — a 401 — is acted on in one place instead of at each call site. The
-  // outcome is handed back untouched; what to say about it is the caller's.
+  // Every controller call this extension makes goes through here — the fleet stream's dial
+  // included — so the one answer that changes what the panel shows, a 401, is acted on in one
+  // place instead of at each call site. The outcome is handed back untouched; what to say about
+  // it is the caller's.
   async call<T>(
     send: (config: ControllerConfig) => Promise<ControllerOutcome<T>>
   ): Promise<ControllerOutcome<T>> {
@@ -104,8 +178,10 @@ class ControllerAccess {
     await this.publish();
 
     // The entry is an action the operator took, so its outcome is reported back to them — which
-    // is not the notification delivery v1 leaves out (R31). A refusal is not reported here: it is
-    // the state the panel has just been put into.
+    // is not the notification delivery v1 leaves out (R31). This read is that report and nothing
+    // else: the session publishing `ready` started raises no message on any answer, so a
+    // controller that cannot be reached would otherwise leave the press with no reply at all. A
+    // refusal is not reported here either: it is the state the panel has just been put into.
     const outcome = await this.call(listEnvironments);
     if (outcome.outcome === 'problem' || outcome.outcome === 'failed') {
       vscode.window.showWarningMessage(
@@ -144,28 +220,64 @@ class ControllerAccess {
     await this.publish();
   }
 
+  // The context key first, so the welcome contents a cleared or refused credential falls back to
+  // are already gated on the new state when the tree that hides them empties.
   private async publish(): Promise<void> {
-    await vscode.commands.executeCommand(
-      'setContext',
-      CREDENTIAL_STATE_CONTEXT_KEY,
-      credentialState(this.credential, this.refused)
-    );
+    const state = credentialState(this.credential, this.refused);
+    await vscode.commands.executeCommand('setContext', CREDENTIAL_STATE_CONTEXT_KEY, state);
+    this.onCredentialState(state);
   }
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  for (const viewId of [ENVIRONMENTS_VIEW_ID, CAPACITY_VIEW_ID]) {
-    context.subscriptions.push(
-      vscode.window.createTreeView(viewId, { treeDataProvider: new EmptyTree() })
-    );
+  const tree = new FleetTree();
+  const indicator = new ConnectionIndicator();
+
+  // `session` is initialized further down and this hook only ever runs later: the SecretStorage
+  // read that publishes the first state is started by the constructor below and cannot land
+  // before this function returns, and every other call site is a command press.
+  function applyCredentialState(state: CredentialState): void {
+    if (state === 'ready') {
+      // Stopped first: `ready` is published afresh by every credential entry, and a connection
+      // opened with the credential that was just replaced would go on holding the fleet with it.
+      session.stop();
+      session.start();
+      return;
+    }
+    // No credential, or one the controller refused. VS Code renders a view's welcome contents
+    // only while it has NO children, so the fleet goes with the session: a tree still holding the
+    // last fleet it saw would hide the surface that says the credential is gone.
+    session.stop();
+    tree.fleet.clear();
   }
 
-  // Constructing this starts the SecretStorage read: activation must neither block the host nor
-  // throw, so the panel renders whatever the key says once the read lands, and the commands
-  // registered below wait on it rather than racing it.
-  const access = new ControllerAccess(context.secrets);
+  const access = new ControllerAccess(context.secrets, applyCredentialState);
+
+  // Subscribe first, then fetch (R6). Both halves go through `access.call`, which is what turns a
+  // 401 on either of them into the panel's first-run state.
+  const session = new FleetSession({
+    connect: (onFrame) => access.call((config) => connectFleetStream(config, onFrame)),
+    seed: async () => {
+      const outcome = await access.call(listEnvironments);
+      if (outcome.outcome !== 'ok') {
+        return false;
+      }
+      tree.fleet.seed(outcome.body.items || []);
+      return true;
+    },
+    onFrame: (frame) => applyFrame(tree.fleet, frame),
+    onConnection: (state) => indicator.update(state),
+  });
+
   context.subscriptions.push(
+    vscode.window.createTreeView(ENVIRONMENTS_VIEW_ID, { treeDataProvider: tree }),
+    vscode.window.createTreeView(CAPACITY_VIEW_ID, { treeDataProvider: new EmptyTree() }),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
-    vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential())
+    vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),
+    tree,
+    indicator,
+    // The subscription holds the window's one connection open, so disposal is what ends it: an
+    // unloaded extension leaves no socket and no reconnect timer behind.
+    { dispose: () => session.stop() }
   );
 }

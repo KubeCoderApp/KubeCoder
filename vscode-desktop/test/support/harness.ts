@@ -19,7 +19,7 @@ import {
 } from '../../lib/views';
 import type * as entryPoint from '../../extension';
 import type { AddressInfo } from 'node:net';
-import type { RequestListener, Server } from 'node:http';
+import type { RequestListener, Server, ServerResponse } from 'node:http';
 
 const http: typeof import('node:http') = require('node:http');
 
@@ -56,12 +56,30 @@ export interface SeenRequest {
   accept?: string;
 }
 
+// The fleet stream as a test scripts it. `GET /stream` is answered apart from every other route:
+// a 200 opens a connection this object then holds and can push frames down, and any other status
+// is answered from `body` like any other refusal.
+export interface FakeStream {
+  status: number;
+  body: unknown;
+  // Connections the server has opened, counted across reconnects.
+  connections: number;
+  // Writes one frame — `event:` plus one line of compact JSON — to every open connection.
+  push(event: string, data: unknown): void;
+  // Ends every open connection, the way a controller restart does.
+  drop(): void;
+  // How many connections the server is holding right now. A window that has ended its
+  // subscription leaves none.
+  holding(): number;
+}
+
 // The controller as one test owns it: what it saw, and what it answers next. A test rewrites
 // `answer` between calls to script a sequence.
 export interface FakeController {
   port: number;
   requests: SeenRequest[];
   answer: { status: number; body: unknown };
+  stream: FakeStream;
 }
 
 export interface HarnessOptions {
@@ -75,6 +93,8 @@ export interface HarnessOptions {
   settings?: Record<string, unknown>;
   inputBoxAnswers?: Array<string | undefined>;
   controller?: { status: number; body: unknown };
+  // What `GET /stream` answers. Absent, it opens.
+  stream?: { status: number; body: unknown };
 }
 
 export interface Harness {
@@ -148,7 +168,30 @@ export function settle(): Promise<void> {
 export async function startHarness(options?: HarnessOptions): Promise<Harness> {
   const controllerAnswer = (options && options.controller) || { status: 200, body: { items: [] } };
   const requests: SeenRequest[] = [];
-  const controller: FakeController = { port: 0, requests, answer: controllerAnswer };
+  // The stream connections this server is holding open. A connection leaves the list when its
+  // socket closes, which is what the extension's own disposal does to it.
+  const held: ServerResponse[] = [];
+  const streamAnswer = (options && options.stream) || { status: 200, body: {} };
+  const stream: FakeStream = {
+    status: streamAnswer.status,
+    body: streamAnswer.body,
+    connections: 0,
+    push(event: string, data: unknown): void {
+      const frame = 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
+      for (const open of [...held]) {
+        open.write(frame);
+      }
+    },
+    drop(): void {
+      for (const open of [...held]) {
+        open.end();
+      }
+    },
+    holding(): number {
+      return held.length;
+    },
+  };
+  const controller: FakeController = { port: 0, requests, answer: controllerAnswer, stream };
 
   const { server, port } = await listen((req, res) => {
     req.resume();
@@ -159,11 +202,28 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
         authorization: req.headers.authorization,
         accept: req.headers.accept,
       });
-      const ok = controller.answer.status >= 200 && controller.answer.status < 300;
-      res.writeHead(controller.answer.status, {
+      if (req.url === '/stream' && stream.status === 200) {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        // The controller flushes the headers before any frame, and the dial's outcome is decided
+        // on them alone — so the keepalive is what makes this a stream that has OPENED rather
+        // than one still buffered in the server.
+        res.write(': keepalive\n\n');
+        stream.connections += 1;
+        held.push(res);
+        res.on('close', () => {
+          const index = held.indexOf(res);
+          if (index !== -1) {
+            held.splice(index, 1);
+          }
+        });
+        return;
+      }
+      const answer = req.url === '/stream' ? stream : controller.answer;
+      const ok = answer.status >= 200 && answer.status < 300;
+      res.writeHead(answer.status, {
         'content-type': ok ? 'application/json' : 'application/problem+json',
       });
-      const body = controller.answer.body;
+      const body = answer.body;
       res.end(typeof body === 'string' ? body : JSON.stringify(body));
     });
   });
@@ -214,6 +274,10 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
       }
       delete require.cache[EXTENSION_PATH];
       return new Promise((resolve) => {
+        // Every socket, not just the ones still in flight: a finished call leaves its socket in
+        // Node's global keep-alive pool, and `server.close()` alone waits out the pool's own
+        // timeout on any that went idle after it was called.
+        server.closeAllConnections();
         server.close(() => resolve());
       });
     },
