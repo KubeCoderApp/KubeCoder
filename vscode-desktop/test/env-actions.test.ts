@@ -1,0 +1,181 @@
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import {
+  confirmation,
+  environmentContextValue,
+  lifecycleSlot,
+  sambaHost,
+  sambaUri,
+} from '../lib/env-actions';
+import { ENVIRONMENT_ROW_CONTEXT } from '../lib/views';
+import type { ConfirmedVerb } from '../lib/env-actions';
+import type { EnvStatus, Environment } from '../contracts/contracts';
+
+function environment(overrides: Partial<Environment> = {}): Environment {
+  return {
+    envId: 'env-a',
+    repo: 'pvginkel/KubeCoder',
+    profile: 'default',
+    status: 'running',
+    mode: 'normal',
+    setupRunning: false,
+    capabilities: {
+      claudeCode: {},
+      codeTunnel: { enabled: false },
+      github: { level: 'rw' },
+      samba: { enabled: true },
+      sshd: { enabled: false },
+    },
+    endpoints: { dnsName: 'env-a.home' },
+    memoryLimit: '8Gi',
+    storage: { envFolder: '/envs/env-a' },
+    createdAt: '2026-08-01T09:00:00Z',
+    updatedAt: '2026-08-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
+// R16: ONE slot, following the status. The bot's own reading of each state
+// (bot/docs/ux/button-rows.md): the graceful path where there is one, and Kill — the zero-grace
+// escape — wherever a transition is what the operator would be stuck on.
+test('the lifecycle slot carries one verb per status', () => {
+  assert.deepStrictEqual(lifecycleSlot('running'), ['stop']);
+  assert.deepStrictEqual(lifecycleSlot('stopped'), ['start']);
+  assert.deepStrictEqual(lifecycleSlot('provisioning'), ['kill']);
+  assert.deepStrictEqual(lifecycleSlot('starting'), ['kill']);
+  assert.deepStrictEqual(lifecycleSlot('stopping'), ['kill']);
+});
+
+// The 2026-08-28 ruling on R16: `error` is the one state that bends the one-slot rule. The bot
+// offers both there, and an environment that errored with a pod still up is exactly what Kill
+// exists for — Kill is nowhere else on the row, so dropping it would lose the verb outright.
+test('error is the one state carrying two, Retry then Kill', () => {
+  assert.deepStrictEqual(lifecycleSlot('error'), ['retry', 'kill']);
+});
+
+// A deleting environment is on its way out: the slot renders inert rather than moving.
+test('a deleting environment offers no lifecycle verb', () => {
+  assert.deepStrictEqual(lifecycleSlot('deleting'), []);
+});
+
+// The slot is what carries Kill and Retry, so neither may fall to the overflow: every status the
+// contract defines resolves through the same table.
+test('every status resolves to a slot', () => {
+  const statuses: EnvStatus[] = [
+    'provisioning',
+    'running',
+    'stopping',
+    'stopped',
+    'starting',
+    'deleting',
+    'error',
+  ];
+  for (const status of statuses) {
+    assert.ok(Array.isArray(lifecycleSlot(status)), status + ' resolves to no slot');
+  }
+});
+
+// The row's `contextValue` is what the host matches its menu entries against: the kind marker
+// leading it, then one token per verb the row offers.
+test('the context value leads with the row kind and carries the slot', () => {
+  assert.strictEqual(
+    environmentContextValue(environment({ status: 'stopped' })),
+    ENVIRONMENT_ROW_CONTEXT + ' start'
+  );
+  assert.strictEqual(
+    environmentContextValue(environment({ status: 'error' })),
+    ENVIRONMENT_ROW_CONTEXT + ' retry kill'
+  );
+  assert.strictEqual(
+    environmentContextValue(environment({ status: 'deleting' })),
+    ENVIRONMENT_ROW_CONTEXT
+  );
+});
+
+// The Samba token rides the same three gates the hover's SMB line runs, so the button and the line
+// that names the share appear together or not at all.
+test('the samba token follows the share, not the status alone', () => {
+  assert.strictEqual(
+    environmentContextValue(environment()),
+    ENVIRONMENT_ROW_CONTEXT + ' stop samba'
+  );
+  assert.strictEqual(
+    environmentContextValue(environment({ status: 'stopped' })),
+    ENVIRONMENT_ROW_CONTEXT + ' start'
+  );
+  assert.strictEqual(
+    environmentContextValue(
+      environment({
+        capabilities: { ...environment().capabilities, samba: { enabled: false } },
+      })
+    ),
+    ENVIRONMENT_ROW_CONTEXT + ' stop'
+  );
+  assert.strictEqual(
+    environmentContextValue(environment({ endpoints: { dnsName: '' } })),
+    ENVIRONMENT_ROW_CONTEXT + ' stop'
+  );
+});
+
+test('the share is the env DNS name under the three gates', () => {
+  assert.strictEqual(sambaHost(environment()), 'env-a.home');
+  assert.strictEqual(sambaHost(environment({ status: 'starting' })), undefined);
+});
+
+// R39: written for Windows and Linux both. Windows Explorer takes the UNC share as a `file:` URL
+// — `file://env-a.home/work` IS `\\env-a.home\work` — and a Linux file manager takes gvfs's and
+// KIO's `smb:` scheme. NEITHER form was exercised on a real desktop; the check is the operator's
+// (R44).
+test('the share is opened in the form each platform takes', () => {
+  assert.strictEqual(sambaUri(environment(), 'win32'), 'file://env-a.home/work');
+  assert.strictEqual(sambaUri(environment(), 'linux'), 'smb://env-a.home/work');
+});
+
+// The share is fixed at `/work` and carries no username: the share is authenticated and the client
+// prompts for the account, so baking one in only makes the path wrong for everyone else.
+test('the share carries no username and nothing but /work', () => {
+  for (const platform of ['win32', 'linux']) {
+    const target = sambaUri(environment(), platform);
+    assert.ok(target !== undefined);
+    assert.ok(target.endsWith('/work'), target);
+    assert.ok(!target.includes('@'), target);
+  }
+});
+
+// No share, no button — and no target either: the gates are read once, in one place.
+test('an environment with no share opens nothing on either platform', () => {
+  const stopped = environment({ status: 'stopped' });
+  assert.strictEqual(sambaUri(stopped, 'win32'), undefined);
+  assert.strictEqual(sambaUri(stopped, 'linux'), undefined);
+});
+
+// The affirmative is the one label the extension authors — a modal draws its own Cancel — and it
+// names the verb, so the pair reads as the question and its answer.
+test('each destructive verb confirms with its own copy', () => {
+  const verbs: ConfirmedVerb[] = ['kill', 'restart', 'reset', 'delete'];
+  const details = new Set<string>();
+  for (const verb of verbs) {
+    const copy = confirmation(verb, 'alpha');
+    assert.ok(copy.message.includes('alpha'), verb + ' does not name the environment');
+    assert.ok(copy.message.endsWith('?'), verb + ' does not ask');
+    assert.strictEqual(copy.message, copy.affirmative + ' alpha?');
+    details.add(copy.detail);
+  }
+  assert.strictEqual(details.size, verbs.length, 'two verbs share one body copy');
+});
+
+// The body copy is part of the language, not boilerplate (bot/docs/ux/confirmations.md, the
+// SEMANTIC reference): each names exactly what THAT verb destroys.
+test('the confirmation copy states what each verb costs', () => {
+  assert.match(confirmation('kill', 'alpha').detail, /force-removed/);
+  assert.match(confirmation('restart', 'alpha').detail, /running sessions/);
+  assert.match(confirmation('reset', 'alpha').detail, /\/work/);
+  assert.match(confirmation('delete', 'alpha').detail, /DNS name/);
+});
+
+// Delete states that the shared home survives; reset deliberately omits it, because reset never
+// touches the shared home and mentioning it would only add noise.
+test('delete names the shared home and reset does not', () => {
+  assert.match(confirmation('delete', 'alpha').detail, /shared home/);
+  assert.doesNotMatch(confirmation('reset', 'alpha').detail, /shared home/);
+});

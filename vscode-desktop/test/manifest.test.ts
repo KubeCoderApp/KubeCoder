@@ -10,9 +10,19 @@ import {
   CONFIG_SECTION,
   CONTROLLER_URL_SETTING,
   CREDENTIAL_STATE_CONTEXT_KEY,
+  DELETE_ENVIRONMENT_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
+  KILL_ENVIRONMENT_COMMAND_ID,
+  OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+  RENAME_ENVIRONMENT_COMMAND_ID,
+  RESET_ENVIRONMENT_COMMAND_ID,
+  RESTART_ENVIRONMENT_COMMAND_ID,
+  RETRY_ENVIRONMENT_COMMAND_ID,
+  START_ENVIRONMENT_COMMAND_ID,
+  STOP_ENVIRONMENT_COMMAND_ID,
   VIEW_CONTAINER_ID,
+  environmentRowWhen,
 } from '../lib/views';
 
 // What these assertions read off each manifest. Only the members compared below are named: a
@@ -32,6 +42,7 @@ interface ContributedContainer {
 interface ContributedCommand {
   command: string;
   title?: string;
+  category?: string;
   icon?: string;
 }
 
@@ -64,7 +75,11 @@ interface DesktopManifest {
     views: Record<string, ContributedView[]>;
     viewsWelcome: ContributedWelcome[];
     commands?: ContributedCommand[];
-    menus: { 'view/title': ContributedMenuEntry[]; commandPalette: ContributedMenuEntry[] };
+    menus: {
+      'view/title': ContributedMenuEntry[];
+      'view/item/context': ContributedMenuEntry[];
+      commandPalette: ContributedMenuEntry[];
+    };
     configuration: { properties: Record<string, ContributedSetting> };
   };
 }
@@ -83,6 +98,19 @@ const manifest: DesktopManifest = require('../../package.json');
 const inPod: InPodManifest = require('../../../vscode-extension/package.json');
 
 const PROJECT_DIR = path.resolve(__dirname, '../..');
+
+// R16's row verbs, in the order the manifest contributes them. None is reachable from the palette.
+const ROW_VERBS = [
+  START_ENVIRONMENT_COMMAND_ID,
+  RETRY_ENVIRONMENT_COMMAND_ID,
+  STOP_ENVIRONMENT_COMMAND_ID,
+  KILL_ENVIRONMENT_COMMAND_ID,
+  OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+  RESTART_ENVIRONMENT_COMMAND_ID,
+  RESET_ENVIRONMENT_COMMAND_ID,
+  DELETE_ENVIRONMENT_COMMAND_ID,
+  RENAME_ENVIRONMENT_COMMAND_ID,
+];
 
 // R1: the extension runs UI-side, in the operator's local VS Code, so it is reachable in a window
 // attached to no remote at all. `workspace` — the in-pod extension's kind — would put it in the
@@ -150,18 +178,35 @@ test('declares no runtime dependency', () => {
   assert.strictEqual(manifest.dependencies, undefined);
 });
 
-// R30/R33: the create verb, and the two palette entries the credential is held behind. Their ids
-// are the same constants the host registrations use (test/extension.test.ts pins that half), so a
-// rename on either side leaves a contributed command with nothing behind it and reddens here.
-test('contributes the create verb and the two credential commands', () => {
+// R16/R30/R33: the create verb, the two palette entries the credential is held behind, and the
+// nine verbs an environment row carries. Their ids are the same constants the host registrations
+// use (test/extension.test.ts pins that half), so a rename on either side leaves a contributed
+// command with nothing behind it and reddens here.
+test('contributes the create verb, the credential commands and the row verbs', () => {
   assert.deepStrictEqual(
     (manifest.contributes.commands || []).map((entry) => entry.command),
-    [CREATE_ENVIRONMENT_COMMAND_ID, ENTER_CREDENTIAL_COMMAND_ID, CLEAR_CREDENTIAL_COMMAND_ID]
+    [
+      CREATE_ENVIRONMENT_COMMAND_ID,
+      ENTER_CREDENTIAL_COMMAND_ID,
+      CLEAR_CREDENTIAL_COMMAND_ID,
+      START_ENVIRONMENT_COMMAND_ID,
+      RETRY_ENVIRONMENT_COMMAND_ID,
+      STOP_ENVIRONMENT_COMMAND_ID,
+      KILL_ENVIRONMENT_COMMAND_ID,
+      OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+      RESTART_ENVIRONMENT_COMMAND_ID,
+      RESET_ENVIRONMENT_COMMAND_ID,
+      DELETE_ENVIRONMENT_COMMAND_ID,
+      RENAME_ENVIRONMENT_COMMAND_ID,
+    ]
   );
+  // A command reads as KubeCoder's either way round: the palette entries carry it in their title,
+  // and a row verb carries it as a `category` so the label on the row's own button and in its
+  // overflow menu is the verb alone.
   for (const entry of manifest.contributes.commands || []) {
     assert.ok(
-      (entry.title || '').startsWith('KubeCoder: '),
-      entry.command + ' does not read as a KubeCoder palette entry'
+      (entry.title || '').startsWith('KubeCoder: ') || entry.category === 'KubeCoder',
+      entry.command + ' does not read as a KubeCoder entry'
     );
   }
 });
@@ -237,7 +282,20 @@ test('the palette offers each verb only where it can work', () => {
       when: CREDENTIAL_STATE_CONTEXT_KEY + ' == ready',
     },
     { command: CLEAR_CREDENTIAL_COMMAND_ID, when: CREDENTIAL_STATE_CONTEXT_KEY + ' != none' },
+    ...ROW_VERBS.map((command) => ({ command, when: 'false' })),
   ]);
+});
+
+// Every row verb acts on the environment the pressed row addresses, and the palette hands a
+// command no argument at all — so a palette entry for one of them could only fire on nothing.
+// `when: false` is how the manifest says a contributed command is reachable from its menus alone.
+test('no row verb is reachable from the palette', () => {
+  const palette = new Map(
+    manifest.contributes.menus.commandPalette.map((entry) => [entry.command, entry.when])
+  );
+  for (const command of ROW_VERBS) {
+    assert.strictEqual(palette.get(command), 'false', command + ' is offered in the palette');
+  }
 });
 
 // The controller's origin is a setting, contributed under the section the extension reads it from.
@@ -251,4 +309,82 @@ test('contributes the controller URL as an application-scoped setting', () => {
   assert.strictEqual(setting.type, 'string');
   assert.strictEqual(setting.default, 'https://kubecoder.home');
   assert.strictEqual(setting.scope, 'application');
+});
+
+// R16: what an environment row offers, and where. `inline` is the row's own strip of buttons and
+// every other group is the `…` overflow, so the group name is the whole of the visible/overflow
+// split — Start, Stop, Kill and Retry are inline and Restart, Reset, Delete and Rename are not.
+//
+// The `@N` order numbers leave the row's earlier slots free for the phases that fill them
+// (attachments/row-actions.md): 1-2 the SSH pair, 3-4 the tunnel pair, 5-6 the lifecycle slot, 7
+// create-session, 8 the Samba folder. A gap is a reservation, not an omission.
+test('an environment row carries the lifecycle slot inline and the rest in the overflow', () => {
+  assert.deepStrictEqual(manifest.contributes.menus['view/item/context'], [
+    {
+      command: START_ENVIRONMENT_COMMAND_ID,
+      when: environmentRowWhen('start'),
+      group: 'inline@5',
+    },
+    {
+      command: RETRY_ENVIRONMENT_COMMAND_ID,
+      when: environmentRowWhen('retry'),
+      group: 'inline@5',
+    },
+    { command: STOP_ENVIRONMENT_COMMAND_ID, when: environmentRowWhen('stop'), group: 'inline@5' },
+    { command: KILL_ENVIRONMENT_COMMAND_ID, when: environmentRowWhen('kill'), group: 'inline@6' },
+    {
+      command: OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+      when: environmentRowWhen('samba'),
+      group: 'inline@8',
+    },
+    {
+      command: RESTART_ENVIRONMENT_COMMAND_ID,
+      when: environmentRowWhen(),
+      group: '9_environment@1',
+    },
+    {
+      command: RESET_ENVIRONMENT_COMMAND_ID,
+      when: environmentRowWhen(),
+      group: '9_environment@2',
+    },
+    {
+      command: DELETE_ENVIRONMENT_COMMAND_ID,
+      when: environmentRowWhen(),
+      group: '9_environment@3',
+    },
+    {
+      command: RENAME_ENVIRONMENT_COMMAND_ID,
+      when: environmentRowWhen(),
+      group: '9_environment@4',
+    },
+  ]);
+});
+
+// The environment view holds two kinds of row, and a menu entry that named the view alone would
+// put an environment's buttons on the session rows under it. Every entry names the row KIND too,
+// which is what the `viewItem` half of each clause is.
+test('every row menu entry is scoped to the view and to the environment row kind', () => {
+  for (const entry of manifest.contributes.menus['view/item/context']) {
+    assert.ok(
+      (entry.when || '').startsWith('view == ' + ENVIRONMENTS_VIEW_ID + ' && viewItem =~ /'),
+      entry.command + ' is not scoped to an environment row'
+    );
+  }
+});
+
+// An inline button renders as an icon; a menu entry with no icon renders as a text label. So the
+// verbs in the slot carry one and the overflow's four do not — an overflow entry is read as a
+// word in a context menu, which is where its icon would never be drawn.
+test('every inline verb carries an icon and no overflow verb does', () => {
+  const icons = new Map(
+    (manifest.contributes.commands || []).map((entry) => [entry.command, entry.icon])
+  );
+  for (const entry of manifest.contributes.menus['view/item/context']) {
+    const inline = (entry.group || '').startsWith('inline');
+    assert.strictEqual(
+      icons.get(entry.command) !== undefined,
+      inline,
+      entry.command + (inline ? ' has no icon for its button' : ' carries an unrenderable icon')
+    );
+  }
 });

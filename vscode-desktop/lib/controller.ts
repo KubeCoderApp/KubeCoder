@@ -42,6 +42,7 @@ import type {
   ListResponse_RepoItem_,
   ListResponse_ScoredRepoItem_,
   Problem,
+  RenameEnvironmentRequest,
   SessionListResponse,
 } from '../contracts/contracts';
 import { createSseReader } from './sse';
@@ -364,6 +365,123 @@ export function createEnvironment(
 ): Promise<ControllerOutcome<Environment>> {
   const request: CreateEnvironmentRequest = { repo };
   return sendRequest<Environment>(config, 'POST', '/environments', request, options);
+}
+
+// The lifecycle and management verbs an environment row carries (R16). Every one of them takes
+// the env-id in the path as it stands — env-ids are DNS-label-safe (D027) — and answers with the
+// updated `Environment`; what a refusal MEANS is the caller's, read off the problem document's
+// slug.
+//
+// There is no retry route and this client does not invent one: an errored env is recovered with
+// `/start` (api/controller-api.md), which is what the row's Retry button posts.
+export function startEnvironment(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<Environment>> {
+  return sendRequest<Environment>(
+    config,
+    'POST',
+    '/environments/' + envId + '/start',
+    null,
+    options
+  );
+}
+
+export function stopEnvironment(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<Environment>> {
+  return sendRequest<Environment>(
+    config,
+    'POST',
+    '/environments/' + envId + '/stop',
+    null,
+    options
+  );
+}
+
+// The zero-grace escape hatch: identical to stop, except the pod goes immediately and from any
+// state.
+export function killEnvironment(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<Environment>> {
+  return sendRequest<Environment>(
+    config,
+    'POST',
+    '/environments/' + envId + '/kill',
+    null,
+    options
+  );
+}
+
+// The one verb that applies a `.kubecoder/config.yaml` edit. It validates before it stops, so a
+// manifest the controller refuses comes back as a `422` with the running env untouched.
+export function restartEnvironment(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<Environment>> {
+  return sendRequest<Environment>(
+    config,
+    'POST',
+    '/environments/' + envId + '/restart',
+    null,
+    options
+  );
+}
+
+// Re-provision under the same env-id. Refused with `409 conflict` on every status but `stopped`,
+// `error` included.
+export function resetEnvironment(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<Environment>> {
+  return sendRequest<Environment>(
+    config,
+    'POST',
+    '/environments/' + envId + '/reset',
+    null,
+    options
+  );
+}
+
+export function deleteEnvironment(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<Environment>> {
+  return sendRequest<Environment>(
+    config,
+    'DELETE',
+    '/environments/' + envId,
+    null,
+    options
+  );
+}
+
+// Set or clear the display name (D112). The name crosses as the operator typed it: the trim, the
+// 64-character ceiling, the printability rule and the uniqueness check are all the controller's,
+// and this client reimplements none of them — an empty or whitespace-only value is the contract's
+// own way to clear the name.
+export function renameEnvironment(
+  config: ControllerConfig,
+  envId: string,
+  name: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<Environment>> {
+  const request: RenameEnvironmentRequest = { name };
+  return sendRequest<Environment>(
+    config,
+    'POST',
+    '/environments/' + envId + '/rename',
+    request,
+    options
+  );
 }
 
 // One environment's sessions — the unified list across both kinds, each entry carrying its own

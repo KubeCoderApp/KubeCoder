@@ -84,10 +84,12 @@ export interface RecordedQuickPick {
 }
 
 // One modal the extension raised, and the labels it offered. `modal` is recorded rather than
-// assumed: a confirmation that is not modal is dismissible by looking away.
+// assumed: a confirmation that is not modal is dismissible by looking away, and `detail` is the
+// body copy under the headline — which is where a destructive verb says what it destroys.
 export interface RecordedMessage {
   message: string;
   modal: boolean;
+  detail?: string;
   items: string[];
 }
 
@@ -105,8 +107,16 @@ export interface FakeHost {
   // answers resolves undefined, which is a dismissed dialog.
   messages: RecordedMessage[];
   messageAnswers: Array<string | undefined>;
-  warnings: string[];
+  // `showWarningMessage` calls, and the scripted answers to them. This is the destructive verbs'
+  // confirmation channel, so a call carries its `modal` flag, its body copy and its one
+  // affirmative label; an unscripted call answers undefined, which is a dismissed dialog.
+  warnings: RecordedMessage[];
+  warningAnswers: Array<string | undefined>;
   errors: string[];
+  // Every `env.openExternal`, by the URI string it was handed, and what the desktop answered. An
+  // unscripted call answers true — the desktop took it.
+  openedExternally: string[];
+  openExternalAnswers: boolean[];
   // Settings by their full id (`<section>.<key>`), the way the manifest declares them.
   settings: Map<string, unknown>;
   // The window's secret storage, as it stands. Asserting on this is asserting on what the
@@ -141,6 +151,8 @@ export interface FakeHostSeed {
   settings?: Record<string, unknown>;
   inputBoxAnswers?: Array<string | undefined>;
   messageAnswers?: Array<string | undefined>;
+  warningAnswers?: Array<string | undefined>;
+  openExternalAnswers?: boolean[];
 }
 
 export function createHost(seed?: FakeHostSeed): FakeHost {
@@ -165,7 +177,10 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
     messages: [],
     messageAnswers: seed && seed.messageAnswers ? seed.messageAnswers.slice() : [],
     warnings: [],
+    warningAnswers: seed && seed.warningAnswers ? seed.warningAnswers.slice() : [],
     errors: [],
+    openedExternally: [],
+    openExternalAnswers: seed && seed.openExternalAnswers ? seed.openExternalAnswers.slice() : [],
     settings: new Map(Object.entries((seed && seed.settings) || {})),
     secrets: new Map(Object.entries((seed && seed.secrets) || {})),
     secretRead,
@@ -350,6 +365,9 @@ export class FakeTreeItem {
   // plain string, which markdown cannot be read out of.
   tooltip?: FakeMarkdownString | string;
   collapsibleState?: number;
+  // What the host matches a row's menu `when` clauses against — the kind marker and, on an
+  // environment row, one token per verb the row offers.
+  contextValue?: string;
 
   constructor(readonly label: string) {}
 }
@@ -407,9 +425,18 @@ export function createFakeVscode(host: FakeHost): unknown {
         host.messages.push({ message, modal: options.modal === true, items });
         return Promise.resolve(host.messageAnswers.shift());
       },
-      showWarningMessage(message: string): Promise<undefined> {
-        host.warnings.push(message);
-        return Promise.resolve(undefined);
+      showWarningMessage(
+        message: string,
+        options?: vscode.MessageOptions,
+        ...items: string[]
+      ): Promise<string | undefined> {
+        host.warnings.push({
+          message,
+          modal: options !== undefined && options.modal === true,
+          detail: options === undefined ? undefined : options.detail,
+          items,
+        });
+        return Promise.resolve(host.warningAnswers.shift());
       },
       showErrorMessage(message: string): Promise<undefined> {
         host.errors.push(message);
@@ -451,6 +478,16 @@ export function createFakeVscode(host: FakeHost): unknown {
     // left.
     StatusBarAlignment: { Left: 1, Right: 2 },
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    env: {
+      // The desktop's own URL handler. What a real one does with a `file:` or `smb:` URI is the
+      // operating system's, and is not reachable from here — the recording is the URI the
+      // extension asked for.
+      openExternal(target: FakeUri): Promise<boolean> {
+        host.openedExternally.push(target.toString());
+        const answer = host.openExternalAnswers.shift();
+        return Promise.resolve(answer === undefined ? true : answer);
+      },
+    },
     commands: {
       registerCommand(
         id: string,

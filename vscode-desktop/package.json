@@ -75,6 +75,56 @@
       {
         "command": "kubecoderDesktop.clearCredential",
         "title": "KubeCoder: Clear Credential"
+      },
+      {
+        "command": "kubecoderDesktop.startEnvironment",
+        "title": "Start Environment",
+        "category": "KubeCoder",
+        "icon": "$(play)"
+      },
+      {
+        "command": "kubecoderDesktop.retryEnvironment",
+        "title": "Retry Environment",
+        "category": "KubeCoder",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "kubecoderDesktop.stopEnvironment",
+        "title": "Stop Environment",
+        "category": "KubeCoder",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "kubecoderDesktop.killEnvironment",
+        "title": "Kill Environment",
+        "category": "KubeCoder",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "kubecoderDesktop.openEnvironmentFiles",
+        "title": "Open Files over SMB",
+        "category": "KubeCoder",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "kubecoderDesktop.restartEnvironment",
+        "title": "Restart Environment",
+        "category": "KubeCoder"
+      },
+      {
+        "command": "kubecoderDesktop.resetEnvironment",
+        "title": "Reset Environment",
+        "category": "KubeCoder"
+      },
+      {
+        "command": "kubecoderDesktop.deleteEnvironment",
+        "title": "Delete Environment",
+        "category": "KubeCoder"
+      },
+      {
+        "command": "kubecoderDesktop.renameEnvironment",
+        "title": "Rename Environment",
+        "category": "KubeCoder"
       }
     ],
     "menus": {
@@ -93,6 +143,89 @@
         {
           "command": "kubecoderDesktop.clearCredential",
           "when": "kubecoderDesktop.credentialState != none"
+        },
+        {
+          "command": "kubecoderDesktop.startEnvironment",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.retryEnvironment",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.stopEnvironment",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.killEnvironment",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.openEnvironmentFiles",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.restartEnvironment",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.resetEnvironment",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.deleteEnvironment",
+          "when": "false"
+        },
+        {
+          "command": "kubecoderDesktop.renameEnvironment",
+          "when": "false"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "kubecoderDesktop.startEnvironment",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bstart\\b/",
+          "group": "inline@5"
+        },
+        {
+          "command": "kubecoderDesktop.retryEnvironment",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bretry\\b/",
+          "group": "inline@5"
+        },
+        {
+          "command": "kubecoderDesktop.stopEnvironment",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bstop\\b/",
+          "group": "inline@5"
+        },
+        {
+          "command": "kubecoderDesktop.killEnvironment",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bkill\\b/",
+          "group": "inline@6"
+        },
+        {
+          "command": "kubecoderDesktop.openEnvironmentFiles",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bsamba\\b/",
+          "group": "inline@8"
+        },
+        {
+          "command": "kubecoderDesktop.restartEnvironment",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b/",
+          "group": "9_environment@1"
+        },
+        {
+          "command": "kubecoderDesktop.resetEnvironment",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b/",
+          "group": "9_environment@2"
+        },
+        {
+          "command": "kubecoderDesktop.deleteEnvironment",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b/",
+          "group": "9_environment@3"
+        },
+        {
+          "command": "kubecoderDesktop.renameEnvironment",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b/",
+          "group": "9_environment@4"
         }
       ]
     },
@@ -103,7 +236,7 @@
           "type": "string",
           "default": "https://kubecoder.home",
           "scope": "application",
-          "markdownDescription": "The KubeCoder controller this window talks to — the origin its REST API and its state stream are served on, scheme included. One controller, one fleet: this is a user setting and has no per-window override."
+          "markdownDescription": "The KubeCoder controller this window talks to \u2014 the origin its REST API and its state stream are served on, scheme included. One controller, one fleet: this is a user setting and has no per-window override."
         }
       }
     }

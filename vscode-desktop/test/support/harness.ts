@@ -104,6 +104,10 @@ export interface HarnessOptions {
   inputBoxAnswers?: Array<string | undefined>;
   // Scripted answers to the modal confirmations, one per `showInformationMessage` in order.
   messageAnswers?: Array<string | undefined>;
+  // The same, for `showWarningMessage` — the destructive verbs' confirmation channel.
+  warningAnswers?: Array<string | undefined>;
+  // What the desktop answers each `env.openExternal`, in order. Absent, it takes them.
+  openExternalAnswers?: boolean[];
   controller?: FakeAnswer;
   // Per-path answers, by the path the client asks for. Anything unlisted falls to `controller`.
   routes?: Record<string, FakeAnswer>;
@@ -266,6 +270,8 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     settings,
     inputBoxAnswers: options && options.inputBoxAnswers,
     messageAnswers: options && options.messageAnswers,
+    warningAnswers: options && options.warningAnswers,
+    openExternalAnswers: options && options.openExternalAnswers,
   });
   const context = createContext(host);
   const extension = loadExtension({ vscode: createFakeVscode(host) });

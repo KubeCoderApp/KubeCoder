@@ -6,8 +6,19 @@ import {
   CONTROLLER_URL_SETTING,
   CREATE_ENVIRONMENT_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
+  DELETE_ENVIRONMENT_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
+  KILL_ENVIRONMENT_COMMAND_ID,
+  NOTICE_ROW_CONTEXT,
+  OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+  RENAME_ENVIRONMENT_COMMAND_ID,
+  RESET_ENVIRONMENT_COMMAND_ID,
+  RESTART_ENVIRONMENT_COMMAND_ID,
+  RETRY_ENVIRONMENT_COMMAND_ID,
+  SESSION_ROW_CONTEXT,
+  START_ENVIRONMENT_COMMAND_ID,
+  STOP_ENVIRONMENT_COMMAND_ID,
 } from './lib/views';
 import {
   credentialState,
@@ -21,13 +32,20 @@ import type { CredentialState } from './lib/credential';
 import {
   connectFleetStream,
   createEnvironment,
+  deleteEnvironment,
   failureCause,
+  killEnvironment,
   listEnvironments,
   listRecentRepos,
   listSessions,
   readCapacity,
   readControllerConfig,
+  renameEnvironment,
+  resetEnvironment,
+  restartEnvironment,
   searchRepos,
+  startEnvironment,
+  stopEnvironment,
 } from './lib/controller';
 import type {
   ControllerConfig,
@@ -37,6 +55,13 @@ import type {
 import { FleetStore, applyFrame, displayName } from './lib/fleet';
 import type { FleetChange } from './lib/fleet';
 import { environmentResourceUri, environmentTooltip, statusIcon } from './lib/env-row';
+import {
+  confirmation,
+  environmentContextValue,
+  lifecycleSlot,
+  sambaUri,
+} from './lib/env-actions';
+import type { ConfirmedVerb, LifecycleVerb } from './lib/env-actions';
 import { capacityRows } from './lib/capacity';
 import type { CapacityRow } from './lib/capacity';
 import { RepoSearch } from './lib/create';
@@ -135,6 +160,11 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     // would reset under a fleet that is merely moving.
     item.id = environment.envId;
     item.iconPath = themeIcon(statusIcon(environment));
+    // Which buttons the host draws on this row, and which of its verbs the `…` overflow carries
+    // (R16). An environment and the sessions under it are rows in the same view, so the kind
+    // marker leading this value is what keeps an environment's buttons off its children
+    // (lib/env-actions.ts, lib/views.ts).
+    item.contextValue = environmentContextValue(environment);
     // Synthetic, and addressed by nothing: it is what P9's decoration provider keys the
     // attached-environment marker on (R15).
     item.resourceUri = vscode.Uri.parse(environmentResourceUri(environment));
@@ -177,11 +207,14 @@ function childItem(child: EnvChild): vscode.TreeItem {
     item.id = child.id;
     item.description = child.description;
     item.iconPath = themeIcon(child.icon);
+    // Its own kind marker: a notice states why a list is empty and offers nothing to press.
+    item.contextValue = NOTICE_ROW_CONTEXT;
     return item;
   }
   const session = child.session;
   const item = new vscode.TreeItem(session.title);
   item.id = sessionRowId(child.envId, session.name);
+  item.contextValue = SESSION_ROW_CONTEXT;
   // The folder in the TUI's display form (D087): relative under `/work`, absolute outside it.
   item.description = displayCwd(session.cwd);
   item.iconPath = themeIcon(sessionIcon(session));
@@ -542,6 +575,186 @@ async function runCreateEnvironment(access: ControllerAccess): Promise<void> {
   }
 }
 
+// The button label each lifecycle verb wears, which is what a press that arrived too late names
+// back to the operator.
+const LIFECYCLE_LABELS: Record<LifecycleVerb, string> = {
+  start: 'Start',
+  stop: 'Stop',
+  kill: 'Kill',
+  retry: 'Retry',
+};
+
+// The route behind each lifecycle verb. Retry and Start share one: the controller has no retry
+// route, an errored env is recovered with `/start`, and the label is the only thing that differs
+// (lib/env-actions.ts).
+const LIFECYCLE_ROUTES: Record<
+  LifecycleVerb,
+  (config: ControllerConfig, envId: string) => Promise<ControllerOutcome<Environment>>
+> = {
+  start: startEnvironment,
+  retry: startEnvironment,
+  stop: stopEnvironment,
+  kill: killEnvironment,
+};
+
+// The three verbs the row's `…` overflow carries besides Rename.
+type ManagementVerb = 'restart' | 'reset' | 'delete';
+
+const MANAGEMENT_ROUTES: Record<
+  ManagementVerb,
+  (config: ControllerConfig, envId: string) => Promise<ControllerOutcome<Environment>>
+> = {
+  restart: restartEnvironment,
+  reset: resetEnvironment,
+  delete: deleteEnvironment,
+};
+
+// A destructive verb's modal gate. The dialog draws its own Cancel, so the affirmative below is
+// the one label the extension authors and the one answer that means yes — a dismissed dialog
+// answers undefined and does nothing.
+async function confirmVerb(verb: ConfirmedVerb, label: string): Promise<boolean> {
+  const copy = confirmation(verb, label);
+  const answer = await vscode.window.showWarningMessage(
+    copy.message,
+    { modal: true, detail: copy.detail },
+    copy.affirmative
+  );
+  return answer === copy.affirmative;
+}
+
+// The environment row's verbs (R16), each one press: resolve the row against the fleet as it
+// stands, gate on what that state still offers, confirm where the verb is destructive, call, and
+// report a refusal to the operator who pressed it — which is the reply to an action they took,
+// not the notification delivery v1 leaves out (R31).
+//
+// The element the host hands a row command is the row as it was RENDERED: every fold rebuilds the
+// tree and a `state` frame replaces the element object outright, so what the operator read can
+// have moved under the cursor between the render and the press. Re-reading the environment from
+// the store and re-checking its slot is what makes a Stop that lands after the environment already
+// stopped say so, rather than fail obscurely on the controller's `409`.
+class EnvironmentVerbs {
+  constructor(
+    private readonly access: ControllerAccess,
+    private readonly fleet: FleetStore
+  ) {}
+
+  async lifecycle(verb: LifecycleVerb, node: Environment): Promise<void> {
+    const env = this.resolve(node);
+    if (env === undefined) {
+      return;
+    }
+    if (!lifecycleSlot(env.status).includes(verb)) {
+      vscode.window.showErrorMessage(
+        'KubeCoder: ' +
+          displayName(env) +
+          ' is ' +
+          env.status +
+          ' now — ' +
+          LIFECYCLE_LABELS[verb] +
+          ' is no longer offered on it.'
+      );
+      return;
+    }
+    // Kill force-removes the pod at zero grace, from any state, so it is gated like the overflow's
+    // three rather than like Stop (bot/docs/ux/confirmations.md).
+    if (verb === 'kill' && !(await confirmVerb('kill', displayName(env)))) {
+      return;
+    }
+    const outcome = await this.access.call((config) =>
+      LIFECYCLE_ROUTES[verb](config, env.envId)
+    );
+    this.report(env, verb, outcome);
+  }
+
+  async manage(verb: ManagementVerb, node: Environment): Promise<void> {
+    const env = this.resolve(node);
+    if (env === undefined) {
+      return;
+    }
+    if (!(await confirmVerb(verb, displayName(env)))) {
+      return;
+    }
+    const outcome = await this.access.call((config) => MANAGEMENT_ROUTES[verb](config, env.envId));
+    // A delete answered `not-found` did what was asked: the environment was already gone. The
+    // fleet reads it that way throughout (api/controller-api.md, `DELETE /environments/{envId}`).
+    if (verb === 'delete' && outcome.outcome === 'problem' && outcome.type === 'not-found') {
+      return;
+    }
+    this.report(env, verb, outcome);
+  }
+
+  async rename(node: Environment): Promise<void> {
+    const env = this.resolve(node);
+    if (env === undefined) {
+      return;
+    }
+    const entered = await vscode.window.showInputBox({
+      title: 'Rename ' + displayName(env),
+      prompt:
+        'The name this environment is shown under. Leave it empty to clear the name and fall back' +
+        ' to the env-id.',
+      value: env.name || '',
+      ignoreFocusOut: true,
+    });
+    // A dismissed box answers undefined and renames nothing; an EMPTY box is the contract's own
+    // way to clear the name, so it is sent.
+    if (entered === undefined) {
+      return;
+    }
+    // The value crosses as typed. The trim, the 64-character ceiling, the printability rule and
+    // the uniqueness check are all the controller's (D112) and none is reimplemented here — a
+    // refusal comes back as a problem document and is relayed.
+    this.report(
+      env,
+      'rename',
+      await this.access.call((config) => renameEnvironment(config, env.envId, entered))
+    );
+  }
+
+  async openFiles(node: Environment): Promise<void> {
+    const env = this.resolve(node);
+    if (env === undefined) {
+      return;
+    }
+    const target = sambaUri(env, process.platform);
+    if (target === undefined) {
+      vscode.window.showErrorMessage(
+        'KubeCoder: ' + displayName(env) + ' is ' + env.status + ' now — its file share is no' +
+          ' longer offered.'
+      );
+      return;
+    }
+    // Handed to the desktop's own URL handler: Windows Explorer takes the UNC share as a `file:`
+    // URL and a Linux file manager takes `smb:` through gvfs or KIO (lib/env-actions.ts). Neither
+    // was exercised on a desktop (R44).
+    const opened = await vscode.env.openExternal(vscode.Uri.parse(target));
+    if (!opened) {
+      vscode.window.showErrorMessage('KubeCoder: this desktop could not open ' + target + '.');
+    }
+  }
+
+  // The environment as the fleet holds it now, or nothing — with the operator told which, since a
+  // row they pressed that is gone is an answer, not a silence.
+  private resolve(node: Environment): Environment | undefined {
+    const env = this.fleet.environment(node.envId);
+    if (env === undefined) {
+      vscode.window.showErrorMessage(
+        'KubeCoder: ' + displayName(node) + ' is no longer in the fleet.'
+      );
+    }
+    return env;
+  }
+
+  private report(env: Environment, verb: string, outcome: ControllerOutcome<Environment>): void {
+    if (outcome.outcome === 'ok') {
+      return;
+    }
+    vscode.window.showErrorMessage(
+      'KubeCoder: could not ' + verb + ' ' + displayName(env) + ' — ' + failureCause(outcome)
+    );
+  }
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const indicator = new ConnectionIndicator();
 
@@ -612,6 +825,10 @@ export function activate(context: vscode.ExtensionContext): void {
     treeDataProvider: capacity,
   });
 
+  // The row's own verbs. They act on the environment the pressed row addresses, so none of them
+  // is reachable from the palette — the manifest hides each with a `when: false` entry.
+  const verbs = new EnvironmentVerbs(access, tree.fleet);
+
   context.subscriptions.push(
     environments,
     capacityView,
@@ -623,6 +840,33 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),
+    vscode.commands.registerCommand(START_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
+      verbs.lifecycle('start', node)
+    ),
+    vscode.commands.registerCommand(RETRY_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
+      verbs.lifecycle('retry', node)
+    ),
+    vscode.commands.registerCommand(STOP_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
+      verbs.lifecycle('stop', node)
+    ),
+    vscode.commands.registerCommand(KILL_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
+      verbs.lifecycle('kill', node)
+    ),
+    vscode.commands.registerCommand(OPEN_ENVIRONMENT_FILES_COMMAND_ID, (node: Environment) =>
+      verbs.openFiles(node)
+    ),
+    vscode.commands.registerCommand(RESTART_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
+      verbs.manage('restart', node)
+    ),
+    vscode.commands.registerCommand(RESET_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
+      verbs.manage('reset', node)
+    ),
+    vscode.commands.registerCommand(DELETE_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
+      verbs.manage('delete', node)
+    ),
+    vscode.commands.registerCommand(RENAME_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
+      verbs.rename(node)
+    ),
     tree,
     capacity,
     indicator,

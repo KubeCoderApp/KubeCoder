@@ -12,8 +12,20 @@ import {
   CONTROLLER_URL_SETTING,
   CREATE_ENVIRONMENT_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
+  DELETE_ENVIRONMENT_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
+  ENVIRONMENT_ROW_CONTEXT,
+  KILL_ENVIRONMENT_COMMAND_ID,
+  NOTICE_ROW_CONTEXT,
+  OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+  RENAME_ENVIRONMENT_COMMAND_ID,
+  RESET_ENVIRONMENT_COMMAND_ID,
+  RESTART_ENVIRONMENT_COMMAND_ID,
+  RETRY_ENVIRONMENT_COMMAND_ID,
+  SESSION_ROW_CONTEXT,
+  START_ENVIRONMENT_COMMAND_ID,
+  STOP_ENVIRONMENT_COMMAND_ID,
 } from '../lib/views';
 import { CREDENTIAL_SECRET_KEY } from '../lib/credential';
 import type { Environment } from '../contracts/contracts';
@@ -46,7 +58,20 @@ test('activation registers every contributed command', async () => {
   try {
     assert.deepStrictEqual(
       harness.host.commands.map((entry) => entry.id),
-      [CREATE_ENVIRONMENT_COMMAND_ID, ENTER_CREDENTIAL_COMMAND_ID, CLEAR_CREDENTIAL_COMMAND_ID]
+      [
+        CREATE_ENVIRONMENT_COMMAND_ID,
+        ENTER_CREDENTIAL_COMMAND_ID,
+        CLEAR_CREDENTIAL_COMMAND_ID,
+        START_ENVIRONMENT_COMMAND_ID,
+        RETRY_ENVIRONMENT_COMMAND_ID,
+        STOP_ENVIRONMENT_COMMAND_ID,
+        KILL_ENVIRONMENT_COMMAND_ID,
+        OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+        RESTART_ENVIRONMENT_COMMAND_ID,
+        RESET_ENVIRONMENT_COMMAND_ID,
+        DELETE_ENVIRONMENT_COMMAND_ID,
+        RENAME_ENVIRONMENT_COMMAND_ID,
+      ]
     );
   } finally {
     await harness.close();
@@ -67,8 +92,9 @@ test('every registration is disposed with the extension context', async () => {
     );
     assert.deepStrictEqual(
       harness.host.commands.map((entry) => entry.disposals),
-      [1, 1, 1]
+      harness.host.commands.map(() => 1)
     );
+    assert.strictEqual(harness.host.commands.length, 12);
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
       [1]
@@ -191,8 +217,9 @@ test('an unreachable controller is reported to the operator and refuses nothing'
 
     assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'ready');
     assert.strictEqual(harness.host.warnings.length, 1);
-    assert.ok(harness.host.warnings[0].includes('ECONNREFUSED'), harness.host.warnings[0]);
-    assert.ok(!harness.host.warnings[0].includes(CREDENTIAL), 'the credential was echoed');
+    const reported = harness.host.warnings[0].message;
+    assert.ok(reported.includes('ECONNREFUSED'), reported);
+    assert.ok(!reported.includes(CREDENTIAL), 'the credential was echoed');
   } finally {
     await harness.close();
   }
@@ -1319,6 +1346,465 @@ test('every call the create verb makes carries the credential and never echoes i
       !JSON.stringify(harness.host.errors).includes(CREDENTIAL),
       'the credential was echoed to the operator'
     );
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The environment row's verbs (R16)
+// ---------------------------------------------------------------------------------------------
+
+// A running environment whose deployment composes Samba, so the row carries the whole set.
+function shareable(overrides: Partial<Environment> = {}): Environment {
+  const base = snapshot('env-a', { name: 'alpha', status: 'running', ...overrides });
+  return {
+    ...base,
+    capabilities: { ...base.capabilities, samba: { enabled: true } },
+  };
+}
+
+// A window holding one environment, seeded off the fleet read.
+async function fleetHarness(
+  fleet: Environment[],
+  options?: {
+    controller?: { status: number; body: unknown };
+    warningAnswers?: Array<string | undefined>;
+    inputBoxAnswers?: Array<string | undefined>;
+    openExternalAnswers?: boolean[];
+  }
+): Promise<Harness> {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    routes: { '/environments': { status: 200, body: { items: fleet } } },
+    controller: (options && options.controller) || { status: 202, body: fleet[0] },
+    warningAnswers: options && options.warningAnswers,
+    inputBoxAnswers: options && options.inputBoxAnswers,
+    openExternalAnswers: options && options.openExternalAnswers,
+  });
+  await rowsSettle(harness, fleet.length);
+  return harness;
+}
+
+// The verb calls the window made, in order. The seed and the stream dial are neither.
+function verbCalls(harness: Harness): Array<{ method?: string; url?: string; body?: string }> {
+  return harness.controller.requests
+    .filter((seen) => seen.url !== '/stream' && seen.url !== '/environments')
+    .map((seen) => ({ method: seen.method, url: seen.url, body: seen.body }));
+}
+
+// Polls the row's `contextValue` until it is the one expected. The row follows the environment,
+// and the environment moves on the stream, so what a press is checked against is what the row said
+// at the moment it was rendered.
+async function contextSettle(harness: Harness, envId: string, expected: string): Promise<void> {
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    const item = (await provider(harness).getTreeItem(
+      environmentRow(harness, envId)
+    )) as unknown as FakeTreeItem;
+    if (item.contextValue === expected) {
+      return;
+    }
+    if (Date.now() > deadline) {
+      assert.strictEqual(item.contextValue, expected);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+// R16: which buttons the host draws is a function of the row's `contextValue`, and the kind marker
+// leading it is what keeps an environment's buttons off the session rows beneath it.
+test('an environment row addresses its verbs and its children do not', async () => {
+  const harness = await fleetHarness([shareable()]);
+  try {
+    const [row] = await items(harness);
+    assert.strictEqual(row.contextValue, ENVIRONMENT_ROW_CONTEXT + ' stop samba');
+
+    harness.controller.routes.set(SESSIONS_PATH, { status: 200, body: TWO_SESSIONS });
+    const children = await childItems(harness, environmentRow(harness, 'env-a'));
+    assert.strictEqual(children.length, 2);
+    for (const child of children) {
+      assert.strictEqual(child.contextValue, SESSION_ROW_CONTEXT);
+    }
+
+    // A notice — the row an environment with no sessions shows — carries its own kind too.
+    harness.controller.routes.set(SESSIONS_PATH, { status: 200, body: { sessions: [] } });
+    harness.host.treeViews[0].collapse(environmentRow(harness, 'env-a'));
+    const notices = await childItems(harness, environmentRow(harness, 'env-a'));
+    assert.deepStrictEqual(
+      notices.map((notice) => notice.contextValue),
+      [NOTICE_ROW_CONTEXT]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// The slot follows the status: a stopped row offers Start, a running one Stop, and an errored one
+// Retry and Kill together.
+test('the row addresses the lifecycle verb its status offers', async () => {
+  const harness = await fleetHarness([
+    snapshot('env-a', { name: 'alpha', status: 'stopped' }),
+    snapshot('env-b', { name: 'bravo', status: 'error' }),
+    snapshot('env-c', { name: 'charlie', status: 'deleting' }),
+  ]);
+  try {
+    assert.deepStrictEqual(
+      (await items(harness)).map((row) => row.contextValue),
+      [
+        ENVIRONMENT_ROW_CONTEXT + ' start',
+        ENVIRONMENT_ROW_CONTEXT + ' retry kill',
+        ENVIRONMENT_ROW_CONTEXT,
+      ]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// Start and Stop go straight through: neither is destructive and neither confirms
+// (attachments/row-actions.md).
+test('start and stop post their route with no confirmation', async () => {
+  const harness = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'stopped' })]);
+  try {
+    await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(verbCalls(harness), [
+      { method: 'POST', url: '/environments/env-a/start', body: undefined },
+    ]);
+    assert.deepStrictEqual(harness.host.warnings, []);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+
+  const running = await fleetHarness([shareable()]);
+  try {
+    await running.invoke(STOP_ENVIRONMENT_COMMAND_ID, environmentRow(running, 'env-a'));
+
+    assert.deepStrictEqual(verbCalls(running), [
+      { method: 'POST', url: '/environments/env-a/stop', body: undefined },
+    ]);
+    assert.deepStrictEqual(running.host.warnings, []);
+  } finally {
+    await running.close();
+  }
+});
+
+// R16: Retry is a LABEL, not a route. The controller has none — an errored environment is
+// recovered with `/start` — and the bot's Retry posts exactly that.
+test('retry posts start, the same call the start button makes', async () => {
+  const harness = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'error' })]);
+  try {
+    await harness.invoke(RETRY_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(verbCalls(harness), [
+      { method: 'POST', url: '/environments/env-a/start', body: undefined },
+    ]);
+    assert.deepStrictEqual(harness.host.warnings, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Kill force-removes the pod at zero grace, so it is gated like the overflow's three rather than
+// like Stop — and the dialog is modal, which is what makes it a gate rather than a notification to
+// look away from.
+test('kill confirms in a modal before it fires', async () => {
+  const harness = await fleetHarness(
+    [snapshot('env-a', { name: 'alpha', status: 'stopping' })],
+    { warningAnswers: ['Kill'] }
+  );
+  try {
+    await harness.invoke(KILL_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(harness.host.warnings.length, 1);
+    const raised = harness.host.warnings[0];
+    assert.strictEqual(raised.message, 'Kill alpha?');
+    assert.strictEqual(raised.modal, true);
+    assert.deepStrictEqual(raised.items, ['Kill']);
+    assert.match(raised.detail || '', /force-removed/);
+    assert.deepStrictEqual(verbCalls(harness), [
+      { method: 'POST', url: '/environments/env-a/kill', body: undefined },
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A dismissed confirmation destroys nothing: the modal is where the verb is committed.
+test('a dismissed confirmation fires no destructive verb', async () => {
+  const harness = await fleetHarness([shareable()], { warningAnswers: [undefined, undefined] });
+  try {
+    await harness.invoke(DELETE_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+    await harness.invoke(RESTART_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(harness.host.warnings.length, 2);
+    assert.deepStrictEqual(verbCalls(harness), []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The `…` overflow's three destructive verbs, each behind its own copy naming what THAT verb
+// costs (bot/docs/ux/confirmations.md as the semantic reference).
+test('the overflow verbs confirm and then call their own route', async () => {
+  const cases: Array<{ command: string; affirmative: string; method: string; url: string }> = [
+    {
+      command: RESTART_ENVIRONMENT_COMMAND_ID,
+      affirmative: 'Restart',
+      method: 'POST',
+      url: '/environments/env-a/restart',
+    },
+    {
+      command: RESET_ENVIRONMENT_COMMAND_ID,
+      affirmative: 'Reset',
+      method: 'POST',
+      url: '/environments/env-a/reset',
+    },
+    {
+      command: DELETE_ENVIRONMENT_COMMAND_ID,
+      affirmative: 'Delete',
+      method: 'DELETE',
+      url: '/environments/env-a',
+    },
+  ];
+  for (const entry of cases) {
+    const harness = await fleetHarness([shareable()], { warningAnswers: [entry.affirmative] });
+    try {
+      await harness.invoke(entry.command, environmentRow(harness, 'env-a'));
+
+      assert.strictEqual(harness.host.warnings.length, 1, entry.command);
+      assert.strictEqual(harness.host.warnings[0].modal, true, entry.command);
+      assert.deepStrictEqual(harness.host.warnings[0].items, [entry.affirmative], entry.command);
+      assert.deepStrictEqual(verbCalls(harness), [
+        { method: entry.method, url: entry.url, body: undefined },
+      ]);
+      assert.deepStrictEqual(harness.host.errors, [], entry.command);
+    } finally {
+      await harness.close();
+    }
+  }
+});
+
+// A delete answered `not-found` did what was asked: the environment was already gone. Reporting a
+// failure there would be a lie about a race the operator won.
+test('a delete of an environment already gone reports nothing', async () => {
+  const harness = await fleetHarness([shareable()], {
+    warningAnswers: ['Delete'],
+    controller: {
+      status: 404,
+      body: { type: 'not-found', title: 'Environment not found', status: 404 },
+    },
+  });
+  try {
+    await harness.invoke(DELETE_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(verbCalls(harness).length, 1);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Every verb's failure reaches the operator who pressed it — the reply to an action they took,
+// which is not the notification delivery v1 leaves out (R31). The controller's own document is
+// what is relayed; nothing here pre-empts a refusal rule.
+test('a refused verb is reported with the controller own words', async () => {
+  const harness = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'stopped' })], {
+    controller: {
+      status: 409,
+      body: {
+        type: 'admission-blocked',
+        title: 'Admission blocked',
+        detail: 'srvk8s4 is at its environment cap',
+        status: 409,
+      },
+    },
+  });
+  try {
+    await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: could not start alpha — Admission blocked — srvk8s4 is at its environment cap',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The slot's contents change under the operator's cursor as state arrives on the stream. The press
+// is checked against the state the fleet holds NOW, so a Stop that lands after the environment
+// already stopped says so rather than failing obscurely on the controller's 409.
+test('a press the state has outrun is refused before it reaches the controller', async () => {
+  const harness = await fleetHarness([shareable()]);
+  try {
+    const row = environmentRow(harness, 'env-a');
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'stopped' }));
+    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start');
+
+    await harness.invoke(STOP_ENVIRONMENT_COMMAND_ID, row);
+
+    assert.deepStrictEqual(verbCalls(harness), []);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: alpha is stopped now — Stop is no longer offered on it.',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A row whose environment has left the fleet is an answer, not a silence.
+test('a press on a row the fleet no longer holds is reported', async () => {
+  const harness = await fleetHarness([shareable()]);
+  try {
+    const row = environmentRow(harness, 'env-a');
+    harness.controller.stream.push('gone', { envId: 'env-a' });
+    await labelsSettle(harness, []);
+
+    await harness.invoke(STOP_ENVIRONMENT_COMMAND_ID, row);
+
+    assert.deepStrictEqual(verbCalls(harness), []);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: alpha is no longer in the fleet.',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R30: rename is an input box, seeded with the name the environment carries now, and the value
+// crosses as typed — D112's three rules are the controller's and this relays a refusal rather
+// than reimplementing them.
+test('rename posts what was typed and relays the controller refusal', async () => {
+  const harness = await fleetHarness([shareable()], {
+    inputBoxAnswers: ['bravo'],
+    controller: {
+      status: 409,
+      body: {
+        type: 'name-conflict',
+        title: 'Name already in use',
+        detail: 'bravo is another environment display name',
+        status: 409,
+      },
+    },
+  });
+  try {
+    await harness.invoke(RENAME_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(harness.host.inputBoxes.length, 1);
+    assert.strictEqual(harness.host.inputBoxes[0].value, 'alpha');
+    assert.deepStrictEqual(verbCalls(harness), [
+      {
+        method: 'POST',
+        url: '/environments/env-a/rename',
+        body: JSON.stringify({ name: 'bravo' }),
+      },
+    ]);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: could not rename alpha — Name already in use — bravo is another environment' +
+        ' display name',
+    ]);
+    // A rename is metadata and is not gated: nothing was confirmed on the way.
+    assert.deepStrictEqual(harness.host.warnings, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// An EMPTY box is the contract's own way to clear the name; a DISMISSED box renames nothing.
+test('an emptied name is sent as a clear and a dismissed box sends nothing', async () => {
+  const harness = await fleetHarness([shareable()], { inputBoxAnswers: [''] });
+  try {
+    await harness.invoke(RENAME_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(verbCalls(harness), [
+      { method: 'POST', url: '/environments/env-a/rename', body: JSON.stringify({ name: '' }) },
+    ]);
+  } finally {
+    await harness.close();
+  }
+
+  const dismissed = await fleetHarness([shareable()]);
+  try {
+    await dismissed.invoke(RENAME_ENVIRONMENT_COMMAND_ID, environmentRow(dismissed, 'env-a'));
+
+    assert.deepStrictEqual(verbCalls(dismissed), []);
+  } finally {
+    await dismissed.close();
+  }
+});
+
+// R16: the folder button hands the share to the desktop's own URL handler. The form is the
+// platform's (lib/env-actions.ts covers both branches); what the operating system does with it is
+// not reachable from a headless run (R44).
+test('the folder button opens the share over the desktop URL handler', async () => {
+  const harness = await fleetHarness([shareable()]);
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    const expected = process.platform === 'win32' ? 'file:' : 'smb:';
+    assert.strictEqual(harness.host.openedExternally.length, 1);
+    assert.strictEqual(
+      harness.host.openedExternally[0],
+      expected + '//env-a.home/work',
+      harness.host.openedExternally[0]
+    );
+    assert.deepStrictEqual(verbCalls(harness), []);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A desktop that would not take the URL is a failed press, and a failed press is reported.
+test('a share the desktop will not open is reported', async () => {
+  const harness = await fleetHarness([shareable()], { openExternalAnswers: [false] });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(harness.host.errors.length, 1);
+    assert.match(harness.host.errors[0], /env-a\.home\/work/);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The share's gates are the hover's: an environment that has left `running` has no share, so the
+// button is off the row — and a press that outran the state opens nothing.
+test('a share press the state has outrun opens nothing', async () => {
+  const harness = await fleetHarness([shareable()]);
+  try {
+    const row = environmentRow(harness, 'env-a');
+    harness.controller.stream.push('state', { ...shareable(), status: 'stopped' });
+    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start');
+
+    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, row);
+
+    assert.deepStrictEqual(harness.host.openedExternally, []);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: alpha is stopped now — its file share is no longer offered.',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Every verb goes through the one call seam, so each carries the credential as a bearer and none
+// of them ever echoes it back to the operator.
+test('every row verb carries the credential and never echoes it', async () => {
+  const harness = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'stopped' })], {
+    controller: { status: 500, body: 'not a problem document' },
+  });
+  try {
+    await harness.invoke(START_ENVIRONMENT_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    for (const seen of harness.controller.requests) {
+      assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL, seen.url);
+    }
+    assert.strictEqual(harness.host.errors.length, 1);
+    assert.ok(!harness.host.errors[0].includes(CREDENTIAL), 'the credential was echoed');
   } finally {
     await harness.close();
   }

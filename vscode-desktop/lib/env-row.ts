@@ -28,6 +28,7 @@ import type {
   IssueSeverity,
   SetupStatus,
 } from '../contracts/contracts';
+import { sambaHost } from './env-actions';
 import { displayName } from './fleet';
 import { HARD_BREAK, codeBlock, codeSpan, escapeMarkdown, linkTarget } from './rows';
 import type { RowIcon } from './rows';
@@ -182,19 +183,16 @@ function portLines(env: Environment): string[] {
   });
 }
 
-// The samba `/work` share in the Windows UNC form, under the bot's three gates: the
-// deployment-wide capability says the sidecar is COMPOSED, so the env being up and its DNS name
-// being populated sit on top of it rather than being folded into it. No username — the share is
-// authenticated but the client prompts for the account, so baking one in only makes the path
-// wrong for everyone else.
+// The samba `/work` share in the Windows UNC form. The gates are `sambaHost`'s — the same three
+// the row's folder button runs, so the line that names the share and the button that opens it are
+// on the row together or not at all. No username: the share is authenticated but the client
+// prompts for the account, so baking one in only makes the path wrong for everyone else.
 function sambaLine(env: Environment): string | undefined {
-  if (!env.capabilities.samba.enabled) {
+  const host = sambaHost(env);
+  if (host === undefined) {
     return undefined;
   }
-  if (env.status !== 'running' || !env.endpoints.dnsName) {
-    return undefined;
-  }
-  return 'Files (SMB): ' + codeSpan('\\\\' + env.endpoints.dnsName + '\\work');
+  return 'Files (SMB): ' + codeSpan('\\\\' + host + '\\work');
 }
 
 // The whole hover, in the card's order: the status header, the label, the meta line, the issues
