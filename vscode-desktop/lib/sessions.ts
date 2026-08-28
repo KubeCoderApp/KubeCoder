@@ -1,19 +1,28 @@
 // An environment's children in the fleet tree — its sessions — and the fetch policy behind them.
 //
-// Sessions are NOT on the state stream: a frame carries the env projection and nothing else, so
-// the only way this window learns a session list is to ask for it
-// (`GET /environments/{envId}/sessions`). There is no refresh button to press instead (R11), so
-// the cache is where the policy is written:
+// Sessions are NOT on the state stream, and no frame announces one either: the only session fact
+// the env projection carries is `capabilities.claudeCode.sessionState`, derived from the boot
+// `claude` session's tmux liveness alone (worker/internal/capability/claudecode.go), and an
+// unchanged projection is published to nobody (controller fleet_stream.publish). A second
+// interactive session, and every headless one, therefore move the wire not at all. So the only way
+// this window learns a session list is to ask for it (`GET /environments/{envId}/sessions`), and
+// there is no refresh button to press instead (R11), which leaves the cache's lifetime as the
+// whole of the policy:
 //
 //   * a list is fetched when a row is expanded and nothing is held for that env;
+//   * a held list is READ AGAIN every `REVALIDATE_MS` for as long as the row stays open and the
+//     panel is visible, and at once when a hidden panel comes back — that interval is the bound on
+//     how long a session started or stopped anywhere else (the TUI, the bot, another window) can
+//     stay off an open row, and it is the only bound there is;
 //   * it is dropped when the row is COLLAPSED, so the next expansion asks again;
-//   * it is dropped when that env's own state moves — starting or stopping a session moves
-//     `capabilities.claudeCode.sessionState` on the env projection, which IS pushed — and the
-//     re-render that follows re-asks for a row that is still open;
+//   * it is dropped when that env's own projection moves, which is a NARROW signal — the boot
+//     session's liveness and a status leaving `running`, and nothing else of the session set;
 //   * it is dropped for every env when the fleet is re-seeded or cleared.
 //
 // Holding the rows between those moments is what keeps a whole-tree re-render — which every
-// single frame fires — from re-asking the controller once per expanded env.
+// single frame fires — from re-asking the controller once per expanded env. A re-read that comes
+// back with what is already held fires nothing, the way the controller suppresses a projection
+// that re-derived unchanged.
 //
 // `vscode`-free like the rest of lib/: a row is data the entry point turns into a `TreeItem`.
 
@@ -165,6 +174,21 @@ export function sessionRows(
 
 export type SessionLoad = (envId: string) => Promise<ControllerOutcome<SessionListResponse>>;
 
+// How long a held list may stand before it is read again. Short enough that a session the operator
+// started elsewhere is on the row by the time they look for it, long enough that an open row costs
+// the controller four worker-proxied reads a minute and no more.
+const REVALIDATE_MS = 15000;
+
+export interface SessionStoreOptions {
+  // One env's rows have moved: the tree re-renders and asks for them again. Only a revalidation
+  // calls it — every other path here answers a render that is already under way.
+  changed?: () => void;
+  revalidateMs?: number;
+  // The gap itself. The default is a cancellable timer; a test injects one it steps by hand, so
+  // the loop's shape is asserted rather than raced.
+  sleep?: (delayMs: number) => Promise<void>;
+}
+
 // The per-environment session cache the policy at the top of this file is written on.
 export class SessionStore {
   private readonly rows = new Map<string, EnvChild[]>();
@@ -172,8 +196,23 @@ export class SessionStore {
   // Bumped by every drop. A read that started before one has answered a question that has since
   // been asked again, so its rows are handed to the render that asked and never cached.
   private readonly generations = new Map<string, number>();
+  private readonly options: SessionStoreOptions;
+  private readonly revalidateMs: number;
+  // Whether the operator can see the panel at all. A hidden view is asked for nothing and shows
+  // nothing, so revalidating one is a read no eye is on.
+  private visible = false;
+  private looping = false;
+  private timer: NodeJS.Timeout | null = null;
+  private wake: (() => void) | null = null;
 
-  constructor(private readonly load: SessionLoad) {}
+  constructor(
+    private readonly load: SessionLoad,
+    options?: SessionStoreOptions
+  ) {
+    this.options = options || {};
+    this.revalidateMs =
+      typeof this.options.revalidateMs === 'number' ? this.options.revalidateMs : REVALIDATE_MS;
+  }
 
   // What the tree shows under one environment. Held rows come back synchronously — the host asks
   // for them again on every re-render, and a promise per fold would put a spinner under a row
@@ -195,10 +234,41 @@ export class SessionStore {
       }
       this.reads.delete(envId);
       this.rows.set(envId, rows);
+      // A row that was just opened is a row to keep honest from here on.
+      void this.revalidate(false);
       return rows;
     });
     this.reads.set(envId, read);
     return read;
+  }
+
+  // The panel's visibility, as the host reports it. Held lists survive the panel going away — the
+  // operator's expansions do — and coming back is a read, since nothing was revalidated while it
+  // was hidden and what it holds is as old as the moment it went.
+  setVisible(visible: boolean): void {
+    if (visible === this.visible) {
+      return;
+    }
+    this.visible = visible;
+    if (visible) {
+      void this.revalidate(true);
+    }
+  }
+
+  // Ends the loop now rather than at the end of a gap it is sitting out: a disposed window leaves
+  // no timer behind. A window that is gone can see nothing, so the loop's own visibility check is
+  // what stops it — there is no second flag to keep in step with this one.
+  dispose(): void {
+    this.visible = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const wake = this.wake;
+    this.wake = null;
+    if (wake) {
+      wake();
+    }
   }
 
   forget(envId: string): void {
@@ -215,5 +285,75 @@ export class SessionStore {
 
   private generation(envId: string): number {
     return this.generations.get(envId) || 0;
+  }
+
+  // One revalidation loop at a time, for as long as there is an open row on a visible panel to
+  // keep honest. `now` is the panel coming back: everything held is already as old as the time it
+  // spent hidden, so that round runs before the first gap rather than after it.
+  private async revalidate(now: boolean): Promise<void> {
+    if (this.looping) {
+      return;
+    }
+    this.looping = true;
+    try {
+      let immediate = now;
+      while (this.visible && this.rows.size > 0) {
+        if (!immediate) {
+          await this.pause();
+          if (!this.visible) {
+            return;
+          }
+        }
+        immediate = false;
+        await this.round();
+      }
+    } finally {
+      this.looping = false;
+    }
+  }
+
+  // Every held list, read again. A list that comes back what it was is left alone: the tree
+  // re-renders whole, so firing on an answer nothing moved in would rebuild every row in the panel
+  // four times a minute.
+  private async round(): Promise<void> {
+    for (const envId of [...this.rows.keys()]) {
+      const generation = this.generation(envId);
+      const outcome = await this.load(envId);
+      // The panel went while this read was in flight — hidden, or the window with it: the answer
+      // is nobody's, and the envs behind this one in the round are not asked for at all.
+      if (!this.visible) {
+        return;
+      }
+      // Collapsed, or its env's state moved, while the read was in flight. Caching the answer now
+      // would put a list back under a row that dropped it.
+      if (this.generation(envId) !== generation) {
+        continue;
+      }
+      const rows = sessionRows(envId, outcome);
+      if (JSON.stringify(rows) === JSON.stringify(this.rows.get(envId))) {
+        continue;
+      }
+      this.rows.set(envId, rows);
+      if (this.options.changed) {
+        this.options.changed();
+      }
+    }
+  }
+
+  private pause(): Promise<void> {
+    const sleep = this.options.sleep;
+    return sleep ? sleep(this.revalidateMs) : this.wait(this.revalidateMs);
+  }
+
+  // Cancellable, like the stream's backoff: dispose() resolves it.
+  private wait(delayMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      this.wake = resolve;
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.wake = null;
+        resolve();
+      }, delayMs);
+    });
   }
 }

@@ -178,6 +178,33 @@ test('the hover writes no theme-icon sequence of its own', () => {
   assert.ok(value.includes('`/work/$(date)`'), value);
 });
 
+// The revalidation gap, stepped by hand: the loop's sleep ends only when the test opens it, so
+// what the loop does between two gaps is asserted rather than raced.
+function gaps() {
+  const waiting: Array<() => void> = [];
+  const delays: number[] = [];
+  return {
+    delays,
+    sleeping: (): number => waiting.length,
+    sleep: (delayMs: number): Promise<void> => {
+      delays.push(delayMs);
+      return new Promise<void>((resolve) => waiting.push(resolve));
+    },
+    // Ends the gap the loop is sitting in and waits out the round behind it: every answer here is
+    // already in memory, so one macrotask is past the whole of it.
+    step: async (): Promise<void> => {
+      const wake = waiting.shift();
+      assert.ok(wake !== undefined, 'nothing is sleeping');
+      wake();
+      await flush();
+    },
+  };
+}
+
+function flush(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 // The store's fetch, as a test scripts it: one answer per env, and a count of what was asked.
 function loader(answers: Map<string, SessionListResponse>, asked: string[]) {
   return (envId: string): Promise<ControllerOutcome<SessionListResponse>> => {
@@ -236,6 +263,194 @@ test('clearing drops every held list', async () => {
   await store.children('env-b');
 
   assert.deepStrictEqual(asked, ['env-a', 'env-b', 'env-a', 'env-b']);
+});
+
+// Nothing on the wire announces a session — the env projection carries the boot session's tmux
+// liveness and no more, and an unchanged projection is published to nobody — so an open row is
+// kept honest by being read again: a session started from the TUI, the bot or another window
+// reaches the panel within one gap, and there is no button to press instead (R11).
+test('an open list is read again while the row stays open', async () => {
+  const asked: string[] = [];
+  const answers = new Map<string, SessionListResponse>([['env-a', { sessions: [session()] }]]);
+  let changes = 0;
+  const clock = gaps();
+  const store = new SessionStore(loader(answers, asked), {
+    changed: () => {
+      changes += 1;
+    },
+    revalidateMs: 30000,
+    sleep: clock.sleep,
+  });
+
+  store.setVisible(true);
+  await store.children('env-a');
+  answers.set('env-a', {
+    sessions: [session(), session({ name: 'claude-2', title: 'a second session' })],
+  });
+  await clock.step();
+
+  assert.deepStrictEqual(asked, ['env-a', 'env-a']);
+  assert.deepStrictEqual(clock.delays, [30000, 30000]);
+  assert.strictEqual(changes, 1);
+  assert.deepStrictEqual(
+    sessions(store.children('env-a') as EnvChild[]).map((row) => row.session.name),
+    ['claude', 'claude-2']
+  );
+  store.dispose();
+});
+
+// The tree re-renders whole, so a list that came back what it already was fires nothing: an open
+// panel on a quiet fleet rebuilds no rows.
+test('a re-read that moved nothing re-renders nothing', async () => {
+  const asked: string[] = [];
+  let changes = 0;
+  const clock = gaps();
+  const store = new SessionStore(loader(new Map(), asked), {
+    changed: () => {
+      changes += 1;
+    },
+    revalidateMs: 30000,
+    sleep: clock.sleep,
+  });
+
+  store.setVisible(true);
+  const held = await store.children('env-a');
+  await clock.step();
+
+  assert.deepStrictEqual(asked, ['env-a', 'env-a']);
+  assert.strictEqual(changes, 0);
+  assert.deepStrictEqual(store.children('env-a'), held);
+  store.dispose();
+});
+
+// A panel the operator cannot see is read for nobody. What it holds is therefore as old as the
+// time it spent hidden, which is why coming back is a read of its own.
+test('a hidden panel is read again not at all, and coming back is a read', async () => {
+  const asked: string[] = [];
+  const clock = gaps();
+  const store = new SessionStore(loader(new Map(), asked), {
+    revalidateMs: 30000,
+    sleep: clock.sleep,
+  });
+
+  await store.children('env-a');
+  await flush();
+  assert.deepStrictEqual(asked, ['env-a']);
+  assert.strictEqual(clock.sleeping(), 0);
+
+  store.setVisible(true);
+  await flush();
+  assert.deepStrictEqual(asked, ['env-a', 'env-a']);
+
+  store.setVisible(false);
+  await clock.step();
+
+  assert.deepStrictEqual(asked, ['env-a', 'env-a']);
+  assert.strictEqual(clock.sleeping(), 0);
+});
+
+// Collapsing the row is what ends its re-reads: the list is gone, and the next expansion is the
+// read that replaces it.
+test('a collapsed row is read again no more', async () => {
+  const asked: string[] = [];
+  const clock = gaps();
+  const store = new SessionStore(loader(new Map(), asked), {
+    revalidateMs: 30000,
+    sleep: clock.sleep,
+  });
+
+  store.setVisible(true);
+  await store.children('env-a');
+  store.forget('env-a');
+  await clock.step();
+
+  assert.deepStrictEqual(asked, ['env-a']);
+  assert.strictEqual(clock.sleeping(), 0);
+});
+
+// An answer that arrives after the panel went is nobody's, and it takes the rest of the round
+// with it: two open rows, and the second is not asked for at all.
+test('a round stops where the panel goes', async () => {
+  const asked: string[] = [];
+  let changes = 0;
+  let release: (() => void) | undefined;
+  const clock = gaps();
+  const store = new SessionStore(
+    (envId) => {
+      asked.push(envId);
+      return new Promise((resolve) => {
+        release = (): void => resolve(ok({ sessions: [session({ title: 'read too late' })] }));
+      });
+    },
+    {
+      changed: () => {
+        changes += 1;
+      },
+      revalidateMs: 30000,
+      sleep: clock.sleep,
+    }
+  );
+
+  store.setVisible(true);
+  const held = store.children('env-a');
+  (release as () => void)();
+  await held;
+  void store.children('env-b');
+  (release as () => void)();
+  await flush();
+
+  await clock.step();
+  assert.deepStrictEqual(asked, ['env-a', 'env-b', 'env-a']);
+  store.setVisible(false);
+  (release as () => void)();
+  await flush();
+
+  assert.deepStrictEqual(asked, ['env-a', 'env-b', 'env-a']);
+  assert.strictEqual(changes, 0);
+});
+
+// A row collapsed while its re-read was in flight keeps its list dropped: an answer cached now
+// would put one back under a row that let go of it.
+test('a re-read superseded while in flight is not cached', async () => {
+  const asked: string[] = [];
+  let release: (() => void) | undefined;
+  const clock = gaps();
+  const store = new SessionStore(
+    (envId) => {
+      asked.push(envId);
+      return new Promise((resolve) => {
+        release = (): void => resolve(ok({ sessions: [session({ title: 'the list from before' })] }));
+      });
+    },
+    { revalidateMs: 30000, sleep: clock.sleep }
+  );
+
+  store.setVisible(true);
+  const held = store.children('env-a');
+  (release as () => void)();
+  await held;
+
+  await clock.step();
+  store.forget('env-a');
+  (release as () => void)();
+  await flush();
+
+  void store.children('env-a');
+  assert.deepStrictEqual(asked, ['env-a', 'env-a', 'env-a']);
+});
+
+// Disposal ends the loop where it stands rather than at the end of the gap it is sitting out: an
+// unloaded extension leaves no timer behind and asks the controller nothing more.
+test('a disposed store reads nothing more', async () => {
+  const asked: string[] = [];
+  const store = new SessionStore(loader(new Map(), asked), { revalidateMs: 1 });
+
+  store.setVisible(true);
+  await store.children('env-a');
+  store.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.deepStrictEqual(asked, ['env-a']);
 });
 
 // An answer that was in flight when the env's state moved is stale on arrival: it is handed to

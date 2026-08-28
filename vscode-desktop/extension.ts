@@ -84,7 +84,7 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     load: SessionLoad,
     private readonly observe: (change: FleetChange) => void
   ) {
-    this.sessions = new SessionStore(load);
+    this.sessions = new SessionStore(load, { changed: () => this.changed.fire() });
     this.fleet = new FleetStore((change) => this.fold(change));
   }
 
@@ -103,15 +103,21 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   }
 
   // The host's own collapse. A cached list lives exactly as long as the row is open, so opening
-  // one is the read — which is the whole of the policy, there being no refresh button to press
-  // instead (R11).
+  // one is the read and closing one is what ends the re-reads behind it (sessions.ts).
   collapsed(node: FleetNode): void {
     if (isEnvironment(node)) {
       this.sessions.forget(node.envId);
     }
   }
 
+  // Whether the operator can see this panel. Nothing an open row holds is revalidated while it is
+  // hidden, and coming back is a read.
+  setVisible(visible: boolean): void {
+    this.sessions.setVisible(visible);
+  }
+
   dispose(): void {
+    this.sessions.dispose();
     this.changed.dispose();
   }
 
@@ -143,6 +149,9 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
 
   // Folds one change into the view. The tree re-renders whole either way; what the change's own
   // identity decides is which session lists survive it, and whether capacity is worth re-reading.
+  // Dropping the changed env's list is the narrow half of the session policy — the projection
+  // carries the boot session's liveness and a status that may have left `running`, and nothing
+  // else of the session set, so the interval in sessions.ts is what covers the rest.
   private fold(change: FleetChange): void {
     if (change.kind === 'state' || change.kind === 'gone') {
       this.sessions.forget(change.envId);
@@ -512,6 +521,7 @@ export function activate(context: vscode.ExtensionContext): void {
     environments,
     capacityView,
     environments.onDidCollapseElement((event) => tree.collapsed(event.element)),
+    environments.onDidChangeVisibility((event) => tree.setVisible(event.visible)),
     capacityView.onDidChangeVisibility((event) => capacity.setVisible(event.visible)),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),
@@ -523,7 +533,8 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => session.stop() }
   );
 
-  // The view's visibility as it stands: a container the operator already had open does not fire
+  // The views' visibility as it stands: a container the operator already had open does not fire
   // the event again for this window.
+  tree.setVisible(environments.visible);
   capacity.setVisible(capacityView.visible);
 }

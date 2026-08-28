@@ -813,9 +813,10 @@ test('an open environment is not re-read on every frame', async () => {
   }
 });
 
-// The env's own state moving IS the signal that its sessions may have: starting or stopping one
-// moves `capabilities.claudeCode.sessionState` on the projection, which is pushed. There is no
-// refresh button to press instead (R11).
+// The env's own projection moving drops its list: what the projection carries of the session set
+// is the boot `claude` session's tmux liveness, plus a status that may have left `running`. It is
+// a NARROW signal — nothing else of the set rides it — so it is one trigger among several rather
+// than the policy, which lib/sessions.ts states whole.
 test('an environment whose state moves is read again', async () => {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
@@ -860,6 +861,38 @@ test('a collapsed environment is read again when it is opened', async () => {
     await childrenOf(harness, environmentRow(harness, 'env-a'));
 
     assert.strictEqual(asked(harness, SESSIONS_PATH), 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Nothing is revalidated while the panel is hidden, so what an open row holds when the operator
+// comes back to it is as old as the moment they left: the panel becoming visible is a read. No
+// frame corrects that list on its own — a session started or stopped anywhere else moves the env
+// projection not at all — and there is no button to press instead (R11).
+test('an open environment is read again when the panel becomes visible', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    await childrenOf(harness, environmentRow(harness, 'env-a'));
+    assert.strictEqual(asked(harness, SESSIONS_PATH), 1);
+
+    harness.controller.routes.set(SESSIONS_PATH, {
+      status: 200,
+      body: { sessions: [TWO_SESSIONS.sessions[0]] },
+    });
+    harness.host.treeViews[0].setVisible(true);
+    await waitFor(() => asked(harness, SESSIONS_PATH) === 2, 'the open list to be read again');
+
+    const children = await childItems(harness, environmentRow(harness, 'env-a'));
+    assert.deepStrictEqual(
+      children.map((item) => item.label),
+      ['Reviewing the deploy chart']
+    );
   } finally {
     await harness.close();
   }

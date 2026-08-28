@@ -1,7 +1,8 @@
 // The window's live subscription to the fleet (R5): one connection to the controller's
 // `GET /stream`, held for as long as the window holds a credential the controller accepts, and
-// reopened with capped backoff whenever it drops. Nothing polls; there is no refresh (R11), so
-// this loop is the only thing that keeps the panel honest.
+// reopened with capped backoff whenever it drops. The fleet's own state is pushed and never
+// polled; there is no refresh (R11), so this loop is what keeps it honest. What the projection
+// does not carry is another matter and another policy (lib/sessions.ts).
 //
 // Each attempt is subscribe, THEN fetch — the stream opens carrying no snapshot, so the client's
 // own `GET /environments` is what populates it, and a change landing between the two is not lost:
