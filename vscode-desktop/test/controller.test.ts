@@ -1,0 +1,333 @@
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import type { RequestListener } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Environment, ListResponse_Environment_, Problem } from '../contracts/contracts';
+import type { ControllerConfig, ControllerOutcome } from '../lib/controller';
+import { failureCause, listEnvironments, readControllerConfig } from '../lib/controller';
+
+const http: typeof import('node:http') = require('node:http');
+
+// A fabricated credential, and the sentinel every "never echoed" assertion below looks for.
+const CREDENTIAL = 'fixture-client-credential';
+
+// A server one test owns: the ephemeral port it bound, and the shutdown that lets the process
+// exit.
+interface StartedServer {
+  port: number;
+  close(): Promise<void>;
+}
+
+// What a scripted server records off the request it received. Every member is optional because
+// the recording is what a test then asserts, absences included: an undefined `contentType` is how
+// "no body was written" is stated.
+interface SeenRequest {
+  method?: string;
+  url?: string;
+  authorization?: string;
+  accept?: string;
+  contentType?: string;
+}
+
+function startServer(handler: RequestListener): Promise<StartedServer> {
+  return new Promise<StartedServer>((resolve) => {
+    const server = http.createServer(handler);
+    server.listen(0, '127.0.0.1', () => {
+      // A listening TCP server's address() is an AddressInfo; the union in the platform types is
+      // the Unix-socket half of the same call.
+      const { port } = server.address() as AddressInfo;
+      resolve({
+        port,
+        close: () =>
+          new Promise<void>((res) => {
+            server.close(() => res());
+          }),
+      });
+    });
+  });
+}
+
+// A server that records the request it received into `seen` and replies with the scripted status
+// and body. `body` is stringified unless it is already a string, so a test can script a
+// deliberately undecodable one.
+function scriptedServer(status: number, body: unknown, seen: SeenRequest): Promise<StartedServer> {
+  return startServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      seen.method = req.method;
+      seen.url = req.url;
+      seen.authorization = req.headers.authorization;
+      seen.accept = req.headers.accept;
+      seen.contentType = req.headers['content-type'];
+      const ok = status >= 200 && status < 300;
+      res.writeHead(status, {
+        'content-type': ok ? 'application/json' : 'application/problem+json',
+      });
+      res.end(typeof body === 'string' ? body : JSON.stringify(body));
+    });
+  });
+}
+
+function configFor(port: number, baseUrl?: string): ControllerConfig {
+  return { baseUrl: baseUrl || 'http://127.0.0.1:' + port, credential: CREDENTIAL };
+}
+
+// An environment as the controller lists it: a slice of the twenty fields, projected off the
+// generated declaration so a contract rename breaks the compile rather than the fixture. The
+// client hands the decoded body back verbatim, so what it does not read rides through untouched.
+type EnvironmentBody = Pick<Environment, 'envId' | 'name' | 'status'>;
+
+const FLEET: { items: EnvironmentBody[] } = {
+  items: [{ envId: 'kubecodertestrepo-a1b2c3', name: null, status: 'running' }],
+};
+
+// The setting and the secret, projected into what a call needs.
+test('a configured URL and a held credential make a config', () => {
+  const read = readControllerConfig('https://kubecoder.home', CREDENTIAL);
+  assert.deepStrictEqual(read, {
+    outcome: 'ok',
+    config: { baseUrl: 'https://kubecoder.home', credential: CREDENTIAL },
+  });
+});
+
+// The origin is typed into a settings box rather than composed by the controller, so the two ways
+// a human writes it that a raw concatenation would break are taken off here — and nothing else
+// is: no scheme is inferred and no host is guessed.
+test('a typed origin is taken with its trailing slashes and spacing off', () => {
+  const typedForms = [
+    'https://kubecoder.home/',
+    'https://kubecoder.home//',
+    '  https://kubecoder.home  ',
+  ];
+  for (const typed of typedForms) {
+    const read = readControllerConfig(typed, CREDENTIAL);
+    const origin = read.outcome === 'ok' && read.config.baseUrl;
+    assert.strictEqual(origin, 'https://kubecoder.home', typed);
+  }
+});
+
+// A missing half is a state in which no request can be made, not a request failure. The report
+// names what is absent by role and never a value — the credential is not echoed into it.
+test('a missing URL or credential is reported by name, never by value', () => {
+  const noUrl = readControllerConfig('   ', CREDENTIAL);
+  assert.strictEqual(noUrl.outcome, 'unconfigured');
+  assert.deepStrictEqual(noUrl.outcome === 'unconfigured' && noUrl.missing, [
+    'no controller URL is configured',
+  ]);
+  assert.ok(!JSON.stringify(noUrl).includes(CREDENTIAL), 'the credential was echoed');
+
+  const noCredential = readControllerConfig('https://kubecoder.home', undefined);
+  assert.deepStrictEqual(noCredential.outcome === 'unconfigured' && noCredential.missing, [
+    'this machine holds no credential',
+  ]);
+
+  const neither = readControllerConfig(undefined, '');
+  assert.deepStrictEqual(neither.outcome === 'unconfigured' && neither.missing, [
+    'no controller URL is configured',
+    'this machine holds no credential',
+  ]);
+});
+
+test('the fleet read is a GET carrying the credential as a bearer', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(200, FLEET, seen);
+  try {
+    const outcome = await listEnvironments(configFor(server.port));
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, FLEET);
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/environments');
+    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+    assert.strictEqual(seen.accept, 'application/json');
+    // A request-less GET writes no body, so it declares no content type.
+    assert.strictEqual(seen.contentType, undefined);
+  } finally {
+    await server.close();
+  }
+});
+
+// The normalization is asserted on the wire, not on the config alone: an origin the operator left
+// a trailing slash on must still reach the controller as `/environments`.
+test('a trailing slash on the setting does not reach the wire', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(200, FLEET, seen);
+  try {
+    const read = readControllerConfig('http://127.0.0.1:' + server.port + '/', CREDENTIAL);
+    assert.strictEqual(read.outcome, 'ok');
+    if (read.outcome !== 'ok') {
+      return;
+    }
+    await listEnvironments(read.config);
+
+    assert.strictEqual(seen.url, '/environments');
+  } finally {
+    await server.close();
+  }
+});
+
+// The 401 arm is taken before the body is looked at, so a refusal is the same state whether the
+// controller answered with its problem document or something in front of it answered with HTML.
+test('a 401 is a refused credential whatever body carries it', async () => {
+  for (const body of [
+    { type: 'unauthenticated', title: 'Unauthenticated', status: 401 },
+    '<html><body>401 Authorization Required</body></html>',
+  ]) {
+    const seen: SeenRequest = {};
+    const server = await scriptedServer(401, body, seen);
+    try {
+      const outcome = await listEnvironments(configFor(server.port));
+      assert.deepStrictEqual(outcome, { outcome: 'unauthenticated' });
+    } finally {
+      await server.close();
+    }
+  }
+});
+
+// Every other controller answer hands back the slug the caller branches on, plus the whole
+// document with its extension members.
+test('a problem+json answer keeps its slug and its document', async () => {
+  const problem: Problem = {
+    type: 'conflict',
+    title: 'Conflict',
+    status: 409,
+    detail: 'the environment is not running',
+  };
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(409, problem, seen);
+  try {
+    const outcome = await listEnvironments(configFor(server.port));
+
+    assert.strictEqual(outcome.outcome, 'problem');
+    if (outcome.outcome !== 'problem') {
+      return;
+    }
+    assert.strictEqual(outcome.status, 409);
+    assert.strictEqual(outcome.type, 'conflict');
+    assert.deepStrictEqual(outcome.problem, problem);
+  } finally {
+    await server.close();
+  }
+});
+
+// A non-2xx a caller could not discriminate on is a failure, not a problem: there is no slug to
+// branch on.
+test('a non-2xx with no problem type is a named failure', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(502, '<html>bad gateway</html>', seen);
+  try {
+    const outcome = await listEnvironments(configFor(server.port));
+    assert.deepStrictEqual(outcome, {
+      outcome: 'failed',
+      reason: 'HTTP 502 with an undecodable body',
+    });
+  } finally {
+    await server.close();
+  }
+});
+
+// The parse boundary: the declared wire type is reached only past a shape check, so a 2xx that is
+// not a JSON object never stands in for one.
+test('a 2xx that is not a JSON object is a named failure', async () => {
+  for (const [body, reason] of [
+    ['not json at all', 'HTTP 200 with an undecodable body'],
+    ['[]', 'HTTP 200 with a non-object body'],
+  ]) {
+    const seen: SeenRequest = {};
+    const server = await scriptedServer(200, body, seen);
+    try {
+      const outcome = await listEnvironments(configFor(server.port));
+      assert.deepStrictEqual(outcome, { outcome: 'failed', reason });
+    } finally {
+      await server.close();
+    }
+  }
+});
+
+// The transport half of the never-throws contract, and the sentinel sweep over it: a failure the
+// operator is shown names its cause and carries no part of the credential.
+test('an unreachable controller fails by name and does not echo the credential', async () => {
+  const server = await startServer(() => {
+    /* never asked for anything */
+  });
+  const port = server.port;
+  await server.close();
+
+  const outcome = await listEnvironments(configFor(port));
+
+  assert.strictEqual(outcome.outcome, 'failed');
+  const reason = outcome.outcome === 'failed' ? outcome.reason : '';
+  assert.ok(reason.includes('ECONNREFUSED'), reason);
+  assert.ok(!JSON.stringify(outcome).includes(CREDENTIAL), 'the credential was echoed');
+});
+
+// A base URL the URL parser refuses makes `openRequest` throw synchronously; catching it is what
+// makes the never-rejects contract hold, because past that point nothing binds a `reject`.
+test('an unusable base URL resolves rather than throwing', async () => {
+  const outcome = await listEnvironments({ baseUrl: 'kubecoder.home', credential: CREDENTIAL });
+
+  assert.strictEqual(outcome.outcome, 'failed');
+  assert.ok(!JSON.stringify(outcome).includes(CREDENTIAL), 'the credential was echoed');
+});
+
+// A controller that accepts the connection and never answers is the case a timeout exists for:
+// the call settles on its own clock, naming the bound it gave up at.
+test('a silent controller settles on the call timeout', async () => {
+  const server = await startServer(() => {
+    /* accepts the request and answers nothing */
+  });
+  try {
+    const outcome = await listEnvironments(configFor(server.port), { timeoutMs: 50 });
+    assert.deepStrictEqual(outcome, { outcome: 'failed', reason: 'timeout after 50ms' });
+  } finally {
+    await server.close();
+  }
+});
+
+// What the one surface that reports a failure to the operator says. The problem arm prefers the
+// authored title, falls back to the slug when the document carries none, and appends the detail.
+test('the reported cause names each refusal', () => {
+  assert.strictEqual(
+    failureCause({ outcome: 'unauthenticated' }),
+    'the controller refused this credential'
+  );
+  assert.strictEqual(
+    failureCause({ outcome: 'failed', reason: 'timeout after 50ms' }),
+    'timeout after 50ms'
+  );
+  assert.strictEqual(
+    failureCause({
+      outcome: 'problem',
+      status: 409,
+      type: 'conflict',
+      problem: { type: 'conflict', title: 'Conflict', status: 409, detail: 'not running' },
+    }),
+    'Conflict — not running'
+  );
+  assert.strictEqual(
+    failureCause({
+      outcome: 'problem',
+      status: 500,
+      type: 'internal-error',
+      problem: { type: 'internal-error', title: '', status: 500 },
+    }),
+    'internal-error'
+  );
+});
+
+// The envelope is the generated one: `items` is optional on the wire, so a caller reads it as
+// such rather than trusting the declaration. This pins that the client hands the envelope back
+// whole, empty key and all.
+test('an envelope with no items rides through as it arrived', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(200, {}, seen);
+  try {
+    const outcome: ControllerOutcome<ListResponse_Environment_> = await listEnvironments(
+      configFor(server.port)
+    );
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, {});
+  } finally {
+    await server.close();
+  }
+});

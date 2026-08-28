@@ -1,0 +1,313 @@
+// This extension's own client for the controller's REST surface ① — the one surface a desktop
+// VS Code can reach. It is deliberately NOT shared with the in-pod extension
+// (vscode-extension/lib/controller.ts): that client reads its configuration off the pod's
+// environment variables and its stream reader carries the worker's loopback channel, neither of
+// which exists on an operator's laptop, and there is no npm workspace to share a package through.
+//
+// The credential is a named client's (D224): opaque, unrestricted on every operator route, and
+// presented as `Authorization: Bearer`. Its value never leaves that header — not in a log line,
+// a message, a failure reason or a report.
+//
+// Node's built-in http/https only, over the origin's scheme — no global `fetch` assumption and no
+// runtime dependency (the vsix ships the compiled tree and nothing else).
+//
+// Every call RESOLVES (it never rejects), to one of four shapes, so a caller can tell a decoded
+// body, a refused credential, a controller answer and a transport failure apart:
+//
+//   { outcome: 'ok',              body }                    2xx, JSON-decoded, verbatim
+//   { outcome: 'unauthenticated' }                          401 — the credential was refused
+//   { outcome: 'problem', status, type, problem }           an RFC 9457 problem+json answer
+//   { outcome: 'failed',  reason }                          a named transport/decode cause
+//
+// `unauthenticated` is its own arm rather than a problem the caller status-matches, because the
+// panel's first-run state hangs off it and a 401 raised by anything between here and the
+// controller carries no problem document to match on. Every other non-2xx hands back the stable
+// `type` slug and the whole document, and decides nothing about what they mean: the caller
+// discriminates on the slug, never on the status code, since several of the controller's slugs
+// are 409s.
+//
+// Nothing here logs. Every outcome is returned for the caller to surface.
+
+import * as http from 'node:http';
+import * as https from 'node:https';
+
+import type { ListResponse_Environment_, Problem } from '../contracts/contracts';
+
+// `kc`'s controller client applies one 10s timeout to every verb; this one follows it.
+const DEFAULT_TIMEOUT_MS = 10000;
+
+// What a call needs to reach surface ① as this machine: an origin and the credential. Not a wire
+// shape — it is the setting and the secret, projected.
+export interface ControllerConfig {
+  baseUrl: string;
+  credential: string;
+}
+
+export interface ControllerConfigured {
+  outcome: 'ok';
+  config: ControllerConfig;
+}
+
+export interface ControllerUnconfigured {
+  outcome: 'unconfigured';
+  missing: string[];
+  reason: string;
+}
+
+export type ControllerConfigRead = ControllerConfigured | ControllerUnconfigured;
+
+// The four call shapes. `body` and `problem` are REQUIRED members, which is what keeps this
+// union and ControllerConfigRead — which share the `ok` member name and nothing else — from
+// being assignable to one another.
+export interface ControllerOk<T> {
+  outcome: 'ok';
+  body: T;
+}
+
+export interface ControllerUnauthenticated {
+  outcome: 'unauthenticated';
+}
+
+export interface ControllerProblem {
+  outcome: 'problem';
+  status: number;
+  type: string;
+  problem: Problem;
+}
+
+export interface ControllerFailed {
+  outcome: 'failed';
+  reason: string;
+}
+
+export type ControllerOutcome<T> =
+  | ControllerOk<T>
+  | ControllerUnauthenticated
+  | ControllerProblem
+  | ControllerFailed;
+
+// The non-ok outcomes, which is what a caller rendering a failure cause is handed.
+export type ControllerRefusal = ControllerUnauthenticated | ControllerProblem | ControllerFailed;
+
+export interface ControllerCallOptions {
+  timeoutMs?: number;
+}
+
+// The origin as a call may use it, or undefined when the setting holds nothing usable. Unlike
+// the in-pod client — handed a controller-composed origin, which it concatenates raw — this one
+// reads a value an operator typed into a settings box, so a trailing slash (which would reach
+// the controller as `//environments`) and surrounding whitespace are taken off here. Nothing else
+// is inferred: no scheme is added and no host is guessed.
+function normalizeBaseUrl(baseUrl: string | undefined): string | undefined {
+  if (typeof baseUrl !== 'string') {
+    return undefined;
+  }
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  return trimmed === '' ? undefined : trimmed;
+}
+
+// readControllerConfig projects the controller-URL setting and the held credential into the two
+// values a call needs, or reports which of them this machine is missing. A missing one is not a
+// request failure — it is a state in which no request can be made. The report names what is
+// absent and never a value: the credential is reported by role, never echoed.
+export function readControllerConfig(
+  baseUrl: string | undefined,
+  credential: string | undefined
+): ControllerConfigRead {
+  const origin = normalizeBaseUrl(baseUrl);
+
+  if (origin === undefined || !isPresent(credential)) {
+    const missing: string[] = [];
+    if (origin === undefined) {
+      missing.push('no controller URL is configured');
+    }
+    if (!isPresent(credential)) {
+      missing.push('this machine holds no credential');
+    }
+    return {
+      outcome: 'unconfigured',
+      missing,
+      reason: missing.join(', '),
+    };
+  }
+  return { outcome: 'ok', config: { baseUrl: origin, credential } };
+}
+
+function isPresent(value: string | undefined): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+// Turn a status + raw body into one of the four outcomes.
+//
+// The 401 arm is taken BEFORE the body is looked at: a refused credential is the same state
+// whether the controller answered with its `unauthenticated` problem document or an intermediary
+// answered with an HTML page.
+//
+// Below it, a non-2xx is a problem only when it decodes to a document carrying a `type` slug —
+// that slug is what the caller branches on, so a non-2xx without one is a failure, not a problem
+// the caller could discriminate.
+//
+// The two shape checks are the parse boundary: a decoded body is whatever the socket delivered,
+// so the declared wire types are reached only past them.
+function decodeResponse<T>(status: number, text: string): ControllerOutcome<T> {
+  if (status === 401) {
+    return { outcome: 'unauthenticated' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { outcome: 'failed', reason: 'HTTP ' + status + ' with an undecodable body' };
+  }
+  if (status >= 200 && status < 300) {
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return { outcome: 'failed', reason: 'HTTP ' + status + ' with a non-object body' };
+    }
+    return { outcome: 'ok', body: parsed as T };
+  }
+  const type = typeof parsed === 'object' && parsed !== null ? (parsed as Problem).type : undefined;
+  if (typeof type !== 'string') {
+    return { outcome: 'failed', reason: 'HTTP ' + status + ' with no problem type' };
+  }
+  return { outcome: 'problem', status, type, problem: parsed as Problem };
+}
+
+function failureReason(err: unknown): string {
+  return 'request error: ' + String(err instanceof Error && err.message ? err.message : err);
+}
+
+// The named cause a refusal is reported with, for the one surface that reports one: an action
+// the operator themselves took (R31 leaves that feedback in place). A problem is reported by its
+// authored title, falling back to the slug when the document carries none.
+export function failureCause(refusal: ControllerRefusal): string {
+  if (refusal.outcome === 'unauthenticated') {
+    return 'the controller refused this credential';
+  }
+  if (refusal.outcome === 'problem') {
+    const problem = refusal.problem;
+    const title =
+      typeof problem.title === 'string' && problem.title !== '' ? problem.title : refusal.type;
+    if (typeof problem.detail === 'string' && problem.detail !== '') {
+      return title + ' — ' + problem.detail;
+    }
+    return title;
+  }
+  return refusal.reason;
+}
+
+// Build the ClientRequest. Node parses the origin, checks the scheme against the module dialling
+// it and validates every header value here, and THROWS on any of them — so this is the one part
+// of a call that can fail synchronously.
+function openRequest(
+  config: ControllerConfig,
+  method: string,
+  path: string,
+  bodyText: string | null,
+  accept = 'application/json'
+): http.ClientRequest {
+  const target = new URL(config.baseUrl + path);
+
+  const headers: http.OutgoingHttpHeaders = {
+    accept,
+    authorization: 'Bearer ' + config.credential,
+  };
+  if (bodyText !== null) {
+    headers['content-type'] = 'application/json';
+    headers['content-length'] = Buffer.byteLength(bodyText);
+  }
+  return target.protocol === 'https:'
+    ? https.request(target, { method, headers })
+    : http.request(target, { method, headers });
+}
+
+// One request against surface ①. The promise settles exactly once: a single-settle guard makes
+// any second event (e.g. the late 'error' emitted by the timeout-driven socket destroy) a
+// harmless no-op, and on every terminal path the listeners are removed and the socket destroyed
+// so no late callback runs and `node --test` exits cleanly.
+function sendRequest<T>(
+  config: ControllerConfig,
+  method: string,
+  path: string,
+  payload: unknown,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<T>> {
+  const timeoutMs =
+    options && typeof options.timeoutMs === 'number' ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const bodyText = payload === null ? null : JSON.stringify(payload);
+
+  // Catching the construction throw is what makes the never-rejects contract above hold: past
+  // this point the executor registers listeners, writes the body and ends the request, and it
+  // binds no `reject`.
+  let req: http.ClientRequest;
+  try {
+    req = openRequest(config, method, path, bodyText);
+  } catch (err) {
+    return Promise.resolve({ outcome: 'failed', reason: failureReason(err) });
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    // The 'error' listener stays attached deliberately: destroying the request can emit a late
+    // 'error', and an http.ClientRequest with no 'error' listener throws it as an unhandled
+    // exception. The single-settle guard makes it a no-op.
+    function cleanup(): void {
+      req.removeListener('response', onResponse);
+      req.removeListener('timeout', onTimeout);
+      req.destroy();
+    }
+
+    function settle(value: ControllerOutcome<T>): void {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(value);
+    }
+
+    function onResponse(res: http.IncomingMessage): void {
+      // `statusCode` is optional on IncomingMessage because the same class carries server-side
+      // requests; Node has always set it by the time a client request emits 'response'.
+      const status = res.statusCode as number;
+      res.setEncoding('utf8');
+      let text = '';
+      res.on('data', (chunk: string) => {
+        text += chunk;
+      });
+      res.on('end', () => {
+        settle(decodeResponse<T>(status, text));
+      });
+      res.on('error', () => {
+        settle({ outcome: 'failed', reason: 'response stream error' });
+      });
+    }
+
+    function onError(err: unknown): void {
+      settle({ outcome: 'failed', reason: failureReason(err) });
+    }
+
+    function onTimeout(): void {
+      settle({ outcome: 'failed', reason: 'timeout after ' + timeoutMs + 'ms' });
+    }
+
+    req.on('response', onResponse);
+    req.on('error', onError);
+    req.setTimeout(timeoutMs, onTimeout);
+
+    if (bodyText !== null) {
+      req.write(bodyText);
+    }
+    req.end();
+  });
+}
+
+// The fleet, as an operator-guarded route: a named client's credential authorizes it and an
+// env-scoped one does not. The envelope's `items` is optional on the wire, so a caller reads it
+// as such — the declaration is not a parse check.
+export function listEnvironments(
+  config: ControllerConfig,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<ListResponse_Environment_>> {
+  return sendRequest<ListResponse_Environment_>(config, 'GET', '/environments', null, options);
+}

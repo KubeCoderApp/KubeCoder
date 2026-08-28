@@ -49,6 +49,47 @@
           "name": "Capacity"
         }
       ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "kubecoderDesktop.environments",
+        "contents": "This machine holds no KubeCoder credential yet.\n[Enter a Credential](command:kubecoderDesktop.enterCredential)",
+        "when": "kubecoderDesktop.credentialState == none"
+      },
+      {
+        "view": "kubecoderDesktop.environments",
+        "contents": "The controller refused this machine's credential.\n[Enter a Credential](command:kubecoderDesktop.enterCredential)",
+        "when": "kubecoderDesktop.credentialState == refused"
+      }
+    ],
+    "commands": [
+      {
+        "command": "kubecoderDesktop.enterCredential",
+        "title": "KubeCoder: Enter Credential"
+      },
+      {
+        "command": "kubecoderDesktop.clearCredential",
+        "title": "KubeCoder: Clear Credential"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "kubecoderDesktop.clearCredential",
+          "when": "kubecoderDesktop.credentialState != none"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "KubeCoder",
+      "properties": {
+        "kubecoderDesktop.controllerUrl": {
+          "type": "string",
+          "default": "https://kubecoder.home",
+          "scope": "application",
+          "markdownDescription": "The KubeCoder controller this window talks to — the origin its REST API and its state stream are served on, scheme included. One controller, one fleet: this is a user setting and has no per-window override."
+        }
+      }
     }
   },
   "scripts": {

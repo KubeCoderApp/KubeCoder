@@ -4,7 +4,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   CAPACITY_VIEW_ID,
+  CLEAR_CREDENTIAL_COMMAND_ID,
   COMMAND_PREFIX,
+  CONFIG_SECTION,
+  CONTROLLER_URL_SETTING,
+  CREDENTIAL_STATE_CONTEXT_KEY,
+  ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
   VIEW_CONTAINER_ID,
 } from '../lib/views';
@@ -24,6 +29,24 @@ interface ContributedContainer {
 
 interface ContributedCommand {
   command: string;
+  title?: string;
+}
+
+interface ContributedWelcome {
+  view: string;
+  contents: string;
+  when: string;
+}
+
+interface ContributedMenuEntry {
+  command: string;
+  when?: string;
+}
+
+interface ContributedSetting {
+  type: string;
+  default: unknown;
+  scope?: string;
 }
 
 interface DesktopManifest {
@@ -35,7 +58,10 @@ interface DesktopManifest {
   contributes: {
     viewsContainers: { activitybar: ContributedContainer[] };
     views: Record<string, ContributedView[]>;
+    viewsWelcome: ContributedWelcome[];
     commands?: ContributedCommand[];
+    menus: { commandPalette: ContributedMenuEntry[] };
+    configuration: { properties: Record<string, ContributedSetting> };
   };
 }
 
@@ -107,4 +133,76 @@ test('cannot collide with the in-pod extension in one window', () => {
 // available at runtime.
 test('declares no runtime dependency', () => {
   assert.strictEqual(manifest.dependencies, undefined);
+});
+
+// R33: the two palette entries the credential is held behind. Their ids are the same constants
+// the host registrations use (test/extension.test.ts pins that half), so a rename on either side
+// leaves a contributed command with nothing behind it and reddens here.
+test('contributes the two credential commands', () => {
+  assert.deepStrictEqual(
+    (manifest.contributes.commands || []).map((entry) => entry.command),
+    [ENTER_CREDENTIAL_COMMAND_ID, CLEAR_CREDENTIAL_COMMAND_ID]
+  );
+  for (const entry of manifest.contributes.commands || []) {
+    assert.ok(
+      (entry.title || '').startsWith('KubeCoder: '),
+      entry.command + ' does not read as a KubeCoder palette entry'
+    );
+  }
+});
+
+// R12: the first-run surface. Welcome contents are what an empty view shows, and they are gated
+// on the credential state the extension publishes — one entry for a machine holding nothing, one
+// for a credential the controller refused. A `when` naming a key nothing publishes renders
+// nothing at all, so both halves are pinned against the same constant.
+test('the environment view carries a first-run state for each credential state', () => {
+  const welcome = manifest.contributes.viewsWelcome;
+
+  assert.deepStrictEqual(
+    welcome.map((entry) => entry.view),
+    [ENVIRONMENTS_VIEW_ID, ENVIRONMENTS_VIEW_ID]
+  );
+  assert.deepStrictEqual(
+    welcome.map((entry) => entry.when),
+    [
+      CREDENTIAL_STATE_CONTEXT_KEY + ' == none',
+      CREDENTIAL_STATE_CONTEXT_KEY + ' == refused',
+    ]
+  );
+});
+
+// A welcome button is a markdown command link, and a link naming a command the manifest does not
+// contribute is a dead button. Every link in every entry is checked against the contributions.
+test('every welcome button names a contributed command', () => {
+  const contributed = (manifest.contributes.commands || []).map((entry) => entry.command);
+  let links = 0;
+
+  for (const entry of manifest.contributes.viewsWelcome) {
+    for (const match of entry.contents.matchAll(/\(command:([^)]+)\)/g)) {
+      links += 1;
+      assert.ok(contributed.includes(match[1]), match[1] + ' is not a contributed command');
+    }
+  }
+  assert.ok(links > 0, 'no welcome entry offers a way out of the first-run state');
+});
+
+// Nothing to clear is not worth offering: the palette entry is hidden until a credential is held,
+// off the same key the welcome contents read.
+test('clearing is offered only while a credential is held', () => {
+  assert.deepStrictEqual(manifest.contributes.menus.commandPalette, [
+    { command: CLEAR_CREDENTIAL_COMMAND_ID, when: CREDENTIAL_STATE_CONTEXT_KEY + ' != none' },
+  ]);
+});
+
+// The controller's origin is a setting, contributed under the section the extension reads it from.
+// `application` scope is R4 stated in the manifest: one controller and one fleet, so there is no
+// per-workspace or per-window override of which controller a window talks to.
+test('contributes the controller URL as an application-scoped setting', () => {
+  const key = CONFIG_SECTION + '.' + CONTROLLER_URL_SETTING;
+  const setting = manifest.contributes.configuration.properties[key];
+
+  assert.ok(setting !== undefined, key + ' is not contributed');
+  assert.strictEqual(setting.type, 'string');
+  assert.strictEqual(setting.default, 'https://kubecoder.home');
+  assert.strictEqual(setting.scope, 'application');
 });

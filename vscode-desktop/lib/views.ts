@@ -13,3 +13,21 @@ export const CAPACITY_VIEW_ID = 'kubecoderDesktop.capacity';
 // extension hosts, so every command this extension contributes carries this prefix — distinct
 // from the in-pod extension's `kubecoder.` ids (vscode-extension/package.json).
 export const COMMAND_PREFIX = 'kubecoderDesktop.';
+
+// The two palette commands the credential is held behind (R33): one enters a credential by
+// hand, one clears it. Both are composed off the prefix, so a contributed id and the host
+// registration that answers it cannot disagree.
+export const ENTER_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'enterCredential';
+export const CLEAR_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'clearCredential';
+
+// The settings section and the one key in it: the controller this window talks to. One
+// controller, one fleet (R4) — no per-window override, which is what the manifest's
+// `application` scope on the key states.
+export const CONFIG_SECTION = 'kubecoderDesktop';
+export const CONTROLLER_URL_SETTING = 'controllerUrl';
+
+// The context key the environment view's welcome contents are gated on. Its values are
+// lib/credential.ts's CredentialState, published with `setContext` on every change; a view
+// whose key was never published renders no welcome contents at all, so activation publishes
+// one before anything else.
+export const CREDENTIAL_STATE_CONTEXT_KEY = 'kubecoderDesktop.credentialState';
