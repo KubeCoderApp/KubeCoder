@@ -4,6 +4,7 @@ import * as assert from 'node:assert';
 import { settle, startHarness, waitFor } from './support/harness';
 import type { Harness } from './support/harness';
 import { publishedContext } from './support/fake-vscode';
+import type { FakeTreeItem } from './support/fake-vscode';
 import {
   CAPACITY_VIEW_ID,
   CLEAR_CREDENTIAL_COMMAND_ID,
@@ -14,6 +15,7 @@ import {
   ENVIRONMENTS_VIEW_ID,
 } from '../lib/views';
 import { CREDENTIAL_SECRET_KEY } from '../lib/credential';
+import type { Environment } from '../contracts/contracts';
 
 // A fabricated credential, and the sentinel the "never echoed" assertions look for.
 const CREDENTIAL = 'fixture-client-credential';
@@ -250,12 +252,36 @@ test('a credential cleared while activation is still reading storage stays clear
   }
 });
 
+// An environment as the controller surfaces one. These tests are about the wiring, but every row
+// they read goes through `getTreeItem`, which renders the whole card off the snapshot — so the
+// fixture states every required field and each test overrides only what it is about.
+function snapshot(envId: string, overrides: Partial<Environment> = {}): Environment {
+  return {
+    envId,
+    repo: 'pvginkel/KubeCoder',
+    profile: 'default',
+    status: 'stopped',
+    mode: 'normal',
+    setupRunning: false,
+    capabilities: {
+      claudeCode: {},
+      codeTunnel: { enabled: false },
+      github: { level: 'rw' },
+      samba: { enabled: false },
+      sshd: { enabled: false },
+    },
+    endpoints: { dnsName: envId + '.home' },
+    memoryLimit: '8Gi',
+    storage: { envFolder: '/envs/' + envId },
+    createdAt: '2026-08-01T09:00:00Z',
+    updatedAt: '2026-08-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
 // The fleet the controller lists, in the order it happens to list it.
 const FLEET = {
-  items: [
-    { envId: 'env-b', name: 'bravo' },
-    { envId: 'env-a', name: 'alpha' },
-  ],
+  items: [snapshot('env-b', { name: 'bravo' }), snapshot('env-a', { name: 'alpha' })],
 };
 
 // The environment view's provider, as the host holds it.
@@ -269,9 +295,18 @@ function rows(harness: Harness): unknown[] {
   return Array.isArray(children) ? children : [];
 }
 
+// The rendered rows. `getTreeItem` is declared as returning the real `vscode.TreeItem`, and the
+// recorder's stand-in is a subset of it that is not assignable — so the cast is what the seam
+// costs, and it is taken once, here.
+async function items(harness: Harness): Promise<FakeTreeItem[]> {
+  const rendered = await Promise.all(
+    rows(harness).map((row) => provider(harness).getTreeItem(row))
+  );
+  return rendered as unknown as FakeTreeItem[];
+}
+
 async function labels(harness: Harness): Promise<unknown[]> {
-  const items = await Promise.all(rows(harness).map((row) => provider(harness).getTreeItem(row)));
-  return items.map((item) => item.label);
+  return (await items(harness)).map((item) => item.label);
 }
 
 function rowsSettle(harness: Harness, count: number): Promise<void> {
@@ -328,10 +363,10 @@ test('state and gone frames move the fleet', async () => {
   try {
     await rowsSettle(harness, 2);
 
-    harness.controller.stream.push('state', { envId: 'env-a', name: 'renamed' });
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'renamed' }));
     await labelsSettle(harness, ['bravo', 'renamed']);
 
-    harness.controller.stream.push('state', { envId: 'env-c', name: 'charlie' });
+    harness.controller.stream.push('state', snapshot('env-c', { name: 'charlie' }));
     await labelsSettle(harness, ['bravo', 'charlie', 'renamed']);
 
     harness.controller.stream.push('gone', { envId: 'env-b' });
@@ -353,7 +388,7 @@ test('every change re-renders the view', async () => {
       renders += 1;
     });
 
-    harness.controller.stream.push('state', { envId: 'env-a', name: 'alpha' });
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha' }));
     await rowsSettle(harness, 1);
     assert.ok(renders >= 1, 'the frame did not re-render the view');
 
@@ -406,7 +441,7 @@ test('notification and enrollment frames raise nothing', async () => {
       name: 'laptop',
       verificationCode: '123456',
     });
-    harness.controller.stream.push('state', { envId: 'env-a', name: 'alpha' });
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha' }));
     await rowsSettle(harness, 1);
 
     assert.deepStrictEqual(harness.host.warnings, []);
@@ -428,7 +463,7 @@ test('a dropped stream is reopened and the fleet re-read', async () => {
 
     harness.controller.answer = {
       status: 200,
-      body: { items: [{ envId: 'env-c', name: 'charlie' }] },
+      body: { items: [snapshot('env-c', { name: 'charlie' })] },
     };
     harness.controller.stream.drop();
 
@@ -501,6 +536,59 @@ test('a machine holding no credential dials nothing', async () => {
     assert.deepStrictEqual(harness.controller.requests, []);
     assert.strictEqual(harness.controller.stream.connections, 0);
     assert.deepStrictEqual(harness.host.statusBarItems[0].visibility, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// What a row hands the host beyond its label: the icon it is tinted with, the hover the card is
+// rendered into, the resource a decoration will hang off (R15) and the id that makes the row the
+// same row across a re-render. What any of it PAINTS is host behaviour and is not reachable from
+// here (R44).
+test('a row carries its icon, its hover and its resource identity', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: { items: [snapshot('env-a', { name: 'alpha' })] } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    const [row] = await items(harness);
+
+    assert.strictEqual(row.label, 'alpha');
+    assert.strictEqual(row.id, 'env-a');
+    // R13: the icon and the hover carry the state, and the row says nothing else.
+    assert.strictEqual(row.description, undefined);
+    assert.strictEqual(row.iconPath?.id, 'vm-outline');
+    assert.strictEqual(row.iconPath?.color?.id, 'disabledForeground');
+    assert.strictEqual(row.resourceUri?.toString(), 'kubecoder-env:/env-a');
+    // `$(…)` in the card only renders under supportThemeIcons, and the header leads with one.
+    assert.strictEqual(row.tooltip?.supportThemeIcons, true);
+    assert.match(row.tooltip?.value ?? '', /^\$\(vm-outline\) \*\*Stopped\*\*/);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The row's identity is the env-id, so a fleet that is merely moving does not reset the host's
+// selection under the operator: a `state` frame replaces the element object outright.
+test('a row keeps its identity across a state frame', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: { items: [snapshot('env-a', { name: 'alpha' })] } },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'error' }));
+    // The label is unchanged by the frame, so the row count and the labels both settle before it
+    // lands — the status the row carries is what says the replacement has been folded in.
+    await waitFor(
+      () => (rows(harness)[0] as Environment).status === 'error',
+      'the state frame to be folded in'
+    );
+
+    const [row] = await items(harness);
+    assert.strictEqual(row.id, 'env-a');
+    assert.strictEqual(row.iconPath?.id, 'error');
   } finally {
     await harness.close();
   }

@@ -29,6 +29,7 @@ import type {
   ControllerOutcome,
 } from './lib/controller';
 import { FleetStore, applyFrame, displayName } from './lib/fleet';
+import { environmentResourceUri, environmentTooltip, statusIcon } from './lib/env-row';
 import { FleetSession } from './lib/stream';
 import type { ConnectionState } from './lib/stream';
 import type { Environment } from './contracts/contracts';
@@ -54,7 +55,8 @@ class EmptyTree implements vscode.TreeDataProvider<never> {
 // store fires the whole view's change event — a `state` frame is a whole replacement and there is
 // no edit tracking (R6) — and the rows are rebuilt from what the store holds at that moment.
 //
-// A row carries the bare display name and no description (R13).
+// A row carries the bare display name and no description (R13): what the row says beyond its
+// label is its icon, and what it says beyond that is in the hover.
 class FleetTree implements vscode.TreeDataProvider<Environment> {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
@@ -65,7 +67,21 @@ class FleetTree implements vscode.TreeDataProvider<Environment> {
   }
 
   getTreeItem(environment: Environment): vscode.TreeItem {
-    return new vscode.TreeItem(displayName(environment));
+    const item = new vscode.TreeItem(displayName(environment));
+    // The row's identity across a re-render. Every fold rebuilds the whole tree from the store,
+    // and a `state` frame replaces the element object outright, so without an explicit id the
+    // host has nothing to recognize the row it was already showing by — selection and expansion
+    // would reset under a fleet that is merely moving.
+    item.id = environment.envId;
+    const icon = statusIcon(environment);
+    item.iconPath = new vscode.ThemeIcon(icon.icon, new vscode.ThemeColor(icon.color));
+    // Synthetic, and addressed by nothing: it is what P9's decoration provider keys the
+    // attached-environment marker on (R15).
+    item.resourceUri = vscode.Uri.parse(environmentResourceUri(environment));
+    // `supportThemeIcons` is what renders the `$(…)` glyphs the card's header and issue lines
+    // lead with. The card carries no `command:` link, so the string stays untrusted.
+    item.tooltip = new vscode.MarkdownString(environmentTooltip(environment), true);
+    return item;
   }
 
   dispose(): void {

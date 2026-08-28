@@ -185,9 +185,51 @@ class FakeEventEmitter<T> {
   }
 }
 
-// The subset of `vscode.TreeItem` the extension builds. A row is its label and nothing else
-// (R13), so that is the whole of what a test can read back off one.
-class FakeTreeItem {
+// The three value types the extension CONSTRUCTS for a row. Like the emitter above they are
+// classes rather than recorded calls, and each is the whole of what the real one carries for the
+// members this extension sets.
+export class FakeThemeColor {
+  constructor(readonly id: string) {}
+}
+
+export class FakeThemeIcon {
+  constructor(
+    readonly id: string,
+    readonly color?: FakeThemeColor
+  ) {}
+}
+
+export class FakeMarkdownString {
+  constructor(
+    readonly value: string,
+    readonly supportThemeIcons?: boolean
+  ) {}
+}
+
+// A row's `resourceUri`. The extension parses one string and hands it straight to the host, so
+// the fake keeps that string — an assertion reads back exactly what the row addressed.
+export class FakeUri {
+  constructor(readonly value: string) {}
+
+  static parse(value: string): FakeUri {
+    return new FakeUri(value);
+  }
+
+  toString(): string {
+    return this.value;
+  }
+}
+
+// The subset of `vscode.TreeItem` the extension builds. Everything past the label is assigned
+// after construction, so the fields start out undefined the way the real one's do — which is what
+// makes "the row carries no description" (R13) an assertion rather than an absence of code.
+export class FakeTreeItem {
+  id?: string;
+  description?: string;
+  iconPath?: FakeThemeIcon;
+  resourceUri?: FakeUri;
+  tooltip?: FakeMarkdownString;
+
   constructor(readonly label: string) {}
 }
 
@@ -239,6 +281,10 @@ export function createFakeVscode(host: FakeHost): unknown {
     },
     EventEmitter: FakeEventEmitter,
     TreeItem: FakeTreeItem,
+    ThemeIcon: FakeThemeIcon,
+    ThemeColor: FakeThemeColor,
+    MarkdownString: FakeMarkdownString,
+    Uri: FakeUri,
     // The real enum's own values, so an item recorded as `1` is one the host would put on the
     // left.
     StatusBarAlignment: { Left: 1, Right: 2 },
