@@ -12,6 +12,7 @@ import {
   isNewerVersion,
   parseUpdateManifest,
   readUpdateManifest,
+  reloadFailureMessage,
   resolveVsixUrl,
   updateFailureMessage,
 } from '../lib/update';
@@ -515,8 +516,14 @@ test('a reload prompt that fails says so, and the installed version is not offer
     await run.update.check();
 
     assert.strictEqual(run.installed.length, 1, 'installed once');
-    assert.strictEqual(run.reports.length, 1);
-    assert.match(run.reports[0], /0\.0\.9/);
+    assert.deepStrictEqual(run.reports, [
+      reloadFailureMessage('0.0.9', 'the window would not prompt'),
+    ]);
+    assert.notStrictEqual(
+      reloadFailureMessage('0.0.9', 'the window would not prompt'),
+      updateFailureMessage('0.0.9', 'the window would not prompt'),
+      'what a failed reload says is not what a failed install says'
+    );
     assert.deepStrictEqual(run.confirmed, ['0.0.9'], 'the installed version is not offered again');
   } finally {
     fs.rmSync(run.storageDir, { recursive: true, force: true });
