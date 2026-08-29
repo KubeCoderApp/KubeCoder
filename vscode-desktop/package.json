@@ -358,6 +358,12 @@
           "default": true,
           "scope": "application",
           "markdownDescription": "Show the buttons that open an environment over its VS Code tunnel — one to open it in this window, one to open it in a new one. They appear only where the deployment composes a tunnel; turning this off hides them everywhere."
+        },
+        "kubecoderDesktop.updateManifestUrl": {
+          "type": "string",
+          "default": "https://kubecoder.home/desktop/latest.json",
+          "scope": "application",
+          "markdownDescription": "The version manifest this extension checks itself against — the small JSON file published beside the VSIX on `kubecoder.home`. It is read when the window opens and every few hours after; an update is downloaded and installed only after you agree to it. Leave it empty to check for nothing."
         }
       }
     }

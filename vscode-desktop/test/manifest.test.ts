@@ -32,6 +32,7 @@ import {
   SESSION_ROW_CONTEXT,
   SHOW_SSH_ACTIONS_SETTING,
   SHOW_TUNNEL_ACTIONS_SETTING,
+  UPDATE_MANIFEST_URL_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
@@ -400,6 +401,20 @@ test('contributes the two open-action settings, both defaulting on', () => {
     assert.strictEqual(setting.default, true, id + ' does not default on');
     assert.strictEqual(setting.scope, 'application');
   }
+});
+
+// R37: the self-update's manifest URL is a setting, `application`-scoped like the rest of this
+// section — one machine runs one installed extension, so there is no per-window override — and a
+// string rather than a flag, because emptying it is what turns the check off. Its DEFAULT is not
+// written out here: test/publish.test.ts derives that from the packaging script's own constants,
+// which is what holds it to the file CI publishes.
+test('contributes the update manifest url as an application-scoped setting', () => {
+  const key = CONFIG_SECTION + '.' + UPDATE_MANIFEST_URL_SETTING;
+  const setting = manifest.contributes.configuration.properties[key];
+
+  assert.ok(setting !== undefined, key + ' is not contributed');
+  assert.strictEqual(setting.type, 'string');
+  assert.strictEqual(setting.scope, 'application');
 });
 
 // R16: what an environment row offers, and where. `inline` is the row's own strip of buttons and

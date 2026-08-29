@@ -44,6 +44,12 @@ export const CONTROLLER_URL_SETTING = 'controllerUrl';
 export const SHOW_SSH_ACTIONS_SETTING = 'showSshActions';
 export const SHOW_TUNNEL_ACTIONS_SETTING = 'showTunnelActions';
 
+// R37's self-update: the version manifest the extension checks itself against, as a whole URL. Its
+// default is the manifest CI publishes (package.json), which is served from the same origin the
+// controller URL above names — one nginx sidecar behind the pod's ingress carries both (P13).
+// Emptying it is what turns the check off; there is no second flag for that.
+export const UPDATE_MANIFEST_URL_SETTING = 'updateManifestUrl';
+
 // The context key the environment view's welcome contents are gated on. Its values are
 // lib/credential.ts's CredentialState, published with `setContext` on every change; a view
 // whose key was never published renders no welcome contents at all, so activation publishes

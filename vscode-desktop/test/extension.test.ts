@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import type * as vscode from 'vscode';
 import * as assert from 'node:assert';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { settle, startHarness, waitFor } from './support/harness';
 import type { FakeAnswer, FakeRoute, Harness } from './support/harness';
 import { decorationFor, markdownTooltip, publishedContext } from './support/fake-vscode';
-import type { FakeTreeItem, RecordedQuickPick } from './support/fake-vscode';
+import type { FakeTreeItem, FakeUri, RecordedQuickPick } from './support/fake-vscode';
 import {
   CAPACITY_VIEW_ID,
   ATTACH_SESSION_COMMAND_ID,
@@ -50,6 +52,13 @@ import {
   SESSION_STOP_TOKEN,
 } from '../lib/sessions';
 import { ENV_ROW_SCHEME } from '../lib/env-row';
+import {
+  RELOAD_ACTION,
+  UPDATE_ACTION,
+  VSIX_FILE_NAME,
+  updateAvailableMessage,
+  updateInstalledMessage,
+} from '../lib/update';
 import type { Environment } from '../contracts/contracts';
 
 // A fabricated credential, and the sentinel the "never echoed" assertions look for.
@@ -3116,6 +3125,180 @@ test('every session verb carries the credential and never echoes it', async () =
     assert.ok(
       !JSON.stringify(harness.host.errors).includes(CREDENTIAL),
       'the credential was echoed to the operator'
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// R37's self-update, as the window runs it. The published files are served by the fake controller
+// here — they are static files on the same origin in the deployment too (P13) — and the two
+// prompts are answered by the scripted message answers, in order.
+const INSTALL_EXTENSION_COMMAND = 'workbench.extensions.installExtension';
+const RELOAD_WINDOW_COMMAND = 'workbench.action.reloadWindow';
+const PUBLISHED_MANIFEST_PATH = '/desktop/latest.json';
+const PUBLISHED_VSIX_PATH = '/desktop/' + VSIX_FILE_NAME;
+const PUBLISHED_VSIX_BYTES = 'PK the packaged desktop extension';
+
+function updateHarness(options: {
+  installedVersion: string;
+  published?: string;
+  messageAnswers?: Array<string | undefined>;
+  // Seeded where a test needs the panel live: the update is independent of the credential, so
+  // most of these windows hold none.
+  credential?: boolean;
+}): Promise<Harness> {
+  return startHarness({
+    installedVersion: options.installedVersion,
+    updateManifestPath: PUBLISHED_MANIFEST_PATH,
+    messageAnswers: options.messageAnswers,
+    secrets: options.credential ? { [CREDENTIAL_SECRET_KEY]: CREDENTIAL } : undefined,
+    routes: {
+      [PUBLISHED_MANIFEST_PATH]: {
+        status: 200,
+        // The manifest the packaging script writes: the version packaged, and the VSIX beside it.
+        body: { version: options.published || '0.0.9', url: VSIX_FILE_NAME },
+      },
+      [PUBLISHED_VSIX_PATH]: { status: 200, body: PUBLISHED_VSIX_BYTES },
+    },
+  });
+}
+
+test('the window checks the published manifest and installs what the operator agrees to', async () => {
+  const harness = await updateHarness({
+    installedVersion: '0.0.7',
+    messageAnswers: [UPDATE_ACTION, RELOAD_ACTION],
+  });
+  try {
+    await waitFor(
+      () => harness.host.executions.some((entry) => entry.command === RELOAD_WINDOW_COMMAND),
+      'the window to install the update and reload'
+    );
+    const install = harness.host.executions.find(
+      (entry) => entry.command === INSTALL_EXTENSION_COMMAND
+    );
+    const file = path.join(harness.storageDir, VSIX_FILE_NAME);
+
+    // The install command is pointed at the file this window downloaded, by its own URI.
+    assert.ok(install !== undefined, 'nothing was installed');
+    assert.strictEqual((install.args[0] as FakeUri).fsPath, file);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), PUBLISHED_VSIX_BYTES);
+
+    // Both prompts, in order, and neither of them modal: an update offer that blocks the window
+    // is not what an operator gets on every activation.
+    assert.deepStrictEqual(
+      harness.host.messages.map((entry) => [entry.message, entry.modal, entry.items]),
+      [
+        [updateAvailableMessage('0.0.9', '0.0.7'), false, [UPDATE_ACTION]],
+        [updateInstalledMessage('0.0.9'), false, [RELOAD_ACTION]],
+      ]
+    );
+    assert.deepStrictEqual(harness.host.errors, []);
+
+    // Both published files are static and unauthenticated: the credential never rides on them.
+    const fetches = harness.controller.requests.filter((entry) =>
+      (entry.url || '').startsWith('/desktop/')
+    );
+    assert.deepStrictEqual(
+      fetches.map((entry) => [entry.method, entry.url, entry.authorization]),
+      [
+        ['GET', PUBLISHED_MANIFEST_PATH, undefined],
+        ['GET', PUBLISHED_VSIX_PATH, undefined],
+      ]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// A reload the operator declines leaves a working extension on the old version: nothing is
+// unloaded, the panel goes on holding the fleet, and the next check does not put the same prompt
+// up again.
+test('a declined reload leaves the window running the version it came up on', async () => {
+  const harness = await updateHarness({
+    installedVersion: '0.0.7',
+    messageAnswers: [UPDATE_ACTION, undefined],
+    credential: true,
+  });
+  try {
+    await waitFor(
+      () => harness.host.messages.length === 2,
+      'the window to install the update and offer a reload'
+    );
+    await settle();
+
+    assert.deepStrictEqual(
+      harness.host.executions.filter((entry) => entry.command === RELOAD_WINDOW_COMMAND),
+      []
+    );
+    assert.deepStrictEqual(harness.host.errors, []);
+    // The panel is still the window's: its views, its commands and its connection are untouched.
+    assert.strictEqual(harness.controller.stream.holding(), 1);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'ready');
+  } finally {
+    await harness.close();
+  }
+});
+
+// The version the manifest publishes is the one this window is running: there is nothing to offer
+// and nothing to download.
+test('a published version this window already runs prompts nothing', async () => {
+  const harness = await updateHarness({ installedVersion: '0.0.9' });
+  try {
+    await waitFor(
+      () => harness.controller.requests.some((entry) => entry.url === PUBLISHED_MANIFEST_PATH),
+      'the window to check the published manifest'
+    );
+    await settle();
+
+    assert.deepStrictEqual(harness.host.messages, []);
+    assert.deepStrictEqual(
+      harness.controller.requests.filter((entry) => entry.url === PUBLISHED_VSIX_PATH),
+      []
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// R37's quiet half, through the wiring: what answers is not a version manifest at all — a captive
+// portal, or anything else in front of kubecoder.home — and the operator hears nothing about it.
+test('a check that finds no manifest reports nothing', async () => {
+  const harness = await startHarness({
+    installedVersion: '0.0.7',
+    updateManifestPath: PUBLISHED_MANIFEST_PATH,
+  });
+  try {
+    await waitFor(
+      () => harness.controller.requests.some((entry) => entry.url === PUBLISHED_MANIFEST_PATH),
+      'the window to check the published manifest'
+    );
+    await settle();
+
+    assert.deepStrictEqual(harness.host.messages, []);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The setting is the whole gate: emptied, the window fetches nothing at all rather than falling
+// back to a URL of the extension's own.
+test('a window with no manifest url configured checks nothing', async () => {
+  const harness = await startHarness({
+    installedVersion: '0.0.7',
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+  });
+  try {
+    await waitFor(
+      () => harness.controller.requests.some((entry) => entry.url === '/environments'),
+      'the window to seed its fleet'
+    );
+    await settle();
+
+    assert.deepStrictEqual(
+      harness.controller.requests.filter((entry) => (entry.url || '').startsWith('/desktop')),
+      []
     );
   } finally {
     await harness.close();

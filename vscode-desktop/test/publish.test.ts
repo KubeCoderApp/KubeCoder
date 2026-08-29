@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { CONFIG_SECTION, CONTROLLER_URL_SETTING, UPDATE_MANIFEST_URL_SETTING } from '../lib/views';
+import { resolveVsixUrl } from '../lib/update';
 
 // The suite runs from the compiled mirror under out/, so this subproject sits two levels up
 // (tsconfig.json) and the repository root one further.
@@ -11,6 +13,12 @@ const REPO_ROOT = path.resolve(PROJECT_DIR, '..');
 function repoFile(relative: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, relative), 'utf8');
 }
+
+// The extension's own manifest, for the setting the installed extension polls. Required rather
+// than imported: the path resolves from the emitted file, not from this one.
+const extensionManifest: {
+  contributes: { configuration: { properties: Record<string, { default: string }> } };
+} = require('../../package.json');
 
 const SCRIPT = repoFile('vscode-desktop/scripts/package-extension.sh');
 const DOCKERFILE = repoFile('manual/Dockerfile');
@@ -94,5 +102,24 @@ test('CI packages the extension before the manual image is built', () => {
   assert.ok(
     JENKINSFILE.includes(`test -s ${STAGE_DIR}/${VSIX_NAME}`),
     'CI does not assert the packaged VSIX is non-empty',
+  );
+});
+
+// R37: the URL an installed extension polls defaults to the manifest THIS script publishes. Both
+// halves are derived — the origin off the controller URL's own default, since one nginx sidecar
+// behind the pod ingress serves the controller's API and these two files alike, and the path off
+// the constants block above — so moving the published prefix or renaming either file reddens here
+// rather than leaving every installed extension polling a path nothing serves.
+test('the self-update polls the manifest this script publishes, and downloads its vsix', () => {
+  const properties = extensionManifest.contributes.configuration.properties;
+  const origin = properties[CONFIG_SECTION + '.' + CONTROLLER_URL_SETTING].default;
+  const manifestUrl = properties[CONFIG_SECTION + '.' + UPDATE_MANIFEST_URL_SETTING].default;
+
+  assert.strictEqual(manifestUrl, `${origin}/${PUBLISH_DIR}/${MANIFEST_NAME}`);
+  // And what it downloads is the VSIX this script stages beside it: the manifest's own `url`,
+  // through the extension's own resolver.
+  assert.strictEqual(
+    resolveVsixUrl(manifestUrl, stagedManifest('0.0.4242').url),
+    `${origin}/${PUBLISH_DIR}/${VSIX_NAME}`
   );
 });

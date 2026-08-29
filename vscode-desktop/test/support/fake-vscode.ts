@@ -192,10 +192,14 @@ export interface FakeSecretStorage {
   delete(key: string): Promise<void>;
 }
 
-// The subset of ExtensionContext the entry point touches.
+// The subset of ExtensionContext the entry point touches. `extension.packageJSON.version` is the
+// version this window is RUNNING — what the self-update compares the published manifest against —
+// and `globalStorageUri` is the directory it downloads a VSIX into.
 export interface FakeExtensionContext {
   subscriptions: Array<{ dispose(): void }>;
   secrets: FakeSecretStorage;
+  extension: { id: string; packageJSON: { version: string } };
+  globalStorageUri: FakeUri;
 }
 
 // A subscriber to `onDidChangeConfiguration`. `affectsConfiguration` answers the real one's
@@ -281,9 +285,22 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
   };
 }
 
-export function createContext(host: FakeHost): FakeExtensionContext {
+export interface FakeContextSeed {
+  // The version the window is running. The committed one, unless a test is driving an update.
+  installedVersion?: string;
+  // Where a downloaded VSIX lands. A real directory the harness owns, so the file the install
+  // command is pointed at is one a test can read back.
+  globalStorageDir?: string;
+}
+
+export function createContext(host: FakeHost, seed?: FakeContextSeed): FakeExtensionContext {
   return {
     subscriptions: [],
+    extension: {
+      id: 'kubecoder.kubecoder-desktop',
+      packageJSON: { version: (seed && seed.installedVersion) || '0.0.1' },
+    },
+    globalStorageUri: FakeUri.file((seed && seed.globalStorageDir) || '/tmp/kubecoder-desktop'),
     secrets: {
       get(key: string): Promise<string | undefined> {
         // The value as it stands when the read is ISSUED, answered when the gate opens: a read
@@ -461,6 +478,17 @@ export class FakeUri {
 
   static from(components: { scheme: string; authority?: string; path?: string }): FakeUri {
     return new FakeUri(components.scheme, components.authority || '', components.path || '');
+  }
+
+  // A path on this machine, which is what the self-update hands the install command.
+  static file(fsPath: string): FakeUri {
+    return new FakeUri('file', '', fsPath);
+  }
+
+  // The real one's platform-dependent rendering of a `file:` URI. The suite runs on Linux, where
+  // it is the path verbatim.
+  get fsPath(): string {
+    return this.path;
   }
 
   toString(): string {

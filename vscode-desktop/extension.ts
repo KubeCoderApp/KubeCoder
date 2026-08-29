@@ -30,7 +30,15 @@ import {
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
+  UPDATE_MANIFEST_URL_SETTING,
 } from './lib/views';
+import {
+  RELOAD_ACTION,
+  SelfUpdate,
+  UPDATE_ACTION,
+  updateAvailableMessage,
+  updateInstalledMessage,
+} from './lib/update';
 import {
   credentialState,
   deleteCredential,
@@ -1368,6 +1376,64 @@ class SessionVerbs {
   }
 }
 
+// The two built-in commands the self-update runs. `workbench.extensions.installExtension` takes
+// the VSIX's file URI and is what the palette's "Install from VSIX…" runs; neither command is this
+// extension's to contribute, and neither was exercised against a real host (R44).
+const INSTALL_EXTENSION_COMMAND = 'workbench.extensions.installExtension';
+const RELOAD_WINDOW_COMMAND = 'workbench.action.reloadWindow';
+
+// R37's self-update, wired to the window. It is independent of the credential and of the panel:
+// the manifest and the VSIX are static files served beside `/help/` and carry no authentication,
+// so a machine whose credential the controller refused still keeps its extension current.
+//
+// A check that fails reaches nobody (lib/update.ts). Everything past the operator's consent — the
+// download, the install, and the reload they may decline — is theirs, so it is reported and
+// prompted here.
+function startSelfUpdate(context: vscode.ExtensionContext): SelfUpdate {
+  const update = new SelfUpdate({
+    manifestUrl: () =>
+      vscode.workspace.getConfiguration(CONFIG_SECTION).get<string>(UPDATE_MANIFEST_URL_SETTING),
+    installedVersion: installedVersion(context.extension),
+    // The extension's own global storage: a directory VS Code gives this extension and nothing
+    // else writes to, so the file the install command is pointed at is one this window wrote.
+    storageDir: context.globalStorageUri.fsPath,
+    confirm: async (published, installed) =>
+      (await vscode.window.showInformationMessage(
+        updateAvailableMessage(published, installed),
+        { modal: false },
+        UPDATE_ACTION
+      )) === UPDATE_ACTION,
+    install: async (filePath) => {
+      await vscode.commands.executeCommand(INSTALL_EXTENSION_COMMAND, vscode.Uri.file(filePath));
+    },
+    // A declined reload leaves this window running the version it came up on, with the new one
+    // installed and waiting for the next start.
+    offerReload: async (published) => {
+      const answer = await vscode.window.showInformationMessage(
+        updateInstalledMessage(published),
+        { modal: false },
+        RELOAD_ACTION
+      );
+      if (answer === RELOAD_ACTION) {
+        await vscode.commands.executeCommand(RELOAD_WINDOW_COMMAND);
+      }
+    },
+    report: (message) => {
+      vscode.window.showErrorMessage(message);
+    },
+  });
+  update.start();
+  return update;
+}
+
+// The version this window is RUNNING, off the extension's own manifest. `packageJSON` is `any` on
+// the platform type, so the one member read crosses into a string here; a manifest carrying no
+// version is a window nothing compares newer than, which updates to nothing.
+function installedVersion(extension: vscode.Extension<unknown>): string {
+  const version: unknown = extension.packageJSON.version;
+  return typeof version === 'string' ? version : '';
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const indicator = new ConnectionIndicator();
 
@@ -1544,6 +1610,7 @@ export function activate(context: vscode.ExtensionContext): void {
     indicator,
     decorations,
     attached,
+    startSelfUpdate(context),
     // The subscription holds the window's one connection open, so disposal is what ends it: an
     // unloaded extension leaves no socket and no reconnect timer behind.
     { dispose: () => session.stop() }

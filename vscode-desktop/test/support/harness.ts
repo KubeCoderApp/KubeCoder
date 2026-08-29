@@ -16,12 +16,16 @@ import {
   CONFIG_SECTION,
   CONTROLLER_URL_SETTING,
   CREDENTIAL_STATE_CONTEXT_KEY,
+  UPDATE_MANIFEST_URL_SETTING,
 } from '../../lib/views';
 import type * as entryPoint from '../../extension';
 import type { AddressInfo } from 'node:net';
 import type { RequestListener, Server, ServerResponse } from 'node:http';
 
 const http: typeof import('node:http') = require('node:http');
+const fs: typeof import('node:fs') = require('node:fs');
+const os: typeof import('node:os') = require('node:os');
+const nodePath: typeof import('node:path') = require('node:path');
 
 // Node's module loader, plus the internal the interception swaps out. @types/node declares
 // neither `_load` nor its signature, so the shape is declared here — the whole seam rests on it,
@@ -126,6 +130,13 @@ export interface HarnessOptions {
   controller?: FakeAnswer;
   // Per-path answers, by the path the client asks for. Anything unlisted falls to `controller`.
   routes?: Record<string, FakeRoute>;
+  // The version this window is RUNNING, as its own manifest carries it — what the self-update
+  // compares the published manifest against.
+  installedVersion?: string;
+  // Where the self-update reads its version manifest, as a PATH on the fake controller: the
+  // harness composes the origin once it knows its own port, which a caller-written setting cannot.
+  // Absent, the setting holds nothing and the window checks for no update at all.
+  updateManifestPath?: string;
   // What `GET /stream` answers. Absent, it opens.
   stream?: FakeAnswer;
 }
@@ -134,6 +145,9 @@ export interface Harness {
   host: FakeHost;
   context: FakeExtensionContext;
   controller: FakeController;
+  // The window's global storage, as a real directory: what the self-update downloads a VSIX into,
+  // and what a test reads the downloaded file back out of. Removed by `close()`.
+  storageDir: string;
   // Invokes a contributed command the way the palette does, and resolves when it is done.
   invoke(commandId: string, ...args: unknown[]): Promise<unknown>;
   // Disposes every subscription activation pushed, drops this harness's module copy and shuts the
@@ -281,6 +295,12 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
 
   const settings: Record<string, unknown> = {
     [CONFIG_SECTION + '.' + CONTROLLER_URL_SETTING]: 'http://127.0.0.1:' + port,
+    ...(options && options.updateManifestPath
+      ? {
+          [CONFIG_SECTION + '.' + UPDATE_MANIFEST_URL_SETTING]:
+            'http://127.0.0.1:' + port + options.updateManifestPath,
+        }
+      : {}),
     ...((options && options.settings) || {}),
   };
   const host = createHost({
@@ -294,7 +314,13 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     openExternalAnswers: options && options.openExternalAnswers,
     workspaceAuthority: options && options.workspaceAuthority,
   });
-  const context = createContext(host);
+  const storageDir = await fs.promises.mkdtemp(
+    nodePath.join(os.tmpdir(), 'kubecoder-desktop-harness-')
+  );
+  const context = createContext(host, {
+    installedVersion: options && options.installedVersion,
+    globalStorageDir: storageDir,
+  });
   const extension = loadExtension({ vscode: createFakeVscode(host) });
   extension.activate(context);
 
@@ -312,6 +338,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     host,
     context,
     controller,
+    storageDir,
     invoke(commandId: string, ...args: unknown[]): Promise<unknown> {
       const recorded = host.commands.find((entry) => entry.id === commandId);
       if (recorded === undefined) {
@@ -328,6 +355,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
         subscription.dispose();
       }
       delete require.cache[EXTENSION_PATH];
+      fs.rmSync(storageDir, { recursive: true, force: true });
       return new Promise((resolve) => {
         // Every socket, not just the ones still in flight: a finished call leaves its socket in
         // Node's global keep-alive pool, and `server.close()` alone waits out the pool's own
