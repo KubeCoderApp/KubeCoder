@@ -50,8 +50,8 @@ missing grant and not a broken projection. The default `~/.kube/config` is read-
 clusters.
 
 - **Controller Service** `kubecoder-controller`, port `8080`. Its `targetPort` is `8090`, the
-  ingress sidecar, which routes `/help/` to the manual container and everything else to the
-  controller on 8080 ([controller-ingress.md](../platform/controller-ingress.md)) — so a
+  ingress sidecar, which routes `/help/` and `/desktop/` to the manual container and everything
+  else to the controller on 8080 ([controller-ingress.md](../platform/controller-ingress.md)) — so a
   port-forward to the Service exercises the real front door:
 
   ```bash
