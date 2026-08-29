@@ -36,7 +36,10 @@ import * as https from 'node:https';
 
 import type {
   CapacityView,
+  ClientEnrollmentStatus,
+  ClientEnrollmentTicket,
   CreateEnvironmentRequest,
+  EnrollClientRequest,
   Environment,
   ListResponse_Environment_,
   ListResponse_RepoItem_,
@@ -61,6 +64,12 @@ export interface ControllerConfig {
   baseUrl: string;
   credential: string;
 }
+
+// What a request is ADDRESSED with. Every operator-guarded route takes a whole `ControllerConfig`;
+// the two enrollment routes take the origin alone, because a machine asking to be enrolled holds
+// no credential to present. The bearer header rides on the credential's presence, so a target
+// without one reaches the controller unauthenticated rather than with an empty bearer.
+type RequestTarget = { baseUrl: string; credential?: string };
 
 export interface ControllerConfigured {
   outcome: 'ok';
@@ -138,7 +147,7 @@ export function readControllerConfig(
   if (origin === undefined || !isPresent(credential)) {
     const missing: string[] = [];
     if (origin === undefined) {
-      missing.push('no controller URL is configured');
+      missing.push(NO_CONTROLLER_URL);
     }
     if (!isPresent(credential)) {
       missing.push('this machine holds no credential');
@@ -154,6 +163,22 @@ export function readControllerConfig(
 
 function isPresent(value: string | undefined): value is string {
   return typeof value === 'string' && value.trim() !== '';
+}
+
+const NO_CONTROLLER_URL = 'no controller URL is configured';
+
+// The origin alone, which is the whole of what the two enrollment routes need: they are what a
+// machine holding NO credential calls, so readControllerConfig's second half cannot apply to them
+// and would report the very absence the flow exists to end.
+export type ControllerOriginRead =
+  | { outcome: 'ok'; baseUrl: string }
+  | { outcome: 'unconfigured'; reason: string };
+
+export function readControllerOrigin(baseUrl: string | undefined): ControllerOriginRead {
+  const origin = normalizeBaseUrl(baseUrl);
+  return origin === undefined
+    ? { outcome: 'unconfigured', reason: NO_CONTROLLER_URL }
+    : { outcome: 'ok', baseUrl: origin };
 }
 
 // Turn a status + raw body into one of the four outcomes.
@@ -218,7 +243,7 @@ export function failureCause(refusal: ControllerRefusal): string {
 // it and validates every header value here, and THROWS on any of them — so this is the one part
 // of a call that can fail synchronously.
 function openRequest(
-  config: ControllerConfig,
+  config: RequestTarget,
   method: string,
   path: string,
   bodyText: string | null,
@@ -226,10 +251,10 @@ function openRequest(
 ): http.ClientRequest {
   const target = new URL(config.baseUrl + path);
 
-  const headers: http.OutgoingHttpHeaders = {
-    accept,
-    authorization: 'Bearer ' + config.credential,
-  };
+  const headers: http.OutgoingHttpHeaders = { accept };
+  if (config.credential !== undefined) {
+    headers.authorization = 'Bearer ' + config.credential;
+  }
   if (bodyText !== null) {
     headers['content-type'] = 'application/json';
     headers['content-length'] = Buffer.byteLength(bodyText);
@@ -249,7 +274,7 @@ type Decoder<T> = (
 
 // One JSON request against surface ①: the ordinary shape, body-decoded.
 function sendRequest<T>(
-  config: ControllerConfig,
+  config: RequestTarget,
   method: string,
   path: string,
   payload: unknown,
@@ -270,7 +295,7 @@ function sendRequest<T>(
 // harmless no-op, and on every terminal path the listeners are removed and the socket destroyed
 // so no late callback runs and `node --test` exits cleanly.
 function send<T>(
-  config: ControllerConfig,
+  config: RequestTarget,
   method: string,
   path: string,
   payload: unknown,
@@ -716,6 +741,44 @@ export function readTunnelOpenLink(
     '/environments/' + envId + '/tunnel/open',
     null,
     decodeOpenRedirect,
+    options
+  );
+}
+
+// The two enrollment routes (R35), and the only calls this client makes with NO bearer: they are
+// what a machine holding no credential has to reach, and the controller declares both open
+// (api/controller-api.md). A credential is on the wire exactly once here — on the poll that
+// collects an approval — and it goes straight into SecretStorage.
+//
+// Neither route is a resource lookup: the poll answers `200` for every request id, so an unknown
+// one is `gone` rather than a `404`, and nothing here can probe which ids exist.
+export function enrollClient(
+  baseUrl: string,
+  name: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<ClientEnrollmentTicket>> {
+  const request: EnrollClientRequest = { name };
+  return sendRequest<ClientEnrollmentTicket>(
+    { baseUrl },
+    'POST',
+    '/clients/enrollments',
+    request,
+    options
+  );
+}
+
+// The poll. `requestId` is the one secret guarding the handoff and it comes off the wire, so it is
+// percent-encoded into the path rather than concatenated the way a contract-shaped id is.
+export function readEnrollment(
+  baseUrl: string,
+  requestId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<ClientEnrollmentStatus>> {
+  return sendRequest<ClientEnrollmentStatus>(
+    { baseUrl },
+    'GET',
+    '/clients/enrollments/' + encodeURIComponent(requestId),
+    null,
     options
   );
 }

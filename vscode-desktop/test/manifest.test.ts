@@ -13,6 +13,7 @@ import {
   CONTROLLER_URL_SETTING,
   CREDENTIAL_STATE_CONTEXT_KEY,
   DELETE_ENVIRONMENT_COMMAND_ID,
+  ENROLL_MACHINE_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
   ENVIRONMENT_ROW_CONTEXT,
@@ -222,7 +223,7 @@ test('declares no runtime dependency', () => {
   assert.strictEqual(manifest.dependencies, undefined);
 });
 
-// R16/R30/R33: the create verb, the two palette entries the credential is held behind, and the
+// R16/R30/R33: the create verb, the three palette entries the credential is held behind, and the
 // nine verbs an environment row carries. Their ids are the same constants the host registrations
 // use (test/extension.test.ts pins that half), so a rename on either side leaves a contributed
 // command with nothing behind it and reddens here.
@@ -231,6 +232,7 @@ test('contributes the create verb, the credential commands and the row verbs', (
     (manifest.contributes.commands || []).map((entry) => entry.command),
     [
       CREATE_ENVIRONMENT_COMMAND_ID,
+      ENROLL_MACHINE_COMMAND_ID,
       ENTER_CREDENTIAL_COMMAND_ID,
       CLEAR_CREDENTIAL_COMMAND_ID,
       ...OPEN_VERBS,
@@ -294,6 +296,21 @@ test('every welcome button names a contributed command', () => {
   assert.ok(links > 0, 'no welcome entry offers a way out of the first-run state');
 });
 
+// R35: enrolling is the way out of the first-run state that needs nothing pasted, so it is a
+// button in the welcome contents of BOTH credential states — a machine holding nothing, and one
+// whose credential the controller refused, which re-enrolling replaces. The manual entry stays
+// beside it as the fallback (R35).
+test('both first-run states offer enrolling and the manual entry', () => {
+  for (const entry of manifest.contributes.viewsWelcome) {
+    const links = [...entry.contents.matchAll(/\(command:([^)]+)\)/g)].map((match) => match[1]);
+    assert.deepStrictEqual(
+      links,
+      [ENROLL_MACHINE_COMMAND_ID, ENTER_CREDENTIAL_COMMAND_ID],
+      entry.when
+    );
+  }
+});
+
 // R10: the environment view's title carries exactly two actions. This is one of them — the `+`,
 // contributed here, drawn as an icon because it sits in the `navigation` group and carries one.
 // The other is collapse-all, which the host draws for a tree view created with `showCollapseAll`
@@ -332,6 +349,16 @@ test('the palette offers each verb only where it can work', () => {
     { command: CLEAR_CREDENTIAL_COMMAND_ID, when: CREDENTIAL_STATE_CONTEXT_KEY + ' != none' },
     ...ROW_VERBS.map((command) => ({ command, when: 'false' })),
   ]);
+});
+
+// The two enrollment routes are unauthenticated, so enrolling works in every credential state:
+// holding nothing, holding one the controller refused, and holding a working one it replaces. It
+// therefore carries no palette gate at all, which is what its absence from the list above states.
+test('enrolling is offered in every credential state', () => {
+  const gated = manifest.contributes.menus.commandPalette.some(
+    (entry) => entry.command === ENROLL_MACHINE_COMMAND_ID
+  );
+  assert.ok(!gated, 'enrolling is gated in the palette');
 });
 
 // Every row verb acts on the environment the pressed row addresses, and the palette hands a

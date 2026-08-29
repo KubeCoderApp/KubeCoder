@@ -53,12 +53,12 @@
     "viewsWelcome": [
       {
         "view": "kubecoderDesktop.environments",
-        "contents": "This machine holds no KubeCoder credential yet.\n[Enter a Credential](command:kubecoderDesktop.enterCredential)",
+        "contents": "This machine holds no KubeCoder credential yet.\nEnroll it and approve the request in Telegram, or paste a credential you already hold.\n[Enroll This Machine](command:kubecoderDesktop.enrollMachine)\n[Enter a Credential](command:kubecoderDesktop.enterCredential)",
         "when": "kubecoderDesktop.credentialState == none"
       },
       {
         "view": "kubecoderDesktop.environments",
-        "contents": "The controller refused this machine's credential.\n[Enter a Credential](command:kubecoderDesktop.enterCredential)",
+        "contents": "The controller refused this machine's credential.\nEnrolling this machine again replaces the record the controller holds for it.\n[Enroll This Machine](command:kubecoderDesktop.enrollMachine)\n[Enter a Credential](command:kubecoderDesktop.enterCredential)",
         "when": "kubecoderDesktop.credentialState == refused"
       }
     ],
@@ -67,6 +67,10 @@
         "command": "kubecoderDesktop.createEnvironment",
         "title": "KubeCoder: Create Environment",
         "icon": "$(add)"
+      },
+      {
+        "command": "kubecoderDesktop.enrollMachine",
+        "title": "KubeCoder: Enroll This Machine"
       },
       {
         "command": "kubecoderDesktop.enterCredential",

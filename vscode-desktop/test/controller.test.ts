@@ -7,6 +7,7 @@ import type { ControllerConfig, ControllerOutcome } from '../lib/controller';
 import {
   connectFleetStream,
   createEnvironment,
+  enrollClient,
   failureCause,
   listEnvironments,
   listRecentRepos,
@@ -14,6 +15,8 @@ import {
   listSessions,
   readCapacity,
   readControllerConfig,
+  readControllerOrigin,
+  readEnrollment,
   readSshOpenLink,
   readTunnelOpenLink,
   searchRepos,
@@ -895,4 +898,79 @@ test('a 2xx on an open route carries no deep link', async () => {
   } finally {
     await server.close();
   }
+});
+
+// The two enrollment routes (R35) are the only calls this client makes with no bearer: they are
+// what a machine holding NO credential reaches, and the controller declares both open. A bearer
+// header here would be one this machine cannot have.
+test('the enrollment request is a POST naming the machine, with no bearer', async () => {
+  const seen: SeenRequest = {};
+  const ticket = { requestId: 'Zm9vYmFyYmF6cXV4MTIzNDU2', verificationCode: '418306', name: 'macbook' };
+  const server = await scriptedServer(200, ticket, seen);
+  try {
+    const outcome = await enrollClient('http://127.0.0.1:' + server.port, 'MacBook');
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, ticket);
+    assert.strictEqual(seen.method, 'POST');
+    assert.strictEqual(seen.url, '/clients/enrollments');
+    assert.strictEqual(seen.payload, JSON.stringify({ name: 'MacBook' }));
+    assert.strictEqual(seen.authorization, undefined);
+  } finally {
+    await server.close();
+  }
+});
+
+// The request id is the one secret guarding the handoff and it comes off the wire, so it is
+// percent-encoded into the path rather than concatenated the way a contract-shaped id is.
+test('the enrollment poll is a GET by request id, encoded and unauthenticated', async () => {
+  const seen: SeenRequest = {};
+  const status = { state: 'approved', name: 'macbook', credential: CREDENTIAL };
+  const server = await scriptedServer(200, status, seen);
+  try {
+    const outcome = await readEnrollment('http://127.0.0.1:' + server.port, 'a b/c');
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, status);
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/clients/enrollments/a%20b%2Fc');
+    assert.strictEqual(seen.authorization, undefined);
+    // A request-less GET writes no body, so it declares no content type.
+    assert.strictEqual(seen.contentType, undefined);
+  } finally {
+    await server.close();
+  }
+});
+
+// A name the controller refuses (422), a name a static client holds and a parked set that is full
+// (both 409) reach the caller as problems carrying their slug, like every other refusal.
+test('a refused enrollment keeps its slug and its document', async () => {
+  const seen: SeenRequest = {};
+  const problem = { type: 'conflict', title: 'Too many pending enrollment requests', status: 409 };
+  const server = await scriptedServer(409, problem, seen);
+  try {
+    const outcome = await enrollClient('http://127.0.0.1:' + server.port, 'macbook');
+
+    assert.deepStrictEqual(outcome, { outcome: 'problem', status: 409, type: 'conflict', problem });
+  } finally {
+    await server.close();
+  }
+});
+
+// The origin alone is the whole of what the enrollment routes need — the credential half of
+// readControllerConfig is the very absence the flow exists to end — and it is normalised the same
+// way, since it is the same operator-typed setting.
+test('the origin alone reads without a credential, normalised the same way', () => {
+  assert.deepStrictEqual(readControllerOrigin('  https://kubecoder.home/  '), {
+    outcome: 'ok',
+    baseUrl: 'https://kubecoder.home',
+  });
+  assert.deepStrictEqual(readControllerOrigin('   '), {
+    outcome: 'unconfigured',
+    reason: 'no controller URL is configured',
+  });
+  assert.deepStrictEqual(readControllerOrigin(undefined), {
+    outcome: 'unconfigured',
+    reason: 'no controller URL is configured',
+  });
 });

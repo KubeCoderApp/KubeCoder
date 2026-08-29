@@ -15,6 +15,7 @@ import {
   CREATE_SESSION_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
   DELETE_ENVIRONMENT_COMMAND_ID,
+  ENROLL_MACHINE_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
   ENVIRONMENT_ROW_CONTEXT,
@@ -81,6 +82,7 @@ test('activation registers every contributed command', async () => {
       harness.host.commands.map((entry) => entry.id),
       [
         CREATE_ENVIRONMENT_COMMAND_ID,
+        ENROLL_MACHINE_COMMAND_ID,
         ENTER_CREDENTIAL_COMMAND_ID,
         CLEAR_CREDENTIAL_COMMAND_ID,
         OPEN_ENVIRONMENT_SSH_COMMAND_ID,
@@ -122,7 +124,7 @@ test('every registration is disposed with the extension context', async () => {
       harness.host.commands.map((entry) => entry.disposals),
       harness.host.commands.map(() => 1)
     );
-    assert.strictEqual(harness.host.commands.length, 19);
+    assert.strictEqual(harness.host.commands.length, 20);
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
       [1]
@@ -302,6 +304,206 @@ test('a credential cleared while activation is still reading storage stays clear
     await settle();
 
     assert.deepStrictEqual([...harness.host.secrets.keys()], []);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+  } finally {
+    await harness.close();
+  }
+});
+
+// The enrollment flow's fixtures (R35). The request id is what the poll route is keyed by, so
+// the ticket and the route below name the same one.
+const REQUEST_ID = 'Zm9vYmFyYmF6cXV4MTIzNDU2';
+const VERIFICATION_CODE = '418306';
+const PARK_ROUTE = 'POST /clients/enrollments';
+const POLL_ROUTE = 'GET /clients/enrollments/' + REQUEST_ID;
+
+const TICKET: FakeAnswer = {
+  status: 200,
+  body: { requestId: REQUEST_ID, verificationCode: VERIFICATION_CODE, name: 'macbook' },
+};
+
+function enrollmentPoll(state: string, credential?: string): FakeRoute {
+  return {
+    status: 200,
+    body: { state, name: state === 'gone' ? null : 'macbook', credential: credential || null },
+  };
+}
+
+// The whole of R35: from the first-run state the operator enrolls this machine and ends up
+// connected, in this window, with nothing pasted and nothing restarted. The credential the
+// approval minted is in SecretStorage and is what the fleet is then read with.
+test('an approved enrollment stores the credential and brings the panel up live', async () => {
+  const harness = await startHarness({
+    inputBoxAnswers: ['macbook'],
+    routes: { [PARK_ROUTE]: TICKET, [POLL_ROUTE]: enrollmentPoll('approved', CREDENTIAL) },
+  });
+  try {
+    await harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+
+    assert.strictEqual(harness.host.secrets.get(CREDENTIAL_SECRET_KEY), CREDENTIAL);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'ready');
+    await waitFor(
+      () => harness.controller.requests.some((seen) => seen.url === '/environments'),
+      'the fleet to be read'
+    );
+    assert.strictEqual(harness.controller.stream.connections, 1);
+
+    // The two enrollment routes are what a machine holding no credential reaches, so neither
+    // carries a bearer — and everything after the approval carries the one it was handed.
+    for (const seen of harness.controller.requests) {
+      const enrolling = (seen.url || '').startsWith('/clients/enrollments');
+      assert.strictEqual(seen.authorization, enrolling ? undefined : 'Bearer ' + CREDENTIAL);
+    }
+    assert.deepStrictEqual(harness.host.errors, []);
+    assert.deepStrictEqual(harness.host.warnings, []);
+    // The operator is told which name the credential was issued to: it is the name a later revoke
+    // needs, and the controller may have normalised what they typed.
+    assert.strictEqual(harness.host.messages.length, 1);
+    assert.ok(harness.host.messages[0].message.includes('macbook'), harness.host.messages[0].message);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The name is the operator's, asked for in a box that survives a focus change — the flow sends
+// them to Telegram — and posted as the request's whole body, trimmed.
+test('the machine is enrolled under the name the operator typed', async () => {
+  const harness = await startHarness({
+    inputBoxAnswers: ['  macbook  '],
+    routes: { [PARK_ROUTE]: TICKET, [POLL_ROUTE]: enrollmentPoll('approved', CREDENTIAL) },
+  });
+  try {
+    await harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+
+    const parked = harness.controller.requests.find((seen) => seen.url === '/clients/enrollments');
+    assert.strictEqual(parked && parked.method, 'POST');
+    assert.strictEqual(parked && parked.body, JSON.stringify({ name: 'macbook' }));
+    assert.strictEqual(harness.host.inputBoxes.length, 1);
+    assert.strictEqual(harness.host.inputBoxes[0].ignoreFocusOut, true);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R8's spinner is the connection's; this is the flow's own wait. The verification code is what
+// the operator compares against the Telegram prompt, so it is on screen for as long as the
+// request is parked — and the notification is cancellable, since the wait is on a human.
+test('the verification code is shown while the request waits to be answered', async () => {
+  const harness = await startHarness({
+    inputBoxAnswers: ['macbook'],
+    routes: { [PARK_ROUTE]: TICKET, [POLL_ROUTE]: enrollmentPoll('pending') },
+  });
+  try {
+    const enrolling = harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+    await waitFor(
+      () => harness.controller.requests.some((seen) => seen.url === '/clients/enrollments/' + REQUEST_ID),
+      'the request to be polled'
+    );
+
+    assert.strictEqual(harness.host.progresses.length, 1);
+    const notification = harness.host.progresses[0];
+    assert.strictEqual(notification.cancellable, true);
+    assert.ok(
+      notification.messages.some((message) => message.includes(VERIFICATION_CODE)),
+      notification.messages.join(' | ')
+    );
+
+    // Cancelling ends the wait now rather than at the end of a poll gap, and says nothing: the
+    // operator ended it. The parked request stands until its own TTL — there is no route that
+    // un-parks one.
+    notification.cancel();
+    await enrolling;
+
+    assert.deepStrictEqual([...harness.host.secrets.keys()], []);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+    assert.deepStrictEqual(harness.host.errors, []);
+    assert.deepStrictEqual(harness.host.warnings, []);
+    assert.deepStrictEqual(harness.host.messages, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A denial is the operator saying no, and it is reported as that. Nothing is stored and the panel
+// stays in its first-run state, where the same button is the way to ask again.
+test('a denied request is reported and stores nothing', async () => {
+  const harness = await startHarness({
+    inputBoxAnswers: ['macbook'],
+    routes: { [PARK_ROUTE]: TICKET, [POLL_ROUTE]: enrollmentPoll('denied') },
+  });
+  try {
+    await harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+
+    assert.strictEqual(harness.host.warnings.length, 1);
+    assert.ok(harness.host.warnings[0].message.includes('denied'), harness.host.warnings[0].message);
+    assert.deepStrictEqual([...harness.host.secrets.keys()], []);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+  } finally {
+    await harness.close();
+  }
+});
+
+// `gone` is expired, already collected, or never held — including an approval that landed in the
+// last seconds of the TTL, which the controller does not extend (187's close-out B4). So it is
+// START OVER and never a refusal: an operator told they were denied would not press it again.
+test('a request that is gone reads as start over, not as a refusal', async () => {
+  const harness = await startHarness({
+    inputBoxAnswers: ['macbook'],
+    routes: { [PARK_ROUTE]: TICKET, [POLL_ROUTE]: enrollmentPoll('gone') },
+  });
+  try {
+    await harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+
+    assert.strictEqual(harness.host.warnings.length, 1);
+    const reported = harness.host.warnings[0].message;
+    assert.ok(reported.includes('again'), reported);
+    assert.ok(!reported.includes('denied'), reported);
+    assert.deepStrictEqual([...harness.host.secrets.keys()], []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The name rules are the controller's (D112's neighbour on `POST /clients`), and a full parked set
+// is its answer too. Both come back as problems, and the extension relays what the document says
+// rather than deciding for itself which names are acceptable.
+test('a refused enrollment is relayed with the controller cause', async () => {
+  const harness = await startHarness({
+    inputBoxAnswers: ['MacBook Pro'],
+    routes: {
+      [PARK_ROUTE]: {
+        status: 422,
+        body: {
+          type: 'validation-error',
+          title: 'Invalid client name',
+          status: 422,
+          detail: 'name must match [a-z0-9][a-z0-9._-]*',
+        },
+      },
+    },
+  });
+  try {
+    await harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+
+    assert.strictEqual(harness.host.errors.length, 1);
+    assert.ok(harness.host.errors[0].includes('Invalid client name'), harness.host.errors[0]);
+    assert.deepStrictEqual([...harness.host.secrets.keys()], []);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+  } finally {
+    await harness.close();
+  }
+});
+
+// A dismissed box and a blank one are the same answer, and neither enrolls anything: no request is
+// parked, so nothing reaches the operator's Telegram prompt either.
+test('a dismissed or blank name enrolls nothing', async () => {
+  const harness = await startHarness({ inputBoxAnswers: [undefined, '   '] });
+  try {
+    await harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+    await harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+
+    assert.deepStrictEqual(harness.controller.requests, []);
+    assert.deepStrictEqual(harness.host.progresses, []);
     assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
   } finally {
     await harness.close();

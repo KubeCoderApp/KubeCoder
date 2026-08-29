@@ -14,9 +14,15 @@ export const CAPACITY_VIEW_ID = 'kubecoderDesktop.capacity';
 // from the in-pod extension's `kubecoder.` ids (vscode-extension/package.json).
 export const COMMAND_PREFIX = 'kubecoderDesktop.';
 
-// The two palette commands the credential is held behind (R33): one enters a credential by
-// hand, one clears it. Both are composed off the prefix, so a contributed id and the host
-// registration that answers it cannot disagree.
+// The three palette commands the credential is held behind (R33): one enrolls this machine and
+// takes the credential the operator approves (R35), one enters a credential by hand as the
+// fallback behind it, one clears whatever is held. All three are composed off the prefix, so a
+// contributed id and the host registration that answers it cannot disagree.
+//
+// Enrolling is the only one of the three that is offered in every credential state: the two
+// routes behind it are unauthenticated, so it works whether this machine holds nothing, holds a
+// credential the controller refused, or holds a working one it is replacing.
+export const ENROLL_MACHINE_COMMAND_ID = COMMAND_PREFIX + 'enrollMachine';
 export const ENTER_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'enterCredential';
 export const CLEAR_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'clearCredential';
 

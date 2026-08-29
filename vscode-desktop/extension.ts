@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as os from 'node:os';
 import {
   ATTACH_SESSION_COMMAND_ID,
   CAPACITY_VIEW_ID,
@@ -9,6 +10,7 @@ import {
   CREATE_SESSION_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
   DELETE_ENVIRONMENT_COMMAND_ID,
+  ENROLL_MACHINE_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
   IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
@@ -42,6 +44,7 @@ import {
   connectFleetStream,
   createEnvironment,
   deleteEnvironment,
+  enrollClient,
   failureCause,
   killEnvironment,
   listEnvironments,
@@ -50,6 +53,8 @@ import {
   listSessions,
   readCapacity,
   readControllerConfig,
+  readControllerOrigin,
+  readEnrollment,
   readSshOpenLink,
   readTunnelOpenLink,
   readTunnelStatus,
@@ -98,6 +103,8 @@ import {
 import type { OpenTransport } from './lib/open';
 import { deviceLoginMessage, startTunnelFlow } from './lib/tunnel';
 import type { DeviceLogin, TunnelFlowResult } from './lib/tunnel';
+import { runEnrollment, suggestedClientName } from './lib/enrollment';
+import type { EnrollmentResult } from './lib/enrollment';
 import { capacityRows } from './lib/capacity';
 import type { CapacityRow } from './lib/capacity';
 import { RepoSearch } from './lib/create';
@@ -650,11 +657,7 @@ class ControllerAccess {
 
     // Waited on here rather than before the box, so a locked keychain delays the write and not
     // the prompt: what the operator just entered is the newer fact and lands on top of the read.
-    await this.loaded;
-    await writeCredential(this.secrets, credential);
-    this.credential = credential;
-    this.refused = false;
-    await this.publish();
+    await this.store(credential);
 
     // The entry is an action the operator took, so its outcome is reported back to them — which
     // is not the notification delivery v1 leaves out (R31). This read is that report and nothing
@@ -670,6 +673,95 @@ class ControllerAccess {
     }
   }
 
+  // F1 → "KubeCoder: Enroll This Machine", and the first-run panel's own button (R35). The way in
+  // that needs nothing pasted: this machine asks the controller to enroll it under a name, shows
+  // the verification code, and the operator approves it in Telegram after comparing that code.
+  // The credential the approval mints is collected by the poll and stored here, so the panel is
+  // live in the same window — nothing is restarted and nothing is pasted.
+  //
+  // Both routes behind it are unauthenticated, so this runs in every credential state — including
+  // one the controller refused, where re-enrolling under the same name replaces the record.
+  async enrollMachine(): Promise<void> {
+    const origin = readControllerOrigin(this.controllerUrl());
+    if (origin.outcome !== 'ok') {
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not enroll this machine — ' + origin.reason + '.'
+      );
+      return;
+    }
+
+    // The name this machine is enrolled under. The controller normalises and validates it — and
+    // its refusal is relayed like any other — so what is offered here is a seed off the hostname
+    // and nothing is refused locally.
+    const typed = await vscode.window.showInputBox({
+      title: 'Enroll this machine with KubeCoder',
+      prompt:
+        'Name this machine. You approve the request in Telegram, and the controller issues the' +
+        ' credential to the name you approve.',
+      value: suggestedClientName(os.hostname()),
+      ignoreFocusOut: true,
+    });
+    const name = typed === undefined ? '' : typed.trim();
+    if (name === '') {
+      return;
+    }
+
+    // A cancellable progress notification rather than a modal: the operator has to leave the
+    // window for Telegram, and the notification is what carries the verification code while they
+    // are away.
+    const result = await vscode.window.withProgress<EnrollmentResult>(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'KubeCoder: enrolling this machine',
+        cancellable: true,
+      },
+      (progress, token) =>
+        runEnrollment({
+          park: () => enrollClient(origin.baseUrl, name),
+          poll: (requestId) => readEnrollment(origin.baseUrl, requestId),
+          report: (message) => progress.report({ message }),
+          cancelled: () => token.isCancellationRequested,
+          sleep: (delayMs) => cancellableSleep(delayMs, token),
+        })
+    );
+    await this.applyEnrollment(result);
+  }
+
+  // What the operator is told once the flow has ended. A cancelled flow says nothing — the
+  // operator ended the wait. `gone` is start over and is deliberately not worded as a refusal: it
+  // is also what an approval collected too late answers, and what a controller restart leaves
+  // behind.
+  private async applyEnrollment(result: EnrollmentResult): Promise<void> {
+    if (result.outcome === 'approved') {
+      // The panel is live from here: publishing `ready` is what starts the stream and the fetch,
+      // so nothing probes the controller again to report this one.
+      await this.store(result.credential);
+      void vscode.window.showInformationMessage(
+        'KubeCoder: this machine is enrolled as ' + result.name + '.',
+        { modal: false }
+      );
+      return;
+    }
+    if (result.outcome === 'denied') {
+      vscode.window.showWarningMessage(
+        'KubeCoder: the request to enroll this machine as ' + result.name + ' was denied.'
+      );
+      return;
+    }
+    if (result.outcome === 'gone') {
+      vscode.window.showWarningMessage(
+        'KubeCoder: the enrollment request is no longer available — it may have expired. Enroll' +
+          ' this machine again.'
+      );
+      return;
+    }
+    if (result.outcome === 'failed') {
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not enroll this machine — ' + result.reason + '.'
+      );
+    }
+  }
+
   // F1 → "KubeCoder: Clear Credential". Drops the credential and returns the panel to its
   // first-run state. A minted credential is displayable once, so what is dropped here is gone:
   // the way back is a new one.
@@ -681,13 +773,25 @@ class ControllerAccess {
     await this.publish();
   }
 
+  // The one place a credential is written: SecretStorage first, then the window's own copy, then
+  // the state the panel renders off it. Both ways in — the enrollment poll's answer and a pasted
+  // one — land here, so neither can leave the panel saying something storage does not.
+  private async store(credential: string): Promise<void> {
+    await this.loaded;
+    await writeCredential(this.secrets, credential);
+    this.credential = credential;
+    this.refused = false;
+    await this.publish();
+  }
+
   // The two values a call needs, read at invocation: an edited setting takes effect on the next
   // call rather than on the next window.
   private read(): ControllerConfigRead {
-    const url = vscode.workspace
-      .getConfiguration(CONFIG_SECTION)
-      .get<string>(CONTROLLER_URL_SETTING);
-    return readControllerConfig(url, this.credential);
+    return readControllerConfig(this.controllerUrl(), this.credential);
+  }
+
+  private controllerUrl(): string | undefined {
+    return vscode.workspace.getConfiguration(CONFIG_SECTION).get<string>(CONTROLLER_URL_SETTING);
   }
 
   private async observe(outcome: ControllerOutcome<unknown>): Promise<void> {
@@ -1382,6 +1486,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(CREATE_ENVIRONMENT_COMMAND_ID, () =>
       runCreateEnvironment(access)
     ),
+    vscode.commands.registerCommand(ENROLL_MACHINE_COMMAND_ID, () => access.enrollMachine()),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),
     vscode.commands.registerCommand(OPEN_ENVIRONMENT_SSH_COMMAND_ID, (node: Environment) =>
