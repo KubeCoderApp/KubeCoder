@@ -66,6 +66,20 @@ export function updateFailureMessage(version: string, reason: string): string {
   return 'KubeCoder: could not install ' + version + ' — ' + reason;
 }
 
+// The install landed and only the reload prompt failed, so this names what is true: the new
+// version is on disk and the next window start runs it.
+export function reloadFailureMessage(version: string, reason: string): string {
+  return (
+    'KubeCoder ' + version + ' is installed, but this window could not offer a reload — ' + reason
+  );
+}
+
+// What a rejection is called when it is reported. Anything can be thrown; a message is what the
+// operator can act on.
+function causeOf(err: unknown): string {
+  return String(err instanceof Error && err.message ? err.message : err);
+}
+
 // The published version against the running one. Both are the dotted numeric form vsce accepts
 // and the packaging script stamps (`0.0.<build>`); anything else is a pair this cannot order, and
 // an unorderable pair is not an update — a check that cannot tell does nothing.
@@ -154,8 +168,14 @@ export async function downloadVsix(
   if (fetched.body.length === 0) {
     return { outcome: 'failed', reason: vsixUrl + ' served an empty file' };
   }
-  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.promises.writeFile(filePath, fetched.body);
+  try {
+    await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.promises.writeFile(filePath, fetched.body);
+  } catch (err) {
+    // A full disk, a read-only path, a scanner holding the file: the download failed the same way
+    // an unreachable origin does, and the caller reports it rather than meeting a rejection.
+    return { outcome: 'failed', reason: 'could not write ' + filePath + ': ' + causeOf(err) };
+  }
   return { outcome: 'ok', body: filePath };
 }
 
@@ -223,10 +243,7 @@ function fetchBytes(url: string, timeoutMs: number): Promise<Fetched<Buffer>> {
 
     request.on('response', onResponse);
     request.on('error', (err: unknown) => {
-      settle({
-        outcome: 'failed',
-        reason: String(err instanceof Error && err.message ? err.message : err),
-      });
+      settle({ outcome: 'failed', reason: causeOf(err) });
     });
     request.setTimeout(timeoutMs, onTimeout);
     request.end();
@@ -291,7 +308,9 @@ export class SelfUpdate {
     }
   }
 
-  // One check, end to end. Public because the loop and the tests drive the same path.
+  // One check, end to end. Public because the loop and the tests drive the same path. It never
+  // rejects: `loop()` awaits it with no guard, so a throw out of here would end the window's
+  // checking for good rather than costing it one gap.
   async check(): Promise<void> {
     const configured = this.options.manifestUrl();
     const manifestUrl = typeof configured === 'string' ? configured.trim() : '';
@@ -310,7 +329,15 @@ export class SelfUpdate {
     if (vsixUrl === undefined) {
       return;
     }
-    if (!(await this.options.confirm(version, this.options.installedVersion))) {
+    let consented: boolean;
+    try {
+      consented = await this.options.confirm(version, this.options.installedVersion);
+    } catch {
+      // The prompt itself failed, so nobody was asked and nobody is owed an answer: this is a
+      // failed check, which is quiet, and the next one puts the same version up again.
+      return;
+    }
+    if (!consented) {
       this.acted = version;
       return;
     }
@@ -325,16 +352,19 @@ export class SelfUpdate {
     try {
       await this.options.install(downloaded.body);
     } catch (err) {
-      this.options.report(
-        updateFailureMessage(version, String(err instanceof Error && err.message ? err.message : err))
-      );
+      this.options.report(updateFailureMessage(version, causeOf(err)));
       return;
     }
     // Recorded before the reload is offered: declining one leaves this window running the old
     // version with the new one installed, and re-installing it on the next check would put the
-    // same prompt up again.
+    // same prompt up again. A reload prompt that fails is past that point too — the version is
+    // installed either way, so it is named as such rather than re-offered.
     this.acted = version;
-    await this.options.offerReload(version);
+    try {
+      await this.options.offerReload(version);
+    } catch (err) {
+      this.options.report(reloadFailureMessage(version, causeOf(err)));
+    }
   }
 
   // What a published version is compared against: the version installed since this window came

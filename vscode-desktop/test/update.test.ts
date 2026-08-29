@@ -116,21 +116,25 @@ function machine(
       : () => site.origin + (options.manifestPath || '/desktop/latest.json'),
     installedVersion: options.installedVersion || '0.0.7',
     storageDir,
-    confirm: (version) => {
-      run.confirmed.push(version);
-      const answer = consent.shift();
-      return Promise.resolve(answer === undefined ? true : answer);
-    },
+    confirm: options.confirm
+      ? options.confirm
+      : (version) => {
+          run.confirmed.push(version);
+          const answer = consent.shift();
+          return Promise.resolve(answer === undefined ? true : answer);
+        },
     install: options.install
       ? options.install
       : (filePath) => {
           run.installed.push(filePath);
           return Promise.resolve();
         },
-    offerReload: (version) => {
-      run.reloads.push(version);
-      return Promise.resolve();
-    },
+    offerReload: options.offerReload
+      ? options.offerReload
+      : (version) => {
+          run.reloads.push(version);
+          return Promise.resolve();
+        },
     report: (message) => {
       run.reports.push(message);
     },
@@ -444,6 +448,76 @@ test('the window checks on activation and once per gap, until it is disposed', a
     assert.ok(checks >= 3, 'the loop checked ' + checks + ' times');
     assert.strictEqual(site.requests.length, checks, 'the loop went on after dispose()');
     assert.deepStrictEqual(run.sleeps.slice(0, 2), [4242, 4242]);
+  } finally {
+    fs.rmSync(run.storageDir, { recursive: true, force: true });
+    await site.close();
+  }
+});
+
+// The three moves that are not HTTP results — the write onto disk and the two host prompts — can
+// throw, and a throw out of check() would take the loop with it: the window would stop checking
+// for the rest of its life, having told nobody.
+test('a write the filesystem refuses says so, and the next check tries again', async () => {
+  const site = await startSite(SITE);
+  // A storage directory that cannot be created: its parent is a regular file, so mkdir fails
+  // ENOTDIR — the same shape as the EROFS, ENOSPC or EPERM a full disk or a virus scanner
+  // holding the file produces on a multi-megabyte write.
+  const root = storage();
+  fs.writeFileSync(path.join(root, 'blocker'), 'not a directory');
+  const run = machine(site, { storageDir: path.join(root, 'blocker', 'globalStorage') });
+  try {
+    await run.update.check();
+    await run.update.check();
+
+    assert.deepStrictEqual(run.confirmed, ['0.0.9', '0.0.9']);
+    assert.strictEqual(run.reports.length, 2, 'both failures reported');
+    assert.match(run.reports[0], /0\.0\.9/);
+    assert.match(run.reports[0], /ENOTDIR/);
+    assert.deepStrictEqual(run.installed, []);
+    assert.deepStrictEqual(run.reloads, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    await site.close();
+  }
+});
+
+// Before the consent nobody has been asked for anything, so a prompt that fails is a failed check
+// and stays quiet (plan: "A failed check reaches nobody"). What it may not do is end the loop.
+test('a consent prompt that fails is a quiet check and the window goes on checking', async () => {
+  const site = await startSite(SITE);
+  const run = machine(site, {
+    confirm: () => Promise.reject(new Error('no window to prompt in')),
+    intervalMs: 4242,
+  });
+  try {
+    await run.update.check();
+    run.update.start();
+    await until(() => site.requests.length >= 3, 'the loop to check again after the throw');
+    run.update.dispose();
+
+    assert.deepStrictEqual(run.reports, [], 'a failed check reaches nobody');
+    assert.deepStrictEqual(run.installed, []);
+  } finally {
+    fs.rmSync(run.storageDir, { recursive: true, force: true });
+    await site.close();
+  }
+});
+
+// Past the consent, and the install landed: the version IS on disk, so this is not "could not
+// install" and the next check must not put it up again — only the reload went unasked.
+test('a reload prompt that fails says so, and the installed version is not offered again', async () => {
+  const site = await startSite(SITE);
+  const run = machine(site, {
+    offerReload: () => Promise.reject(new Error('the window would not prompt')),
+  });
+  try {
+    await run.update.check();
+    await run.update.check();
+
+    assert.strictEqual(run.installed.length, 1, 'installed once');
+    assert.strictEqual(run.reports.length, 1);
+    assert.match(run.reports[0], /0\.0\.9/);
+    assert.deepStrictEqual(run.confirmed, ['0.0.9'], 'the installed version is not offered again');
   } finally {
     fs.rmSync(run.storageDir, { recursive: true, force: true });
     await site.close();
