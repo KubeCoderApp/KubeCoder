@@ -312,6 +312,9 @@ test('a credential cleared while activation is still reading storage stays clear
 
 // The enrollment flow's fixtures (R35). The request id is what the poll route is keyed by, so
 // the ticket and the route below name the same one.
+// The credential a window is already holding where the flow's job is to REPLACE it.
+const STALE_CREDENTIAL = 'fixture-refused-credential';
+
 const REQUEST_ID = 'Zm9vYmFyYmF6cXV4MTIzNDU2';
 const VERIFICATION_CODE = '418306';
 const PARK_ROUTE = 'POST /clients/enrollments';
@@ -505,6 +508,49 @@ test('a dismissed or blank name enrolls nothing', async () => {
     assert.deepStrictEqual(harness.controller.requests, []);
     assert.deepStrictEqual(harness.host.progresses, []);
     assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+  } finally {
+    await harness.close();
+  }
+});
+
+// Enrolling is offered in EVERY credential state (lib/views.ts), so `refused` is one of the states
+// the button has to rescue — and getting there is more than the store: the panel renders off the
+// published state, and one left at `refused` keeps the first-run surface up over a credential that
+// works, with no stream and no rows, until the window is reloaded.
+test('enrolling a machine whose credential was refused brings the panel back live', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: STALE_CREDENTIAL },
+    inputBoxAnswers: ['macbook'],
+    // What the window starts holding is a credential the controller turns down, so activation's
+    // own fetch is what puts the panel in its refused state.
+    controller: {
+      status: 401,
+      body: { type: 'unauthenticated', title: 'Unauthenticated', status: 401 },
+    },
+    routes: { [PARK_ROUTE]: TICKET, [POLL_ROUTE]: enrollmentPoll('approved', CREDENTIAL) },
+  });
+  try {
+    await waitFor(
+      () => publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY) === 'refused',
+      'the held credential to be refused'
+    );
+    // The one the approval mints is a credential the controller accepts.
+    harness.controller.answer = { status: 200, body: { items: [] } };
+
+    await harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+
+    assert.strictEqual(harness.host.secrets.get(CREDENTIAL_SECRET_KEY), CREDENTIAL);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'ready');
+    // Live, not merely stored: a second connection is dialled and the fleet is re-read under the
+    // credential this machine was just enrolled with.
+    await waitFor(
+      () =>
+        harness.controller.requests.some(
+          (seen) => seen.url === '/environments' && seen.authorization === 'Bearer ' + CREDENTIAL
+        ),
+      'the fleet to be re-read with the enrolled credential'
+    );
+    assert.strictEqual(harness.controller.stream.connections, 2);
   } finally {
     await harness.close();
   }
