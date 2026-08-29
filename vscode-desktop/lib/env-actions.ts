@@ -32,6 +32,12 @@ export type ConfirmedVerb = 'kill' | 'restart' | 'reset' | 'delete';
 // The token a row carries when the Samba folder button is on it.
 export const SAMBA_TOKEN = 'samba';
 
+// The token the create-session sparkle rides on (R16). It is on a RUNNING row and no other: every
+// route in the worker-proxied family runs one gate and answers `409 conflict` at any other status
+// (api/controller-api.md, "Worker-proxied families"), so the button would have nothing to do — the
+// same fact that decides which rows carry a twistie at all (extension.ts).
+export const CREATE_SESSION_TOKEN = 'createSession';
+
 // The four tokens the open pairs ride on: per transport, the arrow that opens the environment in
 // THIS window and the window-with-plus that opens it in a new one. Word characters throughout, so
 // views.ts's `\b` boundaries match a whole token and never a piece of a longer one.
@@ -136,6 +142,9 @@ export function environmentContextValue(env: Environment, open: OpenActions): st
     ...openTokens(env, open),
     ...lifecycleSlot(env.status),
   ];
+  if (env.status === 'running') {
+    tokens.push(CREATE_SESSION_TOKEN);
+  }
   if (sambaHost(env) !== undefined) {
     tokens.push(SAMBA_TOKEN);
   }

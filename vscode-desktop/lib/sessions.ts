@@ -29,8 +29,10 @@
 import type { SessionListResponse, SessionState, SessionMode, SessionView } from '../contracts/contracts';
 import type { ControllerOutcome } from './controller';
 import { failureCause } from './controller';
+import type { Confirmation } from './env-actions';
 import { HARD_BREAK, codeSpan, escapeMarkdown } from './rows';
 import type { RowIcon } from './rows';
+import { SESSION_ROW_CONTEXT } from './views';
 
 // One session under its environment.
 export interface SessionRow {
@@ -170,6 +172,61 @@ export function sessionRows(
     ];
   }
   return sessions.map((session) => ({ kind: 'session', envId, session }) as SessionRow);
+}
+
+// The two tokens a session row's own buttons ride on (R24), matched by `sessionRowWhen` in
+// views.ts the way the environment row's are. A notice row carries neither the kind nor a token,
+// so it offers nothing by construction.
+export const SESSION_ATTACH_TOKEN = 'attach';
+export const SESSION_STOP_TOKEN = 'stopSession';
+
+// What a session row offers. Stop is ungated — `DELETE …/sessions/{name}` is idempotent and
+// removes the session and its slot whatever its liveness, so it is the verb that clears a stopped
+// row too (the bot offers it on every session's detail for the same reason).
+//
+// The arrow is gated three ways, and each gate is a fact the button cannot work without: the tmux
+// attach happens INSIDE the pod this window is attached to (R26), an `interactive` session is the
+// only kind with a tmux to attach at all — the list is unified across both kinds — and a session
+// that is not running has no client to join. `attached` is the resolution P9 landed, which answers
+// for this env alone and for no other row.
+export function sessionContextValue(session: SessionView, attached: boolean): string {
+  const tokens: string[] = [SESSION_ROW_CONTEXT, SESSION_STOP_TOKEN];
+  if (attached && session.mode === 'interactive' && session.state === 'running') {
+    tokens.push(SESSION_ATTACH_TOKEN);
+  }
+  return tokens.join(' ');
+}
+
+// The stop's modal copy, in the same facts the bot's `session_stop_confirm` states
+// (bot/docs/ux/confirmations.md — the semantic reference, not a rendering one). The session is
+// named by its `name` and not its title: the name is the handle the worker allocated and two
+// sessions can carry one title, which is why the bot's own colliding rows fall back to it.
+export function stopSessionConfirmation(session: SessionView): Confirmation {
+  return {
+    message: 'Stop session ' + session.name + '?',
+    detail: 'This removes the session and its slot; it will not be restored.',
+    affirmative: 'Stop',
+  };
+}
+
+// A row in the launch-folder picker (R25/D104). `cwd` is what the start posts; the one entry that
+// carries none is the cwd-less start — the environment's own configured folder.
+export interface LaunchFolderPick {
+  label: string;
+  cwd?: string;
+}
+
+export const CONFIGURED_FOLDER_LABEL = "The environment's configured folder";
+
+// The picker's rows, in the order the controller listed the candidates (config-ordered, primary
+// first — the only order that surface states), with the cwd-less entry last.
+//
+// Each candidate is its own label VERBATIM: the route answers `/work`-relative display paths
+// already, the D087 form the session rows render (api/controller-api.md,
+// `GET /environments/{envId}/sessions/cwds`), so nothing here re-renders one and nothing prefixes
+// it. The bot's picker leaves them alone for the same reason.
+export function launchFolderPicks(cwds: string[]): LaunchFolderPick[] {
+  return [...cwds.map((cwd) => ({ label: cwd, cwd })), { label: CONFIGURED_FOLDER_LABEL }];
 }
 
 export type SessionLoad = (envId: string) => Promise<ControllerOutcome<SessionListResponse>>;

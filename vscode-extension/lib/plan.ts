@@ -316,3 +316,48 @@ export function planOpen(
     takeFocus: false,
   };
 }
+
+// The desktop extension's attach (slice 181, R26/R27) — the third thing that opens a
+// session panel, beside the boot restore and the open-session signal. It is handed a
+// session NAME and resolves everything else off the worker's own list, so the folder a
+// panel attaches in is the one the session runs in rather than one its caller supplied.
+//
+// The checks are planRestore's, minus the two that belong to a restore: no
+// workspace-folder scoping (the operator picked this session, wherever it runs — planOpen's
+// C4 reason) and no ordering, since one name yields at most one panel. What stays is the
+// well-formed check, the running check and the headless exclusion — a headless session has
+// no tmux to attach, ever, so attaching its name would poll for a session that cannot
+// appear and leave a dead panel.
+//
+// The name dedup is deliberately NOT here: openPanel already re-reads the live panels and
+// skips a session that has one, and keeping that the single guard is what leaves the
+// already-open case exactly as it behaves today (slice 181, R28 — focusing that panel is
+// out of scope).
+//
+// takeFocus is TRUE, unlike planOpen's: the press that reaches here is in this window and
+// names this panel, so there is no other work for it to yank focus from.
+export function planAttach(
+  name: unknown,
+  sessions: ReadonlyArray<AsReceived<SessionView>> | null | undefined
+): PanelDescriptor | null {
+  if (typeof name !== 'string' || name.length === 0) {
+    return null;
+  }
+  const list = Array.isArray(sessions) ? sessions : [];
+  for (const session of list) {
+    if (!isWellFormed(session) || session.name !== name) {
+      continue;
+    }
+    if (!isRunning(session) || isHeadless(session)) {
+      return null;
+    }
+    return {
+      name,
+      cwd: session.cwd,
+      shellPath: ATTACH_EXECUTABLE,
+      shellArgs: attachArgs(name),
+      takeFocus: true,
+    };
+  }
+  return null;
+}

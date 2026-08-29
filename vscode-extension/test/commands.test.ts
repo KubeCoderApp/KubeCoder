@@ -24,6 +24,8 @@ import {
   LAUNCH_ID_ENV_VAR,
   KC_EXECUTABLE,
   WORK_ROOT_ENV_VAR,
+  OPEN_SESSION_PANEL_COMMAND,
+  OPEN_SESSION_PANEL_COMMAND_TITLE,
 } from '../lib/commands';
 
 // What the palette-entry assertions read off the manifest. A contributed entry is the
@@ -34,8 +36,16 @@ interface ContributedCommand {
   title: string;
 }
 
+interface ContributedMenuEntry {
+  command: string;
+  when?: string;
+}
+
 interface ExtensionManifest {
-  contributes: { commands: ContributedCommand[] };
+  contributes: {
+    commands: ContributedCommand[];
+    menus?: { commandPalette?: ContributedMenuEntry[] };
+  };
 }
 
 // The manifest is read from the SOURCE tree: the suite runs from the compiled mirror
@@ -297,9 +307,10 @@ test('contributes every project command id and title to the palette', () => {
   assert.strictEqual(build.title, 'KubeCoder: Build Project');
 });
 
-// Every contributed entry is a palette entry under the one prefix the operator types
-// at F1, and nothing here is a task: a `contributes.taskDefinitions` block would mean
-// the surface had drifted onto "Tasks: Run Task", which the R5 ruling excludes.
+// Every contributed entry reads as KubeCoder's under the one prefix the operator types
+// at F1 — the cross-extension entry below included, which is hidden from the palette but
+// still carries it — and nothing here is a task: a `contributes.taskDefinitions` block
+// would mean the surface had drifted onto "Tasks: Run Task", which the R5 ruling excludes.
 test('contributes commands only, never tasks', () => {
   for (const command of manifest.contributes.commands) {
     assert.ok(
@@ -413,4 +424,36 @@ test('contributes the restart command id and title to the palette', () => {
 test('the restart entry is its own command, not the stop one', () => {
   assert.notStrictEqual(RESTART_COMMAND, STOP_COMMAND);
   assert.strictEqual(RESTART_COMMAND, 'kubecoder.restartEnvironment');
+});
+
+// ---------------------------------------------------------------------------
+// The cross-extension attach entry (slice 181, R27). The desktop extension invokes this
+// id and VS Code routes it across the window's two extension hosts, so the id is a
+// contract with a SECOND project — vscode-desktop/test/manifest.test.ts asserts the other
+// half against this same manifest.
+// ---------------------------------------------------------------------------
+
+test('contributes the cross-extension attach id and title', () => {
+  const entry = manifest.contributes.commands.find(
+    (command) => command.command === OPEN_SESSION_PANEL_COMMAND
+  );
+  assert.ok(entry, 'package.json contributes no ' + OPEN_SESSION_PANEL_COMMAND + ' command');
+  assert.strictEqual(entry.title, OPEN_SESSION_PANEL_COMMAND_TITLE);
+});
+
+// It acts on the session its caller names, and F1 hands a command no argument at all — so a
+// palette entry for it could only ever fire on nothing. `when: false` is how the manifest
+// says a contributed command is reachable from its caller alone.
+test('hides the cross-extension attach entry from the palette', () => {
+  const palette = (manifest.contributes.menus || {}).commandPalette || [];
+  assert.deepStrictEqual(palette, [{ command: OPEN_SESSION_PANEL_COMMAND, when: 'false' }]);
+});
+
+// Every other entry IS a palette entry: hiding one is what this manifest does for the one
+// command that takes an argument, and nothing else may quietly join it.
+test('hides nothing but the cross-extension attach entry', () => {
+  const hidden = ((manifest.contributes.menus || {}).commandPalette || [])
+    .filter((entry) => entry.when === 'false')
+    .map((entry) => entry.command);
+  assert.deepStrictEqual(hidden, [OPEN_SESSION_PANEL_COMMAND]);
 });

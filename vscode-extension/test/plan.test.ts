@@ -5,6 +5,7 @@ import type { AsReceived, PanelDescriptor } from '../lib/plan';
 import {
   planRestore,
   planOpen,
+  planAttach,
   folderOwns,
   isHeadless,
   acceptsSignal,
@@ -596,4 +597,63 @@ test('isOwnLaunch ignores the window id the frame carries', () => {
   // And planOpen still decides that same frame the way it decides every other, so a
   // window holding no such id opens a panel on it exactly as it does today.
   assert.strictEqual(openedPanel(planOpen({ ...base, windowId: 'win-a' }, [], 'win-a')).name, 'claude');
+});
+
+// planAttach — the desktop extension's attach (slice 181, R26/R27). It resolves a NAME
+// against the worker's own list and answers the panel that attaches it, or null.
+
+// The cwd on the descriptor is the SESSION's, off the list — never one the caller could
+// have supplied, because the caller supplies nothing but a name.
+test('planAttach attaches the named session in the folder the list records', () => {
+  const panel = openedPanel(
+    planAttach('claude-2', [session(), session({ name: 'claude-2', cwd: '/work/other' })])
+  );
+  assert.deepStrictEqual(panel, {
+    name: 'claude-2',
+    cwd: '/work/other',
+    shellPath: 'kc',
+    shellArgs: ['session', 'attach', 'claude-2'],
+    takeFocus: true,
+  });
+});
+
+// A folder outside every workspace folder is attached exactly as one inside is: there is no
+// scoping on this path, for planOpen's C4 reason — the operator picked this session.
+test('planAttach applies no workspace-folder scoping', () => {
+  assert.strictEqual(openedPanel(planAttach('claude', [session({ cwd: '/elsewhere' })])).cwd, '/elsewhere');
+});
+
+// The three the restore filters on, one at a time: a headless session has no tmux to
+// attach, a stopped one has nothing running, and a malformed entry names no folder.
+test('planAttach refuses a session that cannot be attached', () => {
+  assert.strictEqual(planAttach('claude', [headless()]), null);
+  assert.strictEqual(planAttach('claude', [session({ state: 'exited' })]), null);
+  assert.strictEqual(planAttach('claude', [session({ cwd: '' })]), null);
+  assert.strictEqual(planAttach('claude', [session({ name: '' })]), null);
+});
+
+// A name the list does not carry is nothing to attach — the session ended between the row
+// being drawn and the button being pressed, which is exactly the race the read here exists
+// to lose safely.
+test('planAttach refuses a name the list does not carry', () => {
+  assert.strictEqual(planAttach('claude-9', [session()]), null);
+  assert.strictEqual(planAttach('claude', []), null);
+  assert.strictEqual(planAttach('claude', undefined), null);
+  assert.strictEqual(planAttach('claude', null), null);
+});
+
+// The argument crosses a command boundary, so it is whatever the caller passed: a name that
+// is not a usable string attaches nothing rather than reaching `kc` as one.
+test('planAttach refuses an unusable name', () => {
+  assert.strictEqual(planAttach('', [session({ name: '' })]), null);
+  assert.strictEqual(planAttach(undefined, [session()]), null);
+  assert.strictEqual(planAttach(42, [session()]), null);
+  assert.strictEqual(planAttach({ name: 'claude' }, [session()]), null);
+});
+
+// The dedup is deliberately NOT here: openPanel re-reads the live panels and skips a session
+// that already has one, and keeping that the single guard is what leaves the already-open
+// case as it behaves today (slice 181, R28).
+test('planAttach does not dedupe against open panels', () => {
+  assert.strictEqual(openedPanel(planAttach('claude', [session()])).name, 'claude');
 });

@@ -532,6 +532,110 @@ test('an open-session signal opens here, is routed away, or dedupes', async () =
 });
 
 // ---------------------------------------------------------------------------
+// The cross-extension attach (slice 181, R26/R27). The desktop extension invokes
+// `kubecoder.openSessionPanel` and VS Code routes it across the window's two extension
+// hosts; what this file asserts is this side of that call.
+// ---------------------------------------------------------------------------
+
+const ATTACH_COMMAND = 'kubecoder.openSessionPanel';
+
+// The caller names a session and nothing else: the folder the panel attaches in is read off
+// the worker's own list here, so it is the session's own cwd even where the window holds no
+// folder that owns it.
+test('the attach command opens the named session in its own folder', async () => {
+  const sessions = {
+    status: 200,
+    body: {
+      sessions: [runningSession('claude', '/work/repo'), runningSession('claude-2', '/elsewhere')],
+    },
+  };
+  // A folder set that owns neither session: this path applies no scoping.
+  const workspaceFolders = [{ name: 'repo', uri: { fsPath: '/work/other' } }];
+  await withHarness({ sessions, workspaceFolders }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.worker.sessionReads === 1);
+
+    await harness.host.runCommand(ATTACH_COMMAND, 'claude-2');
+
+    // The read behind the press is its own, on top of activation's restore.
+    assert.strictEqual(harness.worker.sessionReads, 2);
+    assert.strictEqual(harness.host.liveTerminals.length, 1);
+    const [panel] = harness.host.liveTerminals;
+    assert.strictEqual(panelEnv(panel).KUBECODER_VSCODE_SESSION_NAME, 'claude-2');
+    assert.strictEqual(panel.creationOptions.shellPath, 'kc');
+    assert.deepStrictEqual(panel.creationOptions.shellArgs, ['session', 'attach', 'claude-2']);
+    assert.strictEqual(panel.creationOptions.cwd, '/elsewhere');
+    assert.strictEqual(panel.creationOptions.isTransient, true);
+    // show(!takeFocus): the press is in this window and names this panel, so it takes focus.
+    assert.deepStrictEqual(panel.shown, [false]);
+  });
+});
+
+// A session that already has a panel is openPanel's own guard, unchanged — one path opens a
+// session panel and one guard skips it. Focusing the standing panel is out of scope (R28).
+test('the attach command opens no second panel for a session that has one', async () => {
+  const sessions = { status: 200, body: { sessions: [runningSession('claude', '/work/repo')] } };
+  await withHarness({ sessions }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.host.liveTerminals.length === 1);
+
+    await harness.host.runCommand(ATTACH_COMMAND, 'claude');
+
+    assert.strictEqual(harness.host.liveTerminals.length, 1);
+    assert.strictEqual(
+      harness.host.logMatching('skipping already-open session panel claude').length,
+      1
+    );
+  });
+});
+
+// Everything the attach cannot open: a headless session (no tmux to attach, ever), one that
+// is not running, a name the list does not carry — the session ended between the row being
+// drawn and the button being pressed — and an argument that is not a name at all. Each opens
+// nothing and says so in this extension's own channel; none reaches the operator.
+test('the attach command opens nothing it cannot attach', async () => {
+  const sessions = {
+    status: 200,
+    body: {
+      sessions: [
+        { name: 'programmatic', cwd: '/work/repo', state: 'running', mode: 'headless' },
+        { name: 'gone', cwd: '/work/repo', state: 'exited', mode: 'interactive' },
+      ],
+    },
+  };
+  await withHarness({ sessions }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.worker.sessionReads === 1);
+
+    for (const name of ['programmatic', 'gone', 'claude-9', '', undefined]) {
+      await harness.host.runCommand(ATTACH_COMMAND, name);
+    }
+
+    assert.strictEqual(harness.host.liveTerminals.length, 0);
+    assert.strictEqual(harness.host.notifications.length, 0);
+    assert.strictEqual(
+      harness.host.logMatching('to attach').length,
+      5,
+      'every refusal is named in the output channel'
+    );
+  });
+});
+
+// The localhost read settles [] on every failure mode and never rejects, so a worker that
+// cannot answer leaves the press opening nothing rather than surfacing an unhandled
+// rejection out of a command the other extension host is awaiting.
+test('the attach command survives a worker that will not answer', async () => {
+  await withHarness({ sessions: { status: 500, body: {} } }, async (harness) => {
+    await harness.activate();
+    await waitFor(() => harness.worker.sessionReads === 1);
+
+    await harness.host.runCommand(ATTACH_COMMAND, 'claude');
+
+    assert.strictEqual(harness.host.liveTerminals.length, 0);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The warning surface, driven by the pushed environment state (slice 120, 164)
 // ---------------------------------------------------------------------------
 

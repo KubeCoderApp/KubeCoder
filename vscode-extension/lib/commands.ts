@@ -228,6 +228,18 @@ export function restartCommandConfirmed(choice: string | undefined): boolean {
   return choice === RESTART_BUTTON;
 }
 
+// The one command the DESKTOP extension invokes here (slice 181, R27). Both extensions run
+// in the same window and a window has ONE command registry across its two extension hosts,
+// so a `kubecoder.` id registered in the pod is reachable from a `ui` extension by
+// `executeCommand` and VS Code routes the call across the hosts.
+//
+// It takes the session's NAME and nothing else: the cwd the panel attaches in is resolved
+// here, off the worker's own localhost list, so a caller cannot ask for a panel in a folder
+// the session does not run in. It is contributed in package.json under this title and hidden
+// from the palette there, because a command that needs an argument has none at F1.
+export const OPEN_SESSION_PANEL_COMMAND = 'kubecoder.openSessionPanel';
+export const OPEN_SESSION_PANEL_COMMAND_TITLE = 'KubeCoder: Open Session Panel';
+
 // The built-in `shell` task type, never a contributed one: no `taskDefinitions` block is
 // contributed and no TaskProvider is registered, so these tasks exist for the duration of
 // a run and nothing appears under "Tasks: Run Task".

@@ -10,12 +10,15 @@ import {
   failureCause,
   listEnvironments,
   listRecentRepos,
+  listSessionCwds,
   listSessions,
   readCapacity,
   readControllerConfig,
   readSshOpenLink,
   readTunnelOpenLink,
   searchRepos,
+  startSession,
+  stopSession,
 } from '../lib/controller';
 import type { SseFrame } from '../lib/sse';
 
@@ -200,6 +203,109 @@ test('the session list is a GET under the environment it belongs to', async () =
     assert.strictEqual(seen.method, 'GET');
     assert.strictEqual(seen.url, '/environments/pvginkel-kubecoder-90d8b7/sessions');
     assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+  } finally {
+    await server.close();
+  }
+});
+
+// The launch-cwd candidates the create-session picker is built from (D104).
+test('the launch-cwd read is a GET on the environment candidates', async () => {
+  const seen: SeenRequest = {};
+  const cwds = { cwds: ['DesignAssistant', 'DesignAssistant/docs'] };
+  const server = await scriptedServer(200, cwds, seen);
+  try {
+    const outcome = await listSessionCwds(configFor(server.port), 'env-a');
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, cwds);
+    assert.strictEqual(seen.method, 'GET');
+    assert.strictEqual(seen.url, '/environments/env-a/sessions/cwds');
+    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+  } finally {
+    await server.close();
+  }
+});
+
+// The start's body is OPTIONAL, and its ABSENCE is the contract's own cwd-less start — the worker
+// launches in the environment's configured cwd. An unchosen folder therefore writes no body at
+// all, not `{}` and not `{"cwd": null}`, either of which would be a different request.
+test('a session start with no folder writes no body at all', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(200, { name: 'claude-2', state: 'running', sessionId: '' }, seen);
+  try {
+    const outcome = await startSession(configFor(server.port), 'env-a', undefined);
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, {
+      name: 'claude-2',
+      state: 'running',
+      sessionId: '',
+    });
+    assert.strictEqual(seen.method, 'POST');
+    assert.strictEqual(seen.url, '/environments/env-a/sessions');
+    assert.strictEqual(seen.payload, undefined);
+    assert.strictEqual(seen.contentType, undefined);
+  } finally {
+    await server.close();
+  }
+});
+
+// A chosen folder crosses verbatim: the controller forwards it for the worker to resolve through
+// its single rule (D091), so nothing here rewrites one.
+test('a chosen folder is posted as the start body', async () => {
+  const seen: SeenRequest = {};
+  const server = await scriptedServer(200, { name: 'claude-2', state: 'running', sessionId: '' }, seen);
+  try {
+    await startSession(configFor(server.port), 'env-a', 'DesignAssistant/docs');
+
+    assert.strictEqual(seen.payload, JSON.stringify({ cwd: 'DesignAssistant/docs' }));
+    assert.strictEqual(seen.contentType, 'application/json');
+  } finally {
+    await server.close();
+  }
+});
+
+// The end of a session answers `204` with NO body. A body-decoding route would read that as an
+// undecodable answer, so the decoder is what tells the two apart.
+test('a session stop is a DELETE whose empty 204 is the answer', async () => {
+  const seen: SeenRequest = {};
+  const server = await startServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      seen.method = req.method;
+      seen.url = req.url;
+      seen.authorization = req.headers.authorization;
+      res.writeHead(204);
+      res.end();
+    });
+  });
+  try {
+    const outcome = await stopSession(configFor(server.port), 'env-a', 'claude-2');
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.strictEqual(seen.method, 'DELETE');
+    assert.strictEqual(seen.url, '/environments/env-a/sessions/claude-2');
+    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+  } finally {
+    await server.close();
+  }
+});
+
+// Everything that is not a 2xx decodes as any other route's answer does, so a caller reads the
+// stop's refusal off the same slug it reads every other one off.
+test('a refused session stop carries the controller problem document', async () => {
+  const seen: SeenRequest = {};
+  const problem: Problem = {
+    type: 'conflict',
+    title: 'Environment is not running',
+    status: 409,
+  };
+  const server = await scriptedServer(409, problem, seen);
+  try {
+    const outcome = await stopSession(configFor(server.port), 'env-a', 'claude-2');
+
+    assert.strictEqual(outcome.outcome, 'problem');
+    assert.strictEqual(outcome.outcome === 'problem' && outcome.type, 'conflict');
   } finally {
     await server.close();
   }

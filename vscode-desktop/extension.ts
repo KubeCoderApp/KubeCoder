@@ -1,14 +1,17 @@
 import * as vscode from 'vscode';
 import {
+  ATTACH_SESSION_COMMAND_ID,
   CAPACITY_VIEW_ID,
   CLEAR_CREDENTIAL_COMMAND_ID,
   CONFIG_SECTION,
   CONTROLLER_URL_SETTING,
   CREATE_ENVIRONMENT_COMMAND_ID,
+  CREATE_SESSION_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
   DELETE_ENVIRONMENT_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
+  IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
   NOTICE_ROW_CONTEXT,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
@@ -20,11 +23,11 @@ import {
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
-  SESSION_ROW_CONTEXT,
   SHOW_SSH_ACTIONS_SETTING,
   SHOW_TUNNEL_ACTIONS_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
+  STOP_SESSION_COMMAND_ID,
 } from './lib/views';
 import {
   credentialState,
@@ -43,6 +46,7 @@ import {
   killEnvironment,
   listEnvironments,
   listRecentRepos,
+  listSessionCwds,
   listSessions,
   readCapacity,
   readControllerConfig,
@@ -54,8 +58,10 @@ import {
   restartEnvironment,
   searchRepos,
   startEnvironment,
+  startSession,
   startTunnel,
   stopEnvironment,
+  stopSession,
 } from './lib/controller';
 import type {
   ControllerConfig,
@@ -76,7 +82,12 @@ import {
   lifecycleSlot,
   sambaUri,
 } from './lib/env-actions';
-import type { ConfirmedVerb, LifecycleVerb, OpenActions } from './lib/env-actions';
+import type {
+  Confirmation,
+  ConfirmedVerb,
+  LifecycleVerb,
+  OpenActions,
+} from './lib/env-actions';
 import {
   REMOTE_URI_SCHEME,
   remoteTarget,
@@ -94,11 +105,14 @@ import type { RepoCatalog, RepoPick } from './lib/create';
 import {
   SessionStore,
   displayCwd,
+  launchFolderPicks,
+  sessionContextValue,
   sessionIcon,
   sessionRowId,
   sessionTooltip,
+  stopSessionConfirmation,
 } from './lib/sessions';
-import type { EnvChild, SessionLoad } from './lib/sessions';
+import type { EnvChild, LaunchFolderPick, SessionLoad, SessionRow } from './lib/sessions';
 import type { RowIcon } from './lib/rows';
 import { FleetSession } from './lib/stream';
 import type { ConnectionState } from './lib/stream';
@@ -142,7 +156,12 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     // Which open buttons a row may carry, as the settings and this window's attachment stand at
     // the moment it is rendered (R17-R19, R22). Neither is on the snapshot, so neither can be
     // computed from the element the host hands back.
-    private readonly openActions: (env: Environment) => OpenActions
+    private readonly openActions: (env: Environment) => OpenActions,
+    // Whether THIS window is attached to an environment (R15/R22's one resolution). It is what
+    // decides whether that environment's session rows offer the attach arrow (R26), and it is not
+    // on the snapshot either — it settles once, and the resolution re-renders the tree when it
+    // does.
+    private readonly attachedTo: (envId: string) => boolean
   ) {
     this.sessions = new SessionStore(load, { changed: () => this.changed.fire() });
     this.fleet = new FleetStore((change) => this.fold(change));
@@ -166,7 +185,10 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   }
 
   getTreeItem(node: FleetNode): vscode.TreeItem {
-    return isEnvironment(node) ? this.environmentItem(node) : childItem(node);
+    if (isEnvironment(node)) {
+      return this.environmentItem(node);
+    }
+    return childItem(node, node.kind === 'session' && this.attachedTo(node.envId));
   }
 
   // The host's own collapse. A cached list lives exactly as long as the row is open, so opening
@@ -181,6 +203,15 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   // hidden, and coming back is a read.
   setVisible(visible: boolean): void {
     this.sessions.setVisible(visible);
+  }
+
+  // One environment's list, dropped and re-rendered. Nothing on the wire announces a session
+  // (lib/sessions.ts), so a session this window just started or stopped would otherwise sit
+  // wrong on the row until the revalidation interval came round — this is what makes the row
+  // the operator just acted on redraw at once.
+  forgetSessions(envId: string): void {
+    this.sessions.forget(envId);
+    this.changed.fire();
   }
 
   dispose(): void {
@@ -236,8 +267,9 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
 }
 
 // One session under its environment, or the notice an expanded environment shows in place of a
-// list it has none of or could not read.
-function childItem(child: EnvChild): vscode.TreeItem {
+// list it has none of or could not read. `attachable` says whether this window is attached to the
+// environment the row belongs to, which is the only one whose sessions can be attached (R26).
+function childItem(child: EnvChild, attachable: boolean): vscode.TreeItem {
   if (child.kind === 'notice') {
     const item = new vscode.TreeItem(child.label);
     item.id = child.id;
@@ -250,7 +282,8 @@ function childItem(child: EnvChild): vscode.TreeItem {
   const session = child.session;
   const item = new vscode.TreeItem(session.title);
   item.id = sessionRowId(child.envId, session.name);
-  item.contextValue = SESSION_ROW_CONTEXT;
+  // The row's own two buttons (R24), and the kind marker that keeps its environment's off it.
+  item.contextValue = sessionContextValue(session, attachable);
   // The folder in the TUI's display form (D087): relative under `/work`, absolute outside it.
   item.description = displayCwd(session.cwd);
   item.iconPath = themeIcon(sessionIcon(session));
@@ -827,17 +860,34 @@ function cancellableSleep(delayMs: number, token: vscode.CancellationToken): Pro
   });
 }
 
-// A destructive verb's modal gate. The dialog draws its own Cancel, so the affirmative below is
-// the one label the extension authors and the one answer that means yes — a dismissed dialog
-// answers undefined and does nothing.
-async function confirmVerb(verb: ConfirmedVerb, label: string): Promise<boolean> {
-  const copy = confirmation(verb, label);
+// A modal gate, over copy that says what the verb costs. The dialog draws its own Cancel, so the
+// copy's affirmative is the one label the extension authors and the one answer that means yes — a
+// dismissed dialog answers undefined and does nothing.
+async function confirm(copy: Confirmation): Promise<boolean> {
   const answer = await vscode.window.showWarningMessage(
     copy.message,
     { modal: true, detail: copy.detail },
     copy.affirmative
   );
   return answer === copy.affirmative;
+}
+
+function confirmVerb(verb: ConfirmedVerb, label: string): Promise<boolean> {
+  return confirm(confirmation(verb, label));
+}
+
+// The environment as the fleet holds it now, or nothing — with the operator told which, since a
+// row they pressed that is gone is an answer, not a silence. Every row verb re-reads its
+// environment through here: the element the host hands a command is the row as it was RENDERED,
+// and a `state` frame replaces that object outright.
+function resolveEnvironment(fleet: FleetStore, node: Environment): Environment | undefined {
+  const env = fleet.environment(node.envId);
+  if (env === undefined) {
+    vscode.window.showErrorMessage(
+      'KubeCoder: ' + displayName(node) + ' is no longer in the fleet.'
+    );
+  }
+  return env;
 }
 
 // The environment row's verbs (R16), each one press: resolve the row against the fleet as it
@@ -1062,16 +1112,8 @@ class EnvironmentVerbs {
     }
   }
 
-  // The environment as the fleet holds it now, or nothing — with the operator told which, since a
-  // row they pressed that is gone is an answer, not a silence.
   private resolve(node: Environment): Environment | undefined {
-    const env = this.fleet.environment(node.envId);
-    if (env === undefined) {
-      vscode.window.showErrorMessage(
-        'KubeCoder: ' + displayName(node) + ' is no longer in the fleet.'
-      );
-    }
-    return env;
+    return resolveEnvironment(this.fleet, node);
   }
 
   private report(env: Environment, verb: string, outcome: ControllerOutcome<Environment>): void {
@@ -1081,6 +1123,144 @@ class EnvironmentVerbs {
     vscode.window.showErrorMessage(
       'KubeCoder: could not ' + verb + ' ' + displayName(env) + ' — ' + failureCause(outcome)
     );
+  }
+}
+
+// The launch-folder picker (R25/D104). A plain QuickPick over the candidates the controller
+// listed, in the order it listed them, plus the entry that launches where the environment is
+// configured to. Every label is a candidate verbatim — the route answers the `/work`-relative
+// display form the session rows already render, so nothing here prefixes or re-renders one.
+//
+// A dismissed picker resolves undefined and starts nothing, which is what tells it apart from the
+// pick that carries no `cwd`.
+function pickLaunchFolder(
+  env: Environment,
+  cwds: string[]
+): Thenable<LaunchFolderPick | undefined> {
+  return vscode.window.showQuickPick(launchFolderPicks(cwds), {
+    title: 'Start a session in ' + displayName(env),
+    placeHolder: 'Pick the folder to launch in',
+  });
+}
+
+// The session verbs (R24-R27). Two are controller calls in the environment verbs' own shape —
+// gate, confirm where the verb costs something, call, report a refusal to the operator who
+// pressed it (R31 leaves that feedback in place) — and the third leaves this extension entirely.
+//
+// Every call that lands FORGETS that environment's session list. Nothing on the wire announces a
+// session (lib/sessions.ts), so the row the operator just acted on would otherwise stand as it was
+// until the revalidation interval came round; forgetting it is what makes it redraw at once. A
+// refused call forgets it too: the answer names what the controller decided, not what the worker
+// had already done, so the row is re-read rather than reasoned about.
+class SessionVerbs {
+  constructor(
+    private readonly access: ControllerAccess,
+    private readonly tree: FleetTree
+  ) {}
+
+  // The sparkle on an environment row: choose the launch folder, then start.
+  async create(node: Environment): Promise<void> {
+    const env = resolveEnvironment(this.tree.fleet, node);
+    if (env === undefined) {
+      return;
+    }
+    // The row carries this button only while the environment is running, and the two routes below
+    // are both in the worker-proxied family — so a press the state has outrun is refused here
+    // rather than twice by the controller.
+    if (env.status !== 'running') {
+      vscode.window.showErrorMessage(
+        'KubeCoder: ' + displayName(env) + ' is ' + env.status + ' now — sessions are no longer' +
+          ' offered on it.'
+      );
+      return;
+    }
+
+    const candidates = await this.access.call((config) => listSessionCwds(config, env.envId));
+    if (candidates.outcome !== 'ok') {
+      // The candidate read and the start sit behind the same gate, so a refusal here is one the
+      // start would meet too: reporting it and stopping says more than launching in a folder the
+      // operator was never offered.
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not start a session in ' +
+          displayName(env) +
+          ' — ' +
+          failureCause(candidates)
+      );
+      return;
+    }
+
+    // With no candidates there is nothing to choose between, so the start goes straight through in
+    // the environment's configured folder — the bot's own rule, and what keeps an empty picker
+    // from being a dead end.
+    let cwd: string | undefined;
+    const cwds = candidates.body.cwds || [];
+    if (cwds.length > 0) {
+      const picked = await pickLaunchFolder(env, cwds);
+      if (picked === undefined) {
+        return;
+      }
+      cwd = picked.cwd;
+    }
+
+    const outcome = await this.access.call((config) => startSession(config, env.envId, cwd));
+    this.tree.forgetSessions(env.envId);
+    if (outcome.outcome !== 'ok') {
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not start a session in ' +
+          displayName(env) +
+          ' — ' +
+          failureCause(outcome)
+      );
+    }
+  }
+
+  // The session row's stop. It is offered whatever the session's liveness: the route removes the
+  // session and its slot either way, which is what clears a stopped row too.
+  async stop(node: SessionRow): Promise<void> {
+    const session = node.session;
+    if (!(await confirm(stopSessionConfirmation(session)))) {
+      return;
+    }
+    const outcome = await this.access.call((config) =>
+      stopSession(config, node.envId, session.name)
+    );
+    this.tree.forgetSessions(node.envId);
+    // A stop answered `not-found` did what was asked: the session was already gone. Every other
+    // refusal is the controller's own and is relayed — including the `409 conflict` an environment
+    // that has left `running` answers with, which is what stands in for a re-check here.
+    if (outcome.outcome === 'problem' && outcome.type === 'not-found') {
+      return;
+    }
+    if (outcome.outcome !== 'ok') {
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not stop session ' + session.name + ' — ' + failureCause(outcome)
+      );
+    }
+  }
+
+  // The attach (R26/R27): a command the IN-POD extension contributes, which VS Code routes across
+  // the window's two extension hosts. Nothing about the tmux session is decided here — this names
+  // the session and the pod resolves the folder off the worker's own list.
+  //
+  // The arrow is on the row only where this window is attached to that environment, and that
+  // resolution never moves once it has settled, so there is no second gate. What can fail is the
+  // routing itself: a window whose pod runs a build of the in-pod extension without this command
+  // rejects, and that belongs to the operator who pressed it rather than to an unhandled
+  // rejection.
+  async attach(node: SessionRow): Promise<void> {
+    try {
+      await vscode.commands.executeCommand(
+        IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
+        node.session.name
+      );
+    } catch (err) {
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not attach session ' +
+          node.session.name +
+          ' — ' +
+          String(err instanceof Error && err.message ? err.message : err)
+      );
+    }
   }
 }
 
@@ -1119,7 +1299,8 @@ export function activate(context: vscode.ExtensionContext): void {
     (environment) => ({
       ...openSettings(),
       attachedOver: attached.transportFor(environment.envId),
-    })
+    }),
+    (envId) => attached.transportFor(envId) !== undefined
   );
 
   // `session` is initialized further down and this hook only ever runs later: the SecretStorage
@@ -1170,9 +1351,10 @@ export function activate(context: vscode.ExtensionContext): void {
     treeDataProvider: capacity,
   });
 
-  // The row's own verbs. They act on the environment the pressed row addresses, so none of them
-  // is reachable from the palette — the manifest hides each with a `when: false` entry.
+  // The rows' own verbs. They act on the row that addresses them, so none of them is reachable
+  // from the palette — the manifest hides each with a `when: false` entry.
   const verbs = new EnvironmentVerbs(access, tree.fleet);
+  const sessionVerbs = new SessionVerbs(access, tree);
 
   context.subscriptions.push(
     environments,
@@ -1242,6 +1424,15 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand(RENAME_ENVIRONMENT_COMMAND_ID, (node: Environment) =>
       verbs.rename(node)
+    ),
+    vscode.commands.registerCommand(CREATE_SESSION_COMMAND_ID, (node: Environment) =>
+      sessionVerbs.create(node)
+    ),
+    vscode.commands.registerCommand(ATTACH_SESSION_COMMAND_ID, (node: SessionRow) =>
+      sessionVerbs.attach(node)
+    ),
+    vscode.commands.registerCommand(STOP_SESSION_COMMAND_ID, (node: SessionRow) =>
+      sessionVerbs.stop(node)
     ),
     tree,
     capacity,

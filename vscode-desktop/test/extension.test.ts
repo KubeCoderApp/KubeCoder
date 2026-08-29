@@ -2,20 +2,23 @@ import { test } from 'node:test';
 import type * as vscode from 'vscode';
 import * as assert from 'node:assert';
 import { settle, startHarness, waitFor } from './support/harness';
-import type { FakeRoute, Harness } from './support/harness';
+import type { FakeAnswer, FakeRoute, Harness } from './support/harness';
 import { decorationFor, markdownTooltip, publishedContext } from './support/fake-vscode';
 import type { FakeTreeItem, RecordedQuickPick } from './support/fake-vscode';
 import {
   CAPACITY_VIEW_ID,
+  ATTACH_SESSION_COMMAND_ID,
   CLEAR_CREDENTIAL_COMMAND_ID,
   CONFIG_SECTION,
   CONTROLLER_URL_SETTING,
   CREATE_ENVIRONMENT_COMMAND_ID,
+  CREATE_SESSION_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
   DELETE_ENVIRONMENT_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
   ENVIRONMENT_ROW_CONTEXT,
+  IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
   NOTICE_ROW_CONTEXT,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
@@ -30,14 +33,21 @@ import {
   SESSION_ROW_CONTEXT,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
+  STOP_SESSION_COMMAND_ID,
 } from '../lib/views';
 import { CREDENTIAL_SECRET_KEY } from '../lib/credential';
 import {
+  CREATE_SESSION_TOKEN,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
   TUNNEL_OPEN_TOKEN,
 } from '../lib/env-actions';
+import {
+  CONFIGURED_FOLDER_LABEL,
+  SESSION_ATTACH_TOKEN,
+  SESSION_STOP_TOKEN,
+} from '../lib/sessions';
 import { ENV_ROW_SCHEME } from '../lib/env-row';
 import type { Environment } from '../contracts/contracts';
 
@@ -86,6 +96,9 @@ test('activation registers every contributed command', async () => {
         RESET_ENVIRONMENT_COMMAND_ID,
         DELETE_ENVIRONMENT_COMMAND_ID,
         RENAME_ENVIRONMENT_COMMAND_ID,
+        CREATE_SESSION_COMMAND_ID,
+        ATTACH_SESSION_COMMAND_ID,
+        STOP_SESSION_COMMAND_ID,
       ]
     );
   } finally {
@@ -109,7 +122,7 @@ test('every registration is disposed with the extension context', async () => {
       harness.host.commands.map((entry) => entry.disposals),
       harness.host.commands.map(() => 1)
     );
-    assert.strictEqual(harness.host.commands.length, 16);
+    assert.strictEqual(harness.host.commands.length, 19);
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
       [1]
@@ -1434,13 +1447,15 @@ test('an environment row addresses its verbs and its children do not', async () 
   const harness = await fleetHarness([shareable()]);
   try {
     const [row] = await items(harness);
-    assert.strictEqual(row.contextValue, ENVIRONMENT_ROW_CONTEXT + ' stop samba');
+    assert.strictEqual(row.contextValue, ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' samba');
 
     harness.controller.routes.set(SESSIONS_PATH, { status: 200, body: TWO_SESSIONS });
     const children = await childItems(harness, environmentRow(harness, 'env-a'));
     assert.strictEqual(children.length, 2);
+    // Each child leads with its own kind marker and carries its own verbs behind it. This window
+    // is attached to nothing, so neither offers the arrow.
     for (const child of children) {
-      assert.strictEqual(child.contextValue, SESSION_ROW_CONTEXT);
+      assert.strictEqual(child.contextValue, SESSION_ROW_CONTEXT + ' ' + SESSION_STOP_TOKEN);
     }
 
     // A notice — the row an environment with no sessions shows — carries its own kind too.
@@ -2018,7 +2033,8 @@ test('the open pairs ride the deployment capability, fleet-wide', async () => {
         ENVIRONMENT_ROW_CONTEXT +
           ' ' +
           [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
-          ' stop'
+          ' stop ' +
+          CREATE_SESSION_TOKEN
       );
     }
   } finally {
@@ -2036,20 +2052,20 @@ test('the two settings gate the pairs and an edit re-renders the rows', async ()
     const [initial] = await items(harness);
     assert.strictEqual(
       initial.contextValue,
-      ENVIRONMENT_ROW_CONTEXT + ' ' + SSH_OPEN_TOKEN + ' ' + SSH_OPEN_NEW_TOKEN + ' stop'
+      ENVIRONMENT_ROW_CONTEXT + ' ' + SSH_OPEN_TOKEN + ' ' + SSH_OPEN_NEW_TOKEN + ' stop ' + CREATE_SESSION_TOKEN
     );
 
     const renders = renderCount(harness);
     harness.host.changeSetting('kubecoderDesktop.showSshActions', false);
     assert.strictEqual(renders(), 1, 'an edited setting did not re-render the view');
     const [none] = await items(harness);
-    assert.strictEqual(none.contextValue, ENVIRONMENT_ROW_CONTEXT + ' stop');
+    assert.strictEqual(none.contextValue, ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN);
 
     harness.host.changeSetting('kubecoderDesktop.showTunnelActions', true);
     const [tunnelOnly] = await items(harness);
     assert.strictEqual(
       tunnelOnly.contextValue,
-      ENVIRONMENT_ROW_CONTEXT + ' ' + TUNNEL_OPEN_TOKEN + ' ' + TUNNEL_OPEN_NEW_TOKEN + ' stop'
+      ENVIRONMENT_ROW_CONTEXT + ' ' + TUNNEL_OPEN_TOKEN + ' ' + TUNNEL_OPEN_NEW_TOKEN + ' stop ' + CREATE_SESSION_TOKEN
     );
   } finally {
     await harness.close();
@@ -2095,14 +2111,16 @@ test('an ssh window marks the environment its authority names and drops that arr
       ENVIRONMENT_ROW_CONTEXT +
         ' ' +
         [SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
-        ' stop'
+        ' stop ' +
+        CREATE_SESSION_TOKEN
     );
     assert.strictEqual(
       otherRow && otherRow.contextValue,
       ENVIRONMENT_ROW_CONTEXT +
         ' ' +
         [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
-        ' stop'
+        ' stop ' +
+        CREATE_SESSION_TOKEN
     );
   } finally {
     await harness.close();
@@ -2131,7 +2149,8 @@ test('resolving the attachment re-renders the view', async () => {
       ENVIRONMENT_ROW_CONTEXT +
         ' ' +
         [SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
-        ' stop'
+        ' stop ' +
+        CREATE_SESSION_TOKEN
     );
   } finally {
     await harness.close();
@@ -2200,7 +2219,8 @@ test('a tunnel window resolves through the open redirect, probing once per env',
       ENVIRONMENT_ROW_CONTEXT +
         ' ' +
         [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
-        ' stop'
+        ' stop ' +
+        CREATE_SESSION_TOKEN
     );
   } finally {
     await harness.close();
@@ -2260,7 +2280,8 @@ test('a window with no folder and an unmatched authority mark nothing', async ()
       ENVIRONMENT_ROW_CONTEXT +
         ' ' +
         [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
-        ' stop'
+        ' stop ' +
+        CREATE_SESSION_TOKEN
     );
   } finally {
     await elsewhere.close();
@@ -2479,6 +2500,375 @@ test('the ssh pair never starts a tunnel', async () => {
     assert.deepStrictEqual(harness.host.openedFolders, [
       { uri: 'vscode-remote://ssh-remote+ubuntu@env-a.home/work/proj', forceNewWindow: false },
     ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The session verbs (R24-R27)
+// ---------------------------------------------------------------------------------------------
+
+const CWDS_PATH = SESSIONS_PATH + '/cwds';
+const CWDS = { cwds: ['DesignAssistant', 'DesignAssistant/docs'] };
+const STARTED = { name: 'claude-2', state: 'running', sessionId: '' };
+
+// A window holding one running environment, with the two session routes scripted. Every session
+// verb acts on a row this fleet carries, so it is seeded the way every other row verb's is.
+async function sessionHarness(options?: {
+  cwds?: FakeRoute;
+  controller?: FakeAnswer;
+  routes?: Record<string, FakeRoute>;
+  warningAnswers?: Array<string | undefined>;
+  quickPickAnswers?: Array<number | undefined>;
+  workspaceAuthority?: string;
+}): Promise<Harness> {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    workspaceAuthority: options && options.workspaceAuthority,
+    warningAnswers: options && options.warningAnswers,
+    quickPickAnswers: options && options.quickPickAnswers,
+    routes: {
+      '/environments': { status: 200, body: RUNNING },
+      [CWDS_PATH]: (options && options.cwds) || { status: 200, body: CWDS },
+      // The list and the start share one path, so each is scripted under its own method.
+      ['GET ' + SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS },
+      ['POST ' + SESSIONS_PATH]: { status: 200, body: STARTED },
+      ...((options && options.routes) || {}),
+    },
+    controller: (options && options.controller) || { status: 200, body: STARTED },
+  });
+  await rowsSettle(harness, 1);
+  return harness;
+}
+
+// The session rows under `env-a`, as the host would hand them back to a command.
+async function sessionRowsOf(harness: Harness): Promise<unknown[]> {
+  return childrenOf(harness, environmentRow(harness, 'env-a'));
+}
+
+// R25/D104: the picker is over the candidates the controller listed, each label the candidate
+// verbatim — the route answers the D087 display form, so no `/work/` prefix reaches it — plus the
+// entry that launches where the environment is configured to.
+test('create session picks a launch folder and posts it', async () => {
+  const harness = await sessionHarness({ quickPickAnswers: [1] });
+  try {
+    await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(harness.host.quickPickPrompts.length, 1);
+    assert.deepStrictEqual(
+      harness.host.quickPickPrompts[0].items.map((item) => item.label),
+      ['DesignAssistant', 'DesignAssistant/docs', CONFIGURED_FOLDER_LABEL]
+    );
+    assert.deepStrictEqual(
+      harness.controller.requests
+        .filter((seen) => seen.method === 'POST')
+        .map((seen) => ({ url: seen.url, body: seen.body })),
+      [{ url: SESSIONS_PATH, body: JSON.stringify({ cwd: 'DesignAssistant/docs' }) }]
+    );
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The last entry is the cwd-less start, and the contract's own absence of a body is what says so:
+// an empty object or a null `cwd` would be a different request.
+test('the configured-folder entry starts with no body at all', async () => {
+  const harness = await sessionHarness({ quickPickAnswers: [2] });
+  try {
+    await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(
+      harness.controller.requests
+        .filter((seen) => seen.method === 'POST')
+        .map((seen) => ({ url: seen.url, body: seen.body })),
+      [{ url: SESSIONS_PATH, body: undefined }]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// With no candidates there is nothing to choose between, so the picker is skipped and the start
+// goes straight through — the bot's own rule, and what keeps an empty picker from being a dead
+// end.
+test('an environment with no candidates starts with no picker', async () => {
+  const harness = await sessionHarness({ cwds: { status: 200, body: { cwds: [] } } });
+  try {
+    await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(harness.host.quickPickPrompts, []);
+    assert.strictEqual(askedWith(harness, 'POST', SESSIONS_PATH), 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A dismissed picker starts nothing: the selection is where the verb is committed.
+test('a dismissed launch picker starts nothing', async () => {
+  const harness = await sessionHarness();
+  try {
+    await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(harness.host.quickPickPrompts.length, 1);
+    assert.strictEqual(askedWith(harness, 'POST', SESSIONS_PATH), 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The candidate read and the start sit behind one gate, so a refusal on the read is one the start
+// would meet too: it is reported and nothing is launched in a folder the operator never saw.
+test('a refused candidate read reports and starts nothing', async () => {
+  const harness = await sessionHarness({
+    cwds: {
+      status: 409,
+      body: { type: 'conflict', title: 'Environment is not running', status: 409 },
+    },
+  });
+  try {
+    await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(harness.host.quickPickPrompts, []);
+    assert.strictEqual(askedWith(harness, 'POST', SESSIONS_PATH), 0);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: could not start a session in alpha — Environment is not running',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The sparkle is on a running row only, and the press is re-checked against the fleet as it
+// stands: a create that lands after the environment stopped says so rather than being refused
+// twice by the controller.
+test('a create press the state has outrun asks the controller nothing', async () => {
+  const harness = await sessionHarness();
+  try {
+    const row = environmentRow(harness, 'env-a');
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'stopped' }));
+    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start');
+
+    await harness.invoke(CREATE_SESSION_COMMAND_ID, row);
+
+    assert.strictEqual(asked(harness, CWDS_PATH), 0);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: alpha is stopped now — sessions are no longer offered on it.',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Nothing on the wire announces a session, so the row the operator just acted on would otherwise
+// stand as it was until the revalidation interval came round. Both verbs drop that environment's
+// held list, which is what makes it read again on the next render.
+test('a session verb that lands drops the environment held list', async () => {
+  const harness = await sessionHarness({
+    quickPickAnswers: [2],
+    warningAnswers: ['Stop'],
+    routes: { ['DELETE ' + SESSIONS_PATH + '/claude']: { status: 204, body: '' } },
+  });
+  try {
+    // The list route and the start share one path, so the reads are counted by METHOD.
+    await sessionRowsOf(harness);
+    assert.strictEqual(askedWith(harness, 'GET', SESSIONS_PATH), 1);
+
+    await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
+    await sessionRowsOf(harness);
+    assert.strictEqual(askedWith(harness, 'GET', SESSIONS_PATH), 2);
+
+    const [first] = await sessionRowsOf(harness);
+    await harness.invoke(STOP_SESSION_COMMAND_ID, first);
+    await sessionRowsOf(harness);
+    assert.strictEqual(askedWith(harness, 'GET', SESSIONS_PATH), 3);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R24: the stop ends the session behind a modal carrying the bot's own facts, and a dismissed
+// dialog ends nothing.
+test('stopping a session confirms in a modal before it deletes', async () => {
+  const harness = await sessionHarness({
+    warningAnswers: [undefined, 'Stop'],
+    routes: { ['DELETE ' + SESSIONS_PATH + '/claude']: { status: 204, body: '' } },
+  });
+  try {
+    const [first] = await sessionRowsOf(harness);
+
+    await harness.invoke(STOP_SESSION_COMMAND_ID, first);
+    assert.strictEqual(askedWith(harness, 'DELETE', SESSIONS_PATH + '/claude'), 0);
+
+    await harness.invoke(STOP_SESSION_COMMAND_ID, first);
+
+    assert.strictEqual(harness.host.warnings.length, 2);
+    const raised = harness.host.warnings[1];
+    assert.strictEqual(raised.message, 'Stop session claude?');
+    assert.strictEqual(raised.modal, true);
+    assert.deepStrictEqual(raised.items, ['Stop']);
+    assert.match(raised.detail || '', /removes the session and its slot/);
+    assert.strictEqual(askedWith(harness, 'DELETE', SESSIONS_PATH + '/claude'), 1);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A stop answered `not-found` did what was asked: the session was already gone. Every other
+// refusal is the controller's own and is relayed.
+test('a stop of a session already gone reports nothing, and a refusal is relayed', async () => {
+  const gone = await sessionHarness({
+    warningAnswers: ['Stop'],
+    routes: {
+      ['DELETE ' + SESSIONS_PATH + '/claude']: {
+        status: 404,
+        body: { type: 'not-found', title: 'Session not found', status: 404 },
+      },
+    },
+  });
+  try {
+    const [first] = await sessionRowsOf(gone);
+    await gone.invoke(STOP_SESSION_COMMAND_ID, first);
+
+    assert.deepStrictEqual(gone.host.errors, []);
+  } finally {
+    await gone.close();
+  }
+
+  const refused = await sessionHarness({
+    warningAnswers: ['Stop'],
+    routes: {
+      ['DELETE ' + SESSIONS_PATH + '/claude']: {
+        status: 409,
+        body: { type: 'conflict', title: 'Environment is not running', status: 409 },
+      },
+    },
+  });
+  try {
+    const [first] = await sessionRowsOf(refused);
+    await refused.invoke(STOP_SESSION_COMMAND_ID, first);
+
+    assert.deepStrictEqual(refused.host.errors, [
+      'KubeCoder: could not stop session claude — Environment is not running',
+    ]);
+  } finally {
+    await refused.close();
+  }
+});
+
+// R26/R27: the attach is a command the IN-POD extension contributes, invoked with the session's
+// name and nothing else — no controller call, no worker call, and nothing about the tmux session
+// decided here.
+test('the attach invokes the in-pod command with the session name', async () => {
+  const harness = await sessionHarness({ workspaceAuthority: 'ssh-remote+ubuntu@env-a.home' });
+  try {
+    await waitFor(
+      () => decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-a') !== undefined,
+      'the window to resolve its attachment'
+    );
+    const [first] = await sessionRowsOf(harness);
+    const calls = harness.controller.requests.length;
+
+    await harness.invoke(ATTACH_SESSION_COMMAND_ID, first);
+
+    assert.deepStrictEqual(
+      harness.host.executions.filter(
+        (entry) => entry.command === IN_POD_OPEN_SESSION_PANEL_COMMAND_ID
+      ),
+      [{ command: IN_POD_OPEN_SESSION_PANEL_COMMAND_ID, args: ['claude'] }]
+    );
+    assert.strictEqual(harness.controller.requests.length, calls);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// R26: the arrow is on the rows of the environment THIS window is attached to, and on no other —
+// the same resolution the marker and the dropped open arrow read. A window attached to nothing
+// offers it nowhere.
+test('the attach arrow is offered only on the attached environment rows', async () => {
+  const attached = await sessionHarness({ workspaceAuthority: 'ssh-remote+ubuntu@env-a.home' });
+  try {
+    await waitFor(
+      () => decorationFor(attached.host, ENV_ROW_SCHEME + ':/env-a') !== undefined,
+      'the window to resolve its attachment'
+    );
+    const rendered = await childItems(attached, environmentRow(attached, 'env-a'));
+    assert.deepStrictEqual(
+      rendered.map((item) => item.contextValue),
+      [
+        // The interactive, running session takes the arrow; the headless one never can.
+        SESSION_ROW_CONTEXT + ' ' + SESSION_STOP_TOKEN + ' ' + SESSION_ATTACH_TOKEN,
+        SESSION_ROW_CONTEXT + ' ' + SESSION_STOP_TOKEN,
+      ]
+    );
+  } finally {
+    await attached.close();
+  }
+
+  const elsewhere = await sessionHarness({
+    workspaceAuthority: 'ssh-remote+ubuntu@somewhere-else.home',
+  });
+  try {
+    const rendered = await childItems(elsewhere, environmentRow(elsewhere, 'env-a'));
+    for (const item of rendered) {
+      assert.strictEqual(item.contextValue, SESSION_ROW_CONTEXT + ' ' + SESSION_STOP_TOKEN);
+    }
+  } finally {
+    await elsewhere.close();
+  }
+});
+
+// The routing itself is what can fail: a window whose pod runs a build of the in-pod extension
+// without this command rejects, and that belongs to the operator who pressed it rather than to an
+// unhandled rejection.
+test('a window whose pod carries no such command reports the refusal', async () => {
+  const harness = await sessionHarness({ workspaceAuthority: 'ssh-remote+ubuntu@env-a.home' });
+  try {
+    harness.host.executionErrors.set(
+      IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
+      new Error("command '" + IN_POD_OPEN_SESSION_PANEL_COMMAND_ID + "' not found")
+    );
+    const [first] = await sessionRowsOf(harness);
+
+    await harness.invoke(ATTACH_SESSION_COMMAND_ID, first);
+
+    assert.deepStrictEqual(harness.host.errors, [
+      "KubeCoder: could not attach session claude — command '" +
+        IN_POD_OPEN_SESSION_PANEL_COMMAND_ID +
+        "' not found",
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Every session call carries the credential as a bearer, and none of them ever echoes it back to
+// the operator — the rule every other verb on this panel is held to.
+test('every session verb carries the credential and never echoes it', async () => {
+  const harness = await sessionHarness({
+    quickPickAnswers: [0],
+    warningAnswers: ['Stop'],
+    routes: { ['DELETE ' + SESSIONS_PATH + '/claude']: { status: 204, body: '' } },
+  });
+  try {
+    await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
+    const [first] = await sessionRowsOf(harness);
+    await harness.invoke(STOP_SESSION_COMMAND_ID, first);
+
+    const paths = [CWDS_PATH, SESSIONS_PATH, SESSIONS_PATH + '/claude'];
+    for (const seen of harness.controller.requests.filter((entry) =>
+      paths.includes(entry.url || '')
+    )) {
+      assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL, seen.url);
+    }
+    assert.ok(
+      !JSON.stringify(harness.host.errors).includes(CREDENTIAL),
+      'the credential was echoed to the operator'
+    );
   } finally {
     await harness.close();
   }

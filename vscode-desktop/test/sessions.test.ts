@@ -3,15 +3,22 @@ import * as assert from 'node:assert';
 import type { SessionListResponse, SessionView } from '../contracts/contracts';
 import type { ControllerOutcome } from '../lib/controller';
 import {
+  CONFIGURED_FOLDER_LABEL,
+  SESSION_ATTACH_TOKEN,
+  SESSION_STOP_TOKEN,
   SessionStore,
   displayCwd,
+  launchFolderPicks,
   relativeAge,
+  sessionContextValue,
   sessionIcon,
   sessionRowId,
   sessionRows,
   sessionTooltip,
+  stopSessionConfirmation,
 } from '../lib/sessions';
 import type { EnvChild, NoticeRow, SessionRow } from '../lib/sessions';
+import { SESSION_ROW_CONTEXT } from '../lib/views';
 
 function session(overrides?: Partial<SessionView>): SessionView {
   return {
@@ -475,4 +482,89 @@ test('an answer superseded while in flight is not cached', async () => {
 
   void store.children('env-a');
   assert.deepStrictEqual(asked, ['env-a', 'env-a']);
+});
+
+// --- the row's own verbs (R24/R26) -----------------------------------------------------------
+
+// The kind marker leads, so an environment's buttons cannot reach a session row and a session's
+// cannot reach an environment one.
+test('a session row leads with its kind', () => {
+  assert.ok(sessionContextValue(session(), true).startsWith(SESSION_ROW_CONTEXT + ' '));
+  assert.ok(sessionContextValue(session(), false).startsWith(SESSION_ROW_CONTEXT + ' '));
+});
+
+// Stop is ungated: the route removes the session and its slot whatever its liveness, so it is what
+// clears a stopped row too — the bot offers it on every session's detail for the same reason.
+test('the stop token is on every session row', () => {
+  for (const row of [
+    session(),
+    session({ state: 'stopped' }),
+    session({ mode: 'headless' }),
+    session({ mode: 'headless', state: 'stopped' }),
+  ]) {
+    for (const attached of [true, false]) {
+      assert.ok(
+        sessionContextValue(row, attached).split(' ').includes(SESSION_STOP_TOKEN),
+        JSON.stringify(row) + ' offers no stop'
+      );
+    }
+  }
+});
+
+// R26: the arrow is a tmux attach, so it needs all three — this window attached to that
+// environment, an `interactive` session (the list is unified across both kinds and a headless one
+// has no tmux at all), and a session that is running.
+test('the attach token needs the window, the kind and the liveness', () => {
+  const cases: Array<{ session: SessionView; attached: boolean; offered: boolean }> = [
+    { session: session(), attached: true, offered: true },
+    { session: session(), attached: false, offered: false },
+    { session: session({ mode: 'headless' }), attached: true, offered: false },
+    { session: session({ state: 'stopped' }), attached: true, offered: false },
+    { session: session({ mode: 'headless', state: 'stopped' }), attached: true, offered: false },
+  ];
+  for (const row of cases) {
+    assert.strictEqual(
+      sessionContextValue(row.session, row.attached).split(' ').includes(SESSION_ATTACH_TOKEN),
+      row.offered,
+      JSON.stringify(row.session) + ' attached=' + row.attached
+    );
+  }
+});
+
+// The stop's copy names what the operator loses, in the bot's own facts, and the session by the
+// handle the worker allocated rather than by a title two sessions can share.
+test('the stop confirmation names the session and what the stop costs', () => {
+  const copy = stopSessionConfirmation(session({ name: 'claude-2', title: 'Reviewing' }));
+
+  assert.strictEqual(copy.message, 'Stop session claude-2?');
+  assert.strictEqual(copy.affirmative, 'Stop');
+  assert.match(copy.detail, /removes the session and its slot/);
+  assert.match(copy.detail, /not be restored/);
+});
+
+// --- the launch-folder picker (R25/D104) ------------------------------------------------------
+
+// R25: no `/work/` prefix. The route answers the D087 display form already, so every candidate is
+// its own label VERBATIM — nothing re-renders one and nothing decorates it.
+test('every candidate is its own label, in the order the controller listed them', () => {
+  const picks = launchFolderPicks(['DesignAssistant', 'DesignAssistant/docs', 'KubeCoder']);
+
+  assert.deepStrictEqual(picks.slice(0, 3), [
+    { label: 'DesignAssistant', cwd: 'DesignAssistant' },
+    { label: 'DesignAssistant/docs', cwd: 'DesignAssistant/docs' },
+    { label: 'KubeCoder', cwd: 'KubeCoder' },
+  ]);
+  for (const pick of picks) {
+    assert.ok(!(pick.label || '').startsWith('/work/'), pick.label);
+  }
+});
+
+// The one entry that carries no `cwd` is the cwd-less start — the environment's own configured
+// folder — and it sits after the candidates, so the picker opens on the primary one.
+test('the configured-folder entry is last and carries no cwd', () => {
+  const picks = launchFolderPicks(['DesignAssistant']);
+
+  assert.strictEqual(picks.length, 2);
+  assert.deepStrictEqual(picks[picks.length - 1], { label: CONFIGURED_FOLDER_LABEL });
+  assert.strictEqual(picks[picks.length - 1].cwd, undefined);
 });

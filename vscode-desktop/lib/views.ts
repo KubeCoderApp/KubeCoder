@@ -61,6 +61,24 @@ export const OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID = COMMAND_PREFIX + 'openEnvironm
 export const OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID =
   COMMAND_PREFIX + 'openEnvironmentOverTunnelInNewWindow';
 
+// The session verbs (R24/R26). The sparkle on an ENVIRONMENT row starts a session; the two on a
+// SESSION row end it and attach it. The attach is the one verb whose work happens outside this
+// extension — see IN_POD_OPEN_SESSION_PANEL_COMMAND_ID below.
+export const CREATE_SESSION_COMMAND_ID = COMMAND_PREFIX + 'createSession';
+export const STOP_SESSION_COMMAND_ID = COMMAND_PREFIX + 'stopSession';
+export const ATTACH_SESSION_COMMAND_ID = COMMAND_PREFIX + 'attachSession';
+
+// The IN-POD extension's command, invoked across the window's two extension hosts (R27). It is
+// the one id here that this manifest does not contribute and this extension does not register:
+// `kubecoder.` is the other project's prefix, and the registration is in
+// vscode-extension/extension.ts. test/manifest.test.ts asserts it against that project's own
+// manifest, which is the join between the two.
+//
+// The mechanism R26 originally named — the worker's `POST /local/sessions/{name}/open` — is
+// bound to 127.0.0.1 inside the pod and is unreachable from a desktop
+// (worker/internal/server/localserver.go).
+export const IN_POD_OPEN_SESSION_PANEL_COMMAND_ID = 'kubecoder.openSessionPanel';
+
 export const START_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'startEnvironment';
 export const RETRY_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'retryEnvironment';
 export const STOP_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'stopEnvironment';
@@ -80,20 +98,23 @@ export const ENVIRONMENT_ROW_CONTEXT = 'kubecoderEnvironment';
 export const SESSION_ROW_CONTEXT = 'kubecoderSession';
 export const NOTICE_ROW_CONTEXT = 'kubecoderNotice';
 
-// The `when` clause an environment-row menu entry carries: this view, this row kind, and — for a
-// verb the row offers conditionally — that verb's token. Tokens are word characters, so the `\b`
-// boundaries match a whole token and never a prefix of a longer one (`start` never matches inside
-// `restart`). Built here so the manifest's clauses and the tokens env-actions.ts emits cannot
-// drift apart; test/manifest.test.ts compares the two.
-export function environmentRowWhen(token?: string): string {
+// The `when` clause a row menu entry carries: this view, this row KIND, and — for a verb the row
+// offers conditionally — that verb's token. Tokens are word characters, so the `\b` boundaries
+// match a whole token and never a prefix of a longer one (`start` never matches inside `restart`).
+// Built here so the manifest's clauses and the tokens lib/ emits cannot drift apart;
+// test/manifest.test.ts runs the host's own match between the two.
+function rowWhen(kind: string, token?: string): string {
   const verb = token === undefined ? '' : '.*\\b' + token + '\\b';
-  return (
-    'view == ' +
-    ENVIRONMENTS_VIEW_ID +
-    ' && viewItem =~ /^' +
-    ENVIRONMENT_ROW_CONTEXT +
-    '\\b' +
-    verb +
-    '/'
-  );
+  return 'view == ' + ENVIRONMENTS_VIEW_ID + ' && viewItem =~ /^' + kind + '\\b' + verb + '/';
+}
+
+export function environmentRowWhen(token?: string): string {
+  return rowWhen(ENVIRONMENT_ROW_CONTEXT, token);
+}
+
+// The same, for the session rows an expanded environment carries. Their kind marker is what keeps
+// an environment's buttons off them and theirs off it; a notice row takes no clause at all, so it
+// can carry no verb by construction.
+export function sessionRowWhen(token?: string): string {
+  return rowWhen(SESSION_ROW_CONTEXT, token);
 }

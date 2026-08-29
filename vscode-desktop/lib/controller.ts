@@ -43,7 +43,10 @@ import type {
   ListResponse_ScoredRepoItem_,
   Problem,
   RenameEnvironmentRequest,
+  SessionCwdsResponse,
   SessionListResponse,
+  SessionOpResult,
+  SessionStartRequest,
   TunnelStatus,
 } from '../contracts/contracts';
 import { createSseReader } from './sse';
@@ -526,6 +529,79 @@ export function listSessions(
     'GET',
     '/environments/' + envId + '/sessions',
     null,
+    options
+  );
+}
+
+// The launch-cwd candidates the create-session picker is built from (D104). Each entry is already
+// the `/work`-relative D087 display form, so a caller renders one verbatim and posts it back the
+// same way.
+export function listSessionCwds(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<SessionCwdsResponse>> {
+  return sendRequest<SessionCwdsResponse>(
+    config,
+    'GET',
+    '/environments/' + envId + '/sessions/cwds',
+    null,
+    options
+  );
+}
+
+// Start a session. The body is OPTIONAL and its absence is the contract's own cwd-less start — the
+// worker launches in the environment's configured cwd — so an unchosen folder sends no body rather
+// than an empty one or a null `cwd`.
+//
+// The answer is optimistic (D157): `sessionId` is typically empty and converges moments later, so
+// `name` is the usable handle and nothing here waits for the id.
+export function startSession(
+  config: ControllerConfig,
+  envId: string,
+  cwd: string | undefined,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<SessionOpResult>> {
+  const request: SessionStartRequest | null = cwd === undefined ? null : { cwd };
+  return sendRequest<SessionOpResult>(
+    config,
+    'POST',
+    '/environments/' + envId + '/sessions',
+    request,
+    options
+  );
+}
+
+// The end of a session — `204`, no body, idempotent, and kind-agnostic. A body-decoding route
+// would read the empty answer as an undecodable one, so the decoder below is what tells the two
+// apart: any 2xx is the session ended, and everything else decodes as any other route's answer.
+//
+// The name goes into the path as it stands. Session names are ALLOCATED by the worker out of the
+// one `claude`, `claude-2`, … space (worker/internal/session/authority.go), so there is nothing in
+// one to encode — the same reason an env-id crosses verbatim.
+function decodeSessionEnded(
+  status: number,
+  _headers: http.IncomingHttpHeaders,
+  text: string
+): ControllerOutcome<void> {
+  if (status >= 200 && status < 300) {
+    return { outcome: 'ok', body: undefined };
+  }
+  return decodeResponse<void>(status, text);
+}
+
+export function stopSession(
+  config: ControllerConfig,
+  envId: string,
+  name: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<void>> {
+  return send<void>(
+    config,
+    'DELETE',
+    '/environments/' + envId + '/sessions/' + name,
+    null,
+    decodeSessionEnded,
     options
   );
 }

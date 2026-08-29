@@ -3,10 +3,12 @@ import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  ATTACH_SESSION_COMMAND_ID,
   CAPACITY_VIEW_ID,
   CLEAR_CREDENTIAL_COMMAND_ID,
   COMMAND_PREFIX,
   CREATE_ENVIRONMENT_COMMAND_ID,
+  CREATE_SESSION_COMMAND_ID,
   CONFIG_SECTION,
   CONTROLLER_URL_SETTING,
   CREDENTIAL_STATE_CONTEXT_KEY,
@@ -14,6 +16,7 @@ import {
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
   ENVIRONMENT_ROW_CONTEXT,
+  IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
   NOTICE_ROW_CONTEXT,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
@@ -30,10 +33,13 @@ import {
   SHOW_TUNNEL_ACTIONS_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
+  STOP_SESSION_COMMAND_ID,
   VIEW_CONTAINER_ID,
   environmentRowWhen,
+  sessionRowWhen,
 } from '../lib/views';
 import {
+  CREATE_SESSION_TOKEN,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
@@ -41,7 +47,12 @@ import {
   environmentContextValue,
 } from '../lib/env-actions';
 import type { OpenActions } from '../lib/env-actions';
-import type { EnvStatus, Environment } from '../contracts/contracts';
+import {
+  SESSION_ATTACH_TOKEN,
+  SESSION_STOP_TOKEN,
+  sessionContextValue,
+} from '../lib/sessions';
+import type { EnvStatus, Environment, SessionView } from '../contracts/contracts';
 
 // Both visibility settings on and this window attached to nothing — the out-of-the-box install.
 const OPEN_ON: OpenActions = { ssh: true, tunnel: true };
@@ -140,6 +151,9 @@ const ROW_VERBS = [
   RESET_ENVIRONMENT_COMMAND_ID,
   DELETE_ENVIRONMENT_COMMAND_ID,
   RENAME_ENVIRONMENT_COMMAND_ID,
+  CREATE_SESSION_COMMAND_ID,
+  ATTACH_SESSION_COMMAND_ID,
+  STOP_SESSION_COMMAND_ID,
 ];
 
 // R1: the extension runs UI-side, in the operator's local VS Code, so it is reachable in a window
@@ -229,6 +243,9 @@ test('contributes the create verb, the credential commands and the row verbs', (
       RESET_ENVIRONMENT_COMMAND_ID,
       DELETE_ENVIRONMENT_COMMAND_ID,
       RENAME_ENVIRONMENT_COMMAND_ID,
+      CREATE_SESSION_COMMAND_ID,
+      ATTACH_SESSION_COMMAND_ID,
+      STOP_SESSION_COMMAND_ID,
     ]
   );
   // A command reads as KubeCoder's either way round: the palette entries carry it in their title,
@@ -400,6 +417,11 @@ test('an environment row carries the lifecycle slot inline and the rest in the o
     { command: STOP_ENVIRONMENT_COMMAND_ID, when: environmentRowWhen('stop'), group: 'inline@5' },
     { command: KILL_ENVIRONMENT_COMMAND_ID, when: environmentRowWhen('kill'), group: 'inline@6' },
     {
+      command: CREATE_SESSION_COMMAND_ID,
+      when: environmentRowWhen(CREATE_SESSION_TOKEN),
+      group: 'inline@7',
+    },
+    {
       command: OPEN_ENVIRONMENT_FILES_COMMAND_ID,
       when: environmentRowWhen('samba'),
       group: 'inline@8',
@@ -424,13 +446,23 @@ test('an environment row carries the lifecycle slot inline and the rest in the o
       when: environmentRowWhen(),
       group: '9_environment@4',
     },
+    {
+      command: ATTACH_SESSION_COMMAND_ID,
+      when: sessionRowWhen(SESSION_ATTACH_TOKEN),
+      group: 'inline@1',
+    },
+    {
+      command: STOP_SESSION_COMMAND_ID,
+      when: sessionRowWhen(SESSION_STOP_TOKEN),
+      group: 'inline@2',
+    },
   ]);
 });
 
-// The environment view holds two kinds of row, and a menu entry that named the view alone would
-// put an environment's buttons on the session rows under it. Every entry names the row KIND too,
-// which is what the `viewItem` half of each clause is.
-test('every row menu entry is scoped to the view and to the environment row kind', () => {
+// The environment view holds three kinds of row, and a menu entry that named the view alone would
+// put an environment's buttons on the session rows under it and both on the notice. Every entry
+// names the row KIND too, which is what the `viewItem` half of each clause is.
+test('every row menu entry is scoped to the view and to a row kind', () => {
   for (const entry of manifest.contributes.menus['view/item/context']) {
     assert.ok(
       (entry.when || '').startsWith('view == ' + ENVIRONMENTS_VIEW_ID + ' && viewItem =~ /'),
@@ -557,11 +589,22 @@ const OVERFLOW = [
   RENAME_ENVIRONMENT_COMMAND_ID,
 ];
 
+// The two verbs a SESSION row carries. Nothing else may reach one, and neither may reach anything
+// else.
+const SESSION_VERBS: string[] = [ATTACH_SESSION_COMMAND_ID, STOP_SESSION_COMMAND_ID];
+
 // The button set the host lands on, per status — attachments/row-actions.md's table, written out
 // rather than derived, so a change to the mapping has to be made here too.
 test('the manifest matches a row value into the button set that status calls for', () => {
   const rows: Array<{ status: EnvStatus; slot: string[] }> = [
-    { status: 'running', slot: [STOP_ENVIRONMENT_COMMAND_ID, OPEN_ENVIRONMENT_FILES_COMMAND_ID] },
+    {
+      status: 'running',
+      slot: [
+        STOP_ENVIRONMENT_COMMAND_ID,
+        CREATE_SESSION_COMMAND_ID,
+        OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+      ],
+    },
     { status: 'stopped', slot: [START_ENVIRONMENT_COMMAND_ID] },
     { status: 'error', slot: [RETRY_ENVIRONMENT_COMMAND_ID, KILL_ENVIRONMENT_COMMAND_ID] },
     { status: 'provisioning', slot: [KILL_ENVIRONMENT_COMMAND_ID] },
@@ -594,7 +637,12 @@ test('the manifest matches the open pairs the deployment and the settings allow'
       codeTunnel: { enabled: codeTunnel },
     },
   });
-  const tail = [STOP_ENVIRONMENT_COMMAND_ID, OPEN_ENVIRONMENT_FILES_COMMAND_ID, ...OVERFLOW];
+  const tail = [
+    STOP_ENVIRONMENT_COMMAND_ID,
+    CREATE_SESSION_COMMAND_ID,
+    OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+    ...OVERFLOW,
+  ];
   const [sshHere, sshNew, tunnelHere, tunnelNew] = OPEN_VERBS;
 
   const cases: Array<{ name: string; env: Environment; open: OpenActions; buttons: string[] }> = [
@@ -657,6 +705,7 @@ test('a row with no share is matched by every clause but the Samba one', () => {
   );
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue), [
     STOP_ENVIRONMENT_COMMAND_ID,
+    CREATE_SESSION_COMMAND_ID,
     ...OVERFLOW,
   ]);
 });
@@ -681,13 +730,96 @@ test('no clause matches a token inside a longer word', () => {
   );
 });
 
-// The other two row kinds and the other view. An environment's buttons may reach neither the
-// session rows under it nor the notice one, and none of them belongs to the capacity panel.
-test('no environment button reaches another row kind or the capacity view', () => {
-  assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, SESSION_ROW_CONTEXT), []);
+// A session as the controller's unified list carries one. `mode` and `state` are what the attach
+// gate reads, so each case below overrides only those.
+function session(overrides: Partial<SessionView> = {}): SessionView {
+  return {
+    name: 'claude',
+    title: 'Reviewing the deploy chart',
+    state: 'running',
+    mode: 'interactive',
+    cwd: '/work/DesignAssistant',
+    lastActivityAt: '2026-08-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
+// R24/R26, matched by the host rather than compared to itself: the session row's own two buttons,
+// run through the manifest's raw clauses against the value a row really emits. Stop is on every
+// row; the arrow is on a running INTERACTIVE session of the environment this window is attached
+// to, and nothing else — a tmux attach reaches no other row.
+test('the manifest matches the session buttons the attach gate allows', () => {
+  const cases: Array<{ name: string; session: SessionView; attached: boolean; buttons: string[] }> =
+    [
+      {
+        name: 'attached, running, interactive',
+        session: session(),
+        attached: true,
+        buttons: [ATTACH_SESSION_COMMAND_ID, STOP_SESSION_COMMAND_ID],
+      },
+      {
+        name: 'a window attached to another environment',
+        session: session(),
+        attached: false,
+        buttons: [STOP_SESSION_COMMAND_ID],
+      },
+      {
+        name: 'headless',
+        session: session({ mode: 'headless' }),
+        attached: true,
+        buttons: [STOP_SESSION_COMMAND_ID],
+      },
+      {
+        name: 'stopped',
+        session: session({ state: 'stopped' }),
+        attached: true,
+        buttons: [STOP_SESSION_COMMAND_ID],
+      },
+    ];
+
+  for (const row of cases) {
+    const contextValue = sessionContextValue(row.session, row.attached);
+    assert.deepStrictEqual(
+      buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue),
+      row.buttons,
+      row.name + ' carries the wrong buttons for ' + JSON.stringify(contextValue)
+    );
+  }
+});
+
+// The three row kinds, kept apart by their markers, and the other view. An environment's buttons
+// may reach neither the session rows under it nor the notice one; a session's may not reach the
+// environment; and none of them belongs to the capacity panel.
+test('no button reaches another row kind or the capacity view', () => {
+  const environmentRow = environmentContextValue(environment(), OPEN_ON);
+  const sessionRow = sessionContextValue(session(), true);
+
+  for (const command of buttonsOn(ENVIRONMENTS_VIEW_ID, environmentRow)) {
+    assert.ok(!SESSION_VERBS.includes(command), command + ' reaches an environment row');
+  }
+  for (const command of buttonsOn(ENVIRONMENTS_VIEW_ID, sessionRow)) {
+    assert.ok(SESSION_VERBS.includes(command), command + ' reaches a session row');
+  }
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, NOTICE_ROW_CONTEXT), []);
-  assert.deepStrictEqual(
-    buttonsOn(CAPACITY_VIEW_ID, environmentContextValue(environment(), OPEN_ON)),
-    []
+  assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, SESSION_ROW_CONTEXT), []);
+  assert.deepStrictEqual(buttonsOn(CAPACITY_VIEW_ID, environmentRow), []);
+  assert.deepStrictEqual(buttonsOn(CAPACITY_VIEW_ID, sessionRow), []);
+});
+
+// R27: the attach is a command the IN-POD extension contributes, and the two projects meet on that
+// id alone. This is the join, read off the other project's own manifest — the same file the
+// collision guard above reads — so a rename on either side reddens here.
+test('the attach names a command the in-pod extension contributes', () => {
+  const inPodCommands = (inPod.contributes.commands || []).map((entry) => entry.command);
+  assert.ok(
+    inPodCommands.includes(IN_POD_OPEN_SESSION_PANEL_COMMAND_ID),
+    IN_POD_OPEN_SESSION_PANEL_COMMAND_ID + ' is not contributed by the in-pod extension'
+  );
+  // It is the other project's command, so this manifest must not contribute it: two registrations
+  // for one id in one window is what the prefix rule exists to prevent.
+  assert.ok(
+    !(manifest.contributes.commands || []).some(
+      (entry) => entry.command === IN_POD_OPEN_SESSION_PANEL_COMMAND_ID
+    )
   );
 });

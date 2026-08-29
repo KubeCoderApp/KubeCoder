@@ -36,6 +36,7 @@ import type { ViewerPanel, ViewerReporter } from './lib/viewers';
 import {
   planRestore,
   planOpen,
+  planAttach,
   acceptsSignal,
   isOwnLaunch,
   isWellFormed,
@@ -58,6 +59,7 @@ import {
   START_SESSION_COMMAND,
   STOP_COMMAND,
   RESTART_COMMAND,
+  OPEN_SESSION_PANEL_COMMAND,
 } from './lib/commands';
 import type { LaunchedCommandSpec, ProjectCommandSpec, ProjectTaskSpec } from './lib/commands';
 import {
@@ -466,6 +468,34 @@ function openPanel(panel: PanelDescriptor): void {
   // On the restore path only index 0 sets takeFocus; on the SSE path takeFocus is
   // always false so an async open never yanks focus (EX-05 / C1).
   terminal.show(!panel.takeFocus);
+}
+
+// The desktop extension's attach (slice 181, R26/R27), routed here by VS Code across the
+// window's two extension hosts: both extensions share one command registry per window, so a
+// `ui` extension's executeCommand reaches this registration. It is the third caller of
+// openPanel and adds no second way to open one.
+//
+// The caller names a SESSION and nothing else; the cwd is resolved off the worker's own
+// localhost list here, so no caller can ask for a panel in a folder its session does not run
+// in. A name that list does not carry as a running interactive session opens nothing and says
+// so in this extension's output channel — the read behind it settles [] on every failure mode
+// (lib/sessions.ts) and neither it nor this rejects.
+//
+// A session that already has a panel is openPanel's own guard, unchanged: it skips, and
+// focusing that panel is out of scope (slice 181, R28).
+async function runOpenSessionPanel(name: unknown): Promise<void> {
+  const sessions = await fetchSessions({
+    host: SESSIONS_HOST,
+    port: SESSIONS_PORT,
+    path: SESSIONS_PATH,
+    timeoutMs: SESSIONS_TIMEOUT_MS,
+  });
+  const panel = planAttach(name, sessions);
+  if (panel === null) {
+    log('no running interactive session named ' + String(name) + ' to attach');
+    return;
+  }
+  openPanel(panel);
 }
 
 // Start Claude Session (slice 107, R4). It is openPanel's launch model on a different
@@ -939,6 +969,15 @@ export function activate(context: vscode.ExtensionContext): Promise<unknown> {
       // A fresh launch id per press: it identifies the ONE panel this invocation opens,
       // so two presses in this window must not share one.
       runLaunchedCommand(startSessionCommand(process.env, mintLaunchId()))
+    )
+  );
+
+  // The desktop extension's attach (slice 181, R27). Registered like the entries above and
+  // disposed with them; it is contributed in package.json for its id and hidden from the
+  // palette there, since it acts on the session its caller names and F1 supplies no argument.
+  context.subscriptions.push(
+    vscode.commands.registerCommand(OPEN_SESSION_PANEL_COMMAND, (name: unknown) =>
+      runOpenSessionPanel(name)
     )
   );
 

@@ -83,6 +83,22 @@ export interface RecordedQuickPick {
   accept(item?: unknown): void;
 }
 
+// One `showQuickPick` call — the launch-folder picker. Unlike the streaming `createQuickPick`
+// above this one is a single question over a settled list, so what is recorded is the list it was
+// asked over and the options it was framed with.
+export interface RecordedQuickPickPrompt {
+  items: readonly { label: string }[];
+  options?: { title?: string; placeHolder?: string };
+}
+
+// One workbench command the extension executed, and what it passed. `setContext` and
+// `vscode.openFolder` have recorders of their own; this is every call, in order — which is what a
+// cross-extension invocation (R27) is read off, since nothing else records one.
+export interface RecordedExecution {
+  command: string;
+  args: unknown[];
+}
+
 // One modal the extension raised, and the labels it offered. `modal` is recorded rather than
 // assumed: a confirmation that is not modal is dismissible by looking away, and `detail` is the
 // body copy under the headline — which is where a destructive verb says what it destroys.
@@ -109,8 +125,18 @@ export interface FakeHost {
   treeViews: RecordedTreeView[];
   commands: RecordedCommand[];
   contexts: RecordedContext[];
+  // Every `executeCommand`, in order — the cross-extension attach included, which reaches no other
+  // recorder here.
+  executions: RecordedExecution[];
+  // Commands `executeCommand` rejects, by id, with the error it rejects with. A command the other
+  // extension host does not carry is the one failure the attach can meet.
+  executionErrors: Map<string, unknown>;
   statusBarItems: RecordedStatusBarItem[];
   quickPicks: RecordedQuickPick[];
+  // Every `showQuickPick` call, and the scripted answers to them — one per call, by INDEX into the
+  // list it was asked over. An unscripted call answers undefined, which is a dismissed picker.
+  quickPickPrompts: RecordedQuickPickPrompt[];
+  quickPickAnswers: Array<number | undefined>;
   inputBoxes: vscode.InputBoxOptions[];
   // Scripted answers to `showInputBox`, one per call in order. A call past the end answers
   // undefined — which is what a dismissed box does, so an unscripted test is a dismissed one.
@@ -200,6 +226,7 @@ export interface FakeHostSeed {
   inputBoxAnswers?: Array<string | undefined>;
   messageAnswers?: Array<string | undefined>;
   warningAnswers?: Array<string | undefined>;
+  quickPickAnswers?: Array<number | undefined>;
   openExternalAnswers?: boolean[];
 }
 
@@ -218,8 +245,12 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
     treeViews: [],
     commands: [],
     contexts: [],
+    executions: [],
+    executionErrors: new Map<string, unknown>(),
     statusBarItems: [],
     quickPicks: [],
+    quickPickPrompts: [],
+    quickPickAnswers: seed && seed.quickPickAnswers ? seed.quickPickAnswers.slice() : [],
     inputBoxes: [],
     inputBoxAnswers: seed && seed.inputBoxAnswers ? seed.inputBoxAnswers.slice() : [],
     messages: [],
@@ -521,6 +552,16 @@ export function createFakeVscode(host: FakeHost): unknown {
         host.quickPicks.push(picker);
         return picker;
       },
+      // The launch-folder picker's one question. The answer is scripted by INDEX into the list the
+      // extension composed, so a test names the row the operator tapped rather than restating it.
+      showQuickPick<T extends { label: string }>(
+        items: readonly T[],
+        options?: { title?: string; placeHolder?: string }
+      ): Promise<T | undefined> {
+        host.quickPickPrompts.push({ items, options });
+        const at = host.quickPickAnswers.shift();
+        return Promise.resolve(at === undefined ? undefined : items[at]);
+      },
       showInformationMessage(
         message: string,
         options: vscode.MessageOptions,
@@ -670,11 +711,12 @@ export function createFakeVscode(host: FakeHost): unknown {
           },
         };
       },
-      // Two workbench commands this extension executes, each recorded on its own channel:
-      // `setContext` publishes the key the manifest's `when` clauses read, and `vscode.openFolder`
-      // is the open verbs' whole mechanism. Anything else reaching here answers undefined and is
-      // recorded nowhere.
+      // Every command this extension executes is recorded in order, and two of them on channels of
+      // their own besides: `setContext` publishes the key the manifest's `when` clauses read, and
+      // `vscode.openFolder` is the open verbs' whole mechanism. The cross-extension attach (R27)
+      // is neither — it is read off the ordered recording.
       executeCommand(command: string, ...args: unknown[]): Promise<undefined> {
+        host.executions.push({ command, args });
         if (command === 'setContext') {
           host.contexts.push({ key: args[0] as string, value: args[1] });
         }
@@ -684,6 +726,11 @@ export function createFakeVscode(host: FakeHost): unknown {
             uri: (args[0] as FakeUri).toString(),
             forceNewWindow: options !== undefined && options.forceNewWindow === true,
           });
+        }
+        // A command no extension host in this window carries rejects, which is the whole of what
+        // the cross-extension attach can meet on the way out (R27).
+        if (host.executionErrors.has(command)) {
+          return Promise.reject(host.executionErrors.get(command));
         }
         return Promise.resolve(undefined);
       },

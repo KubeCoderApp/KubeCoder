@@ -69,8 +69,20 @@
       {
         "command": "kubecoder.projectInfo",
         "title": "KubeCoder: Project Info"
+      },
+      {
+        "command": "kubecoder.openSessionPanel",
+        "title": "KubeCoder: Open Session Panel"
       }
-    ]
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "kubecoder.openSessionPanel",
+          "when": "false"
+        }
+      ]
+    }
   },
   "scripts": {
     "compile": "tsc -p .",

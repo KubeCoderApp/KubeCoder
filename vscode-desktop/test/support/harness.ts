@@ -115,6 +115,9 @@ export interface HarnessOptions {
   messageAnswers?: Array<string | undefined>;
   // The same, for `showWarningMessage` — the destructive verbs' confirmation channel.
   warningAnswers?: Array<string | undefined>;
+  // What the operator taps in each `showQuickPick`, by INDEX into the list the extension composed.
+  // Absent, the picker is dismissed.
+  quickPickAnswers?: Array<number | undefined>;
   // What the desktop answers each `env.openExternal`, in order. Absent, it takes them.
   openExternalAnswers?: boolean[];
   // The window's remote authority, as its first workspace folder carries it. Absent, the window
@@ -287,6 +290,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     inputBoxAnswers: options && options.inputBoxAnswers,
     messageAnswers: options && options.messageAnswers,
     warningAnswers: options && options.warningAnswers,
+    quickPickAnswers: options && options.quickPickAnswers,
     openExternalAnswers: options && options.openExternalAnswers,
     workspaceAuthority: options && options.workspaceAuthority,
   });

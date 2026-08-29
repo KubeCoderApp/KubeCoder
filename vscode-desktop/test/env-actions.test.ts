@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
 import {
+  CREATE_SESSION_TOKEN,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
@@ -122,7 +123,7 @@ test('the context value leads with the row kind and carries the slot', () => {
 test('the samba token follows the share, not the status alone', () => {
   assert.strictEqual(
     environmentContextValue(environment(), OPEN_ON),
-    ENVIRONMENT_ROW_CONTEXT + ' stop samba'
+    ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' samba'
   );
   assert.strictEqual(
     environmentContextValue(environment({ status: 'stopped' }), OPEN_ON),
@@ -135,11 +136,11 @@ test('the samba token follows the share, not the status alone', () => {
       }),
       OPEN_ON
     ),
-    ENVIRONMENT_ROW_CONTEXT + ' stop'
+    ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN
   );
   assert.strictEqual(
     environmentContextValue(environment({ endpoints: { dnsName: '' } }), OPEN_ON),
-    ENVIRONMENT_ROW_CONTEXT + ' stop'
+    ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN
   );
 });
 
@@ -288,4 +289,17 @@ test('the confirmation copy states what each verb costs', () => {
 test('delete names the shared home and reset does not', () => {
   assert.match(confirmation('delete', 'alpha').detail, /shared home/);
   assert.doesNotMatch(confirmation('reset', 'alpha').detail, /shared home/);
+});
+
+// R16: the create-session sparkle is on a RUNNING row and no other. Every route in the
+// worker-proxied family answers `409 conflict` at any other status, so the button would have
+// nothing to do — the same fact that decides which rows carry a twistie at all.
+test('the create-session token is on a running row and no other', () => {
+  for (const status of ['running', 'stopped', 'error', 'provisioning', 'starting', 'stopping', 'deleting'] as EnvStatus[]) {
+    assert.strictEqual(
+      environmentContextValue(environment({ status }), OPEN_ON).split(' ').includes(CREATE_SESSION_TOKEN),
+      status === 'running',
+      status + ' carries the wrong create-session token'
+    );
+  }
 });
