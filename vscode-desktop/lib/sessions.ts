@@ -11,9 +11,10 @@
 //
 //   * a list is fetched when a row is expanded and nothing is held for that env;
 //   * a held list is READ AGAIN every `REVALIDATE_MS` for as long as the row stays open and the
-//     panel is visible, and at once when a hidden panel comes back — that interval is the bound on
-//     how long a session started or stopped anywhere else (the TUI, the bot, another window) can
-//     stay off an open row, and it is the only bound there is;
+//     panel is visible. A panel that comes back kicks the loop, which reads at once where the loop
+//     had exited and otherwise leaves the gap it is already sitting in to run out — so
+//     `REVALIDATE_MS` is the bound on how long a session started or stopped anywhere else (the
+//     TUI, the bot, another window) can stay off an open row, and it is the only bound there is;
 //   * it is dropped when the row is COLLAPSED, so the next expansion asks again;
 //   * it is dropped when that env's own projection moves, which is a NARROW signal — the boot
 //     session's liveness and a status leaving `running`, and nothing else of the session set;
@@ -187,8 +188,8 @@ export const SESSION_STOP_TOKEN = 'stopSession';
 // The arrow is gated three ways, and each gate is a fact the button cannot work without: the tmux
 // attach happens INSIDE the pod this window is attached to (R26), an `interactive` session is the
 // only kind with a tmux to attach at all — the list is unified across both kinds — and a session
-// that is not running has no client to join. `attached` is the resolution P9 landed, which answers
-// for this env alone and for no other row.
+// that is not running has no client to join. `attached` is the window-authority resolution in
+// lib/open.ts, which answers for this env alone and for no other row.
 export function sessionContextValue(session: SessionView, attached: boolean): string {
   const tokens: string[] = [SESSION_ROW_CONTEXT, SESSION_STOP_TOKEN];
   if (attached && session.mode === 'interactive' && session.state === 'running') {
@@ -300,8 +301,10 @@ export class SessionStore {
   }
 
   // The panel's visibility, as the host reports it. Held lists survive the panel going away — the
-  // operator's expansions do — and coming back is a read, since nothing was revalidated while it
-  // was hidden and what it holds is as old as the moment it went.
+  // operator's expansions do — and coming back kicks the loop, since nothing was revalidated while
+  // it was hidden and what it holds is as old as the moment it went. Where the loop is still
+  // sitting out the gap it entered before the hide, `looping` swallows the kick and the read lands
+  // at that gap's end instead: the bound is `REVALIDATE_MS` either way.
   setVisible(visible: boolean): void {
     if (visible === this.visible) {
       return;
@@ -346,7 +349,8 @@ export class SessionStore {
 
   // One revalidation loop at a time, for as long as there is an open row on a visible panel to
   // keep honest. `now` is the panel coming back: everything held is already as old as the time it
-  // spent hidden, so that round runs before the first gap rather than after it.
+  // spent hidden, so that round runs before the first gap rather than after it — where a loop was
+  // still running, `looping` returns instead and the running loop's own gap is the wait.
   private async revalidate(now: boolean): Promise<void> {
     if (this.looping) {
       return;

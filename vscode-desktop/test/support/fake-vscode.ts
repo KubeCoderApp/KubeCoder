@@ -58,16 +58,14 @@ export interface RecordedStatusBarItem {
   dispose(): void;
 }
 
-// One `createQuickPick` call, as the extension configured and drove it. The list is recorded as a
-// HISTORY of assignments: what the operator saw across a search is the sequence, and a test
-// looking only at the final list would miss the recents the picker opened on.
+// One `createQuickPick` call, as the extension configured and drove it. `busy` and `items` are
+// recorded as a HISTORY of assignments as well as a current value: what the operator saw across a
+// search is the SEQUENCE, and a test reading only the settled list would miss the recents the
+// picker opened on and the spinner that ran between them.
 export interface RecordedQuickPick {
   title?: string;
   placeholder?: string;
   busy: boolean;
-  // Every assignment to `busy` and to `items`, in order: what the operator saw across a search is
-  // the SEQUENCE, and a test reading only the settled list would miss the recents the picker
-  // opened on and the spinner that ran between them.
   busyStates: boolean[];
   items: readonly unknown[];
   lists: Array<readonly unknown[]>;
@@ -331,9 +329,6 @@ export function publishedContext(host: FakeHost, key: string): unknown {
   return undefined;
 }
 
-// The subset of `vscode.EventEmitter` a tree data provider needs: subscribe, fire, drop. The real
-// one is a class the extension CONSTRUCTS, so the fake host has to carry a constructible stand-in
-// rather than a recorded call.
 // The token `withProgress` hands its task. `onCancellationRequested` is the recorder's own event,
 // so a cancel reaches a caller sitting in the flow's poll gap as well as one reading the flag.
 interface FakeCancellationToken {
@@ -341,6 +336,9 @@ interface FakeCancellationToken {
   onCancellationRequested(listener: () => void): { dispose(): void };
 }
 
+// The subset of `vscode.EventEmitter` a tree data provider needs: subscribe, fire, drop. The real
+// one is a class the extension CONSTRUCTS, so the fake host has to carry a constructible stand-in
+// rather than a recorded call.
 class FakeEventEmitter<T> {
   private readonly listeners: Array<(value: T) => void> = [];
 

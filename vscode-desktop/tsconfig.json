@@ -6,8 +6,10 @@
   // point's requires by comparing resolved absolute filenames
   // (`require.resolve('../../extension.js')` against Module._load's `parent`). The compiled
   // entry point must therefore sit at the same relative offset from the compiled harness as
-  // the sources do; a flattened or re-rooted output makes the comparison fail silently — the
-  // override never fires and the suite exercises the real host module.
+  // the sources do; a flattened or re-rooted output makes the comparison fail, the override
+  // never fires, and the entry point's own `require('vscode')` reaches Node — which resolves
+  // nothing of the kind in this project, so the suite fails loudly on MODULE_NOT_FOUND rather
+  // than running against the fake.
   "compilerOptions": {
     "target": "ES2022",
     "module": "CommonJS",
@@ -16,8 +18,9 @@
     "outDir": "out",
     "strict": true,
     // Off deliberately. `import * as m from 'x'` must emit a bare `require('x')` assignment:
-    // __importStar would copy the members into a fresh object, losing both object identity
-    // and the accessor semantics the fake host (test/support/fake-vscode.ts) relies on.
+    // __importStar would copy the members into a fresh object, and object identity is what the
+    // seam rests on — Module._load hands back the fake host (test/support/fake-vscode.ts)
+    // itself, so a copy would leave a test's later reads and writes talking to nobody.
     "esModuleInterop": false,
     "forceConsistentCasingInFileNames": true,
     // The extension resolves `vscode` from the host and `node:*` from the runtime; nothing

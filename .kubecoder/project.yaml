@@ -1,6 +1,6 @@
 # Curated entry points for KubeCoder. Component order is execution order, and it
 # mirrors the Jenkinsfile's stage order: the Python workspace, then the Go worker,
-# then the VS Code extension, then the manual.
+# then the two VS Code extensions — the in-pod one, then the desktop one — then the manual.
 #
 # Why the four Python subprojects are NOT separate components: they are members of
 # one uv workspace under one pytest config, whose `testpaths` already covers every

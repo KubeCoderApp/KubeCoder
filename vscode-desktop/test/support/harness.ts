@@ -87,16 +87,16 @@ export interface FakeAnswer {
   headers?: Record<string, string>;
 }
 
-// What one route answers. Keyed by the path as the client asks for it, or by `'<METHOD> <path>'`
-// where two verbs share one path — which is exactly the tunnel's start and its status.
+// What one route answers.
 export type FakeRoute = FakeAnswer;
 
 // The controller as one test owns it: what it saw, and what it answers next. A test rewrites
-// `answer` between calls to script a sequence, and puts an entry in `routes` — keyed by the path
-// as the client asks for it — where one route has to answer differently from the rest.
-// The controller as one test owns it, continued: `routes` is keyed by the path as the client asks
-// for it, or by `'<METHOD> <path>'` where two verbs share one path — which is exactly the tunnel's
-// start and its status. The method-scoped key is looked up first.
+// `answer` between calls to script a sequence, and puts an entry in `routes` where one route has
+// to answer differently from the rest.
+//
+// THE ROUTE KEY, stated once and referred to from every other declaration: the path as the client
+// asks for it, or `'<METHOD> <path>'` where two verbs share one path — which is exactly the
+// tunnel's start and its status. The method-scoped key is looked up first.
 export interface FakeController {
   port: number;
   requests: SeenRequest[];
@@ -128,7 +128,8 @@ export interface HarnessOptions {
   // has no folder open and is attached to nothing.
   workspaceAuthority?: string;
   controller?: FakeAnswer;
-  // Per-path answers, by the path the client asks for. Anything unlisted falls to `controller`.
+  // Scripted answers per route, keyed as `FakeController.routes` documents. Anything unlisted
+  // falls to `controller`.
   routes?: Record<string, FakeRoute>;
   // The version this window is RUNNING, as its own manifest carries it — what the self-update
   // compares the published manifest against.

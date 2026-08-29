@@ -60,9 +60,13 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                 // and compile-proof go red together, before any image is built. Each subproject
                 // has its own lockfile and its own node_modules and shares neither. The two
                 // `npm ci` runs are also what put `tsc` in the pod workspace for the `Test +
-                // package vscode-extension` and `Test vscode-desktop` stages, which compile before
-                // they test and install nothing of their own — so this stage has to keep running
-                // first.
+                // package vscode-extension` and `Test + package vscode-desktop` stages, whose
+                // `npm test` compiles before it tests and installs nothing of its own — so this
+                // stage has to keep running first. Each stage's PACKAGING step runs an `npm ci`
+                // of its own (worker/scripts/package-extension.sh,
+                // vscode-desktop/scripts/package-extension.sh), which is why the qualifier
+                // matters: the install this gate provides is what the suite runs on, not what
+                // the packaging does.
                 sh 'npm --prefix vscode-extension ci'
                 sh 'npm --prefix vscode-extension run typecheck'
                 sh 'npm --prefix vscode-desktop ci'

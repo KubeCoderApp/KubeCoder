@@ -1394,8 +1394,9 @@ function startSelfUpdate(context: vscode.ExtensionContext): SelfUpdate {
     manifestUrl: () =>
       vscode.workspace.getConfiguration(CONFIG_SECTION).get<string>(UPDATE_MANIFEST_URL_SETTING),
     installedVersion: installedVersion(context.extension),
-    // The extension's own global storage: a directory VS Code gives this extension and nothing
-    // else writes to, so the file the install command is pointed at is one this window wrote.
+    // The extension's own global storage: a directory VS Code gives this extension and no other.
+    // It is per-INSTALLATION, not per-window, and the VSIX lands under one fixed name — so two
+    // windows that accept the same update at once write the same path (close-out B12/S40).
     storageDir: context.globalStorageUri.fsPath,
     confirm: async (published, installed) =>
       (await vscode.window.showInformationMessage(
