@@ -32,6 +32,13 @@ COPY manual/nginx.conf /etc/nginx/nginx.conf
 # rather than stripping it (docs/platform/controller-ingress.md).
 COPY --from=build /site /usr/share/nginx/html/help
 
+# The desktop VS Code extension's published artifacts (slice 181): the packaged VSIX and the
+# version manifest its self-update polls, staged into vscode-desktop/build/ by
+# vscode-desktop/scripts/package-extension.sh, which CI runs before this image is built. They are
+# served next to the manual — the ingress routes /desktop/ here — so this container is the one
+# place either path is a file on disk. A build with no prior packaging run fails at this COPY.
+COPY vscode-desktop/build /usr/share/nginx/html/desktop
+
 # Fail the image build on a broken nginx config — CI never runs this container, so this is the only
 # automated check the config gets before prd.
 RUN nginx -t

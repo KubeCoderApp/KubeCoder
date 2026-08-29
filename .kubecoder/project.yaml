@@ -10,7 +10,7 @@
 # alone, use the command its own CLAUDE.md documents (`uv run pytest controller`).
 #
 # Toolchain commands carry their `cexec` prefix here and only here. The scripts
-# these verbs call (worker/scripts/package-extension.sh) stay cexec-free, because
+# these verbs call (the two package-extension.sh scripts) stay cexec-free, because
 # Jenkins runs the same scripts and has neither `cexec` nor `kc`.
 #
 # Not wired up on purpose: the seven container images. CI builds them with
@@ -116,7 +116,10 @@ projects:
     test:
       - cexec frontend npm test
       - cexec frontend npm run typecheck
-    build: cexec frontend npm run compile
+    # The same script CI invokes, and the single source for the published VSIX. It resolves its
+    # own paths, installs this subproject's dependencies itself, and writes vscode-desktop/build/ —
+    # the directory manual/Dockerfile COPYs into the nginx root the ingress serves /desktop/ from.
+    build: cexec frontend scripts/package-extension.sh
 
   manual:
     description: >-

@@ -124,9 +124,22 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         // the pod shares. `npm test` compiles first (`pretest` → `tsc -p .`) and runs the compiled
         // tree; the drift gate already ran this component's `typecheck`, so together the two
         // stages are the gate `kc project test --project vscode-desktop` runs.
-        stage('Test vscode-desktop') {
+        //
+        // Packaging follows the in-pod extension's shape (D121): vscode-desktop/scripts/package-
+        // extension.sh is the single source, CI stamps the version from the build number so every
+        // build publishes a distinct, upgrade-triggering version, and the suite gates the shipped
+        // artifact by running BEFORE it. This stage must stay ahead of stage('Build
+        // kubecoder-manual') — that image COPYs vscode-desktop/build/ into its nginx root, where
+        // the pod ingress routes /desktop/ (R37/R41), and a Jenkins workspace persists between
+        // builds, so packaging afterwards would publish the previous build's artifacts rather than
+        // failing. The staged directory is gitignored and rides into the kaniko context (working
+        // tree, not git archive; not excluded by .dockerignore). Hard-fail if no non-empty vsix is
+        // produced, so the image never publishes an empty one.
+        stage('Test + package vscode-desktop') {
             container('node') {
                 sh 'npm --prefix vscode-desktop test'
+                sh "vscode-desktop/scripts/package-extension.sh 0.0.${currentBuild.number}"
+                sh 'test -s vscode-desktop/build/kubecoder-desktop.vsix'
             }
         }
 
