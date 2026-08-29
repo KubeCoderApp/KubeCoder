@@ -93,6 +93,18 @@ export interface RecordedMessage {
   items: string[];
 }
 
+// One `withProgress` call — the tunnel flow's cancellable notification. The messages are a
+// HISTORY: what the operator watched it say is the sequence, and a test reading only the last
+// line would miss the step it passed through. `cancel()` is the operator pressing the
+// notification's own cancel.
+export interface RecordedProgress {
+  location: number;
+  title?: string;
+  cancellable: boolean;
+  messages: string[];
+  cancel(): void;
+}
+
 export interface FakeHost {
   treeViews: RecordedTreeView[];
   commands: RecordedCommand[];
@@ -113,6 +125,8 @@ export interface FakeHost {
   warnings: RecordedMessage[];
   warningAnswers: Array<string | undefined>;
   errors: string[];
+  // Every `withProgress` the extension raised, in order.
+  progresses: RecordedProgress[];
   // Every `env.openExternal`, by the URI string it was handed, and what the desktop answered. An
   // unscripted call answers true — the desktop took it.
   openedExternally: string[];
@@ -213,6 +227,7 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
     warnings: [],
     warningAnswers: seed && seed.warningAnswers ? seed.warningAnswers.slice() : [],
     errors: [],
+    progresses: [],
     openedExternally: [],
     openExternalAnswers: seed && seed.openExternalAnswers ? seed.openExternalAnswers.slice() : [],
     openedFolders: [],
@@ -271,6 +286,13 @@ export function publishedContext(host: FakeHost, key: string): unknown {
 // The subset of `vscode.EventEmitter` a tree data provider needs: subscribe, fire, drop. The real
 // one is a class the extension CONSTRUCTS, so the fake host has to carry a constructible stand-in
 // rather than a recorded call.
+// The token `withProgress` hands its task. `onCancellationRequested` is the recorder's own event,
+// so a cancel reaches a caller sitting in the flow's poll gap as well as one reading the flag.
+interface FakeCancellationToken {
+  readonly isCancellationRequested: boolean;
+  onCancellationRequested(listener: () => void): { dispose(): void };
+}
+
 class FakeEventEmitter<T> {
   private readonly listeners: Array<(value: T) => void> = [];
 
@@ -524,6 +546,50 @@ export function createFakeVscode(host: FakeHost): unknown {
         host.errors.push(message);
         return Promise.resolve(undefined);
       },
+      // The tunnel flow's progress notification. The task is run at once, exactly as the real
+      // host runs it, and its promise is handed straight back — so a test drives the flow by
+      // awaiting the command it invoked, and cancels it through the recording.
+      withProgress<T>(
+        options: {
+          location: number;
+          title?: string;
+          cancellable?: boolean;
+        },
+        task: (
+          progress: { report(value: { message?: string }): void },
+          token: FakeCancellationToken
+        ) => Promise<T>
+      ): Promise<T> {
+        const cancellation = new FakeEventEmitter<void>();
+        let cancelled = false;
+        const token: FakeCancellationToken = {
+          get isCancellationRequested(): boolean {
+            return cancelled;
+          },
+          onCancellationRequested: cancellation.event,
+        };
+        const recorded: RecordedProgress = {
+          location: options.location,
+          title: options.title,
+          cancellable: options.cancellable === true,
+          messages: [],
+          cancel(): void {
+            cancelled = true;
+            cancellation.fire();
+          },
+        };
+        host.progresses.push(recorded);
+        return task(
+          {
+            report(value: { message?: string }): void {
+              if (value.message !== undefined) {
+                recorded.messages.push(value.message);
+              }
+            },
+          },
+          token
+        );
+      },
       // R15's marker. The workbench calls a provider for every resource it renders; the recorder
       // keeps the provider so a test can ask it about one row, and subscribes to its change event
       // so a re-decoration the extension asked for is a recorded fact.
@@ -577,6 +643,9 @@ export function createFakeVscode(host: FakeHost): unknown {
     // The real enum's own values, so an item recorded as `1` is one the host would put on the
     // left.
     StatusBarAlignment: { Left: 1, Right: 2 },
+    // The real enum's own values, so a notification recorded as `15` is one the host would raise
+    // as a notification rather than in the window's title bar.
+    ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     env: {
       // The desktop's own URL handler. What a real one does with a `file:` or `smb:` URI is the

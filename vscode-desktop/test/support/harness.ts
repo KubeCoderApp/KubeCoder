@@ -83,14 +83,21 @@ export interface FakeAnswer {
   headers?: Record<string, string>;
 }
 
+// What one route answers. Keyed by the path as the client asks for it, or by `'<METHOD> <path>'`
+// where two verbs share one path — which is exactly the tunnel's start and its status.
+export type FakeRoute = FakeAnswer;
+
 // The controller as one test owns it: what it saw, and what it answers next. A test rewrites
 // `answer` between calls to script a sequence, and puts an entry in `routes` — keyed by the path
 // as the client asks for it — where one route has to answer differently from the rest.
+// The controller as one test owns it, continued: `routes` is keyed by the path as the client asks
+// for it, or by `'<METHOD> <path>'` where two verbs share one path — which is exactly the tunnel's
+// start and its status. The method-scoped key is looked up first.
 export interface FakeController {
   port: number;
   requests: SeenRequest[];
   answer: FakeAnswer;
-  routes: Map<string, FakeAnswer>;
+  routes: Map<string, FakeRoute>;
   stream: FakeStream;
 }
 
@@ -115,7 +122,7 @@ export interface HarnessOptions {
   workspaceAuthority?: string;
   controller?: FakeAnswer;
   // Per-path answers, by the path the client asks for. Anything unlisted falls to `controller`.
-  routes?: Record<string, FakeAnswer>;
+  routes?: Record<string, FakeRoute>;
   // What `GET /stream` answers. Absent, it opens.
   stream?: FakeAnswer;
 }
@@ -214,7 +221,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
       return held.length;
     },
   };
-  const routes = new Map<string, FakeAnswer>(Object.entries((options && options.routes) || {}));
+  const routes = new Map<string, FakeRoute>(Object.entries((options && options.routes) || {}));
   const controller: FakeController = {
     port: 0,
     requests,
@@ -253,8 +260,11 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
         });
         return;
       }
+      const path = req.url || '';
       const answer =
-        req.url === '/stream' ? stream : routes.get(req.url || '') || controller.answer;
+        req.url === '/stream'
+          ? stream
+          : routes.get(req.method + ' ' + path) || routes.get(path) || controller.answer;
       const ok = answer.status >= 200 && answer.status < 300;
       res.writeHead(answer.status, {
         'content-type': ok ? 'application/json' : 'application/problem+json',

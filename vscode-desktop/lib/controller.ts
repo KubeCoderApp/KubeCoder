@@ -44,6 +44,7 @@ import type {
   Problem,
   RenameEnvironmentRequest,
   SessionListResponse,
+  TunnelStatus,
 } from '../contracts/contracts';
 import { createSseReader } from './sse';
 import type { SseFrame } from './sse';
@@ -536,6 +537,42 @@ export function readCapacity(
   options?: ControllerCallOptions
 ): Promise<ControllerOutcome<CapacityView>> {
   return sendRequest<CapacityView>(config, 'GET', '/capacity', null, options);
+}
+
+// The code tunnel's two authenticated routes, which the tunnel open buttons run BEFORE they read
+// the redirect below (R20). The start is a POST with no body and both answer the same tunnel
+// status, so `state` is the whole answer either way; the device-login fields ride on it only while
+// it is `login_required`.
+//
+// Both sit behind the worker-proxied family's shared gate, so an environment that is not `running`
+// is refused `409 conflict` and a deployment that composes no tunnel `409 capability-unavailable`
+// — two different slugs on the same status, which is why nothing here reads a status code.
+export function startTunnel(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<TunnelStatus>> {
+  return sendRequest<TunnelStatus>(
+    config,
+    'POST',
+    '/environments/' + envId + '/tunnel',
+    null,
+    options
+  );
+}
+
+export function readTunnelStatus(
+  config: ControllerConfig,
+  envId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<TunnelStatus>> {
+  return sendRequest<TunnelStatus>(
+    config,
+    'GET',
+    '/environments/' + envId + '/tunnel',
+    null,
+    options
+  );
 }
 
 // A press against a transport that is not up. Both `open` routes answer a BARE 404 with no body,

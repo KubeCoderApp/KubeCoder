@@ -48,11 +48,13 @@ import {
   readControllerConfig,
   readSshOpenLink,
   readTunnelOpenLink,
+  readTunnelStatus,
   renameEnvironment,
   resetEnvironment,
   restartEnvironment,
   searchRepos,
   startEnvironment,
+  startTunnel,
   stopEnvironment,
 } from './lib/controller';
 import type {
@@ -83,6 +85,8 @@ import {
   windowAuthority,
 } from './lib/open';
 import type { OpenTransport } from './lib/open';
+import { deviceLoginMessage, startTunnelFlow } from './lib/tunnel';
+import type { DeviceLogin, TunnelFlowResult } from './lib/tunnel';
 import { capacityRows } from './lib/capacity';
 import type { CapacityRow } from './lib/capacity';
 import { RepoSearch } from './lib/create';
@@ -807,6 +811,22 @@ const MANAGEMENT_ROUTES: Record<
   delete: deleteEnvironment,
 };
 
+// The tunnel flow's gap between polls, ended early by the notification's cancel — so a cancelled
+// wait goes away now rather than at the end of an interval it was sitting out. The Promise
+// executor runs synchronously, so both handles below are set by the time the cleanup can run.
+function cancellableSleep(delayMs: number, token: vscode.CancellationToken): Promise<void> {
+  let end: () => void = () => undefined;
+  const waited = new Promise<void>((resolve) => {
+    end = resolve;
+  });
+  const timer = setTimeout(end, delayMs);
+  const subscription = token.onCancellationRequested(end);
+  return waited.then(() => {
+    clearTimeout(timer);
+    subscription.dispose();
+  });
+}
+
 // A destructive verb's modal gate. The dialog draws its own Cancel, so the affirmative below is
 // the one label the extension authors and the one answer that means yes — a dismissed dialog
 // answers undefined and does nothing.
@@ -922,6 +942,11 @@ class EnvironmentVerbs {
     if (env === undefined) {
       return;
     }
+    // The tunnel pair carries the flow and the row shows nothing of it (R20): the redirect below
+    // answers its bare 404 for anything but an ACTIVE tunnel, so bringing one up comes first.
+    if (transport === 'tunnel' && !(await this.ensureTunnel(env))) {
+      return;
+    }
     const outcome = await this.access.call((config) =>
       OPEN_LINK_ROUTES[transport](config, env.envId)
     );
@@ -956,6 +981,63 @@ class EnvironmentVerbs {
       }),
       { forceNewWindow: newWindow }
     );
+  }
+
+  // The tunnel, brought up behind the press (R20). Answers whether the open may go on.
+  //
+  // A tunnel already `active` is opened with no notification at all: transport liveness is what
+  // these buttons ACT on rather than a gate on which of them are drawn (R18), so the state the
+  // fleet holds is what decides whether there is anything to wait for. Anything else — inactive,
+  // starting, or a login the operator has never done — is started here.
+  //
+  // The wait is a cancellable progress notification rather than a modal, so the operator can keep
+  // working while it runs; cancelling it abandons the wait and never the tunnel, since there is no
+  // stop-tunnel control (R20).
+  private async ensureTunnel(env: Environment): Promise<boolean> {
+    if (env.capabilities.codeTunnel.state === 'active') {
+      return true;
+    }
+    const result = await vscode.window.withProgress<TunnelFlowResult>(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'KubeCoder: opening ' + displayName(env) + ' over the tunnel',
+        cancellable: true,
+      },
+      (progress, token) =>
+        startTunnelFlow({
+          start: () => this.access.call((config) => startTunnel(config, env.envId)),
+          poll: () => this.access.call((config) => readTunnelStatus(config, env.envId)),
+          report: (message) => progress.report({ message }),
+          signIn: (login) => this.signIn(login),
+          cancelled: () => token.isCancellationRequested,
+          sleep: (delayMs) => cancellableSleep(delayMs, token),
+        })
+    );
+    if (result.outcome === 'failed') {
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not open ' +
+          displayName(env) +
+          ' ' +
+          TRANSPORT_WORDS.tunnel +
+          ' — ' +
+          result.reason
+      );
+    }
+    // A cancelled wait says nothing: the operator ended it and knows what they did.
+    return result.outcome === 'active';
+  }
+
+  // The device login (D042), surfaced once per code. The message carries the code and the page,
+  // and the page is opened for the operator on top of it — so a desktop that could not open a
+  // browser still leaves them everything they need on screen.
+  //
+  // Neither the message nor the notification is awaited: the flow goes on polling underneath, and
+  // the sign-in the operator does in the browser is what ends it.
+  private signIn(login: DeviceLogin): void {
+    void vscode.window.showInformationMessage(deviceLoginMessage(login, Date.now()), {
+      modal: false,
+    });
+    void vscode.env.openExternal(vscode.Uri.parse(login.verificationUri));
   }
 
   async openFiles(node: Environment): Promise<void> {

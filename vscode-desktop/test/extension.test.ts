@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import type * as vscode from 'vscode';
 import * as assert from 'node:assert';
 import { settle, startHarness, waitFor } from './support/harness';
-import type { Harness } from './support/harness';
+import type { FakeRoute, Harness } from './support/harness';
 import { decorationFor, markdownTooltip, publishedContext } from './support/fake-vscode';
 import type { FakeTreeItem, RecordedQuickPick } from './support/fake-vscode';
 import {
@@ -1874,7 +1874,7 @@ async function openHarness(
   options?: {
     workspaceAuthority?: string;
     settings?: Record<string, unknown>;
-    routes?: Record<string, { status: number; body: unknown; headers?: Record<string, string> }>;
+    routes?: Record<string, FakeRoute>;
   }
 ): Promise<Harness> {
   const harness = await startHarness({
@@ -2281,6 +2281,204 @@ test('an open press carries the credential and never echoes it', async () => {
     }
     assert.strictEqual(harness.host.errors.length, 1);
     assert.ok(!harness.host.errors[0].includes(CREDENTIAL), 'the credential was echoed');
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// P10 — the tunnel start flow (R20). The row shows nothing of it: both pairs read as "open this
+// environment here / in a new window", and everything below sits behind the tunnel pair's press.
+// ---------------------------------------------------------------------------------------------
+
+const TUNNEL_PATH = '/environments/env-a/tunnel';
+
+// An environment whose tunnel is composed but not up — the case the flow exists for.
+function tunnelDown(envId = 'env-a'): Environment {
+  const base = connectable(envId);
+  return {
+    ...base,
+    capabilities: { ...base.capabilities, codeTunnel: { enabled: true, state: 'inactive' } },
+  };
+}
+
+function askedWith(harness: Harness, method: string, url: string): number {
+  return harness.controller.requests.filter(
+    (seen) => seen.url === url && seen.method === method
+  ).length;
+}
+
+// R18: liveness is what these buttons ACT on, never a gate on which of them are drawn — so a
+// tunnel already up is opened exactly as it was before this phase, with no start and no
+// notification in the way.
+test('a tunnel that is already active is opened with no start and no notification', async () => {
+  // The start route answers, so a press that ran the flow anyway would be caught by the counts
+  // below rather than by the poll budget it would otherwise sit out.
+  const harness = await openHarness([connectable()], {
+    routes: { ['POST ' + TUNNEL_PATH]: { status: 200, body: { state: 'active' } } },
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(askedWith(harness, 'POST', TUNNEL_PATH), 0);
+    assert.deepStrictEqual(harness.host.progresses, []);
+    assert.deepStrictEqual(harness.host.openedFolders, [
+      { uri: 'vscode-remote://tunnel+kubecoder-a1b2c3/work/proj', forceNewWindow: false },
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The flow inserts AHEAD of the link read: the open route answers its bare 404 for anything but an
+// active tunnel, so a press that skipped the start could only ever report a transport that is not
+// up. The wait is a cancellable progress notification rather than a modal (R20).
+test('a press against a tunnel that is not up starts it and then opens', async () => {
+  const harness = await openHarness([tunnelDown()], {
+    routes: {
+      ['POST ' + TUNNEL_PATH]: { status: 200, body: { state: 'active' } },
+    },
+  });
+  try {
+    await harness.invoke(
+      OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
+      environmentRow(harness, 'env-a')
+    );
+
+    // In this order, which is the whole of it: the redirect is gated on an ACTIVE tunnel and
+    // answers its bare 404 before there is one, so a start that ran after the read would report a
+    // transport that is not up and open nothing.
+    assert.deepStrictEqual(
+      harness.controller.requests
+        .filter((seen) => seen.url === TUNNEL_PATH || seen.url === TUNNEL_OPEN_PATH)
+        .map((seen) => seen.method + ' ' + seen.url),
+      ['POST ' + TUNNEL_PATH, 'GET ' + TUNNEL_OPEN_PATH]
+    );
+    assert.deepStrictEqual(harness.host.openedFolders, [
+      { uri: 'vscode-remote://tunnel+kubecoder-a1b2c3/work/proj', forceNewWindow: true },
+    ]);
+    assert.strictEqual(harness.host.progresses.length, 1);
+    const progress = harness.host.progresses[0];
+    assert.strictEqual(progress.cancellable, true, 'the wait was not cancellable');
+    assert.strictEqual(progress.location, 15, 'the wait was not raised as a notification');
+    assert.match(String(progress.title), /env-a/);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The poll: a start that answers `starting` is waited out against `GET …/tunnel` until it settles.
+test('a starting tunnel is polled on its own route and then opened', async () => {
+  const harness = await openHarness([tunnelDown()], {
+    routes: {
+      ['POST ' + TUNNEL_PATH]: { status: 200, body: { state: 'starting' } },
+      ['GET ' + TUNNEL_PATH]: { status: 200, body: { state: 'active' } },
+    },
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(askedWith(harness, 'GET', TUNNEL_PATH), 1);
+    assert.deepStrictEqual(harness.host.openedFolders, [
+      { uri: 'vscode-remote://tunnel+kubecoder-a1b2c3/work/proj', forceNewWindow: false },
+    ]);
+    assert.deepStrictEqual(harness.host.progresses[0].messages, [
+      'Starting the code tunnel…',
+      'Waiting for the tunnel to come up…',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A start the controller refuses never reaches the redirect: the operator is told what the
+// controller said, in the same words a press over a down transport is reported in.
+test('a start the controller refuses opens nothing and says why', async () => {
+  const harness = await openHarness([tunnelDown()], {
+    routes: {
+      ['POST ' + TUNNEL_PATH]: {
+        status: 409,
+        body: {
+          type: 'capability-unavailable',
+          title: 'Capability unavailable',
+          status: 409,
+          detail: 'this environment has no code tunnel',
+        },
+      },
+    },
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(asked(harness, TUNNEL_OPEN_PATH), 0);
+    assert.deepStrictEqual(harness.host.openedFolders, []);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: could not open env-a over the tunnel — Capability unavailable — this' +
+        ' environment has no code tunnel',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// D042: the device login is one login across the whole fleet, ever. The operator gets the code in
+// hand and the page opened for them, and the copy does not name the environment they pressed.
+test('a login_required hands over the code and opens the sign-in page', async () => {
+  const harness = await openHarness([tunnelDown()], {
+    routes: {
+      ['POST ' + TUNNEL_PATH]: {
+        status: 200,
+        body: {
+          state: 'login_required',
+          verificationUri: 'https://github.com/login/device',
+          userCode: 'ABCD-1234',
+        },
+      },
+    },
+  });
+  try {
+    const pending = harness.invoke(
+      OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
+      environmentRow(harness, 'env-a')
+    );
+    await waitFor(() => harness.host.messages.length === 1, 'the device login to be surfaced');
+
+    const [surfaced] = harness.host.messages;
+    assert.ok(surfaced.message.includes('ABCD-1234'), surfaced.message);
+    assert.strictEqual(surfaced.modal, false, 'the device login blocked the window');
+    assert.ok(!surfaced.message.includes('env-a'), surfaced.message);
+    assert.deepStrictEqual(harness.host.openedExternally, ['https://github.com/login/device']);
+    assert.deepStrictEqual(harness.host.progresses[0].messages, [
+      'Starting the code tunnel…',
+      'Waiting for the GitHub sign-in…',
+    ]);
+
+    // The operator gives up on the wait. There is no stop-tunnel control (R20), so nothing is
+    // stopped and nothing is said — they cancelled it and know.
+    harness.host.progresses[0].cancel();
+    await pending;
+
+    assert.deepStrictEqual(harness.host.openedFolders, []);
+    assert.deepStrictEqual(harness.host.errors, []);
+    assert.strictEqual(askedWith(harness, 'DELETE', TUNNEL_PATH), 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The asymmetry lives behind the tunnel buttons alone: the SSH pair just opens, whatever the
+// tunnel's state is.
+test('the ssh pair never starts a tunnel', async () => {
+  const harness = await openHarness([tunnelDown()]);
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_SSH_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(askedWith(harness, 'POST', TUNNEL_PATH), 0);
+    assert.deepStrictEqual(harness.host.progresses, []);
+    assert.deepStrictEqual(harness.host.openedFolders, [
+      { uri: 'vscode-remote://ssh-remote+ubuntu@env-a.home/work/proj', forceNewWindow: false },
+    ]);
   } finally {
     await harness.close();
   }
