@@ -456,6 +456,55 @@ test('every inline verb carries an icon and no overflow verb does', () => {
   }
 });
 
+// R23: both pairs wear the SAME two icons, SSH first, so on the four-button row nothing but a
+// button's hover distinguishes the SSH arrow from the tunnel one — and that hover is the
+// command's own title. So the two arrows share an icon, the two new-window buttons share theirs,
+// the two icons differ from each other, and each title names its transport and only its own.
+test('both open pairs wear the same two icons and are told apart by their titles', () => {
+  const contributed = new Map(
+    (manifest.contributes.commands || []).map((entry) => [entry.command, entry])
+  );
+  const open = OPEN_VERBS.map((id) => {
+    const entry = contributed.get(id);
+    assert.ok(entry !== undefined, id + ' is not contributed');
+    return entry;
+  });
+  const [sshHere, sshNew, tunnelHere, tunnelNew] = open;
+
+  assert.strictEqual(
+    sshHere.icon,
+    tunnelHere.icon,
+    'the two arrows wear different icons: ' + sshHere.icon + ' and ' + tunnelHere.icon
+  );
+  assert.strictEqual(
+    sshNew.icon,
+    tunnelNew.icon,
+    'the two new-window buttons wear different icons: ' + sshNew.icon + ' and ' + tunnelNew.icon
+  );
+  assert.notStrictEqual(
+    sshHere.icon,
+    sshNew.icon,
+    'both buttons of a pair wear one icon, so the pair reads as one verb twice'
+  );
+
+  const titles = open.map((entry) => entry.title || '');
+  assert.strictEqual(
+    new Set(titles).size,
+    titles.length,
+    'two open buttons carry the same hover: ' + titles.join(' / ')
+  );
+  for (const [entry, mine, theirs] of [
+    [sshHere, 'ssh', 'tunnel'],
+    [sshNew, 'ssh', 'tunnel'],
+    [tunnelHere, 'tunnel', 'ssh'],
+    [tunnelNew, 'tunnel', 'ssh'],
+  ] as Array<[ContributedCommand, string, string]>) {
+    const title = (entry.title || '').toLowerCase();
+    assert.ok(title.includes(mine), entry.command + ' does not name its transport: ' + entry.title);
+    assert.ok(!title.includes(theirs), entry.command + ' names the other: ' + entry.title);
+  }
+});
+
 // The join between the two halves of R16's mechanism. Which buttons a row carries is a match the
 // HOST performs: each menu entry's `when` against the row's own `contextValue`. The clause is
 // written in views.ts and copied into the manifest; the value is emitted by env-actions.ts. Every
