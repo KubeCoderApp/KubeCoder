@@ -16,6 +16,12 @@ Everything the extension puts on F1. Ten entries, each declared in `package.json
 | KubeCoder: List Project Components | `kubecoder.projectList` | `kc project list`, likewise |
 | KubeCoder: Project Info | `kubecoder.projectInfo` | `kc project info`, likewise |
 
+An eleventh command is contributed and registered the same way but is **not on F1**:
+`kubecoder.openSessionPanel` carries a `commandPalette` entry of `when: false`, because it acts on
+the session its caller names and F1 supplies no argument. Its caller is the desktop extension, from
+the other extension host in the same window
+([panel-lifecycle.md](panel-lifecycle.md#the-third-caller--the-desktop-extensions-attach)).
+
 All ten are **contributed commands**: the extension registers no `TaskProvider` and contributes no
 `taskDefinitions`, so none of this is reachable through "Tasks: Run Task" — and nothing is written
 into a repository's `.vscode/` to make it reachable (D073,

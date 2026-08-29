@@ -75,7 +75,10 @@ stays at `tools/ai_workflow/track_build.py`.
 
 **Rollback is a re-promotion**, not a chart revert: re-run `Deploy-PRD` against the earlier
 `source_build`. All seven tags move together, including the worker, so the controller and the worker
-binary stay in agreement. Note what the chart revision does *not* pin: the worker reaches env pods
+binary stay in agreement. The desktop VS Code extension's published VSIX rides the `-manual` tag, so
+promoting or rolling back that image is also what moves the build the operator's own editor will
+self-update to from that stage's origin
+([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). Note what the chart revision does *not* pin: the worker reaches env pods
 as `controllerConfig.images.worker: …:prd-latest`, a mutable tag that the deploy's digest
 resolution never rewrites — it only rewrites `image:` references interpolated in a pod template
 (`resolve_helm_args.get_helm_images`). `images.vsix` floats the same way. The live worker binary is

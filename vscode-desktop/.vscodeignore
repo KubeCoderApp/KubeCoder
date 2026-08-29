@@ -6,10 +6,12 @@ lib/**
 test/**
 out/test/**
 tsconfig.json
+docs/**
 contracts/**
 scripts/**
 build/**
 tools/run_tests.py
+CLAUDE.md
 .gitignore
 .vscodeignore
 package-lock.json

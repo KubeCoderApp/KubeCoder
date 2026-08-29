@@ -1,5 +1,5 @@
 // Reaching a remote URI, and knowing which environment this window is attached to. Two halves of
-// one mechanism (attachments/open-mechanism.md), and `vscode`-free like the rest of lib/: this
+// one mechanism (docs/open-transports.md), and `vscode`-free like the rest of lib/: this
 // module turns strings into strings, and the entry point turns the result into a `vscode.Uri`, a
 // `vscode.openFolder` and a row decoration.
 

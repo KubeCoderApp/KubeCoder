@@ -32,10 +32,13 @@ validate stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync
 - **`worker/`** — a standalone **Go** module (`github.com/pvginkel/KubeCoder/worker`, Go 1.26). It
   consumes the contracts not as a Python import but as a generated Go projection; that codegen and its
   CI drift gate are [go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md) (D067).
-- **`vscode-extension/`** — its own Node project, TypeScript compiled by `tsc`
-  ([compile.md](../../vscode-extension/docs/compile.md)). Like the worker it takes the contracts as
-  a generated, drift-gated projection rather than an import: TypeScript declarations committed under
-  `vscode-extension/contracts/`
+- **`vscode-extension/`** and **`vscode-desktop/`** — the in-pod extension and the desktop one, two
+  independent Node projects with a lockfile and a `node_modules` each, sharing neither and in no npm
+  workspace. Both are TypeScript compiled by `tsc`
+  ([compile.md](../../vscode-extension/docs/compile.md),
+  [vscode-desktop/docs/testing.md](../../vscode-desktop/docs/testing.md)). Like the worker, both take
+  the contracts as a generated, drift-gated projection rather than an import — one projection,
+  committed byte-identically under `vscode-extension/contracts/` and `vscode-desktop/contracts/`
   ([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md), D223).
 - **`manual/`** — not a Python package at all. Its MkDocs toolchain is the `manual` **dependency
   group** in the root `pyproject.toml`; a workspace member would drag mkdocs into
@@ -74,7 +77,7 @@ from what an agent holds in context: the file it reasons about stops being the f
 ## One image per deployable
 
 CI builds **seven images** with kaniko, one stage each (D053). Five have a workspace member, the Go
-module or the extension subproject behind them:
+module or the in-pod extension subproject behind them:
 
 | Image | Dockerfile | Ships as |
 | --- | --- | --- |
@@ -84,10 +87,14 @@ module or the extension subproject behind them:
 | `kubecoder-worker` | `worker/Dockerfile` | **not** a Deployment — a read-only ImageVolume mounted into every env pod ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md), D121) |
 | `kubecoder-vsix` | `vscode-extension/Dockerfile` | likewise an ImageVolume, carrying the packaged extension and nothing else, on the dev container only |
 
-Two carry no application code and have no member behind them:
+Two carry no application code and no workspace member:
 
 - **`kubecoder-manual`** — nginx over the MkDocs build of `manual/`, whose `--strict` gate is
-  [operator-manual.md](operator-manual.md).
+  [operator-manual.md](operator-manual.md). It carries a second payload: the desktop extension's
+  packaged VSIX and its version manifest, staged into `vscode-desktop/build/` by that subproject's
+  packaging script and served on a path of their own beside the site
+  ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). So this image, like
+  `kubecoder-vsix`, hard-fails at its `COPY` on a build with no prior packaging run.
 - **`kubecoder-ingress`** — the controller pod's pure-routing nginx front door
   (`controller/Dockerfile.ingress`), config files only; see
   [controller-ingress.md](../platform/controller-ingress.md).
@@ -103,6 +110,13 @@ The **vscode-extension**'s image is packaged in two steps by two subprojects: CI
 image root.
 The two live in different subprojects — the packaging script under `worker/`, the Dockerfile beside
 the extension source — so a build with no prior packaging run hard-fails at the `COPY`.
+
+The **vscode-desktop** extension follows the same two-step shape into a different image: its own
+`vscode-desktop/scripts/package-extension.sh` stages a VSIX and a version manifest under
+`vscode-desktop/build/`, and `manual/Dockerfile` `COPY`s that whole directory into the manual
+image's nginx root. **Both packaging stages must run before the image that consumes them**, and a
+Jenkins workspace persists between builds, so packaging afterwards would publish the previous
+build's artifact rather than failing.
 
 Building an image does not by itself roll a release; the deploy paths and their hazards are
 [deploy-operations.md](../operations/deploy-operations.md).

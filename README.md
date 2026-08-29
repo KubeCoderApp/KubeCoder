@@ -33,23 +33,31 @@ Two ship inside the environment pod:
   attached to its pod: one re-attached terminal panel per live session on startup,
   plus this environment's warnings and the restart the operator presses to act on them.
 
+One runs on the operator's own machine:
+
+- **vscode-desktop** — a second VS Code extension, this one UI-side: the whole fleet in
+  its own Activity Bar panel, live off the controller's state stream, with the fleet's
+  verbs on the rows. It works in a window attached to nothing, is installed from
+  `kubecoder.home` rather than a marketplace, and keeps itself current from there.
+
 They share **`packages/kubecoder-contracts`**, the Pydantic wire models projected into
-Go for the worker and into TypeScript for the extension — generated, committed and
-drift-gated on both sides.
+Go for the worker and into TypeScript for both extensions — generated, committed and
+drift-gated on every side.
 
 ```
-operator ─(Telegram)─▶ bot ─┐
-                            ├─REST(surface ①)─▶ controller ─REST(per-env token)─▶ worker (env pod)
-MCP client ─▶ mcp-server ───┘
+operator ─(Telegram)─▶ bot ────────────────┐
+operator ─(local VS Code)─▶ vscode-desktop ┤─REST(surface ①)─▶ controller ─REST(per-env token)─▶ worker (env pod)
+MCP client ─▶ mcp-server ──────────────────┘
 ```
 
 ## Layout & build
 
 Mirrors the [`../DockerImages`](../DockerImages) layout — one directory per
 deployable. The Python side is a single **uv** workspace; the worker is a standalone
-Go module and the extension its own Node project. All seven component images build
+Go module and each extension its own Node project. All seven component images build
 **here**, from this repo's own `Jenkinsfile` (controller, worker, vscode-extension,
-bot, mcp-server, manual, controller ingress); the environment-side images — the dev
+bot, mcp-server, manual, controller ingress) — the desktop extension adds no eighth,
+riding into the manual image, which publishes it; the environment-side images — the dev
 container and the toolchain sidecars — are the ones in
 [`../DockerImages`](../DockerImages). The chart that deploys the components
 (`kubecoder`) lives in [`../HelmCharts`](../HelmCharts); the node they run on is

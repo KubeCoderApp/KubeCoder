@@ -12,7 +12,9 @@ pass plain data down.
 Three flavours of `vscode`-free, by what they are allowed to touch:
 
 - **Pure — pulls in no module, performs no I/O.** `lib/plan.ts` (`planRestore`, the boot-restore
-  scoping/ordering/dedupe pipeline; `planOpen`, the live open-on-event decision; `acceptsSignal`,
+  scoping/ordering/dedupe pipeline; `planOpen`, the live open-on-event decision; `planAttach`, the
+  same decision for a session the desktop extension names
+  ([panel-lifecycle.md](panel-lifecycle.md)); `acceptsSignal`,
   the window-id routing predicate `planOpen` composes; `isOwnLaunch`, the launch-id read that
   answers a frame before `planOpen` sees it), `lib/terminal.ts` (`buildTerminalOptions`,
   the `createTerminal` options object, and `sessionNameOfTerminal`, the read-back of the panel

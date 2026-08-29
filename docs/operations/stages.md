@@ -18,6 +18,7 @@ to mint one.
 | Control-plane image tags | `:dev-latest` | `:prd-latest` |
 | Worker ImageVolume tag | `kubecoder-worker:dev-latest` | `kubecoder-worker:prd-latest` |
 | Vsix ImageVolume tag | `kubecoder-vsix:dev-latest` | `kubecoder-vsix:prd-latest` |
+| Desktop VSIX + version manifest | `https://kubecoder-dev.home/desktop/` | `https://kubecoder.home/desktop/` |
 | `maxEnvironments` on srvk8s4 | 2 | 5 |
 | OpenBao ESO leaves | `eso/prd/kubecoder/dev/*` | `eso/prd/kubecoder/prd/*` |
 | Telegram bot identity | the `dev/bot-token` leaf | the `prd/bot-token` leaf |
@@ -28,6 +29,12 @@ the two must agree: `service.controller.serverName` (which drives nginx routing 
 registration off the Service annotation) and `controllerConfig.externalBaseUrl` (which the
 controller mints the tunnel, SSH and logs links under). prd's `serverName` carries both
 `kubecoder.home` and the short `kubecoder`.
+
+The desktop VS Code extension picks its stage twice too, and neither choice is derived from the
+other: `kubecoderDesktop.controllerUrl` says which fleet a window drives, and
+`kubecoderDesktop.updateManifestUrl` says which stage's build it self-updates to. Both default to
+prd, so pointing a window at dev means moving both
+([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)).
 
 ## The stage-derived ZFS dataset (D180)
 

@@ -39,7 +39,13 @@ identity follows the tunnel's state:
 
 The link opens the environment's working directory — or, when the project root holds exactly one
 `*.code-workspace` file, that workspace file — in a **new** VS Code window, leaving whatever you
-already had open where it was. There is no `window.openFoldersInNewWindow` to set on your machine
+already had open where it was.
+
+[The desktop extension](../using/vscode-desktop.md) is the other way in, and it gives you the choice
+of window: two buttons on the environment's row, one opening it where you are and one opening a new
+window. Both do the starting for you — press one on an environment whose tunnel is down and it
+starts the tunnel, waits, and opens when it is up. The device login below still happens the first
+time ever, as a notification rather than a Telegram message. There is no `window.openFoldersInNewWindow` to set on your machine
 for that, and nothing to configure per environment.
 
 ## The device login — once, ever
@@ -61,6 +67,9 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   attach to — the tunnel's, or the one a [Remote-SSH](ssh.md) window brings up — and reopens a
   terminal panel per live Claude session, attached — see
   [what VS Code restores](sessions.md#what-vs-code-restores). You install nothing either way.
+  It is not the same thing as [the desktop extension](../using/vscode-desktop.md), which you do
+  install yourself and which holds the whole fleet rather than this one environment; both can run
+  in one window.
 - The same extension carries the environment's **errors and warnings** into the window. When the
   environment reports any, a **status-bar indicator** appears — *KubeCoder:
   1 error and 2 warnings*, or *KubeCoder: Recovery mode* when the environment is in

@@ -8,7 +8,7 @@ you want to look over its shoulder — a VS Code window you attach to from your 
 Nothing about an environment is hand-built. You describe it in a file, KubeCoder creates it, and you
 drive it from wherever you happen to be.
 
-## The three seats you drive it from
+## The seats you drive it from
 
 **Telegram.** The bot is the remote control. Create an environment, start and stop it, watch its
 lifecycle notifications arrive, manage its Claude sessions, and see what the cluster has room for —
@@ -24,6 +24,10 @@ local editor to the running pod, so the code you are looking at is the code the 
 SSH also gives you a plain shell and a file transfer; the tunnel reaches an environment from
 anywhere. Each is a switch your deployment turns on, so which of the two you get — one, both or
 neither — is your KubeCoder's own decision.
+
+**[The desktop VS Code extension.](using/vscode-desktop.md)** A KubeCoder panel in your own VS Code,
+holding the whole fleet with the same verbs the bot offers — including in a window attached to no
+environment at all. You install it yourself, once, from your KubeCoder rather than a marketplace.
 
 ## The two files you write
 
@@ -50,7 +54,8 @@ The navigation on the left is the complete list of what exists today. It is orga
   die, how the tunnel comes and goes, [how you reach an environment over SSH](behavior/ssh.md),
   [what a node reboot does to your environments](behavior/node-reboot.md), and
   [how a command reaches a tool container](behavior/cexec.md).
-- **Using KubeCoder** — driving environments from Telegram, reaching their files from your desktop,
+- **Using KubeCoder** — driving environments from Telegram or from
+  [a panel in your own VS Code](using/vscode-desktop.md), reaching their files from your desktop,
   completing `kc` in a pod shell, and automation.
 
 ## For agents

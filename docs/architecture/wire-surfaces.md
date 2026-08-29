@@ -6,7 +6,7 @@ is the map that says what a surface is, who is on each end, and what credential 
 
 | # | Surface | Direction | Producer → Consumer | Contract |
 | --- | --- | --- | --- | --- |
-| ① | Controller REST API | inbound (north) | bot, mcp-server, in-pod clients → controller | [`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md) |
+| ① | Controller REST API | inbound (north) | bot, mcp-server, the desktop VS Code extension, in-pod clients → controller | [`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md) |
 | ③ | Worker REST API | inbound (south) | controller → worker daemon | [`api/worker-api.md`](../../../KubeCoderSpecs/api/worker-api.md) |
 
 The numbers are stable anchors, so **② is a gap rather than a renumbering**: it named a
@@ -14,9 +14,11 @@ controller→bot callback surface, and there is no outbound northward surface an
 controller's pushed-state streams are routes on ① that the client dials and holds
 ([topology.md](topology.md), D225).
 
-Surface ① is called by the operator-level north clients and by in-pod clients acting for their own
-environment only (D101) — the `kc` CLI and the VS Code extension. The worker *daemon* originates no
-call on any surface — see [topology.md](topology.md) for that rule and its consequences.
+Surface ① is called by the operator-level north clients — the bot, the MCP adapter and the desktop
+VS Code extension, which runs on the operator's own machine rather than in the cluster — and by
+in-pod clients acting for their own environment only (D101), the `kc` CLI and the in-pod VS Code
+extension. The worker *daemon* originates no call on any surface — see [topology.md](topology.md)
+for that rule and its consequences.
 
 ## The credential on each hop
 
@@ -80,7 +82,7 @@ and must be re-deliverable without a roll, so the controller PUTs them
 
 Three in-pod listeners are **additions to the worker surface**, not new top-level surfaces, and all
 are covered by the worker contract: the unauthenticated localhost sub-path on `127.0.0.1:44556` that
-the `kc` session CLI and the VS Code extension use (D071/D103,
+the `kc` session CLI and the in-pod VS Code extension use (D071/D103,
 [localhost-subpath.md](../../worker/docs/api/localhost-subpath.md)), the loopback MCP server on
 `127.0.0.1:44557` that the in-pod Claude calls (D074,
 [worker mcp-server.md](../../worker/docs/api/mcp-server.md)), and the **sshd** on `44522`, which is

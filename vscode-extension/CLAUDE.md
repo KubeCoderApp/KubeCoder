@@ -1,6 +1,8 @@
-# KubeCoder — VS Code Session Restore Extension
+# KubeCoder — In-Pod VS Code Session Restore Extension
 
-A small, KubeCoder-owned VS Code **workspace** extension. It makes KubeCoder's state visible in the
+A small, KubeCoder-owned VS Code **workspace** extension — one of the repo's two VS Code extensions,
+and the one that runs inside the env pod. The desktop control surface is `../vscode-desktop/`, a
+separate project with the opposite extension kind and no shared code. It makes KubeCoder's state visible in the
 VS Code window connected to an env pod — reopening one terminal panel per live session, contributing
 two window-title variables (one carrying the environment's identity, one its name alone), surfacing
 the environment's warnings with the restart the operator presses to act on them, and putting the
@@ -55,6 +57,11 @@ load-bearing and easy to undo by accident.
 The worker owns the other half of this feature — packaging, delivery into the pod, resolution,
 install, and the `kc session attach` subcommand itself. Link to
 [`../worker/docs/vscode-extension.md`](../worker/docs/vscode-extension.md); do not restate it.
+
+One command here is contributed for a caller outside this project: `kubecoder.openSessionPanel`,
+which the desktop extension invokes across the window's two extension hosts
+([`docs/panel-lifecycle.md`](docs/panel-lifecycle.md)). Renaming it breaks that call, and the
+desktop project's manifest test is what reds.
 
 ## Testing
 

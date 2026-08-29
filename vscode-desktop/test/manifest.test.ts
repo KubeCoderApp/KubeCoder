@@ -422,8 +422,8 @@ test('contributes the update manifest url as an application-scoped setting', () 
 // split — Start, Stop, Kill and Retry are inline and Restart, Reset, Delete and Rename are not.
 //
 // The `@N` order numbers leave the row's earlier slots free for the phases that fill them
-// (attachments/row-actions.md): 1-2 the SSH pair, 3-4 the tunnel pair, 5-6 the lifecycle slot, 7
-// create-session, 8 the Samba folder. A gap is a reservation, not an omission.
+// (vscode-desktop/docs/row-actions.md): 1-2 the SSH pair, 3-4 the tunnel pair, 5-6 the lifecycle
+// slot, 7 create-session, 8 the Samba folder. A gap is a reservation, not an omission.
 test('an environment row carries the lifecycle slot inline and the rest in the overflow', () => {
   assert.deepStrictEqual(manifest.contributes.menus['view/item/context'], [
     {
@@ -635,8 +635,8 @@ const OVERFLOW = [
 // else.
 const SESSION_VERBS: string[] = [ATTACH_SESSION_COMMAND_ID, STOP_SESSION_COMMAND_ID];
 
-// The button set the host lands on, per status — attachments/row-actions.md's table, written out
-// rather than derived, so a change to the mapping has to be made here too.
+// The button set the host lands on, per status — vscode-desktop/docs/row-actions.md's table,
+// written out rather than derived, so a change to the mapping has to be made here too.
 test('the manifest matches a row value into the button set that status calls for', () => {
   const rows: Array<{ status: EnvStatus; slot: string[] }> = [
     {
@@ -666,9 +666,9 @@ test('the manifest matches a row value into the button set that status calls for
 });
 
 // R17/R18/R19/R22, matched by the host rather than compared to itself: the same table
-// attachments/row-actions.md states, run through the manifest's own raw clauses against the value
-// a row really emits. A pair is present iff the deployment composes that transport AND its setting
-// is on; the attached row loses one arrow and nothing else.
+// vscode-desktop/docs/row-actions.md states, run through the manifest's own raw clauses against
+// the value a row really emits. A pair is present iff the deployment composes that transport AND
+// its setting is on; the attached row loses one arrow and nothing else.
 test('the manifest matches the open pairs the deployment and the settings allow', () => {
   const running = environment({ status: 'running' });
   const composing = (sshd: boolean, codeTunnel: boolean): Environment => ({

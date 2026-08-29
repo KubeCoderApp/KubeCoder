@@ -119,6 +119,7 @@ nav:
       - Running a command in a tool container: behavior/cexec.md
   - Using KubeCoder:
       - Driving environments from Telegram: using/telegram.md
+      - The desktop VS Code extension: using/vscode-desktop.md
       - Reaching an environment's files: using/files.md
       - Tab completion for kc: using/shell-completion.md
       - Automation — MCP and headless sessions: using/automation.md

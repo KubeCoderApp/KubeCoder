@@ -319,7 +319,8 @@ answering.
 ## Clients that hold a credential
 
 Anything that drives KubeCoder from outside holds a credential of its own — the Telegram bot itself,
-the [automation adapter](automation.md), and any machine you have enrolled. `/clients` is where you
+the [automation adapter](automation.md), and any machine you have enrolled, such as one running
+[the desktop VS Code extension](vscode-desktop.md). `/clients` is where you
 see them and where you take one away.
 
 The list names every client, and says where its credential came from:
@@ -345,7 +346,8 @@ other way round — the machine asks, and you approve.
 
 A machine that holds no credential cannot ask for one the normal way, so it asks in the open and you
 are the gate. When it does, a prompt arrives in the chat carrying the **name** the machine is asking
-for, a six-digit **code**, and **Approve** / **Deny**.
+for, a six-digit **code**, and **Approve** / **Deny**. [The desktop VS Code
+extension](vscode-desktop.md) is what asks, from its first-run panel.
 
 The machine is displaying that same code on its own screen. Compare the two, and approve only if they
 match: that comparison is the whole check — it is what ties the credential to the machine actually in

@@ -1751,7 +1751,7 @@ test('the row addresses the lifecycle verb its status offers', async () => {
 });
 
 // Start and Stop go straight through: neither is destructive and neither confirms
-// (attachments/row-actions.md).
+// (vscode-desktop/docs/row-actions.md).
 test('start and stop post their route with no confirmation', async () => {
   const harness = await fleetHarness([snapshot('env-a', { name: 'alpha', status: 'stopped' })]);
   try {

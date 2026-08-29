@@ -98,5 +98,11 @@ The workspace kind is load-bearing: the extension must run **pod/remote-side** t
 `127.0.0.1:44556` inside the env pod, not on the operator's local UI host. Declaring
 untrusted-workspace support is what lets it activate with no workspace-trust seeding.
 
-Activation is `onStartupFinished`, and the contributed commands — every one of them a `KubeCoder:`
-palette entry — are inventoried in [palette-commands.md](palette-commands.md).
+It is also what makes the desktop extension a separate package rather than a mode of this one: that
+one declares `extensionKind: ["ui"]` and must run on the operator's machine, where none of the
+surfaces above exist ([vscode-desktop/docs/conventions.md](../../vscode-desktop/docs/conventions.md)).
+The two can share a window, and each contributes its own command-id namespace so the window's single
+command registry holds both.
+
+Activation is `onStartupFinished`, and the contributed commands are inventoried in
+[palette-commands.md](palette-commands.md) — all but one of them a `KubeCoder:` palette entry.

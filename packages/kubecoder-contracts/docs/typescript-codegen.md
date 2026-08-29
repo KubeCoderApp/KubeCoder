@@ -1,21 +1,38 @@
 # The TypeScript projection
 
-The VS Code extension reads the same wire shapes the controller and the worker exchange, so its
-TypeScript types are **generated**, never hand-written — a hand-maintained copy would be a second
-definition free to drift silently. `vscode-extension/contracts/contracts.d.ts` is that projection:
-committed output, drift-gated, written by the same `tools/contracts_codegen` run that emits the Go
-artifacts ([go-codegen.md](go-codegen.md)). Never hand-edit it.
+The two VS Code extensions read the same wire shapes the controller and the worker exchange, so
+their TypeScript types are **generated**, never hand-written — a hand-maintained copy would be a
+second definition free to drift silently. `contracts.d.ts` is that projection: committed output,
+drift-gated, written by the same `tools/contracts_codegen` run that emits the Go artifacts
+([go-codegen.md](go-codegen.md)). Never hand-edit it.
+
+**One projection, two consumers.** `default_typescript_output_dirs()` names
+`vscode-extension/contracts/` and `vscode-desktop/contracts/`, and `main()` writes the same bytes
+into each — the two committed artifacts are byte-identical by construction. There is no
+per-consumer projection and no second root tuple: a shape either extension needs is a root of
+`TS_ROOT_MODELS`, and the other one carrying it too is expected.
 
 ## What it covers
 
-The projection has **its own** root tuple, `TS_ROOT_MODELS` — `SessionListResponse`, `SessionView`,
-`Problem`, `WorkerEnvConfig`, `Environment` — deliberately not the worker's `ROOT_MODELS`, because
-`Environment` is controller-side and outside the worker subset. The file is the full transitive
-closure of those five, unpruned: 36 defs today, 26 interfaces and 10 enum unions, `Environment`'s
-controller-side companions (`EnvIssue`, `Capabilities`, `Storage`, …) included. Pruning it to the
-members the extension happens to read is deliberately not done — the rest costs file size and stays
-correct by construction. `ProblemType` is not in it: that enum is a Go-side merge, unreachable from
-the models because `Problem.type` is typed `str`, so `Problem.type` projects as `string`.
+The projection has **its own** root tuple, `TS_ROOT_MODELS` — nineteen roots — deliberately not the
+worker's `ROOT_MODELS`, because most of surface ① is controller-side and outside the worker subset.
+The in-pod extension's own needs are a small part of it (`SessionListResponse`, `SessionView`,
+`Problem`, `WorkerEnvConfig`, `Environment`); the desktop extension is what carries the
+controller-side half — the `ListResponse` envelopes the list routes answer in, the fleet stream's
+`EnvironmentGone`, `CapacityView`, `TunnelStatus`, the create/rename/session-start request bodies,
+`SessionOpResult`, `SessionCwdsResponse` and the three enrollment shapes.
+
+The file is the full transitive closure of those roots, unpruned: 54 defs today, 43 interfaces and
+11 enum unions, `Environment`'s controller-side companions (`EnvIssue`, `Capabilities`, `Storage`,
+…) included. Pruning it to the members either extension happens to read is deliberately not done —
+the rest costs file size and stays correct by construction. `ProblemType` is not in it: that enum is
+a Go-side merge, unreachable from the models because `Problem.type` is typed `str`, so
+`Problem.type` projects as `string`.
+
+`ListResponse[T]` is rooted **per element type**, so the list routes type as
+`ListResponse_Environment_`, `ListResponse_RepoItem_` and `ListResponse_ScoredRepoItem_`. Pydantic
+mangles the parameterized name and the renderer takes def keys verbatim; it is deliberately not
+special-cased for cosmetics.
 
 ## Direct emission, and the two axes (D223)
 
@@ -64,12 +81,20 @@ one ever entered the closure, rather than on the raise.
   artifact, so nothing is left for the field-correspondence fallback the Go half needs. The committed
   side is read through a `*.d.ts` glob, so a declarations file the emitter no longer produces reads
   as surplus while the hand-maintained `tsconfig.json` beside it does not.
-- **Compile.** `npm run typecheck` in the extension is `tsc --noEmit` over `contracts/tsconfig.json`,
-  which names `contracts.d.ts` alone, sets `strict: true` and carries no emit settings. `types: []`
-  is load-bearing: without it tsc auto-loads every `@types` package in `node_modules`, and
-  `@types/vscode` does not compile against the default lib this check leaves unset. Emission is
-  Python writing text and needs no `node_modules`, which is why proving the artifact compiles is a
-  separate step rather than part of generating it.
+
+  **Every consumer is enumerated, and so is the write path.** The mirror's TypeScript half is
+  parametrized over the output tuple, so a further consumer is covered by construction, and one test
+  pins the tuple itself so a consumer dropped from it cannot leave a stale artifact nobody reads.
+  Reading the committed directories is not enough on its own — an emitter narrowed to one consumer
+  would stay green — so a second test drives `main()` against a three-entry tuple of tmpdirs and
+  asserts every one of them was written.
+- **Compile.** `npm run typecheck` in **each** extension is `tsc --noEmit` over its own
+  `contracts/tsconfig.json`, which names `contracts.d.ts` alone, sets `strict: true` and carries no
+  emit settings. `types: []` is load-bearing: without it tsc auto-loads every `@types` package in
+  `node_modules`, and `@types/vscode` does not compile against the default lib this check leaves
+  unset. The two runs are not redundant: each proves the artifact stands alone in that subproject's
+  own dependency tree. Emission is Python writing text and needs no `node_modules`, which is why
+  proving the artifact compiles is a separate step rather than part of generating it.
 
 Where each half runs — CI and the local `kc project` mirror — is
 [ci-gates.md](../../../docs/operations/ci-gates.md).
@@ -78,11 +103,14 @@ A model entering or leaving the closure costs one step beyond the regen: `EXPECT
 `tools/contracts_codegen/tests/test_contracts_typescript.py` names every def the projection declares,
 and moves in the same commit.
 
-## Where the artifact lives
+## Where the artifacts live
 
-`vscode-extension/contracts/`, outside the extension's own sources, so the subproject's layout is
-free to change without moving the artifact. The extension imports the declarations by `import type`
-at its wire boundaries ([vscode-extension/docs/typing.md](../../../vscode-extension/docs/typing.md)),
-which erases, and `.vscodeignore` excludes `contracts/**`: neither the declarations nor the tsconfig
-reach the packaged vsix
-([vscode-extension/docs/packaging.md](../../../vscode-extension/docs/packaging.md)).
+`vscode-extension/contracts/` and `vscode-desktop/contracts/` — in each case outside that
+extension's own sources, so a subproject's layout is free to change without moving its artifact.
+Both extensions import the declarations by `import type` at their wire boundaries
+([vscode-extension/docs/typing.md](../../../vscode-extension/docs/typing.md),
+[vscode-desktop/docs/conventions.md](../../../vscode-desktop/docs/conventions.md)), which erases,
+and each `.vscodeignore` excludes `contracts/**`: neither the declarations nor the tsconfig reach
+either packaged vsix
+([vscode-extension/docs/packaging.md](../../../vscode-extension/docs/packaging.md),
+[vscode-desktop/docs/packaging.md](../../../vscode-desktop/docs/packaging.md)).

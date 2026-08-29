@@ -11,8 +11,9 @@ CI's stage after.
 ## How the projection is built
 
 The emitter lives at the repo root (`tools/contracts_codegen/`), not in this package, because its
-output lands outside it — here in `worker/`, and for the second projection in `vscode-extension/`
-([typescript-codegen.md](typescript-codegen.md)) — and its gate is in the root `Jenkinsfile`.
+output lands outside it — here in `worker/`, and for the second projection in each of the two VS
+Code extensions ([typescript-codegen.md](typescript-codegen.md)) — and its gate is in the root
+`Jenkinsfile`.
 
 1. The worker subset is a fixed list of **root models** (`ROOT_MODELS`). `build_schema()` runs
    `models_json_schema` over them in serialization mode with `by_alias=True`, then merges
@@ -34,7 +35,7 @@ The Go types themselves come from the pinned `atombender/go-jsonschema@v0.22.0`,
 does not run and does not print — regenerating locally is two commands:
 
 ```bash
-uv run --no-sync python -m tools.contracts_codegen          # from the repo root; writes both projections
+uv run --no-sync python -m tools.contracts_codegen          # from the repo root; writes every projection
 # then, from worker/ (pinned; also in the Jenkinsfile and the emitter's module docstring):
 go install github.com/atombender/go-jsonschema@v0.22.0
 go-jsonschema --only-models --tags json -p contracts \

@@ -1,9 +1,9 @@
 # How a panel opens, and how it is identified (D169)
 
-Both the [boot restore](restore-flow.md) and the [live SSE path](open-session-events.md) open a
-**session panel** through a single helper, `openPanel(panel)` in `extension.ts`. There is one create
-path for that kind of panel, and it does three things: the identity-keyed dedup re-read, the
-transient `createTerminal`, and the reveal.
+The [boot restore](restore-flow.md), the [live SSE path](open-session-events.md) and the desktop
+extension's session attach (below) all open a **session panel** through a single helper,
+`openPanel(panel)` in `extension.ts`. There is one create path for that kind of panel, and it does
+three things: the identity-keyed dedup re-read, the transient `createTerminal`, and the reveal.
 
 A session panel is one of the extension's **two** kinds of terminal. The other is the command panel
 **KubeCoder: Start Claude Session** opens ([palette-commands.md](palette-commands.md)). It uses the
@@ -111,4 +111,35 @@ sessions, freshly attached, by construction.
 catches a terminal the host opened between snapshot and create.
 
 Focus follows the descriptor: `show(false)` focuses, `show(true)` reveals without stealing focus. On
-the restore path only index 0 sets `takeFocus`; on the SSE path it is always false.
+the restore path only index 0 sets `takeFocus`; on the SSE path it is always false; on the attach
+below it is always true.
+
+## The third caller — the desktop extension's attach
+
+`kubecoder.openSessionPanel` is a contributed command with no palette entry (`when: false`, since a
+command that needs an argument has none at F1). Its caller is the **desktop** extension: both
+extensions run in one window and a window has one command registry across its two extension hosts,
+so a `ui` extension's `executeCommand` reaches this registration and VS Code routes the call across
+the hosts ([vscode-desktop/docs/sessions.md](../../vscode-desktop/docs/sessions.md)).
+
+It takes the session's **name and nothing else**. The cwd is resolved here, off the worker's own
+localhost list, so no caller can ask for a panel in a folder its session does not run in.
+
+`planAttach` is its decision, and it is `planRestore`'s checks minus the two that belong to a
+restore — no workspace-folder scoping (the operator picked this session, wherever it runs, which is
+`planOpen`'s reason too) and no ordering, since one name yields at most one panel. What stays is the
+well-formed check, the running check and the headless exclusion: a headless session has no tmux to
+attach, ever, so attaching its name would poll for a session that cannot appear and leave a dead
+panel.
+
+Two deliberate choices:
+
+- **No name dedup in the plan.** `openPanel`'s own live re-read stays the single guard, which is
+  what leaves the already-open case behaving exactly as it does on every other path. Focusing that
+  existing panel is out of scope.
+- **`takeFocus` is true**, unlike `planOpen`'s. The press that reaches here is in this window and
+  names this panel, so there is no other work for it to yank focus from.
+
+A name the worker's list does not carry as a running interactive session opens nothing and says so
+in the output channel. The read behind it settles to an empty list on every failure mode, and
+neither it nor this rejects — so an attach that opens nothing is silent to its caller.

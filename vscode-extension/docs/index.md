@@ -1,6 +1,9 @@
-# VS Code extension documentation
+# In-pod VS Code extension documentation
 
-Design and conventions for the KubeCoder session-restore extension. This page is a pure fan-out:
+Design and conventions for the KubeCoder session-restore extension — the **workspace** extension
+that runs inside an env pod. The repo's other VS Code extension, the desktop control surface, is a
+separate subproject with its own scope
+([vscode-desktop/docs/index.md](../../vscode-desktop/docs/index.md)). This page is a pure fan-out:
 one line per doc — read the entry for the area you are changing.
 
 ## What it is
@@ -19,7 +22,8 @@ one line per doc — read the entry for the area you are changing.
   interactive-only `mode` filter.
 - [panel-lifecycle.md](panel-lifecycle.md) — the shared `openPanel` create path (D169): the attach
   as the pane's own process with no shell, the injected identity the double-open guard keys on, the
-  two options members that are load-bearing by their absence, and transience.
+  two options members that are load-bearing by their absence, transience, and the third caller —
+  the command the desktop extension invokes across the window's two extension hosts.
 - [open-session-events.md](open-session-events.md) — the live localhost SSE consumer (D103): the
   shared reconnecting stream reader and the dial seam that lets it serve an authenticated stream too,
   frame parsing and keepalives, `planOpen`'s two deliberate divergences from the boot path, and the
@@ -38,8 +42,8 @@ one line per doc — read the entry for the area you are changing.
 
 ## The command palette
 
-- [palette-commands.md](palette-commands.md) — the ten contributed entries and the two execution
-  models behind them (Start Claude Session is a panel that closes with its session; the `kc project`
+- [palette-commands.md](palette-commands.md) — the ten F1 entries, the eleventh contributed command
+  that is deliberately not one, and the two execution models behind them (Start Claude Session is a panel that closes with its session; the `kc project`
   verbs are executed tasks whose terminal outlives theirs, contributed to no task list), the two
   lifecycle entries and the modal each asks through, the session-start argv, and the `kc project`
   verbs' primary-repo cwd, guard set and absent-manifest offer.

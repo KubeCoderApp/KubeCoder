@@ -15,8 +15,8 @@ and *pulled in* without reading the whole set first.
 
 Every scope has a `docs/` directory: the **root** (`/work/KubeCoder/docs/`, for cross-cutting and
 system-level design) and **each subproject** — `controller/`, `worker/`, `bot/`, `mcp-server/`,
-`packages/kubecoder-contracts/`, `vscode-extension/`. The rules are identical everywhere; only the
-*content* differs. There is no rigid per-document template — these are rules, not a format:
+`packages/kubecoder-contracts/`, `vscode-extension/`, `vscode-desktop/`. The rules are identical
+everywhere; only the *content* differs. There is no rigid per-document template — these are rules, not a format:
 
 - **An index.** `docs/index.md` is a pure fan-out: one entry per topic doc, each a path plus one
   precise line on what's inside. A good entry lets the right doc surface for a change without opening

@@ -1,10 +1,11 @@
 # KubeCoder
 
-KubeCoder runs per-project dev environments in Kubernetes. Six components live in this repo: the
+KubeCoder runs per-project dev environments in Kubernetes. Seven components live in this repo: the
 **controller** (FastAPI control plane — the brain), the **worker** (in-pod agent, Go — daemon plus
 the `kc` CLI), the **bot** (Telegram adapter), the **mcp-server** (north-facing MCP adapter, the
-bot's twin), the shared **`kubecoder-contracts`** package, and the **vscode-extension** (session
-restore). The chart that deploys it is in `/work/HelmCharts`; the seven component images build here,
+bot's twin), the shared **`kubecoder-contracts`** package, and two VS Code extensions — the in-pod
+**vscode-extension** (session restore) and the UI-side **vscode-desktop** (the fleet's desktop
+control surface). The chart that deploys it is in `/work/HelmCharts`; the seven component images build here,
 from this repo's own `Jenkinsfile`, while the dev container and toolchain sidecar images live in
 `/work/DockerImages`; the node it runs on is provisioned in `/work/Ansible` — a phase that lands in
 one of those follows [`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md).
@@ -78,9 +79,9 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
 
 - **uv** for Python: `controller/`, `bot/`, `mcp-server/` and the shared
   `packages/kubecoder-contracts` are one uv workspace. **The worker is a standalone Go module**
-  under `worker/`, and the **vscode-extension** is its own Node project — both outside the
-  workspace. Layout and build:
-  [`docs/conventions/uv-workspace.md`](docs/conventions/uv-workspace.md).
+  under `worker/`, and **`vscode-extension/` and `vscode-desktop/` are two independent Node
+  projects** sharing no lockfile and in no npm workspace — all three outside the uv workspace.
+  Layout and build: [`docs/conventions/uv-workspace.md`](docs/conventions/uv-workspace.md).
 - **Route toolchain commands through `cexec`.** The dev container has no `uv`, `go`, `ruff`,
   `pytest` or `mkdocs` on its PATH — those live in sibling toolchain containers, so Python and Go
   commands run as `cexec python uv run …` and `cexec go go test …` (`npm` and `node` are the

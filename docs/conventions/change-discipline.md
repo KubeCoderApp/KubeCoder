@@ -1,12 +1,12 @@
 # Change discipline
 
-KubeCoder has **no external consumers**. Controller, worker, bot, MCP adapter, contracts and the VS
-Code extension are developed and deployed as one set, and every deploy restarts every running
+KubeCoder has **no external consumers**. Controller, worker, bot, MCP adapter, contracts and the two
+VS Code extensions are developed and deployed as one set, and every deploy restarts every running
 environment in the stage it rolls ([deploy-operations.md](../operations/deploy-operations.md)) — so
 a pair whose halves were built at different times is a state the system **closes**, never one it
 accommodates. That fact licenses the discipline below, which the whole codebase leans on.
 
-Two windows exist while it closes, and neither one buys a shim.
+Three windows exist while it closes, and none of them buys a shim.
 
 - **Controller↔worker**: the boot upgrade roll walks the fleet *behind* the new controller's socket
   bind, so until the walk reaches an env, that env runs the previous deployment's worker against the
@@ -15,8 +15,17 @@ Two windows exist while it closes, and neither one buys a shim.
 - **Controller↔bot and controller↔MCP**: those are their own Deployments and roll independently of
   the controller's, so for the length of a rollout the two halves of the contract are not the same
   build.
+- **Controller↔desktop extension**: the desktop VS Code extension is installed on the operator's own
+  machine, so no deploy restarts it. It closes its own window instead — it reads the version
+  manifest published beside the manual on activation and every four hours, and installs a newer
+  build once the operator agrees
+  ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). The window is
+  therefore longer and less predictable than the other two: a window left open, or an update
+  declined, runs the previous build against the new controller until it is reloaded. Nothing
+  negotiates a version across it; a surface-① change that the older build cannot read simply reaches
+  the operator as a failed call until the update lands.
 
-Both are **deploy-sequencing** concerns. Adding or removing a required field on the controller↔bot
+All three are **deploy-sequencing** concerns. Adding or removing a required field on the controller↔bot
 contract is sequenced, never softened into optional-with-default (D170); what bounds the window and
 how to land such a change through it is
 [deploy-hazards.md](../operations/deploy-hazards.md).

@@ -1,0 +1,61 @@
+# Desktop VS Code extension documentation
+
+Design and conventions for the KubeCoder **desktop** extension — the environment fleet in its own
+Activity Bar panel, running UI-side in the operator's local VS Code. The in-pod session-restore
+extension is a different subproject with a different remit
+([vscode-extension/docs/index.md](../../vscode-extension/docs/index.md)).
+
+This page is a pure fan-out: one line per doc — read the entry for the area you are changing.
+
+## What it is
+
+- [conventions.md](conventions.md) — the remit (D229: the whole fleet, from a window attached to
+  nothing), why it is a second extension rather than a mode of the in-pod one, the ids it
+  contributes into a window shared with that extension, the `vscode`-free `lib/` rule and its one
+  type-only exception, zero runtime dependencies, and the failure posture that decides what reaches
+  the operator.
+
+## Holding the fleet
+
+- [fleet-state.md](fleet-state.md) — subscribe-then-fetch and why the order is lossless, what a
+  frame does to the store, the SSE parser and the two fields that cross its boundary, the reconnect
+  ladder and the halt on a refused credential, and the connection indicator.
+- [credential.md](credential.md) — one opaque credential in `SecretStorage` read once at
+  activation as a gate, the four call outcomes and which of them judge the credential, the context
+  key the first-run welcome is gated on, and the enrollment flow's client half with the four poll
+  states and their recoveries.
+
+## The environment view
+
+- [environment-rows.md](environment-rows.md) — the bare label and the stable row id, the status
+  icon and its one warning override, the hover as the bot's card minus the SSH line and every
+  length budget, why the hover is not an icon-bearing string, and the synthetic `resourceUri` the
+  attached marker hangs off.
+- [row-actions.md](row-actions.md) — the `contextValue`-of-tokens mechanism and the reserved
+  button order, the lifecycle slot per status with its two-button `error` state, the ungated
+  overflow, the stale-press re-check, the confirmations and what each names, the Samba open's
+  three gates and two platform forms, and the create picker.
+- [open-transports.md](open-transports.md) — one open pair per configured transport and the two
+  settings that gate them, reading the `307` rather than following it and why the URI is never
+  composed locally, the tunnel start flow and its device login, resolving which environment this
+  window is attached to from the workspace authority, and the marker.
+- [sessions.md](sessions.md) — why sessions need a fetch policy at all, the cache's lifetime and
+  the 15-second revalidation that is the only bound on staleness, the row and its notice rows, the
+  verbs, and the cross-extension command the attach invokes.
+- [capacity-view.md](capacity-view.md) — the second view: when it reads, the four rows and the two
+  figures that may exceed their apparent ceiling, and the count row's two warning states.
+
+## Build and delivery
+
+- [packaging.md](packaging.md) — what CI packages and the version manifest beside it (D230), how
+  the manual sidecar and the pod ingress publish both from `kubecoder.home`, and the self-update
+  loop:
+  what is quiet, what reports, and the one field that is its whole memory.
+- [testing.md](testing.md) — the compiled-suite layout and the two-step component gate, the
+  pure-module and wiring-harness fixture patterns, injected timers, why the manifest is matched
+  rather than compared, and what only a live VS Code can prove.
+
+## Maintaining this index
+
+One line per doc, and nothing that belongs inside the doc itself. Add a line when a doc is added,
+delete it when a doc is removed — no stale links, no tombstones.

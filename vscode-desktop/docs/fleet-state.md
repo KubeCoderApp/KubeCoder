@@ -1,0 +1,97 @@
+# Holding the fleet live
+
+How the environment view's model is populated and kept current for as long as the window is open.
+There is no refresh button because there is nothing for one to do.
+
+## Subscribe, then fetch
+
+The controller's `GET /stream` opens with **no snapshot** — clients fetch on connect — so every
+attempt runs the same two steps in the same order:
+
+1. dial the stream and start reading frames;
+2. issue the client's own `GET /environments` and adopt the answer whole.
+
+The order is load-bearing. Subscribing first is what makes the pair lossless: a change landing
+between the two would be missed if the fetch went first. Frames that arrive **while the fetch is in
+flight are queued** and applied after it, in arrival order — applying them underneath the fetch
+would let its older snapshot win.
+
+A fetch that fails makes the open connection useless, so the connection is dropped and the whole
+sequence retried.
+
+## What a frame does
+
+`lib/fleet.ts` is the model: a map of environments keyed by env-id, and three mutations.
+
+| | |
+| --- | --- |
+| the fetch | replaces the map whole — it *is* the reconcile, so an environment it does not carry is one that left while the window was not listening |
+| a `state` frame | replaces one environment whole |
+| a `gone` frame | removes one environment |
+
+Frames are unidentified, coalescing and never replayed, so there is no cursor to keep, nothing to
+de-duplicate and no edit to track. A re-delivered `state` frame is a no-op because it carries the
+environment whole. Every mutation re-renders the view from what the store holds; the row's own
+identity is what keeps selection and expansion straight across that re-render
+([environment-rows.md](environment-rows.md)).
+
+Rows are listed in **label order**, ties broken by env-id. Insertion order is arrival order, which
+is not an order at all — sorting is what keeps a row where the operator last saw it.
+
+Each change is announced with a discriminator (`seeded`, `cleared`, `state`, `gone`) and, where it
+concerns one environment, that env-id. The view re-renders whole either way; the discriminator and
+the id are what the *session* cache reads, because an environment's sessions are not on the stream
+([sessions.md](sessions.md)).
+
+## The parser
+
+`lib/sse.ts` is the wire format and nothing else: chunks in, complete frames out. Both the `event:`
+and `data:` fields cross the boundary, because the fleet stream is multi-kind and names each
+frame's kind in `event:` — unlike the in-pod extension's reader
+([open-session-events.md](../../vscode-extension/docs/open-session-events.md)), which consumes
+single-kind channels and drops the field.
+
+A `:`-prefixed line is the controller's keepalive: ignored, and a stream carrying nothing else is
+healthy. `id:` is ignored — the state channel sets none, and the notification channel's cursor is
+the controller's, keyed by client principal, never the client's own. Dispatch belongs to the blank
+line, so a frame the connection cut in half is dropped with the connection; nothing resends it, and
+the reconnect's own fetch is what recovers.
+
+Frame kinds this version does not know are ignored rather than treated as errors.
+
+## The reconnect loop
+
+`lib/stream.ts` holds one connection for as long as the window holds a credential the controller
+accepts, and reopens it with capped backoff whenever it drops: floor 500 ms, doubling, cap 10 s,
+reset by every connection that opens. The cap is what a stale panel costs after a controller
+restart, so it sits well short of the bot's — this is a window an operator is looking at.
+
+Two rules beyond the backoff:
+
+- **`200` alone is a stream.** Any other `2xx` is a named failure, not a connection.
+- **A dial carries a 60 s inactivity timeout**, against the contract's 20 s keepalive, so a
+  half-open socket becomes a reconnect rather than a panel that quietly stopped moving.
+
+**A refused credential halts the session** rather than retrying it. The dial and the fetch both go
+through the same authenticated path every other call takes, so a `401` has already put the panel
+into its first-run state ([credential.md](credential.md)); re-dialling with a credential the
+controller has turned down is noise. The way back is a new credential, which starts a new session —
+and because a stored credential republishes the ready state, the hook stops the running session
+before starting one, guarded by a generation counter so the old loop cannot carry on past it and
+leave the window holding two connections.
+
+## The connection indicator
+
+One status-bar item, `kubecoderDesktop.connection`, on the left: `$(sync~spin) Connecting to
+KubeCoder…`, shown **only** while connecting. `connecting` covers the first dial and every
+reconnect, and holds until the seed fetch has landed — a panel with no rows in it yet is still
+connecting as far as the operator is concerned. `idle` is a session that is not running: no
+credential, or one the controller refused.
+
+Nothing else is put in the status bar. Capacity has a view of its own
+([capacity-view.md](capacity-view.md)) and deliberately does not appear here.
+
+## Every window holds its own
+
+Each open VS Code window runs its own extension host, so each holds its own connection and its own
+copy of the fleet. Nothing is shared between windows.

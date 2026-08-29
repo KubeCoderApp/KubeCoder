@@ -701,7 +701,7 @@ The three platform images every environment pod gets, independently of its profi
 | Key | Meaning |
 | --- | --- |
 | `worker` | the image carrying KubeCoder's in-pod agent and the `kc` command line. **Required** |
-| `vsix` | the image carrying KubeCoder's VS Code extension, which KubeCoder installs into whichever VS Code server you attach to. **Required** |
+| `vsix` | the image carrying KubeCoder's in-environment VS Code extension, which KubeCoder installs into whichever VS Code server you attach to. **Required**. Nothing here carries [the desktop extension](../using/vscode-desktop.md), which is published beside this manual instead |
 | `localHome` | the image whose contents become `~/.local` in every environment. **Required** |
 
 All three are mounted as Kubernetes **image volumes** rather than run as containers, so they are

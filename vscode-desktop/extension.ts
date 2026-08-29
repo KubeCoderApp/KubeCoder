@@ -444,7 +444,7 @@ function workspaceAuthority(): string | undefined {
 // SSH matches straight off the snapshot — `ssh-remote+ubuntu@<dnsName>` against
 // `endpoints.dnsName`. The tunnel authority has no surface-① counterpart, so each environment
 // whose tunnel is ACTIVE is probed through the same `307`-`Location` read the open buttons perform
-// (attachments/open-mechanism.md).
+// (vscode-desktop/docs/open-transports.md).
 //
 // A probe that got an ANSWER is never repeated: the tunnel name is minted per pod and this
 // window's authority does not move, so the whole resolution costs at most one request per
@@ -1098,7 +1098,7 @@ class EnvironmentVerbs {
   // The link is read off the `307` rather than composed: the authority carries a worker constant
   // and a controller-minted tunnel name that is on no surface-① field, and the path names the
   // single `.code-workspace` file in the project root where there is one, which is an in-pod scan
-  // no client can reproduce (attachments/open-mechanism.md).
+  // no client can reproduce (vscode-desktop/docs/open-transports.md).
   async open(transport: OpenTransport, node: Environment, newWindow: boolean): Promise<void> {
     const env = this.resolve(node);
     if (env === undefined) {

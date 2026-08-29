@@ -43,10 +43,11 @@ per doc — read the entry for the area you are changing.
 - [go-codegen.md](go-codegen.md) — the generated Go projection of the worker subset (D067): the
   emitter and its two normalization passes, the emitted artifacts, the CI drift gate with its local
   pytest mirror and the guards riding with it (D133), and what a worker-closure change costs you.
-- [typescript-codegen.md](typescript-codegen.md) — the generated TypeScript declarations the VS Code
-  extension's wire types come from (D223): the five roots and their closure, direct emission with
-  neither normalization pass, presence and nullability as two independent rules, and the gate's two
-  halves (byte-compare and `tsc`).
+- [typescript-codegen.md](typescript-codegen.md) — the generated TypeScript declarations both VS
+  Code extensions' wire types come from (D223): one projection emitted byte-identically into two
+  consumers, the nineteen roots and their closure, direct emission with neither normalization pass,
+  presence and nullability as two independent rules, and the gate's two halves (byte-compare and a
+  `tsc` per consumer).
 
 ## Style and testing
 

@@ -11,7 +11,7 @@ working in.
 
 ## Architecture (`architecture/`)
 
-- [architecture/topology.md](architecture/topology.md) — the six components, the call graph, and the
+- [architecture/topology.md](architecture/topology.md) — the seven components, the call graph, and the
   five directional rules: the worker daemon originates nothing (D002), nothing is pushed north and
   the client decides what a human is told (D225), an in-pod client calls surface ① for its own env
   (D101), the daemon's on-disk state is private (D099), the north adapters reach everything through
@@ -54,9 +54,9 @@ KubeCoder-specific:
 Code and product conventions:
 
 - [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: the four uv workspace
-  members, what sits outside it (the Go worker, the extension, the manual, `tools/`), the root-only
-  lint/test config — lint-only, with no formatter over the Python tree (D193) — and the seven images
-  CI builds.
+  members, what sits outside it (the Go worker, the two VS Code extensions, the manual, `tools/`),
+  the root-only lint/test config — lint-only, with no formatter over the Python tree (D193) — and
+  the seven images CI builds, two of which bake a subproject's packaged VSIX.
 - [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes with
   no external consumers: no compat shims, no API versioning, no tombstones; what the external
   surfaces cost instead.
@@ -84,8 +84,8 @@ Code and product conventions:
   (D044), who tolerates what, and why placement anchors on the ZFS PV rather than a `nodeSelector`
   (D039/D050). The taint contract every controller and env pod must honour.
 - [platform/controller-ingress.md](platform/controller-ingress.md) — the pod's one nginx front door on
-  8090 (D159): the preserved `/help` prefix, the timeout ladder that keeps long `kc project` commands
-  alive, and the routing rules.
+  8090 (D159): the five locations, the `/help` and `/desktop` prefixes preserved rather than
+  stripped, the timeout ladder that keeps long `kc project` commands alive, and the routing rules.
 - [platform/controller-pod-containers.md](platform/controller-pod-containers.md) — the four
   containers in the controller pod, which three sit on the Service path, the loopback-only
   tunnel-reclaim actuator, and the pod's own volume set (the `/zfs` share, the config ConfigMap, the
@@ -121,7 +121,7 @@ Code and product conventions:
   control plane replaces its pods rather than overlapping them (D141).
 - [operations/stages.md](operations/stages.md) — `kubecoder@dev` vs `kubecoder@prd`: what the derived
   release/namespace and the stage-derived ZFS dataset (D180) actually change, and what they share.
-- [operations/ci-gates.md](operations/ci-gates.md) — the five gates `Build-Main` runs before it builds
+- [operations/ci-gates.md](operations/ci-gates.md) — the six gates `Build-Main` runs before it builds
   any image, plus the two that ride inside the image builds.
 - [operations/deploy-hazards.md](operations/deploy-hazards.md) — the six recurring deploy failure
   modes and the one silent no-op, all following from two structural facts: the strict config-key

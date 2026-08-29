@@ -1,6 +1,6 @@
 # CI gates — what `Build-Main` checks before it builds an image
 
-`Jenkinsfile` runs five gates ahead of the seven kaniko image builds, then triggers the deploy. Every
+`Jenkinsfile` runs six gates ahead of the seven kaniko image builds, then triggers the deploy. Every
 one of them fails the build *before* anything is tagged or rolled, so a red `KubeCoder/Build-Main`
 never leaves a half-published image behind. Two more checks ride inside the image builds themselves.
 The pipeline around them is [deploy-operations.md](deploy-operations.md).
@@ -20,18 +20,22 @@ installs only the root dev group (pytest/ruff) and none of the members or their 
 
 ## Contracts drift gate — the generated projections must be committed
 
-`packages/kubecoder-contracts` is the Python source of truth, and two committed trees are derived
+`packages/kubecoder-contracts` is the Python source of truth, and three committed trees are derived
 from it: the worker's Go contracts (`worker/internal/contracts/contracts.schema.json`, the golden
 fixtures and `contracts_gen.go` — D067,
-[go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)) and the VS Code extension's
-TypeScript wire declarations (`vscode-extension/contracts/contracts.d.ts` — D223,
+[go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)) and the TypeScript wire
+declarations under each of the two VS Code extensions,
+`vscode-extension/contracts/contracts.d.ts` and `vscode-desktop/contracts/contracts.d.ts` — one
+projection, emitted byte-identically into both (D223,
 [typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)). One emitter
-run writes the Python side of both; the gate re-emits, re-derives and fails on any difference:
+run writes the Python side of all three; the gate re-emits, re-derives and fails on any difference:
 
 ```
 uv run --no-sync python -m tools.contracts_codegen
 npm --prefix vscode-extension ci
 npm --prefix vscode-extension run typecheck
+npm --prefix vscode-desktop ci
+npm --prefix vscode-desktop run typecheck
 go install github.com/atombender/go-jsonschema@v0.22.0
 tmp=$(mktemp -d)
 go-jsonschema --only-models --tags json -p contracts -o "$tmp/contracts_gen.go" internal/contracts/contracts.schema.json
@@ -45,29 +49,34 @@ go vet ./internal/contracts/... && go test ./internal/contracts/...
 transitive — the generator reads the freshly emitted schema, so a Python model change whose
 `contracts_gen.go` was never regenerated fails here.
 
-**This gate's `tsc` step compiles the just-emitted declarations**, not the committed copy, because
+**This gate's `tsc` steps compile the just-emitted declarations**, not the committed copies, because
 the re-emit ran first in the same container — so regeneration and compile-proof go red together,
 before any image is built. That container (`modern-app-dev`) carries Node and npm, and this stage
-runs the extension's `npm ci` itself. That install is also what puts `tsc` in the pod workspace for
-the stage below, which every container in the pod shares — so this stage has to keep running first.
+runs each extension's `npm ci` itself: the two subprojects share no `node_modules`. Those installs
+are also what put `tsc` in the pod workspace for the two suite stages below, which every container
+in the pod shares — so this stage has to keep running first. Each of those stages runs its own
+packaging step afterwards, and each packaging script does an `npm ci` of its own; what this gate
+provides is what the **suites** run on.
 
 **Only what the two closures reach trips this gate, not every contract change.** The Go projection is
 scoped to `ROOT_MODELS` in `tools/contracts_codegen/__main__.py` — the worker REST / input / SSE root
 models — plus `ProblemType`, merged in separately because `Problem.type` is typed `str` and so is
-unreachable transitively. The TypeScript projection has five roots of its own (`TS_ROOT_MODELS`) and
-emits their full closure, which reaches controller-side shapes the Go side never sees: `Environment`,
-`EnvStatus` and `PortType` produce a `.d.ts` diff and zero Go diff. The fleet stream's
-`EnvironmentGone`, `AgentNotification` and `PendingClientEnrollment` are in neither closure and
-produce no diff at all — note that surface ③'s similarly named `AgentNotificationForward` **is** a Go
-root and does.
+unreachable transitively. The TypeScript projection has nineteen roots of its own (`TS_ROOT_MODELS`)
+and emits their full closure, which reaches most of surface ① — shapes the Go side never sees:
+`Environment`, `EnvStatus`, `PortType`, `EnvironmentGone`, `CapacityView`, the repo-discovery and
+enrollment bodies and the `ListResponse` envelopes all produce a `.d.ts` diff and zero Go diff. The
+fleet stream's `AgentNotification` and `PendingClientEnrollment` are in neither closure and produce
+no diff at all — note that surface ③'s similarly named `AgentNotificationForward` **is** a Go root
+and does.
 
 **The root pytest suite mirrors the front half of this gate**, so drift that reaches an emitted
 artifact or a projection field name reds where the model was edited rather than on the push: it
 byte-compares the Go artifacts and the TypeScript declarations, and checks `contracts_gen.go` for
 field correspondence only. What that run cannot do — execute the pinned generator, the `gofmt` /
-`go vet` / `go test` passes over the Go package, or `tsc` — lives in the `worker` and
-`vscode-extension` components' own `test:` steps, which is where `kc project test` reproduces this
-stage ([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md),
+`go vet` / `go test` passes over the Go package, or either `tsc` — lives in the `worker`,
+`vscode-extension` and `vscode-desktop` components' own `test:` steps, which is where
+`kc project test` reproduces this stage
+([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md),
 [typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)). Drift that
 never reaches a field name — a changed type, an `omitempty` tag, an enum value — passes the mirror
 and bounces here instead. **After a contracts change inside either closure, regenerate and commit
@@ -88,6 +97,22 @@ vsix at all. CI stamps the version from the
 build number so every image carries a distinct, upgrade-triggering VSIX while repeat installs from
 one image stay a no-op. The staged vsix is gitignored but rides into the kaniko context, which reads
 the working tree rather than a git archive.
+
+## Test and package the desktop VS Code extension
+
+`npm --prefix vscode-desktop test`, then `vscode-desktop/scripts/package-extension.sh
+0.0.${BUILD_NUMBER}` followed by `test -s vscode-desktop/build/kubecoder-desktop.vsix`. The shape is
+the stage above's — the suite compiles and runs out of the compiled tree on the `tsc` the drift gate
+installed, the packaging step compiles again through `vscode:prepublish`, and the version is stamped
+from the build number so every build publishes a distinct, upgrade-triggering version for the
+extension's own self-update to find
+([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)).
+
+What differs is which image consumes the artifact. This stage must stay ahead of the
+**`kubecoder-manual`** build, not the vsix one: that image `COPY`s `vscode-desktop/build/` into its
+nginx root, where the pod ingress routes `/desktop/`. A Jenkins workspace persists between builds,
+so packaging afterwards would publish the *previous* build's artifacts rather than failing — which
+is why the ordering is stated at the stage and not left to the stage list.
 
 ## Build and test the whole Go worker module
 
@@ -143,11 +168,13 @@ reach it.
   manual's *only* structural gate: a broken internal link, a nav entry pointing at a missing page,
   or a page missing from the nav fails there. There is no separate lint or pytest gate for the
   manual — its toolchain is the `manual` dependency group, deliberately outside
-  `uv sync --all-packages` ([operator-manual.md](../conventions/operator-manual.md)).
-- **`nginx -t`** runs in the `kubecoder-ingress` image build. It is a *syntax* check only and cannot
-  see the load-bearing 660s `proxy_read_timeout` that keeps long `kc project` commands from 504ing;
-  that one is only provable against a live instance
-  ([controller-ingress.md](../platform/controller-ingress.md)).
+  `uv sync --all-packages` ([operator-manual.md](../conventions/operator-manual.md)). That image's
+  `COPY` of `vscode-desktop/build/` is a second, cruder check on the same build: it fails outright
+  where the desktop packaging stage did not run.
+- **`nginx -t`** runs in the `kubecoder-ingress` image build, and in the `kubecoder-manual` one.
+  It is a *syntax* check only and cannot see the load-bearing 660s `proxy_read_timeout` that keeps
+  long `kc project` commands from 504ing, nor whether a route reaches anything; those are only
+  provable against a live instance ([controller-ingress.md](../platform/controller-ingress.md)).
 
 ## The architecture pipeline is separate
 

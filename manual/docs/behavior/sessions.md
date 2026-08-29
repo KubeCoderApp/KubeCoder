@@ -424,7 +424,8 @@ with no sessions and waits for you to open one.
 ## What VS Code restores
 
 The environment ships a small VS Code extension, installed automatically into whichever VS Code
-server you attach to. When your editor connects to the pod, it opens **one terminal panel per live
+server you attach to. (The other one — [the desktop extension](../using/vscode-desktop.md), which
+lists the whole fleet — is separate, and you install that one yourself.) When your editor connects to the pod, it opens **one terminal panel per live
 interactive session**, freshly attached with `kc session attach`. That is the whole of what it restores, though not the whole of
 what it does: it also contributes the window-title variables, puts the environment's errors and
 warnings on a [status-bar indicator](tunnel.md#once-you-are-attached), and adds

@@ -87,12 +87,16 @@ Tap **Open** on the environment's card. It hands your local VS Code a Remote-SSH
 **new** window on the environment's working directory — or, when the project root holds exactly one
 `*.code-workspace` file, that workspace file — leaving whatever you already had open where it was.
 From the editor instead of the card, *Remote-SSH: Connect to Host…* with `ubuntu@<env-id>.home`
-reaches the same place.
+reaches the same place. So does [the desktop extension](../using/vscode-desktop.md), which puts two
+buttons on the environment's row: an arrow that opens it in the window you are already in, and a
+window-with-plus that opens a new one.
 
 The first connection to an environment downloads the VS Code server into the environment's home,
 which [survives a pod restart](persistence.md), so later connections skip it.
 
-**The session-restore extension installs itself.** A Remote-SSH window gets the same extension a
+**The session-restore extension installs itself.** (That is the in-environment one; the
+[desktop extension](../using/vscode-desktop.md) is separate and you install it yourself.) A
+Remote-SSH window gets the same extension a
 tunnel window gets — the [restored session terminals](sessions.md#what-vs-code-restores), the
 errors-and-warnings indicator and the KubeCoder commands, all of it described on
 [the tunnel page](tunnel.md#once-you-are-attached). You install nothing. It is installed into a

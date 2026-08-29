@@ -15,12 +15,13 @@ manual sidecar's `manual/nginx.conf` are the `pvginkel/DesignAssistant` frontend
 half, plus the two deviations below; each deviation carries its rationale at the line it sits on,
 because that is where someone stands when they are tempted to restore the reference.
 
-## Four locations, one door
+## Five locations, one door
 
 | Location | Goes to |
 | --- | --- |
 | `/help/` | `http://127.0.0.1:8081/help/` — the manual sidecar |
 | `= /help` | a `301` to `/help/` |
+| `/desktop/` | `http://127.0.0.1:8081/desktop/` — the same sidecar, a second route to it |
 | `= /health` | the ingress's own probe target, answered here |
 | `/` | `http://127.0.0.1:8080` — the controller, URI untouched |
 
@@ -35,6 +36,13 @@ Nothing is split off onto a second Service port for browser traffic: one door is
 routing, and the controller's own probes stay on `/healthz` and `/readyz`, which the kubelet hits on
 the container port directly rather than through here.
 
+`/desktop/` is where the **desktop VS Code extension's** packaged VSIX and its version manifest are
+published — two static files baked into the manual image beside the site, so a second path rather
+than a second container
+([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). It gets no bare-path
+`301` and no autoindex: those two paths are the whole surface and the extension addresses both by
+name.
+
 TLS is terminated upstream by the central home nginx, which forwards plain http. The forwarded-header
 maps preserve an already-set `X-Forwarded-Proto` instead of overwriting it with `$scheme`, which is
 always `http` inside this pod.
@@ -43,7 +51,8 @@ always `http` inside this pod.
 
 `location /help/` proxies to `http://127.0.0.1:8081/help/` — the trailing `/help/` on the
 `proxy_pass` keeps the public prefix on the request, and the manual container serves the built site
-*under* `/help/` rather than at its root.
+*under* `/help/` rather than at its root. `/desktop/` is preserved for the same reason: those files
+sit under that prefix in the sidecar's nginx root too.
 
 That is what keeps redirects honest. MkDocs uses directory URLs, so `GET /help/config` draws a `301`
 from the manual's own nginx. Stripped, that container would only ever see `/config` and — under
@@ -89,7 +98,7 @@ in the pod. Neither SSE route is at risk either way: the session-response passth
 worker's own 20s heartbeat, and the controller's
 [pushed environment state](../../controller/docs/surfaces/env-state-stream.md) writes a keepalive of
 its own on the same interval. The setting is
-scoped to `location /` on purpose — `/help/` serves static files and keeps the default.
+scoped to `location /` on purpose — the two sidecar routes serve static files and keep the default.
 
 `nginx -t`, which both image builds run and which is the only automated check these configs get,
 passes a 60s-default config happily and cannot see either deviation. The gate for both is review and
