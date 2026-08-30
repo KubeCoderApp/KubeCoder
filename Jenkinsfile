@@ -193,12 +193,12 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
 
         // CLI reference drift gate (slice 084): the manual's `kc` reference
         // (manual/docs/reference/cli/) is GENERATED — one page per cobra command, each the command's
-        // own --help output captured verbatim. Regenerate it in place, then STAGE and diff, exactly
-        // as the Contracts drift gate above does: staging (`git add -A` + `git diff --cached`) is
-        // load-bearing, because a plain `git diff` ignores untracked files and a NEW command's page
-        // the author forgot to commit would slip through. It runs AFTER the Go stage (the same
-        // `go test` binary regenerates the pages, so a broken tree fails there first with a better
-        // message) and BEFORE the image builds — the kubecoder-manual image bakes these pages, so a
+        // own --help output captured verbatim. Regenerate it in place, then STAGE and diff —
+        // unlike the Contracts drift gate above, which diffs a temp path and stages nothing (#421).
+        // Staging (`git add -A` + `git diff --cached`) is load-bearing here, because a plain
+        // `git diff` ignores untracked files and a NEW command's page the author forgot to commit
+        // would slip through. It runs AFTER the Go stage (the same `go test` binary regenerates the
+        // pages, so a broken tree fails there first with a better message) and BEFORE the image builds — the kubecoder-manual image bakes these pages, so a
         // stale one must fail the build before it is baked.
         stage('CLI reference drift gate') {
             withEnv(['GOFLAGS=-buildvcs=false']) {

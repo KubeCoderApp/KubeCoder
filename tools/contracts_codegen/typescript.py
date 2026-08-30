@@ -78,9 +78,16 @@ def _render_interface(name: str, spec: Mapping[str, Any]) -> list[str]:
         mark = "" if field in required else "?"
         lines.append(f"{INDENT}{_property_name(field)}{mark}: {_render_type(field_spec, name)};")
     # `extra="allow"` (Problem) projects to an index signature — every named property type is
-    # assignable to `unknown`, so the two coexist.
-    if spec.get("additionalProperties", False):
+    # assignable to `unknown`, so the two coexist. A SCHEMA-valued `additionalProperties` (what a
+    # `RootModel[dict[str, X]]` emits) is a mapping shape this renderer cannot project: it raises
+    # rather than widening the declared value type to `unknown`.
+    extra = spec.get("additionalProperties", False)
+    if extra is True:
         lines.append(f"{INDENT}[key: string]: unknown;")
+    elif extra is not False:
+        raise ValueError(
+            f"{name}: unsupported additionalProperties {json.dumps(extra, sort_keys=True)}"
+        )
     lines.append("}")
     return lines
 

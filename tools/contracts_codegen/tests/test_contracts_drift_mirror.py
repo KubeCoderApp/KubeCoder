@@ -91,7 +91,9 @@ def _collect_committed_artifacts(root: Path) -> dict[str, bytes]:
 
 # The TypeScript half's committed side. Scoped by GLOB rather than by name so a declarations file
 # the emitter no longer produces still reads as surplus, while a hand-maintained neighbour in that
-# directory (the tsconfig the `tsc` check needs) does not.
+# directory (the tsconfig the `tsc` check needs) does not. Walked RECURSIVELY, matching the emitted
+# side's `rglob`: a stale declarations file in a subdirectory is exactly what the surplus report is
+# for, and the pattern still ends in `.d.ts`, so nothing hand-maintained is caught either way.
 _TS_COMMITTED_GLOB = "*.d.ts"
 
 # The TypeScript projection is emitted directly, so one command is the whole recipe — unlike the Go
@@ -109,7 +111,7 @@ def _collect_committed_declarations(root: Path) -> dict[str, bytes]:
     collector's: an absent committed directory must surface as every artifact missing."""
     return {
         path.relative_to(root).as_posix(): path.read_bytes()
-        for path in sorted(root.glob(_TS_COMMITTED_GLOB))
+        for path in sorted(root.rglob(_TS_COMMITTED_GLOB))
     }
 
 
@@ -482,4 +484,21 @@ def test_typescript_drift_flags_a_declarations_file_the_emitter_no_longer_produc
         _collect_committed_declarations(doctored),
     )
     assert surplus == ["legacy.d.ts"]
+    assert (changed, missing) == ([], [])
+
+
+@_TS_CONSUMERS
+def test_typescript_drift_flags_a_stale_declarations_file_in_a_subdirectory(
+    tmp_path: Path, committed_dir: Path
+) -> None:
+    # V05: the committed side walks recursively, as the emitted side does — a stale declarations
+    # file one directory down is surplus too, not invisible.
+    doctored = _committed_copy(tmp_path / "committed", committed_dir)
+    (doctored / "legacy").mkdir()
+    (doctored / "legacy" / "old.d.ts").write_bytes(b"export interface Old {}\n")
+    changed, missing, surplus = _artifact_drift(
+        _fresh_emission(tmp_path / "emitted", write_typescript_artifacts),
+        _collect_committed_declarations(doctored),
+    )
+    assert surplus == ["legacy/old.d.ts"]
     assert (changed, missing) == ([], [])

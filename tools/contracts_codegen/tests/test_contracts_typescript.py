@@ -327,6 +327,16 @@ def test_renderer_raises_on_a_field_shape_it_cannot_project() -> None:
         render_declarations({"Thing": {"type": "object", "properties": {"blob": {}}}})
 
 
+def test_renderer_raises_on_a_schema_valued_additional_properties() -> None:
+    # A `RootModel[dict[str, X]]` emits `additionalProperties` as a schema. Widening it to
+    # `[key: string]: unknown` would drop the declared value type silently; only the open-model
+    # `True` projects to an index signature.
+    with pytest.raises(ValueError, match="Thing: unsupported additionalProperties"):
+        render_declarations(
+            {"Thing": {"type": "object", "additionalProperties": {"type": "string"}}}
+        )
+
+
 def test_renderer_raises_on_a_ref_outside_defs() -> None:
     with pytest.raises(ValueError, match="unsupported \\$ref"):
         render_declarations(

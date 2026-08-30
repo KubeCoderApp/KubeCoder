@@ -10,10 +10,15 @@ their executable counterpart.
 - This package lives under `packages/kubecoder-contracts/` in the `/work/KubeCoder` monorepo — a `uv`
   workspace member imported by the `controller/`, `bot/` and `mcp-server/` apps. The root `CLAUDE.md`
   and root `docs/` apply here.
-- The Go `worker/` is **not** a workspace member and does not import this package. It consumes a
-  generated Go projection of the worker subset, plus one hand-written mirror of `ProjectManifest`.
-  The `Environment.capabilities` block it decodes and renders by hand is held to this package's model
-  by a shared fixture ([`docs/capabilities-inventory.md`](docs/capabilities-inventory.md)).
+- Two consumers do **not** import this package and read a generated projection of it instead, both
+  written by one `tools.contracts_codegen` run. The Go `worker/` is not a workspace member: it
+  consumes a generated Go projection of the worker subset ([`docs/go-codegen.md`](docs/go-codegen.md)),
+  plus one hand-written mirror of `ProjectManifest`. The `Environment.capabilities` block it decodes
+  and renders by hand is held to this package's model by a shared fixture
+  ([`docs/capabilities-inventory.md`](docs/capabilities-inventory.md)). The two VS Code extensions
+  consume a TypeScript projection — `contracts/contracts.d.ts` under each of `vscode-extension/` and
+  `vscode-desktop/`, one artifact emitted byte-identically into both, reaching most of surface ①
+  (D223, [`docs/typescript-codegen.md`](docs/typescript-codegen.md)).
 - Work scoped to `packages/kubecoder-contracts/`, commit to the single shared repository.
 
 ## Specs + docs
@@ -37,10 +42,10 @@ incomplete. Patterns and what the suites assert: [`docs/testing.md`](docs/testin
 
 ## Verification commands
 
-The Python and the Go half are **separate gates**. The worker is a standalone Go module outside the uv
-workspace, so `uv run pytest` never compiles it: the codegen suite reds when the committed Go
-projection no longer matches a fresh emission, but past that field-level check a contract change that
-breaks a worker call site passes the Python suite green.
+The Python, the Go and the TypeScript halves are **separate gates**. Neither projection's compiler
+runs under `uv run pytest`: the codegen suite byte-compares both committed projections against a
+fresh emission, but past that a contract change that breaks a worker call site or a `.d.ts` consumer
+passes the Python suite green.
 
 ```bash
 # from the repo root
@@ -51,4 +56,9 @@ uv run pytest                                # every Python consumer
 # from worker/, whenever the change reaches the worker
 # (regenerate + commit the Go projection first — docs/go-codegen.md)
 gofmt -l . && go vet ./... && go build ./... && go test ./...
+
+# from the repo root, whenever the change reaches the TypeScript closure
+# (regenerate + commit both .d.ts copies first — docs/typescript-codegen.md)
+npm --prefix vscode-extension ci && npm --prefix vscode-extension run typecheck
+npm --prefix vscode-desktop ci && npm --prefix vscode-desktop run typecheck
 ```
