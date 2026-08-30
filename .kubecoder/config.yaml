@@ -48,7 +48,8 @@ tools:
   - use: python
   # The worker: a standalone Go module outside the uv workspace.
   - use: go
-  # The VS Code session-restore extension: `tsc`, `node --test` and `vsce package`.
+  # The two VS Code extensions — the in-pod session-restore one and the desktop one:
+  # `tsc`, `node --test` and `vsce package`.
   - use: frontend
   # Not a build unit: kubectl, helm, terraform, bao and step-cli, which the dev
   # image does not ship. docs/operations/live-verification.md and the HelmCharts
@@ -88,7 +89,8 @@ preamble:
                       tools/) and the manual's MkDocs group. There is no uv in
                       the dev container — every Python command goes through here.
       cexec go        the worker module (worker/), outside the uv workspace.
-      cexec frontend  the VS Code extension (vscode-extension/).
+      cexec frontend  the two VS Code extensions (vscode-extension/ and
+                      vscode-desktop/).
       cexec iac       kubectl, helm, terraform, bao and step-cli. The dev
                       container ships none of them — every live check against the
                       cluster and every chart render goes through here.

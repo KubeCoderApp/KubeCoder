@@ -76,6 +76,8 @@ status carries one, how long the code has left. Three rules on it:
   reading would invite a login per environment.
 - **The verification page is opened for the operator** on top of the message, which still carries
   the code, the URI and the expiry — so a desktop that opens no browser is left with everything.
+  The message self-dismisses; the **progress line repeats the code and the URI** for as long as the
+  wait runs, so the operator back from the browser reads the code off the notification that stayed.
 
 The wait is bounded by a poll **count** rather than a clock — 1 s × 300 — so an injected sleep makes
 the whole machine deterministic under test. Cancellation is read on both sides of the gap and the

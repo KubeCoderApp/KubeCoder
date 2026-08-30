@@ -24,10 +24,15 @@ between them — each has its own lockfile, its own `node_modules` and its own c
 
 ## What it does not do
 
-- **No notifications.** The extension surfaces nothing the operator did not ask for. Feedback for
-  an action they themselves pressed — a refused rename, a failed start, a destructive
-  confirmation, an enrollment's verification code — is not notification delivery and stays.
-  Away-time delivery is not this extension's job at all.
+- **No notifications (D231).** The extension surfaces nothing the operator did not ask for, and
+  it never reads the fleet stream's `notification` channel — the frames are dropped unread, and no
+  later version reads them either. Agent notifications are a **global** channel: one fleet, one
+  operator, delivered once, on the away-time surface (the bot). A VS Code window is **local** — one
+  of several, each opened for one task — and delivering the fleet's notifications into it puts noise
+  in a place it does not belong, multiplied by every window open. Feedback for an action they
+  themselves pressed — a refused rename, a failed start, a destructive confirmation, an
+  enrollment's verification code — is not notification delivery and stays. Away-time delivery is
+  not this extension's job at all.
 - **No refresh affordance**, anywhere, in any view. The fleet is pushed
   ([fleet-state.md](fleet-state.md)), and what the push does not carry has a policy of its own
   ([sessions.md](sessions.md), [capacity-view.md](capacity-view.md)) rather than a button. The

@@ -6,6 +6,7 @@ import {
   TUNNEL_WAITING_MESSAGE,
   deviceLogin,
   deviceLoginMessage,
+  signInMessage,
   expiresIn,
   startTunnelFlow,
 } from '../lib/tunnel';
@@ -138,13 +139,17 @@ test('the device login is handed over once per code, and again for a new one', a
     flow.logins.map((login) => login.userCode),
     ['ABCD-1234', 'WXYZ-9876']
   );
+  // The progress line — the copy that outlives the self-dismissing notification — carries the
+  // current code and the page on every poll.
   assert.deepStrictEqual(flow.messages, [
     TUNNEL_STARTING_MESSAGE,
-    TUNNEL_SIGN_IN_MESSAGE,
-    TUNNEL_SIGN_IN_MESSAGE,
-    TUNNEL_SIGN_IN_MESSAGE,
-    TUNNEL_SIGN_IN_MESSAGE,
+    signInMessage(first),
+    signInMessage(first),
+    signInMessage({ ...first, userCode: 'WXYZ-9876' }),
+    signInMessage({ ...first, userCode: 'WXYZ-9876' }),
   ]);
+  assert.ok(flow.messages[1].includes('ABCD-1234'), flow.messages[1]);
+  assert.ok(flow.messages[1].includes('https://github.com/login/device'), flow.messages[1]);
 });
 
 // A `login_required` the worker has not parsed both fields out of yet is nothing the operator can

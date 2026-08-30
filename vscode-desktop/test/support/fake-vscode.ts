@@ -65,6 +65,7 @@ export interface RecordedStatusBarItem {
 export interface RecordedQuickPick {
   title?: string;
   placeholder?: string;
+  ignoreFocusOut?: boolean;
   busy: boolean;
   busyStates: boolean[];
   items: readonly unknown[];
@@ -374,6 +375,7 @@ class FakeEventEmitter<T> {
 class FakeQuickPick implements RecordedQuickPick {
   title?: string;
   placeholder?: string;
+  ignoreFocusOut?: boolean;
   busyStates: boolean[] = [];
   lists: Array<readonly unknown[]> = [];
   selectedItems: readonly unknown[] = [];

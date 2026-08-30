@@ -21,6 +21,10 @@
 # builder sidecar this environment opts into in .kubecoder/config.yaml:
 #   kaniko --context=/work/KubeCoder --dockerfile=worker/Dockerfile \
 #     --destination=registry:5000/kubecoder-worker:local
+# Two of the images COPY a packaged vsix the repo does not carry — vscode-extension/Dockerfile
+# takes worker/build/extension.vsix, manual/Dockerfile takes vscode-desktop/build/ — each
+# written only by that extension's `kc project build --project <component>`. Run that
+# first, or the kaniko build fails at the COPY.
 # Never target a `dev-*` or `prd-*` tag from here — those are the deployed ones.
 
 projects:

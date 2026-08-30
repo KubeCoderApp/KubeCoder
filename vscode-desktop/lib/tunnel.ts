@@ -41,6 +41,15 @@ export const TUNNEL_STARTING_MESSAGE = 'Starting the code tunnel…';
 export const TUNNEL_WAITING_MESSAGE = 'Waiting for the tunnel to come up…';
 export const TUNNEL_SIGN_IN_MESSAGE = 'Waiting for the GitHub sign-in…';
 
+// The sign-in line once the code is known. The information message that announces the login
+// self-dismisses after a few seconds; the progress notification is the one surface that stays
+// up for the whole wait, so it is where the operator finds the code again after the browser.
+export function signInMessage(login: DeviceLogin): string {
+  return (
+    TUNNEL_SIGN_IN_MESSAGE + ' Enter code ' + login.userCode + ' at ' + login.verificationUri
+  );
+}
+
 // `inactive` is a settled state, not a step on the way to one: the worker reports it when the
 // tunnel process failed to spawn or exited (worker/internal/capability/codetunnel.go), so a start
 // that lands back on it did not take. Every answer that is not one of the contract's four states
@@ -171,7 +180,7 @@ export async function startTunnelFlow(options: TunnelFlowOptions): Promise<Tunne
         announced = login.userCode;
         options.signIn(login);
       }
-      options.report(TUNNEL_SIGN_IN_MESSAGE);
+      options.report(login === undefined ? TUNNEL_SIGN_IN_MESSAGE : signInMessage(login));
     } else {
       return { outcome: 'failed', reason: TUNNEL_NOT_UP_REASON };
     }

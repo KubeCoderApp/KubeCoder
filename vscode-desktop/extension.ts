@@ -833,6 +833,9 @@ function pickRepo(catalog: RepoCatalog): Promise<string | undefined> {
   const picker = vscode.window.createQuickPick<RepoPick>();
   picker.title = 'Create an environment';
   picker.placeholder = 'Pick a recent repository, or type to search';
+  // Checking how a repo is spelled is the one thing a repo picker invites, so a switch to
+  // another window must not dismiss it — the same setting the credential and rename boxes carry.
+  picker.ignoreFocusOut = true;
 
   // The list the host is currently showing. A busy render hands back the SAME array — the answer
   // that is still on screen under the spinner — so comparing the reference is what keeps a
@@ -1191,7 +1194,8 @@ class EnvironmentVerbs {
 
   // The device login (D042), surfaced once per code. The message carries the code and the page,
   // and the page is opened for the operator on top of it — so a desktop that could not open a
-  // browser still leaves them everything they need on screen.
+  // browser still leaves them everything they need on screen. The message self-dismisses; the
+  // progress line the flow reports underneath repeats both for as long as the wait runs.
   //
   // Neither the message nor the notification is awaited: the flow goes on polling underneath, and
   // the sign-in the operator does in the browser is what ends it.

@@ -1,8 +1,9 @@
 # KubeCoder — hand-authored producer artifact.
 #
-# The logical control plane: the four in-house «SoftwareProduct» identities
-# (controller, bot, mcp, worker), the wire surface each realizes, and the
-# dependency edges between them and out to third-party SaaS. HelmCharts deploys
+# The logical control plane: the five in-house «SoftwareProduct» identities
+# (controller, bot, mcp, worker, and the desktop VS Code extension), the wire
+# surface each realizes, and the dependency edges between them and out to
+# third-party SaaS. HelmCharts deploys
 # the prd instances and owns those + the public ingress; it references these
 # product ids (by hint, resolved to UUID from the published dataset), so the
 # hints kubecoder-{controller,bot,mcp} are load-bearing — do not rename.
@@ -67,6 +68,21 @@ applicationComponents:
     sourceRepository: git:pvginkel/KubeCoder
     logo: kubecoder
 
+  - id: app:kubecoder-desktop,f461ab53-5966-4918-9c8c-e23db901d0c1
+    label: KubeCoder Desktop Extension
+    summary: >-
+      UI-side VS Code extension (D229) in the operator's own editor, on Windows
+      and Linux — the fleet's desktop control surface. Holds every environment
+      in its own Activity Bar panel and carries the verbs; a north client of
+      the controller API bearing a minted per-client credential (D227), the
+      first one outside the cluster. Served and self-updated from
+      kubecoder.home (D230); holds no business logic, never dials the worker.
+    introduced: 2026-08-29
+    lifecycle: active
+    stereotype: SoftwareProduct
+    sourceRepository: git:pvginkel/KubeCoder
+    logo: kubecoder
+
 applicationServices:
   - id: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
     label: Controller REST API
@@ -102,9 +118,9 @@ applicationInterfaces:
     label: Controller API — operator
     summary: >-
       Named-client consumer surface of the controller API: the unrestricted
-      per-client credential each of the bot and the MCP adapter holds
-      (D040/D151/D224), carrying both their REST calls and the bot's fleet
-      stream subscription.
+      per-client credential each of the bot, the MCP adapter and the desktop
+      extension holds (D040/D151/D224/D227), carrying both their REST calls
+      and the bot's and the desktop extension's fleet stream subscriptions.
     introduced: 2026-06-17
     lifecycle: active
 
@@ -197,6 +213,13 @@ relations:
     target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
     type: Association
     boundBy: "env:KUBECODER_CONTROLLER_URL"
+  # desktop extension -> controller (surface ①), from outside the cluster. Located
+  # by a VS Code setting (kubecoderDesktop.controllerUrl), not an env var, so no
+  # boundBy recipe.
+  - id: rel:kubecoder-desktop-consumes-controller
+    source: app:kubecoder-desktop,f461ab53-5966-4918-9c8c-e23db901d0c1
+    target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
+    type: Association
   # controller -> each env-pod worker (surface ③). Located by the pod IP from
   # the k8s watch, not an env var, so no boundBy recipe.
   - id: rel:kubecoder-controller-consumes-worker

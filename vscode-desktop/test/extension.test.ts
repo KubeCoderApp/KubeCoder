@@ -1423,6 +1423,7 @@ test('creating opens a picker on the controller recents', async () => {
     await pickerSettled(harness, picker);
 
     assert.strictEqual(picker.title, 'Create an environment');
+    assert.strictEqual(picker.ignoreFocusOut, true, 'a window switch would dismiss the picker');
     assert.deepStrictEqual(picker.visibility, [true]);
     assert.deepStrictEqual(pickerRows(picker), [
       { label: 'pvginkel/KubeCoder', alwaysShow: true, repo: 'pvginkel/KubeCoder' },
@@ -2729,7 +2730,7 @@ test('a login_required hands over the code and opens the sign-in page', async ()
     assert.deepStrictEqual(harness.host.openedExternally, ['https://github.com/login/device']);
     assert.deepStrictEqual(harness.host.progresses[0].messages, [
       'Starting the code tunnel…',
-      'Waiting for the GitHub sign-in…',
+      'Waiting for the GitHub sign-in… Enter code ABCD-1234 at https://github.com/login/device',
     ]);
 
     // The operator gives up on the wait. There is no stop-tunnel control (R20), so nothing is

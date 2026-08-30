@@ -10,8 +10,9 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 ## What it is
 
 - [conventions.md](conventions.md) — the remit (D229: the whole fleet, from a window attached to
-  nothing), why it is a second extension rather than a mode of the in-pod one, the ids it
-  contributes into a window shared with that extension, the `vscode`-free `lib/` rule and its one
+  nothing), what it does not do (D231: never the notification channel — that is the bot's, global
+  where a window is local), why it is a second extension rather than a mode of the in-pod one, the
+  ids it contributes into a window shared with that extension, the `vscode`-free `lib/` rule and its one
   type-only exception, zero runtime dependencies, and the failure posture that decides what reaches
   the operator.
 
