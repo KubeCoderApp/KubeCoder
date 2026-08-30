@@ -22,14 +22,22 @@ The taint repels; the labels attract. The consequence for KubeCoder: **anything 
 
 | Workload | Toleration | Placement |
 | --- | --- | --- |
-| controller Deployment | `- operator: Exists` — every taint | the ZFS PVC it mounts |
+| controller Deployment | `homelab.local/performance=high:NoSchedule`, `Equal` | the ZFS PVC it mounts |
 | env pods | `homelab.local/performance=high:NoSchedule`, `Equal` | required node-affinity on both labels |
 | bot Deployment | none | unpinned |
 | MCP adapter Deployment | none | unpinned |
 
-The controller tolerates **all** taints rather than naming this one (D050): what the node happens to
-carry is immaterial to it, because it has no choice of node anyway — the PVC decides. The snippet is
-the `tolerations:` block at the top of the chart's `templates/controller-deployment.yaml`.
+The controller tolerates that one taint and no other (D050). It has no choice of node anyway — the
+PVC decides — but a blanket `- operator: Exists` would also tolerate
+`node.kubernetes.io/unschedulable`, and then a cordon would not hold it back: a drain that evicts the
+controller would see the replacement schedule straight back onto the node cordoned seconds earlier
+and run its startup passes mid-drain, while the env pods around it are still being evicted — one env
+brought back from the warm cache (D215), the rest falling to the live departure detector and
+latching `error` (D154). That is the one state the drain-recovery pass is written to assume cannot
+happen, and it is what happened on the 2026-08-23 platform roll. Naming the taint makes the cordon
+bite: the replacement stays Pending until uncordon, as every env pod already does. The snippet is
+the `tolerations:` block at the top of the chart's `templates/controller-deployment.yaml`, with that
+reason in a comment above it.
 
 Env pods carry the exact-match toleration *and* required node-affinity on both labels, so they state
 both halves of the opt-in explicitly: they want the node that holds the share and is

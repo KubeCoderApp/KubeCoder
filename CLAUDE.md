@@ -103,8 +103,9 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
 
 The node KubeCoder runs on carries a `NoSchedule` taint (`homelab.local/performance=high`; D044).
 Env pods carry the exact-match toleration from `placement.tolerations`; the controller Deployment
-tolerates **all** taints (`operator: Exists`, D050). Placement comes from the `static-zfs-pv`
-storage anchor, not a hand-written `nodeSelector`; the bot and the MCP adapter are unpinned. Detail:
+carries that same one taint and no other, so a cordon holds it back too (D050). Placement comes from
+the `static-zfs-pv` storage anchor, not a hand-written `nodeSelector`; the bot and the MCP adapter
+are unpinned. Detail:
 [`docs/platform/node-placement.md`](docs/platform/node-placement.md).
 
 ## Dogfooding: the dev environment + test repo
