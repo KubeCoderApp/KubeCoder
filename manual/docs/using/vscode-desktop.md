@@ -81,7 +81,6 @@ The row is the environment's name, with an icon for its status. Hovering it show
 - how its start-up setup went — the command still running, or each failed command with the tail of
   its output;
 - the exposed port links, while it is running;
-- the file share's address, where this KubeCoder serves one;
 - **Open in Headlamp**, where the deployment offers a logs link.
 
 A running environment carrying a warning takes the warning icon, so a row never looks healthy while

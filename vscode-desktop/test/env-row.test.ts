@@ -287,27 +287,7 @@ test('a link destination encodes what would end it', () => {
   );
 });
 
-// --- the samba share ----------------------------------------------------------------------
-
-test('the samba share renders under its three gates', () => {
-  const enabled = { ...environment().capabilities, samba: { enabled: true } };
-
-  assert.strictEqual(
-    lines(environment({ capabilities: enabled })).at(-1),
-    'Files (SMB): `\\\\kubecoder-a1b2c3.home\\work`'
-  );
-  assert.ok(!environmentTooltip(environment()).includes('SMB'));
-  assert.ok(
-    !environmentTooltip(environment({ capabilities: enabled, status: 'stopped' })).includes('SMB')
-  );
-  assert.ok(
-    !environmentTooltip(
-      environment({ capabilities: enabled, endpoints: { dnsName: '' } })
-    ).includes('SMB')
-  );
-});
-
-// --- Headlamp, and the line that is NOT here ----------------------------------------------
+// --- Headlamp, and the lines that are NOT here ---------------------------------------------
 
 // The bot renders this link only inside its setup-failed block; here it is a card fact of its
 // own (R14), so a healthy env with a surfaced link shows it.
@@ -332,6 +312,16 @@ test('no SSH line, however live the sshd is', () => {
   const tooltip = environmentTooltip(env);
   assert.ok(!tooltip.toLowerCase().includes('ssh'));
   assert.ok(!tooltip.includes('ubuntu@'));
+});
+
+// The row's folder button opens the share (env-actions.ts), so the hover does not repeat its
+// address: an env whose share is composed and reachable still shows nothing of it.
+test('no SMB line, however reachable the share is', () => {
+  const enabled = { ...environment().capabilities, samba: { enabled: true } };
+
+  const tooltip = environmentTooltip(environment({ capabilities: enabled }));
+  assert.ok(!tooltip.includes('SMB'));
+  assert.ok(!tooltip.includes('\\work'));
 });
 
 // --- no clamps, and prose that is prose ---------------------------------------------------

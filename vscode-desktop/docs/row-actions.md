@@ -97,9 +97,9 @@ Every other refusal is reported.
 
 ## Open Files over SMB
 
-The folder button is on a row under three gates, the same three the hover's SMB line runs, so the
-button and the line that names the share appear together: the deployment composes the Samba
-sidecar, the environment is `running`, and its DNS name is populated.
+The folder button is on a row under three gates, the same three the bot's card runs for its SMB
+line: the deployment composes the Samba sidecar, the environment is `running`, and its DNS name is
+populated.
 
 The share is fixed at `/work` and the URI carries no username — the share is authenticated and the
 client prompts for the account, so baking one in only makes the path wrong for everyone else. The

@@ -81,8 +81,17 @@ things a plain comparison would not:
 ## What the suite cannot prove
 
 Nothing here has been run in a real VS Code, and nothing has reached the deployed origin. Host
-behaviour is operator-owed: that the container renders and capacity stays pinned, that the collapsed
-state survives a restart, that the icons and the attached-environment badge read right, that
-`alwaysShow` really bypasses the QuickPick filter, which window a folder lands in, that VS Code
-routes the attach across the two extension hosts, that the Samba URI opens on Windows, that the
-device-login prompt reads right, and that an install and reload actually land.
+behaviour is operator-owed, and what is settled is settled by a hand install, not by the suite.
+
+**Operator-attested on a Windows desktop** (2026-08-30, slice 181's hand pass): the container
+renders and capacity stays pinned under the tree, and its collapsed state survives a restart; the
+status icons, the connecting spinner and the attached-environment badge read right, and the badge
+lands on the row of the environment the window is attached to; that row drops the attached
+transport's in-window arrow; a typed query in the create picker keeps the controller's ranking, so
+`alwaysShow` really bypasses the QuickPick filter; the in-window half of an open pair lands in this
+window and the new-window half in a new one; the session attach crosses the two extension hosts and
+attaches the tmux session; and HTTPS to `kubecoder.home` needs no certificate work.
+
+**Still unattested**: the tunnel start flow and its device-login prompt, that an install
+self-updates and prompts to reload, and Linux — every platform branch has run on Windows only. The
+Samba open was exercised on Windows and fails there (Triage #751).

@@ -48,12 +48,13 @@ the same facts, under the same gates, in the same order.
     <one line per issue>
     <the setup block, where the snapshot carries one>
     <port links>                 (running only — the ports are reachable only while the pod is up)
-    <the SMB line>
     [Open in Headlamp](…)        (iff the snapshot carries a logs link)
 
-Three deliberate departures from the bot's card:
+Four deliberate departures from the bot's card:
 
 - **No SSH line.** It was taken off the bot's card and the operator applied that here.
+- **No SMB line.** The row carries a button that opens the share ([row-actions.md](row-actions.md)),
+  so the hover does not repeat its address; the bot has no such button and keeps its line.
 - **No length budgets anywhere.** Every clamp, cap and `… and N more` on the bot exists for
   Telegram's message ceiling; a hover has none.
 - **Headlamp is a card fact of its own.** The bot renders the logs link only inside its

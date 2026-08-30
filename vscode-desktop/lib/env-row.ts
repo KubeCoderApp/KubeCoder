@@ -28,7 +28,6 @@ import type {
   IssueSeverity,
   SetupStatus,
 } from '../contracts/contracts';
-import { sambaHost } from './env-actions';
 import { displayName } from './fleet';
 import { HARD_BREAK, codeBlock, codeSpan, escapeMarkdown, linkTarget } from './rows';
 import type { RowIcon } from './rows';
@@ -184,20 +183,8 @@ function portLines(env: Environment): string[] {
   });
 }
 
-// The samba `/work` share in the Windows UNC form. The gates are `sambaHost`'s — the same three
-// the row's folder button runs, so the line that names the share and the button that opens it are
-// on the row together or not at all. No username: the share is authenticated but the client
-// prompts for the account, so baking one in only makes the path wrong for everyone else.
-function sambaLine(env: Environment): string | undefined {
-  const host = sambaHost(env);
-  if (host === undefined) {
-    return undefined;
-  }
-  return 'Files (SMB): ' + codeSpan('\\\\' + host + '\\work');
-}
-
 // The whole hover, in the card's order: the status header, the label, the meta line, the issues
-// channel, the setup section, the port links, the samba share and the Headlamp link.
+// channel, the setup section, the port links and the Headlamp link.
 export function environmentTooltip(env: Environment): string {
   let header = '**' + STATUS_WORDS[env.status] + '**';
   if (env.mode === 'recovery') {
@@ -234,10 +221,6 @@ export function environmentTooltip(env: Environment): string {
   // The ports are reachable only while the pod is up.
   if (env.status === 'running') {
     lines.push(...portLines(env));
-  }
-  const samba = sambaLine(env);
-  if (samba !== undefined) {
-    lines.push(samba);
   }
   // `logsUrl` is the controller's own short redirect, taken verbatim: the controller nulls it
   // exactly when its own route would 404, so a null means no line rather than a dead link.

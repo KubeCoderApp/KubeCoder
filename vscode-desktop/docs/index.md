@@ -29,7 +29,7 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 ## The environment view
 
 - [environment-rows.md](environment-rows.md) — the bare label and the stable row id, the status
-  icon and its one warning override, the hover as the bot's card minus the SSH line and every
+  icon and its one warning override, the hover as the bot's card minus the SSH and SMB lines and every
   length budget, why the hover is not an icon-bearing string, and the synthetic `resourceUri` the
   attached marker hangs off.
 - [row-actions.md](row-actions.md) — the `contextValue`-of-tokens mechanism and the reserved

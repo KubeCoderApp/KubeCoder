@@ -104,10 +104,10 @@ export function lifecycleSlot(status: EnvStatus): LifecycleVerb[] {
   return LIFECYCLE_SLOT[status];
 }
 
-// The host serving the env's `/work` share, under the same three gates the hover's SMB line runs
-// (env-row.ts, and the bot's card before it): the deployment-wide capability says the sidecar is
-// COMPOSED, and the env being up with a populated DNS name sits on top of that rather than being
-// folded into it. Undefined is "no share to open", which is what takes the button off the row.
+// The host serving the env's `/work` share, under the same three gates the bot's card runs for
+// its SMB line: the deployment-wide capability says the sidecar is COMPOSED, and the env being up
+// with a populated DNS name sits on top of that rather than being folded into it. Undefined is
+// "no share to open", which is what takes the button off the row.
 export function sambaHost(env: Environment): string | undefined {
   if (!env.capabilities.samba.enabled) {
     return undefined;
