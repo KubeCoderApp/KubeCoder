@@ -3,10 +3,11 @@
 project, run by humans directly (the pipeline gates on `kc project test`, the
 manifest's statements). Exit 0 = green, nonzero = red.
 
+The two steps mirror the component's `test:` list in `.kubecoder/project.yaml`.
 `npm test` compiles the subproject first (`pretest` → `tsc -p .`) and runs the
-suite out of the compiled tree under out/, so the extension's devDependencies
-have to be installed before this runs; `.kubecoder/project.yaml` declares that
-`npm ci` as the component's `setup:` step.
+suite out of the compiled tree under out/; `npm run typecheck` is the contracts
+drift gate's TypeScript half. Both need the extension's devDependencies, which
+the manifest's `setup:` step (`npm ci`) installs.
 """
 
 import subprocess
@@ -16,11 +17,16 @@ from pathlib import Path
 EXT_DIR = Path(__file__).resolve().parents[1]
 
 
+STEPS = (["npm", "test"], ["npm", "run", "typecheck"])
+
+
 def main() -> int:
-    print("=== npm test", flush=True)
-    if subprocess.run(["npm", "test"], cwd=EXT_DIR).returncode != 0:
-        print("GATE RED: npm test", flush=True)
-        return 1
+    for step in STEPS:
+        label = " ".join(step)
+        print("=== " + label, flush=True)
+        if subprocess.run(step, cwd=EXT_DIR).returncode != 0:
+            print("GATE RED: " + label, flush=True)
+            return 1
     print("GATE GREEN", flush=True)
     return 0
 

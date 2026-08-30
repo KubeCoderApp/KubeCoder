@@ -75,11 +75,17 @@ export interface ControllerOk {
   body: Environment;
 }
 
+// A problem+json body as the decoder leaves it, not as the controller promises it:
+// decodeResponse verifies only that `type` is a string, so `type` is the one member a
+// consumer may read unguarded — title, status and detail are whatever the wire carried.
+export type DecodedProblem = Pick<Problem, 'type'> &
+  Partial<Pick<Problem, 'title' | 'status' | 'detail'>>;
+
 export interface ControllerProblem {
   outcome: 'problem';
   status: number;
   type: string;
-  problem: Problem;
+  problem: DecodedProblem;
 }
 
 export interface ControllerFailed {
@@ -154,11 +160,11 @@ function decodeResponse(status: number, text: string): ControllerOutcome {
     return { outcome: 'ok', body: parsed as Environment };
   }
   const type =
-    typeof parsed === 'object' && parsed !== null ? (parsed as Problem).type : undefined;
+    typeof parsed === 'object' && parsed !== null ? (parsed as DecodedProblem).type : undefined;
   if (typeof type !== 'string') {
     return { outcome: 'failed', reason: 'HTTP ' + status + ' with no problem type' };
   }
-  return { outcome: 'problem', status, type, problem: parsed as Problem };
+  return { outcome: 'problem', status, type, problem: parsed as DecodedProblem };
 }
 
 function failureReason(err: unknown): string {

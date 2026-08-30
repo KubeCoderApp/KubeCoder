@@ -13,3 +13,7 @@ vscode-desktop/node_modules/
 # A local `mkdocs build` leaves manual/site/ in the working tree; the kaniko context is the
 # working tree, so keep a stale local build out of the manual image (which builds its own).
 manual/site/
+# Same class: `npm test` in either extension subproject compiles into out/ (gitignored) and
+# no image reads it.
+vscode-extension/out/
+vscode-desktop/out/

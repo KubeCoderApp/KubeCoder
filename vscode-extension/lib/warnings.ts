@@ -274,8 +274,8 @@ export function restartConfirmed(choice: string | undefined): boolean {
 // A named cause for a failed call, off lib/controller.ts's non-ok outcomes. A
 // problem's title and detail are operator-facing copy written by the controller; a
 // problem decoded without a title falls back to its slug, which is the one member the
-// decoder guarantees — the declared shape says what the controller promises, not what
-// the socket delivered, so both fields are read as the parse boundary left them.
+// decoder guarantees — DecodedProblem declares the others optional for exactly that
+// reason, so both fields are read as the parse boundary left them.
 export function failureCause(outcome: ControllerRefusal): string {
   if (outcome.outcome === 'problem') {
     const problem = outcome.problem;

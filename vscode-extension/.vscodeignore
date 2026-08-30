@@ -1,6 +1,5 @@
 # The vsix carries the compiled tree under out/ and nothing else that is code: sources are
 # excluded, and so are the compiled tests.
-*.js
 *.ts
 lib/**
 test/**
