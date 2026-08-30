@@ -221,8 +221,8 @@ class EventRenderer:
                 logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
 
     async def _broadcast_fresh(self, rendered: RenderedMessage) -> None:
-        """Post a standalone message *fresh + untracked* to every allow-listed chat — the path both
-        the issues notification (D165) and the restart broadcast take.
+        """Post a standalone message *fresh + untracked* to every allow-listed chat — the path the
+        issues notification (D165), the restart broadcast and the enrollment prompt (187) take.
 
         Untracked on purpose: the tracked card is ``BotState._env_messages``, and tracking one of
         these would re-point the env's later lifecycle edits at it and orphan the real detail card.

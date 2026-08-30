@@ -1623,7 +1623,7 @@ def enrollment_prompt(request: PendingClientEnrollment) -> RenderedMessage:
     Telegram history."""
     lines = [
         "<b>Enrollment request</b>",
-        f"<b>{esc(request.name)}</b> is asking for a surface ① credential.",
+        f"<b>{esc(request.name)}</b> is asking for a credential to drive KubeCoder.",
         f"Code: <b>{esc(request.verification_code)}</b>",
     ]
     if request.replaces_existing:
