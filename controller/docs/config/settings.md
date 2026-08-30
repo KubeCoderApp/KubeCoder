@@ -32,7 +32,10 @@ canonical spelling `auth.normalize_client_name` gives — stripped and lowercase
 every comparison in the credential lifecycle uses. So the set of chart-provisioned clients is a
 property of the deployment rather than of this table, and adding one costs no controller change. Absent **or blank** is a client that is not registered rather than a startup
 error — blank is how a Secret key that materialised empty arrives — and a registry that ends up empty
-logs a warning naming the prefix. The registered names log at startup; a credential never does.
+logs a warning naming the prefix. Reading by prefix means the bare `KUBECODER_CLIENT_TOKEN_` matches
+too, leaving no suffix to name the client; that variable is skipped with a warning naming it, because
+the name is what the guard logs and what per-client state keys by, so a principal called `""` is the
+one thing the scan must not produce. The registered names log at startup; a credential never does.
 
 **One of them can refuse startup, and it is a *pairing* that does so, not the variable.**
 `load_config` takes the same environment mapping and `assert_sshd_config` refuses a config whose

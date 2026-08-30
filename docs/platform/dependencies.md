@@ -73,7 +73,7 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 | --- | --- | --- | --- |
 | A Secret holding all of `github-rw`, `kubeconfig`, `kubeconfig-dev-write`, `kubeconfig-prd-write` — missing any is `CatalogUnavailable` | Required | name from `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog` | `podcomposer.py:559-566`, `config.py:995` — the two-cluster key set is a *gap* |
 | The named Secrets the deployment supplies — bot token, the surface-① client tokens, the MCP auth token, the GitHub token, the step-ca provisioner password, the samba credential | Required (each with its feature) | by name | [secrets.md](../conventions/secrets.md) |
-| Per-client tokens `KUBECODER_CLIENT_TOKEN_<NAME>` | Optional | the only `optional: true` ref in the chart | `config.py:75,946` |
+| Per-client tokens `KUBECODER_CLIENT_TOKEN_<NAME>` | Optional | the only `optional: true` ref in the chart | `config.py:75,953` |
 | **ESO + OpenBao** | Pluggable, **seam: yes** — homelab-bound | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml:565-570` |
 
 ## External services

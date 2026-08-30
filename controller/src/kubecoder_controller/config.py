@@ -939,12 +939,29 @@ def _load_client_registry(environ: Mapping[str, str]) -> ClientRegistry:
 
     Blank is not a defensive case: a ``secretKeyRef`` to a key that materialised empty arrives here
     as ``""``, and registering it would admit an empty bearer. The value is otherwise carried
-    verbatim — a credential is opaque, so nothing trims or parses it."""
-    credentials = {
-        normalize_client_name(name.removeprefix(CLIENT_TOKEN_ENV_PREFIX)): value
-        for name, value in environ.items()
-        if name.startswith(CLIENT_TOKEN_ENV_PREFIX) and value.strip()
-    }
+    verbatim — a credential is opaque, so nothing trims or parses it.
+
+    The prefix test is a **discovery** predicate, not a comparison: the name set is open, so what
+    follows the prefix is the client's name rather than something to match against. It is therefore
+    also true of the bare prefix, which leaves no name at all — that variable is skipped, loudly.
+    The name is what the guard logs, what per-client state keys by and what
+    :func:`~kubecoder_controller.client_credentials.validate_client_name` already refuses blank on
+    the durable half, so registering an unrestricted principal called ``""`` is the one outcome
+    this loader must not have."""
+    credentials: dict[str, str] = {}
+    for name, value in environ.items():
+        if not name.startswith(CLIENT_TOKEN_ENV_PREFIX) or not value.strip():
+            continue
+        client = normalize_client_name(name.removeprefix(CLIENT_TOKEN_ENV_PREFIX))
+        if not client:
+            logger.warning(
+                "ignoring %s: a client's stable name is what follows %s, and this variable leaves "
+                "none — no client is registered for it",
+                name,
+                CLIENT_TOKEN_ENV_PREFIX,
+            )
+            continue
+        credentials[client] = value
     registry = ClientRegistry(credentials)
     if registry.names:
         logger.info("surface ① clients registered: %s", ", ".join(registry.names))

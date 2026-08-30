@@ -1189,6 +1189,36 @@ def test_a_blank_client_token_is_a_client_that_is_not_registered(blank: str) -> 
     assert settings.clients.names == ("mcp",)
 
 
+def test_a_suffix_less_client_token_var_registers_nothing() -> None:
+    # The prefix test discovers variables; it is true of the bare prefix too, which leaves no name.
+    # A principal named "" is unrestricted, keys per-client state by nothing, and renders in the
+    # startup line as a field an operator cannot tell from a wired client — so it must not be
+    # registered. Its well-formed siblings are unaffected: one malformed chart entry is one client
+    # missing, not a dead registry.
+    settings = load_settings(
+        {CLIENT_TOKEN_ENV_PREFIX: "unnamed-credential", f"{CLIENT_TOKEN_ENV_PREFIX}BOT": "bot-cred"}
+    )
+    assert settings.clients.names == ("bot",)
+    assert settings.clients.resolve("unnamed-credential") is None
+
+
+def test_a_suffix_less_client_token_var_warns_by_name(caplog: pytest.LogCaptureFixture) -> None:
+    # Skipping it silently is how a chart entry that never took effect looks exactly like one that
+    # was never written, so the variable is named in the log.
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.config"):
+        load_settings(
+            {CLIENT_TOKEN_ENV_PREFIX: "unnamed-credential", f"{CLIENT_TOKEN_ENV_PREFIX}BOT": "b"}
+        )
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and CLIENT_TOKEN_ENV_PREFIX in r.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "rejects every client bearer" not in warnings[0]  # a client is registered; this is not
+    assert not any("unnamed-credential" in r.getMessage() for r in caplog.records)
+
+
 def test_no_client_token_var_loads_an_empty_registry_and_warns() -> None:
     # An empty registry denies every client bearer (auth.py) instead of opening surface ①, and the
     # controller still boots — the degradation is loud, never fatal.
