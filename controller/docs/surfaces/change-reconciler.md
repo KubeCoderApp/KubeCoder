@@ -1,8 +1,8 @@
 # The change chokepoint
 
-How `events.py` turns a change to an environment into the state its subscribers see. `EventReconciler`
-is the one place that answers "did this env change?" — it re-derives the env's projection and hands it
-to both surface-① state streams, the per-env [`EnvStateHub`](env-state-stream.md) and the fleet-wide
+How `change_reconciler.py` turns a change to an environment into the state its subscribers see.
+`ChangeReconciler` is the one place that answers "did this env change?" — it re-derives the env's
+projection and hands it to both surface-① state streams, the per-env [`EnvStateHub`](env-state-stream.md) and the fleet-wide
 [`FleetStreamHub`](fleet-stream.md). The statuses it publishes are derived in
 [status-derivation.md](../state/status-derivation.md); the worker-push channel that drives a
 re-render mid-run is [notifications.md](notifications.md).

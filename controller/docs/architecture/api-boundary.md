@@ -55,7 +55,7 @@ are declared before their parameterised siblings**: `/sessions/cwds` and the who
 
 The mutating lifecycle operations are **asynchronous**: they validate in the request path, schedule
 the work, and answer immediately. The terminal outcome reaches a subscribed client as a pushed state
-frame ([events.md](../surfaces/events.md)) and is always observable by polling the environment.
+frame ([change-reconciler.md](../surfaces/change-reconciler.md)) and is always observable by polling the environment.
 
 - **`create`, `delete`, `reset` and `restart` answer a fixed `202`** with the environment in its
   pending state; `create` also sets `Location: /environments/{envId}`. `restart` has no

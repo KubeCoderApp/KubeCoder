@@ -10,7 +10,7 @@ manager sits in the lifespan is
 ## Two forwards
 
 - **`notification`** → forward the message verbatim onto the fleet stream's
-  [notification channel](fleet-stream.md), through the [reconciler](events.md). A forward with no
+  [notification channel](fleet-stream.md), through the [reconciler](change-reconciler.md). A forward with no
   message is logged and dropped.
 - **`status-changed`** → a payload-less poke that drives a **cache invalidation plus a `/status`
   re-pull** (D097): the controller re-pulls the worker's `GET /status` into the in-memory
@@ -30,7 +30,7 @@ The poke exists because nothing else would notice an in-pod status change: the
 worker pokes over the channel the controller already holds open. Every producer of the `/status`
 document fires it from its own state writer (D126 — the producer list is the worker's
 [notifications doc](../../../worker/docs/api/notifications.md) to own), and the change gate turns any
-resulting projected change into a pushed frame ([events.md](events.md), D166), so the operator's card
+resulting projected change into a pushed frame ([change-reconciler.md](change-reconciler.md), D166), so the operator's card
 stays fresh during normal operation rather than just the setup line.
 
 ## This channel owns the worker-status cache entry
@@ -45,7 +45,7 @@ which walks the entry set precisely because it is the running-and-reachable set:
   missed, still projects fresh detail.
 - **Refreshed on every poke**, through the same pull-then-reconcile path. What the poke delivers is
   decided downstream: each stream's gate compares the refreshed projection against the last one it
-  published and pushes a frame on a difference ([events.md](events.md), D166); a pull that changes
+  published and pushes a frame on a difference ([change-reconciler.md](change-reconciler.md), D166); a pull that changes
   nothing pushes nothing.
 - **Evicted whenever the env leaves running-and-reachable** — the env stops, the pod goes away, the
   stream drops, the target stops resolving, or the pull itself fails. Eviction on env departure is

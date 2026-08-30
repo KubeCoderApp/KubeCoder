@@ -16,7 +16,7 @@ machinery that satisfies them.
 
 ## The state is pushed from the one change chokepoint, never observed (D216)
 
-The hub observes nothing. It is fed by the [change chokepoint](events.md), which is already the
+The hub observes nothing. It is fed by the [change chokepoint](change-reconciler.md), which is already the
 controller's single answer to "did this env change?", and is handed **every** projection that
 reconciler derives. `baseline()` publishes too: that pass is what gives a subscriber attached before
 the watch's first sync its snapshot. Both branches that find an env gone — `reconcile`'s vanished
@@ -26,7 +26,7 @@ env's last state to a later connect.
 A poller, a timer or a diff of the hub's own over the store would be a **second** answer to that
 question, which is the thing the chokepoint exists to prevent. What the hub does keep is its own
 **change gate**: it compares the whole `Environment` it was handed against the last one it published
-for that env and suppresses an unchanged one (D166, [events.md](events.md)). It costs no new
+for that env and suppresses an unchanged one (D166, [change-reconciler.md](change-reconciler.md)). It costs no new
 observation, because it runs over a projection already derived.
 
 What being fed from the chokepoint does **not** widen is *when* the hub looks: it sees a projection
@@ -61,7 +61,7 @@ next reconcile from any cause, at the latest on the watch's periodic relist-and-
 ## Publishing must not block, because the reconciler's lock is held across it
 
 `publish` runs inside `reconcile`'s single global lock — held across this hub's publish and the fleet
-hub's alike, where a stall would hold up every env's rendering ([events.md](events.md)). So a publish
+hub's alike, where a stall would hold up every env's rendering ([change-reconciler.md](change-reconciler.md)). So a publish
 is O(subscribers) reference writes plus one
 `loop.call_soon_threadsafe` per subscriber, and nothing about its cost depends on whether any
 subscriber is draining.

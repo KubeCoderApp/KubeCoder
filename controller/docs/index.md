@@ -243,12 +243,13 @@ changing. Plan-writers assemble a slice's required reading from here.
 
 ## Surfaces (`surfaces/`)
 
-- [surfaces/events.md](surfaces/events.md) — the change chokepoint: `EventReconciler` as the single
-  answer to "did this env change?" and the seven producers that call it, why the controller publishes
-  state and no display decision (D225), the one whole-`Environment` change gate each hub holds
-  instead of per-field triggers (D166), derive-and-publish as one unit under the single global lock
-  and the one-way lock-ordering invariant it rests on (D130), and the departure plus the two
-  publishes reached from outside the transition machinery.
+- [surfaces/change-reconciler.md](surfaces/change-reconciler.md) — the change chokepoint:
+  `ChangeReconciler` as the single answer to "did this env change?" and the seven producers that
+  call it, why the controller publishes state and no display decision (D225), the one
+  whole-`Environment` change gate each hub holds instead of per-field triggers (D166),
+  derive-and-publish as one unit under the single global lock and the one-way lock-ordering
+  invariant it rests on (D130), and the departure plus the two publishes reached from outside the
+  transition machinery.
 - [surfaces/fleet-stream.md](surfaces/fleet-stream.md) — surface ①'s fleet-wide client stream,
   `GET /stream`: how it differs from the per-env one, no environment on connect and the client's own
   fetch as the reconcile (D024), per-env coalescing latest-wins and the departure that rides once

@@ -50,9 +50,9 @@ from typing import TYPE_CHECKING
 from kubecoder_contracts import EnvIssue, IssueSeverity
 
 from . import layout
+from .change_reconciler import ChangeReconciler
 from .env_gate import JobKind
 from .errors import cause_text
-from .events import EventReconciler
 from .live import LiveCache
 from .metadata import BRINGUP_OPS, EnvMetadata, EnvOp, MetadataStore
 from .pod_alive import PodAliveObserver
@@ -183,7 +183,7 @@ class StuckEnvService:
         self,
         metadata_store: MetadataStore,
         cache: LiveCache,
-        events: EventReconciler,
+        reconciler: ChangeReconciler,
         storage: StorageManager,
         env_service: EnvironmentService,
         pod_alive: PodAliveObserver,
@@ -193,7 +193,7 @@ class StuckEnvService:
     ) -> None:
         self._meta = metadata_store
         self._cache = cache
-        self._events = events
+        self._reconciler = reconciler
         # The second observation point for both durable pod facts (the watch's change hook is the
         # first): the pod-alive marker and the last-Ready restart watermark.
         self._pod_alive = pod_alive
@@ -275,7 +275,7 @@ class StuckEnvService:
         # SUCCESS-side clear: ``_clear_error_on_success`` drops the error entries when that
         # bring-up lands, and the env converges ``running`` rather than latching this verdict.
         self._meta.append_issue(env_id, _no_pod_error(now))
-        self._events.reconcile(env_id)
+        self._reconciler.reconcile(env_id)
 
     def _bring_back(self, env_id: str, meta: EnvMetadata, now: datetime) -> None:
         """Start an env whose pod went away while nothing was watching — the node-roll shape
@@ -328,7 +328,7 @@ class StuckEnvService:
             with self._meta.locked(env_id):
                 self._meta.set_op(env_id, EnvOp.start)
                 self._meta.append_issue(env_id, _bring_back_failed_error(cause_text(exc), now))
-            self._events.reconcile(env_id)
+            self._reconciler.reconcile(env_id)
 
     def _is_stuck(self, meta: EnvMetadata, now: datetime) -> bool:
         """A bring-up is stuck iff op is a bring-up op (``BRINGUP_OPS`` — create/start, the same set

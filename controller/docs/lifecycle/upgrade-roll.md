@@ -122,7 +122,7 @@ degrade into **over-rolling; it cannot silently degrade into a missed roll.**
 There is **no new notification surface** — no contract change and nothing a client has to learn. The
 roll rides the normal `stop` / `start` ops, whose per-env state changes already reach every
 subscriber, and the failure path rides the same `error` status; both go through the reconciler
-chokepoint ([events.md](../surfaces/events.md)). The log carries the rest: a line per rolled env
+chokepoint ([change-reconciler.md](../surfaces/change-reconciler.md)). The log carries the rest: a line per rolled env
 (the env-id, the old stamp or `unstamped`, and the new one), one per failed env, a warning per env
 left stale, and one **summary** naming the deployment id and the counts by reason class — emitted
 even when nothing rolled, because "the pass rolled nothing" must be distinguishable from "the pass

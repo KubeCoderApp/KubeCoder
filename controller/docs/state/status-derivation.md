@@ -87,7 +87,7 @@ a loop.
   restarts and then comes ready is never called an error, on either half.
 - **`waiting_reason` is deliberately not a term.** A looping container sits in `CrashLoopBackOff` only
   *between* attempts, so conjoining it would flap the env `error`↔`starting` once per back-off cycle,
-  each flap riding a frame to every subscribed client ([events.md](../surfaces/events.md)). Both
+  each flap riding a frame to every subscribed client ([change-reconciler.md](../surfaces/change-reconciler.md)). Both
   counts read the same through every window of a cycle.
 - **`crash_loop_restarts` is its own extracted field, not a redefinition of `restart_count`.** It is
   the highest count any **one** container reports — a max, so N containers restarting once each never
@@ -153,7 +153,7 @@ When the env detail is projected (`store.py`), a curated `status_reason` is atta
 
 The curated phrase advances **live** during a long image pull, because `status_reason` is part of the
 projection the change gate compares, so a change to it alone rides a frame — the watch drives it as
-the pod's waiting condition changes (see [events.md](../surfaces/events.md)).
+the pod's waiting condition changes (see [change-reconciler.md](../surfaces/change-reconciler.md)).
 
 ### A Failed-phase pod is explained through the recorded-error branch (D154)
 
@@ -190,4 +190,4 @@ cannot show a stale "Setup succeeded" line because the data is not there — `Wo
 evicts the entry on every exit from running-and-reachable. Absence is a property of the source, not a
 status-keyed filter over it; adding such a filter would put two places in charge of what the operator
 sees, which is how one of them ends up wrong. A setup-status change also rides a frame —
-[events.md](../surfaces/events.md), [notifications.md](../surfaces/notifications.md).
+[change-reconciler.md](../surfaces/change-reconciler.md), [notifications.md](../surfaces/notifications.md).

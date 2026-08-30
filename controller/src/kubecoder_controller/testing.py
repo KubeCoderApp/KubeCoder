@@ -839,13 +839,13 @@ def make_context(
     enrollments: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
+    from kubecoder_controller.change_reconciler import ChangeReconciler
     from kubecoder_controller.client_credentials import ClientCredentialStore
     from kubecoder_controller.client_enrollment import PendingEnrollments
     from kubecoder_controller.dead_weight import DeadWeightDetector
     from kubecoder_controller.departure import DepartureDetector
     from kubecoder_controller.env_state_stream import EnvStateHub
     from kubecoder_controller.environment_service import EnvironmentService
-    from kubecoder_controller.events import EventReconciler
     from kubecoder_controller.fleet_stream import FleetStreamHub
     from kubecoder_controller.notification_cursors import NotificationCursorStore
     from kubecoder_controller.notifications import NotificationSubscriptionManager
@@ -906,7 +906,7 @@ def make_context(
     # 187 — IDENTICAL to the production root (context.py), and assigned on the injected recording
     # hub too, so a test that records the stream sees the same connect seed a real client gets.
     fleet_stream_hub.pending_enrollments = pending_enrollments.pending
-    reconciler = EventReconciler(store, env_state_hub, fleet_stream_hub)
+    reconciler = ChangeReconciler(store, env_state_hub, fleet_stream_hub)
     # 063 — the poison-record repair's own publish, IDENTICAL to the production root (context.py).
     metadata_store.on_quarantine = reconciler.publish_repaired
     # Forward the optional test seams to WatchLoop; None falls through to its production
@@ -948,7 +948,7 @@ def make_context(
         git=git_client,
         capacity=capacity,
         store=store,
-        events=reconciler,
+        reconciler=reconciler,
         executor=executor,
         reservations=tunnel_reservations,
     )

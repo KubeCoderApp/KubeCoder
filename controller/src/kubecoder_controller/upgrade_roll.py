@@ -82,8 +82,8 @@ from typing import TYPE_CHECKING
 
 from kubecoder_contracts import EnvIssue, IssueSeverity
 
+from .change_reconciler import ChangeReconciler
 from .errors import cause_text
-from .events import EventReconciler
 from .live import LiveCache, LivePod, PodLiveness, pod_liveness
 from .metadata import (
     BRINGUP_OPS,
@@ -296,14 +296,14 @@ class UpgradeRollService:
         self,
         metadata_store: MetadataStore,
         cache: LiveCache,
-        events: EventReconciler,
+        reconciler: ChangeReconciler,
         env_service: EnvironmentService,
         *,
         deployment_id: str,
     ) -> None:
         self._meta = metadata_store
         self._cache = cache
-        self._events = events
+        self._reconciler = reconciler
         # The roll drives the NORMAL ops (stop / kill / start) — it never touches a pod directly,
         # and there is no second restart primitive (CT-08). It also reads the gate's in-flight
         # query (gate 3).
@@ -651,7 +651,7 @@ class UpgradeRollService:
                 self._left_reading(env_id, pod),
             )
             return
-        self._events.reconcile(env_id)
+        self._reconciler.reconcile(env_id)
 
     def _left_reading(self, env_id: str, pod: LivePod | None) -> str:
         """The state clause of the loud line above: **read back**, never reconstructed.

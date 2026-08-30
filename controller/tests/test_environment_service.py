@@ -23,6 +23,7 @@ from kubecoder_contracts import (
 from kubecoder_controller import naming
 from kubecoder_controller.auth import ClientRegistry, read_control_token, read_self_action_token
 from kubecoder_controller.capacity import CapacityService
+from kubecoder_controller.change_reconciler import ChangeReconciler
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.env_gate import JobKind, SafePoint
 from kubecoder_controller.env_state_stream import EnvStateHub
@@ -33,7 +34,6 @@ from kubecoder_controller.environment_service import (
     EnvironmentService,
 )
 from kubecoder_controller.errors import CAUSE_UNKNOWN, ProblemException
-from kubecoder_controller.events import EventReconciler
 from kubecoder_controller.gitclient import GitError
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
@@ -162,7 +162,7 @@ class Harness:
             config, settings, self.meta, self.cache, self.worker_status_cache
         )
         self.fleet = RecordingFleetHub(self.meta.root)
-        self.reconciler = EventReconciler(self.store, EnvStateHub(self.store.get), self.fleet)
+        self.reconciler = ChangeReconciler(self.store, EnvStateHub(self.store.get), self.fleet)
         # InlineExecutor (synchronous) for the plain path + the seam-1 hook tests; a real
         # ThreadPoolExecutor is threaded in for the genuinely-concurrent seam-2 tests (C-2).
         self.executor = executor or InlineExecutor()
@@ -191,7 +191,7 @@ class Harness:
             git=git,
             capacity=CapacityService(config, settings, self.store, self.k8s),
             store=self.store,
-            events=self.reconciler,
+            reconciler=self.reconciler,
             executor=self.executor,
             reservations=self.reservations,
         )
@@ -1663,7 +1663,7 @@ def test_a_failed_event_does_not_mask_the_recorded_refusal(tmp_path: Path) -> No
     def boom(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("the event sink is down")
 
-    h.service._events.reconcile = boom  # type: ignore[method-assign]
+    h.service._reconciler.reconcile = boom  # type: ignore[method-assign]
 
     h.service._record_start_refused(env_id, "node srvk8s4 is at its environment limit")
 

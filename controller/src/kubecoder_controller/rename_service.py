@@ -120,7 +120,7 @@ class RenameService:
         # precisely the case where the pod's runtime file is stale and the pushed record is the
         # correct copy. ``name`` is outside the D166 tracked tuple, so this moves surface ① only —
         # no envelope, no card re-render. Takes no metadata env lock here (the ordering invariant
-        # in ``events.py``); the persist above released its own.
+        # in ``change_reconciler.py``); the persist above released its own.
         self._reconcile(env_id)
         return renamed
 

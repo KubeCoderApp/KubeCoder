@@ -94,13 +94,13 @@ indivisible unit against that record:
 - The seam a new in-lock mutation composes through: a check that must happen *inside* the
   serialisation writes `with store.locked(env_id): …`, as the pod-alive stamp does.
 
-**Reads stay lock-free**, and the reason is structural rather than performance. `EventReconciler`
+**Reads stay lock-free**, and the reason is structural rather than performance. `ChangeReconciler`
 takes its whole derive *while holding its own lock*, so locking the read path would put every
 reconcile behind this one and turn the reconciler-lock → store-lock ordering edge into the standing
 shape rather than a single branch. The [repair](metadata-repair.md) is the one read that takes that
 edge, knowingly; it stays acyclic because the edge runs one way only — no holder of this lock
 reconciles, and no mutator here calls into the reconciler
-([events.md](../surfaces/events.md)). Keep the happy path lock-free.
+([change-reconciler.md](../surfaces/change-reconciler.md)). Keep the happy path lock-free.
 
 The scope is **in-process**, which is the right scope: the controller is a single replica whose other
 coordination (the `LiveCache`, the `EnvGate`) is in-memory too, so an in-process lock covers every

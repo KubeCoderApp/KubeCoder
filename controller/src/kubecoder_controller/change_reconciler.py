@@ -1,6 +1,6 @@
 """The controller's single change chokepoint.
 
-:class:`EventReconciler` is the one place that answers "did this environment change?". The watch
+:class:`ChangeReconciler` is the one place that answers "did this environment change?". The watch
 and the lifecycle service both call :meth:`reconcile` after they change an env; it re-derives the
 env's projection and hands it to both surface-① state streams — the per-env
 :class:`~kubecoder_controller.env_state_stream.EnvStateHub` and the fleet-wide
@@ -22,7 +22,7 @@ from .fleet_stream import FleetStreamHub
 from .store import EnvironmentStore
 
 
-class EventReconciler:
+class ChangeReconciler:
     """Turns a change to an env into the projection its subscribers see — and, being the single
     change chokepoint, the single feed of both surface ① state streams. Every projection it derives
     is handed to both hubs, and every env it finds gone is forgotten by both."""

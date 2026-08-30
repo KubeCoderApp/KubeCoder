@@ -86,13 +86,13 @@ the capacity view, with no special case of its own anywhere downstream.
 ## The repair pushes for itself
 
 `MetadataStore.on_quarantine` is a settable attribute, defaulting to a no-op, that both composition
-roots wire to `EventReconciler.publish_repaired` (`context.py` and `kubecoder_controller.testing` —
+roots wire to `ChangeReconciler.publish_repaired` (`context.py` and `kubecoder_controller.testing` —
 a parity test pins that they agree, since a root that forgot it would degrade silently).
 
 The **repair** has to push, because nothing else will: the reads that most often meet a corrupt
 record are the lifecycle services' own, which reconcile nothing afterwards, so the quarantined env
 would sit on both state streams at its pre-corruption status until something unrelated moved it
-([events.md](../surfaces/events.md)). `publish_repaired` is the narrow, declared exception to the
+([change-reconciler.md](../surfaces/change-reconciler.md)). `publish_repaired` is the narrow, declared exception to the
 rule that the reconciler alone decides when a projection goes out, and it holds **no** reconciler
 lock — the repair can fire from a read the reconciler itself takes while holding it.
 

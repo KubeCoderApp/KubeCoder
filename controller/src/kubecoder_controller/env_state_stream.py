@@ -2,8 +2,8 @@
 
 :class:`EnvStateHub` fans the controller's projected ``Environment`` out to the in-pod clients
 subscribed to one env's stream: a snapshot on connect, then the whole state again on every change.
-It is fed from :class:`~kubecoder_controller.events.EventReconciler` — the controller's single
-"this env changed" chokepoint — and observes nothing itself, so there is no second answer to
+It is fed from :class:`~kubecoder_controller.change_reconciler.ChangeReconciler` — the controller's
+single "this env changed" chokepoint — and observes nothing itself, so there is no second answer to
 "did it change?". Its own gate is a comparison over the WHOLE ``Environment`` it was handed (D166),
 so every projected field moves a frame without a second detection path — and the fleet-wide hub runs
 the identical gate.

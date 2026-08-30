@@ -14,7 +14,7 @@ is [stuck-env.md](stuck-env.md).
 **Error and notify at once; never auto-re-drive.** The env reaches `error` within seconds and the
 operator re-drives with the Retry/Start they already have. The notification is what a client already
 does with an env it watches arrive at `error` — the one *loud* Telegram card (D107) — so there is no
-wire-contract change and no bot change ([events.md](../surfaces/events.md)). Auto-re-drive is
+wire-contract change and no bot change ([change-reconciler.md](../surfaces/change-reconciler.md)). Auto-re-drive is
 refused on the evidence: an API eviction and a manual `kubectl delete pod` are indistinguishable at
 the watch, so re-driving would fight a deliberate delete and thrash against a pressured node. For
 the same reason **no policy here branches on which one it was**, and the module creates no pod and

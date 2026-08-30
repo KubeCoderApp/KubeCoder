@@ -4,7 +4,7 @@ The mutating half of surface ①: `EnvironmentService` (`environment_service.py`
 lifecycle ops and `RenameService` (`rename_service.py`) for the display name. Every lifecycle op
 follows one shape — **validate synchronously**, so a bad request gets an immediate 4xx, then run the
 slow work **asynchronously** on a `ThreadPoolExecutor`, returning the env in its pending state. The
-[watch](../state/watch.md) drives convergence and the [reconciler](../surfaces/events.md) publishes
+[watch](../state/watch.md) drives convergence and the [reconciler](../surfaces/change-reconciler.md) publishes
 the terminal state. Bring-up and teardown internals are [provisioning.md](provisioning.md); the
 serialization between the two halves is [gate.md](gate.md).
 

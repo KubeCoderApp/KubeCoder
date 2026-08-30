@@ -1,7 +1,7 @@
 """The fleet-wide client stream (slice 182) — :class:`FleetStreamHub`.
 
-The route-level assertions live in ``test_api.py`` and the feed's in ``test_events.py``; the
-policies that only exist a layer down — nothing on connect, one subscription carrying every env,
+The route-level assertions live in ``test_api.py`` and the feed's in ``test_change_reconciler.py``;
+the policies that only exist a layer down — nothing on connect, one subscription carrying every env,
 coalescing per env, the departure frame, the notification channel's opposite policy (identified,
 ordered, replayed from a controller-held cursor) and the enrollment channel's third one (not
 env-keyed, seeded on connect from what is still parked) — are here.

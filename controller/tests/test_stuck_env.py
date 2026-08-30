@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from kubecoder_contracts import EnvIssue, EnvStatus, IssueSeverity
+from kubecoder_controller.change_reconciler import ChangeReconciler
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import (
     DEPLOYMENT_ID_ANNOTATION,
@@ -34,7 +35,6 @@ from kubecoder_controller.constants import (
 from kubecoder_controller.departure import departure_error
 from kubecoder_controller.env_gate import JobKind
 from kubecoder_controller.env_state_stream import EnvStateHub
-from kubecoder_controller.events import EventReconciler
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
@@ -113,7 +113,7 @@ def _build(
     cache = LiveCache()
     store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
     fleet = RecordingFleetHub(metadata_store.root)
-    reconciler = EventReconciler(store, EnvStateHub(store.get), fleet)
+    reconciler = ChangeReconciler(store, EnvStateHub(store.get), fleet)
     clock = FakeClock()
     storage = StorageManager(storage_aligned_config(config, metadata_store.root))
     env_service = _StubEnvService()

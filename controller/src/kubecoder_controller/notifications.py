@@ -5,7 +5,8 @@ The controller dials in as the SSE *client* (D002 holds — no worker→controll
 introduced) and acts on the forwards the worker pushes:
 
 - a ``notification`` forward → hand the message verbatim to surface ①'s fleet-stream
-  notification channel, through the :class:`~kubecoder_controller.events.EventReconciler`;
+  notification channel, through
+  :class:`~kubecoder_controller.change_reconciler.ChangeReconciler`;
 - a ``status-changed`` poke (the worker's status changed — setup / session / tunnel / sshd) →
   invalidate + re-pull the worker's ``GET /status`` into the in-memory
   :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044) and
@@ -72,7 +73,7 @@ ResolveResult = tuple[str, str]
 StreamSource = Callable[[str, str], AbstractAsyncContextManager["AsyncIterator[str]"]]
 EmitSink = Callable[[str, str], None]
 # A ``status-changed`` wire poke drives a reconcile of the env: the injected synchronous,
-# disk-reading EventReconciler.reconcile (run off-thread). Named distinctly from the manager's
+# disk-reading ChangeReconciler.reconcile (run off-thread). Named distinctly from the manager's
 # watch-driven on_env_changed/_reconcile_env task-lifecycle plumbing (slice 031, D097).
 ReconcileSink = Callable[[str], None]
 # A ``refresh`` invalidates + re-pulls the env's worker ``GET /status`` into the worker-status

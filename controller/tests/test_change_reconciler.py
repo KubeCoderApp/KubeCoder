@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 
 from kubecoder_contracts import Environment, EnvStatus, TunnelState
+from kubecoder_controller.change_reconciler import ChangeReconciler
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.env_state_stream import EnvStateHub
-from kubecoder_controller.events import EventReconciler
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataStore
 from kubecoder_controller.store import EnvironmentStore
@@ -54,13 +54,13 @@ class RecordingHub(EnvStateHub):
 
 def _reconciler(
     config: ControllerConfig, settings: Settings, meta: MetadataStore
-) -> tuple[EventReconciler, LiveCache, WorkerStatusCache, RecordingHub, RecordingFleetHub]:
+) -> tuple[ChangeReconciler, LiveCache, WorkerStatusCache, RecordingHub, RecordingFleetHub]:
     cache = LiveCache()
     worker_status_cache = WorkerStatusCache()
     store = make_store(config, settings, meta, cache, worker_status_cache)
     hub = RecordingHub(store)
     fleet = RecordingFleetHub(meta.root)
-    return EventReconciler(store, hub, fleet), cache, worker_status_cache, hub, fleet
+    return ChangeReconciler(store, hub, fleet), cache, worker_status_cache, hub, fleet
 
 
 def _ready_pod() -> LivePod:
@@ -452,7 +452,7 @@ def test_a_stale_snapshot_can_never_publish_after_a_newer_one(
 
     store = ParkingStore(provisioning, running)
     fleet = RecordingFleetHub(metadata_store.root)
-    rec = EventReconciler(store, EnvStateHub(store.get), fleet)  # type: ignore[arg-type]
+    rec = ChangeReconciler(store, EnvStateHub(store.get), fleet)  # type: ignore[arg-type]
     fresh_done = threading.Event()
 
     def _fresh_reconcile() -> None:
@@ -527,13 +527,13 @@ def test_no_holder_of_a_metadata_env_lock_reconciles_while_holding_it(
     # pass by never reaching the lock at all.
     meta = LockTrackingStore(tmp_path / "zfs")
     entries: list[list[str]] = []
-    reconcile = EventReconciler.reconcile
+    reconcile = ChangeReconciler.reconcile
 
-    def watched(self: EventReconciler, env_id: str) -> None:
+    def watched(self: ChangeReconciler, env_id: str) -> None:
         entries.append(list(meta.held_here()))
         reconcile(self, env_id)
 
-    monkeypatch.setattr(EventReconciler, "reconcile", watched)
+    monkeypatch.setattr(ChangeReconciler, "reconcile", watched)
 
     core = FakeCoreV1()
     context = make_context(config, settings, meta, core_v1=core)

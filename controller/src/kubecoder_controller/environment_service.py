@@ -93,7 +93,7 @@ from .store import EnvironmentStore
 from .tunnel_reservations import TunnelReservationService
 
 if TYPE_CHECKING:
-    from .events import EventReconciler
+    from .change_reconciler import ChangeReconciler
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +168,7 @@ class EnvironmentService:
         git: GitClient,
         capacity: CapacityService,
         store: EnvironmentStore,
-        events: EventReconciler,
+        reconciler: ChangeReconciler,
         executor: Executor,
         reservations: TunnelReservationService,
     ) -> None:
@@ -181,7 +181,7 @@ class EnvironmentService:
         self._git = git
         self._capacity = capacity
         self._store = store
-        self._events = events
+        self._reconciler = reconciler
         self._executor = executor
         self._reservations = reservations
         # The per-env lifecycle gate (D127) — in-memory, owned + private (not injected). The
@@ -205,7 +205,7 @@ class EnvironmentService:
         env_id = naming.new_env_id(repo)
         self._meta.write(new_metadata(env_id, repo, EnvOp.create))
         self._meta.record_recent(repo)
-        self._events.reconcile(env_id)  # best-effort: publish the env's new state
+        self._reconciler.reconcile(env_id)  # best-effort: publish the env's new state
         env = self._require_env(env_id)  # snapshot before the async bring-up mutates state
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
         self._executor.submit(self._bring_up, env_id, repo, gen)
@@ -227,7 +227,7 @@ class EnvironmentService:
         stopping = self._meta.set_op(env_id, EnvOp.stop)
         self._clear_error_on_stop(stopping)
         self._k8s.delete_pod(naming.pod_name(env_id))
-        self._events.reconcile(env_id)
+        self._reconciler.reconcile(env_id)
         return self._require_env(env_id)
 
     # --- kill --------------------------------------------------------------------------
@@ -249,7 +249,7 @@ class EnvironmentService:
         stopping = self._meta.set_op(env_id, EnvOp.stop)
         self._clear_error_on_stop(stopping)
         self._k8s.force_delete_pod(naming.pod_name(env_id))
-        self._events.reconcile(env_id)
+        self._reconciler.reconcile(env_id)
         return self._require_env(env_id)
 
     # --- start -------------------------------------------------------------------------
@@ -277,7 +277,7 @@ class EnvironmentService:
         # bring-up to record: appended here it would not survive the attempt's own issue-list
         # clear (rule 2).
         tunnel_warning = self._reservations.recycle_for_start(env_id)
-        self._events.reconcile(env_id)
+        self._reconciler.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async recompose
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
         self._executor.submit(self._bring_up, env_id, env.repo, gen, tunnel_warning=tunnel_warning)
@@ -438,7 +438,7 @@ class EnvironmentService:
             )
             return
         try:
-            self._events.reconcile(env_id)
+            self._reconciler.reconcile(env_id)
         except Exception:  # noqa: BLE001 — the record landed, so the env already derives `error`
             logger.exception(
                 "env %s: the failed restart was recorded but published no state change", env_id
@@ -472,7 +472,7 @@ class EnvironmentService:
         # Clear rule 1, as /start (above): synchronous, and after the admission check.
         self._meta.clear_issues(env_id)
         self._meta.set_op(env_id, EnvOp.start)
-        self._events.reconcile(env_id)
+        self._reconciler.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async wipe + recompose
         logger.info("env %s reset: clearing the env folder and re-driving bring-up", env_id)
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
@@ -490,7 +490,7 @@ class EnvironmentService:
         # the teardown below then waits out the bring-up on the job slot (I2) before reaping.
         self._gate.supersede(env_id)
         self._meta.set_op(env_id, EnvOp.delete)
-        self._events.reconcile(env_id)
+        self._reconciler.reconcile(env_id)
         deleting = self._require_env(env_id)  # snapshot before the async teardown removes it
         self._executor.submit(self._teardown, env_id)
         return deleting
@@ -771,7 +771,7 @@ class EnvironmentService:
                 # that dropped its last offloaded port still runs straggler cleanup (desired=[]
                 # deletes all). A no-op for envs that never offloaded a port.
                 self._k8s.reconcile_front_services(env_id, composed.front_services)
-                self._events.reconcile(env_id)
+                self._reconciler.reconcile(env_id)
                 self._clear_error_on_success(env_id)
                 logger.info("env %s composed and applied", env_id)
             except Exception:  # noqa: BLE001 — any bring-up failure → recorded error state
@@ -935,7 +935,7 @@ class EnvironmentService:
         # remove_env removes metadata.json LAST (D131), so a crash before it is gone leaves the env
         # resumable; the shared home is untouched (D061).
         self._storage.remove_env(env_id)
-        self._events.forget(env_id)
+        self._reconciler.forget(env_id)
         logger.info("env %s deleted", env_id)
 
     # --- helpers -----------------------------------------------------------------------
@@ -1033,7 +1033,7 @@ class EnvironmentService:
                 return
             if not self._append_error(env_id, title, detail):
                 return
-        self._events.reconcile(env_id)
+        self._reconciler.reconcile(env_id)
 
     def _record_error(self, env_id: str, title: str, detail: str | None) -> None:
         """Append an ``error``-severity entry for a failed bring-up/teardown step (→ status
@@ -1042,7 +1042,7 @@ class EnvironmentService:
 
         Ungated: the teardown failure path records whatever it hit, superseded or not."""
         if self._append_error(env_id, title, detail):
-            self._events.reconcile(env_id)
+            self._reconciler.reconcile(env_id)
 
     def _append_error(self, env_id: str, title: str, detail: str | None) -> bool:
         """Write one ``error``-severity entry — the store half both recorders share. ``False`` when

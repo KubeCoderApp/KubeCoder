@@ -8,8 +8,8 @@ client holds one connection however many envs exist.
 It sits beside :class:`~kubecoder_controller.env_state_stream.EnvStateHub` rather than replacing it:
 that stream is per env, opens with a snapshot and is authorized by the ``read`` self-action, while
 this one is fleet-wide, opens with **nothing** and is authorized as the client principal. Both are
-fed from :class:`~kubecoder_controller.events.EventReconciler` — the controller's single "did this
-env change?" chokepoint — and neither observes anything itself.
+fed from :class:`~kubecoder_controller.change_reconciler.ChangeReconciler` — the controller's
+single "did this env change?" chokepoint — and neither observes anything itself.
 
 The policies this stream runs under, which are the wire contract's
 (``KubeCoderSpecs/api/controller-api.md``):
@@ -320,7 +320,7 @@ class FleetStreamHub:
     def _wake(sub: _Subscriber) -> None:
         # Every publisher goes through `call_soon_threadsafe`, on the loop or off it: the state
         # publishers are watch threads and anyio worker threads, while the notification publisher
-        # runs on the loop itself (`EventReconciler.publish_agent_notification`), where it is valid
+        # runs on the loop itself (`ChangeReconciler.publish_agent_notification`), where it is valid
         # too. The loop is another thread's object that can close under a stream outliving the
         # lifespan — which is the RuntimeError.
         if sub.loop.is_closed():

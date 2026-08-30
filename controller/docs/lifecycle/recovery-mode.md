@@ -90,7 +90,7 @@ not read at all:
   other (D165).
 
 `mode` is part of the projection the change gate compares
-([../surfaces/events.md](../surfaces/events.md)), so a card whose mode moved is a card to re-render
+([../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)), so a card whose mode moved is a card to re-render
 in its own right rather than by way of the issue it derives.
 
 ## A recovery env's config is void as evidence for dead weight

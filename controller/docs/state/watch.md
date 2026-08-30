@@ -13,7 +13,7 @@ process restart, which is why one durable fact is stamped off these same observa
 synchronous resync** lists both kinds and warms both halves of the cache before `/readyz` flips ready
 and before either thread starts; after that the streams keep them current, and a one-time `on_synced`
 publishes every env's projection, which is what seeds the state streams' change gates
-([events.md](../surfaces/events.md)).
+([change-reconciler.md](../surfaces/change-reconciler.md)).
 
 After each cache change the loop calls `on_change` with the env-id. Five consumers are composed onto
 it, in this order: the [pod-alive observation](pod-alive-marker.md), the

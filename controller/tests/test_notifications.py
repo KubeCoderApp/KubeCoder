@@ -5,7 +5,7 @@ Fakes only — no network, no cluster, no real worker/bot:
 - the SSE stream is an injected async context manager yielding pre-baked text lines (or
   raising httpx.ReadTimeout/ConnectError on demand) in place of httpx;
 - the emit sink is an injected recording callable (the subscriber takes emit(env_id, message),
-  not an EventReconciler);
+  not an ChangeReconciler);
 - sleep is injected so backoff is instant;
 - the manager tests drive make_context + FakeCoreV1 + LiveCache directly with an injected
   stream factory, so no env ever opens a socket.

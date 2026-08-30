@@ -148,6 +148,4 @@ Three properties bound it:
 The result is a **deliberate overcommit**: limits cap what a container may use, the scheduler sees a
 0 request, and the env count cap is the only scheduling gate. The accepted tail risk — node-level OOM
 if enough envs run near their limits at once — is weighed in
-[admission.md](../lifecycle/admission.md). Requests participate in **no** fingerprint member (the dev
-container's resources member skips `memory` in both sections, and the tool-sidecar member compares
-limits only), so the request value can never contribute a restart delta.
+[admission.md](../lifecycle/admission.md).

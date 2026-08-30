@@ -119,7 +119,7 @@ step is). The `detail` names those steps by their `command` — the operator's o
 the fix site, because on a consumer that shows nothing else the entry is the whole route to the fact.
 The output stays where it already is: the bot card's setup section and the pod log. That the prose
 varies with the failed set is what keeps it safe under the whole-`Environment` change gate (D166,
-[../surfaces/events.md](../surfaces/events.md)) — it moves only when a step's outcome does, so it
+[../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)) — it moves only when a step's outcome does, so it
 adds no re-render of its own.
 
 **The image-builder-gap entry takes no status gate either**, and for the plainest reason yet:
@@ -149,7 +149,7 @@ The two pod-start states carry a **2-minute grace anchored on the pod's `started
 healthy env passes through on the way up. That is the one age condition on this channel, and it
 conditions whether an entry derives rather than appearing *inside* one — the prose still carries no
 per-read-varying value, so the change gate (D166,
-[../surfaces/events.md](../surfaces/events.md)) stays quiet across repeat reads. A fault that
+[../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)) stays quiet across repeat reads. A fault that
 appears hours later is reported on the first pass that sees it. A worker reporting `disabled` under
 an enabled deployment — a pod composed before the switch was turned on — is quiet on purpose: the
 next roll composes it, and nothing about it is degraded.

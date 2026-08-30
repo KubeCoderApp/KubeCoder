@@ -57,7 +57,7 @@ the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivati
 `dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`;
 and the outbound
-`events.py` `EventReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the
+`change_reconciler.py` `ChangeReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the
 two hubs the reconciler feeds — `EnvStateHub` (`env_state_stream.py`) and `FleetStreamHub`
 (`fleet_stream.py`), the latter over `NotificationCursorStore` (`notification_cursors.py`).
 `podcomposer.py` sits here too — it turns config plus manifest into the

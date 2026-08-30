@@ -976,8 +976,8 @@ def test_the_reseed_marks_the_record_as_the_repairs_stand_in(tmp_path: Path) -> 
 
 def test_the_quarantine_announces_the_repair_exactly_once(tmp_path: Path) -> None:
     # The repair is what makes the fault loud — the startup baseline that most often meets one is
-    # emit-free by design (events.py). It announces per CORRUPTION, not per read: the record is
-    # valid afterwards, so re-reading it says nothing.
+    # emit-free by design (change_reconciler.py). It announces per CORRUPTION, not per read:
+    # the record is valid afterwards, so re-reading it says nothing.
     store = MetadataStore(tmp_path)
     announced: list[str] = []
     store.on_quarantine = announced.append

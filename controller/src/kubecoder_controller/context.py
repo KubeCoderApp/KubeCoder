@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 
 from .capacity import CapacityService
+from .change_reconciler import ChangeReconciler
 from .client_credentials import ClientCredentialStore
 from .client_enrollment import PendingEnrollments
 from .config import ControllerConfig, Settings
@@ -19,7 +20,6 @@ from .dead_weight import DeadWeightDetector
 from .departure import DepartureDetector
 from .env_state_stream import EnvStateHub
 from .environment_service import EnvironmentService
-from .events import EventReconciler
 from .fleet_stream import FleetStreamHub
 from .gitclient import GitClient
 from .k8s import K8sClient
@@ -173,7 +173,7 @@ def build_context(
     # because the pending set is composed above this hub; unwired, a reconnecting subscriber would
     # be told nothing about a request still waiting for its answer.
     fleet_stream_hub.pending_enrollments = enrollments.pending
-    reconciler = EventReconciler(store, env_state_hub, fleet_stream_hub)
+    reconciler = ChangeReconciler(store, env_state_hub, fleet_stream_hub)
     # 063 — a poison ``metadata.json`` is repaired at the read and the REPAIR is what pushes the
     # repaired projection: the reads that most often meet one reconcile nothing afterwards, so
     # nothing else would. Wired after the reconciler exists (the store is composed above it); the
@@ -213,7 +213,7 @@ def build_context(
         git=git,
         capacity=capacity,
         store=store,
-        events=reconciler,
+        reconciler=reconciler,
         executor=executor,
         reservations=tunnel_reservations,
     )

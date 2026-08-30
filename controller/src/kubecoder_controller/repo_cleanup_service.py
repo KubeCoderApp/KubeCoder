@@ -18,10 +18,10 @@ and the removals are not transactional, so a refused copy does not stop or undo 
 Takes no ``EnvGate`` lock: it is operator-driven, rare, deletes bounded subtrees with an
 ``ignore_errors`` rmtree, and the M1 fail-safe closes the one dangerous overlap with a concurrent
 shared ``clone_if_absent`` (plan §8) — and holding no metadata env lock is also what lets it
-reconcile inline (the lock-ordering invariant in ``events.py``). It drives that reconcile itself so
-the removal reaches the pushed env state as it lands: ``issues`` and ``cleanup_pending`` both move
-here, and a VS Code window renders its dead-weight warning off that record (slice 173). Runs off
-the event loop via ``anyio.to_thread`` at the route.
+reconcile inline (the lock-ordering invariant in ``change_reconciler.py``). It drives that reconcile
+itself so the removal reaches the pushed env state as it lands: ``issues`` and ``cleanup_pending``
+both move here, and a VS Code window renders its dead-weight warning off that record (slice 173).
+Runs off the event loop via ``anyio.to_thread`` at the route.
 """
 
 from __future__ import annotations

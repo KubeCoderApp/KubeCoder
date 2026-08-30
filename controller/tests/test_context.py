@@ -201,8 +201,8 @@ def test_both_composition_roots_wire_the_quarantine_to_the_repair_publish(
     # a root that forgot the wiring degrades silently — the store keeps its default no-op listener,
     # the env still reads back as errored, and the whole suite stays green while no client is ever
     # sent it. Both roots must bind it, and the test root must stay equivalent to production.
+    from kubecoder_controller.change_reconciler import ChangeReconciler
     from kubecoder_controller.context import build_context
-    from kubecoder_controller.events import EventReconciler
     from kubecoder_controller.k8s import K8sClient
 
     k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
@@ -210,7 +210,7 @@ def test_both_composition_roots_wire_the_quarantine_to_the_repair_publish(
     test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
 
     for context in (production, test_root):
-        assert context.metadata_store.on_quarantine.__func__ is EventReconciler.publish_repaired
+        assert context.metadata_store.on_quarantine.__func__ is ChangeReconciler.publish_repaired
 
 
 def test_both_composition_roots_wire_the_replay_union_to_the_metadata_store(

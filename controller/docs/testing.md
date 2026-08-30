@@ -12,7 +12,7 @@ worker boundaries. Never reach for a live cluster, real GitHub or a real worker 
 ## One test module per source module
 
 `controller/tests/` holds one `test_<module>.py` per module in `src/kubecoder_controller/` —
-`test_environment_service.py`, `test_store.py`, `test_podcomposer.py`, `test_events.py`,
+`test_environment_service.py`, `test_store.py`, `test_podcomposer.py`, `test_change_reconciler.py`,
 `test_api.py`, and so on. Adding a feature means extending its module's test file, or adding the
 matching one; a test with no obvious home is usually a sign the code has none either.
 
