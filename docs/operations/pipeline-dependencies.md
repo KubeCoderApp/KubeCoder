@@ -14,7 +14,7 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | Jenkins (`jenkins.webathome.org`) — `KubeCoder/Build-Main`, `KubeCoder/Deploy-PRD`, `IaC/HelmCharts`, `DockerImages`, `AaC/*` | Pluggable, seam: aspirational — homelab-bound | `Jenkinsfile`, `Jenkinsfile.deploy-prd` |
 | `JenkinsPipelineUtils` — a shared Groovy library defined outside every repo, so the pipeline is not readable from any checkout | Required by the Jenkins path — homelab-bound | `Jenkinsfile:1` |
 | Agent pod templates `jenkins-agent kaniko`, plus the `k8s` and `modern-app-dev` container templates the library supplies | Required by the Jenkins path — homelab-bound | `Jenkinsfile:3-5` |
-| kaniko — all seven image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile:183,192,204,213,222,237,252` |
+| kaniko — all seven image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile:217,226,238,247,256,271,286` |
 | `crane` on the promotion agent — `Deploy-PRD` retags dev digests and rebuilds nothing | Required by the promotion path | `Jenkinsfile.deploy-prd:35` |
 | A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
 | The HelmCharts deploy CLI — `poetry run deploy`: Terraform → `helm upgrade --install` → Terraform | Required by the chart-side path — homelab-bound | `/work/HelmCharts/tools/deploy/` |
@@ -35,8 +35,8 @@ re-checked against the new version.
 | Go | `1.26.0`, built in `golang:1.26-bookworm` | `worker/go.mod:3`, `Jenkinsfile:13` |
 | Python | `>=3.13`, driven by uv | every `pyproject.toml` `requires-python` |
 | Node | `node:24-bookworm`, plus the library's `modern-app-dev` container | `Jenkinsfile:16` |
-| `go-jsonschema` | `v0.22.0` — the contracts drift gate's generator | `Jenkinsfile:69` |
-| tmux | `tmux=3.3a-3` — a *test* dependency of the Go stage, not a convenience | `Jenkinsfile:148` |
+| `go-jsonschema` | `v0.22.0` — the contracts drift gate's generator | `Jenkinsfile:77` |
+| tmux | `tmux=3.3a-3` — a *test* dependency of the Go stage, not a convenience | `Jenkinsfile:181` |
 
 ## What each test suite needs
 
@@ -49,6 +49,7 @@ seam the component owns, so the whole set runs in a sandbox.
 | bot | the controller package (a dev-group dependency) | the real controller ASGI app in-process over `httpx.ASGITransport` on `FakeCoreV1` (`bot/tests/test_controller_app_crossapp.py:67`); the Telegram transport faked |
 | mcp-server | — | the real MCP SDK over an in-memory session and ASGI transport (`mcp-server/tests/conftest.py:26,134`) |
 | vscode-extension | `npm ci` | a real local HTTP server per test (`vscode-extension/test/controller.test.ts:61`) |
+| vscode-desktop | `npm ci` | a real local HTTP server per test (`vscode-desktop/test/controller.test.ts:55`), the VS Code host API faked (`vscode-desktop/test/support/fake-vscode.ts`) |
 | worker | **a real `tmux` and a real `git` on PATH** | everything else faked; the real-binary packages carry no skip guard, so a missing binary fails the suite rather than skipping it ([../conventions/real-implementation-testing.md](../conventions/real-implementation-testing.md)) |
 
 kaniko is never executed by a suite; the image-builder tests drive the daemon's protocol, not a
@@ -66,6 +67,6 @@ the registry, the chart and a Jenkins build. It is the only part of the developm
 Jenkins is the **operator's implementation**, not the project's: the pipeline moves to GitHub Actions
 when the project goes public, and nothing in the product changes when it does. The live check is the
 last piece still bound to `/work/HelmCharts` — it moves once isolated CI exists, which means a
-Proxmox-provisioned VM running a full single-node k3s deployment of the chart, the five suites and
+Proxmox-provisioned VM running a full single-node k3s deployment of the chart, the six suites and
 one live check against it ([k3s-deployment.md](k3s-deployment.md)). The chart lives in HelmCharts
 today, and bringing it into this repo is what unblocks that.

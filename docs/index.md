@@ -161,7 +161,7 @@ Code and product conventions:
   env-image change, which neither the API nor a chart bump puts in front of a pod on its own.
 - [operations/pipeline-dependencies.md](operations/pipeline-dependencies.md) — what building,
   deploying and testing need, kept apart from runtime: the Jenkins chain and its out-of-repo shared
-  library, the HelmCharts deploy CLI, the pinned toolchains, what each of the five test suites needs
+  library, the HelmCharts deploy CLI, the pinned toolchains, what each of the six test suites needs
   (no cluster, no network), and the one non-isolated step.
 - [operations/k3s-deployment.md](operations/k3s-deployment.md) — the setup guide for a fresh
   single-node k3s VM, written as the target shape with every not-yet-built piece marked inline as a

@@ -194,7 +194,7 @@ GitHub Enterprise host, but generic git hosting is not part of this target.
 
 These same steps are the shape of an isolated CI run: clone a VM from a Proxmox template (`qm clone`,
 `POST /nodes/{node}/qemu/{vmid}/clone` with cloud-init, or Terraform's `bpg/proxmox`), run steps 2–7
-unattended, then run the suites and a live check. The five suites need **neither cluster nor network**
+unattended, then run the suites and a live check. The six suites need **neither cluster nor network**
 ([pipeline-dependencies.md](pipeline-dependencies.md)) — what a VM buys is the live check that today
 only `kubecoder@dev` can serve. GitHub Actions is the intended driver once the project goes public.
 
