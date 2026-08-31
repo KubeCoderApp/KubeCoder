@@ -184,6 +184,23 @@ export interface EnvironmentGone {
   envId: string;
 }
 
+/**
+ * The fleet stream's session frame (`event: sessions`): the whole Claude Code session set of
+ * the env behind `envId`, both kinds, as the same `SessionView` both session surfaces serve.
+ *
+ * The set rides its own frame rather than the `Environment` projection so the `state` frame keeps
+ * carrying no field that moves while Claude works. Whole-set, never a delta — a frame replaces
+ * what a subscriber holds for that env. An env whose set is empty, and one nothing is known
+ * about, both read as `[]`.
+ *
+ * `SessionListResponse` is not this payload: it carries no env id, and a stream frame must name
+ * the environment it is about.
+ */
+export interface EnvironmentSessions {
+  envId: string;
+  sessions?: SessionView[];
+}
+
 export interface ExposedPort {
   port: number;
   type: PortType;

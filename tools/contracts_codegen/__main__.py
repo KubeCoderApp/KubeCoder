@@ -48,6 +48,7 @@ from kubecoder_contracts import (
     EnrollClientRequest,
     Environment,
     EnvironmentGone,
+    EnvironmentSessions,
     GithubLevel,
     HeadlessCreateRequest,
     HeadlessSendRequest,
@@ -149,6 +150,7 @@ TS_ROOT_MODELS: tuple[type[BaseModel], ...] = (
     ListResponse[ScoredRepoItem],
     Environment,
     EnvironmentGone,
+    EnvironmentSessions,
     CreateEnvironmentRequest,
     RenameEnvironmentRequest,
     CapacityView,
@@ -251,6 +253,18 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             ],
         ),
         setup_final=True,
+        # Non-empty: an `omitempty` list left empty drops silently on the Go remarshal, which is
+        # the one break `root`'s gate cannot see.
+        sessions=[
+            SessionView(
+                name="claude",
+                title="Investigating the failing round-trip test",
+                state=SessionState.running,
+                mode=SessionMode.interactive,
+                cwd="proj",
+                last_activity_at=_DT,  # type: ignore[arg-type]
+            ),
+        ],
     ),
     "WorkerGithub": WorkerGithub(level=GithubLevel.rw),
     "WorkerCodeTunnel": WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),

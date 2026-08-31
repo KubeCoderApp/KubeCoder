@@ -32,6 +32,7 @@ from kubecoder_contracts import (
     Endpoints,
     Environment,
     EnvironmentGone,
+    EnvironmentSessions,
     EnvIssue,
     EnvMode,
     EnvStatus,
@@ -2150,6 +2151,44 @@ def test_worker_status_setup_final_rides_the_status_and_is_required() -> None:
         WorkerStatus.model_validate(wire)
 
 
+def test_worker_status_carries_the_whole_session_set() -> None:
+    # `/status` reports every Claude Code session, both kinds. It is not `claudeCode.sessionState`,
+    # which reports the boot `claude` session's own liveness and nothing about the rest.
+    session = SessionView(
+        name="claude-2",
+        title="Investigating the failing round-trip test",
+        state=SessionState.running,
+        mode=SessionMode.headless,
+        cwd="proj",
+        last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+    )
+    status = _sample_worker_status()
+    status.sessions = [session]
+    wire = status.model_dump(by_alias=True, mode="json")
+    assert wire["sessions"] == [
+        {
+            "name": "claude-2",
+            "title": "Investigating the failing round-trip test",
+            "state": "running",
+            "mode": "headless",
+            "cwd": "proj",
+            "lastActivityAt": "2026-06-19T12:34:56Z",
+        }
+    ]
+    assert WorkerStatus.model_validate(wire) == status
+
+
+def test_worker_status_no_sessions_is_the_empty_list() -> None:
+    # The resting value: a worker with no sessions at all reports `[]`, never null, and a payload
+    # omitting the key reads the same.
+    status = _sample_worker_status()
+    assert status.sessions == []
+    wire = status.model_dump(by_alias=True, mode="json")
+    assert wire["sessions"] == []
+    del wire["sessions"]
+    assert WorkerStatus.model_validate(wire).sessions == []
+
+
 def test_worker_status_sshd_is_required_and_round_trips() -> None:
     # 170 CT-02: `/status` always carries the sshd block — like `codeTunnel`, never absent — and
     # `certificateNotAfter` is the camelCase wire key. A payload omitting it is rejected.
@@ -2806,6 +2845,55 @@ def test_environment_gone_round_trips_and_is_the_whole_payload() -> None:
 def test_environment_gone_rejects_extra_key() -> None:
     with pytest.raises(ValidationError):
         EnvironmentGone.model_validate({"envId": "env-1", "repo": "pvginkel/x"})
+
+
+def test_environment_sessions_round_trips_camel_case() -> None:
+    frame = EnvironmentSessions(
+        env_id="env-1",
+        sessions=[
+            SessionView(
+                name="claude",
+                title="Investigating the failing round-trip test",
+                state=SessionState.running,
+                mode=SessionMode.interactive,
+                cwd="proj",
+                last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+            ),
+        ],
+    )
+    wire = frame.model_dump(by_alias=True, mode="json")
+    assert wire == {
+        "envId": "env-1",
+        "sessions": [
+            {
+                "name": "claude",
+                "title": "Investigating the failing round-trip test",
+                "state": "running",
+                "mode": "interactive",
+                "cwd": "proj",
+                "lastActivityAt": "2026-06-19T12:34:56Z",
+            }
+        ],
+    }
+    assert EnvironmentSessions.model_validate(wire) == frame
+
+
+def test_environment_sessions_names_its_environment_and_carries_the_whole_set() -> None:
+    # The frame names the env it is about — which is why `SessionListResponse`, carrying no env
+    # id, cannot be the payload — and the set is the whole list, not a delta.
+    assert set(EnvironmentSessions.model_fields) == {"env_id", "sessions"}
+
+
+def test_environment_sessions_empty_set_is_the_empty_list() -> None:
+    # The resting value, the `services` / `issues` pattern: an env with no sessions and an env
+    # nothing is known about both read as `[]`, never null.
+    assert EnvironmentSessions(env_id="env-1").sessions == []
+    assert EnvironmentSessions.model_validate({"envId": "env-1"}).sessions == []
+
+
+def test_environment_sessions_rejects_extra_key() -> None:
+    with pytest.raises(ValidationError):
+        EnvironmentSessions.model_validate({"envId": "env-1", "sessions": [], "repo": "pvginkel/x"})
 
 
 def test_pending_client_enrollment_round_trips_camel_case() -> None:

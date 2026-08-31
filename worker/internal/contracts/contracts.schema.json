@@ -1016,6 +1016,13 @@
           "title": "Phase",
           "type": "string"
         },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionView"
+          },
+          "title": "Sessions",
+          "type": "array"
+        },
         "setup": {
           "$ref": "#/$defs/SetupStatus"
         },

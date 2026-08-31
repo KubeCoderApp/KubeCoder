@@ -10,7 +10,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
-from .session import SessionState
+from .session import SessionState, SessionView
 from .setup_status import SetupStatus
 
 
@@ -116,3 +116,7 @@ class WorkerStatus(CamelModel):
     # from `setup.overall`, which reads `succeeded` in every gap between one step's outcome and
     # the next step being appended.
     setup_final: bool
+    # the env's WHOLE Claude Code session set, both kinds, as the same `SessionView` the session
+    # list serves. Distinct from `claude_code.session_state`, which reports the boot `claude`
+    # session's own liveness and nothing about the rest. A worker with no sessions reports `[]`.
+    sessions: list[SessionView] = Field(default_factory=list)

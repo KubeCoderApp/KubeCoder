@@ -12,6 +12,7 @@ from pydantic import Field
 
 from ._base import CamelModel
 from .environment import EnvStatus, PortType
+from .session import SessionView
 
 
 class ListResponse[T](CamelModel):
@@ -43,6 +44,23 @@ class AgentNotification(CamelModel):
 
     env_id: str
     message: str  # the verbatim agent text (may carry Telegram HTML markup)
+
+
+class EnvironmentSessions(CamelModel):
+    """The fleet stream's session frame (`event: sessions`): the whole Claude Code session set of
+    the env behind `envId`, both kinds, as the same `SessionView` both session surfaces serve.
+
+    The set rides its own frame rather than the `Environment` projection so the `state` frame keeps
+    carrying no field that moves while Claude works. Whole-set, never a delta — a frame replaces
+    what a subscriber holds for that env. An env whose set is empty, and one nothing is known
+    about, both read as `[]`.
+
+    `SessionListResponse` is not this payload: it carries no env id, and a stream frame must name
+    the environment it is about.
+    """
+
+    env_id: str
+    sessions: list[SessionView] = Field(default_factory=list)
 
 
 class PendingClientEnrollment(CamelModel):

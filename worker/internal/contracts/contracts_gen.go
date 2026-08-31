@@ -745,6 +745,9 @@ type WorkerStatus struct {
 	// Phase corresponds to the JSON schema field "phase".
 	Phase string `json:"phase"`
 
+	// Sessions corresponds to the JSON schema field "sessions".
+	Sessions []SessionView `json:"sessions,omitempty"`
+
 	// Setup corresponds to the JSON schema field "setup".
 	Setup *SetupStatus `json:"setup,omitempty"`
 
