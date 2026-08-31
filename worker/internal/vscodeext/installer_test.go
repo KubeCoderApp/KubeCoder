@@ -13,13 +13,17 @@ import (
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 )
 
-// installDeadline bounds the wait for the real Run loop's first install. It only decides how long a
-// wedged run takes to become a failure — the wait returns the instant the runner is called.
+// installDeadline bounds the wait for the real Run loop's install. It only decides how long a wedged
+// run takes to become a failure — the wait returns the instant the runner is called.
 const installDeadline = 10 * time.Second
 
+// settleWindow is how long a "nothing happens" assertion watches an installer whose interval is a
+// millisecond: a hundred-odd polls, so a pass that was going to install has had every chance to.
+const settleWindow = 100 * time.Millisecond
+
 // fakeRunner is a recording wexec.Runner: the argv is asserted, no process is spawned (the module's
-// subprocess pattern — docs/testing.md). It is lock-guarded because the Run-loop test drives it from
-// the installer's own goroutine, and it publishes every spec on calls so that test waits on a
+// subprocess pattern — docs/testing.md). It is lock-guarded because the Run-loop tests drive it from
+// the installer's own goroutine, and it publishes every spec on calls so those tests wait on a
 // handshake instead of sleeping.
 type fakeRunner struct {
 	mu    sync.Mutex
@@ -55,9 +59,10 @@ func (r *fakeRunner) recorded() []wexec.Spec {
 }
 
 // installerOver builds an Installer whose vsix carries the given content and whose home tier is
-// home — the production wiring, with the executable seam pointed at a t.TempDir() layout. Passing
-// the same home to a second call is how "the shipped vsix changed" is expressed: a new vsix arrives
-// with a new pod, so it arrives with a new Installer.
+// home — the production wiring, with the executable seam pointed at a t.TempDir() layout and the
+// poll cadence shortened so a test that waits for a tree to appear finishes in milliseconds. Passing
+// the same home to a second call is how a later pod is expressed: a pod arrives with a new Installer
+// over the home tier the previous one left behind.
 func installerOver(t *testing.T, home, vsixContent string) (*Installer, *fakeRunner) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -72,7 +77,9 @@ func installerOver(t *testing.T, home, vsixContent string) (*Installer, *fakeRun
 	}
 	setExecutable(t, func() (string, error) { return filepath.Join(tmp, "bin", "worker"), nil })
 	runner := newFakeRunner()
-	return NewInstaller(&config.Config{Home: home}, runner), runner
+	inst := NewInstaller(&config.Config{Home: home}, runner)
+	inst.interval = time.Millisecond
+	return inst, runner
 }
 
 // fabricateServer creates a VS Code server tree under the home tier at the given path relative to
@@ -88,6 +95,19 @@ func fabricateServer(t *testing.T, home, rel string) string {
 		t.Fatal(err)
 	}
 	return server
+}
+
+// writeLru plants the CLI's recency index with the given raw body, creating cli/servers/ if no server
+// tree has made it yet.
+func writeLru(t *testing.T, home, body string) {
+	t.Helper()
+	path := filepath.Join(home, config.VscodeRemoteDirname, lruPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // assertInstalls asserts the recorded argv is exactly one `--install-extension --force` call per
@@ -115,129 +135,207 @@ func assertInstalls(t *testing.T, runner *fakeRunner, vsix string, servers ...st
 	}
 }
 
-// A server that has newly appeared gets the shipped vsix installed into it, and a second pass over
-// the same server costs nothing — the stamp, not the install, is what a re-run reads.
-func TestInstallerInstallsIntoANewServerOnce(t *testing.T) {
+// runInBackground starts Run and returns a channel closed when it returns.
+func runInBackground(ctx context.Context, inst *Installer) chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		inst.Run(ctx)
+	}()
+	return done
+}
+
+// awaitReturn waits for Run to come back — the "one attempt per pod, then stop" half of every Run
+// assertion here.
+func awaitReturn(t *testing.T, done chan struct{}, why string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(installDeadline):
+		t.Fatalf("Run did not return %s", why)
+	}
+}
+
+// Run installs the shipped vsix through the server the home tier already holds, without waiting out
+// an interval, and then returns: one attempt per pod, and no tick after it.
+func TestInstallerInstallsOncePerPod(t *testing.T) {
 	home := t.TempDir()
 	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
 	server := fabricateServer(t, home, "cli/servers/Stable-abc123/server")
 
-	inst.installAll()
+	awaitReturn(t, runInBackground(context.Background(), inst), "after installing")
 	assertInstalls(t, runner, inst.vsix, server)
 
-	inst.installAll()
+	// The pod's attempt is spent: a run that kept ticking would install again over the same tree.
+	time.Sleep(settleWindow)
 	assertInstalls(t, runner, inst.vsix, server)
 }
 
-// The legacy per-commit layout is found by the same pass.
+// The legacy per-commit layout is an install target like the CLI-managed one.
 func TestInstallerInstallsIntoTheLegacyLayout(t *testing.T) {
 	home := t.TempDir()
 	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
 	server := fabricateServer(t, home, "bin/9f8e7d6c5b4a")
 
-	inst.installAll()
+	awaitReturn(t, runInBackground(context.Background(), inst), "after installing")
 	assertInstalls(t, runner, inst.vsix, server)
 }
 
-// A deploy shipping a different vsix reinstalls into a server that already carries the old one: the
-// stamp records the vsix's digest, not merely that something was installed.
-func TestInstallerReinstallsWhenTheVsixChanges(t *testing.T) {
-	home := t.TempDir()
-	first, firstRunner := installerOver(t, home, "PK\x03\x04 vsix one")
-	server := fabricateServer(t, home, "cli/servers/Stable-abc123/server")
-	first.installAll()
-	assertInstalls(t, firstRunner, first.vsix, server)
-
-	second, secondRunner := installerOver(t, home, "PK\x03\x04 vsix TWO")
-	second.installAll()
-	assertInstalls(t, secondRunner, second.vsix, server)
-
-	// And the new vsix is now the stamped one, so it too installs only once.
-	second.installAll()
-	assertInstalls(t, secondRunner, second.vsix, server)
-}
-
-// A failed install leaves no stamp, so the next pass retries it — the case of a server tree still
-// being unpacked when the pass ran.
-func TestInstallerRetriesAfterAFailedInstall(t *testing.T) {
+// A failed install still spends the pod's attempt — one attempt per pod, success or not, with an
+// environment restart as the way to retry it.
+func TestInstallerSpendsItsAttemptOnAFailedInstall(t *testing.T) {
 	home := t.TempDir()
 	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
 	server := fabricateServer(t, home, "cli/servers/Stable-abc123/server")
 	runner.setErr(errors.New("command failed: code-server"))
 
-	inst.installAll()
+	awaitReturn(t, runInBackground(context.Background(), inst), "after a failed install")
+	time.Sleep(settleWindow)
 	assertInstalls(t, runner, inst.vsix, server)
-	if _, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(server)), stampFile)); !os.IsNotExist(err) {
-		t.Fatalf("a failed install left a stamp behind (stat err = %v)", err)
-	}
-
-	runner.setErr(nil)
-	inst.installAll()
-	assertInstalls(t, runner, inst.vsix, server, server)
-
-	inst.installAll()
-	assertInstalls(t, runner, inst.vsix, server, server)
 }
 
-// An env whose home tier holds no Remote server — every env until a client connects — installs
-// nothing.
-func TestInstallerIgnoresAnEmptyHomeTier(t *testing.T) {
+// A pod that comes up before any client has connected waits: the home tier holds no server, and the
+// install happens on the poll that first sees one.
+func TestInstallerWaitsForAServerToAppear(t *testing.T) {
 	home := t.TempDir()
 	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
 
-	inst.installAll()
+	done := runInBackground(context.Background(), inst)
+	time.Sleep(settleWindow)
 	assertInstalls(t, runner, inst.vsix)
+
+	server := fabricateServer(t, home, "cli/servers/Stable-abc123/server")
+	awaitReturn(t, done, "after the server appeared")
+	assertInstalls(t, runner, inst.vsix, server)
 }
 
-// A dev `go build` ships no vsix, so Run returns at once rather than looping over an install of
+// A home tier whose only trees are downloads in flight keeps waiting for a real one rather than
+// spending the pod's attempt on a `.staging` tree the CLI is still unpacking.
+func TestInstallerWaitsOutADownloadInFlight(t *testing.T) {
+	home := t.TempDir()
+	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
+	fabricateServer(t, home, "cli/servers/Stable-abc123.staging/server")
+
+	done := runInBackground(context.Background(), inst)
+	time.Sleep(settleWindow)
+	assertInstalls(t, runner, inst.vsix)
+
+	server := fabricateServer(t, home, "cli/servers/Stable-def456/server")
+	awaitReturn(t, done, "after a real server appeared beside the staging one")
+	assertInstalls(t, runner, inst.vsix, server)
+}
+
+// A staging tree is not the install target even when the CLI's recency index names it first.
+func TestInstallerNeverPicksAStagingTree(t *testing.T) {
+	home := t.TempDir()
+	inst, _ := installerOver(t, home, "PK\x03\x04 vsix one")
+	fabricateServer(t, home, "cli/servers/Stable-bbb222.staging/server")
+	real := fabricateServer(t, home, "cli/servers/Stable-aaa111/server")
+	writeLru(t, home, `["Stable-bbb222.staging","Stable-aaa111"]`)
+
+	if got := inst.pick(); got != real {
+		t.Fatalf("pick() = %q, want the real tree %q", got, real)
+	}
+}
+
+// The attempt goes through the newest server, read from the CLI's own recency index — glob order is
+// lexical by commit and carries no recency at all.
+func TestInstallerInstallsThroughTheNewestServer(t *testing.T) {
+	home := t.TempDir()
+	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
+	fabricateServer(t, home, "cli/servers/Stable-aaa111/server")
+	newest := fabricateServer(t, home, "cli/servers/Stable-bbb222/server")
+	writeLru(t, home, `["Stable-bbb222","Stable-aaa111"]`)
+
+	awaitReturn(t, runInBackground(context.Background(), inst), "after installing")
+	assertInstalls(t, runner, inst.vsix, newest)
+}
+
+// lru.json is an undocumented VS Code internal, so it is a preference and never a gate: whatever it
+// turns out to be, the pod still spends its attempt — on glob order.
+func TestInstallerFallsBackToGlobOrderWithoutUsableRecency(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lru  func(t *testing.T, home string)
+	}{
+		{"absent", func(*testing.T, string) {}},
+		{"unparseable", func(t *testing.T, home string) { writeLru(t, home, "{ not an array") }},
+		{"a shape that is not a list of names", func(t *testing.T, home string) { writeLru(t, home, `{"servers":[]}`) }},
+		{"naming no tree on disk", func(t *testing.T, home string) { writeLru(t, home, `["Stable-ccc333"]`) }},
+		{"unreadable", func(t *testing.T, home string) {
+			// A directory at the path, not a mode bit: a root test runner reads through a mode bit.
+			if err := os.MkdirAll(filepath.Join(home, config.VscodeRemoteDirname, lruPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
+			first := fabricateServer(t, home, "cli/servers/Stable-aaa111/server")
+			fabricateServer(t, home, "cli/servers/Stable-bbb222/server")
+			tc.lru(t, home)
+
+			awaitReturn(t, runInBackground(context.Background(), inst), "after installing")
+			assertInstalls(t, runner, inst.vsix, first)
+		})
+	}
+}
+
+// Nothing persistent guards the install: a later pod over the same home tier installs again, which is
+// what makes an environment restart the recovery from an extension removed on the VS Code side.
+func TestInstallerInstallsAgainOnTheNextPod(t *testing.T) {
+	home := t.TempDir()
+	first, firstRunner := installerOver(t, home, "PK\x03\x04 vsix one")
+	server := fabricateServer(t, home, "cli/servers/Stable-abc123/server")
+	awaitReturn(t, runInBackground(context.Background(), first), "after installing")
+	assertInstalls(t, firstRunner, first.vsix, server)
+
+	second, secondRunner := installerOver(t, home, "PK\x03\x04 vsix one")
+	awaitReturn(t, runInBackground(context.Background(), second), "after installing on the next pod")
+	assertInstalls(t, secondRunner, second.vsix, server)
+}
+
+// A dev `go build` ships no vsix, so Run returns at once rather than polling for an install of
 // nothing.
 func TestInstallerRunReturnsWithoutAVsix(t *testing.T) {
 	home := t.TempDir()
 	inst, runner := installerOver(t, home, "")
 	fabricateServer(t, home, "cli/servers/Stable-abc123/server")
 
-	done := make(chan struct{})
-	go func() {
-		inst.Run(context.Background())
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(installDeadline):
-		t.Fatal("Run did not return with no vsix present")
-	}
+	awaitReturn(t, runInBackground(context.Background(), inst), "with no vsix present")
 	assertInstalls(t, runner, inst.vsix)
 }
 
-// Run installs before its first tick — a pod that comes back to a server the home tier kept does not
-// wait out an interval — and returns when its context is cancelled.
-func TestInstallerRunInstallsBeforeTheFirstTick(t *testing.T) {
+// A pod torn down before any client ever connected stops waiting: Run returns on cancellation of the
+// shared background context.
+func TestInstallerRunReturnsOnCancellation(t *testing.T) {
 	home := t.TempDir()
 	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
-	server := fabricateServer(t, home, "cli/servers/Stable-abc123/server")
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		inst.Run(ctx)
-		close(done)
-	}()
-
-	select {
-	case spec := <-runner.calls:
-		if spec.Args[0] != server {
-			t.Fatalf("installed into %q, want %q", spec.Args[0], server)
-		}
-	case <-done:
-		t.Fatal("Run returned without installing")
-	case <-time.After(installDeadline):
-		t.Fatal("Run did not install before its first tick")
-	}
-
+	done := runInBackground(ctx, inst)
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(installDeadline):
-		t.Fatal("Run did not return on context cancellation")
+	awaitReturn(t, done, "on context cancellation")
+	assertInstalls(t, runner, inst.vsix)
+}
+
+// Every test above shortens the cadence, so this asserts the shipped one: main.go's installer polls
+// the home tier's Remote server root on the ruled interval.
+func TestNewInstallerCarriesTheProductionCadence(t *testing.T) {
+	setExecutable(t, func() (string, error) { return "", errors.New("executable: not available") })
+	cfg := &config.Config{Home: t.TempDir()}
+	runner := newFakeRunner()
+
+	inst := NewInstaller(cfg, runner)
+
+	if inst.interval != InstallInterval {
+		t.Errorf("interval = %v, want InstallInterval (%v)", inst.interval, InstallInterval)
+	}
+	if inst.root != cfg.VscodeRemoteDir() {
+		t.Errorf("root = %q, want the Remote server root %q", inst.root, cfg.VscodeRemoteDir())
+	}
+	if inst.run != runner {
+		t.Error("NewInstaller does not hold the runner it was given")
 	}
 }

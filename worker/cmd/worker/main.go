@@ -346,8 +346,8 @@ func run() error {
 	go sshd.Run(bgCtx)
 
 	// The extension installer (slice 170): a Remote-SSH client downloads its OWN VS Code server under
-	// ~/.vscode-server, so the worker polls for a server that has newly appeared and installs the
-	// shipped vsix into it once. Like the supervisor above it is no setup step — an env is Ready
+	// ~/.vscode-server, so the worker waits for one to appear, installs the shipped vsix through it,
+	// and stops — one attempt per pod. Like the supervisor above it is no setup step — an env is Ready
 	// whether or not a window ever connects.
 	go vscodeext.NewInstaller(cfg, runner).Run(bgCtx)
 
