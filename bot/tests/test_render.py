@@ -2569,6 +2569,12 @@ def test_back_button_navigation_targets() -> None:  # BT-04
             render.session_stop_confirm("e-1", "0", "claude"),
             cb2(render.CB_SESSION, render.envtok("e-1"), "0"),
         ),
+        # a headless row's confirm cancels to ITS detail: the ref reaches both of the confirm's
+        # controls whole, or the cancel opens the interactive row at the same index
+        (
+            render.session_stop_confirm("e-1", "h0", "agent"),
+            cb2(render.CB_SESSION, render.envtok("e-1"), "h0"),
+        ),
         (
             render.launch_cwd_picker("e-1", ["DesignAssistant"]),
             cb(render.CB_SESSIONS, "e-1"),

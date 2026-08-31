@@ -1758,14 +1758,22 @@ def test_no_headless_sessions_means_no_headless_control(controller) -> None:  # 
 def test_a_headless_row_offers_the_detail_and_the_stop_behind_its_confirm(controller) -> None:
     # V10: a headless row offers what an interactive row offers — nothing more (no attach: there is
     # no tmux behind it) and nothing less. The confirmed stop names the headless session and lands
-    # the operator back on the screen the row came from, not on the Sessions list.
+    # the operator back on the screen the row came from, not on the Sessions list. Every leg past
+    # the row tap is driven by tapping what the PREVIOUS screen rendered — the confirm's own two
+    # controls included, the last place a ref that lost its screen could resolve into the
+    # interactive list instead, where "claude-2" sits at the index "agent-2" occupies.
     controller.session_op = _op("agent-2", SessionState.stopped)
 
     async def body(d) -> None:
         tok = render.envtok("e-1")
         await d.sessions_frame(
             "e-1",
-            [make_session("claude"), _headless("agent"), _headless("agent-2")],
+            [
+                make_session("claude"),
+                make_session("claude-2"),
+                _headless("agent"),
+                _headless("agent-2"),
+            ],
         )
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
         await d.tap(cb(render.CB_SESSIONS_HEADLESS, "e-1"), message_id=80)
@@ -1777,9 +1785,19 @@ def test_a_headless_row_offers_the_detail_and_the_stop_behind_its_confirm(contro
             cb(render.CB_SESSIONS_HEADLESS, "e-1"),  # back to the Headless screen
         ]
 
-        await d.tap(cb2(render.CB_SESSION_STOP, tok, "h1"), message_id=80)
+        await d.tap(d.rec.last_callback_data()[0], message_id=80)  # Stop, as the detail rendered it
         assert "agent-2" in d.rec.last_text()  # the confirm names it
-        await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "h1"), message_id=80)
+        confirm = d.rec.last_callback_data()
+        assert confirm == [
+            cb2(render.CB_SESSION_STOP_OK, tok, "h1"),
+            cb2(render.CB_SESSION, tok, "h1"),  # cancel → back to THIS row's detail
+        ]
+        await d.tap(confirm[1], message_id=80)  # cancel, as the confirm rendered it
+        assert "agent-2" in d.rec.last_text()  # the row's own detail, not claude-2's
+        assert not any(c[0] == "stop_session" for c in controller.calls)
+
+        await d.tap(d.rec.last_callback_data()[0], message_id=80)  # Stop again
+        await d.tap(d.rec.last_callback_data()[0], message_id=80)  # Yes, stop, as rendered
 
         assert controller.calls == [("stop_session", "e-1", "agent-2")]
         # landed back on the Headless screen, not the Sessions list
