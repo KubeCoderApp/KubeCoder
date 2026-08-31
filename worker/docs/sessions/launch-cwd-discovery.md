@@ -90,10 +90,25 @@ the work root, so no test touches the real `/work` or `git`. `ListDirs` promises
 order** — the sort that orders the discovered half runs on a copy, so it cannot re-order a listing
 its caller still owns.
 
+## The environment's configured folder
+
+Beside the candidates the response carries the env's **configured launch folder**: the cwd a
+body-less `POST /sessions` actually launches in — `config.LaunchCwd()`, the env's `cwd` (the per-env
+ConfigMap's, which the worker only reads) put through the single launch-cwd rule (D091) — rendered
+through the **same** `/work`-relative display rule the candidates come in (D087). It is snapshotted
+at construction, like the repo-dir list.
+
+It is **not necessarily one of the candidates**: the folder may carry no tracked `CLAUDE.md`, or sit
+outside every scanned root. The discoverer neither adds it to the candidate list nor filters the list
+by it — it answers both questions in one call, and because one display rule renders both, a consumer
+compares them as plain strings.
+
 ## The two endpoints
 
-Both return the **same** `contracts.SessionCwdsResponse{Cwds}` from the same discoverer. The empty
-list serialises with the key omitted (`omitempty`); the controller defaults `cwds` to `[]`.
+Both return the **same** `contracts.SessionCwdsResponse{Cwds, ConfiguredCwd}` from the same
+discoverer. The empty candidate list serialises with the `cwds` key omitted (`omitempty`); the
+controller defaults `cwds` to `[]`. `configuredCwd` carries **no** `omitempty` and is always on the
+wire, so an empty discovery serialises to `{"configuredCwd": "…"}` — never a bare `{}`.
 
 - **Surface-③ `GET /sessions/cwds`** — token-protected, on the `0.0.0.0` control mux
   (`server.New`), alongside the other session routes. The controller proxies it on surface ①.

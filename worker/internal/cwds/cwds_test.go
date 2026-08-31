@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/workpath"
 )
@@ -78,6 +80,12 @@ func (d fakeDirs) ListDirs(root string) ([]string, error) {
 	return d[root], nil
 }
 
+// failRunner is a wexec.Runner that fails every command, so a Discoverer built by the production
+// New() discovers nothing without touching git.
+type failRunner struct{}
+
+func (failRunner) Run(wexec.Spec) (string, error) { return "", fmt.Errorf("no git here") }
+
 // errDirs is a dirSeam whose listing always fails: an unreadable / missing work root.
 type errDirs struct{}
 
@@ -106,7 +114,7 @@ func TestDiscover_OrdersAcrossRootsThenLsFilesOrder(t *testing.T) {
 	g.heads["/work/extra1"] = []string{"b"}
 	g.files["/work/extra1"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"primary", "extra1"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"primary", "extra1"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"primary", "primary/docs", "extra1"}
 	if !reflect.DeepEqual(got, want) {
@@ -120,11 +128,78 @@ func TestDiscover_RendersWorkRelative(t *testing.T) {
 	g.heads["/work/DesignAssistant"] = []string{"a"}
 	g.files["/work/DesignAssistant"] = []string{"CLAUDE.md", "docs/CLAUDE.md"}
 
-	d := newWith("/work", []string{"DesignAssistant"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"DesignAssistant"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"DesignAssistant", "DesignAssistant/docs"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Discover() = %v, want %v", got, want)
+	}
+}
+
+// TS-07-01 (slice 188): Cwds() carries the env's CONFIGURED launch folder beside the candidates,
+// rendered through the same /work-relative rule they are — so a consumer compares the two as plain
+// strings — and whether or not it is among them.
+func TestCwds_CarriesConfiguredCwd_InCandidateDisplayForm(t *testing.T) {
+	cases := []struct {
+		name      string
+		launchCwd string
+		want      string
+	}{
+		{"among the candidates", "/work/Repo/docs", "Repo/docs"},
+		{"not among the candidates", "/work/Elsewhere", "Elsewhere"},
+		{"outside /work renders verbatim", "/home/me", "/home/me"},
+		{"the work root itself renders verbatim", "/work", "/work"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g := newFakeGit()
+			g.heads["/work/Repo"] = []string{"a"}
+			g.files["/work/Repo"] = []string{"docs/CLAUDE.md"}
+
+			resp := newWith("/work", c.launchCwd, []string{"Repo"}, g, fakeDirs{}).Cwds()
+			if resp.ConfiguredCwd != c.want {
+				t.Errorf("ConfiguredCwd = %q, want %q", resp.ConfiguredCwd, c.want)
+			}
+			if !reflect.DeepEqual(resp.Cwds, []string{"Repo/docs"}) {
+				t.Errorf("Cwds = %v, want [Repo/docs] (the configured folder must not join the candidates)", resp.Cwds)
+			}
+		})
+	}
+}
+
+// TS-07-02 (slice 188): an EMPTY discovery still carries the configured folder — the response is
+// never the bare candidate list, so a consumer that finds no candidates still learns where a
+// cwd-less start lands.
+func TestCwds_EmptyDiscovery_StillCarriesConfiguredCwd(t *testing.T) {
+	resp := newWith("/work", "/work/proj", nil, newFakeGit(), fakeDirs{}).Cwds()
+	if len(resp.Cwds) != 0 {
+		t.Fatalf("Cwds = %v, want empty", resp.Cwds)
+	}
+	if resp.ConfiguredCwd != "proj" {
+		t.Errorf("ConfiguredCwd = %q, want \"proj\"", resp.ConfiguredCwd)
+	}
+}
+
+// TS-07-03 (slice 188): the PRODUCTION constructor feeds config.LaunchCwd() — the env's cwd joined
+// onto the work root through the single launch-cwd rule (D091) — and not the work root nor the raw
+// env.cwd. The runner fails every command, so the assertion is about the configured folder alone.
+func TestNew_ConfiguredCwdIsTheConfigLaunchCwd(t *testing.T) {
+	work := t.TempDir()
+	cases := []struct {
+		name   string
+		envCwd string
+		want   string
+	}{
+		{"relative env cwd joins the work root", "proj", filepath.Join(work, "proj")},
+		{"no env cwd defaults to the work root", "", work},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := &config.Config{WorkRoot: work, Env: contracts.WorkerEnvConfig{Cwd: c.envCwd}}
+			if got := New(cfg, failRunner{}).Cwds().ConfiguredCwd; got != c.want {
+				t.Errorf("ConfiguredCwd = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 
@@ -141,7 +216,7 @@ func TestDiscover_TrackedOnly_MatchesBasenameClaudeMD(t *testing.T) {
 		"notes/MYCLAUDE.md", // not the basename
 	}
 
-	d := newWith("/work", []string{"Repo"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"Repo"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"Repo", "Repo/docs"}
 	if !reflect.DeepEqual(got, want) {
@@ -154,7 +229,7 @@ func TestDiscover_TrackedOnly_MatchesBasenameClaudeMD(t *testing.T) {
 func TestDiscover_EmptyRepoDirsEmptyWorkRoot_EmptyList(t *testing.T) {
 	g := newFakeGit()
 	for _, repoDirs := range [][]string{nil, {}} {
-		d := newWith("/work", repoDirs, g, fakeDirs{})
+		d := newWith("/work", "/work", repoDirs, g, fakeDirs{})
 		got := d.Discover()
 		if got == nil {
 			t.Fatalf("Discover() = nil, want a non-nil empty slice")
@@ -176,7 +251,7 @@ func TestDiscover_MissingOrNonGitRoot_ContributesNothing_NoError(t *testing.T) {
 	g.files["/work/good"] = []string{"CLAUDE.md"}
 	// "/work/missing" and "/work/nonGit" are absent from g.heads -> HeadRev errors.
 
-	d := newWith("/work", []string{"good", "missing", "nonGit"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"good", "missing", "nonGit"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"good"}
 	if !reflect.DeepEqual(got, want) {
@@ -184,7 +259,7 @@ func TestDiscover_MissingOrNonGitRoot_ContributesNothing_NoError(t *testing.T) {
 	}
 
 	// An all-bad env yields an empty (non-nil) list.
-	allBad := newWith("/work", []string{"missing", "nonGit"}, g, fakeDirs{})
+	allBad := newWith("/work", "/work", []string{"missing", "nonGit"}, g, fakeDirs{})
 	if got := allBad.Discover(); got == nil || len(got) != 0 {
 		t.Errorf("all-bad Discover() = %v, want empty non-nil", got)
 	}
@@ -197,7 +272,7 @@ func TestDiscover_RootWithNoTrackedClaudeMD_ContributesNothing(t *testing.T) {
 	g.heads["/work/barren"] = []string{"a"}
 	g.files["/work/barren"] = []string{"README.md", "src/main.go"}
 
-	d := newWith("/work", []string{"barren"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"barren"}, g, fakeDirs{})
 	if got := d.Discover(); got == nil || len(got) != 0 {
 		t.Errorf("Discover() = %v, want empty non-nil", got)
 	}
@@ -209,7 +284,7 @@ func TestDiscover_RootLevelClaudeMD_RendersRepoDirName(t *testing.T) {
 	g.heads["/work/Repo"] = []string{"a"}
 	g.files["/work/Repo"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"Repo"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"Repo"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"Repo"}
 	if !reflect.DeepEqual(got, want) {
@@ -231,7 +306,7 @@ func TestDiscover_AbsoluteOrDotDotRepoDir_RoutesThroughResolveLaunchCwd(t *testi
 	g.heads["/work/sibling"] = []string{"b"}
 	g.files["/work/sibling"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work/sub", []string{"/srv/checkout", "../sibling"}, g, fakeDirs{})
+	d := newWith("/work/sub", "/work/sub", []string{"/srv/checkout", "../sibling"}, g, fakeDirs{})
 	got := d.Discover()
 	want := []string{"/srv/checkout", "sibling"}
 	if !reflect.DeepEqual(got, want) {
@@ -256,7 +331,7 @@ func TestDiscover_DiscoveredReposFollowManifest_SortedByName(t *testing.T) {
 	// "/work/junk" is a plain directory, absent from g.heads -> HeadRev errors.
 
 	dirs := fakeDirs{"/work": {"zeta", "junk", "primary", "alpha", "extra1"}}
-	d := newWith("/work", []string{"primary", "extra1"}, g, dirs)
+	d := newWith("/work", "/work", []string{"primary", "extra1"}, g, dirs)
 
 	got := d.Discover()
 	want := []string{"primary", "primary/docs", "extra1", "alpha", "alpha/sub", "zeta"}
@@ -278,7 +353,7 @@ func TestDiscover_DiscoveredReposSortCaseInsensitivelyAndNaturally(t *testing.T)
 		g.files["/work/"+name] = []string{"CLAUDE.md"}
 	}
 
-	d := newWith("/work", nil, g, fakeDirs{"/work": {"Zed", "env10", "aRepo", "env2"}})
+	d := newWith("/work", "/work", nil, g, fakeDirs{"/work": {"Zed", "env10", "aRepo", "env2"}})
 	got := d.Discover()
 	want := []string{"aRepo", "env2", "env10", "Zed"}
 	if !reflect.DeepEqual(got, want) {
@@ -315,7 +390,7 @@ func TestDiscover_ManifestRepoNeverAlsoDiscovered(t *testing.T) {
 	want := []string{"Repo", "other"}
 
 	for _, repoDirs := range [][]string{{"Repo"}, {"/work/Repo"}} {
-		d := newWith("/work", repoDirs, g, dirs)
+		d := newWith("/work", "/work", repoDirs, g, dirs)
 		if got := d.Discover(); !reflect.DeepEqual(got, want) {
 			t.Errorf("Discover() with repoDirs %v = %v, want %v", repoDirs, got, want)
 		}
@@ -329,7 +404,7 @@ func TestDiscover_NoRepoDirs_StillDiscoversUnderWorkRoot(t *testing.T) {
 	g.heads["/work/solo"] = []string{"a"}
 	g.files["/work/solo"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", nil, g, fakeDirs{"/work": {"solo"}})
+	d := newWith("/work", "/work", nil, g, fakeDirs{"/work": {"solo"}})
 	got := d.Discover()
 	want := []string{"solo"}
 	if !reflect.DeepEqual(got, want) {
@@ -345,7 +420,7 @@ func TestDiscover_RepoCreatedAfterConstruction_AppearsOnNextDiscovery(t *testing
 	g.files["/work/Repo"] = []string{"CLAUDE.md"}
 	dirs := fakeDirs{"/work": {"Repo"}}
 
-	d := newWith("/work", []string{"Repo"}, g, dirs)
+	d := newWith("/work", "/work", []string{"Repo"}, g, dirs)
 	if got := d.Discover(); !reflect.DeepEqual(got, []string{"Repo"}) {
 		t.Fatalf("first Discover() = %v, want [Repo]", got)
 	}
@@ -371,7 +446,7 @@ func TestDiscover_UnreadableWorkRoot_ManifestReposSurvive(t *testing.T) {
 	g.heads["/work/Repo"] = []string{"a"}
 	g.files["/work/Repo"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"Repo"}, g, errDirs{})
+	d := newWith("/work", "/work", []string{"Repo"}, g, errDirs{})
 	got := d.Discover()
 	want := []string{"Repo"}
 	if !reflect.DeepEqual(got, want) {
@@ -389,7 +464,7 @@ func TestDiscover_DoesNotReorderTheDirSeamListing(t *testing.T) {
 	g.files["/work/alpha"] = []string{"CLAUDE.md"}
 
 	dirs := fakeDirs{"/work": {"zeta", "alpha"}}
-	d := newWith("/work", nil, g, dirs)
+	d := newWith("/work", "/work", nil, g, dirs)
 
 	if got, want := d.Discover(), []string{"alpha", "zeta"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Discover() = %v, want %v", got, want)
@@ -406,7 +481,7 @@ func TestCache_UnchangedHead_SkipsLsFilesRescan(t *testing.T) {
 	g.heads["/work/Repo"] = []string{"sha-A"} // same head sticks across calls
 	g.files["/work/Repo"] = []string{"CLAUDE.md", "docs/CLAUDE.md"}
 
-	d := newWith("/work", []string{"Repo"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"Repo"}, g, fakeDirs{})
 	first := d.Discover()
 	second := d.Discover()
 
@@ -428,7 +503,7 @@ func TestCache_MovedHead_RescansAndRefreshes(t *testing.T) {
 	g.heads["/work/Repo"] = []string{"sha-A", "sha-B"} // a Sync moved HEAD between calls
 	g.files["/work/Repo"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"Repo"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"Repo"}, g, fakeDirs{})
 	_ = d.Discover()
 
 	// The files set changes after the move (simulating a pulled-in nested CLAUDE.md).
@@ -456,7 +531,7 @@ func TestCache_FoldersCachedIndependently(t *testing.T) {
 	g.heads["/work/B"] = []string{"b1", "b2"} // moves
 	g.files["/work/B"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"A", "B"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"A", "B"}, g, fakeDirs{})
 	_ = d.Discover()
 	_ = d.Discover()
 
@@ -474,7 +549,7 @@ func TestCache_NonGitRootNotCached_RecheckedCheaplyEachCall(t *testing.T) {
 	g := newFakeGit()
 	// "/work/nope" is absent from g.heads -> HeadRev errors on every call.
 
-	d := newWith("/work", []string{"nope"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"nope"}, g, fakeDirs{})
 	_ = d.Discover()
 	_ = d.Discover()
 
@@ -494,7 +569,7 @@ func TestCache_DiscoveredRepoCachesLikeManifestRepo(t *testing.T) {
 	g.files["/work/found"] = []string{"CLAUDE.md"}
 	// "/work/junk" is absent from g.heads -> HeadRev errors on every call.
 
-	d := newWith("/work", nil, g, fakeDirs{"/work": {"found", "junk"}})
+	d := newWith("/work", "/work", nil, g, fakeDirs{"/work": {"found", "junk"}})
 	_ = d.Discover()
 	_ = d.Discover()
 
@@ -518,7 +593,7 @@ func TestCache_ConcurrentDiscover_RaceSafe(t *testing.T) {
 	g.heads["/work/B"] = []string{"b"}
 	g.files["/work/B"] = []string{"CLAUDE.md"}
 
-	d := newWith("/work", []string{"A", "B"}, g, fakeDirs{})
+	d := newWith("/work", "/work", []string{"A", "B"}, g, fakeDirs{})
 	want := []string{"A", "A/docs", "B"}
 
 	var wg sync.WaitGroup
@@ -588,7 +663,7 @@ func TestDiscover_RealGit_EndToEnd(t *testing.T) {
 	// the real wire (HeadRev trim, ls-files split + trailing-empty-line filter, `git -C <root>`, the
 	// exact-basename + tracked-only filter, and the HEAD cache), not the /work-prefix stripping
 	// (covered by the workpath unit tests).
-	d := newWith(work, []string{"Repo"}, runnerGit{runner: wexec.OSRunner{}}, osDirs{})
+	d := newWith(work, work, []string{"Repo"}, runnerGit{runner: wexec.OSRunner{}}, osDirs{})
 	want := []string{workpath.Display(repo), workpath.Display(filepath.Join(repo, "docs"))}
 
 	got := d.Discover()
@@ -646,7 +721,7 @@ func TestDiscover_RealGit_DiscoversUndeclaredRepo(t *testing.T) {
 	seedRepo(t, declared, "CLAUDE.md")
 	seedRepo(t, adhoc, "CLAUDE.md", "docs/CLAUDE.md")
 
-	d := newWith(work, []string{"Declared"}, runnerGit{runner: wexec.OSRunner{}}, osDirs{})
+	d := newWith(work, work, []string{"Declared"}, runnerGit{runner: wexec.OSRunner{}}, osDirs{})
 	want := []string{
 		workpath.Display(declared),
 		workpath.Display(adhoc),

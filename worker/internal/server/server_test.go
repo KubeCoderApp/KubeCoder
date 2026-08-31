@@ -543,11 +543,14 @@ func TestSessionsRequireToken(t *testing.T) { // TS-05-10
 	}
 }
 
-// TS-03-01 (WK-04): GET /sessions/cwds returns the discoverer's candidate list (asserted on the
-// decoded struct, not raw bytes).
+// TS-03-01 (WK-04): GET /sessions/cwds returns the discoverer's candidate list PLUS the env's
+// configured launch folder (asserted on the decoded struct, not raw bytes).
 func TestSessionsCwds_ReturnsCandidates(t *testing.T) {
 	rt := readyRuntimeWith(defaultOpts(), &internaltest.FakeSessions{})
-	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{"Repo", "Repo/docs"}}}
+	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{
+		Cwds:          []string{"Repo", "Repo/docs"},
+		ConfiguredCwd: "Elsewhere",
+	}}
 	h := server.New(rt)
 	rec := do(t, h, "GET", "/sessions/cwds", authToken)
 	if rec.Code != http.StatusOK {
@@ -558,6 +561,9 @@ func TestSessionsCwds_ReturnsCandidates(t *testing.T) {
 	want := []string{"Repo", "Repo/docs"}
 	if len(resp.Cwds) != 2 || resp.Cwds[0] != want[0] || resp.Cwds[1] != want[1] {
 		t.Errorf("Cwds = %v, want %v", resp.Cwds, want)
+	}
+	if resp.ConfiguredCwd != "Elsewhere" {
+		t.Errorf("ConfiguredCwd = %q, want Elsewhere", resp.ConfiguredCwd)
 	}
 }
 
@@ -579,10 +585,11 @@ func TestSessionsCwds_RequiresToken(t *testing.T) {
 }
 
 // TS-03-03 (WK-04): an empty (non-nil) candidate list decodes to zero entries (mirrors the
-// Manager.List empty-slice convention; the controller defaults cwds to []).
+// Manager.List empty-slice convention; the controller defaults cwds to []). The body is NOT a bare
+// {}: `cwds` drops on empty, `configuredCwd` carries no omitempty and is always on the wire.
 func TestSessionsCwds_EmptyList(t *testing.T) {
 	rt := readyRuntimeWith(defaultOpts(), &internaltest.FakeSessions{})
-	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}}}
+	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}, ConfiguredCwd: "proj"}}
 	h := server.New(rt)
 	rec := do(t, h, "GET", "/sessions/cwds", authToken)
 	if rec.Code != http.StatusOK {
@@ -592,6 +599,9 @@ func TestSessionsCwds_EmptyList(t *testing.T) {
 	decode(t, rec, &resp)
 	if len(resp.Cwds) != 0 {
 		t.Errorf("Cwds = %v, want empty", resp.Cwds)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"configuredCwd":"proj"`) || strings.Contains(body, `"cwds"`) {
+		t.Errorf("body = %s, want the configured folder present and the empty cwds key absent", body)
 	}
 }
 

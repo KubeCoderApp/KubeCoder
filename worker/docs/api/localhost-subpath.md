@@ -115,8 +115,11 @@ no second registry/tmux implementation.
   `/notifications`; see [../startup-and-lifecycle.md](../startup-and-lifecycle.md)).
 - `GET /local/sessions/cwds` — the **launch-cwd candidate list** (the folders carrying a tracked
   `CLAUDE.md` across every git repo the env can see), the **same** list as surface-③
-  `GET /sessions/cwds` from the same discoverer (D104). An empty discovery drops the `cwds` key
-  exactly as `sessions` does above — a bare **`{}`**, to be **read as the empty list**.
+  `GET /sessions/cwds` from the same discoverer (D104), carrying the env's **configured launch
+  folder** (`configuredCwd`, the cwd a body-less start launches in, in that same `/work`-relative
+  form) beside them. An empty discovery drops the `cwds` key exactly as `sessions` does above — read
+  its absence as the empty list — but the body is never a bare **`{}`**: `configuredCwd` carries no
+  `omitempty` and is always present.
   Unauthenticated like every `/local/*` route (off-pod exclusion, not co-pod isolation),
   so a request against the surface-③ pod-IP mux is 404. The discovery routine + its per-folder
   HEAD-keyed cache are in [../sessions/launch-cwd-discovery.md](../sessions/launch-cwd-discovery.md);

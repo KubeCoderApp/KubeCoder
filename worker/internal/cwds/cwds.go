@@ -3,7 +3,8 @@
 // other git repo sitting one level under the work root (D104). The work root is re-listed on every
 // discovery, so a repo cloned into a running pod becomes a candidate without a restart. Each
 // candidate is rendered `/work`-relative (D087, via internal/workpath) so the in-pod picker and the
-// controller proxy render them identically. The scan is cached PER repo folder, keyed by that
+// controller proxy render them identically. The response carries the env's configured launch folder
+// beside them, in that same display form. The scan is cached PER repo folder, keyed by that
 // folder's `git rev-parse HEAD`, so an unchanged HEAD reuses the cached candidate list without
 // re-running the more expensive `git ls-files`, and a Sync that moves HEAD lazily re-scans only that
 // folder.
@@ -109,35 +110,48 @@ type entry struct {
 // concurrency-safe (both HTTP handlers can hit it).
 type Discoverer struct {
 	workRoot string
-	repoDirs []string // snapshot of cfg.Env.RepoDirs at construction (configured order)
-	git      gitSeam
-	dirs     dirSeam
+	// launchCwd is the absolute cwd a cwd-less start resolves to (cfg.LaunchCwd(), D091),
+	// snapshotted at construction like repoDirs.
+	launchCwd string
+	repoDirs  []string // snapshot of cfg.Env.RepoDirs at construction (configured order)
+	git       gitSeam
+	dirs      dirSeam
 
 	mu    sync.Mutex
 	cache map[string]entry // key: absolute root path
 }
 
-// New builds a Discoverer from the resolved config, reading the work root + the ordered repo dirs
-// and backing git on the supplied subprocess runner.
+// New builds a Discoverer from the resolved config, reading the work root, the env's launch cwd and
+// the ordered repo dirs, and backing git on the supplied subprocess runner.
 func New(cfg *config.Config, runner wexec.Runner) *Discoverer {
-	return newWith(cfg.WorkRoot, cfg.Env.RepoDirs, runnerGit{runner: runner}, osDirs{})
+	return newWith(cfg.WorkRoot, cfg.LaunchCwd(), cfg.Env.RepoDirs, runnerGit{runner: runner}, osDirs{})
 }
 
-// newWith is the seam-injecting constructor the package tests use directly.
-func newWith(workRoot string, repoDirs []string, git gitSeam, dirs dirSeam) *Discoverer {
+// newWith is the seam-injecting constructor the package tests use directly. launchCwd is absolute
+// (config.LaunchCwd has already applied the single launch-cwd rule to it).
+func newWith(workRoot, launchCwd string, repoDirs []string, git gitSeam, dirs dirSeam) *Discoverer {
 	return &Discoverer{
-		workRoot: workRoot,
-		repoDirs: repoDirs,
-		git:      git,
-		dirs:     dirs,
-		cache:    map[string]entry{},
+		workRoot:  workRoot,
+		launchCwd: launchCwd,
+		repoDirs:  repoDirs,
+		git:       git,
+		dirs:      dirs,
+		cache:     map[string]entry{},
 	}
 }
 
 // Cwds is the public read the runtime.CwdLister seam exposes: it runs Discover and wraps the
-// candidate list in the wire response.
+// candidate list in the wire response, beside the env's CONFIGURED launch folder — the cwd a
+// cwd-less start resolves to (config.LaunchCwd, D091), rendered through the same /work-relative rule
+// (D087) as the candidates so a consumer compares the two as plain strings. The configured folder
+// need not be among the candidates (a folder carries no tracked CLAUDE.md, or the manifest's cwd
+// points outside every scanned root), and it is served unconditionally — the wire field carries no
+// omitempty, so an empty discovery is `{"configuredCwd": "…"}`, never a bare `{}`.
 func (d *Discoverer) Cwds() contracts.SessionCwdsResponse {
-	return contracts.SessionCwdsResponse{Cwds: d.Discover()}
+	return contracts.SessionCwdsResponse{
+		Cwds:          d.Discover(),
+		ConfiguredCwd: workpath.Display(d.launchCwd),
+	}
 }
 
 // Discover returns the env's launch-cwd candidates, each repo's tracked-CLAUDE.md folders rendered

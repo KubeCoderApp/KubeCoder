@@ -131,11 +131,12 @@ func TestLocalListUnifiedBothKinds(t *testing.T) {
 	}
 }
 
-// TS-04-01 (WK-05): GET /local/sessions/cwds returns the SAME candidate list as surface-③,
+// TS-04-01 (WK-05): GET /local/sessions/cwds returns the SAME response as surface-③ — one
+// discoverer, so the candidates and the configured launch folder land on both surfaces together —
 // unauthenticated (no token).
 func TestLocalSessionsCwds_Unauthenticated_SameList(t *testing.T) {
 	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, &internaltest.FakeSessions{})
-	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{"Repo"}}}
+	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{"Repo"}, ConfiguredCwd: "Elsewhere"}}
 	rec := do(t, server.NewLocal(rt), "GET", "/local/sessions/cwds", "") // no token
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -144,6 +145,9 @@ func TestLocalSessionsCwds_Unauthenticated_SameList(t *testing.T) {
 	decode(t, rec, &resp)
 	if len(resp.Cwds) != 1 || resp.Cwds[0] != "Repo" {
 		t.Errorf("Cwds = %v, want [Repo]", resp.Cwds)
+	}
+	if resp.ConfiguredCwd != "Elsewhere" {
+		t.Errorf("ConfiguredCwd = %q, want Elsewhere", resp.ConfiguredCwd)
 	}
 }
 
