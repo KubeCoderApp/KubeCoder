@@ -359,8 +359,9 @@ func TestWriteClaudeSettingsRegeneratesOnCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	hookPath := filepath.Join(claudeDir, "kubecoder", "record_session.sh")
+	activityPath := filepath.Join(claudeDir, "kubecoder", "signal_activity.sh")
 
-	if err := writeClaudeSettings(settingsPath, hookPath); err != nil {
+	if err := writeClaudeSettings(settingsPath, hookPath, activityPath); err != nil {
 		t.Fatalf("writeClaudeSettings: %v", err)
 	}
 	data := readJSON(t, settingsPath)
@@ -393,8 +394,9 @@ func TestWriteClaudeSettingsNotGatedByClaudeLock(t *testing.T) {
 	}
 	settingsPath := filepath.Join(claudeDir, "settings.json")
 	hookPath := filepath.Join(claudeDir, "kubecoder", "record_session.sh")
+	activityPath := filepath.Join(claudeDir, "kubecoder", "signal_activity.sh")
 
-	if err := writeClaudeSettings(settingsPath, hookPath); err != nil {
+	if err := writeClaudeSettings(settingsPath, hookPath, activityPath); err != nil {
 		t.Fatalf("writeClaudeSettings must not be gated by the .claude.json lock: %v", err)
 	}
 	data := readJSON(t, settingsPath)

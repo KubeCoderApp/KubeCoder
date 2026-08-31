@@ -273,6 +273,10 @@ func run() error {
 	openHub := opensession.New()
 	sessions.SetOpenSignaler(openHub)
 	sessions.SetStatusSignal(sig)
+	// The headless engine is the second session-set producer: it pokes on its own create / end / reap
+	// and on every resolved turn, so a headless session moves the controller on the same terms an
+	// interactive one does.
+	headlessEngine.SetStatusSignal(sig)
 	// The launch-cwd discoverer (D104): scans the configured repo dirs, then the other git repos one
 	// level under the work root, for tracked-CLAUDE.md candidates over the same git runner, caching
 	// per folder by HEAD; served by both candidate endpoints (surface-③ GET /sessions/cwds +
@@ -291,6 +295,9 @@ func run() error {
 	sshd := capability.NewSshd(cfg)
 	sshd.SetStatusSignal(sig)
 	rt.Sshd = sshd
+	// The localhost turn-boundary route fires the same closure for the interactive kind, whose turn
+	// boundaries originate in Claude itself and reach the worker as a hook POST.
+	rt.StatusSignal = sig
 	// The cross-kind drive coordinator (slice 075): the ONE seam both the surface-③ mux and the
 	// localhost sub-path reach for the headless ops + the unified status/end/list. It composes the
 	// tmux manager + the headless engine + the shared name authority (which runtime.New does not

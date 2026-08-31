@@ -75,6 +75,45 @@ exit 0
 `, reportURL)
 }
 
+// turnBoundaryHooks are the Claude Code hook events that bracket one turn of an interactive session:
+// UserPromptSubmit (the prompt has landed in the transcript) and Stop (the model's answer is
+// complete). Both run activityHookScript, so a title or lastActivityAt move is pushed within one turn
+// boundary rather than waiting for a consumer to ask. The per-tool events (PreToolUse/PostToolUse)
+// are deliberately absent: they fire many times inside a single turn and would poke per tool call.
+// A HEADLESS session's claude inherits settings.json but not $KUBECODER_SESSION_NAME — the worker
+// injects that into the tmux session environment alone (BuildClaudeCommand below) — so these hooks
+// no-op there and the engine's own in-process turn signal stays the headless kind's only path.
+var turnBoundaryHooks = []string{"UserPromptSubmit", "Stop"}
+
+// activityHookScript is the turn-boundary hook: it POSTs an empty body to the worker's localhost
+// activity route (activityURL), which fires the payload-less status-changed poke so the controller
+// re-reads GET /status. It carries and folds NOTHING — both values a turn moves (the display title
+// and lastActivityAt) are derived per call from the transcript Claude has just appended to, so the
+// hook only has to say that a boundary happened. It never reads stdin: the hook input carries
+// nothing it needs.
+//
+// It shares the SessionStart hook's discipline: a no-op (exit 0) when $KUBECODER_SESSION_NAME is
+// unset or empty — ~/.claude is shared home, so an operator's own `claude` inherits settings.json
+// without a session name and has nothing to signal — and best-effort with the same bounded ~5s retry,
+// exiting 0 on exhaustion so a turn is never blocked. The script is pinned byte-for-byte by
+// testdata/signal_activity.sh.golden.
+func activityHookScript(activityURL string) string {
+	return fmt.Sprintf(`#!/bin/sh
+set -eu
+[ -n "${KUBECODER_SESSION_NAME:-}" ] || exit 0
+i=0
+while [ "$i" -lt 5 ]; do
+  if curl -fsS -X POST "%s"; then
+    exit 0
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+echo "could not signal session activity to worker" >&2
+exit 0
+`, activityURL)
+}
+
 func claudeMdContext(cfg *config.Config) claudemd.Context {
 	autoStart := cfg.Env.CodeTunnel != nil && cfg.Env.CodeTunnel.AutoStart
 	return claudemd.Context{
@@ -88,13 +127,14 @@ func claudeMdContext(cfg *config.Config) claudemd.Context {
 	}
 }
 
-// writeClaudeSettings writes ~/.claude/settings.json: the SessionStart hook (D041) + the
-// skipDangerousModePermissionPrompt flag, merging into any existing settings. It routes through the
+// writeClaudeSettings writes ~/.claude/settings.json: the SessionStart hook (D041), the
+// turn-boundary hooks on activityPath, and the skipDangerousModePermissionPrompt flag, merging into
+// any existing settings. It routes through the
 // shared UNLOCKED atomicWriteJSON primitive at 0644 and keeps a PERMISSIVE read: settings.json is
 // worker-owned idempotent content and, unlike ~/.claude.json, Claude Code holds NO lock on it (D138
 // scope — the interop lock is ~/.claude.json-only), so a parse error simply regenerates from scratch
 // and the write never acquires the Claude lock.
-func writeClaudeSettings(settingsPath, hookPath string) error {
+func writeClaudeSettings(settingsPath, hookPath, activityPath string) error {
 	data := map[string]any{}
 	if b, err := os.ReadFile(settingsPath); err == nil {
 		// Permissive: a parse error (or a `null` body) regenerates from an empty object.
@@ -107,15 +147,24 @@ func writeClaudeSettings(settingsPath, hookPath string) error {
 		hooks = map[string]any{}
 		data["hooks"] = hooks
 	}
-	hooks["SessionStart"] = []any{
-		map[string]any{
-			"hooks": []any{
-				map[string]any{"type": "command", "command": hookPath},
-			},
-		},
+	hooks["SessionStart"] = hookRegistration(hookPath)
+	for _, event := range turnBoundaryHooks {
+		hooks[event] = hookRegistration(activityPath)
 	}
 	data["skipDangerousModePermissionPrompt"] = true
 	return atomicWriteJSON(settingsPath, data, 0o644)
+}
+
+// hookRegistration builds one settings.json hook-event value: a single matcher-less group running
+// the script at path. Byte-identical per pod, so the settings merge stays idempotent.
+func hookRegistration(path string) []any {
+	return []any{
+		map[string]any{
+			"hooks": []any{
+				map[string]any{"type": "command", "command": path},
+			},
+		},
+	}
 }
 
 // SeedLauncherConfig merges the unattended-launch flags into ~/.claude.json so Claude launches fully
@@ -172,10 +221,10 @@ func SeedProjectTrust(cfg *config.Config, cwd string) {
 }
 
 // RenderAndInstallClaude seeds the launcher config (best-effort — D138), renders the per-env preamble
-// to the container-local Managed-memory path /etc/claude-code/CLAUDE.md (D137), writes the SessionStart
-// hook script (0755) under ~/.claude, and merges ~/.claude/settings.json. The seed is best-effort and
-// never gates readiness; the render/hook/settings writes still gate /readyz (worker-owned pod-local
-// writes).
+// to the container-local Managed-memory path /etc/claude-code/CLAUDE.md (D137), writes both hook
+// scripts (0755) under ~/.claude — the SessionStart reporter and the turn-boundary signaller — and
+// merges ~/.claude/settings.json. The seed is best-effort and never gates readiness; the
+// render/hook/settings writes still gate /readyz (worker-owned pod-local writes).
 func RenderAndInstallClaude(cfg *config.Config) error {
 	SeedLauncherConfig(cfg)
 
@@ -205,7 +254,15 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 		return err
 	}
 
-	if err := writeClaudeSettings(filepath.Join(claudeDir, "settings.json"), hookPath); err != nil {
+	activityPath := filepath.Join(claudeDir, "kubecoder", "signal_activity.sh")
+	if err := os.WriteFile(activityPath, []byte(activityHookScript(session.ActivityURL)), 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(activityPath, 0o755); err != nil {
+		return err
+	}
+
+	if err := writeClaudeSettings(filepath.Join(claudeDir, "settings.json"), hookPath, activityPath); err != nil {
 		return err
 	}
 	slog.Info("rendered CLAUDE.md + wrote settings", "claudeMdDir", cfg.ManagedClaudeMdDir, "claudeDir", claudeDir)

@@ -146,20 +146,36 @@ type Engine struct {
 	// identically) — so each producer snapshots the transcript keys under the lock and titles the
 	// result after releasing it. Overridable in tests so they never read a real transcript.
 	titler session.TitleDeriver
+
+	// statusSignal is the worker-status freshness poke (status-changed) — the SAME shared closure the
+	// interactive manager's registry-write funnel fires, injected by main.go via SetStatusSignal
+	// (NewEngine's signature stays stable; in-package tests set the field directly). It fires where
+	// this engine knows its session SET changed (Create / End / ReapIdle) or a turn resolved
+	// (finishTurn), so a headless session reaches the controller on the same terms an interactive one
+	// does. It is NOT fired per streamed chunk (appendLog): a poke per chunk would be a storm.
+	statusSignal func()
 }
 
 // NewEngine builds the engine over the env config (cwd resolution) and the shared name authority.
 func NewEngine(cfg *config.Config, authority *session.NameAuthority) *Engine {
 	return &Engine{
-		cfg:       cfg,
-		authority: authority,
-		sessions:  map[string]*sessionState{},
-		now:       time.Now,
-		after:     time.After,
-		spawn:     osSpawn,
-		idleTTL:   IdleTTL,
-		titler:    session.NewTranscriptTitler(cfg),
+		cfg:          cfg,
+		authority:    authority,
+		sessions:     map[string]*sessionState{},
+		now:          time.Now,
+		after:        time.After,
+		spawn:        osSpawn,
+		idleTTL:      IdleTTL,
+		titler:       session.NewTranscriptTitler(cfg),
+		statusSignal: func() {},
 	}
+}
+
+// SetStatusSignal wires the shared status-changed freshness closure (called once from main.go after
+// NewEngine). NewEngine's signature stays stable; this is the production-only setter (in-package
+// tests set the field directly, like spawn and titler).
+func (e *Engine) SetStatusSignal(sig func()) {
+	e.statusSignal = sig
 }
 
 // signal closes and replaces a session's notify channel, waking every response stream and
@@ -211,6 +227,9 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 	e.mu.Unlock()
 
 	slog.Info("headless session created", "name", name, "cwd", cwd)
+	// The entry is in the map before the poke fires, so a controller re-reading /status in response
+	// always sees the new session.
+	e.statusSignal()
 	return e.titled(snap), nil
 }
 
@@ -361,6 +380,11 @@ func (e *Engine) finishTurn(s *sessionState, resultText string, isError bool) {
 		s.status = contracts.HeadlessStatusIdle
 	}
 	e.signal(s)
+	// The turn boundary the interactive kind gets from a Claude hook: this session's lastActivityAt
+	// and derived title have just moved, so poke the controller. Fired under e.mu the way the manager
+	// fires under m.mu — Forward is non-blocking, and a re-reading controller then observes the
+	// resolved turn.
+	e.statusSignal()
 	slog.Info("headless turn resolved", "name", s.name, "turn", s.turn, "error", isError, "interrupted", interrupted)
 }
 
@@ -599,6 +623,7 @@ func (e *Engine) End(name string) error {
 	}
 	e.authority.Release(name)
 	slog.Info("headless session ended", "name", name)
+	e.statusSignal()
 	return nil
 }
 
@@ -709,6 +734,11 @@ func (e *Engine) ReapIdle() {
 		}
 		e.authority.Release(s.name)
 		slog.Info("headless session reaped (idle)", "name", s.name)
+	}
+	// One poke for the whole sweep — it is payload-less, so a batch needs no more — and none at all
+	// for a sweep that reaped nothing.
+	if len(reaped) > 0 {
+		e.statusSignal()
 	}
 }
 

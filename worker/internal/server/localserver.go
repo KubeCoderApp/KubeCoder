@@ -87,6 +87,17 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	// POST /local/sessions/activity -> the Claude turn-boundary hooks' payload-less poke: a turn of an
+	// interactive session has started or resolved, so its derived title and lastActivityAt may have
+	// moved. The request carries NO body and folds NOTHING — it fires the shared status-changed
+	// freshness signal (D126) and the controller re-reads GET /status, where both values are derived
+	// per call. Mounted ONLY here, like the started-session report, and 204 for the same reason: the
+	// hook has nothing to read back.
+	mux.HandleFunc("POST "+session.ActivityRoutePath, func(w http.ResponseWriter, _ *http.Request) {
+		rt.StatusSignal()
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	// POST /local/sessions/{name}/open -> ask the extension to open an EXISTING session by name
 	// (signal-only — creates no session, WK-06). The NAME comes from the path; the body is the
 	// worker-local OpenRequest carrying only the originating VS Code window id and launch id, decoded

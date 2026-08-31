@@ -290,9 +290,15 @@ type Runtime struct {
 	// projection read. A PUBLIC field set after construction, like Drive and Projects — main.go
 	// injects the concrete *capability.Sshd (whose SetStatusSignal and supervisor the interface
 	// deliberately does not expose), so runtime.New's signature stays stable.
-	Sshd        Sshd
-	SetupState  *setupstate.SetupState
-	SetupStatus *setupstatus.Holder
+	Sshd Sshd
+	// StatusSignal is the shared, payload-less status-changed freshness poke (D126) — the same closure
+	// main.go injects into every /status producer, held here so the localhost turn-boundary route can
+	// fire it for a change no producer of its own owns: Claude itself resolving a turn, which moves
+	// the session's derived title and lastActivityAt. A PUBLIC field set after construction, like
+	// Drive and Projects; New defaults it to a no-op so a route never calls nil.
+	StatusSignal func()
+	SetupState   *setupstate.SetupState
+	SetupStatus  *setupstatus.Holder
 }
 
 // New builds a Runtime from its config + capabilities. SetupState is set later by the
@@ -300,14 +306,15 @@ type Runtime struct {
 // (Snapshot returns nil until the background setup goroutine publishes).
 func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier, openSession OpenSignaler, cwds CwdLister) *Runtime {
 	return &Runtime{
-		Config:      cfg,
-		ClaudeCode:  claudeCode,
-		CodeTunnel:  codeTunnel,
-		Sessions:    sessions,
-		Notifier:    notifier,
-		OpenSession: openSession,
-		Cwds:        cwds,
-		SetupStatus: setupstatus.New(),
+		Config:       cfg,
+		ClaudeCode:   claudeCode,
+		CodeTunnel:   codeTunnel,
+		Sessions:     sessions,
+		Notifier:     notifier,
+		OpenSession:  openSession,
+		Cwds:         cwds,
+		StatusSignal: func() {},
+		SetupStatus:  setupstatus.New(),
 	}
 }
 

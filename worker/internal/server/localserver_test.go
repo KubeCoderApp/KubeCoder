@@ -326,6 +326,44 @@ func TestLocalReportRouteNotMountedOnSurface3(t *testing.T) {
 	}
 }
 
+// --- CT-P3: the turn-boundary poke (POST /local/sessions/activity). ---
+
+// CT-P3-06: the Claude turn-boundary hook's bodyless POST fires the shared status-changed signal
+// exactly once and answers 204 — the interactive kind's turn boundary reaching the controller
+// without anyone polling for it.
+func TestLocalActivityFiresStatusSignal(t *testing.T) {
+	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, &internaltest.FakeSessions{})
+	fired := 0
+	rt.StatusSignal = func() { fired++ }
+	rec := doBody(t, server.NewLocal(rt), "POST", session.ActivityRoutePath, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", rec.Code)
+	}
+	if fired != 1 {
+		t.Errorf("status signals fired = %d, want 1", fired)
+	}
+}
+
+// CT-P3-07: a runtime whose StatusSignal was never wired still answers — the no-op default means the
+// route never calls nil.
+func TestLocalActivityDefaultSignalIsNoOp(t *testing.T) {
+	rec := doBody(t, localHandler(&internaltest.FakeSessions{}), "POST", session.ActivityRoutePath, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", rec.Code)
+	}
+}
+
+// CT-P3-08: the activity route is mounted ONLY on the localhost mux — against the surface-③ pod-IP
+// mux it is 404, like the started-session report.
+func TestLocalActivityRouteNotMountedOnSurface3(t *testing.T) {
+	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{ControlToken: authToken, HasToken: true}, &internaltest.FakeSessions{})
+	rt = readyWith(rt)
+	rec := doBody(t, server.New(rt), "POST", session.ActivityRoutePath, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("%s on surface-③ mux = %d, want 404 (not mounted)", session.ActivityRoutePath, rec.Code)
+	}
+}
+
 // --- TS-02: the bind boundary (BND-02) — the routing/handler split the bind enforces. ---
 
 // TS-02-01: /local/sessions against the 0.0.0.0 surface-③ mux (server.New) is 404 — the

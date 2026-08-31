@@ -276,13 +276,19 @@ func TestHookScriptBoundedRetryNeverBlocks(t *testing.T) {
 	}
 }
 
-// runHookScript writes the hook to a temp file and runs it under /bin/sh with the SessionStart JSON
-// on stdin, returning the script's exit error (nil on 0). sessionName is exported into the child's
-// environment only when non-empty, so the caller can drive the unset case.
+// runHookScript runs the SessionStart hook with the SessionStart JSON on stdin.
 func runHookScript(t *testing.T, reportURL, sessionName, stdin string) error {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "record_session.sh")
-	if err := os.WriteFile(path, []byte(hookScript(reportURL)), 0o755); err != nil {
+	return runScript(t, "record_session.sh", hookScript(reportURL), sessionName, stdin)
+}
+
+// runScript writes a hook script to a temp file and runs it under /bin/sh with the hook JSON on
+// stdin, returning the script's exit error (nil on 0). sessionName is exported into the child's
+// environment only when non-empty, so the caller can drive the unset case.
+func runScript(t *testing.T, name, script, sessionName, stdin string) error {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write hook: %v", err)
 	}
 	cmd := exec.Command("/bin/sh", path)
@@ -347,6 +353,112 @@ func TestHookScriptReportsWithSessionName(t *testing.T) {
 		}
 	default:
 		t.Errorf("hook did not POST a report")
+	}
+}
+
+// CT-P3-01: RenderAndInstallClaude also installs the turn-boundary hook — its own executable script
+// beside the reporter — and registers it on EVERY turn-boundary event, leaving SessionStart on the
+// reporter. This is what makes a title / lastActivityAt move reach the worker within one turn
+// boundary instead of waiting for a consumer to ask.
+func TestRenderInstallsTurnBoundaryHook(t *testing.T) {
+	home := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: t.TempDir()})
+	if err := RenderAndInstallClaude(cfg); err != nil {
+		t.Fatalf("RenderAndInstallClaude: %v", err)
+	}
+
+	activityPath := filepath.Join(home, ".claude", "kubecoder", "signal_activity.sh")
+	info, err := os.Stat(activityPath)
+	if err != nil {
+		t.Fatalf("turn-boundary hook script missing: %v", err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Errorf("turn-boundary hook not executable: %v", info.Mode().Perm())
+	}
+
+	hooks := readJSON(t, filepath.Join(home, ".claude", "settings.json"))["hooks"].(map[string]any)
+	if len(turnBoundaryHooks) == 0 {
+		t.Fatal("no turn-boundary hook events registered")
+	}
+	for _, event := range turnBoundaryHooks {
+		entry, ok := hooks[event].([]any)
+		if !ok {
+			t.Fatalf("%s not registered: %v", event, hooks[event])
+		}
+		cmd := entry[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+		if cmd["type"] != "command" || cmd["command"] != activityPath {
+			t.Errorf("%s hook = %v, want the turn-boundary script %q", event, cmd, activityPath)
+		}
+	}
+	// The reporter keeps SessionStart to itself: the two hooks are distinct scripts.
+	start := hooks["SessionStart"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if start["command"] != filepath.Join(home, ".claude", "kubecoder", "record_session.sh") {
+		t.Errorf("SessionStart command = %v, want the reporter script", start["command"])
+	}
+}
+
+// CT-P3-02: the turn-boundary hook is byte-equal to its golden — a bodyless POST to the fixed
+// loopback activity URL, guarded on the injected session name, with the reporter's bounded retry and
+// no non-zero exit (it must never block a turn).
+func TestActivityHookScriptByteEquivalent(t *testing.T) {
+	want, err := os.ReadFile(filepath.Join("testdata", "signal_activity.sh.golden"))
+	if err != nil {
+		t.Fatalf("read activity hook golden: %v", err)
+	}
+	got := activityHookScript(session.ActivityURL)
+	if got != string(want) {
+		t.Errorf("activity hook not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", got, string(want))
+	}
+	if !strings.Contains(got, session.ActivityURL) {
+		t.Errorf("activity hook must POST to %q: %q", session.ActivityURL, got)
+	}
+	if !strings.Contains(got, session.EnvVarSessionName) {
+		t.Errorf("activity hook must guard on %s: %q", session.EnvVarSessionName, got)
+	}
+	for _, want := range []string{`while [ "$i" -lt 5 ]`, "sleep 1", "exit 0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("activity hook missing the bounded-retry form %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "exit 1") {
+		t.Errorf("activity hook must never exit non-zero (it would block the turn): %q", got)
+	}
+}
+
+// CT-P3-03: the shared-home guard binds the turn-boundary hook too — an operator's own `claude`
+// inherits settings.json without a session name and must poke nothing, silently. With the name
+// exported the hook POSTs its bodyless signal.
+func TestActivityHookGuardAndPost(t *testing.T) {
+	posts := make(chan *http.Request, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts <- r
+	}))
+	defer srv.Close()
+	// Claude hands the hook its event JSON on stdin; the signal needs none of it.
+	body := `{"session_id":"abc","cwd":"/work/proj","hook_event_name":"Stop"}`
+
+	if err := runScript(t, "signal_activity.sh", activityHookScript(srv.URL), "", body); err != nil {
+		t.Errorf("hook must exit 0 with the session name unset: %v", err)
+	}
+	select {
+	case got := <-posts:
+		t.Errorf("hook must not signal without a session name; got %s %s", got.Method, got.URL.Path)
+	default:
+	}
+
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("no curl on PATH; the hook cannot run here")
+	}
+	if err := runScript(t, "signal_activity.sh", activityHookScript(srv.URL), "claude-1", body); err != nil {
+		t.Fatalf("hook with a session name: %v", err)
+	}
+	select {
+	case got := <-posts:
+		if got.Method != "POST" {
+			t.Errorf("method = %s, want POST", got.Method)
+		}
+	default:
+		t.Errorf("hook did not signal with a session name exported")
 	}
 }
 

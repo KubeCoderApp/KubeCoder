@@ -927,3 +927,116 @@ func TestCreateResolvesCwd(t *testing.T) {
 		t.Errorf("absolute cwd = %q, want /home/me (verbatim)", abs.Cwd)
 	}
 }
+
+// --- the status-changed poke (CT-P3) -----------------------------------------
+
+// pokeCounter counts the payload-less status-changed signals an engine fires through its injected
+// seam. A turn resolves on the engine's own goroutine, so reads go through count/waitFor rather than
+// a bare field read.
+type pokeCounter struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (p *pokeCounter) fire() { p.mu.Lock(); p.n++; p.mu.Unlock() }
+
+func (p *pokeCounter) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.n
+}
+
+// waitFor blocks until at least n pokes have been counted, failing the test if that never happens.
+func (p *pokeCounter) waitFor(t *testing.T, n int, what string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if p.count() >= n {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%s: pokes = %d, want %d within 2s", what, p.count(), n)
+}
+
+// pokingEngine builds a test engine with the poke counter wired into its status-signal seam.
+func pokingEngine(t *testing.T) (*Engine, *fakeSpawner, *pokeCounter) {
+	t.Helper()
+	e, sp := newTestEngine(t)
+	c := &pokeCounter{}
+	e.statusSignal = c.fire
+	return e, sp, c
+}
+
+// CT-P3-04: every change to the headless session SET pokes the controller — a create, an end and an
+// idle reap alike — so a headless session moves the wire on the same terms an interactive one does
+// (V02). A sweep that reaps nothing pokes not at all.
+func TestSessionSetChangePokes(t *testing.T) {
+	e, _, c := pokingEngine(t)
+	clk := &testClock{t: time.Unix(1_000_000, 0)}
+	e.now = clk.now
+
+	snap, err := e.Create(contracts.HeadlessCreateRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if c.count() != 1 {
+		t.Fatalf("pokes after Create = %d, want 1", c.count())
+	}
+	if err := e.End(snap.Name); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	if c.count() != 2 {
+		t.Fatalf("pokes after End = %d, want 2", c.count())
+	}
+	// Ending an unknown name changes nothing, so it pokes nothing.
+	if err := e.End("ghost"); err != nil {
+		t.Fatalf("End(unknown): %v", err)
+	}
+	if c.count() != 2 {
+		t.Fatalf("pokes after a no-op End = %d, want 2", c.count())
+	}
+
+	if _, err := e.Create(contracts.HeadlessCreateRequest{}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	e.ReapIdle() // nothing idle yet
+	if c.count() != 3 {
+		t.Fatalf("pokes after a sweep that reaped nothing = %d, want 3", c.count())
+	}
+	clk.advance(61 * time.Minute)
+	e.ReapIdle()
+	if c.count() != 4 {
+		t.Fatalf("pokes after an idle reap = %d, want 4", c.count())
+	}
+}
+
+// CT-P3-05: a resolved turn pokes exactly ONCE — the turn boundary that moves the session's title and
+// lastActivityAt (V04) — and the streamed chunks that got it there poke not at all (a poke per chunk
+// would be a storm).
+func TestResolvedTurnPokesOncePerTurnNotPerChunk(t *testing.T) {
+	e, sp, c := pokingEngine(t)
+	snap, err := e.Create(contracts.HeadlessCreateRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	runOneTurn(t, e, sp, snap.Name, "sess-1", "ok")
+	c.waitFor(t, 2, "resolved turn")
+
+	// The turn really did stream chunks through appendLog (init + result lines), so "one poke" is a
+	// per-turn poke and not a missing one.
+	ch, err := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	if err != nil {
+		t.Fatalf("StreamResponse: %v", err)
+	}
+	logs, res, _ := collect(t, ch)
+	if len(logs) < 2 {
+		t.Fatalf("turn produced %d log chunks, want ≥2", len(logs))
+	}
+	if res == nil || res.Turn != 1 {
+		t.Fatalf("terminal result = %+v, want turn 1", res)
+	}
+	if c.count() != 2 {
+		t.Fatalf("pokes for create + one turn = %d, want 2 (one per turn, none per chunk)", c.count())
+	}
+}

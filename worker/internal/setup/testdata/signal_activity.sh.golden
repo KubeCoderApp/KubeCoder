@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+[ -n "${KUBECODER_SESSION_NAME:-}" ] || exit 0
+i=0
+while [ "$i" -lt 5 ]; do
+  if curl -fsS -X POST "http://127.0.0.1:44556/local/sessions/activity"; then
+    exit 0
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+echo "could not signal session activity to worker" >&2
+exit 0
