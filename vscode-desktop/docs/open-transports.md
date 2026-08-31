@@ -13,6 +13,12 @@ time is the expectation — so the layout is not optimised around it.
 
 A pair is present iff **all** of these hold, and its absence is silent:
 
+- the environment's `status` is **`running`**, which is the whole of the status gate and takes both
+  pairs off together. It puts the open buttons on the same footing as create-session and the Samba
+  folder beside them (D232). It is not a claim that every other status is a row without a pod — an
+  errored environment may still have one up, which is what the slot's Kill is for
+  ([row-actions.md](row-actions.md)) — it is that `running` is the only status this extension offers
+  to open a window on.
 - the deployment **composes** that transport. `capabilities.sshd.enabled` and
   `capabilities.codeTunnel.enabled` mirror the controller's own config, so they are identical on
   every environment in a snapshot: a pair appears and disappears **fleet-wide**, never per row.
@@ -21,8 +27,8 @@ A pair is present iff **all** of these hold, and its absence is silent:
   render so an unset one is on. An untouched install therefore shows exactly what is configured.
   An edit fires a configuration-change event that re-renders the tree, since nothing on the stream
   announces one.
-- and, **for the arrow only**, this window is not already attached to that environment over that
-  same transport.
+- and this window is not already attached to that environment over that same transport, which takes
+  the **whole pair** — arrow and new-window button both.
 
 **Transport liveness gates nothing here.** `sshd.state` and `codeTunnel.state` are what the buttons
 *act on*: a down sshd gives a press that says so, and a tunnel that is not `active` gives a press
@@ -103,9 +109,9 @@ workspace is shared across the window's two extension hosts.
 - **No folder open, or an authority matching no environment, means not attached.** That is the right
   answer, not a fallback.
 
-**One resolution, computed once and shared.** The marker, the arrow drop and the session attach all
-read the same answer, through one accessor that maps an env-id to the transport this window is
-attached to it over.
+**One resolution, computed once and shared.** The marker, the open pair the attached row drops and
+the session attach all read the same answer, through one accessor that maps an env-id to the
+transport this window is attached to it over.
 
 ## The marker
 
@@ -114,6 +120,8 @@ A `FileDecorationProvider` returns a `●` badge and `charts.blue` for the one r
 mechanism git tints Explorer rows with, so it reads as native. Settling the attachment re-decorates
 that row and re-renders the tree, once.
 
-On that row, **only the arrow for the transport this window is actually attached over** comes off:
-opening the folder it already holds is a no-op. The other transport's arrow re-opens on a different
-authority and is not one, so it stays.
+On that row, the **whole pair for the transport this window is actually attached over** comes off:
+the arrow would open the folder the window already holds, and the new-window button asks the host
+for that same folder again — neither reaches anything this window does not have. The other
+transport's pair reaches the same environment on a different authority, which is neither, so it
+stays.

@@ -93,5 +93,8 @@ window and the new-window half in a new one; the session attach crosses the two 
 attaches the tmux session; and HTTPS to `kubecoder.home` needs no certificate work.
 
 **Still unattested**: the tunnel start flow and its device-login prompt, that an install
-self-updates and prompts to reload, and Linux — every platform branch has run on Windows only. The
-Samba open was exercised on Windows and fails there (Triage #751).
+self-updates and prompts to reload, that the Windows Samba open reaches Explorer's *Enter network
+credentials* prompt against a share the machine has not authenticated to, and Linux — every
+platform branch has run on Windows only. The suite does reach both Samba branches on a Linux host
+— the platform read and the process launch both cross the harness — which settles which launcher
+runs with which path, and nothing about what that launcher then draws.

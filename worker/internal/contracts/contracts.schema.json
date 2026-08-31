@@ -417,7 +417,7 @@
     },
     "SessionCwdsResponse": {
       "additionalProperties": false,
-      "description": "The launch-cwd candidates plus the env's configured folder \u2014 ``/work``-relative (D087).\n\nEach ``cwds`` entry is a candidate launch directory in the D087 display form (e.g.\n``DesignAssistant``, ``DesignAssistant/docs``). ``configured_cwd`` is the folder a **cwd-less**\nstart lands in \u2014 the worker's own ``config.LaunchCwd()`` \u2014 rendered through that same display\nrule, so a consumer compares it against ``cwds`` as a plain string and offers it beside them.\nOne response answers both the render and the compare. Returned by the worker's surface-\u2462 +\nlocalhost candidate endpoints and proxied by the controller on surface \u2460.",
+      "description": "The launch-cwd candidates plus the env's configured folder \u2014 ``/work``-relative (D087).\n\nEach ``cwds`` entry is a candidate launch directory in the D087 display form (e.g.\n``DesignAssistant``, ``DesignAssistant/docs``). ``configured_cwd`` is the cwd a **cwd-less**\nstart resolves to \u2014 the worker's own ``config.LaunchCwd()`` \u2014 rendered through that same display\nrule, so a consumer compares it against ``cwds`` as a plain string and offers it beside them.\nOne response answers both the render and the compare. Returned by the worker's surface-\u2462 +\nlocalhost candidate endpoints and proxied by the controller on surface \u2460.",
       "properties": {
         "configuredCwd": {
           "title": "Configuredcwd",

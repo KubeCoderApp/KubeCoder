@@ -87,9 +87,9 @@ A running environment carrying a warning takes the warning icon, so a row never 
 its hover reports a problem.
 
 The row of the environment **this window is attached to** carries a coloured dot beside its name,
-and loses its *open in this window* arrow for the transport it is attached over — that would open
-the folder this window already has. The other transport's arrow stays, because it reaches the same
-environment a different way.
+and loses **both** open buttons for the transport it is attached over — this window already has that
+folder open, and neither button takes you anywhere new. The other transport's two buttons stay,
+because they reach the same environment a different way.
 
 ### The buttons on a row
 
@@ -110,12 +110,24 @@ is their only route to those four verbs.
 Kill, Restart, Reset and Delete each ask first, in a dialog naming what that verb costs. Start,
 Stop, Retry and Rename do not.
 
-The right-click menu offers its four verbs whatever the status is. Where one cannot run yet,
-pressing it tells you so rather than the button being missing.
+**The menu shows only the verbs the status allows** — the same four, at the same statuses, that the
+environment's Telegram card offers:
 
-**The two open pairs appear only where your deployment has that transport**, and they appear on
-every environment or on none — SSH and the tunnel are both deployment-wide switches. Where a
-transport is configured but not up, the button is still there and pressing it says what is wrong.
+| Verb | Where it appears |
+| --- | --- |
+| **Restart** | a running environment |
+| **Reset** | a stopped one |
+| **Delete** | every status except *stopping* |
+| **Rename** | every status except *deleting* |
+
+So the menu is often short: a *deleting* environment offers Delete alone, a *stopping* one Rename
+alone. A verb you cannot see is one that would have been refused.
+
+**The two open buttons of a pair come and go together, and only on a running environment.** Stop an
+environment and both pairs disappear from its row, along with Create Session and Open Files over
+SMB. A pair also needs your deployment to have that transport at all — SSH and the tunnel are both
+deployment-wide switches, so a pair is on every environment or on none. Where a transport is
+configured but not up, its buttons are still there and pressing one says what is wrong.
 
 The tunnel buttons do more than open: where the environment's tunnel is not running, pressing one
 starts it and waits, then opens. The first time ever, that means the
@@ -133,8 +145,10 @@ last did anything.
   for a running interactive session **of the environment this window is attached to** — attaching a
   session means opening a terminal in its pod, and only an attached window has one.
 - **Stop** ends the session, after asking.
-- The **Create Session** button on the environment row above starts one, offering the environment's
-  own folders to start it in.
+- The **Create Session** button on the environment row above starts one. It asks which folder to
+  launch in, listing the environment's project folders and — first, when it is not already one of
+  them — the folder the environment is configured to start in. An environment with no project
+  folders at all is not asked: the session starts in its configured folder.
 
 The list refreshes itself while the row is open, so a session you started from Telegram or from a
 shell shows up within about fifteen seconds. Starting or stopping one from this panel updates it at
@@ -205,8 +219,9 @@ planned. Use a second VS Code window with a different setting scope if you need 
 - **The status bar sits on *Connecting to KubeCoder…***. The controller is not answering at the URL
   in `kubecoderDesktop.controllerUrl`. Check you are on the network that can reach it, and that the
   URL is right for [the instance](instances.md) you meant.
-- **A row is there but its buttons are not.** Every button is offered exactly where it is accepted;
-  a transport's buttons are absent when the deployment does not have it, and the create-session
-  button only appears on a running environment.
+- **A row is there but its buttons are not.** Every button is offered exactly where it is accepted.
+  A transport's buttons are absent when the deployment does not have it; the open pairs, Create
+  Session and Open Files over SMB all need a running environment; and the right-click menu carries
+  only the verbs that environment's status allows.
 - **A session row has no attach arrow.** It attaches only sessions of the environment this window is
   attached to, and only running interactive ones.

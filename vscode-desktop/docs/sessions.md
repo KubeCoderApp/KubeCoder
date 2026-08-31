@@ -69,11 +69,23 @@ what clears a stopped row too. A `not-found` is silence, as the environment dele
 other refusal is relayed, including the `409` a stopped environment answers — which is what stands
 in for a re-check on that verb.
 
-**Create** reads the launch-folder candidates first; a refused read reports and starts nothing,
-since both routes share one gate. Zero candidates skip the picker and start with no folder at all.
-Candidates render **verbatim** — the route already answers the `/work`-relative display form, so
-the picker shows no `/work/` prefix — and the environment's own configured folder is the **last**
-entry, which writes no request body at all: that is the contract's own folder-less start.
+**Create** reads the launch folders first; a refused read reports and starts nothing, since both
+routes share one gate. **Zero candidates skip the picker** and start with no folder at all — that
+test reads `cwds`, not the rows the picker would draw.
+
+The one cwds read answers both halves of the list, so the picker costs one call
+(`api/controller-api.md`, `GET /environments/{envId}/sessions/cwds`):
+
+- the **candidates**, in the order the controller listed them (config-ordered, primary first — the
+  only order that surface states);
+- the environment's **configured launch folder** (`configuredCwd`, the folder a body-less start
+  resolves to), **prepended** where the candidate list does not already hold it, and nowhere at all
+  where it does.
+
+Every row is a real path and every pick posts one. Rows render **verbatim**: the route answers the
+`/work`-relative display form the session rows already render (D087) and `configuredCwd` arrives in
+that same form, so nothing here re-renders or prefixes one and the no-duplicate compare is a plain
+string match within one response.
 
 Both verbs forget the environment's session list when the call lands, refused or not.
 

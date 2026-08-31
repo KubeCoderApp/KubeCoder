@@ -152,7 +152,8 @@ the root [`docs/`](../../docs/index.md).
 - [sessions/launch-cwd-discovery.md](sessions/launch-cwd-discovery.md) — discovering tracked-`CLAUDE.md`
   launch-cwd candidates across the configured repos *and* every other git repo under the work root,
   the case-insensitive natural-numeric order the discovered half takes, the HEAD-keyed per-folder
-  cache, and the two endpoints (D104).
+  cache, the env's configured launch folder served beside the candidates, and the two endpoints
+  (D104).
 
 ## Capabilities (`capabilities/`)
 

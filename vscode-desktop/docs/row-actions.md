@@ -47,6 +47,17 @@ row's right-click menu is their only route; there is no button to place.
 The two open pairs are [open-transports.md](open-transports.md); create-session is
 [sessions.md](sessions.md).
 
+## Status decides what the row offers (D232)
+
+**A verb the environment's status cannot take is absent from the row, not offered and refused after
+the press.** Every conditional verb carries a status gate: the lifecycle slot below; create-session
+and the Samba folder on `running` alone; both open pairs on `running` alone
+([open-transports.md](open-transports.md)); and the four context-menu verbs one gate each.
+
+For those four the gate is the **bot's own**, verb for verb, so the fleet's two surfaces offer the
+same verb at the same status. The alternative — each surface reading for itself which calls the
+controller happens to answer `409` to — is two readings of one rule, and they drift.
+
 ## The lifecycle slot
 
 One slot following the environment's `status`, carrying one button in every state but `error`:
@@ -69,10 +80,8 @@ Two rules bind that table rather than sitting inside it:
 
 ## The context menu is gated, verb for verb as the bot is
 
-Restart, Reset, Delete and Rename each ride a token of their own, so a verb the environment cannot
-take is off the menu rather than offered and refused after the press. The gate is the bot's own
-env-detail keyboards ([button-rows.md](../../bot/docs/ux/button-rows.md)) — parity with the bot is
-the rule, not a re-reading of which calls the controller happens to answer `409` to:
+Restart, Reset, Delete and Rename each ride a token of their own. The gate is the bot's own
+env-detail keyboards ([button-rows.md](../../bot/docs/ux/button-rows.md)):
 
 | Verb | Offered on | Why |
 | --- | --- | --- |
@@ -117,14 +126,27 @@ The folder button is on a row under three gates, the same three the bot's card r
 line: the deployment composes the Samba sidecar, the environment is `running`, and its DNS name is
 populated.
 
-The share is fixed at `/work` and the URI carries no username — the share is authenticated and the
-client prompts for the account, so baking one in only makes the path wrong for everyone else. The
-form follows the platform, handed to the host's external opener:
+The share is fixed at `/work` and carries no username — the share is authenticated and the client
+prompts for the account, so baking one in only makes the path wrong for everyone else. The route
+follows the platform, and the two are not the same kind of thing:
 
-| Platform | URI |
+| Platform | How it opens |
 | --- | --- |
-| Windows | `file://<dnsName>/work` — which *is* `\\<dnsName>\work` |
-| everything else | `smb://<dnsName>/work` — gvfs's and KIO's scheme, through the desktop's URL handler |
+| Windows | `explorer.exe` **spawned** with the UNC path `\\<dnsName>\work` as its one argument |
+| everything else | `smb://<dnsName>/work` handed to the desktop's URL handler — gvfs's and KIO's scheme |
+
+**Windows does not go through the host's external opener.** That call lands in Electron's bare
+`ShellExecuteW`, which binds the share non-interactively: against a share the machine has not
+authenticated to it fails with `0x2` and can never raise Explorer's *Enter network credentials*
+prompt, because that prompt is Explorer's own network-connect UI. Spawning Explorer as its own
+process is the interactive route. gvfs and KIO do prompt off the `smb:` URL, so Linux keeps the
+opener.
+
+The two routes report failure differently, because only one of them has a verdict to read.
+`explorer.exe` **exits 1 on a share it opened**, so its exit code says nothing and none is read:
+only the spawn's `error` event — a launch that never happened — reports. The URL handler answers a
+boolean, and a false one reports. What either file manager then draws is host behaviour the suite
+cannot reach ([testing.md](testing.md)).
 
 ## Creating an environment
 

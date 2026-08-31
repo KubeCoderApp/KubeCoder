@@ -36,7 +36,7 @@ the same fixture. Add a route there, not only here.
 | `GET /sessions/headless/{name}/response` | bearer | the **response SSE stream** (`waitMs`/`offset`); see below |
 | `GET /sessions/headless/{name}/log` | bearer | condensed-log `head`/`tail` (condensed lines only) |
 | `POST /sessions/headless/{name}/interrupt` | bearer | interrupt the in-flight turn → **204 no body** |
-| `GET /sessions/cwds` | bearer | the launch-cwd candidate list (proxied by the controller on surface ①) |
+| `GET /sessions/cwds` | bearer | the launch-cwd candidates **and** the env's configured launch folder (proxied by the controller on surface ①) |
 | `GET /projects` | bearer | the **env-wide** project list (fan-out over the env's repos); see below |
 | `POST /projects/{verb}` | bearer | run `kc project <verb>` across the env's repos; `404` unknown verb/component, `500` malformed manifest |
 | `POST /env-name` | bearer | the live-rename push: rewrite/remove the per-pod env-name file (204) |

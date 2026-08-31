@@ -71,7 +71,7 @@ interactive and headless sessions share the list, status and end operations.
 | Route | What it does | Auth | Answer |
 | --- | --- | --- | --- |
 | `GET /environments/{envId}/sessions` | list the env's sessions | operator | `200` |
-| `GET /environments/{envId}/sessions/cwds` | the launch-cwd candidates | operator | `200` |
+| `GET /environments/{envId}/sessions/cwds` | the launch-cwd candidates + the env's configured launch folder | operator | `200` |
 | `POST /environments/{envId}/sessions` | start an interactive session at an optional `cwd` (D104) | operator | `200` `SessionOpResult` |
 | `GET /environments/{envId}/sessions/{name}` | unified status snapshot; optional `waitMs` wake-on-idle | operator | `200` `StatusSnapshot` |
 | `DELETE /environments/{envId}/sessions/{name}` | end it | operator | `204` |

@@ -46,8 +46,9 @@ present, so a bodyless op stays byte-for-byte the wire the worker's no-body path
 
 ## Sessions
 
-The session proxy mirrors the worker's session ops one-for-one, including the launch-cwd candidate
-list (`GET /sessions/cwds`) and session start. Start carries the operator's chosen launch `cwd` as a
+The session proxy mirrors the worker's session ops one-for-one, including the launch-cwd read
+(`GET /sessions/cwds`, the candidates and the env's configured launch folder, forwarded unchanged)
+and session start. Start carries the operator's chosen launch `cwd` as a
 pure passthrough (D104): a chosen cwd rides as a `{"cwd": …}` body, otherwise the call sends no body
 at all. The controller does no cwd validation or normalisation — resolution is the worker's single
 rule (D091). The tunnel proxy is the same shape; the `url` the worker reports is rewritten into the

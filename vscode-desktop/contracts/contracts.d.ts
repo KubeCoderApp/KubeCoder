@@ -306,8 +306,8 @@ export interface ServiceStatus {
  * The launch-cwd candidates plus the env's configured folder — ``/work``-relative (D087).
  *
  * Each ``cwds`` entry is a candidate launch directory in the D087 display form (e.g.
- * ``DesignAssistant``, ``DesignAssistant/docs``). ``configured_cwd`` is the folder a **cwd-less**
- * start lands in — the worker's own ``config.LaunchCwd()`` — rendered through that same display
+ * ``DesignAssistant``, ``DesignAssistant/docs``). ``configured_cwd`` is the cwd a **cwd-less**
+ * start resolves to — the worker's own ``config.LaunchCwd()`` — rendered through that same display
  * rule, so a consumer compares it against ``cwds`` as a plain string and offers it beside them.
  * One response answers both the render and the compare. Returned by the worker's surface-③ +
  * localhost candidate endpoints and proxied by the controller on surface ①.
