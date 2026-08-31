@@ -16,7 +16,9 @@ by holding **separate stashes**, one each, so a row ref naming its screen
 (:func:`kubecoder_bot.render.parse_session_row_ref`) is what picks the list an index runs into.
 
 The ``/create`` repo picker and the clients screen have no env to scope a token by and key their own
-stashes by a per-render generation token instead; they reuse :func:`stash_get` and own their keys.
+stashes by a per-render generation token instead. The picker reuses :func:`stash_get` under its own
+key; the clients screen keeps a single-generation dict and hand-rolls its lookup, so it shares this
+module's addressing rule but none of its code.
 The whole addressing rule is ``docs/runtime/callback-data.md``.
 """
 

@@ -43,9 +43,10 @@ func New(rt *runtime.Runtime) http.Handler {
 	// `sessions` is the whole Claude Code session set, both kinds, from the SAME cross-kind merge
 	// GET /sessions serves (rt.Drive.List) and in ③'s order — by name, never the localhost list's
 	// recency order — so the controller learns the set from the pull it already makes per northbound
-	// poke. It is derived per pull off both producers' locks, and nothing is stored. A session-less
-	// worker sends no `sessions` key at all (`omitempty`), the same absence-is-the-empty-list rule
-	// GET /sessions states.
+	// poke. Nothing is stored: the set is derived per pull, each half's snapshot read under its own
+	// producer's lock like every other caller of that merge, and it is the title / last-activity
+	// enrichment that runs off both locks (WK-08). A session-less worker sends no `sessions` key at
+	// all (`omitempty`), the same absence-is-the-empty-list rule GET /sessions states.
 	mux.HandleFunc("GET /status", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
 		setup, final := rt.SetupSnapshot()
 		writeJSON(w, http.StatusOK, contracts.WorkerStatus{

@@ -385,19 +385,20 @@ class MetadataStore:
     snapshot of the record. The tmp+rename write makes each *write* atomic; it does NOT serialise
     the *pair*, so two mutators that interleave lose an update: an ``append_issue`` from a bring-up
     pool thread that read before a concurrent ``set_op(stop)`` landed writes the old op straight
-    back, and the env then never derives ``stopped``. Four threads mutate this store — the API
+    back, and the env then never derives ``stopped``. Six threads mutate this store — the API
     thread (``set_op`` / ``clear_issues`` / ``set_name``), the bring-up pool threads
     (``append_issue`` / ``clear_issues`` / ``clear_error_issues``), the stuck-env thread
-    (``append_issue``) and the watch thread (the pod-alive marker and the last-Ready restart
-    watermark) — so each read-modify-write is held under the env's own lock and is one indivisible
-    unit against that record. The lock is **per env** (an ``EnvGate``-style registry: the registry
-    lock guards only find-or-create, never the work), so one env's file IO never serialises
-    another's, and it is held across the store's own file IO and nothing else — never a k8s call
-    and never a reconcile (the §6.6 lock-ordering rule, ``env_gate.py``). The one thing that DOES
-    run under it besides that IO is the quarantine's announcement (:meth:`_quarantine`): every
-    mutator takes its read *inside* its own hold, so a repair reached from there announces with the
-    env lock still held. That stays acyclic because the listener reconciles nothing and takes no
-    reconciler lock.
+    (``append_issue``), the watch thread (the pod-alive marker and the last-Ready restart
+    watermark), the notification subscriber's worker thread and the ``session-linger`` thread (both
+    ``set_sessions``, slice 189) — so each read-modify-write is held under the env's own lock and is
+    one indivisible unit against that record. The lock is **per env** (an ``EnvGate``-style
+    registry: the registry lock guards only find-or-create, never the work), so one env's file IO
+    never serialises another's, and it is held across the store's own file IO and nothing else —
+    never a k8s call and never a reconcile (the §6.6 lock-ordering rule, ``env_gate.py``). The one
+    thing that DOES run under it besides that IO is the quarantine's announcement
+    (:meth:`_quarantine`): every mutator takes its read *inside* its own hold, so a repair reached
+    from there announces with the env lock still held. That stays acyclic because the listener
+    reconciles nothing and takes no reconciler lock.
 
     The one thing that may be *read* under it is a **leaf** in-memory query — one that takes no
     further lock and does no IO. The departure detector re-checks the gate's ``job_epoch`` inside
@@ -755,8 +756,9 @@ class MetadataStore:
         clears the field — ``set_op`` deliberately does not — so the list lingers past a shutdown.
 
         Under the env lock like every other mutator: this is a read-modify-write, and it runs on
-        the notification subscriber's worker thread beside ``set_op``/``append_issue`` from the API
-        and bring-up threads."""
+        two threads — the notification subscriber's worker thread (the membership write) and the
+        ``session-linger`` thread (the dirty flush) — beside ``set_op``/``append_issue`` from the
+        API and bring-up threads."""
         with self.locked(env_id):
             meta = self.read(env_id)
             if meta is None:

@@ -118,5 +118,8 @@ class WorkerStatus(CamelModel):
     setup_final: bool
     # the env's WHOLE Claude Code session set, both kinds, as the same `SessionView` the session
     # list serves. Distinct from `claude_code.session_state`, which reports the boot `claude`
-    # session's own liveness and nothing about the rest. A worker with no sessions reports `[]`.
+    # session's own liveness and nothing about the rest. A worker with no sessions sends no
+    # `sessions` key at all — surface ③ drops the empty list (`omitempty`), the same
+    # absence-is-the-empty-list rule `GET /sessions` states, and the absent key reads back
+    # here as `[]`.
     sessions: list[SessionView] = Field(default_factory=list)

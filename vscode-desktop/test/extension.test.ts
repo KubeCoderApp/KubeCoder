@@ -1177,7 +1177,8 @@ test('an environment opens on its sessions, and only while it holds some', async
 // mute is a `FileDecorationProvider` colour over a synthetic `resourceUri`, which is the one
 // mechanism that reaches a row's LABEL — the same one the attached-environment marker uses, told
 // apart from it by its scheme. Everything else about the row is what it always was: the worker's
-// title, the `/work`-relative folder, the state's own icon tint, and both verbs.
+// title, the `/work`-relative folder, the state's own icon tint, and its stop verb (a headless
+// row never carries the attach token, and this window is attached to nothing).
 test('the headless rows follow the interactive ones, muted', async () => {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },

@@ -366,8 +366,11 @@ class FleetStreamHub:
                     missed = [entry for entry in self._log if entry[0] > sub.cursor]
                 for env_id, env in drained.items():
                     yield _state_frame(env) if env is not None else _gone_frame(env_id)
-                # After the state channel's: an env a client is meeting for the first time is one it
-                # has the projection for by the time its session set arrives.
+                # After the state channel's, so a projection this pass carries precedes the session
+                # set that goes with it. It is a within-drain order and nothing more: the connect
+                # seed fills the session slots while the state channel opens with nothing, so a
+                # fresh subscriber's first session frames name envs no `state` frame has described
+                # — its own `GET /environments` is what describes them.
                 for env_id, sessions in session_sets.items():
                     yield _sessions_frame(env_id, sessions)
                 for request in announced.values():
