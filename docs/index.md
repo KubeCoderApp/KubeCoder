@@ -103,8 +103,8 @@ Code and product conventions:
   root + shared-PID exposure the LAN-narrow mitigates.
 - [platform/ssh-transport.md](platform/ssh-transport.md) — the in-pod sshd as a whole: the
   one deployment-wide switch, port 22 on the env's own Service and the port-less-env consequence it
-  shares with samba, and what an SSH login is — the env's own user — with the three things that
-  bound it.
+  shares with samba, what an SSH login is — the env's own user — with the three things that bound
+  it, and what host authenticity costs when the certificate is missing versus when it has lapsed.
 - [platform/image-builder.md](platform/image-builder.md) — the per-env kaniko build sidecar (D199):
   the chart block plus the manifest `imageBuilder` key that both have to be set, the warning an env
   carries when it asked and the deployment cannot provide, why the builder mounts nothing of the

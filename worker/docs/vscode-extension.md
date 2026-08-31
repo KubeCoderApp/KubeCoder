@@ -1,7 +1,7 @@
 # Shipping and installing the VS Code extension
 
-The worker ships KubeCoder's VS Code extension and installs it into every VS Code server an operator
-can attach to the pod, so that window can see the environment and reach its verbs (D095) — most
+The worker ships KubeCoder's VS Code extension and installs it into the VS Code server an operator
+attaches to the pod, so that window can see the environment and reach its verbs (D095) — most
 visibly, the already-restored Claude sessions coming back as terminal panels. This page is the
 worker's side of the feature: packaging, delivery, resolution and the two installs. What the
 extension then does is the [vscode-extension](../../vscode-extension/docs/index.md) subproject's.
@@ -40,28 +40,41 @@ such hook — `remote.SSH.defaultExtensions` takes marketplace ids only. The two
 `~/.vscode-cli-servers`), so the globs below can never select one. What is *not* disjoint is where
 an installed extension ends up — `~/.vscode-server/extensions/` is one shared per-home directory
 every server under that home reads, so a tunnel window's copy and a Remote-SSH window's copy are the
-same files. So `vscodeext.Installer` polls instead: every 30s it globs both Remote server layouts
-(`cli/servers/*/server/bin/code-server` and the legacy `bin/*/bin/code-server`) under
-`~/.vscode-server` and runs each server's own `code-server --install-extension <vsix> --force`. It
-makes one pass immediately, so a pod that comes back to a server the home tier kept does not wait
-out an interval, and it runs off the readiness path — an env is Ready whether or not a window ever
-connects ([startup-and-lifecycle.md](startup-and-lifecycle.md)). An absent vsix makes it return at
-once.
+same files. So `vscodeext.Installer` waits instead: every 30s (`InstallInterval`) it globs both
+Remote server layouts (`cli/servers/*/server/bin/code-server` and the legacy `bin/*/bin/code-server`)
+under `~/.vscode-server` until one matches, runs that server's own `code-server --install-extension
+<vsix> --force`, and returns. It globs once before its first tick, so a pod that comes back to a
+server the home tier kept does not wait out an interval; it runs off the readiness path — an env is
+Ready whether or not a window ever connects ([startup-and-lifecycle.md](startup-and-lifecycle.md)).
+An absent vsix makes it return at once. The operator installs nothing either way.
 
-**What "already installed" means here is the vsix's own sha256**, recorded in a
-`.kubecoder-extension` stamp inside each server's directory. The worker cannot read the version
-inside the package — the resolver yields a path and a presence bool, and the version is baked in at
-package time — so the file's content stands in for it. No stamp ⇒ install; a deploy shipping a
-different vsix ⇒ digest mismatch ⇒ reinstall with `--force`; every other pass is one file read. The
-stamp rides the tree it describes, so a removed server forgets by itself, and a failed install
-writes none, so the next pass retries it — which is also what covers a server whose tree is still
-being unpacked. The stamp is **derived state, not a fact about the extensions dir**: it records
-that this worker installed this vsix for this server, and it says nothing about whether the shared
-extensions dir still holds the result.
+**The extension is installed once per pod, and an environment restart is how it is reinstated.**
+One install serves the whole home: `--install-extension` unpacks into that shared `extensions/`
+directory, which every server under the home reads — including one a later VS Code
+update brings down, whose own `code-server` resolves the same directory with no `--extensions-dir`
+of its own. So there is nothing for a second install to do, and the installer keeps **no state at
+all** across pods: no stamp file, no vsix digest, nothing to consult. The alternative was a standing
+per-tick check that the extension is still in the extensions dir, healing an operator's uninstall
+within 30s. It was rejected: `.vscode-server` sits on the per-env persistent overlay
+([home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md)), so anything the
+installer wrote to remember its work would survive a restart and make restart-to-recover impossible —
+and a restart is an acceptable price for the rarer fault. An extension that leaves the extensions
+dir therefore comes back when the environment is next restarted, not on its own.
 
-The operator installs nothing either way. Over SSH the install lands within 30s of the server
-appearing, which is mid-connect, so the first window onto a brand-new server is the one that may
-need a reload before the panels are there.
+The attempt is spent **once, success or not**: a failed install is logged and not retried inside the
+pod. Two rules decide which server it is spent on, and both read the tree's own directory name —
+what `serverLayouts` carries a `depth` for.
+
+- **A `<name>.staging` tree is never the target.** That suffix marks a server tree the VS Code CLI
+  is still unpacking, so it is a download in flight; under one attempt per pod it must not be the
+  tree that attempt goes to. Nothing here says such a tree could not install — a home tier holding
+  nothing but staging trees simply means the installer keeps waiting for a real one.
+- **The newest tree wins, where the CLI says which that is.** `cli/servers/lru.json` is the CLI's
+  own recency index, a JSON array of tree names most-recent-first, and the first of its names present
+  among the globbed trees is the one installed through. It is an undocumented CLI internal that can
+  change shape without notice, so it is a **preference and never a gate**: absent, unreadable,
+  unparseable, or naming none of the trees on disk, the pod still spends its attempt, on glob order.
+  The legacy `bin/<commit>/` layout carries no such file and never did.
 
 ## What it runs of the worker's
 

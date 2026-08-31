@@ -88,7 +88,7 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | a manifest asking for an image builder (`imageBuilder: true`) on a deployment that carries no image-builder configuration ([image-builder.md](../../../docs/platform/image-builder.md)) | `warning` | any status |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
 | an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
-| the [SSH transport](../../../docs/platform/ssh-transport.md) degraded — one of three, below | `warning` | a worker-status entry, plus a grace for two of them |
+| the [SSH transport](../../../docs/platform/ssh-transport.md) degraded — one of four, below | `warning` | a worker-status entry, plus a grace for two of them |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
 
 The two `running`-gated entries are gated because their prose asserts it — an env still provisioning
@@ -133,22 +133,36 @@ as the `kaniko` client's refusal, which names no cause and points at `kc status`
 the broken-manifest warning above: reading the key off requires a parsed manifest, and an invalid
 one projects as no manifest at all — as does a recovery env's, whose file is not read.
 
-**The SSH-transport entry is one of three, chosen from disjoint worker states**, so at most one
-derives and they cannot coincide. `failed` and `starting` are deliberately **one** entry — the
-transport is not accepting connections — because the worker's supervisor alternates them for the
-whole of a restart backoff, and an entry keyed on `failed` alone would appear and clear on every
-pass of that loop ([the sshd capability](../../../worker/docs/capabilities/sshd.md)).
-`awaiting-identity` gets its own, because the fix there is the controller's and not the
-environment's. A `running` transport with no `certificateNotAfter` warns only where a `stepCa` is
-configured, since a bare host key is a working sshd and costs an unknown-host prompt, not access.
-None of the three is an `error`: the transport is a second way in, it gates no readiness and no
-lifecycle, and the environment runs its workload without it. Like the setup entry above, all three
+**The SSH-transport entry is one of four, chosen from worker states that cannot coincide**, so at
+most one derives. `failed` and `starting` are deliberately **one** entry — the transport is not
+accepting connections — because the worker's supervisor alternates them for the whole of a restart
+backoff, and an entry keyed on `failed` alone would appear and clear on every pass of that loop
+([the sshd capability](../../../worker/docs/capabilities/sshd.md)). `awaiting-identity` gets its
+own, because the fix there is the controller's and not the environment's.
+
+`running` carries the other two, and both are keyed on a configured `stepCa` — a bare host key is a
+working sshd where none was asked for. They split the certificate's two bad states, and split
+exclusively, so the at-most-one property survives:
+
+- **no `certificateNotAfter` at all** — the env is on a bare key, which costs an unknown-host prompt
+  and not access, so the entry says connections still work.
+- **a `certificateNotAfter` under 24h away, an expiry already past included** — that text stops
+  being true, so this state gets its own title and detail rather than a reword. Renewal fires at 48h
+  remaining and re-runs every minute ([ssh-host-identity.md](ssh-host-identity.md)), so a healthy env
+  never reaches the threshold: an env that does has had the certificate's whole last day of life as
+  a renewal window and nothing came out of it.
+  The entry is what the operator gets instead of silence: an `@cert-authority` client refuses an
+  expired host certificate outright, where a bare key would only have prompted.
+
+None of the four is an `error`: the transport is a second way in, it gates no readiness and no
+lifecycle, and the environment runs its workload without it. Like the setup entry above, all four
 ride the worker-status entry and take no `running` gate — so none of their prose claims a status.
 
 The two pod-start states carry a **2-minute grace anchored on the pod's `started_at`**, which every
-healthy env passes through on the way up. That is the one age condition on this channel, and it
-conditions whether an entry derives rather than appearing *inside* one — the prose still carries no
-per-read-varying value, so the change gate (D166,
+healthy env passes through on the way up. It and the certificate's 24h threshold are the only two
+conditions on this channel that read the clock, and both condition whether an entry derives rather
+than appearing *inside* one — the prose still carries no per-read-varying value, so the change gate
+(D166,
 [../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)) stays quiet across repeat reads. A fault that
 appears hours later is reported on the first pass that sees it. A worker reporting `disabled` under
 an enabled deployment — a pod composed before the switch was turned on — is quiet on purpose: the

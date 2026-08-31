@@ -63,9 +63,8 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
 
 ## Once you are attached
 
-- The **session-restore extension** is installed automatically into whichever VS Code server you
-  attach to — the tunnel's, or the one a [Remote-SSH](ssh.md) window brings up — and reopens a
-  terminal panel per live Claude session, attached — see
+- The **session-restore extension** is put there for you, in a tunnel window and in a
+  [Remote-SSH](ssh.md) one alike, and reopens a terminal panel per live Claude session, attached — see
   [what VS Code restores](sessions.md#what-vs-code-restores). You install nothing either way.
   It is not the same thing as [the desktop extension](../using/vscode-desktop.md), which you do
   install yourself and which holds the whole fleet rather than this one environment; both can run

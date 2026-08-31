@@ -862,9 +862,14 @@ block is exactly `enabled: false` and no environment gets one.
   environment. The provisioner **password** is not a key here — it reaches the controller as the
   `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` environment variable, and a `stepCa` block without it
   refuses startup.
-- **A CA that cannot be reached costs certificates, never access.** The environment comes up on its
-  bare host key, says so as a warning on its card, and takes the certificate when the CA answers
-  again — without dropping the sessions that are already connected.
+- **A CA that cannot be reached costs certificates first, and access only if it stays that way.**
+  An environment that has no certificate yet comes up on its bare host key, says so as a warning on
+  its card, and takes the certificate when the CA answers again — without dropping the sessions that
+  are already connected. An environment that already *has* one keeps it, and KubeCoder re-signs it
+  well before it runs out; but a signing path that stays broken past that point lets the certificate
+  lapse, and a client trusting the CA then refuses the connection outright. The card carries its own
+  warning for that from a day ahead onwards — [when you cannot get
+  in](../behavior/ssh.md#when-you-cannot-get-in) is the operator's side of it.
 
 ### `codeTunnel`
 

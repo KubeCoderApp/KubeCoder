@@ -99,9 +99,9 @@ never on a compile-time presence check — so the flag can't point at a missing 
 runtime write; a dev build with no vsix omits the flag (a loud `slog.Warn`).
 
 This flag is the tunnel's half only. A Remote-SSH client downloads a **server tree** of its own
-under `~/.vscode-server`, which this argv never brings up, so the worker installs into those by
-polling instead ([../vscode-extension.md](../vscode-extension.md)). The installed extension itself
-lands in the one per-home `~/.vscode-server/extensions/` either way.
+under `~/.vscode-server`, which this argv never brings up, so the worker waits for one to appear and
+installs through it once per pod instead ([../vscode-extension.md](../vscode-extension.md)). The
+installed extension itself lands in the one per-home `~/.vscode-server/extensions/` either way.
 
 ## Stale tunnel lock cleared on Start (B2)
 

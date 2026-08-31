@@ -29,8 +29,12 @@ tmpfs and nowhere else.
   ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). It is generated once
   (ed25519) and stable for the env's life, which is what keeps a client's TOFU prompt to once per
   env when no certificate is in play, and what makes a pod recreate prompt-free.
-- The **certificate** is derived. One that does not parse is re-signed rather than raised on, and a
-  signing failure is a warning, never an error.
+- The **certificate** is derived, so nothing about it is worth raising over: one that does not parse
+  is re-signed, and one the share will not hand back — absent, or unreadable for a mode or ACL
+  reason — reads as none in hand and is re-signed over too. A signing failure is a warning, never an
+  error. Hence the certificate's read catches `OSError` where the key's catches only
+  `FileNotFoundError`: there is a bare key to fall back to when no certificate can be had, and
+  nothing at all when the key itself cannot be read.
 
 The mint runs under the metadata store's per-env lock so a renewal pass and a pod-start push cannot
 both generate one. Signing stays **outside** it: a certificate is interchangeable, and the lock
@@ -94,13 +98,21 @@ point of the transport and the certificate is an upgrade on top**:
 
 | Failure | What happens |
 | --- | --- |
-| the CA is unreachable or refuses | whatever is in hand goes out — a still-valid certificate, or none at all — and the env's sshd runs on a bare key |
+| **anything on the signing path** — the CA unreachable or refusing, `step` missing or unexecutable, the scratch dir unwritable, the signed certificate unwritable to the share | whatever is in hand goes out — a still-valid certificate, or none at all, in which case the env's sshd runs on a bare key |
 | the key cannot be read or minted | the env is skipped for this pass and logged; there is no fallback for this one |
 | no pod IP, or the control Secret is unreadable | the push is skipped |
 | the PUT itself fails | logged at warning; the identity on the share is unchanged |
 
+The signing row is deliberately wide — one `except (StepCaError, OSError)` spanning the CA call and
+the write that persists its result — because the alternative is not a degraded transport but no
+transport: an exception escaping the pass skips the env whole, key included, and leaves its sshd in
+`awaiting-identity` with nothing to serve. It stops short of a blanket `except Exception`, because
+the row below it is exactly the failure that must still propagate.
+
 None of these blocks the env, gates readiness, or moves its status. What the operator sees is a
-[warning on the env's issue channel](issues-channel.md).
+[warning on the env's issue channel](issues-channel.md) — one shape while no certificate is in hand,
+another once the one the env still holds runs down to its last day, which is what a signing path
+failing for longer than the renewal window comes to.
 
 ## Where the loop sits
 

@@ -99,9 +99,16 @@ which [survives a pod restart](persistence.md), so later connections skip it.
 Remote-SSH window gets the same extension a
 tunnel window gets — the [restored session terminals](sessions.md#what-vs-code-restores), the
 errors-and-warnings indicator and the KubeCoder commands, all of it described on
-[the tunnel page](tunnel.md#once-you-are-attached). You install nothing. It is installed into a
-freshly downloaded server shortly after that server appears, so the very first window onto a
-brand-new environment may need one reload before the panels are there.
+[the tunnel page](tunnel.md#once-you-are-attached). You install nothing.
+
+KubeCoder installs it **once per environment start**, into a VS Code server in the environment — on
+a brand-new environment, the one your first connection downloads, a moment after that download
+finishes. So the very first window onto a brand-new environment may need one
+reload before the panels are there. After that it stays put: the extension lives in one place the
+environment's home shares between every VS Code server in it, so later windows already have it, and
+so does a newer server VS Code downloads for itself when it updates. If it ever goes missing —
+you uninstalled it from a window, or VS Code tidied it away — [restart](restart.md) the environment
+and it is put back; nothing else reinstates it.
 
 ## From a terminal, and from a file manager
 
@@ -139,6 +146,17 @@ one, both or neither; where it offers both, take whichever suits.
   identity* yet, or that its host key is *not certified*, which costs you an unknown-host prompt and
   nothing else. A certificate that arrives late is applied without dropping the sessions you already
   have.
+- **The one warning that will cost you access** says the environment's *host certificate is about to
+  expire*. On a deployment that signs them, it appears once that certificate has a day or less of
+  life left — and it stays up once the day runs out and the certificate has actually lapsed. Either
+  way it means KubeCoder has been failing to renew it for long enough to matter. While there is
+  still time on it nothing is wrong yet; once it lapses, a workstation carrying the
+  `@cert-authority` line [above](#setting-your-workstation-up-once) refuses the connection outright
+  rather than falling back to the key underneath — `Certificate invalid: expired`. **This one is for
+  whoever runs KubeCoder**, since the renewal is theirs; if you need in before they fix it, take the
+  `@cert-authority` line out of your `~/.ssh/known_hosts` and you are back to a one-off unknown-host
+  prompt per environment. The card's **Open** button stays on all the same, and works for anyone who
+  never had that line.
 - **An environment built before the transport was turned on has none of it** until its pod is next
   built — the deploy's own roll, or a [restart](restart.md).
 

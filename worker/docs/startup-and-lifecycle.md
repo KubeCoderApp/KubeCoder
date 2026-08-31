@@ -62,7 +62,8 @@ Seven things run off the request path:
   controller's host-identity push, then keeps the daemon running, restarting it with backoff. It
   returns at once where the capability is not composed.
 - **The VS Code extension installer** ([vscode-extension.md](vscode-extension.md)) — a 30s poll of
-  the home tier's Remote server root. It returns at once where the image ships no vsix.
+  the home tier's Remote server root that ends as soon as it has installed through one server — one
+  attempt per pod, not a standing loop. It returns at once where the image ships no vsix.
 
 Neither of the last two is a setup step and neither gates `/readyz`: an env is Ready whether or not
 its sshd is up and whether or not a window ever connects. The last six share the one background

@@ -155,7 +155,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   how a Failed-phase pod is explained, and why worker-derived detail is **presence**-based with no
   suppression step (D092/D099).
 - [state/issues-channel.md](state/issues-channel.md) — the controller side of the issues channel
-  (D165): `error` means the environment can't start, the stored and live producers, the three
+  (D165): `error` means the environment can't start, the stored and live producers, the four
   SSH-transport warnings and the grace that keeps bring-up quiet, how a `detail`
   is written to the budget that clamps it and where that is measured, the
   `status == error` always-explains-itself invariant, why `errored` does not read the projected

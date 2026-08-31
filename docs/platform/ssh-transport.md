@@ -67,5 +67,15 @@ Three things bound it, and nothing else does:
 Host authenticity runs the other way and is the controller's: each env's host key is signed into a
 host certificate by the homelab step-ca, so one `@cert-authority` line on the operator's workstation
 trusts every environment there will ever be, and a pod recreate prompts nobody. Without a `stepCa`
-block, or during a CA outage, sshd runs on the bare key and the operator answers one unknown-host
-prompt per env — a prompt, not a failure.
+block, or where nothing on the signing path can produce a certificate at all, sshd runs on the bare
+key and the operator answers one unknown-host prompt per env — a prompt, not a failure
+([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)).
+
+The one state that *is* a failure is a certificate that lapses while the env still holds it: a
+client carrying the `@cert-authority` line refuses an expired host certificate outright rather than
+falling back to the key underneath it, so the transport closes for exactly the workstations the
+certificate was for. That is why the controller warns on the env card a day before the expiry rather
+than only while no certificate is in play
+([issues-channel.md](../../controller/docs/state/issues-channel.md)), and why the card's **Open**
+control is left standing through it — a client with no `@cert-authority` line ignores the
+certificate, TOFUs the host key underneath it, and gets in.
