@@ -39,6 +39,13 @@ func New(rt *runtime.Runtime) http.Handler {
 	// The controller cannot derive it from setup.overall, which reads `succeeded` in every gap
 	// between one step's outcome and the next step being appended; it is the sole input to the
 	// environment's `setupRunning` flag.
+	//
+	// `sessions` is the whole Claude Code session set, both kinds, from the SAME cross-kind merge
+	// GET /sessions serves (rt.Drive.List) and in ③'s order — by name, never the localhost list's
+	// recency order — so the controller learns the set from the pull it already makes per northbound
+	// poke. It is derived per pull off both producers' locks, and nothing is stored. A session-less
+	// worker sends no `sessions` key at all (`omitempty`), the same absence-is-the-empty-list rule
+	// GET /sessions states.
 	mux.HandleFunc("GET /status", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
 		setup, final := rt.SetupSnapshot()
 		writeJSON(w, http.StatusOK, contracts.WorkerStatus{
@@ -47,6 +54,7 @@ func New(rt *runtime.Runtime) http.Handler {
 			ClaudeCode: rt.ClaudeCode.Status(),
 			CodeTunnel: rt.CodeTunnel.Status(),
 			Sshd:       rt.Sshd.Status(),
+			Sessions:   rt.Drive.List().Sessions,
 			Setup:      setup,
 			SetupFinal: final,
 		})

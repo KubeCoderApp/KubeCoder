@@ -274,6 +274,63 @@ func TestStatusOmitsSetupWhenEmpty(t *testing.T) { // TS-04-02
 	}
 }
 
+// CT-P2-01: /status carries the WHOLE cross-kind session set, both kinds each with its `mode`, and
+// it reads the SAME merge surface ③'s GET /sessions serves (Drive.List) — the deliberately-different
+// ListLocalResp proves it is not the localhost list's recency order that reaches the controller.
+func TestStatusCarriesTheCrossKindSessionSet(t *testing.T) {
+	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
+	rt := readyRuntime(defaultOpts())
+	rt.Drive = &internaltest.FakeDrive{
+		ListResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+			{Name: "claude", State: contracts.SessionStateRunning, Mode: contracts.SessionModeInteractive, Cwd: "proj", LastActivityAt: now, Title: "fix the auth flow"},
+			{Name: "claude-2", State: contracts.SessionStateRunning, Mode: contracts.SessionModeHeadless, Cwd: "proj", LastActivityAt: now.Add(-time.Hour), Title: "claude-2"},
+		}},
+		ListLocalResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+			{Name: "localhost-only", State: contracts.SessionStateRunning, Mode: contracts.SessionModeInteractive, Cwd: "proj"},
+		}},
+	}
+
+	rec := do(t, server.New(rt), "GET", "/status", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var ws contracts.WorkerStatus
+	decode(t, rec, &ws)
+	if len(ws.Sessions) != 2 {
+		t.Fatalf("sessions = %+v, want the two-entry cross-kind set", ws.Sessions)
+	}
+	if ws.Sessions[0].Name != "claude" || ws.Sessions[1].Name != "claude-2" {
+		t.Errorf("names = %q/%q, want claude/claude-2 in ③'s name order", ws.Sessions[0].Name, ws.Sessions[1].Name)
+	}
+	if ws.Sessions[0].Mode != contracts.SessionModeInteractive || ws.Sessions[1].Mode != contracts.SessionModeHeadless {
+		t.Errorf("modes = %q/%q, want interactive/headless", ws.Sessions[0].Mode, ws.Sessions[1].Mode)
+	}
+	if ws.Sessions[0].Title != "fix the auth flow" {
+		t.Errorf("title = %q, want \"fix the auth flow\"", ws.Sessions[0].Title)
+	}
+	// The boot session's own tri-state is untouched by the set beside it.
+	if ws.ClaudeCode.SessionState != "stopped" {
+		t.Errorf("claudeCode.sessionState = %q, want stopped", ws.ClaudeCode.SessionState)
+	}
+}
+
+// CT-P2-02: absence is the empty list — a session-less worker sends no `sessions` key at all, never
+// null and never [].
+func TestStatusOmitsSessionsWhenNone(t *testing.T) {
+	rec := do(t, server.New(readyRuntime(defaultOpts())), "GET", "/status", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var ws contracts.WorkerStatus
+	decode(t, rec, &ws)
+	if len(ws.Sessions) != 0 {
+		t.Errorf("sessions = %+v, want none", ws.Sessions)
+	}
+	if strings.Contains(rec.Body.String(), "\"sessions\"") {
+		t.Errorf("raw body should omit the sessions key: %s", rec.Body.String())
+	}
+}
+
 func TestReadyz200WhenSetupFailed(t *testing.T) { // TS-04-03, BND-01
 	rt := readyRuntime(defaultOpts())
 	internaltest.SeedSetupStatus(rt, &contracts.SetupStatus{
