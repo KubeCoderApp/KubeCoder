@@ -13,8 +13,8 @@ redelivered one renders the same card and there is nothing to de-duplicate.
 
 An env's **session screens** are edited into that same tracked message, so a ``state`` frame
 skips a message showing one rather than replacing the operator's screen with the env card; the
-``sessions`` frame is what moves those screens, re-rendering every open Sessions list from the
-set it carries.
+``sessions`` frame is what moves those screens, re-rendering every open Sessions list and Headless
+screen from the set it carries.
 
 What a frame *means* is decided here, not upstream: the controller pushes an environment's
 projection, and :class:`~kubecoder_bot.fleet.FleetView` — seeded by :meth:`EventRenderer.seed` on
@@ -47,7 +47,7 @@ from .controller_client import ControllerClient
 from .fleet import FAILED_WORD, FleetView
 from .messaging import send_or_edit
 from .render import RenderedMessage
-from .sessions import SessionSets, render_sessions
+from .sessions import SessionSets, render_headless, render_sessions
 from .state import BotState, SessionScreen
 
 logger = logging.getLogger(__name__)
@@ -144,26 +144,33 @@ class EventRenderer:
 
     async def handle_sessions(self, frame: EnvironmentSessions) -> None:
         """Render one ``sessions`` frame: adopt the env's whole session set, then re-render every
-        Sessions list open on it, so a session that appeared, ended or was retitled reaches the
-        operator with no press.
+        Sessions list and Headless screen open on it, so a session that appeared, ended or was
+        retitled reaches the operator with no press — and so does the ``Headless (n)`` count, which
+        the list carries.
 
-        The re-render re-stashes the list it just rendered, in the same act
-        (:func:`kubecoder_bot.sessions.render_sessions`) — a row addresses its session by index
-        into the list on screen, so a re-render that left the old stash standing would let a tap
-        resolve a row the operator never saw (D146). That re-stash reaches only the message it
-        re-rendered, because the slot is scoped to the message
+        Each screen renders its own half of the set through its own render-and-stash function, so
+        the arm taken here is what decides which half a message shows and which stash its rows
+        index. The re-render re-stashes the list it just rendered, in the same act — a row
+        addresses its session by index into the list on screen, so a re-render that left the old
+        stash standing would let a tap resolve a row the operator never saw (D146). That re-stash
+        reaches only the message it re-rendered, because the slot is scoped to the message
         (:func:`kubecoder_bot.stash.screen_token`).
 
         The env's other session screens — the detail, its stop confirm, the launch-folder picker —
-        are deliberately left alone: each renders from what the list stashed, and moving one under
+        are deliberately left alone: each renders from what a list stashed, and moving one under
         the operator is exactly the hazard the stash exists to close. Nothing on the env card
         carries the set, so no other message moves and the env list is untouched."""
         self._sessions.observe(frame.env_id, frame.sessions)
+        renderers = {
+            SessionScreen.listing: render_sessions,
+            SessionScreen.headless: render_headless,
+        }
         for chat_id, message_id, screen in self.state.session_screens(frame.env_id):
-            if screen is not SessionScreen.listing:
+            render_screen = renderers.get(screen)
+            if render_screen is None:
                 continue
             chat_data = self._application.chat_data[chat_id]
-            rendered = render_sessions(chat_data, message_id, frame.env_id, frame.sessions)
+            rendered = render_screen(chat_data, message_id, frame.env_id, frame.sessions)
             await self._edit_safe(chat_id, message_id, rendered)
 
     async def handle_notification(self, note: AgentNotification) -> None:

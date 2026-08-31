@@ -1,4 +1,5 @@
-"""The Claude Code session set the bot holds per environment, and the Sessions list it renders.
+"""The Claude Code session set the bot holds per environment, and the two screens it renders it on
+— the Sessions list (interactive) and the Headless screen behind it.
 
 The controller pushes the set on the fleet stream's ``sessions`` frame — env-keyed, whole-set, and
 seeded on connect — so the bot never lists an environment's sessions itself: the Sessions screen
@@ -15,10 +16,10 @@ re-address the other.
 
 from __future__ import annotations
 
-from kubecoder_contracts import SessionView
+from kubecoder_contracts import SessionMode, SessionView
 
 from . import render
-from .stash import SESSION_STASH, screen_token, stash_put
+from .stash import HEADLESS_STASH, SESSION_STASH, screen_token, stash_put
 
 
 class SessionSets:
@@ -43,18 +44,45 @@ class SessionSets:
         self._sets.pop(env_id, None)
 
 
+def _of_mode(sessions: list[SessionView], mode: SessionMode) -> list[SessionView]:
+    """One kind's half of a pushed set, in the order the worker listed it."""
+    return [session for session in sessions if session.mode is mode]
+
+
 def render_sessions(
     chat_data: dict, message_id: int, env_id: str, sessions: list[SessionView]
 ) -> render.RenderedMessage:
     """Render the env's Sessions list into ``message_id`` and stash the exact list it rendered under
-    that message's slot — where a row's ``<envtok>:<index>`` is MINTED (D146). Every other screen
-    addressed by that index (the detail, the stop confirm) inherits it from the stash rather than
+    that message's slot — where a row's ``<envtok>:<ref>`` is MINTED (D146). Every other screen
+    addressed by that ref (the detail, the stop confirm) inherits it from the stash rather than
     re-listing, and it is the message that scopes the slot they share
-    (:func:`kubecoder_bot.stash.screen_token`)."""
+    (:func:`kubecoder_bot.stash.screen_token`).
+
+    The list is the set's **interactive** half (#724): the headless sessions are one screen across,
+    and what stays here is their count, which is what the ``Headless (n)`` control is gated on."""
+    shown = _of_mode(sessions, SessionMode.interactive)
     stash_put(
         chat_data,
         SESSION_STASH,
         screen_token(message_id, render.envtok(env_id)),
-        (env_id, sessions),
+        (env_id, shown),
     )
-    return render.sessions_view(env_id, sessions)
+    return render.sessions_view(
+        env_id, shown, headless_count=len(_of_mode(sessions, SessionMode.headless))
+    )
+
+
+def render_headless(
+    chat_data: dict, message_id: int, env_id: str, sessions: list[SessionView]
+) -> render.RenderedMessage:
+    """Render the env's Headless screen into ``message_id``, the same render-and-stash act one
+    screen across — the set's headless half, under the SAME message slot but in its own stash, so
+    the two screens' indices never resolve into each other's list."""
+    shown = _of_mode(sessions, SessionMode.headless)
+    stash_put(
+        chat_data,
+        HEADLESS_STASH,
+        screen_token(message_id, render.envtok(env_id)),
+        (env_id, shown),
+    )
+    return render.headless_sessions_view(env_id, shown)

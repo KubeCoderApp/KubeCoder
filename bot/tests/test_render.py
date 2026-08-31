@@ -21,7 +21,9 @@ from kubecoder_contracts import (
     PortType,
     Problem,
     ServiceStatus,
+    SessionMode,
     SessionState,
+    SessionView,
     SetupStatus,
     SetupStep,
     SetupStepStatus,
@@ -41,6 +43,11 @@ from .conftest import (
     restarted_env,
     scored,
 )
+
+
+def _headless(name: str = "agent", *, title: str | None = None) -> SessionView:
+    """One headless row of a pushed set — the kind the Sessions list leaves out (#724)."""
+    return make_session(name, mode=SessionMode.headless, title=title)
 
 
 def _flat_data(msg: render.RenderedMessage) -> list[str]:
@@ -147,9 +154,13 @@ def test_every_env_sub_item_view_fits_64_bytes_at_max_slug_env() -> None:  # R9 
         cleanup_pending=True,
     )
     views = [
-        render.sessions_view(_MAX_ENV_ID, [make_session("claude")]),
+        render.sessions_view(_MAX_ENV_ID, [make_session("claude")], headless_count=2),
+        render.headless_sessions_view(_MAX_ENV_ID, [_headless("agent")]),
         render.session_detail(_MAX_ENV_ID, "0", make_session("claude"), now=_NOW),
+        # a headless row's ref is one byte wider than an interactive one's, all the way through
+        render.session_detail(_MAX_ENV_ID, "h999", _headless("agent"), now=_NOW),
         render.session_stop_confirm(_MAX_ENV_ID, "0", "claude"),
+        render.session_stop_confirm(_MAX_ENV_ID, "h999", "agent"),
         render.launch_cwd_picker(_MAX_ENV_ID, ["DesignAssistant"]),
         render.issues_notification(env),
     ]
@@ -2491,8 +2502,11 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.kill_confirm("e-1", "e-1"),  # kill-confirm cancel
         render.rename_prompt("e-1", "e-1"),  # rename-prompt « Back (slice 052)
         render.rename_not_applied("e-1"),  # retired rename prompt « Back (slice 085)
-        render.sessions_view("e-1", [make_session("claude")]),  # sessions-list back
-        render.sessions_view("e-1", []),  # empty sessions-list back
+        render.sessions_view("e-1", [make_session("claude")], headless_count=0),  # sessions back
+        render.sessions_view("e-1", [], headless_count=0),  # empty sessions-list back
+        render.sessions_view("e-1", [make_session("claude")], headless_count=1),  # with Headless
+        render.headless_sessions_view("e-1", [_headless("agent")]),  # headless-screen back
+        render.headless_sessions_view("e-1", []),  # emptied headless screen
         render.session_detail("e-1", "0", make_session("claude"), now=_NOW),  # detail back
         render.session_stop_confirm("e-1", "0", "claude"),  # session stop-confirm cancel
         render.restart_confirm("e-1", "e-1"),  # restart-confirm cancel
@@ -2531,7 +2545,20 @@ def test_back_button_navigation_targets() -> None:  # BT-04
         (render.rename_prompt("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail (slice 052)
         # the retired prompt keeps the SAME target — it is still that env's tracked view (slice 085)
         (render.rename_not_applied("e-1"), cb(render.CB_ENV, "e-1")),
-        (render.sessions_view("e-1", [make_session("claude")]), cb(render.CB_ENV, "e-1")),
+        (
+            render.sessions_view("e-1", [make_session("claude")], headless_count=0),
+            cb(render.CB_ENV, "e-1"),
+        ),
+        # the Headless screen backs out to the list that opened it, and a headless row's detail
+        # backs out to the Headless screen — not to the list its interactive twin came from
+        (
+            render.headless_sessions_view("e-1", [_headless("agent")]),
+            cb(render.CB_SESSIONS, "e-1"),
+        ),
+        (
+            render.session_detail("e-1", "h0", _headless("agent"), now=_NOW),
+            cb(render.CB_SESSIONS_HEADLESS, "e-1"),
+        ),
         # the session detail backs out to the list; its confirm backs out to IT (the
         # delete_confirm → env_detail relationship, one level down)
         (
@@ -2583,7 +2610,9 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.stop_confirm("e-1", "e-1"),
         render.kill_confirm("e-1", "e-1"),
         render.rename_prompt("e-1", "e-1"),  # slice 052: Clear / « Back plain text
-        render.sessions_view("e-1", [make_session("claude")]),
+        render.sessions_view("e-1", [make_session("claude")], headless_count=0),
+        render.sessions_view("e-1", [make_session("claude")], headless_count=2),
+        render.headless_sessions_view("e-1", [_headless("agent")]),
         render.session_detail("e-1", "0", make_session("claude"), now=_NOW),
         render.session_stop_confirm("e-1", "0", "claude"),
         render.restart_confirm("e-1", "e-1"),
@@ -2735,7 +2764,7 @@ def test_sessions_view_rows_are_titles_opening_the_detail() -> None:  # TR-03 / 
         make_session("claude", title="Port the resume algorithm", state=SessionState.running),
         make_session("claude-2", title="Rework the Sessions UX", state=SessionState.stopped),
     ]
-    msg = render.sessions_view("e-1", sessions)
+    msg = render.sessions_view("e-1", sessions, headless_count=0)
     assert _flat_text(msg)[:2] == ["Port the resume algorithm", "Rework the Sessions UX"]
     tok = render.envtok("e-1")
     data = _flat_data(msg)
@@ -2757,7 +2786,7 @@ def test_sessions_view_row_label_is_capped_and_not_html_escaped() -> None:  # CT
     # a visible "…", and — button text being plain, not parse_mode=HTML — is NOT escaped, so an
     # ampersand reaches the operator as itself rather than as "&amp;".
     long_title = "A&B <fix> " + "x" * 200
-    msg = render.sessions_view("e-1", [make_session("claude", title=long_title)])
+    msg = render.sessions_view("e-1", [make_session("claude", title=long_title)], headless_count=0)
     label = _flat_text(msg)[0]
     assert len(label) == render._SESSION_TITLE_BUDGET
     assert label.endswith("…")
@@ -2769,7 +2798,8 @@ def test_sessions_view_untitled_session_rows_read_as_the_name() -> None:  # CT-0
     # R4's outcome, observed at the surface: the worker substitutes the session name when the
     # transcript resolves nothing, so an untitled session's title IS its name and the row reads
     # exactly as it did before titles existed. The bot writes no `title or name` fallback.
-    msg = render.sessions_view("e-1", [make_session("claude-3", title="claude-3")])
+    row = [make_session("claude-3", title="claude-3")]
+    msg = render.sessions_view("e-1", row, headless_count=0)
     assert _flat_text(msg)[0] == "claude-3"
 
 
@@ -2784,7 +2814,7 @@ def test_sessions_view_colliding_labels_carry_the_session_name() -> None:  # car
         make_session("claude-2", title=shared + "BBBB"),
         make_session("claude-3", title="Rework the Sessions UX"),
     ]
-    msg = render.sessions_view("e-1", sessions)
+    msg = render.sessions_view("e-1", sessions, headless_count=0)
     labels = _flat_text(msg)[:3]
     assert len(set(labels)) == 3
     assert labels[0].endswith(" (claude)") and labels[1].endswith(" (claude-2)")
@@ -2804,7 +2834,7 @@ def test_sessions_view_identical_short_titles_read_as_title_and_name() -> None: 
         make_session("claude", title="Fix the roll"),
         make_session("claude-2", title="Fix the roll"),
     ]
-    assert _flat_text(render.sessions_view("e-1", sessions))[:2] == [
+    assert _flat_text(render.sessions_view("e-1", sessions, headless_count=0))[:2] == [
         "Fix the roll (claude)",
         "Fix the roll (claude-2)",
     ]
@@ -2874,7 +2904,7 @@ def test_session_list_and_detail_title_cut_at_the_same_raw_point() -> None:  # c
     # measure mismatch. Both sites now cut the identical raw prefix; only the detail escapes it.
     title = "A&B" * 25  # 75 raw chars; each "&" quintuples once escaped
     session = make_session("claude", title=title)  # name distinct from title (CT-17 pattern)
-    row_label = _flat_text(render.sessions_view("e-1", [session]))[0]
+    row_label = _flat_text(render.sessions_view("e-1", [session], headless_count=0))[0]
     title_line = render.session_detail("e-1", "0", session, now=_NOW).text.split("\n")[1]
     assert row_label.endswith("…")
     assert title_line.endswith("…")
@@ -2972,7 +3002,7 @@ def test_session_two_arg_callback_round_trips_index_addressing() -> None:  # TR-
     # (D146). Pinned on the row that opens the detail and on the detail's own action.
     tok = render.envtok("e-1")
     session = make_session("claude-2")
-    data = _flat_data(render.sessions_view("e-1", [session]))
+    data = _flat_data(render.sessions_view("e-1", [session], headless_count=0))
     data += _flat_data(render.session_detail("e-1", "0", session, now=_NOW))
     assert f"sesd:{tok}:0" in data  # the row → detail, the 2-arg envtok:index shape
     assert f"sess:{tok}:0" in data  # Stop
@@ -2986,8 +3016,8 @@ def test_session_two_arg_callback_round_trips_index_addressing() -> None:  # TR-
 
 
 def test_sessions_view_empty_offers_start_and_back() -> None:  # TR-05
-    msg = render.sessions_view("e-1", [])
-    assert "no session" in msg.text.lower()
+    msg = render.sessions_view("e-1", [], headless_count=0)
+    assert "no interactive sessions" in msg.text.lower()
     data = _flat_data(msg)
     # the empty list is the same one row, [Start new, « Back] — it loses Refresh with the rest
     assert msg.buttons == [
@@ -2999,6 +3029,89 @@ def test_sessions_view_empty_offers_start_and_back() -> None:  # TR-05
     assert cb(render.CB_SESSIONS, "e-1") not in data  # no Refresh
     # no per-session rows
     assert not any(d.startswith(render.CB_SESSION + ":") for d in data)
+
+
+def test_sessions_view_keyboard_shapes_with_and_without_headless() -> None:  # V10 / V11
+    # The two shapes the operator's placement settles: the Headless control rides the bottom row
+    # to the LEFT of « Back, which pushes Start-new onto a row of its own; with no headless
+    # sessions the control is absent and the bottom row is the pair it has always been.
+    rows = [make_session("claude"), make_session("claude-2")]
+    with_headless = render.sessions_view("e-1", rows, headless_count=2)
+    assert with_headless.buttons[-2:] == [
+        [render.button("Start new", cb(render.CB_SESSION_START, "e-1"))],
+        [
+            render.button("Headless (2)", cb(render.CB_SESSIONS_HEADLESS, "e-1")),
+            render.button("« Back", cb(render.CB_ENV, "e-1")),
+        ],
+    ]
+    without = render.sessions_view("e-1", rows, headless_count=0)
+    assert without.buttons[-1:] == [
+        [
+            render.button("Start new", cb(render.CB_SESSION_START, "e-1")),
+            render.button("« Back", cb(render.CB_ENV, "e-1")),
+        ]
+    ]
+    assert render.CB_SESSIONS_HEADLESS + ":e-1" not in _flat_data(without)
+    # the count is the headless one, not the row count — the rows here are interactive
+    assert with_headless.text == "<b>Sessions</b> (2)"
+
+
+def test_sessions_view_with_no_interactive_rows_still_reaches_the_headless_screen() -> None:  # V10
+    # An env running only headless sessions: the list is empty and says so about the kind it
+    # shows, and the control that reaches the other kind is still on it.
+    msg = render.sessions_view("e-1", [], headless_count=3)
+    assert "no interactive sessions" in msg.text.lower()
+    assert "Headless (3)" in _flat_text(msg)
+    assert cb(render.CB_SESSIONS_HEADLESS, "e-1") in _flat_data(msg)
+
+
+def test_headless_view_rows_are_titles_addressed_by_their_own_ref() -> None:  # V10
+    # One row per headless session, labelled by title like an interactive row, but addressed by an
+    # "h"-prefixed ref so the tap resolves against the list THIS screen stashed.
+    sessions = [_headless("agent", title="Sweep the backlog"), _headless("agent-2", title="Lint")]
+    msg = render.headless_sessions_view("e-1", sessions)
+    assert _flat_text(msg)[:2] == ["Sweep the backlog", "Lint"]
+    tok = render.envtok("e-1")
+    assert _flat_data(msg)[:2] == [
+        cb2(render.CB_SESSION, tok, "h0"),
+        cb2(render.CB_SESSION, tok, "h1"),
+    ]
+    assert msg.text == "<b>Headless</b> (2)"
+    # the only other control is the way back to the list that opened it
+    assert msg.buttons[-1] == [render.button("« Back", cb(render.CB_SESSIONS, "e-1"))]
+
+
+def test_headless_view_emptied_by_a_frame_is_not_a_dead_end() -> None:
+    # The control that opens this screen is gated on a non-zero count, but a pushed set can empty
+    # it under the operator: it renders the fact and keeps the way out.
+    msg = render.headless_sessions_view("e-1", [])
+    assert "no headless sessions" in msg.text.lower()
+    assert msg.buttons == [[render.button("« Back", cb(render.CB_SESSIONS, "e-1"))]]
+
+
+def test_session_row_ref_round_trips_and_names_its_screen() -> None:  # D146
+    # The ref is what carries "which list" through the detail, the confirm and the confirmed stop.
+    assert render.session_row_ref(3, headless=False) == "3"
+    assert render.session_row_ref(3, headless=True) == "h3"
+    assert render.parse_session_row_ref("3") == (False, "3")
+    assert render.parse_session_row_ref("h3") == (True, "3")
+
+
+def test_session_detail_back_target_follows_the_row_ref() -> None:  # V10
+    # One detail screen serves both lists, so its « Back reads the ref rather than assuming.
+    interactive = render.session_detail("e-1", "0", make_session("claude"), now=_NOW)
+    headless = render.session_detail("e-1", "h0", _headless("agent"), now=_NOW)
+    tok = render.envtok("e-1")
+    assert _flat_data(interactive) == [
+        cb2(render.CB_SESSION_STOP, tok, "0"),
+        cb(render.CB_SESSIONS, "e-1"),
+    ]
+    # a headless row keeps the SAME verbs — the detail and the stop behind its confirm — and only
+    # the ref and the screen it returns to differ
+    assert _flat_data(headless) == [
+        cb2(render.CB_SESSION_STOP, tok, "h0"),
+        cb(render.CB_SESSIONS_HEADLESS, "e-1"),
+    ]
 
 
 def test_session_stop_confirm_yes_and_cancel() -> None:  # TR-06

@@ -27,12 +27,14 @@ from enum import StrEnum
 class SessionScreen(StrEnum):
     """Which of an env's session screens a message shows.
 
-    ``listing`` is the Sessions list itself — the one screen a pushed session set re-renders.
-    ``frozen`` is the session detail, its stop confirm and the launch-folder picker: each renders
-    from what the list stashed, so a pushed set must leave them exactly as they are or a row tap
-    would resolve against a list the operator never saw."""
+    ``listing`` is the Sessions list and ``headless`` the Headless screen behind it — the two
+    screens a pushed session set re-renders, each from its own half of the set. ``frozen`` is the
+    session detail, its stop confirm and the launch-folder picker: each renders from what one of
+    those lists stashed, so a pushed set must leave them exactly as they are or a row tap would
+    resolve against a list the operator never saw."""
 
     listing = "listing"
+    headless = "headless"
     frozen = "frozen"
 
 

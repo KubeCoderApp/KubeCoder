@@ -76,11 +76,12 @@ CB_RESET = "rst"  # rst:<envId> — ask to confirm a reset
 CB_RESET_OK = "rstok"  # rstok:<envId> — confirmed reset (wipe the env's storage + rebuild)
 CB_TUNNEL = "tnl"  # tnl:<envId> — start the tunnel (then re-render the env detail)
 CB_SESSIONS = "ses"  # ses:<envId> — open the sessions list (env-id inline: entry point)
-CB_SESSION = "sesd"  # sesd:<envtok>:<index> — one session's detail (render-only, by stash index)
+CB_SESSIONS_HEADLESS = "sesh"  # sesh:<envId> — open the headless screen (env-id inline like ses)
+CB_SESSION = "sesd"  # sesd:<envtok>:<ref> — one session's detail (render-only, by stash ref)
 CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (open the launch-folder picker)
 CB_SESSION_CWD = "sescw"  # sescw:<envtok>:<index> — pick a launch folder by stash index
-CB_SESSION_STOP = "sess"  # sess:<envtok>:<index> — ask to confirm stop (session by stash index)
-CB_SESSION_STOP_OK = "sessok"  # sessok:<envtok>:<index> — confirmed stop
+CB_SESSION_STOP = "sess"  # sess:<envtok>:<ref> — ask to confirm stop (session by stash ref)
+CB_SESSION_STOP_OK = "sessok"  # sessok:<envtok>:<ref> — confirmed stop
 CB_RESTART = "rt"  # rt:<envId> — ask to confirm a restart (apply the on-disk config)
 CB_RESTART_OK = "rtok"  # rtok:<envId> — confirmed restart
 CB_RENAME = "ren"  # ren:<envId> — open the rename free-text capture prompt
@@ -148,6 +149,29 @@ def cb2(verb: str, token: str, index: str) -> str:
     round-trips unambiguously; both are short, so the result is well under
     :data:`CALLBACK_DATA_MAX` for any supported env id (the guard is a backstop, not the bound)."""
     return _guard_callback_data(f"{verb}:{token}:{index}")
+
+
+# An env's sessions are shown on two screens — the Sessions list (interactive) and the Headless
+# screen — and each addresses its rows by index into the list IT stashed (D146). Both render into
+# the same message under the same env token, so a bare index cannot say which of the two lists it
+# runs into: a row ref names the screen as well as the position. ``3`` is the Sessions list's
+# fourth row, ``h3`` the Headless screen's. The verbs a row leads to — the detail, its stop
+# confirm, the confirmed stop — carry the ref through unchanged, so the screen a tap came from
+# survives the round trip and the « Back at each step lands on it.
+HEADLESS_ROW_PREFIX = "h"
+
+
+def session_row_ref(index: int, *, headless: bool) -> str:
+    """The ``<ref>`` a session row carries as :func:`cb2`'s second argument."""
+    return f"{HEADLESS_ROW_PREFIX}{index}" if headless else str(index)
+
+
+def parse_session_row_ref(ref: str) -> tuple[bool, str]:
+    """A row ref split into ``(from the Headless screen?, the index)``. The index half is
+    unvalidated — the caller parses and bounds-checks it against the list it resolves."""
+    if ref.startswith(HEADLESS_ROW_PREFIX):
+        return True, ref[len(HEADLESS_ROW_PREFIX) :]
+    return False, ref
 
 
 def button(text: str, data: str) -> InlineKeyboardButton:
@@ -1396,10 +1420,18 @@ def _session_row_labels(sessions: list[SessionView]) -> list[str]:
     return labels
 
 
-def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
+def sessions_view(
+    env_id: str, sessions: list[SessionView], *, headless_count: int
+) -> RenderedMessage:
     """The Sessions list for a running env: one tappable row per session opening its detail, plus
     Start-new / Back. The env list → env detail shape, one level down (#346) — the row is the whole
     entry, so the body is a count header and nothing per-session.
+
+    ``sessions`` is the env's **interactive** sessions alone (#724) — the headless ones are a
+    driven kind the operator neither attaches to nor starts from here, so they live one screen
+    across, behind a ``Headless (n)`` control that appears only when ``headless_count`` is
+    non-zero. That control takes the bottom row beside the back button, per the operator's
+    placement, which pushes Start-new onto a row of its own.
 
     It carries **no Refresh**, for the reason the env detail carries none: the controller pushes an
     env's whole session set on the fleet stream, so an open list re-renders itself on every change
@@ -1418,32 +1450,64 @@ def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     :func:`kubecoder_bot.sessions.render_sessions` stashes ``(env_id, sessions)`` under that token,
     scoped to the message this renders into, in the same act as this render, so a tap resolves the
     session the operator SAW (D146); the env id stays out of the ≤64-byte callback_data."""
-    bottom = [
-        button("Start new", cb(CB_SESSION_START, env_id)),
-        button("« Back", cb(CB_ENV, env_id)),
-    ]
-    if not sessions:
-        return RenderedMessage(
-            "<b>No sessions</b>\nNo sessions yet — start one below.", [bottom]
-        )
     token = envtok(env_id)
     rows: list[list[InlineKeyboardButton]] = [
-        [button(label, cb2(CB_SESSION, token, str(i)))]
+        [button(label, cb2(CB_SESSION, token, session_row_ref(i, headless=False)))]
         for i, label in enumerate(_session_row_labels(sessions))
     ]
-    rows.append(bottom)
+    start_new = button("Start new", cb(CB_SESSION_START, env_id))
+    back = button("« Back", cb(CB_ENV, env_id))
+    if headless_count:
+        rows.append([start_new])
+        rows.append(
+            [button(f"Headless ({headless_count})", cb(CB_SESSIONS_HEADLESS, env_id)), back]
+        )
+    else:
+        rows.append([start_new, back])
+    if not sessions:
+        return RenderedMessage(
+            "<b>Sessions</b> (0)\nNo interactive sessions — start one below.", rows
+        )
     return RenderedMessage(f"<b>Sessions</b> ({len(sessions)})", rows)
+
+
+def headless_sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
+    """The Headless screen the Sessions list's ``Headless (n)`` control opens (#724): the env's
+    headless sessions, one tappable row each, backing out to the list it was opened from.
+
+    A row offers what an interactive row offers — its detail, and the stop behind that detail's
+    confirm — so the rows are laid out and labelled by the same :func:`_session_row_labels` and
+    lead to the same verbs. What differs is the ref each carries: these index the list
+    :func:`kubecoder_bot.sessions.render_headless` stashes, not the Sessions list's, and
+    :func:`session_row_ref` is what keeps the two apart.
+
+    It renders empty rather than refusing to render: the control that opens it is gated on a
+    non-zero count, but a pushed set can empty the screen while the operator is on it, and a
+    button-less dead end is not a screen to leave them on."""
+    token = envtok(env_id)
+    rows: list[list[InlineKeyboardButton]] = [
+        [button(label, cb2(CB_SESSION, token, session_row_ref(i, headless=True)))]
+        for i, label in enumerate(_session_row_labels(sessions))
+    ]
+    rows.append([button("« Back", cb(CB_SESSIONS, env_id))])
+    if not sessions:
+        return RenderedMessage("<b>Headless</b> (0)\nNo headless sessions.", rows)
+    return RenderedMessage(f"<b>Headless</b> ({len(sessions)})", rows)
 
 
 def session_detail(
     env_id: str, index: str, session: SessionView, *, now: datetime
 ) -> RenderedMessage:
-    """One session's detail screen, opened from a Sessions-list row (#346): the session's name and
+    """One session's detail screen, opened from a session row (#346): the session's name and
     state, its title, its cwd and last-activity age, then Stop / « Back to the list. It is
     to :func:`sessions_view` what :func:`env_detail` is to :func:`env_list`, with one difference —
     a :class:`SessionView` only ever arrives as a list element, so this screen is addressed by the
-    same ``<envtok>:<index>`` pair as the row it came from and hands that pair to its action
+    same ``<envtok>:<ref>`` pair as the row it came from and hands that pair to its action
     (D146), keeping the operator's row resolvable through the confirm and back again.
+
+    Both session screens open this one, so the ``« Back`` reads its target off the ref rather than
+    fixing it: a headless row's detail backs out to the Headless screen, an interactive row's to
+    the Sessions list (:func:`parse_session_row_ref`).
 
     The name and the title are separate lines because they answer different questions: which slot
     (``claude``, ``claude-2``, …) and which conversation. ``title`` is the wire value itself, only
@@ -1459,10 +1523,14 @@ def session_detail(
         f"<code>{esc(_display_cwd(session.cwd))}</code> · "
         f"{esc(_relative_age(session.last_activity_at, now))}",
     ]
+    from_headless, _ = parse_session_row_ref(index)
     rows = [
         [
             button("Stop", cb2(CB_SESSION_STOP, token, index)),
-            button("« Back", cb(CB_SESSIONS, env_id)),
+            button(
+                "« Back",
+                cb(CB_SESSIONS_HEADLESS if from_headless else CB_SESSIONS, env_id),
+            ),
         ]
     ]
     return RenderedMessage("\n".join(lines), rows)

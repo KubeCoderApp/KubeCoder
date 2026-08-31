@@ -57,8 +57,15 @@ from kubecoder_contracts import ClientItem, SessionView, TunnelState
 from . import render
 from .controller_client import ControllerClient, ControllerError
 from .messaging import _NO_PREVIEW, send_or_edit
-from .sessions import SessionSets, render_sessions
-from .stash import CWD_CANDIDATES, SESSION_STASH, screen_token, stash_get, stash_put
+from .sessions import SessionSets, render_headless, render_sessions
+from .stash import (
+    CWD_CANDIDATES,
+    HEADLESS_STASH,
+    SESSION_STASH,
+    screen_token,
+    stash_get,
+    stash_put,
+)
 from .state import BotState, SessionScreen
 from .typing_indicator import with_typing
 
@@ -697,6 +704,8 @@ async def _dispatch_callback(
         await _tunnel(context, chat_id, message_id, arg)
     elif verb == render.CB_SESSIONS:
         await _sessions(context, chat_id, message_id, arg)
+    elif verb == render.CB_SESSIONS_HEADLESS:
+        await _sessions_headless(context, chat_id, message_id, arg)
     elif verb == render.CB_SESSION:  # render only — the session comes off the stash, no call
         token, _, idx_str = arg.partition(":")
         await _session_detail(context, chat_id, message_id, token, idx_str)
@@ -880,11 +889,41 @@ async def _sessions(
 
     The rows come from the set the stream pushed, not from a call: an op that just started or
     stopped a session lands the operator on this list, and the session it moved appears when its
-    frame does."""
+    frame does. They are its **interactive** rows alone — the headless ones sit behind the
+    ``Headless (n)`` control on :func:`_sessions_headless` (#724)."""
     sessions = _session_sets(context).sessions(env_id)
     _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.listing)
     rendered = render_sessions(context.chat_data, message_id, env_id, sessions)
     await send_or_edit(context.bot, chat_id, rendered, message_id)
+
+
+async def _sessions_headless(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
+) -> None:
+    """Open the Headless screen — the sessions the Sessions list leaves out (#724), one tappable
+    row each. The same shape as :func:`_sessions` one screen across: an edit-in-place sub-view on
+    the env's tracked message, claimed as its own session screen so a ``state`` frame leaves it
+    alone and a pushed set re-renders it here, with rows indexing the list THIS render stashed.
+
+    Reached by an env-id-inline verb like the list itself, so it needs no stash of its own to
+    recover the env — it is an entry point, not a row tap."""
+    sessions = _session_sets(context).sessions(env_id)
+    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.headless)
+    rendered = render_headless(context.chat_data, message_id, env_id, sessions)
+    await send_or_edit(context.bot, chat_id, rendered, message_id)
+
+
+async def _session_screen(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, ref: str
+) -> None:
+    """Re-render the screen a row ``ref`` came from — the Headless screen for a headless ref, the
+    Sessions list otherwise. The degrade every session verb takes when its env is known but its
+    row is gone, which must land the operator back where they were rather than one screen over."""
+    from_headless, _ = render.parse_session_row_ref(ref)
+    if from_headless:
+        await _sessions_headless(context, chat_id, message_id, env_id)
+    else:
+        await _sessions(context, chat_id, message_id, env_id)
 
 
 async def _session_expired(
@@ -963,15 +1002,21 @@ async def _session_start_cwd(
 
 
 def _session_ref(
-    context: ContextTypes.DEFAULT_TYPE, message_id: int, token: str, idx_str: str
+    context: ContextTypes.DEFAULT_TYPE, message_id: int, token: str, ref: str
 ) -> tuple[str, SessionView | None] | None:
     """Resolve a session tap's ``(env_id, session)`` off the token-keyed session stash — the single
-    resolver behind every ``<envtok>:<index>`` session verb (detail, confirm, op). ``None`` on a
+    resolver behind every ``<envtok>:<ref>`` session verb (detail, confirm, op). ``None`` on a
     token **miss** (→ non-env-specific recovery); ``(env_id, None)`` on a **hit** whose index is out
-    of range (the list shrank → re-render that env's list). The session comes from the stash — the
-    exact row the operator saw — so its name reaches the controller intact and its fields render
-    without a second GET."""
-    stashed = stash_get(context.chat_data, SESSION_STASH, screen_token(message_id, token))
+    of range (the list shrank → re-render that env's screen). The session comes from the stash —
+    the exact row the operator saw — so its name reaches the controller intact and its fields
+    render without a second GET.
+
+    The ref names the screen it was minted on, which is what picks the stash: the two screens share
+    one message slot and hold separate lists, so resolving a headless ref against the Sessions
+    list's stash would answer with an interactive session at the same index."""
+    from_headless, idx_str = render.parse_session_row_ref(ref)
+    key = HEADLESS_STASH if from_headless else SESSION_STASH
+    stashed = stash_get(context.chat_data, key, screen_token(message_id, token))
     if stashed is None:
         return None
     env_id, sessions = stashed
@@ -991,22 +1036,23 @@ async def _session_detail(
     chat_id: int,
     message_id: int,
     token: str,
-    idx_str: str,
+    ref: str,
 ) -> None:
-    """Tap a Sessions-list row → render that session's detail in place. Render-only: the session
+    """Tap a session row → render that session's detail in place. Render-only: the session
     is the stashed row itself (surface ①'s per-session GET returns a ``StatusSnapshot``, which
     carries no ``state`` — the field this screen leads with — and a session started or ended since
     the render would shift the rows under the index). Degrades like every other session verb — a
-    token miss recovers, a hit whose session is gone re-renders that env's list."""
-    ref = _session_ref(context, message_id, token, idx_str)
-    if ref is None:
+    token miss recovers, a hit whose session is gone re-renders the screen the row came from. The
+    ref is handed to the render unchanged, so the detail's own « Back leads back to that screen."""
+    resolved = _session_ref(context, message_id, token, ref)
+    if resolved is None:
         await _session_expired(context, chat_id, message_id)
         return
-    env_id, session = ref
+    env_id, session = resolved
     if session is None:
-        await _sessions(context, chat_id, message_id, env_id)
+        await _session_screen(context, chat_id, message_id, env_id, ref)
         return
-    detail = render.session_detail(env_id, idx_str, session, now=datetime.now(UTC))
+    detail = render.session_detail(env_id, ref, session, now=datetime.now(UTC))
     _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.frozen)
     await send_or_edit(context.bot, chat_id, detail, message_id)
 
@@ -1016,22 +1062,23 @@ async def _session_confirm(
     chat_id: int,
     message_id: int,
     token: str,
-    idx_str: str,
+    ref: str,
     render_fn,
 ) -> None:
     """Render a session stop confirm in place (no controller call). Resolves the session off
     the token-keyed stash: a token miss recovers (``view_expired``); a hit whose session is gone
-    re-renders that env's list; otherwise the confirm names the exact session and re-uses the same
-    ``<envtok>:<index>`` addressing so the affirmative resolves the item the operator saw (D146)."""
-    ref = _session_ref(context, message_id, token, idx_str)
-    if ref is None:
+    re-renders the screen the row came from; otherwise the confirm names the exact session and
+    re-uses the same ``<envtok>:<ref>`` addressing so the affirmative resolves the item the
+    operator saw (D146) and its « Back returns to that row's detail."""
+    resolved = _session_ref(context, message_id, token, ref)
+    if resolved is None:
         await _session_expired(context, chat_id, message_id)
         return
-    env_id, session = ref
-    if session is None:  # env known but the session is gone (list shrank) → re-render its list
-        await _sessions(context, chat_id, message_id, env_id)
+    env_id, session = resolved
+    if session is None:  # env known but the session is gone (list shrank) → re-render its screen
+        await _session_screen(context, chat_id, message_id, env_id, ref)
         return
-    confirm = render_fn(env_id, idx_str, session.name)
+    confirm = render_fn(env_id, ref, session.name)
     _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.frozen)
     await send_or_edit(context.bot, chat_id, confirm, message_id)
 
@@ -1041,24 +1088,24 @@ async def _session_op(
     chat_id: int,
     message_id: int,
     token: str,
-    idx_str: str,
+    ref: str,
     action,
 ) -> None:
     """The confirmed Stop (the ``sessok`` tap): resolve the exact session off the stash, call
-    ``action`` with its name intact, then land the operator back on the Sessions list. The stopped
-    session leaves that list when the env's next pushed set arrives, not because this re-listed. A
-    token miss recovers; a hit whose session is already gone re-renders the list and calls
-    nothing."""
-    ref = _session_ref(context, message_id, token, idx_str)
-    if ref is None:
+    ``action`` with its name intact, then land the operator back on the screen the row came from —
+    the Headless screen for a headless row, the Sessions list otherwise. The stopped session leaves
+    that screen when the env's next pushed set arrives, not because this re-listed. A token miss
+    recovers; a hit whose session is already gone re-renders the screen and calls nothing."""
+    resolved = _session_ref(context, message_id, token, ref)
+    if resolved is None:
         await _session_expired(context, chat_id, message_id)
         return
-    env_id, session = ref
+    env_id, session = resolved
     if session is None:
-        await _sessions(context, chat_id, message_id, env_id)
+        await _session_screen(context, chat_id, message_id, env_id, ref)
         return
     await action(env_id, session.name)
-    await _sessions(context, chat_id, message_id, env_id)
+    await _session_screen(context, chat_id, message_id, env_id, ref)
 
 
 # --- the issues notification's one control (D165) ---------------------------------------

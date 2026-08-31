@@ -22,6 +22,7 @@ from kubecoder_contracts import (
     Environment,
     EnvStatus,
     PodInfo,
+    SessionMode,
     SessionOpResult,
     SessionState,
     TunnelState,
@@ -1127,6 +1128,11 @@ def _op(name: str = "claude-2", state: SessionState = SessionState.running) -> S
     return SessionOpResult(name=name, state=state, session_id="sid")
 
 
+def _headless(name: str = "agent", *, title: str | None = None):
+    """One headless row of a pushed set — the kind the Sessions list leaves out (#724)."""
+    return make_session(name, mode=SessionMode.headless, title=title)
+
+
 def test_open_sessions_lists(controller) -> None:  # TD-01 / CT-14
     # The rows carry the TITLES (distinct from the names here, so a row rendering only the name
     # would fail), each addressed <envtok>:<index> into the list this render stashed. The rows come
@@ -1421,7 +1427,7 @@ def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD
         # env's next pushed set says otherwise — which then lands on the open screen
         assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
         await d.sessions_frame("e-1", [])  # the stop reached the worker and rode back
-        assert "no session" in d.rec.last_text().lower()
+        assert "no interactive session" in d.rec.last_text().lower()
 
     drive(controller, body)
 
@@ -1478,7 +1484,7 @@ def test_open_sessions_empty_list_renders_without_error(controller) -> None:  # 
         data = d.rec.last_callback_data()
         assert cb(render.CB_SESSION_START, "e-1") in data
         assert cb(render.CB_ENV, "e-1") in data
-        assert "no session" in d.rec.last_text().lower()
+        assert "no interactive session" in d.rec.last_text().lower()
 
     drive(controller, body)
 
@@ -1700,6 +1706,192 @@ def test_a_lost_token_releases_the_session_screen_it_retires(controller) -> None
         await d.tap(cb2(render.CB_SESSION, render.envtok("e-2"), "0"), message_id=80)
         assert "expired" in d.rec.last_text().lower()
         assert not d.state.holds_session_screen(CHAT_ID, 80)
+
+    drive(controller, body)
+
+
+def test_sessions_list_shows_interactive_only_behind_a_headless_control(controller) -> None:
+    # V09 / V10: the list is the interactive half, and the headless ones are one screen across
+    # behind a control counting them. Both screens come off the SAME pushed set — no second call.
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.sessions_frame(
+            "e-1",
+            [
+                make_session("claude", title="Port the resume algorithm"),
+                _headless("agent", title="Sweep the backlog"),
+                _headless("agent-2", title="Lint the tree"),
+            ],
+        )
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        assert d.rec.last_button_text() == [
+            "Port the resume algorithm",
+            "Start new",
+            "Headless (2)",
+            "« Back",
+        ]
+
+        await d.tap(cb(render.CB_SESSIONS_HEADLESS, "e-1"), message_id=80)
+
+        assert controller.calls == []  # both screens render off the held set, never a fetch
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # the same message
+        assert d.rec.last_button_text() == ["Sweep the backlog", "Lint the tree", "« Back"]
+        assert d.rec.last_callback_data() == [
+            cb2(render.CB_SESSION, tok, "h0"),
+            cb2(render.CB_SESSION, tok, "h1"),
+            cb(render.CB_SESSIONS, "e-1"),  # backs out to the list it was opened from
+        ]
+
+    drive(controller, body)
+
+
+def test_no_headless_sessions_means_no_headless_control(controller) -> None:  # V10
+    async def body(d) -> None:
+        await d.sessions_frame("e-1", [make_session("claude")])
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        assert d.rec.last_button_text() == ["claude", "Start new", "« Back"]
+        assert cb(render.CB_SESSIONS_HEADLESS, "e-1") not in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_a_headless_row_offers_the_detail_and_the_stop_behind_its_confirm(controller) -> None:
+    # V10: a headless row offers what an interactive row offers — nothing more (no attach: there is
+    # no tmux behind it) and nothing less. The confirmed stop names the headless session and lands
+    # the operator back on the screen the row came from, not on the Sessions list.
+    controller.session_op = _op("agent-2", SessionState.stopped)
+
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.sessions_frame(
+            "e-1",
+            [make_session("claude"), _headless("agent"), _headless("agent-2")],
+        )
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_SESSIONS_HEADLESS, "e-1"), message_id=80)
+        await d.tap(cb2(render.CB_SESSION, tok, "h1"), message_id=80)  # headless row 1
+        assert "agent-2" in d.rec.last_text()
+        assert d.rec.last_button_text() == ["Stop", "« Back"]
+        assert d.rec.last_callback_data() == [
+            cb2(render.CB_SESSION_STOP, tok, "h1"),
+            cb(render.CB_SESSIONS_HEADLESS, "e-1"),  # back to the Headless screen
+        ]
+
+        await d.tap(cb2(render.CB_SESSION_STOP, tok, "h1"), message_id=80)
+        assert "agent-2" in d.rec.last_text()  # the confirm names it
+        await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "h1"), message_id=80)
+
+        assert controller.calls == [("stop_session", "e-1", "agent-2")]
+        # landed back on the Headless screen, not the Sessions list
+        assert cb(render.CB_SESSIONS, "e-1") in d.rec.last_callback_data()
+        assert cb(render.CB_SESSION_START, "e-1") not in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_a_headless_ref_never_resolves_into_the_interactive_list(controller) -> None:  # D146
+    # The two screens mint the same message slot, so a bare index and an "h" index at the same
+    # position must reach different sessions. Both rows are index 0 of their own list here.
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.sessions_frame("e-1", [make_session("claude"), _headless("agent")])
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_SESSIONS_HEADLESS, "e-1"), message_id=80)  # re-stashes its half
+
+        await d.tap(cb2(render.CB_SESSION, tok, "h0"), message_id=80)
+        assert "agent" in d.rec.last_text() and "claude" not in d.rec.last_text()
+
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        await d.tap(cb2(render.CB_SESSION, tok, "0"), message_id=80)
+        assert "claude" in d.rec.last_text() and "agent" not in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_a_pushed_set_re_renders_an_open_headless_screen(controller) -> None:  # V10
+    # The Headless screen follows the pushed set exactly as the list does — same mechanism, its
+    # own half — and the re-render re-stashes what it rendered so the taps stay resolvable.
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.sessions_frame("e-1", [_headless("agent"), _headless("agent-2")])
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_SESSIONS_HEADLESS, "e-1"), message_id=80)
+
+        await d.sessions_frame("e-1", [_headless("agent-2")])  # "agent" ended
+
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # re-rendered in place
+        assert d.rec.last_button_text() == ["agent-2", "« Back"]
+        # row 0 is now "agent-2": the re-render re-stashed, so the tap resolves what is on screen
+        await d.tap(cb2(render.CB_SESSION, tok, "h0"), message_id=80)
+        assert "agent-2" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_a_pushed_set_moves_the_headless_count_on_an_open_list(controller) -> None:  # V10
+    # The control is part of the list, so its count is pushed like everything else on it — and it
+    # disappears when the last headless session ends.
+    async def body(d) -> None:
+        await d.sessions_frame("e-1", [make_session("claude"), _headless("agent")])
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        assert "Headless (1)" in d.rec.last_button_text()
+
+        await d.sessions_frame(
+            "e-1", [make_session("claude"), _headless("agent"), _headless("agent-2")]
+        )
+        assert "Headless (2)" in d.rec.last_button_text()
+
+        await d.sessions_frame("e-1", [make_session("claude")])  # both headless ones ended
+        assert d.rec.last_button_text() == ["claude", "Start new", "« Back"]
+
+    drive(controller, body)
+
+
+def test_an_emptied_headless_screen_keeps_its_way_out(controller) -> None:
+    # The control that opens the screen is gated on a non-zero count, but the set can empty under
+    # the operator: the screen says so and still backs out rather than stranding them.
+    async def body(d) -> None:
+        await d.sessions_frame("e-1", [_headless("agent")])
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_SESSIONS_HEADLESS, "e-1"), message_id=80)
+
+        await d.sessions_frame("e-1", [])
+
+        assert "no headless sessions" in d.rec.last_text().lower()
+        assert d.rec.last_callback_data() == [cb(render.CB_SESSIONS, "e-1")]
+
+    drive(controller, body)
+
+
+def test_a_state_frame_leaves_an_open_headless_screen_alone(controller) -> None:  # V07
+    # The Headless screen is one of the env's session screens, so the env card must not replace it.
+    async def body(d) -> None:
+        await d.sessions_frame("e-1", [_headless("agent")])
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_SESSIONS_HEADLESS, "e-1"), message_id=80)
+        edits_before = len(d.rec.of("editMessageText"))
+
+        await d.state_frame(ready_env("e-1"))
+
+        assert len(d.rec.of("editMessageText")) == edits_before  # the screen stands
+
+    drive(controller, body)
+
+
+def test_an_out_of_range_headless_ref_re_renders_the_headless_screen(controller) -> None:  # D146
+    # The known-env degrade lands the operator back where they were — the Headless screen — rather
+    # than one screen over on the Sessions list.
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.sessions_frame("e-1", [make_session("claude"), _headless("agent")])
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_SESSIONS_HEADLESS, "e-1"), message_id=80)
+
+        await d.tap(cb2(render.CB_SESSION, tok, "h9"), message_id=80)  # row 9 is out of range
+
+        assert controller.calls == []
+        assert d.rec.last_button_text() == ["agent", "« Back"]  # the Headless screen again
+        assert cb(render.CB_SESSION_START, "e-1") not in d.rec.last_callback_data()
 
     drive(controller, body)
 

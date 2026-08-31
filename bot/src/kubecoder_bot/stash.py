@@ -11,6 +11,10 @@ and a stale env-A tap would then act inside env B. The token is scoped to the me
 screen (:func:`screen_token`), because one chat can hold two of an env's screens at once. Each stash
 is bounded LRU, and eviction is safe — an evicted token misses and degrades, it never mis-resolves.
 
+An env's two session screens render into one message and so mint the same slot: they are kept apart
+by holding **separate stashes**, one each, so a row ref naming its screen
+(:func:`kubecoder_bot.render.parse_session_row_ref`) is what picks the list an index runs into.
+
 The ``/create`` repo picker and the clients screen have no env to scope a token by and key their own
 stashes by a per-render generation token instead; they reuse :func:`stash_get` and own their keys.
 The whole addressing rule is ``docs/runtime/callback-data.md``.
@@ -18,7 +22,8 @@ The whole addressing rule is ``docs/runtime/callback-data.md``.
 
 from __future__ import annotations
 
-SESSION_STASH = "session_stash"  # chat_data: {slot: (env_id, list[SessionView])}
+SESSION_STASH = "session_stash"  # chat_data: {slot: (env_id, list[SessionView])} — Sessions
+HEADLESS_STASH = "headless_stash"  # chat_data: {slot: ...} — the Headless screen's own rows
 CWD_CANDIDATES = "cwd_candidates"  # chat_data: {slot: (env_id, list[str])} — picker candidates
 
 # Bound on each token-keyed stash. A single operator interacts with a handful of envs across a
