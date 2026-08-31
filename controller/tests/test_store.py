@@ -329,6 +329,42 @@ def test_a_running_sshd_without_a_certificate_warns_only_where_one_was_asked_for
     assert _sshd_warnings(no_ca) == []
 
 
+@pytest.mark.parametrize("remaining", [timedelta(hours=23), timedelta(hours=-1)])
+def test_a_host_certificate_running_out_carries_its_own_warning(
+    settings: Settings, metadata_store: MetadataStore, remaining: timedelta
+) -> None:
+    # The presence check alone read an EXPIRED certificate as certified, so the operator got no
+    # signal for the one shape of this fault that costs them their `@cert-authority` clients. Under
+    # 24h left — already past expiry included — is its own entry rather than a reword of the
+    # uncertified one, whose "Connections still work" is exactly what stops being true here.
+    raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
+    env = _sshd_env(
+        settings, metadata_store, sshd_state="running", sshd_url=raw,
+        sshd_certificate_not_after=datetime.now(UTC) + remaining,
+    )
+    assert _sshd_warnings(env) == [store_module._SSHD_STALE_CERT_TITLE]
+    issue = next(i for i in env.issues if i.title == store_module._SSHD_STALE_CERT_TITLE)
+    assert issue.severity is IssueSeverity.warning  # D165: the env still starts and still runs
+    assert issue.detail != store_module._SSHD_NO_CERT_DETAIL
+    assert issue.time is None  # live, re-derived — never stored (CT-20)
+    # The Open control stays: it is the way in for a client that carries no `@cert-authority` line.
+    assert env.capabilities.sshd.url is not None
+
+
+def test_a_certificate_with_more_than_a_day_left_is_quiet(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Renewal fires at 48h remaining, so a healthy env never trips the stale entry, and neither
+    # does one just above the threshold whose renewal has yet to run down its lead time.
+    raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
+    for remaining in (timedelta(hours=25), timedelta(hours=47)):
+        env = _sshd_env(
+            settings, metadata_store, sshd_state="running", sshd_url=raw,
+            sshd_certificate_not_after=datetime.now(UTC) + remaining,
+        )
+        assert _sshd_warnings(env) == []
+
+
 def test_a_deployment_without_the_transport_carries_no_sshd_warning(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:

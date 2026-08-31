@@ -380,11 +380,11 @@ def _dead_weight_detail(names: str) -> str:
     return f"Left over and no longer used: {names}. Cleaning up this environment removes them."
 
 
-# The three SSH-transport warnings (slice 170, ssh-transport.md §4.5). All `warning`: the transport
-# is a second way in, it gates no readiness and no lifecycle, and an env whose sshd is down still
-# runs its workload — D165's "can't start" demarcation does not apply to any of them. None of the
-# three claims a status, for the reason the setup warning above carries none: they ride the
-# worker-status entry, which a `stopping` env can still hold.
+# The four SSH-transport warnings (ssh-transport.md §4.5). All `warning`: the transport is a second
+# way in, it gates no readiness and no lifecycle, and an env whose sshd is down still runs its
+# workload — D165's "can't start" demarcation does not apply to any of them. None of the four
+# claims a status, for the reason the setup warning above carries none: they ride the worker-status
+# entry, which a `stopping` env can still hold.
 #
 # The states are partitioned so that no entry follows the supervisor's restart cycle. A crashing
 # sshd alternates `failed` (for the whole backoff, 1s doubling to 30s) and `starting`, so an entry
@@ -409,6 +409,18 @@ _SSHD_NO_CERT_DETAIL = (
     "the key through the host CA. Connections still work. KubeCoder keeps trying, and a "
     "certificate that arrives later is applied without dropping sessions."
 )
+_SSHD_STALE_CERT_TITLE = "The environment's SSH host certificate is about to expire"
+_SSHD_STALE_CERT_DETAIL = (
+    "The environment's sshd is running on a host certificate that expires within a day, so "
+    "renewal against the certificate authority has been failing. Clients that trust the host CA "
+    "reject an expired certificate, so ssh, sftp and Remote-SSH stop reaching this environment "
+    "once it lapses. KubeCoder keeps trying; check the controller's logs."
+)
+# How little validity a certificate may have left before it is reported as stale — negative
+# remaining included, so one already past its expiry is covered. Renewal fires at 48h remaining
+# (`ssh_identity.RENEW_BEFORE`) and re-runs every `ssh_identity.TICK`, so a healthy env never
+# reaches this threshold.
+_SSHD_CERT_STALE_WITHIN = timedelta(hours=24)
 # How long a pod may have been up before its transport being down is reported. Both pod-start states
 # (`awaiting-identity` until the controller's first push, `starting` until sshd's listening banner)
 # are passed through by every healthy env, so a grace is what keeps the bring-up window quiet; the
@@ -421,7 +433,9 @@ def _sshd_issue(
 ) -> EnvIssue | None:
     """The env's SSH-transport warning, or None when the transport has nothing to report.
 
-    At most one: the three conditions are keyed on disjoint worker states, so they cannot coincide.
+    At most one: the conditions are keyed on disjoint worker states, and the `running` state's two
+    certificate entries — no certificate at all, and one within
+    :data:`_SSHD_CERT_STALE_WITHIN` of expiry — are mutually exclusive branches of it.
     Gated on the worker-status **entry** like every other worker-derived projection — a stopped or
     unreachable env has none and reports nothing — and on the deployment switch, so a deployment
     without the transport can carry no sshd entry at all. A worker reporting `disabled` under an
@@ -432,14 +446,26 @@ def _sshd_issue(
         return None
     state = worker_status.sshd.state
     if state is SshdState.running:
-        # A bare host key is a running transport, not a failure — so this fires only where a
+        # A bare host key is a running transport, not a failure — so these fire only where a
         # certificate was actually asked for, i.e. where `stepCa` is configured.
-        if sshd.step_ca is None or worker_status.sshd.certificate_not_after is not None:
+        if sshd.step_ca is None:
             return None
+        not_after = worker_status.sshd.certificate_not_after
+        if not_after is None:
+            return EnvIssue(
+                severity=IssueSeverity.warning,
+                title=_SSHD_NO_CERT_TITLE,
+                detail=_SSHD_NO_CERT_DETAIL,
+            )
+        if not_after - datetime.now(UTC) >= _SSHD_CERT_STALE_WITHIN:
+            return None
+        # A certificate the worker still holds but that has run down, its expiry included. Its own
+        # entry rather than the uncertified one, whose "Connections still work" is exactly what
+        # stops being true here.
         return EnvIssue(
             severity=IssueSeverity.warning,
-            title=_SSHD_NO_CERT_TITLE,
-            detail=_SSHD_NO_CERT_DETAIL,
+            title=_SSHD_STALE_CERT_TITLE,
+            detail=_SSHD_STALE_CERT_DETAIL,
         )
     if state is SshdState.disabled:
         return None
