@@ -1699,13 +1699,21 @@ async function contextSettle(harness: Harness, envId: string, expected: string):
   }
 }
 
+// The context menu's tail on a `running` row: Restart, Delete and Rename, the gate reading that
+// status (lib/env-actions.ts). Every row value written out below with `stop` in it is a running
+// row, so each ends with this.
+const RUNNING_MENU = ' restart delete rename';
+
 // R16: which buttons the host draws is a function of the row's `contextValue`, and the kind marker
 // leading it is what keeps an environment's buttons off the session rows beneath it.
 test('an environment row addresses its verbs and its children do not', async () => {
   const harness = await fleetHarness([shareable()]);
   try {
     const [row] = await items(harness);
-    assert.strictEqual(row.contextValue, ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' samba');
+    assert.strictEqual(
+      row.contextValue,
+      ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' samba' + RUNNING_MENU
+    );
 
     harness.controller.routes.set(SESSIONS_PATH, { status: 200, body: TWO_SESSIONS });
     const children = await childItems(harness, environmentRow(harness, 'env-a'));
@@ -1741,9 +1749,9 @@ test('the row addresses the lifecycle verb its status offers', async () => {
     assert.deepStrictEqual(
       (await items(harness)).map((row) => row.contextValue),
       [
-        ENVIRONMENT_ROW_CONTEXT + ' start',
-        ENVIRONMENT_ROW_CONTEXT + ' retry kill',
-        ENVIRONMENT_ROW_CONTEXT,
+        ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename',
+        ENVIRONMENT_ROW_CONTEXT + ' retry kill delete rename',
+        ENVIRONMENT_ROW_CONTEXT + ' delete',
       ]
     );
   } finally {
@@ -1835,7 +1843,7 @@ test('a dismissed confirmation fires no destructive verb', async () => {
   }
 });
 
-// The `…` overflow's three destructive verbs, each behind its own copy naming what THAT verb
+// The context menu's three destructive verbs, each behind its own copy naming what THAT verb
 // costs (bot/docs/ux/confirmations.md as the semantic reference).
 test('the overflow verbs confirm and then call their own route', async () => {
   const cases: Array<{ command: string; affirmative: string; method: string; url: string }> = [
@@ -1930,7 +1938,7 @@ test('a press the state has outrun is refused before it reaches the controller',
   try {
     const row = environmentRow(harness, 'env-a');
     harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'stopped' }));
-    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start');
+    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
 
     await harness.invoke(STOP_ENVIRONMENT_COMMAND_ID, row);
 
@@ -2066,7 +2074,7 @@ test('a share press the state has outrun opens nothing', async () => {
   try {
     const row = environmentRow(harness, 'env-a');
     harness.controller.stream.push('state', { ...shareable(), status: 'stopped' });
-    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start');
+    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
 
     await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, row);
 
@@ -2292,7 +2300,8 @@ test('the open pairs ride the deployment capability, fleet-wide', async () => {
           ' ' +
           [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
           ' stop ' +
-          CREATE_SESSION_TOKEN
+          CREATE_SESSION_TOKEN +
+          RUNNING_MENU
       );
     }
   } finally {
@@ -2310,20 +2319,33 @@ test('the two settings gate the pairs and an edit re-renders the rows', async ()
     const [initial] = await items(harness);
     assert.strictEqual(
       initial.contextValue,
-      ENVIRONMENT_ROW_CONTEXT + ' ' + SSH_OPEN_TOKEN + ' ' + SSH_OPEN_NEW_TOKEN + ' stop ' + CREATE_SESSION_TOKEN
+      ENVIRONMENT_ROW_CONTEXT +
+        ' ' +
+        [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN].join(' ') +
+        ' stop ' +
+        CREATE_SESSION_TOKEN +
+        RUNNING_MENU
     );
 
     const renders = renderCount(harness);
     harness.host.changeSetting('kubecoderDesktop.showSshActions', false);
     assert.strictEqual(renders(), 1, 'an edited setting did not re-render the view');
     const [none] = await items(harness);
-    assert.strictEqual(none.contextValue, ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN);
+    assert.strictEqual(
+      none.contextValue,
+      ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + RUNNING_MENU
+    );
 
     harness.host.changeSetting('kubecoderDesktop.showTunnelActions', true);
     const [tunnelOnly] = await items(harness);
     assert.strictEqual(
       tunnelOnly.contextValue,
-      ENVIRONMENT_ROW_CONTEXT + ' ' + TUNNEL_OPEN_TOKEN + ' ' + TUNNEL_OPEN_NEW_TOKEN + ' stop ' + CREATE_SESSION_TOKEN
+      ENVIRONMENT_ROW_CONTEXT +
+        ' ' +
+        [TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        ' stop ' +
+        CREATE_SESSION_TOKEN +
+        RUNNING_MENU
     );
   } finally {
     await harness.close();
@@ -2370,7 +2392,8 @@ test('an ssh window marks the environment its authority names and drops that arr
         ' ' +
         [SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
         ' stop ' +
-        CREATE_SESSION_TOKEN
+        CREATE_SESSION_TOKEN +
+        RUNNING_MENU
     );
     assert.strictEqual(
       otherRow && otherRow.contextValue,
@@ -2378,7 +2401,8 @@ test('an ssh window marks the environment its authority names and drops that arr
         ' ' +
         [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
         ' stop ' +
-        CREATE_SESSION_TOKEN
+        CREATE_SESSION_TOKEN +
+        RUNNING_MENU
     );
   } finally {
     await harness.close();
@@ -2408,7 +2432,8 @@ test('resolving the attachment re-renders the view', async () => {
         ' ' +
         [SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
         ' stop ' +
-        CREATE_SESSION_TOKEN
+        CREATE_SESSION_TOKEN +
+        RUNNING_MENU
     );
   } finally {
     await harness.close();
@@ -2478,7 +2503,8 @@ test('a tunnel window resolves through the open redirect, probing once per env',
         ' ' +
         [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
         ' stop ' +
-        CREATE_SESSION_TOKEN
+        CREATE_SESSION_TOKEN +
+        RUNNING_MENU
     );
   } finally {
     await harness.close();
@@ -2539,7 +2565,8 @@ test('a window with no folder and an unmatched authority mark nothing', async ()
         ' ' +
         [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
         ' stop ' +
-        CREATE_SESSION_TOKEN
+        CREATE_SESSION_TOKEN +
+        RUNNING_MENU
     );
   } finally {
     await elsewhere.close();
@@ -2906,7 +2933,7 @@ test('a create press the state has outrun asks the controller nothing', async ()
   try {
     const row = environmentRow(harness, 'env-a');
     harness.controller.stream.push('state', snapshot('env-a', { name: 'alpha', status: 'stopped' }));
-    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start');
+    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
 
     await harness.invoke(CREATE_SESSION_COMMAND_ID, row);
 

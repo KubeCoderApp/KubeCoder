@@ -242,9 +242,9 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     // would reset under a fleet that is merely moving.
     item.id = environment.envId;
     item.iconPath = themeIcon(statusIcon(environment));
-    // Which buttons the host draws on this row, and which of its verbs the `…` overflow carries
-    // (R16). An environment and the sessions under it are rows in the same view, so the kind
-    // marker leading this value is what keeps an environment's buttons off its children
+    // Which buttons the host draws on this row, and which of its verbs the row's right-click
+    // menu carries (R16). An environment and the sessions under it are rows in the same view, so
+    // the kind marker leading this value is what keeps an environment's buttons off its children
     // (lib/env-actions.ts, lib/views.ts).
     item.contextValue = environmentContextValue(environment, this.openActions(environment));
     // Synthetic, and addressed by nothing: it is what the decoration provider keys the
@@ -947,7 +947,7 @@ const TRANSPORT_WORDS: Record<OpenTransport, string> = {
   tunnel: 'over the tunnel',
 };
 
-// The three verbs the row's `…` overflow carries besides Rename.
+// The three verbs the row's context menu carries besides Rename.
 type ManagementVerb = 'restart' | 'reset' | 'delete';
 
 const MANAGEMENT_ROUTES: Record<

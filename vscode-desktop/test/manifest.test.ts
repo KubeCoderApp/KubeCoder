@@ -417,9 +417,10 @@ test('contributes the update manifest url as an application-scoped setting', () 
   assert.strictEqual(setting.scope, 'application');
 });
 
-// R16: what an environment row offers, and where. `inline` is the row's own strip of buttons and
-// every other group is the `…` overflow, so the group name is the whole of the visible/overflow
-// split — Start, Stop, Kill and Retry are inline and Restart, Reset, Delete and Rename are not.
+// R16: what an environment row offers, and where. The host draws row buttons for the `inline`
+// group alone; every other group is reached by right-click (or Shift+F10) and by nothing else, so
+// the group name is the whole of the visible/context-menu split — Start, Stop, Kill and Retry are
+// inline and Restart, Reset, Delete and Rename are not.
 //
 // The `@N` order numbers leave the row's earlier slots free for the phases that fill them
 // (vscode-desktop/docs/row-actions.md): 1-2 the SSH pair, 3-4 the tunnel pair, 5-6 the lifecycle
@@ -470,22 +471,22 @@ test('an environment row carries the lifecycle slot inline and the rest in the o
     },
     {
       command: RESTART_ENVIRONMENT_COMMAND_ID,
-      when: environmentRowWhen(),
+      when: environmentRowWhen('restart'),
       group: '9_environment@1',
     },
     {
       command: RESET_ENVIRONMENT_COMMAND_ID,
-      when: environmentRowWhen(),
+      when: environmentRowWhen('reset'),
       group: '9_environment@2',
     },
     {
       command: DELETE_ENVIRONMENT_COMMAND_ID,
-      when: environmentRowWhen(),
+      when: environmentRowWhen('delete'),
       group: '9_environment@3',
     },
     {
       command: RENAME_ENVIRONMENT_COMMAND_ID,
-      when: environmentRowWhen(),
+      when: environmentRowWhen('rename'),
       group: '9_environment@4',
     },
     {
@@ -622,11 +623,11 @@ function environment(overrides: Partial<Environment> = {}): Environment {
   };
 }
 
-// The overflow is ungated: all four verbs on every status, R16 read literally, with the
-// controller's refusal relayed. So every environment row ends with these four.
-const OVERFLOW = [
+// What the context menu carries on a `running` row — the tail every case below that fixes the
+// status at `running` ends with. The whole per-status gate is written out in the table further
+// down; this is the one row of it the other tests reuse.
+const RUNNING_MENU = [
   RESTART_ENVIRONMENT_COMMAND_ID,
-  RESET_ENVIRONMENT_COMMAND_ID,
   DELETE_ENVIRONMENT_COMMAND_ID,
   RENAME_ENVIRONMENT_COMMAND_ID,
 ];
@@ -635,10 +636,12 @@ const OVERFLOW = [
 // else.
 const SESSION_VERBS: string[] = [ATTACH_SESSION_COMMAND_ID, STOP_SESSION_COMMAND_ID];
 
-// The button set the host lands on, per status — vscode-desktop/docs/row-actions.md's table,
-// written out rather than derived, so a change to the mapping has to be made here too.
+// The button set the host lands on, per status — vscode-desktop/docs/row-actions.md's two tables,
+// written out rather than derived, so a change to either mapping has to be made here too. `menu`
+// is the bot's own gate verb for verb (bot/docs/ux/button-rows.md): Restart on `running`, Reset on
+// `stopped`, Delete everywhere but `stopping`, Rename everywhere but `deleting`.
 test('the manifest matches a row value into the button set that status calls for', () => {
-  const rows: Array<{ status: EnvStatus; slot: string[] }> = [
+  const rows: Array<{ status: EnvStatus; slot: string[]; menu: string[] }> = [
     {
       status: 'running',
       slot: [
@@ -646,20 +649,49 @@ test('the manifest matches a row value into the button set that status calls for
         CREATE_SESSION_COMMAND_ID,
         OPEN_ENVIRONMENT_FILES_COMMAND_ID,
       ],
+      menu: [
+        RESTART_ENVIRONMENT_COMMAND_ID,
+        DELETE_ENVIRONMENT_COMMAND_ID,
+        RENAME_ENVIRONMENT_COMMAND_ID,
+      ],
     },
-    { status: 'stopped', slot: [START_ENVIRONMENT_COMMAND_ID] },
-    { status: 'error', slot: [RETRY_ENVIRONMENT_COMMAND_ID, KILL_ENVIRONMENT_COMMAND_ID] },
-    { status: 'provisioning', slot: [KILL_ENVIRONMENT_COMMAND_ID] },
-    { status: 'starting', slot: [KILL_ENVIRONMENT_COMMAND_ID] },
-    { status: 'stopping', slot: [KILL_ENVIRONMENT_COMMAND_ID] },
-    { status: 'deleting', slot: [] },
+    {
+      status: 'stopped',
+      slot: [START_ENVIRONMENT_COMMAND_ID],
+      menu: [
+        RESET_ENVIRONMENT_COMMAND_ID,
+        DELETE_ENVIRONMENT_COMMAND_ID,
+        RENAME_ENVIRONMENT_COMMAND_ID,
+      ],
+    },
+    {
+      status: 'error',
+      slot: [RETRY_ENVIRONMENT_COMMAND_ID, KILL_ENVIRONMENT_COMMAND_ID],
+      menu: [DELETE_ENVIRONMENT_COMMAND_ID, RENAME_ENVIRONMENT_COMMAND_ID],
+    },
+    {
+      status: 'provisioning',
+      slot: [KILL_ENVIRONMENT_COMMAND_ID],
+      menu: [DELETE_ENVIRONMENT_COMMAND_ID, RENAME_ENVIRONMENT_COMMAND_ID],
+    },
+    {
+      status: 'starting',
+      slot: [KILL_ENVIRONMENT_COMMAND_ID],
+      menu: [DELETE_ENVIRONMENT_COMMAND_ID, RENAME_ENVIRONMENT_COMMAND_ID],
+    },
+    {
+      status: 'stopping',
+      slot: [KILL_ENVIRONMENT_COMMAND_ID],
+      menu: [RENAME_ENVIRONMENT_COMMAND_ID],
+    },
+    { status: 'deleting', slot: [], menu: [DELETE_ENVIRONMENT_COMMAND_ID] },
   ];
 
   for (const row of rows) {
     const contextValue = environmentContextValue(environment({ status: row.status }), OPEN_ON);
     assert.deepStrictEqual(
       buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue),
-      [...row.slot, ...OVERFLOW],
+      [...row.slot, ...row.menu],
       row.status + ' carries the wrong buttons for ' + JSON.stringify(contextValue)
     );
   }
@@ -683,7 +715,7 @@ test('the manifest matches the open pairs the deployment and the settings allow'
     STOP_ENVIRONMENT_COMMAND_ID,
     CREATE_SESSION_COMMAND_ID,
     OPEN_ENVIRONMENT_FILES_COMMAND_ID,
-    ...OVERFLOW,
+    ...RUNNING_MENU,
   ];
   const [sshHere, sshNew, tunnelHere, tunnelNew] = OPEN_VERBS;
 
@@ -748,27 +780,26 @@ test('a row with no share is matched by every clause but the Samba one', () => {
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue), [
     STOP_ENVIRONMENT_COMMAND_ID,
     CREATE_SESSION_COMMAND_ID,
-    ...OVERFLOW,
+    ...RUNNING_MENU,
   ]);
 });
 
-// The `\b` boundaries, matched rather than read: a clause that lost them would take `start` out
-// of a row carrying only `restart`. No row emits that value today — the overflow's verbs carry no
-// token — which is what makes it the probe for the phases that add tokens of their own.
+// The `\b` boundaries, matched rather than read: a clause that lost them would take `start` out of
+// a row carrying only `restart`, which is the value every `running` row now really carries. So the
+// two clauses have to tell themselves apart on a token a row emits, not on a synthetic one.
 test('no clause matches a token inside a longer word', () => {
-  assert.deepStrictEqual(
-    buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' restart'),
-    OVERFLOW
-  );
+  assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' restart'), [
+    RESTART_ENVIRONMENT_COMMAND_ID,
+  ]);
   // The open tokens are camelCase pairs sharing a prefix, so each has to match itself alone: a
   // row offering only the new-window half must not draw the arrow.
   assert.deepStrictEqual(
     buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' ' + SSH_OPEN_NEW_TOKEN),
-    [OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID, ...OVERFLOW]
+    [OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID]
   );
   assert.deepStrictEqual(
     buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' ' + TUNNEL_OPEN_NEW_TOKEN),
-    [OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID, ...OVERFLOW]
+    [OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID]
   );
 });
 

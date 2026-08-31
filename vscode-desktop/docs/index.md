@@ -33,9 +33,9 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
   length budget, why the hover is not an icon-bearing string, and the synthetic `resourceUri` the
   attached marker hangs off.
 - [row-actions.md](row-actions.md) — the `contextValue`-of-tokens mechanism and the reserved
-  button order, the lifecycle slot per status with its two-button `error` state, the ungated
-  overflow, the stale-press re-check, the confirmations and what each names, the Samba open's
-  three gates and two platform forms, and the create picker.
+  button order, the lifecycle slot per status with its two-button `error` state, the context menu
+  gated by status like the bot's, the stale-press re-check, the confirmations and what each names,
+  the Samba open's three gates and two platform forms, and the create picker.
 - [open-transports.md](open-transports.md) — one open pair per configured transport and the two
   settings that gate them, reading the `307` rather than following it and why the URI is never
   composed locally, the tunnel start flow and its device login, resolving which environment this

@@ -25,6 +25,11 @@ import { ENVIRONMENT_ROW_CONTEXT } from './views';
 // The four verbs the one slot carries.
 export type LifecycleVerb = 'start' | 'stop' | 'kill' | 'retry';
 
+// The four verbs that live in the row's context menu rather than its button strip — reached by
+// right-click (or Shift+F10) and by nothing else, since the host draws row buttons for the
+// `inline` group alone.
+export type ContextMenuVerb = 'restart' | 'reset' | 'delete' | 'rename';
+
 // The verbs that confirm before they run. Stop, Start, Retry and Rename do not: the first two are
 // the ordinary path and cost nothing that is not recoverable, and a rename is metadata.
 export type ConfirmedVerb = 'kill' | 'restart' | 'reset' | 'delete';
@@ -104,6 +109,26 @@ export function lifecycleSlot(status: EnvStatus): LifecycleVerb[] {
   return LIFECYCLE_SLOT[status];
 }
 
+// The four verbs the row's context menu carries, gated by status verb for verb the way the bot's
+// own env-detail keyboards are (bot/docs/ux/button-rows.md, `_detail_buttons` in
+// bot/src/kubecoder_bot/render.py): Restart on `running`, Reset on `stopped`, Delete on every
+// status but `stopping`, Rename on every status but `deleting`. Parity with the bot is the rule:
+// a verb the fleet's other surface does not offer at a status is not offered here either, so a
+// press the controller would refuse is off the menu rather than relayed back as a `409`.
+const CONTEXT_MENU: Record<EnvStatus, ContextMenuVerb[]> = {
+  running: ['restart', 'delete', 'rename'],
+  stopped: ['reset', 'delete', 'rename'],
+  error: ['delete', 'rename'],
+  provisioning: ['delete', 'rename'],
+  starting: ['delete', 'rename'],
+  stopping: ['rename'],
+  deleting: ['delete'],
+};
+
+export function contextMenuVerbs(status: EnvStatus): ContextMenuVerb[] {
+  return CONTEXT_MENU[status];
+}
+
 // The host serving the env's `/work` share, under the same three gates the bot's card runs for
 // its SMB line: the deployment-wide capability says the sidecar is COMPOSED, and the env being up
 // with a populated DNS name sits on top of that rather than being folded into it. Undefined is
@@ -148,6 +173,7 @@ export function environmentContextValue(env: Environment, open: OpenActions): st
   if (sambaHost(env) !== undefined) {
     tokens.push(SAMBA_TOKEN);
   }
+  tokens.push(...contextMenuVerbs(env.status));
   return tokens.join(' ');
 }
 

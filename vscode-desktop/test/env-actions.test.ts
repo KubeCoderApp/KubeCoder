@@ -7,6 +7,7 @@ import {
   TUNNEL_OPEN_NEW_TOKEN,
   TUNNEL_OPEN_TOKEN,
   confirmation,
+  contextMenuVerbs,
   environmentContextValue,
   lifecycleSlot,
   openTokens,
@@ -101,20 +102,34 @@ test('every status resolves to a slot', () => {
   }
 });
 
+// The context menu's four verbs, gated by status verb for verb as the bot's own env-detail
+// keyboards are (bot/docs/ux/button-rows.md): Restart on `running`, Reset on `stopped`, Delete on
+// every status but `stopping`, Rename on every status but `deleting`. Every status is written out,
+// so a verb offered where the bot offers none reddens here.
+test('the context menu carries the bot gate, status by status', () => {
+  assert.deepStrictEqual(contextMenuVerbs('running'), ['restart', 'delete', 'rename']);
+  assert.deepStrictEqual(contextMenuVerbs('stopped'), ['reset', 'delete', 'rename']);
+  assert.deepStrictEqual(contextMenuVerbs('error'), ['delete', 'rename']);
+  assert.deepStrictEqual(contextMenuVerbs('provisioning'), ['delete', 'rename']);
+  assert.deepStrictEqual(contextMenuVerbs('starting'), ['delete', 'rename']);
+  assert.deepStrictEqual(contextMenuVerbs('stopping'), ['rename']);
+  assert.deepStrictEqual(contextMenuVerbs('deleting'), ['delete']);
+});
+
 // The row's `contextValue` is what the host matches its menu entries against: the kind marker
 // leading it, then one token per verb the row offers.
 test('the context value leads with the row kind and carries the slot', () => {
   assert.strictEqual(
     environmentContextValue(environment({ status: 'stopped' }), OPEN_ON),
-    ENVIRONMENT_ROW_CONTEXT + ' start'
+    ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename'
   );
   assert.strictEqual(
     environmentContextValue(environment({ status: 'error' }), OPEN_ON),
-    ENVIRONMENT_ROW_CONTEXT + ' retry kill'
+    ENVIRONMENT_ROW_CONTEXT + ' retry kill delete rename'
   );
   assert.strictEqual(
     environmentContextValue(environment({ status: 'deleting' }), OPEN_ON),
-    ENVIRONMENT_ROW_CONTEXT
+    ENVIRONMENT_ROW_CONTEXT + ' delete'
   );
 });
 
@@ -123,11 +138,11 @@ test('the context value leads with the row kind and carries the slot', () => {
 test('the samba token follows the share, not the status alone', () => {
   assert.strictEqual(
     environmentContextValue(environment(), OPEN_ON),
-    ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' samba'
+    ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' samba restart delete rename'
   );
   assert.strictEqual(
     environmentContextValue(environment({ status: 'stopped' }), OPEN_ON),
-    ENVIRONMENT_ROW_CONTEXT + ' start'
+    ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename'
   );
   assert.strictEqual(
     environmentContextValue(
@@ -136,11 +151,11 @@ test('the samba token follows the share, not the status alone', () => {
       }),
       OPEN_ON
     ),
-    ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN
+    ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' restart delete rename'
   );
   assert.strictEqual(
     environmentContextValue(environment({ endpoints: { dnsName: '' } }), OPEN_ON),
-    ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN
+    ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' restart delete rename'
   );
 });
 
@@ -224,7 +239,12 @@ test('the attached row drops one arrow and keeps the rest', () => {
 test('the open tokens lead the context value', () => {
   assert.strictEqual(
     environmentContextValue(composing({ sshd: true }, environment({ status: 'stopped' })), OPEN_ON),
-    ENVIRONMENT_ROW_CONTEXT + ' ' + SSH_OPEN_TOKEN + ' ' + SSH_OPEN_NEW_TOKEN + ' start'
+    ENVIRONMENT_ROW_CONTEXT +
+      ' ' +
+      SSH_OPEN_TOKEN +
+      ' ' +
+      SSH_OPEN_NEW_TOKEN +
+      ' start reset delete rename'
   );
 });
 

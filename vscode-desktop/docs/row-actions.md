@@ -22,10 +22,12 @@ The environment view holds two kinds of row, so each kind carries its own marker
 environment's buttons off its children and its children's off it; a notice row takes no clause at
 all, so it can carry no verb by construction.
 
-**Group name is the whole visible/overflow split.** `inline` is the row's button strip;
-`9_environment` is the `…` menu. So Kill and Retry are visible by construction, and the four
-overflow verbs carry no icon — a context-menu entry renders as a word and an icon there is never
-drawn.
+**Group name is the whole visible/context-menu split.** The host draws row buttons for the
+`inline` group and for nothing else — that group becomes an action bar, which has no overflow
+machinery — so **a tree row grows no overflow button, at any group name**. `9_environment` is
+reached by right-click, or Shift+F10, and by nothing else. So Kill and Retry are visible by
+construction, and the four context-menu verbs carry no icon — a context-menu entry renders as a
+word and an icon there is never drawn.
 
 ## Button order
 
@@ -38,7 +40,9 @@ Inline slots are reserved by number, left to right; a gap is a reservation:
 | 5–6 | the **lifecycle slot** — one button, except on `error`, where it is two |
 | 7 | **Create session** — the sparkle |
 | 8 | **Open Files over SMB** — the folder |
-| `…` | **Restart, Reset, Delete, Rename** |
+
+**Restart, Reset, Delete and Rename take no slot.** They are the `9_environment` group, so the
+row's right-click menu is their only route; there is no button to place.
 
 The two open pairs are [open-transports.md](open-transports.md); create-session is
 [sessions.md](sessions.md).
@@ -51,7 +55,7 @@ One slot following the environment's `status`, carrying one button in every stat
 | --- | --- | --- |
 | `running` | **Stop** | the graceful path, the common case |
 | `stopped` | **Start** | |
-| `error` | **Retry** *and* **Kill** | the one two-button state. Retry is the recovery; Kill is for the errored environment whose pod is still up, which is exactly what Kill exists for. The bot pairs them here too, and Kill is not in the overflow, so dropping it would lose the verb outright |
+| `error` | **Retry** *and* **Kill** | the one two-button state. Retry is the recovery; Kill is for the errored environment whose pod is still up, which is exactly what Kill exists for. The bot pairs them here too, and Kill is not in the context menu, so dropping it would lose the verb outright |
 | `provisioning`, `starting` | **Kill** | the operator-triggered zero-grace escape for a bring-up that will not converge; there is nothing else useful to offer mid-transition |
 | `stopping` | **Kill** | the state a graceful Stop cannot clear is exactly what Kill exists for |
 | `deleting` | nothing | the environment is on its way out; the slot renders inert rather than moving |
@@ -60,22 +64,34 @@ Two rules bind that table rather than sitting inside it:
 
 - **Retry is a label, not a route.** The controller has none: the bot's Retry posts `start`, and so
   does this button. Two commands, one route; the title is the only difference.
-- **Kill and Retry are never in the overflow.** They are in the slot's own space precisely so they
-  are visible, which is what keeps the strip narrow rather than four buttons wide.
+- **Kill and Retry are never in the context menu.** They are in the slot's own space precisely so
+  they are visible, which is what keeps the strip narrow rather than four buttons wide.
 
-## The overflow is ungated
+## The context menu is gated, verb for verb as the bot is
 
-Restart, Reset, Delete and Rename are offered on **every** status, including transitional ones, and
-the controller's refusal is what says no. Only the slot is gated. The mechanism for narrowing this
-is already here — a per-verb token and a per-verb clause — if the ungated reading ever reads wrong.
+Restart, Reset, Delete and Rename each ride a token of their own, so a verb the environment cannot
+take is off the menu rather than offered and refused after the press. The gate is the bot's own
+env-detail keyboards ([button-rows.md](../../bot/docs/ux/button-rows.md)) — parity with the bot is
+the rule, not a re-reading of which calls the controller happens to answer `409` to:
+
+| Verb | Offered on | Why |
+| --- | --- | --- |
+| **Restart** | `running` | the controller refuses it at any other status |
+| **Reset** | `stopped` | the controller refuses the wipe-and-rebuild unless the environment is stopped |
+| **Delete** | every status but `stopping` | a stopping environment is on its way to `stopped`, where Delete lives; deleting mid-stop is a needless race |
+| **Rename** | every status but `deleting` | an environment on its way out has nothing left to name |
+
+So a `deleting` row offers Delete alone — re-triggering the teardown — and a `stopping` row Rename
+alone.
 
 ## A press is re-checked against the fleet as it stands
 
-The element the host hands a command is the row **as it was rendered**, and the slot's contents move
-under the operator's cursor as state arrives on the stream. So every verb re-reads the environment
-from the store and re-checks its slot before acting: a Stop that lands after the environment already
-stopped says so rather than failing on a `409`, and a row whose environment has left the fleet says
-that instead.
+The element the host hands a command is the row **as it was rendered**, and its contents move under
+the operator's cursor as state arrives on the stream. So every verb re-reads the environment from
+the store before acting — a row whose environment has left the fleet says that instead of calling —
+and a **lifecycle** verb re-checks the slot on top of that: a Stop that lands after the environment
+already stopped says so rather than failing on a `409`. The four context-menu verbs re-read and no
+more; a press that outran the state reaches the controller, and the answer is reported.
 
 ## Confirmations
 

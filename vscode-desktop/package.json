@@ -136,22 +136,22 @@
       },
       {
         "command": "kubecoderDesktop.restartEnvironment",
-        "title": "Restart Environment",
+        "title": "Restart",
         "category": "KubeCoder"
       },
       {
         "command": "kubecoderDesktop.resetEnvironment",
-        "title": "Reset Environment",
+        "title": "Reset",
         "category": "KubeCoder"
       },
       {
         "command": "kubecoderDesktop.deleteEnvironment",
-        "title": "Delete Environment",
+        "title": "Delete",
         "category": "KubeCoder"
       },
       {
         "command": "kubecoderDesktop.renameEnvironment",
-        "title": "Rename Environment",
+        "title": "Rename",
         "category": "KubeCoder"
       },
       {
@@ -308,22 +308,22 @@
         },
         {
           "command": "kubecoderDesktop.restartEnvironment",
-          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b/",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\brestart\\b/",
           "group": "9_environment@1"
         },
         {
           "command": "kubecoderDesktop.resetEnvironment",
-          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b/",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\breset\\b/",
           "group": "9_environment@2"
         },
         {
           "command": "kubecoderDesktop.deleteEnvironment",
-          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b/",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\bdelete\\b/",
           "group": "9_environment@3"
         },
         {
           "command": "kubecoderDesktop.renameEnvironment",
-          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b/",
+          "when": "view == kubecoderDesktop.environments && viewItem =~ /^kubecoderEnvironment\\b.*\\brename\\b/",
           "group": "9_environment@4"
         },
         {
