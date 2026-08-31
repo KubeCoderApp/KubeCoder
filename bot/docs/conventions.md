@@ -16,8 +16,10 @@ It therefore holds:
   environments, profiles or manifests is configured here.
 - **No durable state.** What it knows of an environment is the controller's own projection, held in
   memory and re-read whole from `GET /environments` on every connect
-  ([runtime/fleet-view.md](runtime/fleet-view.md)). There is nothing on disk and nothing to rebuild;
-  the controller stays the sole source of truth.
+  ([runtime/fleet-view.md](runtime/fleet-view.md)); its Claude Code session set is held the same way
+  and re-seeded off the stream itself
+  ([runtime/fleet-subscription.md](runtime/fleet-subscription.md)). There is nothing on disk and
+  nothing to rebuild; the controller stays the sole source of truth.
 - **No second source of truth for presentation.** `render.py` is pure — data in, a
   `RenderedMessage` out — so the whole presentation layer is testable without a transport.
 
@@ -25,9 +27,11 @@ What the adapter rule does **not** forbid is deciding what the operator is told.
 state and no display decision (D225), so the header word, the loudness and the standalone messages are
 worked out here, against the fleet the bot holds.
 
-The rest of the in-process state is ephemeral and disposable (`state.py`, `BotState`): which Telegram
-message renders which env per chat, and which renders the fleet-wide env list per chat (plus the one
-lock every writer of that message holds — [runtime/event-rendering.md](runtime/event-rendering.md)).
+The rest of the in-process state is ephemeral and disposable: in `BotState` (`state.py`), which
+Telegram message renders which env per chat, which renders the fleet-wide env list per chat (plus the
+one lock every writer of that message holds) and which is showing one of an env's session screens; and
+in `SessionSets` (`sessions.py`), the session set the stream last pushed per env
+([runtime/event-rendering.md](runtime/event-rendering.md)).
 Losing it on restart costs the operator nothing they cannot recover by tapping **Envs** — see
 [runtime/http-service.md](runtime/http-service.md) for what a restart does and does not restore. The
 per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler` and
@@ -48,14 +52,18 @@ per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler
 | `events.py`            | Rendering pushed state ([runtime/event-rendering.md](runtime/event-rendering.md)). |
 | `messaging.py`         | The single send/edit path ([runtime/message-path.md](runtime/message-path.md)). |
 | `render.py`            | Pure rendering — the whole `ux/` tree describes what it emits.           |
-| `state.py`             | `BotState`.                                                             |
+| `sessions.py`          | The pushed session set per env, and the two screens that render it ([runtime/event-rendering.md](runtime/event-rendering.md)). |
+| `stash.py`             | The D146 stash primitives ([runtime/callback-data.md](runtime/callback-data.md)). |
+| `state.py`             | `BotState` and its `SessionScreen` dimension.                           |
 | `typing_indicator.py`  | `with_typing` ([runtime/typing-indicator.md](runtime/typing-indicator.md)). |
 
 ## `BotContext` and the offline-boot rule
 
 `build_context(settings)` (`context.py`) assembles the runtime: the `Settings`, one shared
-`httpx.AsyncClient` wrapped in a `ControllerClient`, a `BotState`, the PTB `Application`, and the
-`FleetSubscriber` — which owns the `EventRenderer` it feeds, so nothing else holds one. `main.py`
+`httpx.AsyncClient` wrapped in a `ControllerClient`, a `BotState`, a `SessionSets` — one store the
+handler layer renders from and the `EventRenderer` folds each pushed frame into — the PTB
+`Application`, and the `FleetSubscriber`, which owns the `EventRenderer` it feeds, so nothing else
+holds one. `main.py`
 hands the result to `create_app` and runs uvicorn on `:8080`.
 
 **The `Application` and the subscription are built only when `bot_token` is set.** A token-less boot
@@ -63,9 +71,9 @@ leaves both `None` and `enable_polling` `False`, so the service still starts —
 answer and nothing contacts Telegram or the controller. Tests and a no-token deploy rely on this, so
 any new code reaching for `context.application` or `context.stream` must guard for `None`.
 
-`build_application` stashes the three shared services on `application.bot_data` under `"controller"`,
-`"state"` and `"settings"`; handlers reach them through the `_controller(context)` / `_state(context)`
-accessors, never a module global. It also disables PTB's `JobQueue` (`.job_queue(None)`) and, in
+`build_application` stashes the four shared services on `application.bot_data` under `"controller"`,
+`"state"`, `"settings"` and `"session_sets"`; handlers reach them through the `_controller(context)` /
+`_state(context)` / `_session_sets(context)` accessors, never a module global. It also disables PTB's `JobQueue` (`.job_queue(None)`) and, in
 production, enables `AIORateLimiter` (PTB's built-in handling of Telegram's 429s) against the
 configured API base. A `request=` argument replaces the transport for tests
 ([test-harness.md](test-harness.md)).

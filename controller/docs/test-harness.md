@@ -63,15 +63,20 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   full env folder on the temp share: `metadata.json`, plus the on-disk manifest inside the primary
   repo checkout when one is given. This is how an existing env is seeded for read and lifecycle
   tests. It writes **no worker detail** — the projection reads session, tunnel and setup from
-  in-memory cache presence, not from disk, so that is a separate seam.
+  in-memory cache presence, not from disk, so that is a separate seam. The one worker-derived value a
+  record *does* carry is the last known session list, which is read back from disk when there is no
+  cache entry ([session-linger.md](state/session-linger.md)); seed it through
+  `MetadataStore.set_sessions`.
 - **`write_corrupt_env(store, env_id, raw=)`** is its counterpart for the poison record every reader
   of the share has to survive ([metadata-repair.md](state/metadata-repair.md)): it materialises an
   env folder whose `metadata.json` does not validate. `raw` is written verbatim so a test picks which
   half of the fault it drives — bytes that still parse as JSON, which the repair salvages identity
   from, or bytes that do not.
-- **`seed_worker_status(cache, env_id, *, session_state=, tunnel_state=, tunnel_url=, setup=,
-  setup_final=)`** is that seam: it builds a `WorkerStatus` and puts it in the `WorkerStatusCache`,
-  which is what makes worker-derived detail appear in the projection.
+- **`seed_worker_status(cache, env_id, *, session_state=, tunnel_state=, tunnel_url=, sshd_state=,
+  sshd_url=, sshd_certificate_not_after=, setup=, setup_final=, sessions=)`** is that seam: it builds
+  a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes worker-derived detail
+  appear in the projection. `sessions` is the one field here a test reads back through the fleet
+  stream rather than through `Environment`; `session_view(...)` builds a row for it.
 - **`seed_pod(core, env_id, *, phase=, ready=, deleting=, reason=, deployment_id=, uid=,
   container_statuses=, init_container_statuses=)`** puts a pod in
   the fake cluster as the apiserver would hold it — labelled `homelab.local/env-id` and named after
@@ -148,6 +153,7 @@ of `SAMPLE_CONFIG` so they don't grow every composed pod a sidecar; `WritingGit`
 `RecordingFleetHub` is how a test asserts what reached a subscriber. It subclasses the real hub
 rather than standing in for it, so the real change gate still runs: `handed` is every projection the
 reconciler passed in, `published` the subset that rode a frame, plus `forgotten`, `notifications`,
+`session_sets` — the sets that passed the session channel's own gate —
 `errored()` — the envs whose published projection reached `error` — and `transitions(env_id)`, the
 statuses that env's frames passed through with consecutive repeats collapsed, which is the list a
 client would read lifecycle moments off. Pass it as `make_context(fleet_hub=…)` to record what the

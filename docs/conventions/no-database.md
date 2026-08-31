@@ -26,9 +26,9 @@ store of truth.
 ## Who reads from what
 
 - The **controller** reassembles an `Environment` on every read rather than caching one: the
-  `metadata.json` record for identity and the desired-op marker, the checked-out
-  `.kubecoder/config.yaml` for the env's shape, the Kubernetes watch's live pod and Service
-  snapshots, and the worker's `GET /status` for in-pod detail. The gathering seam and what each
+  `metadata.json` record for identity, the desired-op marker and the runtime facts that must outlive
+  the pod, the checked-out `.kubecoder/config.yaml` for the env's shape, the Kubernetes watch's live
+  pod and Service snapshots, and the worker's `GET /status` for in-pod detail. The gathering seam and what each
   source is allowed to decide are
   [reconcile-from-cluster.md](../../controller/docs/state/reconcile-from-cluster.md).
 - The **bot** never touches the cluster, and what it holds of an environment is a **cache, not a

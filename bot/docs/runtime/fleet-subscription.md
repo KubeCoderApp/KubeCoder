@@ -45,9 +45,9 @@ handler rendering beside the subscription, which is what `BotState.list_lock` co
 
 The parser is deliberately forgiving in two places, both because dropping the connection would cost
 more than dropping the frame: a frame kind this build does not know is logged and skipped, and one
-whose payload does not validate is logged and skipped. The four kinds it does know map straight onto
-the renderer's four entry points — `state` → `handle_state`, `gone` → `handle_gone`, `notification`
-→ `handle_notification`, `enrollment` → `handle_enrollment`
+whose payload does not validate is logged and skipped. The five kinds it does know map straight onto
+the renderer's five entry points — `state` → `handle_state`, `gone` → `handle_gone`, `sessions` →
+`handle_sessions`, `notification` → `handle_notification`, `enrollment` → `handle_enrollment`
 ([event-rendering.md](event-rendering.md)).
 
 **Adding a kind is the `Frame` union, the wire-kind→model map, a branch in `_deliver` and the
@@ -61,9 +61,9 @@ is what stands in for one ([../testing.md](../testing.md)).
 
 A frame the stream cut in half is dropped rather than parsed: a complete frame ends with its blank
 line, and nothing resends it. A truncated `state` frame is recovered by the reconnect's own seed
-fetch, and a truncated `enrollment` by the connect seed the controller sends every still-pending
-request in; a truncated `notification` is lost, the controller's cursor having advanced as it went
-out.
+fetch, and a truncated `enrollment` or `sessions` by the connect seed the controller sends every
+still-pending request — and every env's session set — in; a truncated `notification` is lost, the
+controller's cursor having advanced as it went out.
 
 ## The bot keeps no position
 
@@ -73,9 +73,12 @@ client its credential resolves to, and replays from it on connect — so the bot
 emitted while the bot was restarting still reach the operator afterwards, and it is the reason the
 bot can stay diskless ([fleet-stream.md](../../../controller/docs/surfaces/fleet-stream.md)).
 
-The `enrollment` kind rests on the same property from the other direction: the controller **seeds**
-every still-pending request on connect, so a bot that restarted inside a request's TTL posts a fresh
-prompt for it rather than leaving the operator with none. The bot does no de-duplication of its own
+The `enrollment` and `sessions` kinds rest on the same property from the other direction: the
+controller **seeds** both channels on connect — every still-pending request, and one whole session
+set per environment, empty sets included. So a bot that restarted inside a request's TTL posts a
+fresh prompt for it rather than leaving the operator with none, and the session sets the bot renders
+its Sessions screens from are re-established by the reconnect rather than by a fetch — there is no
+fleet-wide session route to reconcile against. The bot does no de-duplication of its own
 — a second announcement of a request already on screen is expected, and the two prompts address the
 same request id, so whichever is answered second is told the request is closed.
 

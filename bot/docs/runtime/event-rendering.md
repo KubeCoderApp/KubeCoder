@@ -1,10 +1,12 @@
 # Rendering the controller's pushed state
 
 `EventRenderer` (`events.py`) turns one frame off the [fleet subscription](fleet-subscription.md) into
-a Telegram message. It is **not** a PTB handler — it has four entry points, one per frame kind:
-`handle_state`, `handle_gone`, `handle_notification` and `handle_enrollment`. The first three are
-env-keyed and everything below about tracking and the list refresh is theirs; the fourth names no env
-at all, so it touches neither the fleet nor the env list and only ever broadcasts. What a frame
+a Telegram message. It is **not** a PTB handler — it has five entry points, one per frame kind:
+`handle_state`, `handle_gone`, `handle_sessions`, `handle_notification` and `handle_enrollment`.
+`handle_state`, `handle_gone` and `handle_notification` are the card path, and everything below about
+tracking and the list refresh is theirs. `handle_sessions` is env-keyed too but reaches none of it —
+it edits the messages holding one of that env's session screens and touches neither the fleet nor the
+env list. `handle_enrollment` names no env at all and only ever broadcasts. What a frame
 *means* is decided upstream of the rendering, by the fleet the renderer holds
 ([fleet-view.md](fleet-view.md)); this doc is what happens to the message.
 
@@ -12,11 +14,16 @@ at all, so it touches neither the fleet nor the env list and only ever broadcast
 
 `_render_frame` asks `BotState.messages_for(env_id)` which messages render this env:
 
-- **Something is tracked** → edit each of them in place. A failure is logged per message and does not
-  abort the rest; the message may simply be gone.
+- **Something is tracked** → edit each of them in place, **skipping any message that holds one of the
+  env's session screens** (below). A failure is logged per message and does not abort the rest; the
+  message may simply be gone.
 - **Nothing is tracked and the frame is broadcastable** → post a fresh message to **every**
   allow-listed chat and track the resulting id, so later frames for that env edit instead. This is
   how an env created out-of-band, or seen after a restart, attaches itself.
+
+A skipped message stays **tracked**, so the card lands there again the moment the screen backs out —
+and so a claimed message never counts as "nothing is tracked" and never earns a second card beside
+the first.
 
 A `gone` frame is the one non-broadcast case: it renders the terminal line only into messages that
 already exist, then untracks the env. There is no point announcing the deletion of an env the chat
@@ -53,17 +60,41 @@ refresh that tested outside would find no claim there, take none, and leave that
 standing with nothing scheduled to correct it. Waiting for the lock puts the refresh after it, on a
 later fleet.
 
-A `notification` or `enrollment` frame takes no refresh — neither changes any env state. Per-chat
+A `sessions`, `notification` or `enrollment` frame takes no refresh — none of them changes any env
+state, and nothing on the card or the list carries a session set. Per-chat
 edit failures are isolated the way the card path's are, and re-rendering identical content is already
 a benign no-op ([message-path.md](message-path.md)), so a frame that changes nothing visible needs no diffing guard.
 
-`BotState` keys list tracking by **chat**, since a list message has no single `env_id`, and enforces
-**one message renders one view** on the message id: claiming a message for an env releases the chat's
-list claim on it, and claiming it for the list releases every env's. Two routes rewrite a list message
-into something else and are covered by that — tapping an env row (`_show_env` → `track_message`) and
-the list's Create control, which releases explicitly before the picker edit lands. Both maps are as
-disposable as the rest of `BotState`: a restart drops them and the next **Envs** re-establishes the
+`BotState` holds **three** tracking dimensions and enforces **one message renders one view** across
+them, on the message id. Env tracking is keyed by env and chat; list tracking by **chat**, since a
+list message has no single `env_id`; session-screen tracking by `(chat_id, message_id)`, since a
+screen is an edit into the env's own tracked message and it is the *message* that is showing
+something other than the card. Claiming a message for an env or for the list releases both of the
+other claims on it, which is what covers the routes that rewrite a message into something else —
+tapping an env row (`_show_env` → `track_message`), the list's Create control, which releases
+explicitly before the picker edit lands, and every screen backing out to the card. All three maps are
+as disposable as the rest of `BotState`: a restart drops them and the next **Envs** re-establishes the
 list, which nothing re-broadcasts on its own.
+
+## The pushed session set re-renders the screens showing it
+
+`handle_sessions` adopts the env's whole set into the in-memory `SessionSets` (`sessions.py`, one
+store shared with the handler layer), then re-renders every message the state above records as
+showing one of that env's session screens — a Sessions list from the set's interactive half, a
+Headless screen from its headless half. A session that appeared, ended or was retitled reaches the
+operator with no press, and so does the `Headless (n)` count the list carries.
+
+**The re-render re-stashes in the same act**, because a row addresses its session by index into the
+list on screen: leaving the old stash standing would let a tap resolve a row the operator never saw
+(D146, [callback-data.md](callback-data.md)). The stash slot is scoped to the message, so the
+re-stash reaches only the message it re-rendered.
+
+**The `frozen` screens are deliberately left alone** — the session detail, its stop confirm and the
+launch-folder picker each render from what a list stashed, so moving one under the operator is
+exactly the hazard the stash exists to close.
+
+A `gone` frame releases the env's screen claims **before** its own render, so the departure line
+lands on a dead session screen like on any of the env's other messages, and drops the env's held set.
 
 ## Notification loudness (D107)
 

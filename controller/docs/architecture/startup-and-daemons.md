@@ -1,6 +1,6 @@
 # Startup, shutdown and the daemon loops
 
-The FastAPI lifespan brings six subsystems up in a fixed order, then tears them down. The order is
+The FastAPI lifespan brings seven subsystems up in a fixed order, then tears them down. The order is
 load-bearing — several steps read the live pod cache and would silently do nothing against a cold
 one — so this doc is its single home; the docs for the individual subsystems describe what each pass
 *does* and link here for where it sits. What gets *built* (and by whom) is
@@ -29,7 +29,11 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
    non-blocking (it creates a task), and pod-start pushes do not wait for it: the subscriber's
    `/status` re-pull carries those
    ([ssh-host-identity.md](../state/ssh-host-identity.md)).
-6. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
+6. **The session-linger flush** starts its loop, with no one-shot pass: it flushes only what a
+   subscriber's `/status` pull has since parked, so before step 4 there is nothing to flush and the
+   persisted list is already the last known one
+   ([session-linger.md](../state/session-linger.md)).
+7. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
    is O(fleet), and uvicorn creates the listening socket only after this half of the lifespan
    *returns* — so awaiting it here would hold `:8080` closed for the whole roll, with every probe
    getting connection-refused rather than a `503`. Nothing is awaited after the spawn, so the pass
@@ -64,10 +68,12 @@ wrong one is how the event loop stalls:
   per-env worker proxies resolve their target off-thread and then `await` the async `httpx` call.
   Never call a blocking function directly from an `async def` route.
 - **The periodic subsystems run on plain daemon threads** — the watch (one thread per watched kind
-  plus a staleness watchdog) and the two periodic `*Loop` classes, stuck-env and tunnel
-  reservations. Both share one shape: a `threading.Event`, a `_stop.wait(tick)` loop, a
-  `_tick_once` that swallows and logs any exception so a bad pass can never kill the loop, and a
-  directly-callable pass for deterministic tests. Both tick every minute.
+  plus a staleness watchdog) and the three periodic `*Loop` classes: stuck-env, tunnel
+  reservations and the session linger. All three share one shape: a `threading.Event`, a
+  `_stop.wait(tick)` loop, a `_tick_once` that swallows and logs any exception so a bad pass can
+  never kill the loop, and a directly-callable pass for deterministic tests. The first two tick every
+  minute; the session linger ticks every five, which is the interval its own write policy sets
+  ([session-linger.md](../state/session-linger.md)).
 - **The notification subscribers are `asyncio` tasks** on the lifespan's loop, one per running
   environment. They are the exception because they consume `httpx` streams; the watch thread pokes
   them through `loop.call_soon_threadsafe` rather than touching a task directly. **The SSH
@@ -93,7 +99,8 @@ issue on.
 
 The background upgrade roll is joined **first**, ahead of every other step: its `stop` → `start`
 ops submit to the bring-up executor, which the lines below shut down. The watch stops next, then the
-stuck-env and tunnel-reservation loops. The SSH host-identity loop is cancelled after them and
+stuck-env, tunnel-reservation and session-linger loops. The SSH host-identity loop is cancelled after
+them and
 **ahead of the notification subscribers**, because an in-flight pass holds the worker client the
 teardown goes on to close. The notification subscribers are then cancelled and joined under a bounded
 wait. The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and

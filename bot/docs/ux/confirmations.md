@@ -27,9 +27,11 @@ resolve the name from the stash instead, and call nothing at all
 
 A confirm cancels back to the screen it was raised from, one level below the list: the env confirms to
 that env's detail, the session confirm to that **session's** detail, the client confirm to that
-**client's** detail. A confirmed session stop re-lists and renders the **Sessions list**: the stop
-removes the session, so there is no detail of it left to land on, and a confirmed revoke re-lists the
-clients for the same reason.
+**client's** detail. A confirmed session stop renders the screen its row came from — the Sessions list,
+or the Headless screen for a headless row: the stop removes the session, so there is no detail of it
+left to land on. It re-lists nothing; the screen renders off the pushed set and the stopped session
+leaves it when the next one arrives. A confirmed revoke does re-list the clients, which nothing
+pushes.
 
 The **body copy is part of the language, not boilerplate** — it names exactly what the action does, so
 the operator is never surprised:

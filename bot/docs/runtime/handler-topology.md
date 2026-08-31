@@ -60,19 +60,22 @@ Five shapes recur in that ladder and are worth naming, because a new verb should
 
 - **Confirm-only verbs** (`stop`, `kill`, `del`, `rst`, `rt`, `sess`) make no lifecycle call.
   The env-level ones GET the env purely to resolve its display label for the dialog copy; the session
-  one resolves the name from the stash instead.
+  one resolves the name from the stash its row ref names instead.
 - **Lifecycle verbs** (`stopok`, `killok`, `start`, `rstok`, `rtok`) call the controller, which
   returns the updated `Environment`, then track the message and render the detail into it. Restart
   needs no shape of its own: it answers `202` + the env like the rest.
-- **Op → GET → render verbs** (`tnl`, the session stop) exist because the operation's own result is
-  not an `Environment`: they call the op, then GET or re-list, then render. A confirmed session stop
-  re-lists and renders the **Sessions list** — the stop removes the session from it, so its detail is
-  not a screen that can come back.
+- **Op → render verbs** (`tnl`, the session stop) exist because the operation's own result is not an
+  `Environment`: they call the op, then GET or re-render, then render. A confirmed session stop
+  re-renders **the screen the row came from** — the Sessions list, or the Headless screen for an
+  `h`-prefixed ref — since the stop removes the session and its detail is not a screen that can come
+  back. It re-lists nothing: the screen renders off the set the stream last pushed, and the stopped
+  session leaves it when the next `sessions` frame arrives.
 - **Render-only verbs** (`sesd`, the session detail; `cld`, a client's detail) call the controller
-  not at all: the item is the row the list already stashed. Surface ①'s per-session GET returns a
-  `StatusSnapshot`, which carries no `state` — the field this screen leads with — and a `SessionView`
-  only ever arrives as a list element; re-listing to render one screen would pick up a membership
-  change and shift the rows the operator's index addresses. `/clients` has no per-client GET at all,
+  not at all: the item is the row the screen that opened it already stashed, resolved through the row
+  ref — which is also what says *which* of the two session screens' stashes it indexes. Surface ①'s
+  per-session GET returns a `StatusSnapshot`, which carries no `state` — the field this screen leads
+  with — and a `SessionView` only ever arrives as a list element; re-listing to render one screen
+  would pick up a membership change and shift the rows the ref addresses. `/clients` has no per-client GET at all,
   so its detail could only be re-derived from a fresh list, which is the same hazard.
 - **Answer-a-prompt verbs** (`enrok` / `enrno`, the enrollment approve and deny) call the controller
   and edit the tapped message into a **button-less terminal** in place. They render no screen the

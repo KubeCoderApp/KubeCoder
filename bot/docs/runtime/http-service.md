@@ -34,10 +34,13 @@ context.
 The subscription's own connect sequence fetches `GET /environments` once the stream is open, and that
 fetch is the **baseline** every later decision is taken against — not a restore. The bot keeps no
 durable store, so every connect re-reads the fleet whole rather than remembering it (D024,
-[fleet-view.md](fleet-view.md)). There is no periodic reconcile either: PTB's `JobQueue` is disabled
-on the application the context builds, and the operator's `Envs` / `/ls` fetches for themselves.
+[fleet-view.md](fleet-view.md)). The envs' session sets ride the same connect, off the stream's own
+seed rather than off that fetch ([fleet-subscription.md](fleet-subscription.md)). There is no periodic
+reconcile either: PTB's `JobQueue` is disabled on the application the context builds, and the
+operator's `Envs` / `/ls` fetches for themselves. Nothing else fetches for itself — the Sessions
+screens render whatever the stream last pushed.
 
-A restart therefore loses four things, each with a defined recovery:
+A restart therefore loses six things, each with a defined recovery:
 
 - **The held fleet.** Re-seeded by the next connect's fetch, silently — an env already failed at seed
   time is adopted without a message ([fleet-view.md](fleet-view.md)).
@@ -47,6 +50,11 @@ A restart therefore loses four things, each with a defined recovery:
 - **List → message tracking.** There is no fresh-broadcast path for the env list, so the one in a
   chat's scrollback simply stops refreshing; the next `Envs` tap sends a list and tracks that
   ([event-rendering.md](event-rendering.md)).
+- **Session-screen tracking.** A message left showing a Sessions or Headless screen holds no claim
+  after the restart, so the env's next `state` frame renders its card over it — which is what the
+  operator would have got by backing out ([event-rendering.md](event-rendering.md)).
+- **The held session sets.** Re-seeded by the next connect, one frame per env, empty sets included
+  ([fleet-subscription.md](fleet-subscription.md)).
 - **The per-chat `chat_data` stashes.** A token-addressed tap made before the restart misses and
   degrades to the recovery terminal; a half-finished create or rename restarts
   ([callback-data.md](callback-data.md)).

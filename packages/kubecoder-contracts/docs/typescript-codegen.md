@@ -14,15 +14,16 @@ per-consumer projection and no second root tuple: a shape either extension needs
 
 ## What it covers
 
-The projection has **its own** root tuple, `TS_ROOT_MODELS` — nineteen roots — deliberately not the
+The projection has **its own** root tuple, `TS_ROOT_MODELS` — twenty roots — deliberately not the
 worker's `ROOT_MODELS`, because most of surface ① is controller-side and outside the worker subset.
 The in-pod extension's own needs are a small part of it (`SessionListResponse`, `SessionView`,
 `Problem`, `WorkerEnvConfig`, `Environment`); the desktop extension is what carries the
 controller-side half — the `ListResponse` envelopes the list routes answer in, the fleet stream's
-`EnvironmentGone`, `CapacityView`, `TunnelStatus`, the create/rename/session-start request bodies,
-`SessionOpResult`, `SessionCwdsResponse` and the three enrollment shapes.
+`EnvironmentGone` and `EnvironmentSessions`, `CapacityView`, `TunnelStatus`, the
+create/rename/session-start request bodies, `SessionOpResult`, `SessionCwdsResponse` and the three
+enrollment shapes.
 
-The file is the full transitive closure of those roots, unpruned: 54 defs today, 43 interfaces and
+The file is the full transitive closure of those roots, unpruned: 55 defs today, 44 interfaces and
 11 enum unions, `Environment`'s controller-side companions (`EnvIssue`, `Capabilities`, `Storage`,
 …) included. Pruning it to the members either extension happens to read is deliberately not done —
 the rest costs file size and stays correct by construction. `ProblemType` is not in it: that enum is

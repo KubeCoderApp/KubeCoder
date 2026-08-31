@@ -14,14 +14,16 @@ module rather than being filed under whichever surface came first.
   requests, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node
   capacity, the `/catalog` view, the generic `ListResponse[T]` envelope, the named-client credential
   lifecycle (the client list, the mint pair, and the enrollment request / ticket / status trio), and
-  the fleet stream's three non-`Environment` frame payloads — `EnvironmentGone` (`{envId}`),
-  `AgentNotification` (`{envId, message}`) and `PendingClientEnrollment`, each carrying the fact and
-  nothing a client already holds.
+  the fleet stream's four non-`Environment` frame payloads — `EnvironmentGone` (`{envId}`),
+  `EnvironmentSessions` (`{envId, sessions}`), `AgentNotification` (`{envId, message}`) and
+  `PendingClientEnrollment`, each carrying the fact and nothing a client already holds.
 
 ## Surface ③ — worker REST
 
 - **`worker_api.py`** — `/readyz` and `/status`, plus the tunnel, Claude-Code and sshd status
-  blocks. It also carries the one **request body** on this surface, `SshdHostIdentity`: the module
+  blocks and the env's whole session set, which `/status` carries beside them as a plain
+  `list[SessionView]` rather than as a status block of its own. It also carries the one **request
+  body** on this surface, `SshdHostIdentity`: the module
   is where the sshd shapes already live, and splitting one write body out would put two halves of
   one capability in two files.
 - **`session.py`** — the session shapes, spanning surface ③, the surface-① proxy of it, and the

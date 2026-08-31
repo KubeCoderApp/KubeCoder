@@ -31,8 +31,9 @@ than memorising the roster:
 - **services the routes call** — environment, rename, sessions, projects, tunnel, repos, repo
   cleanup, capacity;
 - **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations,
-  the SSH host-identity service and its loop, the upgrade roll, the pod-alive observer, the
-  last-Ready watermark observer, the departure detector and the notification manager;
+  the SSH host-identity service and its loop, the session-linger service and its loop, the upgrade
+  roll, the pod-alive observer, the last-Ready watermark observer, the departure detector and the
+  notification manager;
 - **owned resources the lifespan must close** — the bring-up executor and the `httpx` clients.
 
 Everything from the environment service onward defaults to `None`, so a read-only context is
@@ -55,7 +56,8 @@ parked enrollment requests, process state);
 the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
 `dead_weight.py`; the
-periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`;
+periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`,
+`session_linger.py`;
 and the outbound
 `change_reconciler.py` `ChangeReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the
 two hubs the reconciler feeds — `EnvStateHub` (`env_state_stream.py`) and `FleetStreamHub`

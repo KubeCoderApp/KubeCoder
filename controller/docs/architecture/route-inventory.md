@@ -29,7 +29,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | `GET /environments` | list, optionally filtered by `status` and `repo` | operator | `200` |
 | `GET /environments/{envId}` | one environment snapshot | operator · env `read` (D184) | `200` |
 | `GET /environments/{envId}/state` | that snapshot **pushed**: an SSE stream carrying the whole `Environment` on connect and on every change ([env-state-stream.md](../surfaces/env-state-stream.md)) | operator · env `read` | `200` `text/event-stream`, or `404` before the first byte |
-| `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `notification` / `enrollment` frames, no env snapshot on connect ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
+| `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `sessions` / `notification` / `enrollment` frames, no env snapshot on connect — though the enrollment and session channels are seeded ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
 | `POST /environments` | create from an `owner/Name` repo and schedule bring-up | operator | `202` + `Location` |
 | `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator · env `stop` | `200` if already stopped, else `202` |
 | `POST /environments/{envId}/kill` | force-tear the pod down at zero grace — the wedged-env escape hatch (D111) | operator | `200` if already stopped, else `202` |
@@ -66,7 +66,9 @@ thing surface ① offers is this redirect and the `capabilities.sshd` block on t
 ## Sessions
 
 Every route here is a stateless proxy to the worker; `mode` rides through the response models, so
-interactive and headless sessions share the list, status and end operations.
+interactive and headless sessions share the list, status and end operations. An env's session **set**
+also reaches fleet-wide clients without a route at all, on the fleet stream's
+[session channel](../surfaces/fleet-stream.md#the-session-channel).
 
 | Route | What it does | Auth | Answer |
 | --- | --- | --- | --- |

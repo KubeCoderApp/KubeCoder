@@ -177,6 +177,10 @@ holds the last `WorkerStatus` pulled from a running env's `GET /status` (see
 **cache-entry presence**: a running, reachable env has an entry and projects its detail; a stopped or
 unreachable env has no entry and projects none.
 
+The env's **session set** is pulled in the same document and is deliberately not part of this: it is
+not projected onto `Environment` at all (D233) and it does not degrade to absence with the cache entry
+(D234, [session-linger.md](session-linger.md)). Nothing below applies to it.
+
 `setupRunning` rides that same presence gate rather than carrying a third state: an entry that has
 not claimed finality is a sequence still running, and an env with no entry is running none, so the
 field answers `false` rather than a stale `true`. It reads the worker's own `setupFinal` claim and

@@ -6,8 +6,8 @@ forms, and which one a verb uses is a safety decision, not a size one.
 
 ## The primitives
 
-`render.cb(verb, arg)` builds `<verb>:<arg>`; `render.cb2(verb, token, index)` builds
-`<verb>:<token>:<index>`. Both route through `_guard_callback_data`, which **raises** on anything
+`render.cb(verb, arg)` builds `<verb>:<arg>`; `render.cb2(verb, token, ref)` builds
+`<verb>:<token>:<ref>`. Both route through `_guard_callback_data`, which **raises** on anything
 over `CALLBACK_DATA_MAX` UTF-8 bytes rather than letting Telegram silently reject the button. The
 guard is a backstop for a construction bug, not the bound: every shipped verb is provably inside the
 limit at a max-length (57-char) controller-minted env id.
@@ -20,7 +20,7 @@ any verb length; that width was settled with the controller route rather than di
 is the point of settling it there.
 
 The dispatcher peels the verb with one `partition(":")`; a two-argument verb partitions the remaining
-`arg` on the next colon. Neither a hex token nor an integer index contains a colon, so the split
+`arg` on the next colon. Neither a hex token nor a row ref contains a colon, so the split
 round-trips unambiguously.
 
 ## Form 1 — the target's own id inline
@@ -42,31 +42,48 @@ that can sit on screen across a bot restart, which drops the in-memory `chat_dat
 an enrollment the operator is looking at and can still answer. The id is unguessable by construction
 on the controller side, so it is safe to carry and safe to receive back.
 
-## Form 2 — `<verb>:<envtok>:<index>`, resolved through a token-keyed stash
+## Form 2 — `<verb>:<envtok>:<ref>`, resolved through a message-scoped stash
 
-Used by the four verbs that address an item **inside** an env: the session detail, the session stop
-and its confirm, and the launch-cwd pick. Embedding the env id inline alongside a
-sub-item would overflow 64 bytes at a max-slug env id.
+Used by the four verbs that address an item **inside** an env: the session detail (`sesd`), the
+session stop and its confirm (`sess`, `sessok`), and the launch-cwd pick (`sescw`). Embedding the env
+id inline alongside a sub-item would overflow 64 bytes at a max-slug env id. The entry points that
+*open* those screens — `ses` and `sesh` — are form 1: they name a whole env and need no stash to
+recover it.
 
 - **`envtok(env_id)`** is the `_ENVTOK_HEX`-wide prefix of the SHA-256 of the **full** env id.
   Deterministic, one-way, and wide enough that a collision across the handful of envs one chat
   touches is negligible. The width is a **safety** lever: a collision would reintroduce the wrong-env
   hazard the whole mechanism exists to close, which is why the narrower 6-hex env-id suffix — which
   two envs can legitimately share — is deliberately not used.
-- **The stash.** When a list renders, the handler stores `(env_id, items)` under that env's token in
-  a per-flow `chat_data` dict (`_SESSION_STASH`, `_CWD_CANDIDATES`), bounded LRU by `_stash_put` /
-  `_stash_get`. The index therefore resolves against **the list the operator saw**, never against a
-  fresh GET whose membership changed and shifted the rows between render and tap.
+- **The slot is the token scoped to the message showing the screen** — `stash.screen_token(message_id,
+  envtok)`. Callback data carries the env token alone, so without the message id a chat's two screens
+  on one env would share a slot: an older Sessions list left behind by an `/envs` re-entry, and the
+  screen the operator is actually on. Re-rendering either would then re-address the other's rows, and
+  its Stop would name a session the operator never opened. The message id is on every callback query
+  those rows arrive as, and on every message a pushed frame re-renders.
+- **The stash.** Rendering a list and stashing `(env_id, items)` under that slot are **one act**
+  (`sessions.render_sessions` / `render_headless` for the two session screens), in a per-flow
+  `chat_data` dict — `SESSION_STASH`, `HEADLESS_STASH`, `CWD_CANDIDATES`, all in `stash.py` — bounded
+  LRU by `stash_put` / `stash_get`. One act, because the list re-renders under the operator on every
+  pushed session set ([event-rendering.md](event-rendering.md)): a re-render that left the old stash
+  standing would let a tap resolve a row nobody saw. The ref therefore resolves against **the list on
+  screen**, never against a fresh GET whose membership shifted the rows between render and tap.
+- **The ref names the screen as well as the row.** An env's two session screens render into one
+  message and so mint the same slot; they are kept apart by holding **separate stashes**, and
+  `render.session_row_ref` / `parse_session_row_ref` is what picks between them — `3` is the Sessions
+  list's fourth row, `h3` the Headless screen's. The ref rides the detail and the confirm verbatim, so
+  the whole round trip knows which screen it came from and every `« Back` lands there.
 - **Resolution and its two degrades.** A token **miss** — stale, LRU-evicted, or the whole `chat_data`
   lost to a bot restart — cannot recover an env id at all, so it degrades to the non-env-specific
-  `render.view_expired()` terminal and acts on nothing. A **hit** whose index is out of range means
-  the list shrank: that degrades *within* the known env, re-rendering its list or re-opening its
-  picker. Neither path can act on a different env.
+  `render.view_expired()` terminal, releases the message's session-screen claim and acts on nothing. A
+  **hit** whose index is out of range means the list shrank: that degrades *within* the known env,
+  re-rendering the screen the ref came from or re-opening its picker. Neither path can act on a
+  different env.
 - **The bounds check is explicit** (`0 <= i < len`), never a bare `except IndexError`. Python wraps a
   negative index to the last element, so a never-legitimately-emitted `-1` would otherwise resolve
   silently to the wrong row instead of degrading.
 
-A dict keyed by the token is what makes this safe; a single slot would let env B's list overwrite it
+A dict keyed by the slot is what makes this safe; a single slot would let env B's list overwrite it
 and a stale env-A tap would then stop a session in env B.
 
 ## Form 3 — `<verb>:<gentoken>:<index>`, for a list with no env to scope by
@@ -99,6 +116,7 @@ same terminal a Form-2 token miss takes.
 ## What a new action should do
 
 Env-level and bodyless → form 1, and any other target whose id is bounded by the wire contract and
-whose button may outlive the bot's memory. Addressing a sub-item of an env → form 2, and stash at
-render time. Only reach for form 3 if the flow genuinely has no env to scope by. In every case,
-resolve from the stash and degrade on a miss; never re-fetch and index into the fresh result.
+whose button may outlive the bot's memory. Addressing a sub-item of an env → form 2: stash in the
+same act as the render, and scope the slot to the message. Only reach for form 3 if the flow genuinely
+has no env to scope by. In every case, resolve from the stash and degrade on a miss; never re-fetch
+and index into the fresh result.

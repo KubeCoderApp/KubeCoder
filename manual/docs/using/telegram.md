@@ -40,8 +40,9 @@ expecting, just brings the intro back. (Deliberately, the bot registers no nativ
 command menu — the action bar is the menu.)
 
 Back controls are always labelled exactly **« Back**, and take you one step up: from an
-environment's card to the list, from a session's screen to the Sessions list, from a confirm dialog
-back to the screen that raised it, from a picker to where you came from. Not every screen needs
+environment's card to the list, from a session's screen to the list that screen was opened from,
+from a confirm dialog back to the screen that raised it, from a picker to where you came from. Not
+every screen needs
 one — the environment list, for one, has no back button; the action bar is always there to move on
 with.
 
@@ -133,8 +134,8 @@ reachable or going away, setup progress, the Claude
 session opening or ending, a warning appearing or clearing. When something happens to an environment the chat has no
 card for (one created by automation, say), the bot posts a fresh one.
 
-There is **no Refresh button on the card** — the only ones in the bot are on the
-[Sessions](#sessions) list and the [clients](#clients-that-hold-a-credential) list. A card keeps itself current for the things it watches, but not for everything on it — a
+There is **no Refresh button on the card** — the only one in the bot is on the
+[clients](#clients-that-hold-a-credential) list. A card keeps itself current for the things it watches, but not for everything on it — a
 rename made outside the bot ([`kc env rename`](../reference/cli/kc-env-rename.md), or
 [automation](automation.md)) leaves the old name sitting there. Re-open the environment from
 **Envs** to render it fresh. And a bot restart loses track of which message is an environment's
@@ -184,8 +185,8 @@ from inside the pod.
 
 ### Sessions
 
-**Sessions** (on a running environment) lists the environment's Claude sessions as buttons — **one
-row per session, labelled with the session's title** — plus **Start new** and **Refresh**. The title
+**Sessions** (on a running environment) lists the environment's interactive Claude sessions as
+buttons — **one row per session, labelled with the session's title** — plus **Start new**. The title
 is what tells two sessions apart from the list alone, which `claude` and `claude-2` do not
 ([what a title is](../behavior/sessions.md#titles)); a long one is cut to 60 characters with a
 trailing `…`. Where two rows would come out reading the same — two sessions sharing a title, or
@@ -193,20 +194,33 @@ sharing enough of a long one to be cut to the same text — each of those rows g
 name in brackets, ` (claude-2)`, with the title trimmed to make room. Rows that read differently
 already are left alone.
 
+**The list is live and carries no Refresh.** It edits itself in place as sessions start and end
+anywhere — from a terminal, from VS Code, from [automation](automation.md) — and as their titles
+move while Claude works. An environment with no interactive session says so on the same screen:
+*No interactive sessions — start one below.* And while you are on the screen the bot leaves it
+alone: something happening to the environment underneath updates its card without replacing what
+you are looking at, and the card comes back when you leave.
+
 Tapping a row opens that **session's own screen** — the list → detail shape the environment list and
 its card already have, one level down. It shows the session's name and state, its title, its working
 directory (written relative to `/work`) and how long ago it was last active, and it is where the
-session's verbs live: **Stop** and **« Back** to the list. A session with no title of its
-own carries its name, so its screen reads that name twice.
+session's verbs live: **Stop** and **« Back** to the screen the row came from. A session with no
+title of its own carries its name, so its screen reads that name twice.
 
+- **Headless (n)** appears beside **« Back** when the environment has
+  [headless sessions](../behavior/sessions.md#the-two-kinds), and `n` is how many. They are kept off
+  the Sessions list because nothing on it applies to them — there is no terminal to attach and no
+  reason to start one from a chat — so they get a screen of their own, one row each, labelled the
+  same way. A row there opens the same session screen with the same **Stop**, and every **« Back**
+  from it returns you to the Headless screen rather than to the list one level over.
 - **Start new** asks *where* — a **Launch folder** picker with one row per candidate folder. It
   appears whenever the environment reports at least one candidate, so the ordinary single-repo
   environment still gets a one-row picker; only an environment with *no* candidate skips it and
   starts straight away. Mind that the picker's **« Back** cancels — it is not "start it anyway".
 - **Stop** ends the session for good — the slot is not restored. It confirms first, and the confirm
   text says exactly that: *This removes the session and its slot; it won't be restored.* The
-  confirm's **« Back** returns you to that session's screen; a confirmed Stop lands you on the
-  Sessions list, since the session's own screen is gone with the session.
+  confirm's **« Back** returns you to that session's screen; a confirmed Stop lands you back on the
+  list the row came from, since the session's own screen is gone with the session.
 
 The bot shows no transcript and no live output — see
 [what the bot does not do](#what-the-bot-does-not-do).

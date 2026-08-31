@@ -290,10 +290,12 @@ that ran it. One global entry does the job of all of them.
 **In VS Code you do not have to wire it at all.** The extension already ships it as *KubeCoder: Start
 Claude Session* on the command palette — [the KubeCoder commands](tunnel.md#the-kubecoder-commands).
 
-From Telegram, the **Sessions** view on a running environment lists them one row per session, each
-labelled with its [title](#titles), plus **Start new** and **Refresh**. Tapping a row opens that
-session's own screen — its name and state, its title, its folder and how long ago it was last active
-— and that is where **Stop** lives.
+From Telegram, the **Sessions** view on a running environment lists the interactive ones, one row
+each, labelled with its [title](#titles), plus **Start new**. It updates itself as sessions come and
+go and as their titles move, so there is nothing to refresh. Headless sessions sit one screen
+across, behind a **Headless (n)** button that appears only when the environment has any. Tapping a
+row on either screen opens that session's own screen — its name and state, its title, its folder and
+how long ago it was last active — and that is where **Stop** lives.
 
 **Start new** does ask **where**, and it asks almost always — unlike `kc`, where the folder list only
 appears on `kc session --ui`'s **New** tab. Tapping it opens a **Launch folder** screen listing the

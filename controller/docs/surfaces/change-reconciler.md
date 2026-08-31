@@ -3,7 +3,10 @@
 How `change_reconciler.py` turns a change to an environment into the state its subscribers see.
 `ChangeReconciler` is the one place that answers "did this env change?" — it re-derives the env's
 projection and hands it to both surface-① state streams, the per-env [`EnvStateHub`](env-state-stream.md) and the fleet-wide
-[`FleetStreamHub`](fleet-stream.md). The statuses it publishes are derived in
+[`FleetStreamHub`](fleet-stream.md). It derives a **second** value beside the projection and hands it
+to the fleet hub alone: the env's Claude Code session set, which rides its own channel rather than the
+projection (D233, [fleet-stream.md](fleet-stream.md#the-session-channel)) precisely so a Claude turn
+moves no env card. The statuses it publishes are derived in
 [status-derivation.md](../state/status-derivation.md); the worker-push channel that drives a
 re-render mid-run is [notifications.md](notifications.md).
 
@@ -18,10 +21,10 @@ reconciler**: a service that pushes for itself escapes the comparison below and 
 renders nothing. Neither hub observes the cluster, so "did it change?" has exactly one answer per
 process.
 
-`baseline()` walks every env and publishes each projection the same way (post-restart, post-resync).
-That is the pass that hands a per-env subscriber attached before the watch's first sync its connect
-snapshot, and that seeds both change gates — so the first post-startup reconcile of an env that has
-not moved pushes nothing to a client attached since.
+`baseline()` walks every env and publishes each projection and each session set the same way
+(post-restart, post-resync). That is the pass that hands a per-env subscriber attached before the
+watch's first sync its connect snapshot, and that seeds all three change gates — so the first
+post-startup reconcile of an env that has not moved pushes nothing to a client attached since.
 
 ## What is published is state, and nothing else (D225)
 
@@ -33,7 +36,9 @@ desired-op marker or keeps a per-env memory of anything a card once said.
 ## One comparison, over the whole `Environment` (D166)
 
 The change gate is a **single value comparison over the whole projection**, held by each hub, not a
-per-field trigger enumeration here. Each field used to earn its own copy-pasted trigger block, so a
+per-field trigger enumeration here. The fleet hub's session gate is a second, independent comparison
+of the same shape over a value that is not part of the projection at all; the two never gate each
+other. Each field used to earn its own copy-pasted trigger block, so a
 projected field with no block of its own was silently undeliverable: D092 added `setup`, then
 `status_reason`; D126 widened the worker's *sending* side to the whole `/status` document while
 nothing widened the receive side, leaving the tunnel-active transition to freshen the controller's
@@ -50,7 +55,10 @@ gate into a spammer — a constraint the issues channel owns and keeps
 
 The **absence** of worker detail is itself a compared value — a stopped or unreachable env has no
 worker-status cache entry, so it projects no setup, session, tunnel or sshd detail (`None`) and no
-running setup (`false`). Absence is a state, not a missing observation.
+running setup (`false`). Absence is a state, not a missing observation. The session **set** is the one
+value that does not degrade to absence with the cache entry: `EnvironmentStore.sessions` falls back to
+the env's persisted list, so a stopped env publishes the sessions it last had (D234,
+[session-linger.md](../state/session-linger.md)).
 
 ## Derive and publish are one unit (D130)
 
@@ -95,7 +103,9 @@ itself:
 - **`publish_repaired(env_id)`** — the [poison-record repair](../state/metadata-repair.md), wired at
   the composition roots. The reads that most often meet a corrupt record are the lifecycle services'
   own, which reconcile nothing afterwards, so the repaired env would otherwise sit stale on both
-  streams until something unrelated moved it. It publishes to **both** hubs, and holds **no** lock —
+  streams until something unrelated moved it. It publishes the projection to **both** hubs — and no
+  session set, because a repair moves none and the startup baseline covers that env anyway — and holds
+  **no** lock —
   load-bearing rather than merely unnecessary, since the repair can fire from a read this reconciler
   itself takes while holding a plain, non-reentrant lock.
 - **`publish_agent_notification(env_id, message)`** — a worker notification forwarded verbatim onto

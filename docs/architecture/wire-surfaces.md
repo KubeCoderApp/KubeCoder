@@ -82,7 +82,8 @@ and must be re-deliverable without a roll, so the controller PUTs them
 
 Three in-pod listeners are **additions to the worker surface**, not new top-level surfaces, and all
 are covered by the worker contract: the unauthenticated localhost sub-path on `127.0.0.1:44556` that
-the `kc` session CLI and the in-pod VS Code extension use (D071/D103,
+the `kc` session CLI, the in-pod VS Code extension and the Claude Code hook scripts the worker
+installs all use (D071/D103,
 [localhost-subpath.md](../../worker/docs/api/localhost-subpath.md)), the loopback MCP server on
 `127.0.0.1:44557` that the in-pod Claude calls (D074,
 [worker mcp-server.md](../../worker/docs/api/mcp-server.md)), and the **sshd** on `44522`, which is

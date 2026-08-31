@@ -28,11 +28,13 @@ reflects it.
 - **A token-less boot must still start.** `context.application` and `context.stream` are `None` then;
   guard for it.
 - **`callback_data` is capped at 64 bytes** and an over-limit value raises at construction. Address an
-  env sub-item through the token-keyed stash, never by inlining the env id
+  env sub-item through the stash in `stash.py`, keyed by the env token scoped to the message showing
+  the screen, never by inlining the env id
   ([`docs/runtime/callback-data.md`](docs/runtime/callback-data.md)).
 - **Move message tracking before retiring a superseded message**
   ([`docs/ux/typed-input.md`](docs/ux/typed-input.md)) — the fleet subscription's renders interleave
-  with every `await`.
+  with every `await`. A message showing one of an env's session screens holds a claim of its own, and
+  a `state` frame leaves it alone ([`docs/runtime/event-rendering.md`](docs/runtime/event-rendering.md)).
 - **Never log a token-bearing URL** ([`docs/code-style.md`](docs/code-style.md)).
 
 ## Testing

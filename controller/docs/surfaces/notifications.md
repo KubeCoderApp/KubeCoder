@@ -18,18 +18,28 @@ manager sits in the lifespan is
   source — the data is always the pull — because the worker's daemon state is private and reachable
   only through its own endpoints (D099).
 
-The refreshed status has a **second consumer**, after the reconcile: a worker reporting
-`awaiting-identity` is handed its SSH host identity there and then, so a pod that came up without a
-key is reachable within a poke rather than within the renewal loop's tick
-([ssh-host-identity.md](../state/ssh-host-identity.md)). It reads the entry the refresh just seeded
-and acts on nothing else, so a poke about a session or a setup step costs no CA call. Like every
-other step on this path it is contained — the refresh never raises.
+The refreshed status has **two more consumers**, both after the reconcile and each on its own hop off
+the loop:
+
+- the pulled **session set** is handed to the durable linger record, which decides whether it is worth
+  a write ([session-linger.md](../state/session-linger.md)). Its own hop, so the write never runs
+  under the reconciler's lock — and after the reconcile, so the frame is out before the disk is
+  touched;
+- a worker reporting `awaiting-identity` is handed its SSH host identity there and then, so a pod that
+  came up without a key is reachable within a poke rather than within the renewal loop's tick
+  ([ssh-host-identity.md](../state/ssh-host-identity.md)). It reads the entry the refresh just seeded
+  and acts on nothing else, so a poke about a session or a setup step costs no CA call.
+
+Like every other step on this path they are contained — the refresh never raises.
 
 The poke exists because nothing else would notice an in-pod status change: the
 [watch](../state/watch.md) sees no Kubernetes event for it, only the slow periodic resync, so the
-worker pokes over the channel the controller already holds open. Every producer of the `/status`
-document fires it from its own state writer (D126 — the producer list is the worker's
-[notifications doc](../../../worker/docs/api/notifications.md) to own), and the change gate turns any
+worker pokes over the channel the controller already holds open. The producers fire it as the
+`/status` document moves (D126 — the producer list is the worker's
+[notifications doc](../../../worker/docs/api/notifications.md) to own), which includes a Claude **turn
+boundary**, since a session's derived title and last activity move with one. That is the cadence this
+controller pays: a poke per turn per session, each answered by one `/status` pull. The change gate
+turns any
 resulting projected change into a pushed frame ([change-reconciler.md](change-reconciler.md), D166), so the operator's card
 stays fresh during normal operation rather than just the setup line.
 

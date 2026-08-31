@@ -55,9 +55,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   current module inventory, and the five `httpx` clients across three timeout regimes.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env,
-  notifications, the SSH host-identity loop, then the upgrade roll spawned behind the socket bind),
-  the three kinds of concurrency, the bring-up executor and `BRINGUP_WORKERS`, and the shutdown
-  order.
+  notifications, the SSH host-identity loop, the session-linger flush, then the upgrade roll spawned
+  behind the socket bind), the three kinds of concurrency, the bring-up executor and
+  `BRINGUP_WORKERS`, and the shutdown order.
 
 ## Configuration (`config/`)
 
@@ -176,6 +176,10 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [state/metadata-record.md](state/metadata-record.md) — the per-env `metadata.json`: its fields,
   how `opSetAt` turns an op into an op *instance*, the atomic write and its fixed temp name, and
   per-env serialization of mutations (D129).
+- [state/session-linger.md](state/session-linger.md) — `sessions`: why the last known session list is
+  durable and what it costs the presence-gating rule (D234), membership as the write trigger against
+  the five-minute flush for a within-set move and the lock that rules out a per-turn write, the one
+  mutex over the dirty map and its writes, and the read that prefers the live set.
 - [state/metadata-repair.md](state/metadata-repair.md) — a record that does not validate is
   quarantined and reseeded rather than raised (D129): why the seam is the read, corruption vs an IO
   failure, what the reseed salvages and what it refuses to invent, why the repair publishes for
@@ -254,8 +258,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   `GET /stream`: how it differs from the per-env one, no environment on connect and the client's own
   fetch as the reconcile (D024), per-env coalescing latest-wins and the departure that rides once
   (D025), the bounded in-memory notification log, the controller-held per-client cursor on the share
-  with the three cases it degrades through rather than refusing a connect, and the enrollment channel
-  that is env-less, coalesced by request id and seeded on connect so no parked request is stranded.
+  with the three cases it degrades through rather than refusing a connect, the enrollment channel
+  that is env-less, coalesced by request id and seeded on connect so no parked request is stranded,
+  and the session channel that carries an env's whole session set on a frame of its own rather than on
+  the projection (D233).
 - [surfaces/env-state-stream.md](surfaces/env-state-stream.md) — surface ①'s per-env pushed
   environment state (D216): the SSE route an in-pod client holds instead of re-reading, the hub fed
   from the reconciler's chokepoint and its own whole-`Environment` change gate, the rename and

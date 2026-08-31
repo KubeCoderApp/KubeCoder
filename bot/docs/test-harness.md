@@ -16,13 +16,13 @@ orderings this bot depends on.
   transport plus `AIORateLimiter`; the test path skips both, and *everything else* — routing, the auth
   gate, `ConversationHandler` state — runs for real.
 - **`Driver`** wraps an initialised `Application` together with its transport, `FakeController`,
-  `BotState`, `Settings` and `EventRenderer`. `message(text, …)` and `tap(callback_data, …)` build a
+  `BotState`, `SessionSets`, `Settings` and `EventRenderer`. `message(text, …)` and `tap(callback_data, …)` build a
   real `telegram.Update` (a genuine `BOT_COMMAND` entity is attached when the text starts with `/`, so
   PTB's command filter fires) and feed it through `app.process_update`. `state_frame(env)`,
-  `gone_frame(env_id)` and `notification_frame(env_id, message)` call three of the renderer's entry
-  points directly — it is not a PTB handler, so it is driven on its own. The fourth,
-  `handle_enrollment`, has no `Driver` shorthand: its frame carries no env, so a test builds the
-  payload with `make_enrollment` and calls the renderer or the subscriber with it.
+  `gone_frame(env_id)`, `sessions_frame(env_id, sessions)` and `notification_frame(env_id, message)`
+  call four of the renderer's entry points directly — it is not a PTB handler, so it is driven on its
+  own. The fifth, `handle_enrollment`, has no `Driver` shorthand: its frame carries no env, so a test
+  builds the payload with `make_enrollment` and calls the renderer or the subscriber with it.
 - **`Driver.seed(*envs)`** establishes the baseline the rest of the test is observed against, through
   the production entry point (`EventRenderer.seed`). It makes the same envs the `FakeController`'s
   answer to `list_environments`, so a handler rendering the list afterwards sees the fleet the bot
@@ -51,7 +51,7 @@ typing indicator is pinned, with no harness change.
 ## `FakeController`
 
 Per-method canned attributes (`recents`, `matches`, `list_result`, `by_id`, `create_result`, `tunnel`,
-`sessions`, `cwds`, `session_op`, `capacity_view`, `delete_returns`, `cleanup_returns`,
+`cwds`, `session_op`, `capacity_view`, `delete_returns`, `cleanup_returns`,
 `rename_returns`, `clients`), a `calls` log, and `raise_on[method] = ControllerError(...)` to inject a
 refusal. The `controller` pytest fixture supplies a fresh one per test.
 
@@ -66,10 +66,10 @@ Builders for the wire models keep tests readable: `make_env`, `ready_env`, `rest
 `failed_setup_env`, `env_issue`, `make_session`, `repo_item`,
 `scored`, `make_client`, `make_enrollment`, and the prebuilt errors
 (`admission_error`, `controller_down_error`, `name_conflict_error`, `invalid_config_error`,
-`repo_cleanup_conflict_error`, `client_gone_error`). `sse_frame(kind, payload)` and its four
-shorthands — `state_frame_lines`, `gone_frame_lines`, `notification_frame_lines`,
-`enrollment_frame_lines` — build the wire text a `FakeStream` attempt is made of, including the blank
-line that ends a frame. Extend these rather than hand-building pydantic models inline.
+`repo_cleanup_conflict_error`, `client_gone_error`). `sse_frame(kind, payload)` and its five
+shorthands — `state_frame_lines`, `gone_frame_lines`, `sessions_frame_lines`,
+`notification_frame_lines`, `enrollment_frame_lines` — build the wire text a `FakeStream` attempt is
+made of, including the blank line that ends a frame. Extend these rather than hand-building pydantic models inline.
 
 `make_enrollment`'s default `request_id` is **22 characters** — the width `secrets.token_urlsafe(16)`
 produces, which is the controller's own — so a test that addresses a button with it exercises the real
@@ -115,8 +115,9 @@ discriminate the start delay rather than pass for free.
 no network**, standing in-memory fakes in for the Kubernetes clients, the executor, git and the reclaim
 sidecar. The returned `ControllerApp` bundle exposes `app`, `context`, `core`, `metadata_store`,
 `config` and `settings`, so a test seeds envs through the metadata store and stubs the
-**worker-proxied** services (tunnel, sessions) at `built.context.<service>.<method>` — a targeted
-seam, never a new fake class.
+**worker-proxied** services (the tunnel, the session ops) at `built.context.<service>.<method>` — a
+targeted seam, never a new fake class. There is no session-list route left to drive this way: an env's
+session set reaches the bot on the stream.
 
 `ControllerClient` returns the parsed body and drops the response's status code, so a test that has to
 pin *which* success code a handler chose passes `_drive(built, body, statuses=[...])`: the list is

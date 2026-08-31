@@ -10,9 +10,10 @@ itself, and the arithmetic below is what keeps the longest possible env card sen
 Most free strings go through `_clamp_escaped(raw, budget, keep=…)`. It HTML-escapes the value
 so the **escaped** result fits `budget`, marking the cut with a literal `…`.
 
-One **button label** is clamped: the Sessions-list row, labelled with the session title, takes the
+One **button label** is clamped: a session row, labelled with the session title, takes the
 sibling `_clamp_plain(raw, budget)` — whose only call sites are the two inside `_session_row_labels`,
-the base clamp and the shorter re-clamp a disambiguated row takes. Telegram button text is plain,
+the base clamp and the shorter re-clamp a disambiguated row takes. Both session screens lay their rows
+out through that one function, so the bound is the same on either. Telegram button text is plain,
 never `parse_mode=HTML`, so it clamps without escaping — an escaped label would put a literal
 `&amp;` on the button. Same visible contract otherwise: keep the start, mark the cut with one
 trailing `…`. No other button label is clamped: the env list's `{icon} {label} · {status}` row (with

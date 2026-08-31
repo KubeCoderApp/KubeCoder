@@ -22,7 +22,8 @@ All tests are flat under `bot/tests/`, and every one is a plain synchronous `def
 | `test_fleet.py`                  | `FleetView` — the silent replacing seed, the arrival words, and the restart gate's outcomes. |
 | `test_startup.py`                | The lifespan through FastAPI's `TestClient`: what boot starts and stops, and that nothing inbound answers but the probes. |
 | `test_health.py`                 | `/healthz` and `/readyz`, including the token-less offline boot.            |
-| `test_state.py`                  | `BotState` — latest-wins env and list message tracking with their mutual exclusion. |
+| `test_state.py`                  | `BotState` — latest-wins env, list and session-screen message tracking with their mutual exclusion. |
+| `test_sessions.py`               | `SessionSets` and the two render-and-stash functions behind the session screens. |
 | `test_config.py`                 | `load_settings` — defaults, the chat-id CSV and its junk-skipping, secret passthrough. |
 
 `pytest` runs from the workspace root with `--import-mode=importlib`, so identically-named modules
@@ -39,12 +40,15 @@ traceable requirement is the one deleted by mistake later.
   `test_dispatcher.py` asserting the resulting Telegram payload.
 - **Pure rendering** → a `test_render.py` test on the `RenderedMessage`.
 - **A new or changed controller call** → a `test_controller_client.py` case for its shaping *and* a
-  `test_controller_app_crossapp.py` case for its route.
+  `test_controller_app_crossapp.py` case for its route. A **removed** call takes its cases out of both,
+  and out of `FakeController`.
 - **A new `EnvIssue` producer in the controller, or a reword of one's `detail`** → a case in
   `test_issue_detail_budgets_crossapp.py` (below). A producer added without one fails that suite.
 - **What a change *means* to the operator** — a header word, whether something announces at all →
   `test_fleet.py`, where the decision is taken, rather than through a render.
-- **The transport under the frames** — a new frame kind, a reconnect condition → `test_stream.py`.
+- **The transport under the frames** — a reconnect condition → `test_stream.py`. A new frame *kind*
+  needs both: a `test_stream.py` case that it parses and reaches its own handler, and a
+  `test_dispatcher.py` case for what it renders.
 - **Auth, config, state, health, boot** → the matching focused module.
 
 A feature without a test is incomplete.

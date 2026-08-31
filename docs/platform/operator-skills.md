@@ -12,7 +12,7 @@ posture as the credential beside it.
 
 There is no controller config field, no chart value and no mount for skills, and none is needed. The
 shared home already reaches every env pod; no overlay covers `~/.claude`; and the worker writes only
-`settings.json`, the SessionStart hook and `~/.claude/kubecoder/` beside them. The absence of a seam
+`settings.json` and its own hook scripts under `~/.claude/kubecoder/`. The absence of a seam
 here is the design, not a gap.
 
 This is the same test D137 applies to the Claude preamble, run the other way. The preamble is

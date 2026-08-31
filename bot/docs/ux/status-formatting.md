@@ -108,8 +108,8 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   the worker — so the bot writes no `title or name` fallback anywhere and never derives a label of
   its own. It is free text lifted out of a Claude transcript, so it is escaped in the body like
   every other producer string and bounded at both of its render sites
-  ([length-budgets.md](length-budgets.md)). It labels every row of the Sessions list, which is what
-  tells two sessions apart from the list alone — and where two titles clamp to the *same* label each
+  ([length-budgets.md](length-budgets.md)). It labels every row of both session screens, which is what
+  tells two sessions apart from a list alone — and where two titles clamp to the *same* label each
   of those rows also carries its session's name, which the worker allocates one per live session
   ([button-rows.md](button-rows.md)).
 - **Relative age.** A session's last activity renders on that session's detail as a coarse

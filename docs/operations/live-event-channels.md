@@ -69,13 +69,16 @@ route, so it needs the controller port-forward and a client credential, both fro
 curl -sN -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/stream
 ```
 
-The property to check first is that **no environment arrives on connect**: with nothing else going
-on the stream opens silent, and the `: keepalive` comment every 20s is the only traffic until
-something changes. Drive a lifecycle action from another shell and watch `event: state` frames carry
-the whole `Environment` per change, and an `event: gone` carry `{"envId": …}` on a delete. Two other
-kinds ride the same subscription: `event: notification` replays an agent's message from this client's
-cursor, and `event: enrollment` announces a parked client-enrollment request — that one **is** sent on
-connect, from whatever is still parked, so a subscription opened while one is waiting is not silent.
+The property to check first is that **no environment projection arrives on connect**: no `event: state`
+frame is sent until something changes. The stream is not silent, though — the connect seed writes one
+`event: sessions` frame per environment the controller holds a session set for, empty sets included,
+in the same write as the response headers. After that the `: keepalive` comment every 20s is the only
+traffic until something changes. Drive a lifecycle action from another shell and watch `event: state`
+frames carry the whole `Environment` per change, and an `event: gone` carry `{"envId": …}` on a
+delete. Start or end a Claude session, or let one finish a turn, and watch that env's `event: sessions`
+frame carry its whole set. Two other kinds ride the same subscription: `event: notification` replays
+an agent's message from this client's cursor, and `event: enrollment` announces a parked
+client-enrollment request — that one is seeded on connect too, from whatever is still parked.
 Semantics: [fleet-stream.md](../../controller/docs/surfaces/fleet-stream.md).
 
 **Borrowing the bot's credential moves the bot's cursor.** The controller keys each client's

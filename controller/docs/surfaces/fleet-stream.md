@@ -17,11 +17,13 @@ Every frame rides one `event:`-tagged SSE stream, and the `: keepalive` interval
 `KEEPALIVE_SECONDS` **imported** from `env_state_stream` — one definition, because the two streams
 sit behind one ingress and a drift between them would be a drift against one read timeout.
 
-## Three channels, three policies
+## Four channels, four policies
 
 `state` and `gone` are the **state channel**: coalescing, unidentified, never replayed.
 `notification` is the **notification channel**: ordered, identified, replayed. `enrollment` is the
-**enrollment channel**: not env-keyed, coalescing by request id, and seeded on connect. They ride one
+**enrollment channel**: not env-keyed, coalescing by request id, and seeded on connect. `sessions` is
+the **session channel**: env-keyed and coalescing like the state channel, but seeded like the
+enrollment one. They ride one
 subscription because a client wants one connection, not because they behave alike — the policy split
 is the point, and it is what keeps a snapshot a later fetch could recover from being paid for like a
 fact no fetch can.
@@ -61,12 +63,50 @@ That is the accepted cost of deciding display at the client (D225,
 
 `_last` holds the projection last published per env. A projection the reconciler re-derives unchanged
 rides no frame — the same whole-`Environment` comparison the per-env hub runs, seeded for every env
-by `baseline()` before the socket opens.
+by `baseline()` before the socket opens. `_last_sessions` is the session channel's own gate, held
+beside it and compared independently, which is what lets a Claude turn move the set and wake nobody's
+env card.
 
-`forget` drops that entry **and** publishes the departure, so the second of the two vanish paths to
+`forget` drops **both** entries and publishes the departure, so the second of the two vanish paths to
 run for one teardown — the reconcile whose projection is gone, and the delete path — finds nothing
 left to forget and the departure rides the wire once. A departure for an env this hub never carried
-is a silent no-op.
+is a silent no-op. It also drops any session set still parked in a subscriber's slot: a set drained
+after the `gone` frame would describe an env the client has already dropped.
+
+## The session channel: an env's whole session set, seeded on connect <a id="d233"></a>
+
+**D233 — the session set rides its own frame; it is not a field on the `Environment` projection.**
+The set moves on every Claude turn where the projection does not, so carrying it on `state` would
+re-render every subscriber's env card on a turn boundary. Two channels and two change gates instead:
+an env's card still moves only when its projection does, and only the surfaces that show sessions
+react to a turn. `capabilities.claudeCode.sessionState` is not the set and does not become it — it
+stays the boot `claude` session's own liveness.
+
+The payload is `EnvironmentSessions` (`envId` + the same `SessionView` list
+`GET /environments/{envId}/sessions` serves), published by the reconciler beside the projection and
+under the same lock, from `reconcile` and `baseline` only. `publish_repaired` deliberately does not:
+a poison-record repair moves no session set, and the startup baseline covers that env anyway.
+
+- **Env-keyed, whole-set, coalescing latest-wins.** Its own slot per subscriber, which it cannot share
+  with the state channel's: that map's two values *are* its two meanings — a projection to send,
+  `None` for a departure — so an env holding a session set and a state change at once needs a slot per
+  channel to hold both.
+- **Unidentified and never replayed**, on the state channel's rule and for the same reason (D024).
+- **Seeded on connect**, on the enrollment channel's. There is no fleet-wide session fetch for a
+  client to reconcile against, so a subscriber that attached and saw no session frame could not tell
+  "no sessions" from "not told yet". Unlike the enrollment seed this one is taken **under the
+  registration lock** rather than read after it, because the sets live in this hub: seed and register
+  are one atomic step, so a set published concurrently overwrites the seeded slot and goes out as one
+  frame rather than a stale one followed by a fresh one.
+- **An empty set is published, not withheld.** "This env has no sessions" is what a client draws its
+  own emptiness from, and silence cannot say it — so every env carries a session frame from its first
+  reconcile.
+
+Within one drain pass the session frames follow the state frames, so a projection that pass carries
+precedes the set that goes with it. That is a within-drain order and nothing more: on connect the
+state channel opens with nothing while the session slots are full, so a fresh subscriber's first
+session frames name envs no `state` frame has described — its own `GET /environments` is what
+describes them.
 
 ## The notification channel: a bounded in-memory log
 

@@ -17,7 +17,7 @@ The one image the agent itself runs in. Each requirement is unconditional unless
 | `bash` | `cexec` runs every remote command under a login shell | `worker/internal/cexec/cexec.go:331` | always |
 | `sh` | single-string command steps | `worker/internal/exec/run.go:39` | always |
 | `git` | identity and credential setup, and HEAD reads per working dir | `worker/internal/setup/github.go:50-133`, `worker/internal/cwds/cwds.go:53` | always |
-| `curl` | the SessionStart hook POSTs the session report back to the worker | `worker/internal/setup/claude.go:67` | always |
+| `curl` | both generated Claude Code hooks POST to the worker over loopback — the started-session report and the turn-boundary poke | `worker/internal/setup/claude.go` (`hookScript`, `activityHookScript`) | always |
 | `sudo` and `/usr/bin/apt-get` | the advisory package-install path | `worker/internal/setup/advisory.go:22,103` | always |
 | `/opt/kubecoder` as an ordinary directory | two ImageVolumes mount as siblings inside it, and the kubelet will not create a mountpoint in an image | `worker/internal/execsock/daemon.go:77`, [cluster-quirks.md](cluster-quirks.md) | always |
 | `/usr/sbin/sshd` | the in-pod SSH transport | `worker/internal/capability/sshd.go:28` | `sshd.enabled` |

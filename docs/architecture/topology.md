@@ -60,13 +60,16 @@ dials the controller and never needs to know where its controller is. The contro
   ([watch.md](../../controller/docs/state/watch.md)) — never from a worker callback.
 - **Live in-pod detail** (setup progress, sessions, tunnel) by *calling* the worker's `GET /status`
   on ③ into an in-memory cache, so a running env with a cache entry projects that detail while a
-  stopped or unreachable env has none.
+  stopped or unreachable env has none. The env's Claude Code **session set** is the one piece of that
+  detail that survives its pod: it is persisted on the env's own record and reported from there when
+  the live path cannot answer ([session-linger.md](../../controller/docs/state/session-linger.md)).
 - **"Setup complete" is pod Readiness**, not a callback: `GET /readyz` answers 503 until setup
   finishes ([surface-3.md](../../worker/docs/api/surface-3.md)).
 
 The one **server→client** channel — the worker's `GET /notifications` SSE stream (D074/D097) — is
 still a stream the *controller* dials, and its payload-less poke means "re-read `/status`" rather than
-carrying data ([notifications.md](../../controller/docs/surfaces/notifications.md)).
+carrying data ([notifications.md](../../controller/docs/surfaces/notifications.md)). It fires on every
+change to that document, a Claude turn boundary included.
 
 ## Nothing is pushed north; the client subscribes and decides (D225)
 

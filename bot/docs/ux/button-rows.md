@@ -73,20 +73,24 @@ The rules fix the row *shape*, not which buttons pair up. `error` is `[Retry, Ki
 choice, not a derivation.
 
 The invariant is asserted as a *rule* only for env-detail keyboards; a test iterates every status.
-Every other keyboard below is exempt from that sweep. The session detail — the second detail
-screen — is nonetheless laid out to the same rules by hand: its one non-back control is an odd
-count, so rule 2 pairs the back control with it and the keyboard is a single `[Stop, « Back]` row,
-pinned by its own test.
+Every other keyboard below is exempt from that sweep. The session detail is nonetheless laid out to
+the same rules by hand: its one non-back control is an odd count, so rule 2 pairs the back control
+with it and the keyboard is a single `[Stop, « Back]` row, pinned by its own test. The Sessions
+list's bottom rows are the one shape neither derived from the rules nor swept by them: they are the
+operator's own placement of `Headless (n)` beside the back control.
 
-## No Refresh on env-detail
+## Refresh is for what the stream does not push
 
-The detail view carries **no manual Refresh button**. It is push-updated in place from the fleet
-stream ([../runtime/event-rendering.md](../runtime/event-rendering.md)), whose frames fire on **any**
-projected change and so cover exactly what a Refresh would have been for, making it redundant chrome.
-The **Sessions** and **Clients** lists *do* carry one, because neither is push-updated. The session
-**detail** carries none: it renders from the row the list stashed, so refreshing it would mean
-re-listing — which is what the list's own Refresh does, and what a confirmed Stop already does on its
-own. The client detail is the same shape, and a confirmed Revoke re-lists for the same reason.
+A view push-updated in place from the fleet stream
+([../runtime/event-rendering.md](../runtime/event-rendering.md)) carries **no manual Refresh button**:
+the frames fire on any change it renders, which is exactly what a Refresh would have been for, so one
+would be redundant chrome. That covers the env detail, whose `state` frames fire on any projected
+change, and the **Sessions** and **Headless** screens, whose `sessions` frames carry the env's whole
+session set. The **Clients** list is the one that still carries a Refresh, because nothing pushes it.
+
+The session **detail** carries none either, for a different reason: it renders from the row a list
+stashed, so refreshing it would mean re-resolving against a list it does not own. The client detail is
+the same shape, and a confirmed Revoke re-lists for the same reason.
 
 ## The other keyboards
 
@@ -106,17 +110,27 @@ own. The client detail is the same shape, and a confirmed Revoke re-lists for th
   as the `env_id` it falls back to. So the two screens read the same way round.
 - **Repo picker** (`repo_picker`): one single-button row per candidate repo, then `[« Back]` to the
   intro. An empty result set drops the rows and says "No matches — type a repo name to search."
-- **Sessions list** (`sessions_view`): one single-button row per session — labelled with that
-  session's **title**, opening its detail — then `[Start new, Refresh]`, then `[« Back]`. Two titles
+- **Sessions list** (`sessions_view`): one single-button row per **interactive** session — labelled
+  with that session's **title**, opening its detail — then the bottom rows, whose shape follows
+  whether the env has headless sessions: `[Start new]` / `[Headless (n), « Back]` when it does, and
+  `[Start new, « Back]` when it does not. Two titles
   that clamp to the same label would render identical rows, so `_session_row_labels` appends the
   session's **name** — ` (claude-2)` — to each colliding row, trimming the title to pay for it. The
   name is the discriminator because the worker allocates the lowest free `claude`, `claude-2`, … per
   env, so no two live sessions there share one — which is what makes a collided group's rows read
   apart. A row that collides with nothing keeps its bare title. The rows
-  are token-addressed against the list's stash; Start new / Refresh / « Back carry the env id
-  inline. With no sessions the rows drop and the text says so over `[Start new, Refresh]` / `[« Back]`.
+  are ref-addressed against the list's own stash; Start new / Headless / « Back carry the env id
+  inline. With no interactive sessions the rows drop and the body reads `Sessions (0)` over
+  "No interactive sessions — start one below.", the bottom rows unchanged.
+- **Headless screen** (`headless_sessions_view`): the same rows one screen across — one per
+  **headless** session, same labels and same collision suffix — then `[« Back]` to the Sessions list.
+  Its rows carry `h`-prefixed refs and index its own stash
+  ([../runtime/callback-data.md](../runtime/callback-data.md)), which is what keeps the two screens'
+  rows out of each other's lists. It renders empty rather than refusing — a pushed set can empty it
+  under the operator — as `Headless (0)` over "No headless sessions."
 - **Session detail** (`session_detail`): one row, `[Stop, « Back]`, the back control returning to the
-  Sessions list. Stop carries the same `<envtok>:<index>` pair the row that opened the screen did, so
+  screen the row came from — the Headless screen for a headless ref, the Sessions list otherwise.
+  Stop carries the same `<envtok>:<ref>` pair the row that opened the screen did, so
   the whole flow — row, detail, confirm, confirmed op — addresses one stashed session.
 - **Launch-folder picker** (`launch_cwd_picker`): one single-button row per candidate, labelled with
   the candidate path **verbatim** (the controller already hands them over `/work`-relative), then

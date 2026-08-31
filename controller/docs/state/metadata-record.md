@@ -21,6 +21,7 @@ a file the operator edits.
 | `issues` | the persisted issue list — [issues-channel.md](issues-channel.md) |
 | `podAliveAt` | the pod-alive marker — [pod-alive-marker.md](pod-alive-marker.md) |
 | `restartsAtLastReady` | the last-Ready restart watermark — [ready-watermark.md](ready-watermark.md) |
+| `sessions` | the last known Claude Code session list — [session-linger.md](session-linger.md) |
 | `quarantinedAt` | the repair's stand-in marker — [metadata-repair.md](metadata-repair.md) |
 | `mode`, `recoveryRefusal` | the env's declared `normal`/`recovery` mode and the refusal behind it — [recovery-mode.md](../lifecycle/recovery-mode.md) |
 
@@ -69,13 +70,14 @@ of scope.
 ## Mutations are serialised per env
 
 Every mutator — `set_op`, `append_issue`, `clear_issues`, `clear_error_issues`, `set_mode`,
-`set_name` — is a **read-modify-write**: `read()` → `model_copy(update=…)` →
+`set_name`, `set_sessions` — is a **read-modify-write**: `read()` → `model_copy(update=…)` →
 atomic write, where `model_copy` carries the writer's *whole* snapshot of the record. The atomic
 write makes each **write** atomic; it does not serialise the **pair**, so two interleaved mutators
-lose an update. Four kinds of thread mutate
-this store concurrently — the API thread, the bring-up/teardown pool threads, the stuck-env thread and
-the watch thread — and the losses are not cosmetic: an `append_issue` that read before a concurrent
-`set_op(stop)` landed writes the old op straight back, and the env then never derives `stopped`; a
+lose an update. Six kinds of thread mutate
+this store concurrently — the API thread, the bring-up/teardown pool threads, the stuck-env thread,
+the watch thread, and the notification subscriber's worker thread and the session-linger thread, which
+are `set_sessions`' two ([session-linger.md](session-linger.md)) — and the losses are not cosmetic: an
+`append_issue` that read before a concurrent `set_op(stop)` landed writes the old op straight back, and the env then never derives `stopped`; a
 lost `set_op(delete)` defeats the stuck-env pass's delete-resume.
 
 So each read-modify-write is held under the **env's own lock** (`MetadataStore.locked`), making it one

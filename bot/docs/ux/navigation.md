@@ -68,7 +68,10 @@ never a bare `«` glyph. A lone chevron is a guessable-but-unlabelled affordance
 makes the control unambiguous and identical across every view, so the operator learns it once.
 
 It is a **label** standard, not a target standard. The shared `_BACK` constant routes to the env list
-(`cb(CB_MENU, "ls")`); every other view reuses the same label pointing somewhere else:
+(`cb(CB_MENU, "ls")`); every other view reuses the same label pointing somewhere else. One target is
+not fixed at all: a session detail and its stop confirm back out to whichever of the two session
+screens the row came from, read off the row's ref
+([../runtime/callback-data.md](../runtime/callback-data.md)):
 
 | View                                          | `« Back` routes to              |
 | --------------------------------------------- | ------------------------------- |
@@ -78,7 +81,8 @@ It is a **label** standard, not a target standard. The shared `_BACK` constant r
 | Delete / reset / stop / kill / restart confirm | that env's detail             |
 | Rename prompt, and its retired form           | that env's detail               |
 | Sessions list                                 | that env's detail               |
-| Session detail                                | the **Sessions list**           |
+| Headless screen                               | the **Sessions list**           |
+| Session detail                                | the screen its row came from    |
 | Session stop confirm                          | that **session's detail**       |
 | Launch-folder picker                          | the **Sessions list**           |
 | Clients list row → client detail              | the **clients list**            |

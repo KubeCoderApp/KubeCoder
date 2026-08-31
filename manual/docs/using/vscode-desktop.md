@@ -125,7 +125,8 @@ alone. A verb you cannot see is one that would have been refused.
 
 **The two open buttons of a pair come and go together, and only on a running environment.** Stop an
 environment and both pairs disappear from its row, along with Create Session and Open Files over
-SMB. A pair also needs your deployment to have that transport at all — SSH and the tunnel are both
+SMB. Its [session rows](#sessions) do not disappear — they stay, muted and with no buttons. A pair
+also needs your deployment to have that transport at all — SSH and the tunnel are both
 deployment-wide switches, so a pair is on every environment or on none. Where a transport is
 configured but not up, its buttons are still there and pressing one says what is wrong.
 
@@ -137,9 +138,20 @@ environment.
 
 ### Sessions
 
-Expand a running environment to see its [Claude sessions](../behavior/sessions.md) — the
-interactive ones and the headless ones alike, each with its title, its folder and how long since it
-last did anything.
+Expand an environment to see its [Claude sessions](../behavior/sessions.md) — each with its title,
+its folder and how long since it last did anything. **An environment row opens only when it has
+sessions**: no expander arrow means none right now, and the arrow appears the moment one starts.
+
+The rows keep themselves current. A session started or ended anywhere — Telegram, a shell in the
+pod, [automation](automation.md) — appears and disappears here on its own, and a title changes as
+Claude works. Nothing is polled and there is nothing to refresh.
+
+**Headless sessions sit at the bottom of the list, below the interactive ones and in a muted
+colour.** They have no terminal to attach, so **Stop** is the only button they carry.
+
+**A stopped environment still shows the sessions it last had**, muted and with no buttons at all —
+they say what was there rather than offering anything to do about it. Nothing clears them while the
+environment is down; start it, and the rows become whatever it then actually has.
 
 - **Attach** (the arrow) opens the session as a terminal panel in this window. It is offered only
   for a running interactive session **of the environment this window is attached to** — attaching a
@@ -225,3 +237,8 @@ planned. Use a second VS Code window with a different setting scope if you need 
   only the verbs that environment's status allows.
 - **A session row has no attach arrow.** It attaches only sessions of the environment this window is
   attached to, and only running interactive ones.
+- **A session row has no buttons at all.** Its environment is not running. The row is the last set
+  that environment reported, kept so you can see what is inside it; start the environment to act on
+  its sessions.
+- **An environment row has no expander.** It has no sessions right now. The arrow appears as soon as
+  one starts, wherever it was started from.
