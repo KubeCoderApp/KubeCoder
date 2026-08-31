@@ -357,9 +357,12 @@ func TestHookScriptReportsWithSessionName(t *testing.T) {
 }
 
 // CT-P3-01: RenderAndInstallClaude also installs the turn-boundary hook — its own executable script
-// beside the reporter — and registers it on EVERY turn-boundary event, leaving SessionStart on the
-// reporter. This is what makes a title / lastActivityAt move reach the worker within one turn
-// boundary instead of waiting for a consumer to ask.
+// beside the reporter — and settings.json ends up claiming EXACTLY three hook events: SessionStart on
+// the reporter, UserPromptSubmit + Stop on the turn-boundary script. This is what makes a title /
+// lastActivityAt move reach the worker within one turn boundary instead of waiting for a consumer to
+// ask. The events are spelled out here rather than read off turnBoundaryHooks: the choice of event is
+// what this phase decides, and a test that ranges over the production slice passes just as green with
+// the per-tool events that would poke many times per turn.
 func TestRenderInstallsTurnBoundaryHook(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: t.TempDir()})
@@ -376,24 +379,28 @@ func TestRenderInstallsTurnBoundaryHook(t *testing.T) {
 		t.Errorf("turn-boundary hook not executable: %v", info.Mode().Perm())
 	}
 
-	hooks := readJSON(t, filepath.Join(home, ".claude", "settings.json"))["hooks"].(map[string]any)
-	if len(turnBoundaryHooks) == 0 {
-		t.Fatal("no turn-boundary hook events registered")
+	want := map[string]string{
+		"SessionStart":     filepath.Join(home, ".claude", "kubecoder", "record_session.sh"),
+		"UserPromptSubmit": activityPath,
+		"Stop":             activityPath,
 	}
-	for _, event := range turnBoundaryHooks {
+	hooks := readJSON(t, filepath.Join(home, ".claude", "settings.json"))["hooks"].(map[string]any)
+	for event, script := range want {
 		entry, ok := hooks[event].([]any)
 		if !ok {
 			t.Fatalf("%s not registered: %v", event, hooks[event])
 		}
 		cmd := entry[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
-		if cmd["type"] != "command" || cmd["command"] != activityPath {
-			t.Errorf("%s hook = %v, want the turn-boundary script %q", event, cmd, activityPath)
+		if cmd["type"] != "command" || cmd["command"] != script {
+			t.Errorf("%s hook = %v, want the script %q", event, cmd, script)
 		}
 	}
-	// The reporter keeps SessionStart to itself: the two hooks are distinct scripts.
-	start := hooks["SessionStart"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
-	if start["command"] != filepath.Join(home, ".claude", "kubecoder", "record_session.sh") {
-		t.Errorf("SessionStart command = %v, want the reporter script", start["command"])
+	// Nothing beyond those three is claimed — a per-tool event (PreToolUse/PostToolUse) here would
+	// poke once per tool call instead of once per turn.
+	for event := range hooks {
+		if _, ok := want[event]; !ok {
+			t.Errorf("settings.json claims an unexpected hook event %q: %v", event, hooks[event])
+		}
 	}
 }
 
