@@ -210,24 +210,28 @@ export function stopSessionConfirmation(session: SessionView): Confirmation {
   };
 }
 
-// A row in the launch-folder picker (R25/D104). `cwd` is what the start posts; the one entry that
-// carries none is the cwd-less start — the environment's own configured folder.
+// A row in the launch-folder picker (R25/D104). Every row is a folder the start posts.
 export interface LaunchFolderPick {
   label: string;
-  cwd?: string;
+  cwd: string;
 }
 
-export const CONFIGURED_FOLDER_LABEL = "The environment's configured folder";
-
-// The picker's rows, in the order the controller listed the candidates (config-ordered, primary
-// first — the only order that surface states), with the cwd-less entry last.
+// The picker's rows: the candidates in the order the controller listed them (config-ordered,
+// primary first — the only order that surface states), preceded by the environment's configured
+// launch folder where that surface did not already list it.
 //
-// Each candidate is its own label VERBATIM: the route answers `/work`-relative display paths
-// already, the D087 form the session rows render (api/controller-api.md,
-// `GET /environments/{envId}/sessions/cwds`), so nothing here re-renders one and nothing prefixes
-// it. The bot's picker leaves them alone for the same reason.
-export function launchFolderPicks(cwds: string[]): LaunchFolderPick[] {
-  return [...cwds.map((cwd) => ({ label: cwd, cwd })), { label: CONFIGURED_FOLDER_LABEL }];
+// Each path is its own label VERBATIM: the route answers `/work`-relative display paths already,
+// the D087 form the session rows render (api/controller-api.md,
+// `GET /environments/{envId}/sessions/cwds`), and `configuredCwd` arrives from the same call in
+// that same form — so nothing here re-renders one, nothing prefixes it, and the compare that
+// decides whether to prepend is a plain string match within one response. The bot's picker leaves
+// its candidates alone for the same reason.
+export function launchFolderPicks(cwds: string[], configuredCwd: string): LaunchFolderPick[] {
+  const candidates = cwds.map((cwd) => ({ label: cwd, cwd }));
+  if (cwds.includes(configuredCwd)) {
+    return candidates;
+  }
+  return [{ label: configuredCwd, cwd: configuredCwd }, ...candidates];
 }
 
 export type SessionLoad = (envId: string) => Promise<ControllerOutcome<SessionListResponse>>;

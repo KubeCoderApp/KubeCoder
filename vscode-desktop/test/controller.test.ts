@@ -214,7 +214,10 @@ test('the session list is a GET under the environment it belongs to', async () =
 // The launch-cwd candidates the create-session picker is built from (D104).
 test('the launch-cwd read is a GET on the environment candidates', async () => {
   const seen: SeenRequest = {};
-  const cwds = { cwds: ['DesignAssistant', 'DesignAssistant/docs'] };
+  const cwds = {
+    cwds: ['DesignAssistant', 'DesignAssistant/docs'],
+    configuredCwd: 'DesignAssistant',
+  };
   const server = await scriptedServer(200, cwds, seen);
   try {
     const outcome = await listSessionCwds(configFor(server.port), 'env-a');

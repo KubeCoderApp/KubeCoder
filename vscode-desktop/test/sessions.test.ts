@@ -3,7 +3,6 @@ import * as assert from 'node:assert';
 import type { SessionListResponse, SessionView } from '../contracts/contracts';
 import type { ControllerOutcome } from '../lib/controller';
 import {
-  CONFIGURED_FOLDER_LABEL,
   SESSION_ATTACH_TOKEN,
   SESSION_STOP_TOKEN,
   SessionStore,
@@ -547,24 +546,50 @@ test('the stop confirmation names the session and what the stop costs', () => {
 // R25: no `/work/` prefix. The route answers the D087 display form already, so every candidate is
 // its own label VERBATIM — nothing re-renders one and nothing decorates it.
 test('every candidate is its own label, in the order the controller listed them', () => {
-  const picks = launchFolderPicks(['DesignAssistant', 'DesignAssistant/docs', 'KubeCoder']);
+  const picks = launchFolderPicks(
+    ['DesignAssistant', 'DesignAssistant/docs', 'KubeCoder'],
+    'DesignAssistant'
+  );
 
-  assert.deepStrictEqual(picks.slice(0, 3), [
+  assert.deepStrictEqual(picks, [
     { label: 'DesignAssistant', cwd: 'DesignAssistant' },
     { label: 'DesignAssistant/docs', cwd: 'DesignAssistant/docs' },
     { label: 'KubeCoder', cwd: 'KubeCoder' },
   ]);
   for (const pick of picks) {
-    assert.ok(!(pick.label || '').startsWith('/work/'), pick.label);
+    assert.ok(!pick.label.startsWith('/work/'), pick.label);
   }
 });
 
-// The one entry that carries no `cwd` is the cwd-less start — the environment's own configured
-// folder — and it sits after the candidates, so the picker opens on the primary one.
-test('the configured-folder entry is last and carries no cwd', () => {
-  const picks = launchFolderPicks(['DesignAssistant']);
+// R5/V16: the configured folder is already among the candidates wherever it is a repo checkout,
+// which is the common case — the picker lists the candidates and adds nothing. The compare is a
+// plain string match because both sides arrive from one response in one display form.
+test('the configured folder adds no row when the controller already listed it', () => {
+  const picks = launchFolderPicks(['DesignAssistant', 'DesignAssistant/docs'], 'DesignAssistant/docs');
 
-  assert.strictEqual(picks.length, 2);
-  assert.deepStrictEqual(picks[picks.length - 1], { label: CONFIGURED_FOLDER_LABEL });
-  assert.strictEqual(picks[picks.length - 1].cwd, undefined);
+  assert.deepStrictEqual(picks, [
+    { label: 'DesignAssistant', cwd: 'DesignAssistant' },
+    { label: 'DesignAssistant/docs', cwd: 'DesignAssistant/docs' },
+  ]);
+});
+
+// R5/V17: where it is not a candidate — a manifest `cwd` pointing outside the discovered
+// checkouts — it is the picker's FIRST row, by its own path in the same display form, and it
+// carries that path as the folder the start posts. Nothing labels it.
+test('the configured folder is the first row, by its own path, when it is not a candidate', () => {
+  const picks = launchFolderPicks(['DesignAssistant', 'KubeCoder'], 'scratch/spike');
+
+  assert.deepStrictEqual(picks, [
+    { label: 'scratch/spike', cwd: 'scratch/spike' },
+    { label: 'DesignAssistant', cwd: 'DesignAssistant' },
+    { label: 'KubeCoder', cwd: 'KubeCoder' },
+  ]);
+});
+
+// An absolute configured folder — one outside `/work` entirely — reaches the picker in the form
+// the route rendered it in, absolute and unaltered (D087).
+test('a configured folder outside /work is listed absolute, verbatim', () => {
+  const picks = launchFolderPicks(['DesignAssistant'], '/etc/kubecoder');
+
+  assert.deepStrictEqual(picks[0], { label: '/etc/kubecoder', cwd: '/etc/kubecoder' });
 });

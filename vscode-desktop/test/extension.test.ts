@@ -47,7 +47,6 @@ import {
   TUNNEL_OPEN_TOKEN,
 } from '../lib/env-actions';
 import {
-  CONFIGURED_FOLDER_LABEL,
   SESSION_ATTACH_TOKEN,
   SESSION_STOP_TOKEN,
 } from '../lib/sessions';
@@ -2886,7 +2885,10 @@ test('the ssh pair never starts a tunnel', async () => {
 // ---------------------------------------------------------------------------------------------
 
 const CWDS_PATH = SESSIONS_PATH + '/cwds';
-const CWDS = { cwds: ['DesignAssistant', 'DesignAssistant/docs'] };
+const CWDS = {
+  cwds: ['DesignAssistant', 'DesignAssistant/docs'],
+  configuredCwd: 'DesignAssistant',
+};
 const STARTED = { name: 'claude-2', state: 'running', sessionId: '' };
 
 // A window holding one running environment, with the two session routes scripted. Every session
@@ -2923,9 +2925,10 @@ async function sessionRowsOf(harness: Harness): Promise<unknown[]> {
   return childrenOf(harness, environmentRow(harness, 'env-a'));
 }
 
-// R25/D104: the picker is over the candidates the controller listed, each label the candidate
-// verbatim — the route answers the D087 display form, so no `/work/` prefix reaches it — plus the
-// entry that launches where the environment is configured to.
+// R25/D104: the picker is over the folders the one cwds read answered with, each label a path
+// verbatim — the route answers the D087 display form, so no `/work/` prefix reaches it. This
+// environment's configured folder is among the candidates, so the picker lists those and no more
+// (R5/V16), and the pick posts its own path.
 test('create session picks a launch folder and posts it', async () => {
   const harness = await sessionHarness({ quickPickAnswers: [1] });
   try {
@@ -2934,7 +2937,7 @@ test('create session picks a launch folder and posts it', async () => {
     assert.strictEqual(harness.host.quickPickPrompts.length, 1);
     assert.deepStrictEqual(
       harness.host.quickPickPrompts[0].items.map((item) => item.label),
-      ['DesignAssistant', 'DesignAssistant/docs', CONFIGURED_FOLDER_LABEL]
+      ['DesignAssistant', 'DesignAssistant/docs']
     );
     assert.deepStrictEqual(
       harness.controller.requests
@@ -2948,18 +2951,29 @@ test('create session picks a launch folder and posts it', async () => {
   }
 });
 
-// The last entry is the cwd-less start, and the contract's own absence of a body is what says so:
-// an empty object or a null `cwd` would be a different request.
-test('the configured-folder entry starts with no body at all', async () => {
-  const harness = await sessionHarness({ quickPickAnswers: [2] });
+// R5/V17: a configured folder the candidate list does not hold is the picker's first row, by its
+// own path, and it starts there like any other row — a real `cwd` on the wire, not the body-less
+// request the labelled entry used to write.
+test('a configured folder outside the candidates leads the picker and posts its own path', async () => {
+  const harness = await sessionHarness({
+    quickPickAnswers: [0],
+    cwds: {
+      status: 200,
+      body: { cwds: ['DesignAssistant', 'DesignAssistant/docs'], configuredCwd: 'scratch/spike' },
+    },
+  });
   try {
     await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
 
     assert.deepStrictEqual(
+      harness.host.quickPickPrompts[0].items.map((item) => item.label),
+      ['scratch/spike', 'DesignAssistant', 'DesignAssistant/docs']
+    );
+    assert.deepStrictEqual(
       harness.controller.requests
         .filter((seen) => seen.method === 'POST')
         .map((seen) => ({ url: seen.url, body: seen.body })),
-      [{ url: SESSIONS_PATH, body: undefined }]
+      [{ url: SESSIONS_PATH, body: JSON.stringify({ cwd: 'scratch/spike' }) }]
     );
   } finally {
     await harness.close();
@@ -2968,14 +2982,23 @@ test('the configured-folder entry starts with no body at all', async () => {
 
 // With no candidates there is nothing to choose between, so the picker is skipped and the start
 // goes straight through — the bot's own rule, and what keeps an empty picker from being a dead
-// end.
+// end. The skip reads the CANDIDATES, not the picker's rows: the configured folder rides the same
+// response and still lists nothing here. That start writes no body at all, which is the contract's
+// own folder-less start; an empty object or a null `cwd` would be a different request.
 test('an environment with no candidates starts with no picker', async () => {
-  const harness = await sessionHarness({ cwds: { status: 200, body: { cwds: [] } } });
+  const harness = await sessionHarness({
+    cwds: { status: 200, body: { cwds: [], configuredCwd: 'DesignAssistant' } },
+  });
   try {
     await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
 
     assert.deepStrictEqual(harness.host.quickPickPrompts, []);
-    assert.strictEqual(askedWith(harness, 'POST', SESSIONS_PATH), 1);
+    assert.deepStrictEqual(
+      harness.controller.requests
+        .filter((seen) => seen.method === 'POST')
+        .map((seen) => ({ url: seen.url, body: seen.body })),
+      [{ url: SESSIONS_PATH, body: undefined }]
+    );
   } finally {
     await harness.close();
   }
@@ -3042,7 +3065,7 @@ test('a create press the state has outrun asks the controller nothing', async ()
 // held list, which is what makes it read again on the next render.
 test('a session verb that lands drops the environment held list', async () => {
   const harness = await sessionHarness({
-    quickPickAnswers: [2],
+    quickPickAnswers: [1],
     warningAnswers: ['Stop'],
     routes: { ['DELETE ' + SESSIONS_PATH + '/claude']: { status: 204, body: '' } },
   });

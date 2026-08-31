@@ -1253,18 +1253,19 @@ class EnvironmentVerbs {
   }
 }
 
-// The launch-folder picker (R25/D104). A plain QuickPick over the candidates the controller
-// listed, in the order it listed them, plus the entry that launches where the environment is
-// configured to. Every label is a candidate verbatim — the route answers the `/work`-relative
-// display form the session rows already render, so nothing here prefixes or re-renders one.
+// The launch-folder picker (R25/D104). A plain QuickPick over the folders the one cwds read
+// answered with — the candidates in the order the controller listed them, and the environment's
+// configured launch folder first where that list does not already hold it. Every label is a path
+// verbatim: the route answers the `/work`-relative display form the session rows already render,
+// so nothing here prefixes or re-renders one.
 //
-// A dismissed picker resolves undefined and starts nothing, which is what tells it apart from the
-// pick that carries no `cwd`.
+// A dismissed picker resolves undefined and starts nothing.
 function pickLaunchFolder(
   env: Environment,
-  cwds: string[]
+  cwds: string[],
+  configuredCwd: string
 ): Thenable<LaunchFolderPick | undefined> {
-  return vscode.window.showQuickPick(launchFolderPicks(cwds), {
+  return vscode.window.showQuickPick(launchFolderPicks(cwds, configuredCwd), {
     title: 'Start a session in ' + displayName(env),
     placeHolder: 'Pick the folder to launch in',
   });
@@ -1322,7 +1323,7 @@ class SessionVerbs {
     let cwd: string | undefined;
     const cwds = candidates.body.cwds || [];
     if (cwds.length > 0) {
-      const picked = await pickLaunchFolder(env, cwds);
+      const picked = await pickLaunchFolder(env, cwds, candidates.body.configuredCwd);
       if (picked === undefined) {
         return;
       }
