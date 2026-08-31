@@ -5,8 +5,8 @@ How `change_reconciler.py` turns a change to an environment into the state its s
 projection and hands it to both surface-① state streams, the per-env [`EnvStateHub`](env-state-stream.md) and the fleet-wide
 [`FleetStreamHub`](fleet-stream.md). It derives a **second** value beside the projection and hands it
 to the fleet hub alone: the env's Claude Code session set, which rides its own channel rather than the
-projection (D233, [fleet-stream.md](fleet-stream.md#the-session-channel)) precisely so a Claude turn
-moves no env card. The statuses it publishes are derived in
+projection (D233, [fleet-stream.md](fleet-stream.md#the-session-channel-d233)) precisely so a Claude
+turn moves no env card. The statuses it publishes are derived in
 [status-derivation.md](../state/status-derivation.md); the worker-push channel that drives a
 re-render mid-run is [notifications.md](notifications.md).
 

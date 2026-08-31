@@ -73,7 +73,9 @@ left to forget and the departure rides the wire once. A departure for an env thi
 is a silent no-op. It also drops any session set still parked in a subscriber's slot: a set drained
 after the `gone` frame would describe an env the client has already dropped.
 
-## The session channel: an env's whole session set, seeded on connect <a id="d233"></a>
+## The session channel (D233)
+
+An environment's whole Claude Code session set, seeded on connect.
 
 **D233 — the session set rides its own frame; it is not a field on the `Environment` projection.**
 The set moves on every Claude turn where the projection does not, so carrying it on `state` would

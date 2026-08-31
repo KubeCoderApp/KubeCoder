@@ -5,19 +5,20 @@ on the env's own `metadata.json`. It is what makes a **stopped** environment sti
 it had. `session_linger.py` decides when a freshly pulled set is worth a write; the read side is
 `EnvironmentStore.sessions`.
 
-## Why it is durable at all <a id="d234"></a>
+## Why it is durable at all (D234)
 
 An env's session set reaches the controller only while its worker answers: the worker-status cache
 entry is evicted on every exit from running-and-reachable, and with it every worker-derived detail
 ([status-derivation.md](status-derivation.md)). That is the right answer for the rest of that detail
 and the wrong one for the session set.
 
-**D234 — the last known session list lingers, and nothing clears it.** Not a stop, not `set_op`, not
-a departure: the only thing that takes a row off it is the environment starting and the session
-ending. It is therefore the one documented exception to presence-gated worker detail (D092/D099) —
-the projection still carries none of it, but the fleet stream's [session
-channel](../surfaces/fleet-stream.md#the-session-channel) reports the persisted set where the live one
-cannot be had. A **running** env whose worker went unreachable is the same case: its cache entry is
+**D234 — the last known session list lingers.** Nothing clears it while the environment is down: not
+a stop, not `set_op`. Starting the environment is what moves it — the worker answers again, and the
+live set replaces what was persisted. It is therefore the one documented exception to presence-gated
+worker detail (D092/D099) —
+the projection still carries none of it, but the fleet stream's
+[session channel](../surfaces/fleet-stream.md#the-session-channel-d233) reports the persisted set
+where the live one cannot be had. A **running** env whose worker went unreachable is the same case: its cache entry is
 evicted too, so its frame carries the last known set rather than emptying.
 
 That makes it a field on the durable record by this record's own criterion — state that cannot be
@@ -44,8 +45,8 @@ the two fields a Claude turn moves.
   `lastActivityAt` move on every Claude turn, and the cost that rules out a per-turn write is the
   **lock**, not the bytes: every write here is a whole-record read-modify-write under the env's own
   metadata lock — the same lock `set_op` takes — so a per-turn write would contend with start / stop /
-  rename on every turn to persist data whose only reader is a stopped environment's row. `SessionLingerLoop`
-  (`TICK = 300.0`) is the crash backstop over that.
+  rename on every turn to persist data whose only reader is a stopped environment's row.
+  `SessionLingerLoop` (`TICK = 300.0`) is the crash backstop over that.
 - **An unchanged set parks nothing**, or every idle env would take a write every five minutes forever.
 
 `MetadataStore.set_sessions` is the only writer of the field, and this service is its only caller: the
