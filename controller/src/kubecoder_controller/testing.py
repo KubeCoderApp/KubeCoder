@@ -886,6 +886,7 @@ def make_context(
     from kubecoder_controller.ready_watermark import ReadyWatermarkObserver
     from kubecoder_controller.rename_service import RenameService
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
+    from kubecoder_controller.session_linger import SessionLingerLoop, SessionLingerService
     from kubecoder_controller.sessions import SessionService, open_response_stream
     from kubecoder_controller.ssh_identity import (
         SshHostIdentityLoop,
@@ -1013,6 +1014,10 @@ def make_context(
     )
     ssh_identity_loop = SshHostIdentityLoop(ssh_identity)
 
+    # 189 — the durable session-list linger + its dirty flush, wired exactly as the production root.
+    session_linger = SessionLingerService(metadata_store)
+    session_linger_loop = SessionLingerLoop(session_linger)
+
     notifications = NotificationSubscriptionManager(
         store,
         cache,
@@ -1023,6 +1028,7 @@ def make_context(
         emit=reconciler.publish_agent_notification,
         reconcile=reconciler.reconcile,
         push_ssh_identity=ssh_identity.ensure_pushed,
+        record_sessions=session_linger.record,
         open_stream=notifications_stream,
     )
 
@@ -1115,6 +1121,8 @@ def make_context(
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
+        session_linger=session_linger,
+        session_linger_loop=session_linger_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,

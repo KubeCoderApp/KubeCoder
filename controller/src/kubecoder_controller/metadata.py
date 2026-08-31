@@ -7,7 +7,9 @@ live pod/service state — derives ``status`` (status.py), and the two facts the
 ``LiveCache`` cannot survive a restart with: the **pod-alive marker** (``podAliveAt``, slice 082) —
 *under the current op, this env's pod was observed alive* — and the **last-Ready restart watermark**
 (``restartsAtLastReady``, slice 184) — *where this env's pod's containers stood the last time it was
-observed Ready, and which pod that was*. The env's *shape* is NOT stored
+observed Ready, and which pod that was*. Beside them sits the **last known session list**
+(``sessions``, slice 189), which lingers past a shutdown so a stopped env still reports the Claude
+Code sessions it last had. The env's *shape* is NOT stored
 here; it is read from the on-disk ``.kubecoder/config.yaml`` on every reconstitution
 (D045, manifest_reader.py).
 
@@ -52,7 +54,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
-from kubecoder_contracts import EnvIssue, EnvMode, IssueSeverity
+from kubecoder_contracts import EnvIssue, EnvMode, IssueSeverity, SessionView
 
 from . import layout, naming
 from .config import SYSTEM_SUBDIR
@@ -196,6 +198,24 @@ class EnvMetadata(BaseModel):
     # exactly as it did before the field existed; a watermark naming some other pod reads the same
     # way. An old ``metadata.json`` without the field loads as absent (``extra="ignore"``).
     restarts_at_last_ready: ReadyWatermark | None = None
+    # THE LAST KNOWN SESSION LIST (slice 189): the env's Claude Code session set as the worker
+    # last reported it. Durable for the same reason as the two facts above — once the worker is
+    # gone there is nothing left to derive a session list from — and the second field here to
+    # persist a **contracts** model, after ``issues``.
+    #
+    # It LINGERS: nothing clears it, not a stop and not ``set_op``, so a stopped env still reports
+    # the sessions it last had and the only way to be rid of a row is to start the env and end the
+    # session. It is read only when the live path cannot answer (``EnvironmentStore.sessions``):
+    # while the env holds a worker-status cache entry that entry is authoritative and this copy is
+    # never read.
+    #
+    # Written by :class:`~kubecoder_controller.session_linger.SessionLingerService` when the
+    # session SET changes, plus its five-minute dirty flush — never on a ``title`` /
+    # ``lastActivityAt`` move alone, because every write here takes the env lock the lifecycle
+    # mutators take (:class:`MetadataStore`) and those two fields move on every Claude turn.
+    # An old ``metadata.json`` without the field loads as an empty list (``extra="ignore"``),
+    # which reads exactly as an env whose sessions were never observed.
+    sessions: list[SessionView] = []
     # THE REPAIR MARKER (slice 063): this record was written by the poison-record repair
     # (:meth:`MetadataStore._quarantine`) — the env's own record did not validate and is preserved
     # beside it as ``metadata.json.corrupt``. What it says is *the fields above are a stand-in, not
@@ -626,6 +646,10 @@ class MetadataStore:
         POD, and an op change is not a pod change — ``/start`` against a live pod removes nothing.
         It names the pod it was taken from instead (:class:`ReadyWatermark`).
 
+        Neither does the last known session list (slice 189), and there the point is the whole
+        feature: it lingers *through* a stop so a stopped env still shows the sessions it had, and
+        the only thing that takes a row off it is the env starting and the session ending.
+
         It is also the ONE clearer of the quarantine marker (slice 063), for the same reason from
         the other side: that marker says the record is the repair's stand-in and no automatic pass
         may re-drive the env off it, and recording an op is exactly the operator decision it was
@@ -720,6 +744,24 @@ class MetadataStore:
             if meta is None:
                 raise KeyError(env_id)
             updated = meta.model_copy(update={"mode": mode, "recovery_refusal": refusal})
+            self.write(updated)
+            return updated
+
+    def set_sessions(self, env_id: str, sessions: list[SessionView]) -> EnvMetadata:
+        """Record the env's last known Claude Code session set (slice 189).
+
+        Its ONE writer is :class:`~kubecoder_controller.session_linger.SessionLingerService`, which
+        decides *when* a set is worth a write; this method only stores what it is handed. Nothing
+        clears the field — ``set_op`` deliberately does not — so the list lingers past a shutdown.
+
+        Under the env lock like every other mutator: this is a read-modify-write, and it runs on
+        the notification subscriber's worker thread beside ``set_op``/``append_issue`` from the API
+        and bring-up threads."""
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None:
+                raise KeyError(env_id)
+            updated = meta.model_copy(update={"sessions": list(sessions)})
             self.write(updated)
             return updated
 

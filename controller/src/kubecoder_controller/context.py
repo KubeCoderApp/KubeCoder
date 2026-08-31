@@ -34,6 +34,7 @@ from .ready_watermark import ReadyWatermarkObserver
 from .rename_service import RenameService
 from .repo_cleanup_service import RepoCleanupService
 from .repos import GithubRepoFetcher, RepoService
+from .session_linger import SessionLingerLoop, SessionLingerService
 from .sessions import SessionService, open_response_stream
 from .ssh_identity import SshHostIdentityLoop, SshHostIdentityService, build_step_ca_client
 from .storage import StorageManager
@@ -97,6 +98,8 @@ class ControllerContext:
     tunnel_reservation_loop: TunnelReservationLoop
     ssh_identity: SshHostIdentityService
     ssh_identity_loop: SshHostIdentityLoop
+    session_linger: SessionLingerService
+    session_linger_loop: SessionLingerLoop
     env_service: EnvironmentService | None = None
     # The sync httpx client behind the reclaim sidecar actuator — closed by the lifespan.
     # ``None`` in tests, whose fake reclaim client owns no connection pool.
@@ -256,6 +259,12 @@ def build_context(
     )
     ssh_identity_loop = SshHostIdentityLoop(ssh_identity)
 
+    # 189 — the last known session list, made durable: the notification manager's /status re-pull
+    # hands each freshly pulled set here, and this decides whether it is worth a write. Built
+    # before that manager, which is its one caller; the loop is its five-minute dirty flush.
+    session_linger = SessionLingerService(metadata_store)
+    session_linger_loop = SessionLingerLoop(session_linger)
+
     # 004 — the controller subscribes to each running env's worker /notifications SSE stream.
     # A dedicated streaming client (finite ~60s read, ≈3× the 20s keepalive) keeps a stalled
     # stream from hanging while not killing a healthy idle one (NOT the shared 15s client).
@@ -270,6 +279,7 @@ def build_context(
         emit=reconciler.publish_agent_notification,
         reconcile=reconciler.reconcile,
         push_ssh_identity=ssh_identity.ensure_pushed,
+        record_sessions=session_linger.record,
     )
 
     # 082 — the pod-alive marker: durably records "under the current op, this env's pod was
@@ -373,6 +383,8 @@ def build_context(
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
+        session_linger=session_linger,
+        session_linger_loop=session_linger_loop,
         env_service=env_service,
         tunnel_reclaim_client=tunnel_reclaim_client,
         tunnel_service=tunnel_service,

@@ -1019,10 +1019,17 @@ class EnvironmentStore:
 
         Read from the same worker-status cache entry the projection reads (D044), and deliberately
         NOT projected onto ``Environment``: the set moves on every Claude turn where the projection
-        does not, so it rides the fleet stream as its own frame. An env with no cache entry — every
-        env that is not running-and-reachable — has an empty set."""
+        does not, so it rides the fleet stream as its own frame.
+
+        An env with no cache entry — every env that is not running-and-reachable — falls back to
+        the LAST KNOWN set on its durable record (``EnvMetadata.sessions``, slice 189), which is
+        what makes a stopped env still report the sessions it had. The entry's presence is what
+        makes the live set win: while the worker answers, the persisted copy is never read."""
         status = self._worker_status_cache.get(env_id)
-        return list(status.sessions) if status is not None else []
+        if status is not None:
+            return list(status.sessions)
+        meta = self._meta.read(env_id)
+        return list(meta.sessions) if meta is not None else []
 
     def _load_manifest(self, env_id: str, meta: EnvMetadata) -> tuple[Manifest | None, bool]:
         """The env's on-disk manifest, plus whether it was **present but invalid**.

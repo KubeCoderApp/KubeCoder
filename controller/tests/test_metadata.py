@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import EnvIssue, EnvMode, EnvStatus, IssueSeverity
+from kubecoder_contracts import EnvIssue, EnvMode, EnvStatus, IssueSeverity, SessionMode
 from kubecoder_controller.metadata import (
     QUARANTINE_FILENAME,
     UNKNOWN_CREATED_AT,
@@ -22,6 +22,7 @@ from kubecoder_controller.metadata import (
     new_metadata,
 )
 from kubecoder_controller.status import derive_status
+from kubecoder_controller.testing import session_view
 
 from .conftest import SLOW, SlowReadStore, race, write_corrupt_env
 
@@ -409,6 +410,77 @@ def test_set_op_clears_the_marker_for_every_op(tmp_path: Path, op: EnvOp) -> Non
 
     assert updated.pod_alive_at is None
     assert store.read("e-1").pod_alive_at is None
+
+
+@pytest.mark.parametrize("op", [EnvOp.start, EnvOp.stop, EnvOp.delete, EnvOp.create])
+def test_set_op_leaves_the_last_known_session_list_alone(tmp_path: Path, op: EnvOp) -> None:
+    # Slice 189: the lingering list is on the watermark's side of the line, not the marker's.
+    # Recording ANY op leaves it standing — a stop above all, since a stopped env still showing
+    # the sessions it had is the whole feature.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.set_sessions(
+        "e-1", [session_view("claude"), session_view("batch-1", mode=SessionMode.headless)]
+    )
+
+    updated = store.set_op("e-1", op)
+
+    assert [s.name for s in updated.sessions] == ["claude", "batch-1"]
+    assert [s.name for s in store.read("e-1").sessions] == ["claude", "batch-1"]
+
+
+def test_the_session_list_round_trips_camel_case_on_disk(tmp_path: Path) -> None:
+    # Slice 189: the second contracts model persisted in this record (after ``issues``), so it
+    # round-trips through the record's own camelCase serialisation like every other durable field.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+
+    store.set_sessions("e-1", [session_view("claude", title="Reviewing the chart")])
+
+    raw = json.loads(store.metadata_path("e-1").read_text(encoding="utf-8"))
+    assert raw["sessions"] == [
+        {
+            "name": "claude",
+            "title": "Reviewing the chart",
+            "state": "running",
+            "mode": "interactive",
+            "cwd": "DA",
+            "lastActivityAt": "2026-08-31T12:00:00Z",
+        }
+    ]
+    assert store.read("e-1").sessions[0].title == "Reviewing the chart"
+
+
+def test_a_record_written_before_the_session_list_existed_reads_as_empty(tmp_path: Path) -> None:
+    # An older ``metadata.json`` carries no ``sessions`` key; it validates (``extra="ignore"`` plus
+    # the default) and reads exactly as an env whose sessions were never observed.
+    store = MetadataStore(tmp_path)
+    created = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    path = store.metadata_path("e-old")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "envId": "e-old",
+                "repo": "ns/Repo",
+                "op": "start",
+                "createdAt": created.isoformat(),
+                "opSetAt": created.isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = store.read("e-old")
+    assert loaded is not None
+    assert loaded.sessions == []
+
+
+def test_set_sessions_on_an_absent_record_raises(tmp_path: Path) -> None:
+    # Same contract as every other mutator: no record, no write. The linger service catches this
+    # — a teardown can remove the record between the worker pull and the write.
+    with pytest.raises(KeyError):
+        MetadataStore(tmp_path).set_sessions("e-gone", [session_view("claude")])
 
 
 @pytest.mark.parametrize("op", [EnvOp.start, EnvOp.stop, EnvOp.delete, EnvOp.create])

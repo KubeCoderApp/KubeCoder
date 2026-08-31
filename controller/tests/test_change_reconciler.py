@@ -361,6 +361,40 @@ def test_an_env_with_no_worker_status_publishes_an_empty_set(
     assert fleet.session_sets == [("sx-3", [])]
 
 
+def test_a_stopped_envs_frame_carries_its_last_known_set(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 189: the list lingers, so the frame for an env whose worker is gone carries the set it
+    # last had rather than nothing — the row the desktop then shows disabled.
+    rec, _cache, _wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "sx-4", "pvginkel/DA", op=EnvOp.stop)
+    metadata_store.set_sessions(
+        "sx-4", [session_view("claude"), session_view("batch-1", mode=SessionMode.headless)]
+    )
+
+    rec.reconcile("sx-4")
+
+    assert fleet.session_sets == [("sx-4", ["claude", "batch-1"])]
+
+
+def test_publishing_the_session_set_takes_no_metadata_write(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The persist is the linger service's, never the reconciler's: this derive runs under the
+    # reconciler's own lock, and a metadata WRITE taken under it closes the ordering edge
+    # ``metadata.py`` keeps open by holding its read path lock-free.
+    rec, cache, wsc, _hub, _fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "sx-5", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("sx-5", _ready_pod())
+    seed_worker_status(wsc, "sx-5", sessions=[session_view("claude")])
+    before = metadata_store.metadata_path("sx-5").read_bytes()
+
+    rec.reconcile("sx-5")
+    rec.baseline()
+
+    assert metadata_store.metadata_path("sx-5").read_bytes() == before
+
+
 def test_the_baseline_seeds_the_session_channels_gate_for_every_env(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

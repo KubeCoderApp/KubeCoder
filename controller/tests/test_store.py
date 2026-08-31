@@ -3173,12 +3173,53 @@ def test_the_session_set_comes_off_the_cache_entry_and_stays_off_the_projection(
     assert "sessions" not in env.model_dump(by_alias=True)
 
 
-def test_an_env_with_no_cache_entry_has_an_empty_session_set(
+def test_an_env_with_no_cache_entry_and_no_persisted_list_has_an_empty_session_set(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # A stopped or unreachable env holds no entry, so worker-derived detail is structurally absent
-    # — and the set answers empty rather than raising or being unknown.
+    # — and with nothing persisted either, the set answers empty rather than raising.
     write_env(metadata_store, "e-nosessions", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     store, _cache, _wsc = _store(config, settings, metadata_store)
 
     assert store.sessions("e-nosessions") == []
+
+
+def test_an_env_with_no_cache_entry_falls_back_to_its_last_known_list(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 189: the eviction that takes a stopped env's cache entry away is exactly what makes
+    # the persisted copy answer — so a stopped env still reports the sessions it last had, both
+    # kinds, and the frame for it carries that list rather than nothing.
+    env_id = "e-lingering"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST, op=EnvOp.stop)
+    metadata_store.set_sessions(
+        env_id, [session_view("claude"), session_view("batch-1", mode=SessionMode.headless)]
+    )
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    assert [s.name for s in store.sessions(env_id)] == ["claude", "batch-1"]
+
+
+def test_the_live_set_wins_over_the_persisted_one(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # While the worker answers, its set is authoritative and the persisted copy is never read —
+    # the cache entry's presence is what decides, so a stale record can never shadow a live pull.
+    env_id = "e-live-wins"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.set_sessions(env_id, [session_view("stale")])
+    store, cache, wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    seed_worker_status(wsc, env_id, sessions=[session_view("claude")])
+
+    assert [s.name for s in store.sessions(env_id)] == ["claude"]
+
+
+def test_an_unknown_env_has_an_empty_session_set(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # No cache entry and no record at all (a deleted env a subscriber still asks about): empty,
+    # not a raise.
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    assert store.sessions("pvginkel-da-gone") == []

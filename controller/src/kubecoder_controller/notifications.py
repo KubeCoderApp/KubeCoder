@@ -9,8 +9,9 @@ introduced) and acts on the forwards the worker pushes:
   :class:`~kubecoder_controller.change_reconciler.ChangeReconciler`;
 - a ``status-changed`` poke (the worker's status changed — setup / session / tunnel / sshd) →
   invalidate + re-pull the worker's ``GET /status`` into the in-memory
-  :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044) and
-  hand a worker still reporting ``awaiting-identity`` its SSH host identity (slice 170).
+  :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044),
+  hand the pulled session set to the durable linger record (slice 189) and hand a worker still
+  reporting ``awaiting-identity`` its SSH host identity (slice 170).
   The poke is payload-less and is never the data source — the data is the ``/status`` pull. The
   same pull seeds the cache on subscriber connect; the entry is evicted on every exit from
   running-and-reachable (a failed pull, a dropped stream, or the env leaving running). Pulling
@@ -48,6 +49,7 @@ from kubecoder_contracts import (
     AgentNotificationForward,
     EnvStatus,
     NotificationKind,
+    SessionView,
 )
 
 from .auth import read_control_token
@@ -88,6 +90,11 @@ EvictSink = Callable[[str], None]
 # handed its SSH host identity here rather than waiting for the renewal loop's tick. Async, and
 # contained on its own side — ``_refresh`` never raises.
 SshIdentitySink = Callable[[str], Awaitable[None]]
+# The refresh's third consumer (slice 189): the freshly pulled session set is handed to the durable
+# linger record (``SessionLingerService.record``). Synchronous disk IO under the env's own metadata
+# lock, so it is run off-thread — and BESIDE the reconcile, never inside it: a metadata write taken
+# under the reconciler's lock closes an ordering edge ``metadata.py`` keeps open.
+SessionRecordSink = Callable[[str, list[SessionView]], None]
 
 
 class Backoff:
@@ -292,6 +299,7 @@ class NotificationSubscriptionManager:
         emit: EmitSink,
         reconcile: ReconcileSink,
         push_ssh_identity: SshIdentitySink,
+        record_sessions: SessionRecordSink,
         *,
         open_stream: StreamSource | None = None,
     ) -> None:
@@ -303,6 +311,7 @@ class NotificationSubscriptionManager:
         self._emit = emit
         self._reconcile = reconcile
         self._push_ssh_identity = push_ssh_identity
+        self._record_sessions = record_sessions
         self._open_stream = open_stream or open_worker_stream(client)
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._reconcile_tasks: set[asyncio.Task[None]] = set()
@@ -397,9 +406,10 @@ class NotificationSubscriptionManager:
             task.cancel()
 
     async def _refresh(self, env_id: str) -> None:
-        """Invalidate + re-pull the env's worker ``GET /status`` into the cache, reconcile, then
-        push the SSH host identity to a worker still awaiting one (slice 044, slice 170). The async
-        pull runs on the loop; resolve + reconcile hop off-thread.
+        """Invalidate + re-pull the env's worker ``GET /status`` into the cache, reconcile, record
+        the session set durably, then push the SSH host identity to a worker still awaiting one
+        (slice 044, slice 189, slice 170). The async pull runs on the loop; resolve, reconcile and
+        the session-list write each hop off-thread.
 
         Resolve-None (pod IP / Secret not yet available) or any pull failure — transport
         (``WorkerUnreachable``/``httpx.HTTPError``), a wrong-shape body (``ValidationError``),
@@ -422,6 +432,9 @@ class NotificationSubscriptionManager:
         self._worker_status_cache.set(env_id, status)
         logger.debug("seeded worker status env=%s", env_id)
         await anyio.to_thread.run_sync(self._reconcile, env_id)
+        # The frame is out; the durable copy follows (slice 189). Its own hop, so the write never
+        # runs under the reconciler's lock.
+        await anyio.to_thread.run_sync(self._record_sessions, env_id, status.sessions)
         # The pod-start half of the host-identity push (slice 170, §4.2 step 3): the poke that
         # brought us here is the worker's own ``awaiting-identity`` report, so the identity goes
         # out now. Reads the entry this refresh just seeded.

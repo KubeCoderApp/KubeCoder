@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 from kubecoder_contracts import (
     ClaudeCodeStatus,
+    SessionView,
     SshdState,
     SshdStatus,
     TunnelState,
@@ -47,12 +48,17 @@ from .conftest import (
     RecordingFleetHub,
     UnreadableSecretCoreV1,
     make_context,
+    session_view,
     write_env,
 )
 
 
 def _worker_status(
-    env_id: str, *, session_state: str = "running", setup_final: bool = False
+    env_id: str,
+    *,
+    session_state: str = "running",
+    setup_final: bool = False,
+    sessions: list[SessionView] | None = None,
 ) -> WorkerStatus:
     return WorkerStatus(
         env_id=env_id,
@@ -61,6 +67,7 @@ def _worker_status(
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.disabled),
         setup_final=setup_final,
+        sessions=sessions or [],
     )
 
 # --- fakes -----------------------------------------------------------------------------
@@ -913,6 +920,51 @@ def test_seed_on_connect_pulls_and_reconciles(
         assert worker_client.calls  # the connect seed pulled /status
         assert manager._worker_status_cache.get("e-1") is status
         assert reconcile.calls[0] == "e-1"  # reconciled on connect, before any frame
+
+    asyncio.run(scenario())
+
+
+def test_the_pulled_session_set_reaches_the_envs_durable_record(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 189: the /status re-pull is the one place a fresh set lands, so it is where the
+    # durable linger copy is taken from — off-thread and BESIDE the reconcile, never inside it.
+    async def scenario() -> None:
+        worker_client = FakeWorkerClient(
+            status=_worker_status("e-linger", sessions=[session_view("claude")])
+        )
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-linger")
+
+        await manager._refresh("e-linger")
+
+        assert [s.name for s in metadata_store.read("e-linger").sessions] == ["claude"]
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_pull_leaves_the_last_known_list_standing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The eviction that makes the persisted copy answer must not also clear it: an unreachable
+    # worker drops the cache entry and the record keeps the set it last carried.
+    async def scenario() -> None:
+        worker_client = FakeWorkerClient(
+            status=_worker_status("e-linger-2", sessions=[session_view("claude")])
+        )
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-linger-2")
+        await manager._refresh("e-linger-2")
+
+        manager._worker_client = FakeWorkerClient(raises=WorkerUnreachable("pod gone"))
+        await manager._refresh("e-linger-2")
+
+        assert manager._worker_status_cache.get("e-linger-2") is None
+        assert [s.name for s in metadata_store.read("e-linger-2").sessions] == ["claude"]
 
     asyncio.run(scenario())
 

@@ -135,6 +135,10 @@ def create_app(context: ControllerContext) -> FastAPI:
         # shared async worker client (ssh_identity.py). Pod-start pushes do not wait for it; the
         # subscriber's /status re-pull carries those.
         context.ssh_identity_loop.start()
+        # 189 — the dirty flush of the durable session list. No startup kick: it flushes only what
+        # a subscriber's /status pull has since parked, so before the subscribers there is nothing
+        # to flush and the persisted list is already the last known one.
+        context.session_linger_loop.start()
         # 083 — the boot upgrade roll (D156): restart every env whose live pod was composed by an
         # older deployment, so no env pod runs a stale worker against a newer controller. It is the
         # one startup pass whose cost is O(fleet), and uvicorn creates the listening socket only
@@ -165,6 +169,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             context.watch.stop()
             context.stuck_env_loop.stop()
             context.tunnel_reservation_loop.stop()
+            context.session_linger_loop.stop()
             # Ahead of the notification subscribers and the clients below: an in-flight pass holds
             # the worker client this teardown goes on to close.
             await context.ssh_identity_loop.stop()
