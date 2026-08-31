@@ -147,10 +147,12 @@ class EventRenderer:
         Sessions list open on it, so a session that appeared, ended or was retitled reaches the
         operator with no press.
 
-        The re-render re-stashes the list it just rendered under the env's token, in the same act
+        The re-render re-stashes the list it just rendered, in the same act
         (:func:`kubecoder_bot.sessions.render_sessions`) — a row addresses its session by index
         into the list on screen, so a re-render that left the old stash standing would let a tap
-        resolve a row the operator never saw (D146).
+        resolve a row the operator never saw (D146). That re-stash reaches only the message it
+        re-rendered, because the slot is scoped to the message
+        (:func:`kubecoder_bot.stash.screen_token`).
 
         The env's other session screens — the detail, its stop confirm, the launch-folder picker —
         are deliberately left alone: each renders from what the list stashed, and moving one under
@@ -161,7 +163,7 @@ class EventRenderer:
             if screen is not SessionScreen.listing:
                 continue
             chat_data = self._application.chat_data[chat_id]
-            rendered = render_sessions(chat_data, frame.env_id, frame.sessions)
+            rendered = render_sessions(chat_data, message_id, frame.env_id, frame.sessions)
             await self._edit_safe(chat_id, message_id, rendered)
 
     async def handle_notification(self, note: AgentNotification) -> None:

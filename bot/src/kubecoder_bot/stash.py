@@ -2,13 +2,14 @@
 
 Telegram caps ``callback_data`` at 64 bytes, so a button acting on an item **inside** an
 environment carries ``<verb>:<envtok>:<index>`` and the list that index runs into is kept here, on
-``chat_data``, keyed by that env's token. The index therefore resolves against **the list the
+``chat_data``, in a slot that token addresses. The index therefore resolves against **the list the
 operator saw**, never against a fresh read whose membership changed and shifted the rows between
 render and tap.
 
 A dict keyed by the token is what makes this safe: a single slot would let env B's list overwrite it
-and a stale env-A tap would then act inside env B. Each stash is bounded LRU, and eviction is safe
-— an evicted token misses and degrades, it never mis-resolves.
+and a stale env-A tap would then act inside env B. The token is scoped to the message showing the
+screen (:func:`screen_token`), because one chat can hold two of an env's screens at once. Each stash
+is bounded LRU, and eviction is safe — an evicted token misses and degrades, it never mis-resolves.
 
 The ``/create`` repo picker and the clients screen have no env to scope a token by and key their own
 stashes by a per-render generation token instead; they reuse :func:`stash_get` and own their keys.
@@ -17,12 +18,24 @@ The whole addressing rule is ``docs/runtime/callback-data.md``.
 
 from __future__ import annotations
 
-SESSION_STASH = "session_stash"  # chat_data: {envtok: (env_id, list[SessionView])}
-CWD_CANDIDATES = "cwd_candidates"  # chat_data: {envtok: (env_id, list[str])} — picker candidates
+SESSION_STASH = "session_stash"  # chat_data: {slot: (env_id, list[SessionView])}
+CWD_CANDIDATES = "cwd_candidates"  # chat_data: {slot: (env_id, list[str])} — picker candidates
 
-# Bound on each token-keyed stash. A single operator interacts with a handful of envs, so this is
-# never reached in practice; it only backstops unbounded growth.
+# Bound on each token-keyed stash. A single operator interacts with a handful of envs across a
+# handful of messages, so this is never reached in practice; it only backstops unbounded growth.
 STASH_MAX = 16
+
+
+def screen_token(message_id: int, token: str) -> str:
+    """The stash slot an env's session screen mints and resolves under: its callback token scoped
+    to the message showing it.
+
+    Callback data carries the env's token alone, so without the message id a chat's two screens on
+    one env share one slot — an older Sessions list left behind by an ``/envs`` re-entry and the
+    detail the operator is actually on. Re-rendering either would then re-address the other's rows,
+    and its Stop would name a session the operator never opened. The message id is on every callback
+    query those rows arrive as, and on every message the stream re-renders."""
+    return f"{message_id}:{token}"
 
 
 def stash_put(chat_data: dict, key: str, token: str, value: tuple) -> None:

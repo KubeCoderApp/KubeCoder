@@ -1415,9 +1415,9 @@ def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     session count: button labels do not count against Telegram's ~4096-char message limit.
 
     Each row addresses its session by INDEX into this exact list under the env's token —
-    :func:`kubecoder_bot.sessions.render_sessions` stashes ``(env_id, sessions)`` keyed by that
-    token in the same act as this render, so a tap resolves the session the operator SAW (D146);
-    the env id stays out of the ≤64-byte callback_data."""
+    :func:`kubecoder_bot.sessions.render_sessions` stashes ``(env_id, sessions)`` under that token,
+    scoped to the message this renders into, in the same act as this render, so a tap resolves the
+    session the operator SAW (D146); the env id stays out of the ≤64-byte callback_data."""
     bottom = [
         button("Start new", cb(CB_SESSION_START, env_id)),
         button("« Back", cb(CB_ENV, env_id)),

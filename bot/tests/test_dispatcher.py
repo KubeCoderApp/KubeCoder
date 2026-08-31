@@ -1154,8 +1154,10 @@ def test_open_sessions_lists(controller) -> None:  # TD-01 / CT-14
         assert cb2(render.CB_SESSION, tok, "1") in data  # "claude-2" is row 1
         assert cb(render.CB_SESSIONS, "e-1") not in data  # no Refresh — the list is push-updated
         assert cb(render.CB_ENV, "e-1") in data  # Back
-        # the list render stashed (env_id, sessions) keyed by the token so the taps resolve (D146)
-        assert d.app.chat_data[CHAT_ID]["session_stash"][tok][0] == "e-1"
+        # the list render stashed (env_id, sessions) under the token scoped to THIS message, so
+        # the taps resolve (D146)
+        slot = stash.screen_token(80, tok)
+        assert d.app.chat_data[CHAT_ID]["session_stash"][slot][0] == "e-1"
 
     drive(controller, body)
 
@@ -1275,7 +1277,7 @@ def test_start_new_with_candidates_renders_picker(controller) -> None:  # BT-01
         assert labels[:3] == ["DesignAssistant", "DesignAssistant/docs", "Other"]
         # « Back routes to the Sessions list (env id inline); the candidates were stashed by token
         assert cb(render.CB_SESSIONS, "e-1") in data
-        assert d.app.chat_data[CHAT_ID]["cwd_candidates"][tok][0] == "e-1"
+        assert d.app.chat_data[CHAT_ID]["cwd_candidates"][stash.screen_token(80, tok)][0] == "e-1"
 
     drive(controller, body)
 
@@ -1522,14 +1524,15 @@ def test_a_pushed_set_re_stashes_the_rows_it_just_rendered(controller) -> None: 
         tok = render.envtok("e-1")
         await d.sessions_frame("e-1", [make_session("claude"), make_session("claude-2")])
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
-        assert [s.name for s in d.app.chat_data[CHAT_ID]["session_stash"][tok][1]] == [
+        slot = stash.screen_token(80, tok)
+        assert [s.name for s in d.app.chat_data[CHAT_ID]["session_stash"][slot][1]] == [
             "claude",
             "claude-2",
         ]
 
         await d.sessions_frame("e-1", [make_session("claude-2")])  # "claude" ended
 
-        assert [s.name for s in d.app.chat_data[CHAT_ID]["session_stash"][tok][1]] == ["claude-2"]
+        assert [s.name for s in d.app.chat_data[CHAT_ID]["session_stash"][slot][1]] == ["claude-2"]
         # and a row-0 tap on the screen the operator is looking at resolves that same session
         await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "0"), message_id=80)
         assert controller.calls == [("stop_session", "e-1", "claude-2")]
@@ -1614,6 +1617,34 @@ def test_a_pushed_set_leaves_the_other_session_screens_alone(controller) -> None
         # and its Stop still resolves the session the operator opened, off the untouched stash
         await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "1"), message_id=80)
         assert controller.calls == [("stop_session", "e-1", "claude-2")]
+
+    drive(controller, body)
+
+
+def test_a_second_sessions_screen_does_not_re_address_the_first(controller) -> None:  # V06 / D146
+    # Two of the env's session screens in one chat: an older Sessions list still claimed `listing`
+    # on the message an `/envs` re-entry left behind, and the detail the operator is actually
+    # looking at on the newer one. A pushed set re-renders the older list — and the row addressing
+    # of the detail must not move with it, or its Stop confirms and stops a session the operator
+    # never opened.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.sessions_frame("e-1", [make_session("alpha"), make_session("beta")])
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=100)
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=100)  # the older list, still claimed
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=200)
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=200)
+        await d.tap(cb2(render.CB_SESSION, tok, "0"), message_id=200)  # row 0 = "alpha"
+        assert "alpha" in d.rec.last_text()
+
+        await d.sessions_frame("e-1", [make_session("beta")])  # "alpha" ended; 100 re-renders
+
+        await d.tap(cb2(render.CB_SESSION_STOP, tok, "0"), message_id=200)
+        assert "alpha" in d.rec.last_text()  # the confirm names what the detail showed
+        await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "0"), message_id=200)
+        assert controller.calls[-1] == ("stop_session", "e-1", "alpha")
 
     drive(controller, body)
 
