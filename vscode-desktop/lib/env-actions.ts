@@ -60,33 +60,35 @@ export interface OpenActions {
   attachedOver?: OpenTransport;
 }
 
-// Which open buttons a row carries. A pair is present iff the deployment COMPOSES that transport —
-// `capabilities.sshd.enabled` and `capabilities.codeTunnel.enabled` mirror the controller's own
-// config, so they are identical on every environment in a snapshot and a pair appears and
-// disappears fleet-wide — and iff its setting is on. Its absence is silent: no disabled ghost
-// button, no explanatory row.
+// Which open buttons a row carries. A pair is present iff the environment is RUNNING, iff the
+// deployment COMPOSES that transport — `capabilities.sshd.enabled` and
+// `capabilities.codeTunnel.enabled` mirror the controller's own config, so they are identical on
+// every environment in a snapshot and a pair appears and disappears fleet-wide — and iff its
+// setting is on. Its absence is silent: no disabled ghost button, no explanatory row.
 //
-// The arrow alone comes off where this window is already attached to this environment over that
-// same transport, since opening the folder it already holds is a no-op. The OTHER transport's
-// arrow stays: it re-opens on a different authority and is not one.
+// `running` is the whole of the status gate, the footing create-session and the Samba folder are
+// already on: every other status is a row with no reachable pod, so there is nothing for either
+// transport to reach into.
+//
+// The WHOLE pair comes off where this window is already attached to this environment over that
+// same transport: the arrow opens the folder the window already holds, and the new-window button
+// only focuses the window that is already there. The OTHER transport's pair stays — it reaches the
+// same environment on a different authority, which is neither.
 //
 // Transport LIVENESS gates nothing here. `sshd.state` and `codeTunnel.state` are what the buttons
 // act on — a down sshd gives a press that says so, a tunnel that is not `active` gives a press
 // that starts one — because hiding a button on a transport that is merely down would make the row
 // flicker as environments come and go.
 export function openTokens(env: Environment, open: OpenActions): string[] {
-  const tokens: string[] = [];
-  if (open.ssh && env.capabilities.sshd.enabled) {
-    if (open.attachedOver !== 'ssh') {
-      tokens.push(SSH_OPEN_TOKEN);
-    }
-    tokens.push(SSH_OPEN_NEW_TOKEN);
+  if (env.status !== 'running') {
+    return [];
   }
-  if (open.tunnel && env.capabilities.codeTunnel.enabled) {
-    if (open.attachedOver !== 'tunnel') {
-      tokens.push(TUNNEL_OPEN_TOKEN);
-    }
-    tokens.push(TUNNEL_OPEN_NEW_TOKEN);
+  const tokens: string[] = [];
+  if (open.ssh && env.capabilities.sshd.enabled && open.attachedOver !== 'ssh') {
+    tokens.push(SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN);
+  }
+  if (open.tunnel && env.capabilities.codeTunnel.enabled && open.attachedOver !== 'tunnel') {
+    tokens.push(TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN);
   }
   return tokens;
 }

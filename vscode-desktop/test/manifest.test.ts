@@ -729,7 +729,7 @@ test('the manifest matches a row value into the button set that status calls for
 // R17/R18/R19/R22, matched by the host rather than compared to itself: the same table
 // vscode-desktop/docs/row-actions.md states, run through the manifest's own raw clauses against
 // the value a row really emits. A pair is present iff the deployment composes that transport AND
-// its setting is on; the attached row loses one arrow and nothing else.
+// its setting is on; the attached row loses that transport's whole pair and keeps the other's.
 test('the manifest matches the open pairs the deployment and the settings allow', () => {
   const running = environment({ status: 'running' });
   const composing = (sshd: boolean, codeTunnel: boolean): Environment => ({
@@ -779,13 +779,13 @@ test('the manifest matches the open pairs the deployment and the settings allow'
       name: 'attached over SSH',
       env: composing(true, true),
       open: { ...OPEN_ON, attachedOver: 'ssh' },
-      buttons: [sshNew, tunnelHere, tunnelNew],
+      buttons: [tunnelHere, tunnelNew],
     },
     {
       name: 'attached over the tunnel',
       env: composing(true, true),
       open: { ...OPEN_ON, attachedOver: 'tunnel' },
-      buttons: [sshHere, sshNew, tunnelNew],
+      buttons: [sshHere, sshNew],
     },
   ];
 
@@ -796,6 +796,37 @@ test('the manifest matches the open pairs the deployment and the settings allow'
       [...row.buttons, ...tail],
       row.name + ' carries the wrong buttons for ' + JSON.stringify(contextValue)
     );
+  }
+});
+
+// The 2026-08-31 ruling on R3, matched by the host: both pairs are `running`-only, whatever the
+// deployment composes. Every other status is a row with no reachable pod, and the two buttons
+// beside the pairs — create-session and the Samba folder — are on that footing already.
+test('the manifest matches no open button on a row that is not running', () => {
+  const composed = (status: EnvStatus): Environment => ({
+    ...environment({ status }),
+    capabilities: {
+      ...environment().capabilities,
+      sshd: { enabled: true },
+      codeTunnel: { enabled: true },
+    },
+  });
+  const openOn = (status: EnvStatus): string[] =>
+    buttonsOn(ENVIRONMENTS_VIEW_ID, environmentContextValue(composed(status), OPEN_ON)).filter(
+      (command) => OPEN_VERBS.includes(command)
+    );
+  const elsewhere: EnvStatus[] = [
+    'provisioning',
+    'starting',
+    'stopping',
+    'stopped',
+    'deleting',
+    'error',
+  ];
+
+  assert.deepStrictEqual(openOn('running'), [...OPEN_VERBS]);
+  for (const status of elsewhere) {
+    assert.deepStrictEqual(openOn(status), [], status + ' carries open buttons');
   }
 });
 

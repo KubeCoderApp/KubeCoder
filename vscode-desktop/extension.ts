@@ -439,7 +439,7 @@ function workspaceAuthority(): string | undefined {
 }
 
 // Which environment THIS window is attached to (R15/R22), resolved once and shared: the row's
-// decoration and the arrow the attached row drops both read this one answer.
+// decoration and the open pair the attached row drops both read this one answer.
 //
 // SSH matches straight off the snapshot — `ssh-remote+ubuntu@<dnsName>` against
 // `endpoints.dnsName`. The tunnel authority has no surface-① counterpart, so each environment
@@ -1536,7 +1536,7 @@ export function activate(context: vscode.ExtensionContext): void {
     capacityView,
     vscode.window.registerFileDecorationProvider(decorations),
     // The attachment settles after the first rows are drawn, and it changes both what a row is
-    // decorated with and which arrow it carries — so it re-decorates and re-renders.
+    // decorated with and which open pairs it carries — so it re-decorates and re-renders.
     attached.onDidResolve((envId) => {
       decorations.refresh(envId);
       tree.refresh();

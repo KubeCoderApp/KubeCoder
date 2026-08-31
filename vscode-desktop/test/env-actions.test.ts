@@ -200,13 +200,12 @@ test('a setting can only take a pair away, never add one', () => {
   assert.deepStrictEqual(openTokens(composing({}), { ssh: true, tunnel: true }), []);
 });
 
-// R18: liveness is what the buttons ACT on, never what hides them. A pair on an environment whose
-// transport is down, or that holds no pod at all, is the same pair.
+// R18: liveness is what the buttons ACT on, never what hides them. A pair on a running environment
+// whose transport is down is the same pair as one on a running environment whose transport is up.
 test('transport liveness gates nothing', () => {
-  const down = composing({ sshd: true, codeTunnel: true }, environment({ status: 'stopped' }));
+  const down = composing({ sshd: true, codeTunnel: true });
   const live: Environment = {
     ...down,
-    status: 'running',
     capabilities: {
       ...down.capabilities,
       sshd: { enabled: true, state: 'running' },
@@ -214,23 +213,58 @@ test('transport liveness gates nothing', () => {
     },
   };
   assert.deepStrictEqual(openTokens(down, OPEN_ON), openTokens(live, OPEN_ON));
+  assert.deepStrictEqual(openTokens(live, OPEN_ON), [
+    SSH_OPEN_TOKEN,
+    SSH_OPEN_NEW_TOKEN,
+    TUNNEL_OPEN_TOKEN,
+    TUNNEL_OPEN_NEW_TOKEN,
+  ]);
 });
 
-// R22: on the attached row only the arrow for the transport this window came in over is dropped.
-// The other transport's arrow re-opens on a different authority and is not a no-op, and neither
-// new-window button is one either.
-test('the attached row drops one arrow and keeps the rest', () => {
+// The 2026-08-31 ruling on R3: both pairs are offered on `running` and on nothing else — every
+// other status is a row with no reachable pod, so neither transport has anything to reach. The
+// same footing create-session and the Samba folder are already on. Every status is written out,
+// so a pair that came back on one of them reddens here.
+test('both pairs are offered on running and on no other status', () => {
+  const both = composing({ sshd: true, codeTunnel: true });
+  const elsewhere: EnvStatus[] = [
+    'provisioning',
+    'starting',
+    'stopping',
+    'stopped',
+    'deleting',
+    'error',
+  ];
+
+  assert.deepStrictEqual(openTokens(both, OPEN_ON), [
+    SSH_OPEN_TOKEN,
+    SSH_OPEN_NEW_TOKEN,
+    TUNNEL_OPEN_TOKEN,
+    TUNNEL_OPEN_NEW_TOKEN,
+  ]);
+  for (const status of elsewhere) {
+    assert.deepStrictEqual(
+      openTokens({ ...both, status }, OPEN_ON),
+      [],
+      status + ' still offers an open button'
+    );
+  }
+});
+
+// R3: on the attached row the WHOLE pair for the transport this window came in over is dropped —
+// the arrow opens the folder this window already holds, and the new-window button only focuses the
+// window that is already there. The other transport's pair reaches the same environment on a
+// different authority and is neither, so it stays in full.
+test('the attached row drops that whole pair and keeps the other', () => {
   const both = composing({ sshd: true, codeTunnel: true });
 
   assert.deepStrictEqual(openTokens(both, { ...OPEN_ON, attachedOver: 'ssh' }), [
-    SSH_OPEN_NEW_TOKEN,
     TUNNEL_OPEN_TOKEN,
     TUNNEL_OPEN_NEW_TOKEN,
   ]);
   assert.deepStrictEqual(openTokens(both, { ...OPEN_ON, attachedOver: 'tunnel' }), [
     SSH_OPEN_TOKEN,
     SSH_OPEN_NEW_TOKEN,
-    TUNNEL_OPEN_NEW_TOKEN,
   ]);
 });
 
@@ -238,13 +272,15 @@ test('the attached row drops one arrow and keeps the rest', () => {
 // numbers put the buttons in.
 test('the open tokens lead the context value', () => {
   assert.strictEqual(
-    environmentContextValue(composing({ sshd: true }, environment({ status: 'stopped' })), OPEN_ON),
+    environmentContextValue(composing({ sshd: true }), OPEN_ON),
     ENVIRONMENT_ROW_CONTEXT +
       ' ' +
       SSH_OPEN_TOKEN +
       ' ' +
       SSH_OPEN_NEW_TOKEN +
-      ' start reset delete rename'
+      ' stop ' +
+      CREATE_SESSION_TOKEN +
+      ' samba restart delete rename'
   );
 });
 

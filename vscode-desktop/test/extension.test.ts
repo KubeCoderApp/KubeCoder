@@ -2309,6 +2309,34 @@ test('the open pairs ride the deployment capability, fleet-wide', async () => {
   }
 });
 
+// The 2026-08-31 ruling on R3, end to end: a row that is not `running` carries no open button at
+// all, whatever the deployment composes — and a stream event that stops the environment takes both
+// pairs off the row it already drew.
+test('a row that stops loses both pairs', async () => {
+  const harness = await openHarness([connectable('env-a')]);
+  try {
+    const [running] = await items(harness);
+    assert.strictEqual(
+      running.contextValue,
+      ENVIRONMENT_ROW_CONTEXT +
+        ' ' +
+        [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        ' stop ' +
+        CREATE_SESSION_TOKEN +
+        RUNNING_MENU
+    );
+
+    harness.controller.stream.push('state', connectable('env-a', { status: 'stopped' }));
+    await contextSettle(
+      harness,
+      'env-a',
+      ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename'
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
 // R19: both settings default ON — an unset one is on, which is what the manifest says — and each
 // only takes its own pair away. An edit re-renders the rows: nothing on the stream announces one.
 test('the two settings gate the pairs and an edit re-renders the rows', async () => {
@@ -2354,8 +2382,8 @@ test('the two settings gate the pairs and an edit re-renders the rows', async ()
 
 // R15/R22, resolved the way the 2026-08-28 ruling says: off the workspace folder's AUTHORITY,
 // matched against the snapshot. The marked row is the one the authority names — not every row of
-// a remote window — and it loses the SSH arrow alone.
-test('an ssh window marks the environment its authority names and drops that arrow', async () => {
+// a remote window — and it loses the SSH pair alone.
+test('an ssh window marks the environment its authority names and drops that pair', async () => {
   const harness = await openHarness([connectable('env-a'), connectable('env-b')], {
     workspaceAuthority: 'ssh-remote+ubuntu@env-b.home',
   });
@@ -2366,7 +2394,7 @@ test('an ssh window marks the environment its authority names and drops that arr
     );
 
     // The attachment settles after the rows are already drawn, so it has to say so twice: the
-    // decoration is re-asked for that one row, and the view is re-rendered for the arrow it drops.
+    // decoration is re-asked for that one row, and the view is re-rendered for the pair it drops.
     assert.deepStrictEqual(harness.host.decorationProviders[0].refreshes, [
       [ENV_ROW_SCHEME + ':/env-b'],
     ]);
@@ -2390,7 +2418,7 @@ test('an ssh window marks the environment its authority names and drops that arr
       attachedRow && attachedRow.contextValue,
       ENVIRONMENT_ROW_CONTEXT +
         ' ' +
-        [SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        [TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
         ' stop ' +
         CREATE_SESSION_TOKEN +
         RUNNING_MENU
@@ -2411,7 +2439,7 @@ test('an ssh window marks the environment its authority names and drops that arr
 
 // The attachment settles AFTER the rows are drawn — the SSH match needs a snapshot to match
 // against — so resolving it has to re-render the view itself. Without that the host goes on
-// drawing the arrow the attached row no longer offers until something else moves the fleet.
+// drawing the pair the attached row no longer offers until something else moves the fleet.
 test('resolving the attachment re-renders the view', async () => {
   const harness = await openHarness([], { workspaceAuthority: 'ssh-remote+ubuntu@env-a.home' });
   try {
@@ -2430,7 +2458,7 @@ test('resolving the attachment re-renders the view', async () => {
       row.contextValue,
       ENVIRONMENT_ROW_CONTEXT +
         ' ' +
-        [SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        [TUNNEL_OPEN_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
         ' stop ' +
         CREATE_SESSION_TOKEN +
         RUNNING_MENU
@@ -2501,7 +2529,7 @@ test('a tunnel window resolves through the open redirect, probing once per env',
       attachedRow && attachedRow.contextValue,
       ENVIRONMENT_ROW_CONTEXT +
         ' ' +
-        [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN, TUNNEL_OPEN_NEW_TOKEN].join(' ') +
+        [SSH_OPEN_TOKEN, SSH_OPEN_NEW_TOKEN].join(' ') +
         ' stop ' +
         CREATE_SESSION_TOKEN +
         RUNNING_MENU
