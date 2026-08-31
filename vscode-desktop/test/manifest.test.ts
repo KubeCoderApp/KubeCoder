@@ -262,6 +262,35 @@ test('contributes the create verb, the credential commands and the row verbs', (
   }
 });
 
+// R2: the suffix split, which no other assertion reads. The four verbs the context menu carries
+// read as the bare verb; the four lifecycle row buttons keep the " Environment" suffix — the
+// operator scoped the rename to the menu. The identity check above is green either way round,
+// since all fourteen row commands satisfy it through `category`, so both halves are pinned here:
+// stripping the suffix from the buttons is as wrong as restoring it on the menu.
+test('the context-menu verbs read bare and the lifecycle buttons keep their suffix', () => {
+  const titles = new Map(
+    (manifest.contributes.commands || []).map((entry) => [entry.command, entry.title || ''])
+  );
+  const menu: Array<[string, string]> = [
+    [RESTART_ENVIRONMENT_COMMAND_ID, 'Restart'],
+    [RESET_ENVIRONMENT_COMMAND_ID, 'Reset'],
+    [DELETE_ENVIRONMENT_COMMAND_ID, 'Delete'],
+    [RENAME_ENVIRONMENT_COMMAND_ID, 'Rename'],
+  ];
+  const buttons: Array<[string, string]> = [
+    [START_ENVIRONMENT_COMMAND_ID, 'Start'],
+    [RETRY_ENVIRONMENT_COMMAND_ID, 'Retry'],
+    [STOP_ENVIRONMENT_COMMAND_ID, 'Stop'],
+    [KILL_ENVIRONMENT_COMMAND_ID, 'Kill'],
+  ];
+  for (const [id, verb] of menu) {
+    assert.strictEqual(titles.get(id), verb, id + ' does not read as the bare verb');
+  }
+  for (const [id, verb] of buttons) {
+    assert.strictEqual(titles.get(id), verb + ' Environment', id + ' lost its suffix');
+  }
+});
+
 // R12: the first-run surface. Welcome contents are what an empty view shows, and they are gated
 // on the credential state the extension publishes — one entry for a machine holding nothing, one
 // for a credential the controller refused. A `when` naming a key nothing publishes renders
