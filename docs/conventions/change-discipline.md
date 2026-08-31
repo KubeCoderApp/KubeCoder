@@ -55,6 +55,12 @@ rather than compatibly — the rules above are unchanged — but the change must
 exists live, with a migration note, an explicit recreate step, or a read path that tolerates the old
 shape *until it is re-written*.
 
+In slice terms that discipline has an owner: **the implementing phase carries the `api/*.md`
+correction, in the same change as the code, and a verification criterion covers it.** The doc
+phase does not own the wire contracts — its pass only verifies them against the slice's diff
+([slice-doc-plan.md](../operations/slice-doc-plan.md)) — so a plan that leaves the contract edit
+implicit ships a contract stating the opposite of what was built.
+
 The shape of that last option matters: the controller's `metadata.json` reader converts a legacy
 record on read, and because every mutator rewrites the whole record, the first write after the deploy
 erases the old key for good. That is a self-retiring migration, not a standing dual-shape adapter —
