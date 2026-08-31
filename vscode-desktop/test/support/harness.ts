@@ -1,6 +1,8 @@
 // The permanent wiring harness over extension.ts. It loads a FRESH copy of the compiled entry
-// point with `vscode` supplied by the recorder (fake-vscode.ts) and drives the real `activate()`,
-// so what the suite asserts is the wiring — what was registered, published, stored and disposed.
+// point with `vscode` supplied by the recorder (fake-vscode.ts), `node:child_process` by a spawner
+// that starts nothing, and — where a test names one — `node:os` by a module answering that
+// platform. It then drives the real `activate()`, so what the suite asserts is the wiring: what
+// was registered, published, stored, spawned and disposed.
 //
 // The interception is scoped to extension.js's own requires, by comparing resolved absolute
 // filenames: a `lib/` module requiring the same name still gets the real one. That compare is why
@@ -26,6 +28,7 @@ const http: typeof import('node:http') = require('node:http');
 const fs: typeof import('node:fs') = require('node:fs');
 const os: typeof import('node:os') = require('node:os');
 const nodePath: typeof import('node:path') = require('node:path');
+const events: typeof import('node:events') = require('node:events');
 
 // Node's module loader, plus the internal the interception swaps out. @types/node declares
 // neither `_load` nor its signature, so the shape is declared here — the whole seam rests on it,
@@ -140,6 +143,42 @@ export interface HarnessOptions {
   updateManifestPath?: string;
   // What `GET /stream` answers. Absent, it opens.
   stream?: FakeAnswer;
+  // The platform the entry point reads (`os.platform()`, which decides how the file share opens).
+  // Absent, it reads the real one — so a test over a platform-specific branch names the platform
+  // it is about rather than the one the suite happens to run on.
+  platform?: NodeJS.Platform;
+  // Fails every spawn with an `error` carrying this message, the way a launcher that is not on the
+  // machine does. Absent, the launch starts.
+  spawnError?: string;
+}
+
+// What the entry point LAUNCHED. `explorer.exe` on the Windows share branch is the one process it
+// spawns (extension.ts), and nothing here starts anything: a test reads the argv off this list and
+// scripts the launch's fate with `spawnError`.
+export interface SpawnCall {
+  command: string;
+  args: string[];
+}
+
+// The `node:child_process` the entry point sees. A spawn records its argv and hands back an
+// emitter that ends the way the real launch does: an `error` where the process never started, and
+// otherwise the exit code Explorer answers an opened share with — 1, non-zero on success.
+function createSpawner(spawns: SpawnCall[], spawnError: string | undefined): unknown {
+  return {
+    spawn(command: string, args: string[]): unknown {
+      spawns.push({ command, args });
+      const child = new events.EventEmitter();
+      setImmediate(() => {
+        if (spawnError !== undefined) {
+          child.emit('error', new Error(spawnError));
+          return;
+        }
+        child.emit('exit', 1, null);
+        child.emit('close', 1, null);
+      });
+      return child;
+    },
+  };
 }
 
 export interface Harness {
@@ -149,6 +188,8 @@ export interface Harness {
   // The window's global storage, as a real directory: what the self-update downloads a VSIX into,
   // and what a test reads the downloaded file back out of. Removed by `close()`.
   storageDir: string;
+  // Every process the entry point spawned, in order.
+  spawned: SpawnCall[];
   // Invokes a contributed command the way the palette does, and resolves when it is done.
   invoke(commandId: string, ...args: unknown[]): Promise<unknown>;
   // Disposes every subscription activation pushed, drops this harness's module copy and shuts the
@@ -322,7 +363,16 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     installedVersion: options && options.installedVersion,
     globalStorageDir: storageDir,
   });
-  const extension = loadExtension({ vscode: createFakeVscode(host) });
+  const spawned: SpawnCall[] = [];
+  const overrides: Record<string, unknown> = {
+    vscode: createFakeVscode(host),
+    'node:child_process': createSpawner(spawned, options && options.spawnError),
+  };
+  const platform = options && options.platform;
+  if (platform !== undefined) {
+    overrides['node:os'] = { ...os, platform: (): NodeJS.Platform => platform };
+  }
+  const extension = loadExtension(overrides);
   extension.activate(context);
 
   // Activation's SecretStorage read decides the panel's first state, and every test asserts
@@ -340,6 +390,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     context,
     controller,
     storageDir,
+    spawned,
     invoke(commandId: string, ...args: unknown[]): Promise<unknown> {
       const recorded = host.commands.find((entry) => entry.id === commandId);
       if (recorded === undefined) {

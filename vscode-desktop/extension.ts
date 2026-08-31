@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as childProcess from 'node:child_process';
 import * as os from 'node:os';
 import {
   ATTACH_SESSION_COMMAND_ID,
@@ -93,7 +94,8 @@ import {
   confirmation,
   environmentContextValue,
   lifecycleSlot,
-  sambaUri,
+  sambaTarget,
+  WINDOWS_FILE_MANAGER,
 } from './lib/env-actions';
 import type {
   Confirmation,
@@ -1211,7 +1213,7 @@ class EnvironmentVerbs {
     if (env === undefined) {
       return;
     }
-    const target = sambaUri(env, process.platform);
+    const target = sambaTarget(env, os.platform());
     if (target === undefined) {
       vscode.window.showErrorMessage(
         'KubeCoder: ' + displayName(env) + ' is ' + env.status + ' now — its file share is no' +
@@ -1219,12 +1221,21 @@ class EnvironmentVerbs {
       );
       return;
     }
-    // Handed to the desktop's own URL handler: Windows Explorer takes the UNC share as a `file:`
-    // URL and a Linux file manager takes `smb:` through gvfs or KIO (lib/env-actions.ts). Neither
-    // was exercised on a desktop (R44).
-    const opened = await vscode.env.openExternal(vscode.Uri.parse(target));
+    const unopened = 'KubeCoder: this desktop could not open ' + target.path + '.';
+    if (target.kind === 'explorer') {
+      // Explorer exits 1 on a share it opened, so its exit code carries no verdict and none is
+      // read: only a launch that never happened — the `error` event — is a failure to report.
+      const launch = childProcess.spawn(WINDOWS_FILE_MANAGER, [target.path]);
+      launch.on('error', () => {
+        vscode.window.showErrorMessage(unopened);
+      });
+      return;
+    }
+    // Handed to the desktop's own URL handler, where gvfs and KIO take the `smb:` share
+    // (lib/env-actions.ts). Not exercised on a desktop (R44).
+    const opened = await vscode.env.openExternal(vscode.Uri.parse(target.path));
     if (!opened) {
-      vscode.window.showErrorMessage('KubeCoder: this desktop could not open ' + target + '.');
+      vscode.window.showErrorMessage(unopened);
     }
   }
 

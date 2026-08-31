@@ -145,19 +145,35 @@ export function sambaHost(env: Environment): string | undefined {
   return env.endpoints.dnsName;
 }
 
-// The share as the platform's file manager takes it (R39). Windows takes the UNC share as a
-// `file:` URL — `file://<host>/work` IS `\\<host>\work` — and Linux's file managers take gvfs's
-// and KIO's `smb:` scheme through the desktop's URL handler. The share is fixed at `/work` and
-// carries no username: the share is authenticated and the client prompts for the account, so
-// baking one in only makes the path wrong for everyone else.
+// The Windows file manager, spawned with the UNC path as its one argument.
+export const WINDOWS_FILE_MANAGER = 'explorer.exe';
+
+// How the share opens, which the platform decides. `explorer` is a process to SPAWN with `path` as
+// its argument; `url` is a URI for the desktop's own URL handler.
+export interface SambaTarget {
+  kind: 'explorer' | 'url';
+  path: string;
+}
+
+// The share as the platform's file manager takes it (R39). Windows gets the bare UNC path
+// `\\<host>\work` for `explorer.exe`, and Linux's file managers get gvfs's and KIO's `smb:`
+// scheme through the desktop's URL handler. The share is fixed at `/work` and carries no username:
+// the share is authenticated and the client prompts for the account, so baking one in only makes
+// the path wrong for everyone else.
 //
-// Neither form was exercised on a desktop (R44).
-export function sambaUri(env: Environment, platform: string): string | undefined {
+// Windows does not go through the host's external opener. That lands in Electron's bare
+// `ShellExecuteW`, which binds the share non-interactively: Triage #751 pressed it against a share
+// the machine had not authenticated to and got `0x2` with no credentials prompt. Explorer spawned
+// as its own process is the interactive route. gvfs and KIO take the `smb:` URL, so Linux keeps
+// the opener. Neither prompt has been seen on a desktop (R44).
+export function sambaTarget(env: Environment, platform: string): SambaTarget | undefined {
   const host = sambaHost(env);
   if (host === undefined) {
     return undefined;
   }
-  return platform === 'win32' ? 'file://' + host + '/work' : 'smb://' + host + '/work';
+  return platform === 'win32'
+    ? { kind: 'explorer', path: '\\\\' + host + '\\work' }
+    : { kind: 'url', path: 'smb://' + host + '/work' };
 }
 
 // The row's `contextValue`: the kind marker every environment row carries, then one token per

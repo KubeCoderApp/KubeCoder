@@ -1658,6 +1658,8 @@ async function fleetHarness(
     warningAnswers?: Array<string | undefined>;
     inputBoxAnswers?: Array<string | undefined>;
     openExternalAnswers?: boolean[];
+    platform?: NodeJS.Platform;
+    spawnError?: string;
   }
 ): Promise<Harness> {
   const harness = await startHarness({
@@ -1667,6 +1669,8 @@ async function fleetHarness(
     warningAnswers: options && options.warningAnswers,
     inputBoxAnswers: options && options.inputBoxAnswers,
     openExternalAnswers: options && options.openExternalAnswers,
+    platform: options && options.platform,
+    spawnError: options && options.spawnError,
   });
   await rowsSettle(harness, fleet.length);
   return harness;
@@ -2032,21 +2036,17 @@ test('an emptied name is sent as a clear and a dismissed box sends nothing', asy
   }
 });
 
-// R16: the folder button hands the share to the desktop's own URL handler. The form is the
-// platform's (lib/env-actions.ts covers both branches); what the operating system does with it is
-// not reachable from a headless run (R44).
+// R16: off Windows the folder button hands the share to the desktop's own URL handler, where gvfs
+// and KIO prompt for the account. The platform is the harness's, not the runner's — the suite runs
+// headless on Linux and both branches are asserted wherever it runs. What the operating system
+// then does with the URL is not reachable from a headless run (R44).
 test('the folder button opens the share over the desktop URL handler', async () => {
-  const harness = await fleetHarness([shareable()]);
+  const harness = await fleetHarness([shareable()], { platform: 'linux' });
   try {
     await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
 
-    const expected = process.platform === 'win32' ? 'file:' : 'smb:';
-    assert.strictEqual(harness.host.openedExternally.length, 1);
-    assert.strictEqual(
-      harness.host.openedExternally[0],
-      expected + '//env-a.home/work',
-      harness.host.openedExternally[0]
-    );
+    assert.deepStrictEqual(harness.host.openedExternally, ['smb://env-a.home/work']);
+    assert.deepStrictEqual(harness.spawned, []);
     assert.deepStrictEqual(verbCalls(harness), []);
     assert.deepStrictEqual(harness.host.errors, []);
   } finally {
@@ -2054,9 +2054,68 @@ test('the folder button opens the share over the desktop URL handler', async () 
   }
 });
 
+// #751: on Windows the share does NOT go to the host's external opener — Electron's bare
+// `ShellExecuteW` binds it non-interactively and fails `0x2` on a share the machine has not
+// authenticated to. Explorer is spawned with the UNC path instead. That the credentials prompt
+// then appears is the operator's check on a real Windows machine; what runs here is which launcher
+// gets which argument.
+test('the folder button spawns Explorer with the UNC path on Windows', async () => {
+  const harness = await fleetHarness([shareable()], { platform: 'win32' });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
+    await settle();
+
+    assert.deepStrictEqual(harness.spawned, [
+      { command: 'explorer.exe', args: ['\\\\env-a.home\\work'] },
+    ]);
+    assert.deepStrictEqual(harness.host.openedExternally, []);
+    assert.deepStrictEqual(verbCalls(harness), []);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Explorer exits 1 on a share it opened, so nothing about the press is read off its exit: the
+// harness ends every launch the way the real one ends, and the operator is told nothing.
+test('Explorer exiting non-zero on an opened share reports nothing', async () => {
+  const harness = await fleetHarness([shareable()], { platform: 'win32' });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
+    await settle();
+    await settle();
+
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The one failure the Windows branch can detect: a launch that never happened. Everything else it
+// would have to guess at.
+test('a launch that never started is reported', async () => {
+  const harness = await fleetHarness([shareable()], {
+    platform: 'win32',
+    spawnError: 'spawn explorer.exe ENOENT',
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
+    await settle();
+
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: this desktop could not open \\\\env-a.home\\work.',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
 // A desktop that would not take the URL is a failed press, and a failed press is reported.
 test('a share the desktop will not open is reported', async () => {
-  const harness = await fleetHarness([shareable()], { openExternalAnswers: [false] });
+  const harness = await fleetHarness([shareable()], {
+    platform: 'linux',
+    openExternalAnswers: [false],
+  });
   try {
     await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
 
@@ -2068,22 +2127,26 @@ test('a share the desktop will not open is reported', async () => {
 });
 
 // The share's gates are the hover's: an environment that has left `running` has no share, so the
-// button is off the row — and a press that outran the state opens nothing.
+// button is off the row — and a press that outran the state opens nothing, on either platform.
 test('a share press the state has outrun opens nothing', async () => {
-  const harness = await fleetHarness([shareable()]);
-  try {
-    const row = environmentRow(harness, 'env-a');
-    harness.controller.stream.push('state', { ...shareable(), status: 'stopped' });
-    await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
+  for (const platform of ['linux', 'win32'] as NodeJS.Platform[]) {
+    const harness = await fleetHarness([shareable()], { platform });
+    try {
+      const row = environmentRow(harness, 'env-a');
+      harness.controller.stream.push('state', { ...shareable(), status: 'stopped' });
+      await contextSettle(harness, 'env-a', ENVIRONMENT_ROW_CONTEXT + ' start reset delete rename');
 
-    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, row);
+      await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, row);
+      await settle();
 
-    assert.deepStrictEqual(harness.host.openedExternally, []);
-    assert.deepStrictEqual(harness.host.errors, [
-      'KubeCoder: alpha is stopped now — its file share is no longer offered.',
-    ]);
-  } finally {
-    await harness.close();
+      assert.deepStrictEqual(harness.host.openedExternally, [], platform);
+      assert.deepStrictEqual(harness.spawned, [], platform);
+      assert.deepStrictEqual(harness.host.errors, [
+        'KubeCoder: alpha is stopped now — its file share is no longer offered.',
+      ]);
+    } finally {
+      await harness.close();
+    }
   }
 });
 

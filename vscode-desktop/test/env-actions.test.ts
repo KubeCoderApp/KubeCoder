@@ -12,7 +12,7 @@ import {
   lifecycleSlot,
   openTokens,
   sambaHost,
-  sambaUri,
+  sambaTarget,
 } from '../lib/env-actions';
 import { ENVIRONMENT_ROW_CONTEXT } from '../lib/views';
 import type { ConfirmedVerb, OpenActions } from '../lib/env-actions';
@@ -289,31 +289,37 @@ test('the share is the env DNS name under the three gates', () => {
   assert.strictEqual(sambaHost(environment({ status: 'starting' })), undefined);
 });
 
-// R39: written for Windows and Linux both. Windows Explorer takes the UNC share as a `file:` URL
-// — `file://env-a.home/work` IS `\\env-a.home\work` — and a Linux file manager takes gvfs's and
-// KIO's `smb:` scheme. NEITHER form was exercised on a real desktop; the check is the operator's
-// (R44).
+// R39/#751: written for Windows and Linux both. Windows gets the bare UNC path, which is what
+// `explorer.exe` is spawned with — a `file:` URL through the host's opener is the press that
+// failed `0x2` — and a Linux file manager takes gvfs's and KIO's `smb:` scheme off the URL
+// handler. NEITHER prompt was exercised on a real desktop; the check is the operator's (R44).
 test('the share is opened in the form each platform takes', () => {
-  assert.strictEqual(sambaUri(environment(), 'win32'), 'file://env-a.home/work');
-  assert.strictEqual(sambaUri(environment(), 'linux'), 'smb://env-a.home/work');
+  assert.deepStrictEqual(sambaTarget(environment(), 'win32'), {
+    kind: 'explorer',
+    path: '\\\\env-a.home\\work',
+  });
+  assert.deepStrictEqual(sambaTarget(environment(), 'linux'), {
+    kind: 'url',
+    path: 'smb://env-a.home/work',
+  });
 });
 
 // The share is fixed at `/work` and carries no username: the share is authenticated and the client
 // prompts for the account, so baking one in only makes the path wrong for everyone else.
 test('the share carries no username and nothing but /work', () => {
   for (const platform of ['win32', 'linux']) {
-    const target = sambaUri(environment(), platform);
+    const target = sambaTarget(environment(), platform);
     assert.ok(target !== undefined);
-    assert.ok(target.endsWith('/work'), target);
-    assert.ok(!target.includes('@'), target);
+    assert.match(target.path, /[\\/]work$/);
+    assert.ok(!target.path.includes('@'), target.path);
   }
 });
 
 // No share, no button — and no target either: the gates are read once, in one place.
 test('an environment with no share opens nothing on either platform', () => {
   const stopped = environment({ status: 'stopped' });
-  assert.strictEqual(sambaUri(stopped, 'win32'), undefined);
-  assert.strictEqual(sambaUri(stopped, 'linux'), undefined);
+  assert.strictEqual(sambaTarget(stopped, 'win32'), undefined);
+  assert.strictEqual(sambaTarget(stopped, 'linux'), undefined);
 });
 
 // The affirmative is the one label the extension authors — a modal draws its own Cancel — and it
