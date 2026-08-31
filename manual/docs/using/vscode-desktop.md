@@ -102,13 +102,16 @@ Left to right, and only the ones that apply:
 | **Start** / **Stop** / **Kill** / **Retry** | one slot, following the status — Stop on a running environment, Start on a stopped one, Kill mid-transition, and both Retry and Kill on an errored one |
 | **Create Session** | starts a Claude session, on a running environment |
 | **Open Files over SMB** | opens the environment's `/work` in your file manager, on a running environment where this KubeCoder serves the share ([reaching an environment's files](files.md)) |
-| `…` | **Restart**, **Reset**, **Delete**, **Rename** |
+
+**Restart, Reset, Delete and Rename have no button.** They live in the row's right-click menu —
+Shift+F10 opens the same menu from the keyboard. VS Code draws no `…` on a tree row, so that menu
+is their only route to those four verbs.
 
 Kill, Restart, Reset and Delete each ask first, in a dialog naming what that verb costs. Start,
 Stop, Retry and Rename do not.
 
-The overflow offers its four verbs whatever the status is. Where one cannot run yet, pressing it
-tells you so rather than the button being missing.
+The right-click menu offers its four verbs whatever the status is. Where one cannot run yet,
+pressing it tells you so rather than the button being missing.
 
 **The two open pairs appear only where your deployment has that transport**, and they appear on
 every environment or on none — SSH and the tunnel are both deployment-wide switches. Where a
