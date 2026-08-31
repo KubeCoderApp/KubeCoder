@@ -315,48 +315,6 @@ def test_search_repos_query_and_scored_items() -> None:
 # --- sessions ---------------------------------------------------------------------------
 
 
-def test_list_sessions_gets_and_unwraps_envelope() -> None:  # TC-01
-    seen: dict = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["method"] = request.method
-        seen["url"] = str(request.url)
-        seen["auth"] = request.headers.get("authorization")
-        return httpx.Response(
-            200,
-            json={
-                "sessions": [
-                    {
-                        "name": "claude",
-                        "title": "Reviewing the deploy chart",
-                        "state": "running",
-                        "mode": "interactive",
-                        "cwd": "DesignAssistant",
-                        "lastActivityAt": "2026-06-16T18:40:11Z",
-                    },
-                    {
-                        "name": "claude-2",
-                        "title": "Porting the title algorithm",
-                        "state": "stopped",
-                        "mode": "interactive",
-                        "cwd": "DesignAssistant",
-                        "lastActivityAt": "2026-06-16T18:10:02Z",
-                    },
-                ]
-            },
-        )
-
-    sessions = asyncio.run(_client(handler).list_sessions("e-1"))
-    assert seen["method"] == "GET"
-    assert seen["url"] == "http://controller:8080/environments/e-1/sessions"
-    assert seen["auth"] == "Bearer api-token"
-    # The envelope is unwrapped to a plain list of parsed views.
-    assert isinstance(sessions, list)
-    assert [s.name for s in sessions] == ["claude", "claude-2"]
-    assert [s.state.value for s in sessions] == ["running", "stopped"]
-    assert sessions[0].cwd == "DesignAssistant"
-
-
 def test_list_session_cwds_gets_and_unwraps_envelope() -> None:  # TC-02a (BT-01)
     seen: dict = {}
 
@@ -443,13 +401,6 @@ def test_session_404_raises_not_swallowed() -> None:  # TC-05
         return httpx.Response(
             404, json={"type": "not-found", "title": "unknown env", "status": 404}
         )
-
-    try:
-        asyncio.run(_client(handler).list_sessions("e-1"))
-        raise AssertionError("expected ControllerError — list_sessions must not swallow 404")
-    except ControllerError as exc:
-        assert exc.status == 404
-        assert exc.problem.type == "not-found"
 
     try:
         asyncio.run(_client(handler).stop_session("e-1", "claude"))

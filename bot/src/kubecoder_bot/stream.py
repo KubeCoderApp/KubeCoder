@@ -35,6 +35,7 @@ from kubecoder_contracts import (
     AgentNotification,
     Environment,
     EnvironmentGone,
+    EnvironmentSessions,
     PendingClientEnrollment,
 )
 
@@ -52,12 +53,19 @@ StreamSource = Callable[[], AbstractAsyncContextManager[AsyncIterator[str]]]
 # Every frame kind this build understands. The union is declared ONCE and used by both the map and
 # :meth:`FleetSubscriber._parse`, so adding a kind widens both at the same keystroke rather than
 # leaving one of them quietly claiming the older, narrower set.
-Frame = Environment | EnvironmentGone | AgentNotification | PendingClientEnrollment
+Frame = (
+    Environment
+    | EnvironmentGone
+    | EnvironmentSessions
+    | AgentNotification
+    | PendingClientEnrollment
+)
 
 # The wire's ``event:`` field → the model its ``data:`` carries.
 _FRAME_MODELS: dict[str, type[Frame]] = {
     "state": Environment,
     "gone": EnvironmentGone,
+    "sessions": EnvironmentSessions,
     "notification": AgentNotification,
     "enrollment": PendingClientEnrollment,
 }
@@ -193,6 +201,8 @@ class FleetSubscriber:
             await self._events.handle_state(frame)
         elif isinstance(frame, EnvironmentGone):
             await self._events.handle_gone(frame.env_id)
+        elif isinstance(frame, EnvironmentSessions):
+            await self._events.handle_sessions(frame)
         elif isinstance(frame, AgentNotification):
             await self._events.handle_notification(frame)
         elif isinstance(frame, PendingClientEnrollment):

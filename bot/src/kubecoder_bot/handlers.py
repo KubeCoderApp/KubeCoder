@@ -57,7 +57,9 @@ from kubecoder_contracts import ClientItem, SessionView, TunnelState
 from . import render
 from .controller_client import ControllerClient, ControllerError
 from .messaging import _NO_PREVIEW, send_or_edit
-from .state import BotState
+from .sessions import SessionSets, render_sessions
+from .stash import CWD_CANDIDATES, SESSION_STASH, stash_get, stash_put
+from .state import BotState, SessionScreen
 from .typing_indicator import with_typing
 
 logger = logging.getLogger(__name__)
@@ -82,6 +84,7 @@ _HUB_LABELS_RE = f"^({ACTION_ENVS}|{ACTION_CAPACITY})$"
 _CONTROLLER = "controller"
 _STATE = "state"
 _SETTINGS = "settings"
+_SESSION_SETS = "session_sets"
 
 # chat_data key: the current /create picker's candidate generation — a single-entry
 # ``{gentoken: (candidates, title)}`` stash. Each picker render (``create_entry``, ``search_repos``)
@@ -108,46 +111,6 @@ _CLIENT_STASH = "client_stash"
 # tapped path edits the env card into it, the typed path consumes it into a button-less line (D173).
 _RENAME_ENV = "rename_env"
 _RENAME_MSG = "rename_msg"
-
-# --- token-keyed per-chat stashes (D146) ------------------------------------------------
-#
-# The two-argument ``cb2`` buttons (session stop, launch-cwd pick) carry ``<envtok>:<index>``
-# — the env id is OUT of the ≤64-byte callback_data. Each rendered list stashes its
-# ``(env_id, items)`` under its own ``render.envtok(env_id)`` key here, captured at render so the
-# ``index`` resolves against the list the operator SAW (not a fresh GET, whose membership may have
-# changed and shifted the rows, acting on the wrong item). Resolution looks the callback's
-# token up: a hit yields that env's ``(env_id, items)``; a miss (stale / evicted / post-restart)
-# degrades gracefully and NEVER mis-resolves to another env — the token-keyed dict is exactly what
-# closes the wrong-env hole a single slot would open (env B's list would overwrite the slot and a
-# stale env-A tap would then stop a session in env B). Each stash is a dict keyed by the token and
-# bounded LRU: an evicted token misses and degrades, it never mis-resolves.
-_SESSION_STASH = "session_stash"  # chat_data: {envtok: (env_id, list[SessionView])}
-_CWD_CANDIDATES = "cwd_candidates"  # chat_data: {envtok: (env_id, list[str])} — picker candidates
-
-# Bound on each token-keyed stash. A single operator interacts with a handful of envs, so this is
-# never reached in practice; it only backstops unbounded growth. Eviction is safe (an evicted token
-# misses and degrades, never mis-resolves).
-_STASH_MAX = 16
-
-
-def _stash_put(chat_data: dict, key: str, token: str, value: tuple) -> None:
-    """Store ``value`` under ``token`` in the ``key`` stash on ``chat_data``, bounding it LRU."""
-    stash = chat_data.get(key)
-    if not isinstance(stash, dict):
-        stash = chat_data[key] = {}
-    stash.pop(token, None)  # re-insert last so the oldest token is evicted first
-    stash[token] = value
-    while len(stash) > _STASH_MAX:
-        del stash[next(iter(stash))]
-
-
-def _stash_get(chat_data: dict, key: str, token: str) -> tuple | None:
-    """The ``(env_id, items)`` stashed under ``token`` in the ``key`` stash, or ``None`` on a miss
-    (no stash yet / evicted / a foreign or stale token) — the caller degrades to recovery, never
-    to another env."""
-    stash = chat_data.get(key)
-    return stash.get(token) if isinstance(stash, dict) else None
-
 
 # Width (in bytes) of the /create picker's per-render generation token. Same width as
 # _ENVTOK_HEX (4 bytes → 8 hex chars), so a cross-generation collision across the handful of live
@@ -176,6 +139,10 @@ def _controller(context: ContextTypes.DEFAULT_TYPE) -> ControllerClient:
 
 def _state(context: ContextTypes.DEFAULT_TYPE) -> BotState:
     return context.bot_data[_STATE]
+
+
+def _session_sets(context: ContextTypes.DEFAULT_TYPE) -> SessionSets:
+    return context.bot_data[_SESSION_SETS]
 
 
 # --- auth gate (group -1) ---------------------------------------------------------------
@@ -362,7 +329,7 @@ def _candidate(context: ContextTypes.DEFAULT_TYPE, token: str, idx_str: str):
     (``0 <= i < len``), not a bare ``IndexError``: Python lets a negative index wrap to the last
     candidate (``candidates[-1]``), which would silently resolve a never-legitimately-emitted
     negative index to the wrong repo instead of degrading (mirrors the D146 session/cwd guard)."""
-    gen = _stash_get(context.chat_data, _CANDIDATES, token)
+    gen = stash_get(context.chat_data, _CANDIDATES, token)
     if gen is None:
         return None
     candidates, _title = gen
@@ -426,7 +393,7 @@ async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     chat_id = query.message.chat.id
     message_id = query.message.message_id
     _, _, token = (query.data or "").partition(":")
-    gen = _stash_get(context.chat_data, _CANDIDATES, token)
+    gen = stash_get(context.chat_data, _CANDIDATES, token)
     if not gen or not gen[0]:
         return await create_entry(update, context, already_answered=True)
     candidates, title = gen
@@ -903,26 +870,31 @@ async def _tunnel(
 # --- sessions ---------------------------------------------------------------------------
 
 
-async def _list_and_stash(
-    context: ContextTypes.DEFAULT_TYPE, env_id: str
-) -> list[SessionView]:
-    """List the env's sessions and stash ``(env_id, sessions)`` under the env's token (D146). This
-    is where a session's ``<envtok>:<index>`` is MINTED — every other screen addressed by that
-    index (the detail, both confirms) inherits it from the stash rather than re-listing, so a tap
-    always resolves the session the operator saw, never a row a membership change shifted under the
-    index between render and tap."""
-    sessions = await _controller(context).list_sessions(env_id)
-    _stash_put(context.chat_data, _SESSION_STASH, render.envtok(env_id), (env_id, sessions))
-    return sessions
-
-
 async def _sessions(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
-    """Open / refresh the Sessions list — one row per session, each opening that session's detail.
-    A transient edit-in-place sub-view off the (already tracked) env-detail message."""
-    sessions = await _list_and_stash(context, env_id)
-    await send_or_edit(context.bot, chat_id, render.sessions_view(env_id, sessions), message_id)
+    """Open the Sessions list — one row per session, each opening that session's detail. A
+    transient edit-in-place sub-view off the (already tracked) env-detail message, claimed as the
+    env's ``listing`` screen so a ``state`` frame leaves it alone and a pushed session set
+    re-renders it under the operator (:mod:`kubecoder_bot.events`).
+
+    The rows come from the set the stream pushed, not from a call: an op that just started or
+    stopped a session lands the operator on this list, and the session it moved appears when its
+    frame does."""
+    sessions = _session_sets(context).sessions(env_id)
+    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.listing)
+    rendered = render_sessions(context.chat_data, env_id, sessions)
+    await send_or_edit(context.bot, chat_id, rendered, message_id)
+
+
+async def _session_expired(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int
+) -> None:
+    """A session verb whose stash token missed: retire the screen to the non-env-specific recovery
+    terminal and release its session-screen claim, so the env's next state frame renders its card
+    there again."""
+    _state(context).untrack_session_screen(chat_id, message_id)
+    await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
 
 
 async def _session_start(
@@ -930,16 +902,17 @@ async def _session_start(
 ) -> None:
     """Tap Start-new → ask which folder to launch in (D104/#34). Fetch the env's launch-cwd
     candidates: with **≥1** candidate, stash them keyed by the env's token and render the
-    launch-folder picker in place; with **none**, start directly cwd-less and re-render the list
-    (today's behaviour — no empty-picker dead-end). A new session can't render from the op result
-    alone, so the cwd-less path re-fetches + re-renders the list. Reached via the env-id-inline
-    ``CB_SESSION_START`` verb, so ``env_id`` is in hand before any stash exists."""
+    launch-folder picker in place; with **none**, start directly cwd-less and land back on the
+    Sessions list (today's behaviour — no empty-picker dead-end), where the new session appears
+    when its pushed set does. Reached via the env-id-inline ``CB_SESSION_START`` verb, so
+    ``env_id`` is in hand before any stash exists."""
     cwds = await _controller(context).list_session_cwds(env_id)
     if not cwds:
         await _controller(context).start_session(env_id)
         await _sessions(context, chat_id, message_id, env_id)
         return
-    _stash_put(context.chat_data, _CWD_CANDIDATES, render.envtok(env_id), (env_id, cwds))
+    stash_put(context.chat_data, CWD_CANDIDATES, render.envtok(env_id), (env_id, cwds))
+    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.frozen)
     await send_or_edit(
         context.bot, chat_id, render.launch_cwd_picker(env_id, cwds), message_id
     )
@@ -952,15 +925,15 @@ async def _session_start_cwd(
     token: str,
     idx_str: str,
 ) -> None:
-    """Tap a launch folder → start a new session **with that cwd**, then re-render the list so it
-    appears. Resolves ``(env_id, cwds)`` from the token-keyed stash: a token **miss** (stale /
+    """Tap a launch folder → start a new session **with that cwd**, then land back on the Sessions
+    list. Resolves ``(env_id, cwds)`` from the token-keyed stash: a token **miss** (stale /
     evicted / post-restart) can't recover the env id, so it degrades to the non-env-specific
     recovery terminal and starts nothing (D146); a token **hit** whose index is out of range
     (candidates shrank) re-opens the picker for **that** env via ``_session_start`` (which
     self-corrects to a direct cwd-less start if discovery now returns nothing)."""
-    stashed = _stash_get(context.chat_data, _CWD_CANDIDATES, token)
+    stashed = stash_get(context.chat_data, CWD_CANDIDATES, token)
     if stashed is None:  # token miss → non-env-specific recovery, never an action
-        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        await _session_expired(context, chat_id, message_id)
         return
     env_id, cwds = stashed
     try:
@@ -978,7 +951,7 @@ async def _session_start_cwd(
     # The picker has done its job — drop this token's cwd stash (mirrors /create popping its
     # candidate stash at conversation END). Only on the success path: the misses above re-render
     # (recovery / re-fetch), so nothing stale lingers.
-    stash = context.chat_data.get(_CWD_CANDIDATES)
+    stash = context.chat_data.get(CWD_CANDIDATES)
     if isinstance(stash, dict):
         stash.pop(token, None)
     await _sessions(context, chat_id, message_id, env_id)
@@ -993,7 +966,7 @@ def _session_ref(
     of range (the list shrank → re-render that env's list). The session comes from the stash — the
     exact row the operator saw — so its name reaches the controller intact and its fields render
     without a second GET."""
-    stashed = _stash_get(context.chat_data, _SESSION_STASH, token)
+    stashed = stash_get(context.chat_data, SESSION_STASH, token)
     if stashed is None:
         return None
     env_id, sessions = stashed
@@ -1022,13 +995,14 @@ async def _session_detail(
     token miss recovers, a hit whose session is gone re-renders that env's list."""
     ref = _session_ref(context, token, idx_str)
     if ref is None:
-        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        await _session_expired(context, chat_id, message_id)
         return
     env_id, session = ref
     if session is None:
         await _sessions(context, chat_id, message_id, env_id)
         return
     detail = render.session_detail(env_id, idx_str, session, now=datetime.now(UTC))
+    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.frozen)
     await send_or_edit(context.bot, chat_id, detail, message_id)
 
 
@@ -1046,13 +1020,14 @@ async def _session_confirm(
     ``<envtok>:<index>`` addressing so the affirmative resolves the item the operator saw (D146)."""
     ref = _session_ref(context, token, idx_str)
     if ref is None:
-        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        await _session_expired(context, chat_id, message_id)
         return
     env_id, session = ref
     if session is None:  # env known but the session is gone (list shrank) → re-render its list
         await _sessions(context, chat_id, message_id, env_id)
         return
     confirm = render_fn(env_id, idx_str, session.name)
+    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.frozen)
     await send_or_edit(context.bot, chat_id, confirm, message_id)
 
 
@@ -1065,13 +1040,13 @@ async def _session_op(
     action,
 ) -> None:
     """The confirmed Stop (the ``sessok`` tap): resolve the exact session off the stash, call
-    ``action`` with its name intact, then re-render the Sessions list from a fresh fetch. Stop is
-    the only op and it REMOVES the registry entry, so the acted-on session is gone from that fresh
-    list and the list is the screen the operator lands on. A token miss recovers; a hit whose
-    session is already gone re-renders the list and calls nothing."""
+    ``action`` with its name intact, then land the operator back on the Sessions list. The stopped
+    session leaves that list when the env's next pushed set arrives, not because this re-listed. A
+    token miss recovers; a hit whose session is already gone re-renders the list and calls
+    nothing."""
     ref = _session_ref(context, token, idx_str)
     if ref is None:
-        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        await _session_expired(context, chat_id, message_id)
         return
     env_id, session = ref
     if session is None:

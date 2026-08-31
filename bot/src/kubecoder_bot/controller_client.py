@@ -30,10 +30,8 @@ from kubecoder_contracts import (
     RepoItem,
     ScoredRepoItem,
     SessionCwdsResponse,
-    SessionListResponse,
     SessionOpResult,
     SessionStartRequest,
-    SessionView,
     TunnelStatus,
 )
 
@@ -215,14 +213,10 @@ class ControllerClient:
 
     # --- sessions ----------------------------------------------------------------------
 
-    async def list_sessions(self, env_id: str) -> list[SessionView]:
-        resp = await self._request("GET", f"/environments/{env_id}/sessions")
-        return SessionListResponse.model_validate(resp.json()).sessions
-
     async def list_session_cwds(self, env_id: str) -> list[str]:
         """The env's launch-cwd candidates — ordered ``/work``-relative path strings (primary
         repo first), proxied from the worker on surface ①. Unwraps the response envelope to a
-        plain list (mirrors :meth:`list_sessions`)."""
+        plain list."""
         resp = await self._request("GET", f"/environments/{env_id}/sessions/cwds")
         return SessionCwdsResponse.model_validate(resp.json()).cwds
 
@@ -255,8 +249,7 @@ class ControllerClient:
 
     async def list_clients(self) -> list[ClientItem]:
         """Every named client of surface ① — chart-provisioned and store-minted alike — each
-        carrying the ``source`` that says which it is. Unwraps the envelope to a plain list
-        (mirrors :meth:`list_sessions`)."""
+        carrying the ``source`` that says which it is. Unwraps the envelope to a plain list."""
         resp = await self._request("GET", "/clients")
         return ListResponse[ClientItem].model_validate(resp.json()).items
 

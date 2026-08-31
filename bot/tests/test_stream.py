@@ -13,6 +13,8 @@ import asyncio
 import httpx
 import pytest
 
+from kubecoder_bot import render
+from kubecoder_bot.render import cb
 from kubecoder_bot.stream import BACKOFF_BASE_SECONDS, FleetSubscriber
 
 from .conftest import (
@@ -24,8 +26,10 @@ from .conftest import (
     gone_frame_lines,
     make_enrollment,
     make_env,
+    make_session,
     notification_frame_lines,
     ready_env,
+    sessions_frame_lines,
     state_frame_lines,
 )
 
@@ -79,6 +83,28 @@ def test_a_gone_frame_renders_the_deleted_line_from_the_seed(controller) -> None
         assert [p["message_id"] for p in edits] == [55]
         assert "Deleted" in edits[0]["text"]
         assert "My Env" in edits[0]["text"]
+
+    drive(controller, body)
+
+
+def test_a_sessions_frame_reaches_its_own_handler(controller) -> None:  # V01/V06
+    # The fifth frame kind, off the wire: it names an env like `state` and `gone` do, but the
+    # branch it must reach is the one that re-renders that env's Sessions list — the only screen
+    # the set is on. A misroute to `handle_state` would fail to validate; one to the notification
+    # handler would broadcast instead of editing.
+    async def body(d) -> None:
+        await d.sessions_frame("e-1", [make_session("claude")])
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # the list is on screen
+        sends_before = len(d.rec.of("sendMessage"))
+
+        lines = sessions_frame_lines(
+            "e-1", [make_session("claude"), make_session("claude-2", title="Rework the UX")]
+        )
+        await _consume(d, FakeStream(lines))
+
+        assert len(d.rec.of("sendMessage")) == sends_before  # edited, never broadcast
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        assert d.rec.last_button_text()[:2] == ["claude", "Rework the UX"]
 
     drive(controller, body)
 

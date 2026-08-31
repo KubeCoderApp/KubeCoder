@@ -1,15 +1,20 @@
 """Rendering the controller's pushed environment state to Telegram.
 
 This is **not** a Telegram handler — it is driven by the fleet subscription
-(:mod:`kubecoder_bot.stream`), which hands each frame it reads to one of the four entry points
+(:mod:`kubecoder_bot.stream`), which hands each frame it reads to one of the five entry points
 below: ``state`` to :meth:`EventRenderer.handle_state`, ``gone`` to
-:meth:`EventRenderer.handle_gone`, ``notification`` to
-:meth:`EventRenderer.handle_notification` and ``enrollment`` to
-:meth:`EventRenderer.handle_enrollment` — the one kind that names no env at all. The three
-env-keyed kinds edit that env's tracked message(s) in place, or broadcast a fresh message to the
+:meth:`EventRenderer.handle_gone`, ``sessions`` to :meth:`EventRenderer.handle_sessions`,
+``notification`` to :meth:`EventRenderer.handle_notification` and ``enrollment`` to
+:meth:`EventRenderer.handle_enrollment` — the one kind that names no env at all. The env-keyed
+kinds edit that env's tracked message(s) in place, or broadcast a fresh message to the
 allow-listed chats for an env the bot hasn't rendered yet (created out-of-band, or seen
 post-restart) — R4/R7. A state frame carries the whole environment and is idempotent, so a
 redelivered one renders the same card and there is nothing to de-duplicate.
+
+An env's **session screens** are edited into that same tracked message, so a ``state`` frame
+skips a message showing one rather than replacing the operator's screen with the env card; the
+``sessions`` frame is what moves those screens, re-rendering every open Sessions list from the
+set it carries.
 
 What a frame *means* is decided here, not upstream: the controller pushes an environment's
 projection, and :class:`~kubecoder_bot.fleet.FleetView` — seeded by :meth:`EventRenderer.seed` on
@@ -29,7 +34,12 @@ import logging
 from telegram.error import BadRequest
 from telegram.ext import Application
 
-from kubecoder_contracts import AgentNotification, Environment, PendingClientEnrollment
+from kubecoder_contracts import (
+    AgentNotification,
+    Environment,
+    EnvironmentSessions,
+    PendingClientEnrollment,
+)
 
 from . import render
 from .config import Settings
@@ -37,7 +47,8 @@ from .controller_client import ControllerClient
 from .fleet import FAILED_WORD, FleetView
 from .messaging import send_or_edit
 from .render import RenderedMessage
-from .state import BotState
+from .sessions import SessionSets, render_sessions
+from .state import BotState, SessionScreen
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +59,7 @@ class EventRenderer:
     (:meth:`seed`), since a frame carries one env while the decisions taken here are made against
     all of them.
 
-    The four entry points are driven from the subscription's single task, one frame at a time and
+    The five entry points are driven from the subscription's single task, one frame at a time and
     in arrival order: that is why nothing here serializes per env. The concurrency that remains is
     a Telegram handler rendering beside them — a separate task — which is what
     ``BotState.list_lock`` covers."""
@@ -59,11 +70,17 @@ class EventRenderer:
         state: BotState,
         settings: Settings,
         controller: ControllerClient,
+        sessions: SessionSets,
     ) -> None:
         self.bot = application.bot
+        # The Application itself, for the per-chat ``chat_data`` a re-rendered Sessions list
+        # re-stashes its rows into (D146) — the same dict a handler reaches as
+        # ``context.chat_data``.
+        self._application = application
         self.state = state
         self.settings = settings
         self.controller = controller
+        self._sessions = sessions
         self._fleet = FleetView()
 
     async def seed(self) -> None:
@@ -116,10 +133,36 @@ class EventRenderer:
         env = self._fleet.environment(env_id)
         label = render.display_label_or(env.name if env else None, env_id)
         repo = env.repo if env else ""
+        # Released BEFORE the render: a departed env's session screens are dead, so the departure
+        # line belongs on them like on any of its other messages.
+        self.state.untrack_session_screens(env_id)
         await self._render_frame(env_id, render.deleted(env_id, label, repo), broadcast=False)
         self.state.untrack_env(env_id)
         self._fleet.forget(env_id)
+        self._sessions.forget(env_id)
         await self._refresh_env_list()
+
+    async def handle_sessions(self, frame: EnvironmentSessions) -> None:
+        """Render one ``sessions`` frame: adopt the env's whole session set, then re-render every
+        Sessions list open on it, so a session that appeared, ended or was retitled reaches the
+        operator with no press.
+
+        The re-render re-stashes the list it just rendered under the env's token, in the same act
+        (:func:`kubecoder_bot.sessions.render_sessions`) — a row addresses its session by index
+        into the list on screen, so a re-render that left the old stash standing would let a tap
+        resolve a row the operator never saw (D146).
+
+        The env's other session screens — the detail, its stop confirm, the launch-folder picker —
+        are deliberately left alone: each renders from what the list stashed, and moving one under
+        the operator is exactly the hazard the stash exists to close. Nothing on the env card
+        carries the set, so no other message moves and the env list is untouched."""
+        self._sessions.observe(frame.env_id, frame.sessions)
+        for chat_id, message_id, screen in self.state.session_screens(frame.env_id):
+            if screen is not SessionScreen.listing:
+                continue
+            chat_data = self._application.chat_data[chat_id]
+            rendered = render_sessions(chat_data, frame.env_id, frame.sessions)
+            await self._edit_safe(chat_id, message_id, rendered)
 
     async def handle_notification(self, note: AgentNotification) -> None:
         """Render one ``notification`` frame — an agent's message to a human, broadcast standalone
@@ -170,8 +213,9 @@ class EventRenderer:
     async def _render_frame(
         self, env_id: str, rendered: RenderedMessage, *, broadcast: bool, silent: bool = False
     ) -> None:
-        """Edit the env's tracked message(s) in place, or — when ``broadcast`` and nothing is
-        tracked — post a fresh broadcast to every allow-listed chat. ``silent`` applies only to
+        """Edit the env's tracked message(s) in place — skipping any that is showing one of the
+        env's session screens — or, when ``broadcast`` and nothing is tracked, post a fresh
+        broadcast to every allow-listed chat. ``silent`` applies only to
         the fresh broadcast (BT-07): a routine broadcast is silent, an env the bot watched arrive
         at ``error`` is loud. Edits inherently never notify, so ``silent`` is ignored on the edit
         path. ``silent`` stays an opaque bool here — the observation→loudness decision is made in
@@ -179,6 +223,12 @@ class EventRenderer:
         targets = self.state.messages_for(env_id)
         if targets:
             for chat_id, message_id in targets:
+                # A message showing one of this env's session screens is the view the operator is
+                # on: the card would replace it under them. It stays TRACKED, so the card lands
+                # there again the moment the screen backs out — and so nothing here broadcasts a
+                # second card just because the one tracked message is busy.
+                if self.state.holds_session_screen(chat_id, message_id):
+                    continue
                 await self._edit_safe(chat_id, message_id, rendered)
         elif broadcast:
             # Env we've never rendered: announce it to every allow-listed chat and remember

@@ -7,6 +7,11 @@ reconciles real env state from the controller (D024), so losing this on restart 
   state frame re-renders it in place too. A list message has no single env id, so it is
   keyed by chat rather than living in the env map; the two are mutually exclusive on one
   message, because one message renders one view.
+- **Session-screen tracking** — which messages currently show one of an env's session screens
+  rather than its card. An env's session screens are edited into the env's own tracked message, so
+  without this a state frame would replace the screen the operator is on with the env card; with
+  it, that frame leaves the message alone and a pushed session set re-renders the Sessions list
+  there instead.
 
 The per-chat ``/create`` workflow state (whether a chat is awaiting a repo, and its repo
 candidate list) lives in the PTB :class:`~telegram.ext.ConversationHandler` and
@@ -16,6 +21,19 @@ candidate list) lives in the PTB :class:`~telegram.ext.ConversationHandler` and
 from __future__ import annotations
 
 import asyncio
+from enum import StrEnum
+
+
+class SessionScreen(StrEnum):
+    """Which of an env's session screens a message shows.
+
+    ``listing`` is the Sessions list itself — the one screen a pushed session set re-renders.
+    ``frozen`` is the session detail, its stop confirm and the launch-folder picker: each renders
+    from what the list stashed, so a pushed set must leave them exactly as they are or a row tap
+    would resolve against a list the operator never saw."""
+
+    listing = "listing"
+    frozen = "frozen"
 
 
 class BotState:
@@ -24,6 +42,9 @@ class BotState:
         self._env_messages: dict[str, dict[int, int]] = {}
         # chat_id -> message_id: the message rendering the fleet-wide env list in that chat.
         self._list_messages: dict[int, int] = {}
+        # (chat_id, message_id) -> (env_id, screen): the messages showing one of an env's session
+        # screens instead of its card, and which screen each shows.
+        self._session_screens: dict[tuple[int, int], tuple[str, SessionScreen]] = {}
         # Every writer of a list message holds this across BOTH resolving the fleet and writing
         # it — the stream's refresh and the handler's own render alike. The stream renders one env
         # at a time while the list is fleet-wide and a handler resolves its own fleet by fetching:
@@ -40,12 +61,14 @@ class BotState:
         must not be re-rendered as the list it came from."""
         self._env_messages.setdefault(env_id, {})[chat_id] = message_id
         self.untrack_list_message(chat_id, message_id)
+        self.untrack_session_screen(chat_id, message_id)
 
     def messages_for(self, env_id: str) -> list[tuple[int, int]]:
         return list(self._env_messages.get(env_id, {}).items())
 
     def untrack_env(self, env_id: str) -> None:
         self._env_messages.pop(env_id, None)
+        self.untrack_session_screens(env_id)
 
     # --- env list → message tracking ---------------------------------------------------
 
@@ -57,6 +80,7 @@ class BotState:
         for chats in self._env_messages.values():
             if chats.get(chat_id) == message_id:
                 del chats[chat_id]
+        self.untrack_session_screen(chat_id, message_id)
 
     def list_messages(self) -> list[tuple[int, int]]:
         return list(self._list_messages.items())
@@ -67,3 +91,36 @@ class BotState:
         message never retires a newer list."""
         if self._list_messages.get(chat_id) == message_id:
             del self._list_messages[chat_id]
+
+    # --- session-screen tracking -------------------------------------------------------
+
+    def track_session_screen(
+        self, env_id: str, chat_id: int, message_id: int, screen: SessionScreen
+    ) -> None:
+        """Remember that ``message_id`` shows one of ``env_id``'s session screens. The claim is
+        held until that message renders something else, which is what the env-card and list claims
+        release on their way in — one message renders one view."""
+        self._session_screens[(chat_id, message_id)] = (env_id, screen)
+
+    def untrack_session_screen(self, chat_id: int, message_id: int) -> None:
+        """Release the claim on a message that has been rendered into something else."""
+        self._session_screens.pop((chat_id, message_id), None)
+
+    def untrack_session_screens(self, env_id: str) -> None:
+        """Release every claim held for ``env_id``: the env is gone, and so are its screens — the
+        departure line belongs on them like on any of its other messages."""
+        for key in [k for k, (held, _) in self._session_screens.items() if held == env_id]:
+            del self._session_screens[key]
+
+    def holds_session_screen(self, chat_id: int, message_id: int) -> bool:
+        """Whether the message is showing a session screen — the test a state frame takes before
+        editing an env's card into it."""
+        return (chat_id, message_id) in self._session_screens
+
+    def session_screens(self, env_id: str) -> list[tuple[int, int, SessionScreen]]:
+        """Every message showing one of this env's session screens, with the screen it shows."""
+        return [
+            (chat_id, message_id, screen)
+            for (chat_id, message_id), (held, screen) in self._session_screens.items()
+            if held == env_id
+        ]

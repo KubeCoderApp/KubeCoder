@@ -41,6 +41,7 @@ from kubecoder_bot.config import Settings
 from kubecoder_bot.context import BotContext, build_application
 from kubecoder_bot.controller_client import ControllerError
 from kubecoder_bot.events import EventRenderer
+from kubecoder_bot.sessions import SessionSets
 from kubecoder_bot.state import BotState
 from kubecoder_bot.stream import FleetSubscriber
 from kubecoder_contracts import (
@@ -53,6 +54,7 @@ from kubecoder_contracts import (
     Endpoints,
     Environment,
     EnvironmentGone,
+    EnvironmentSessions,
     EnvIssue,
     EnvMode,
     EnvStatus,
@@ -255,6 +257,7 @@ class Driver:
     state: BotState
     settings: Settings
     events: EventRenderer
+    session_sets: SessionSets
 
     async def message(
         self, text: str, *, chat_id: int = CHAT_ID, chat_type: str = "private"
@@ -286,6 +289,13 @@ class Driver:
         """Deliver one ``gone`` frame — the env departed; the frame carries its id and nothing
         else, so what the line says comes from the fleet the bot holds."""
         await self.events.handle_gone(env_id)
+
+    async def sessions_frame(self, env_id: str, sessions: list[SessionView]) -> None:
+        """Deliver one ``sessions`` frame — the env's whole Claude Code session set, which is the
+        ONLY way the bot learns it. A Sessions list open on that env re-renders from it."""
+        await self.events.handle_sessions(
+            EnvironmentSessions(env_id=env_id, sessions=list(sessions))
+        )
 
     async def notification_frame(self, env_id: str, message: str) -> None:
         """Deliver one ``notification`` frame — an agent's message to a human."""
@@ -328,12 +338,15 @@ async def bot_app(
     settings = settings or make_settings()
     state = BotState()
     rec = rec or RecordingRequest()
-    app = build_application(settings, controller, state, request=rec)  # type: ignore[arg-type]
-    events = EventRenderer(app, state, settings, controller)  # type: ignore[arg-type]
+    session_sets = SessionSets()
+    app = build_application(  # type: ignore[arg-type]
+        settings, controller, state, session_sets, request=rec
+    )
+    events = EventRenderer(app, state, settings, controller, session_sets)  # type: ignore[arg-type]
     await app.initialize()
     try:
         yield Driver(app=app, rec=rec, controller=controller, state=state, settings=settings,
-                     events=events)
+                     events=events, session_sets=session_sets)
     finally:
         await app.shutdown()
 
@@ -675,7 +688,6 @@ class FakeController:
         self.by_id: dict[str, Environment] = {}
         self.create_result: Environment | None = None
         self.tunnel: TunnelStatus | None = None
-        self.sessions: list[SessionView] = []
         self.cwds: list[str] = []
         self.session_op: SessionOpResult | None = None
         # The named surface-① clients GET /clients answers with — both halves, each saying which
@@ -788,12 +800,6 @@ class FakeController:
             raise self.raise_on["start_tunnel"]
         assert self.tunnel is not None
         return self.tunnel
-
-    async def list_sessions(self, env_id: str) -> list[SessionView]:
-        self._record(("list_sessions", env_id))
-        if "list_sessions" in self.raise_on:
-            raise self.raise_on["list_sessions"]
-        return list(self.sessions)
 
     async def list_session_cwds(self, env_id: str) -> list[str]:
         self._record(("list_session_cwds", env_id))
@@ -928,6 +934,11 @@ def notification_frame_lines(env_id: str, message: str, *, frame_id: int = 1) ->
     return sse_frame("notification", payload, frame_id=frame_id)
 
 
+def sessions_frame_lines(env_id: str, sessions: list[SessionView]) -> list[str]:
+    payload = EnvironmentSessions(env_id=env_id, sessions=list(sessions))
+    return sse_frame("sessions", payload.model_dump_json(by_alias=True))
+
+
 def enrollment_frame_lines(request: PendingClientEnrollment) -> list[str]:
     """The ``enrollment`` frame — the one kind carrying no env and no ``id:`` (187)."""
     return sse_frame("enrollment", request.model_dump_json(by_alias=True))
@@ -948,8 +959,11 @@ def make_app_context(
     settings = settings or make_settings()
     rec = rec or RecordingRequest()
     state = BotState()
-    app = build_application(settings, controller, state, request=rec)  # type: ignore[arg-type]
-    events = EventRenderer(app, state, settings, controller)  # type: ignore[arg-type]
+    session_sets = SessionSets()
+    app = build_application(  # type: ignore[arg-type]
+        settings, controller, state, session_sets, request=rec
+    )
+    events = EventRenderer(app, state, settings, controller, session_sets)  # type: ignore[arg-type]
     stream = stream or FakeStream(park=True)
     context = BotContext(
         settings=settings,

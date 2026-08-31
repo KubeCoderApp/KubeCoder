@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kubecoder_bot.state import BotState
+from kubecoder_bot.state import BotState, SessionScreen
 
 
 def test_env_message_tracking_latest_wins_per_chat() -> None:
@@ -44,3 +44,43 @@ def test_untracking_a_list_message_is_keyed_on_the_message() -> None:
     assert state.list_messages() == [(10, 100)]
     state.untrack_list_message(chat_id=10, message_id=100)
     assert state.list_messages() == []
+
+
+def test_a_session_screen_claim_is_keyed_on_the_message() -> None:
+    # Two envs' session screens can be open in one chat at once (each is edited into that env's own
+    # tracked message), so the claim is keyed by (chat, message) and carries the env it belongs to.
+    state = BotState()
+    state.track_session_screen("env-1", chat_id=10, message_id=100, screen=SessionScreen.listing)
+    state.track_session_screen("env-2", chat_id=10, message_id=101, screen=SessionScreen.frozen)
+    assert state.holds_session_screen(10, 100)
+    assert state.holds_session_screen(10, 101)
+    assert not state.holds_session_screen(10, 999)
+    assert state.session_screens("env-1") == [(10, 100, SessionScreen.listing)]
+    assert state.session_screens("env-2") == [(10, 101, SessionScreen.frozen)]
+
+
+def test_a_session_screen_claim_is_released_by_the_view_that_replaces_it() -> None:
+    # One message renders one view: claiming a message for the env card or for the env list drops
+    # whatever session screen it was showing, so the next state frame edits it again.
+    state = BotState()
+    state.track_session_screen("env-1", chat_id=10, message_id=100, screen=SessionScreen.listing)
+    state.track_message("env-1", chat_id=10, message_id=100)
+    assert not state.holds_session_screen(10, 100)
+
+    state.track_session_screen("env-1", chat_id=10, message_id=100, screen=SessionScreen.listing)
+    state.track_list_message(chat_id=10, message_id=100)
+    assert not state.holds_session_screen(10, 100)
+
+    # and the recovery terminal releases it directly, by message
+    state.track_session_screen("env-1", chat_id=10, message_id=100, screen=SessionScreen.frozen)
+    state.untrack_session_screen(10, 100)
+    assert state.session_screens("env-1") == []
+
+
+def test_untracking_a_departed_env_drops_its_session_screens() -> None:
+    state = BotState()
+    state.track_session_screen("env-1", chat_id=10, message_id=100, screen=SessionScreen.listing)
+    state.track_session_screen("env-2", chat_id=10, message_id=101, screen=SessionScreen.listing)
+    state.untrack_env("env-1")
+    assert state.session_screens("env-1") == []
+    assert state.session_screens("env-2") == [(10, 101, SessionScreen.listing)]

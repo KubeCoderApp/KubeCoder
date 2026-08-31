@@ -2743,10 +2743,13 @@ def test_sessions_view_rows_are_titles_opening_the_detail() -> None:  # TR-03 / 
     # the body is a count header only — no per-session block, and no per-session Stop control
     assert msg.text == "<b>Sessions</b> (2)"
     assert not any(d.startswith(render.CB_SESSION_STOP + ":") for d in data)
-    # Start-new + Refresh + Back
-    assert cb(render.CB_SESSION_START, "e-1") in data
-    assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh re-lists
-    assert cb(render.CB_ENV, "e-1") in data  # Back to the env detail
+    # the bottom row is exactly [Start new, « Back] — the list is push-updated, so it carries no
+    # Refresh (the env detail's own reason)
+    assert msg.buttons[-1] == [
+        render.button("Start new", cb(render.CB_SESSION_START, "e-1")),
+        render.button("« Back", cb(render.CB_ENV, "e-1")),
+    ]
+    assert cb(render.CB_SESSIONS, "e-1") not in data  # no Refresh
 
 
 def test_sessions_view_row_label_is_capped_and_not_html_escaped() -> None:  # CT-14
@@ -2986,9 +2989,14 @@ def test_sessions_view_empty_offers_start_and_back() -> None:  # TR-05
     msg = render.sessions_view("e-1", [])
     assert "no session" in msg.text.lower()
     data = _flat_data(msg)
-    assert cb(render.CB_SESSION_START, "e-1") in data
-    assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh
-    assert cb(render.CB_ENV, "e-1") in data  # Back
+    # the empty list is the same one row, [Start new, « Back] — it loses Refresh with the rest
+    assert msg.buttons == [
+        [
+            render.button("Start new", cb(render.CB_SESSION_START, "e-1")),
+            render.button("« Back", cb(render.CB_ENV, "e-1")),
+        ]
+    ]
+    assert cb(render.CB_SESSIONS, "e-1") not in data  # no Refresh
     # no per-session rows
     assert not any(d.startswith(render.CB_SESSION + ":") for d in data)
 

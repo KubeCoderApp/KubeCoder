@@ -25,6 +25,7 @@ from .config import Settings
 from .controller_client import CONTROLLER_TIMEOUT_SECONDS, ControllerClient
 from .events import EventRenderer
 from .handlers import register_handlers
+from .sessions import SessionSets
 from .state import BotState
 from .stream import FleetSubscriber
 
@@ -49,6 +50,7 @@ def build_application(
     settings: Settings,
     controller: ControllerClient,
     state: BotState,
+    sessions: SessionSets,
     *,
     request: BaseRequest | None = None,
 ) -> Application:
@@ -67,6 +69,7 @@ def build_application(
     application.bot_data["controller"] = controller
     application.bot_data["state"] = state
     application.bot_data["settings"] = settings
+    application.bot_data["session_sets"] = sessions
     register_handlers(application)
     return application
 
@@ -75,9 +78,12 @@ def build_context(settings: Settings) -> BotContext:
     controller_http = httpx.AsyncClient(timeout=CONTROLLER_TIMEOUT_SECONDS)
     controller = ControllerClient(controller_http, settings.controller_url, settings.api_token)
     state = BotState()
+    # One store, two readers: the renderer folds each pushed session set into it, the handler
+    # layer renders the Sessions screen from it.
+    sessions = SessionSets()
     if settings.bot_token:
-        application = build_application(settings, controller, state)
-        renderer = EventRenderer(application, state, settings, controller)
+        application = build_application(settings, controller, state, sessions)
+        renderer = EventRenderer(application, state, settings, controller, sessions)
         stream = FleetSubscriber(renderer, open_stream=controller.open_stream)
     else:
         application = None

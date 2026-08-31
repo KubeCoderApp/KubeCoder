@@ -19,7 +19,6 @@ presents. The five worker-proxied methods (tunnel + sessions) reach the worker o
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -30,11 +29,8 @@ from kubecoder_contracts import (
     EnvStatus,
     RepoItem,
     SessionCwdsResponse,
-    SessionListResponse,
-    SessionMode,
     SessionOpResult,
     SessionState,
-    SessionView,
     TunnelState,
     TunnelStatus,
 )
@@ -240,29 +236,6 @@ def test_start_tunnel_round_trip(tmp_path: Path) -> None:
 
 
 # --- sessions (worker-proxied — service stubbed at built.context) -----------------------
-
-
-def test_list_sessions_round_trip(tmp_path: Path) -> None:
-    built = build_controller_app(root=tmp_path)
-    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
-
-    async def _list(_env_id: str) -> SessionListResponse:
-        return SessionListResponse(
-            sessions=[
-                SessionView(
-                    name="claude",
-                    title="Reviewing the deploy chart",
-                    state=SessionState.running,
-                    mode=SessionMode.interactive,
-                    cwd="DesignAssistant",
-                    last_activity_at=datetime(2026, 6, 16, 18, 40, tzinfo=UTC),
-                )
-            ]
-        )
-
-    built.context.session_service.list = _list
-    sessions = _drive(built, lambda c: c.list_sessions(ENV_ID))
-    assert [s.name for s in sessions] == ["claude"]
 
 
 def test_list_session_cwds_round_trip(tmp_path: Path) -> None:

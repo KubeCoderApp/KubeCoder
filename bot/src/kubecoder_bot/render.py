@@ -75,7 +75,7 @@ CB_DELETE_OK = "delok"  # delok:<envId> — confirmed delete
 CB_RESET = "rst"  # rst:<envId> — ask to confirm a reset
 CB_RESET_OK = "rstok"  # rstok:<envId> — confirmed reset (wipe the env's storage + rebuild)
 CB_TUNNEL = "tnl"  # tnl:<envId> — start the tunnel (then re-render the env detail)
-CB_SESSIONS = "ses"  # ses:<envId> — open / refresh the sessions list (env-id inline: entry point)
+CB_SESSIONS = "ses"  # ses:<envId> — open the sessions list (env-id inline: entry point)
 CB_SESSION = "sesd"  # sesd:<envtok>:<index> — one session's detail (render-only, by stash index)
 CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (open the launch-folder picker)
 CB_SESSION_CWD = "sescw"  # sescw:<envtok>:<index> — pick a launch folder by stash index
@@ -1398,8 +1398,12 @@ def _session_row_labels(sessions: list[SessionView]) -> list[str]:
 
 def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     """The Sessions list for a running env: one tappable row per session opening its detail, plus
-    Start-new / Refresh / Back. The env list → env detail shape, one level down (#346) — the row
-    is the whole entry, so the body is a count header and nothing per-session.
+    Start-new / Back. The env list → env detail shape, one level down (#346) — the row is the whole
+    entry, so the body is a count header and nothing per-session.
+
+    It carries **no Refresh**, for the reason the env detail carries none: the controller pushes an
+    env's whole session set on the fleet stream, so an open list re-renders itself on every change
+    and a manual re-list would be redundant chrome.
 
     **The row's label is the session's title**, which is what tells two sessions apart from the
     list alone (slice 126 R6). It is the wire value itself, bounded by
@@ -1410,24 +1414,24 @@ def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     the per-session detail off the body is also what keeps this view's length independent of the
     session count: button labels do not count against Telegram's ~4096-char message limit.
 
-    Each row addresses its session by INDEX into this exact list under the env's token — the
-    handler stashes ``(env_id, sessions)`` keyed by that token when it renders, so a tap resolves
-    the session the operator SAW (D146); the env id stays out of the ≤64-byte callback_data."""
-    back = button("« Back", cb(CB_ENV, env_id))
-    start_new = button("Start new", cb(CB_SESSION_START, env_id))
-    refresh = button("Refresh", cb(CB_SESSIONS, env_id))
+    Each row addresses its session by INDEX into this exact list under the env's token —
+    :func:`kubecoder_bot.sessions.render_sessions` stashes ``(env_id, sessions)`` keyed by that
+    token in the same act as this render, so a tap resolves the session the operator SAW (D146);
+    the env id stays out of the ≤64-byte callback_data."""
+    bottom = [
+        button("Start new", cb(CB_SESSION_START, env_id)),
+        button("« Back", cb(CB_ENV, env_id)),
+    ]
     if not sessions:
         return RenderedMessage(
-            "<b>No sessions</b>\nNo sessions yet — start one below.",
-            [[start_new, refresh], [back]],
+            "<b>No sessions</b>\nNo sessions yet — start one below.", [bottom]
         )
     token = envtok(env_id)
     rows: list[list[InlineKeyboardButton]] = [
         [button(label, cb2(CB_SESSION, token, str(i)))]
         for i, label in enumerate(_session_row_labels(sessions))
     ]
-    rows.append([start_new, refresh])
-    rows.append([back])
+    rows.append(bottom)
     return RenderedMessage(f"<b>Sessions</b> ({len(sessions)})", rows)
 
 
