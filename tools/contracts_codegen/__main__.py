@@ -374,7 +374,11 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     "SessionStartRequest": SessionStartRequest(cwd="DesignAssistant/docs"),
     # A non-empty list of non-empty plain-ASCII /work-relative dir names (no `<`/`>`/`&`): an
     # empty list would be a zero leaf the guard rejects and break the Go byte-equal remarshal.
-    "SessionCwdsResponse": SessionCwdsResponse(cwds=["DesignAssistant", "DesignAssistant/docs"]),
+    # `configured_cwd` is required, so its value rides both fixture sets.
+    "SessionCwdsResponse": SessionCwdsResponse(
+        cwds=["DesignAssistant", "DesignAssistant/docs"],
+        configured_cwd="DesignAssistant",
+    ),
     # EVERY field non-zero (slice 075): the required name/title/mode/cwd/lastActivityAt plus each
     # kind-specific optional set to a non-empty, non-`<`/`>`/`&` value so no `*T,omitempty` field
     # drops on the Go remarshal. `mode`/`status` carry non-trivial enum slugs; the absent-optional
@@ -550,7 +554,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         session_id="sess-new",
     ),
     "SessionStartRequest": SessionStartRequest(),
-    "SessionCwdsResponse": SessionCwdsResponse(),
+    "SessionCwdsResponse": SessionCwdsResponse(configured_cwd="DesignAssistant"),
     # Required-only (slice 075 + the slice-126 `title`): name/title/mode/cwd/lastActivityAt; every
     # kind-specific optional is absent (nil) so it is OMITTED, matching the Go pointer/omitempty
     # drop.

@@ -44,7 +44,7 @@ _SESSION_LIST_BODY = {
         }
     ]
 }
-_CWDS_BODY = {"cwds": ["DA", "DA/packages", "Other"]}
+_CWDS_BODY = {"cwds": ["DA", "DA/packages", "Other"], "configuredCwd": "DA"}
 _OP_RESULT_BODY = {"name": "claude-2", "state": "running", "sessionId": "8c1f"}
 _STATUS_SNAPSHOT_BODY = {
     "name": "claude",

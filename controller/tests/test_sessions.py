@@ -89,7 +89,7 @@ class FakeWorker:
 
     async def list_cwds(self, pod_ip: str, token: str) -> SessionCwdsResponse:
         self._do("cwds", pod_ip, token, None)
-        return SessionCwdsResponse(cwds=["DA", "DA/packages", "Other"])
+        return SessionCwdsResponse(cwds=["DA", "DA/packages", "Other"], configured_cwd="DA")
 
     async def start_session(
         self, pod_ip: str, token: str, cwd: str | None = None
@@ -224,6 +224,7 @@ def test_list_cwds_proxies_to_worker(
     result = asyncio.run(svc.list_cwds(ENV_ID))
 
     assert result.cwds == ["DA", "DA/packages", "Other"]
+    assert result.configured_cwd == "DA"  # the configured folder proxies through unchanged
     assert worker.calls == [("cwds", "10.0.0.7", TOKEN, None)]
 
 

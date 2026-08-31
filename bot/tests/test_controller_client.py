@@ -365,7 +365,11 @@ def test_list_session_cwds_gets_and_unwraps_envelope() -> None:  # TC-02a (BT-01
         seen["url"] = str(request.url)
         seen["auth"] = request.headers.get("authorization")
         return httpx.Response(
-            200, json={"cwds": ["DesignAssistant", "DesignAssistant/docs"]}
+            200,
+            json={
+                "cwds": ["DesignAssistant", "DesignAssistant/docs"],
+                "configuredCwd": "DesignAssistant",
+            },
         )
 
     cwds = asyncio.run(_client(handler).list_session_cwds("e-1"))

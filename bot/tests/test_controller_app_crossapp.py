@@ -270,7 +270,9 @@ def test_list_session_cwds_round_trip(tmp_path: Path) -> None:
     write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
 
     async def _cwds(_env_id: str) -> SessionCwdsResponse:
-        return SessionCwdsResponse(cwds=["DesignAssistant", "DesignAssistant/docs"])
+        return SessionCwdsResponse(
+            cwds=["DesignAssistant", "DesignAssistant/docs"], configured_cwd="DesignAssistant"
+        )
 
     built.context.session_service.list_cwds = _cwds
     cwds = _drive(built, lambda c: c.list_session_cwds(ENV_ID))

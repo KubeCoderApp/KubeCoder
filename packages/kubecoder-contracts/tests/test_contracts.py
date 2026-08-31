@@ -2495,17 +2495,31 @@ def test_session_op_result_round_trips_camel_case() -> None:
 
 def test_session_cwds_response_round_trips() -> None:
     # TS-01-01: a non-empty ordered list of /work-relative path strings round-trips; the
-    # single-word field's alias equals its name (assert the wire key is `cwds`).
-    resp = SessionCwdsResponse(cwds=["DesignAssistant", "DesignAssistant/docs"])
+    # single-word field's alias equals its name (assert the wire key is `cwds`), and the
+    # configured folder rides beside it under its camelCase alias.
+    resp = SessionCwdsResponse(
+        cwds=["DesignAssistant", "DesignAssistant/docs"],
+        configured_cwd="DesignAssistant",
+    )
     wire = resp.model_dump(by_alias=True)
     assert wire["cwds"] == ["DesignAssistant", "DesignAssistant/docs"]
+    assert wire["configuredCwd"] == "DesignAssistant"
     assert SessionCwdsResponse.model_validate(wire) == resp
 
 
 def test_session_cwds_response_empty_is_valid() -> None:
-    # TS-01-02: an empty candidate list is valid (the empty-set discovery case).
-    resp = SessionCwdsResponse.model_validate({"cwds": []})
+    # TS-01-02: an empty candidate list is valid (the empty-set discovery case) — the configured
+    # folder still answers, here as the work root itself, which the D087 render leaves absolute.
+    resp = SessionCwdsResponse.model_validate({"cwds": [], "configuredCwd": "/work"})
     assert resp.cwds == []
+    assert resp.configured_cwd == "/work"
+
+
+def test_session_cwds_response_requires_configured_cwd() -> None:
+    # TS-01-03: `configuredCwd` has no default — a producer that never filled it reds here rather
+    # than answering a picker with an empty folder that matches no candidate.
+    with pytest.raises(ValidationError):
+        SessionCwdsResponse.model_validate({"cwds": ["DesignAssistant"]})
 
 
 def test_session_start_request_round_trips_with_cwd() -> None:

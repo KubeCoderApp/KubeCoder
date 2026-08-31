@@ -111,7 +111,9 @@ def test_list_cwds_targets_pod_ip_with_bearer() -> None:
         seen["url"] = str(request.url)
         seen["method"] = request.method
         seen["auth"] = request.headers.get("authorization", "")
-        return httpx.Response(200, json={"cwds": ["DA", "DA/packages", "Other"]})
+        return httpx.Response(
+            200, json={"cwds": ["DA", "DA/packages", "Other"], "configuredCwd": "DA"}
+        )
 
     result = asyncio.run(_client(handler).list_cwds("10.2.0.9", "env-token"))
 
@@ -119,6 +121,7 @@ def test_list_cwds_targets_pod_ip_with_bearer() -> None:
     assert seen["method"] == "GET"
     assert seen["auth"] == "Bearer env-token"
     assert result.cwds == ["DA", "DA/packages", "Other"]
+    assert result.configured_cwd == "DA"
 
 
 def test_start_session_posts_no_body_when_no_cwd() -> None:

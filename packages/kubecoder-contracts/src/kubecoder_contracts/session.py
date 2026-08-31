@@ -158,14 +158,21 @@ class SessionStartRequest(CamelModel):
 
 
 class SessionCwdsResponse(CamelModel):
-    """The launch-cwd candidate list — ordered ``/work``-relative path strings (D087).
+    """The launch-cwd candidates plus the env's configured folder — ``/work``-relative (D087).
 
-    Each entry is a candidate launch directory in the D087 display form (e.g.
-    ``DesignAssistant``, ``DesignAssistant/docs``). Returned by the worker's surface-③ +
+    Each ``cwds`` entry is a candidate launch directory in the D087 display form (e.g.
+    ``DesignAssistant``, ``DesignAssistant/docs``). ``configured_cwd`` is the folder a **cwd-less**
+    start lands in — the worker's own ``config.LaunchCwd()`` — rendered through that same display
+    rule, so a consumer compares it against ``cwds`` as a plain string and offers it beside them.
+    One response answers both the render and the compare. Returned by the worker's surface-③ +
     localhost candidate endpoints and proxied by the controller on surface ①.
     """
 
     cwds: list[str] = Field(default_factory=list)
+    # Required, no default: every env resolves a launch cwd, and a defaulted "" would read as a
+    # folder that is not among the candidates — the picker would offer an empty row rather than
+    # fail. It is also the presence the Go projection delivers only for a required field.
+    configured_cwd: str
 
 
 class StatusSnapshot(CamelModel):
