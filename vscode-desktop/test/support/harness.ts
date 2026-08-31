@@ -143,6 +143,12 @@ export interface HarnessOptions {
   updateManifestPath?: string;
   // What `GET /stream` answers. Absent, it opens.
   stream?: FakeAnswer;
+  // The connect seed: frames the server writes in the SAME socket write as the response headers,
+  // which is what the controller's own hub does — it fills a subscriber's slots before it yields,
+  // so uvicorn flushes the headers and the first frames as one write. Node prepends the headers
+  // to the first chunk, so these reach the client's reader before the dial's promise has resumed
+  // whoever awaited it.
+  streamSeed?: Array<{ event: string; data: unknown }>;
   // The platform the entry point reads (`os.platform()`, which decides how the file share opens).
   // Absent, it reads the real one — so a test over a platform-specific branch names the platform
   // it is about rather than the one the suite happens to run on.
@@ -261,12 +267,15 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
   // socket closes, which is what the extension's own disposal does to it.
   const held: ServerResponse[] = [];
   const streamAnswer = (options && options.stream) || { status: 200, body: {} };
+  const streamSeed = (options && options.streamSeed) || [];
+  const frameText = (event: string, data: unknown): string =>
+    'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
   const stream: FakeStream = {
     status: streamAnswer.status,
     body: streamAnswer.body,
     connections: 0,
     push(event: string, data: unknown): void {
-      const frame = 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
+      const frame = frameText(event, data);
       for (const open of [...held]) {
         open.write(frame);
       }
@@ -305,10 +314,12 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
       });
       if (req.url === '/stream' && stream.status === 200) {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-        // The controller flushes the headers before any frame, and the dial's outcome is decided
-        // on them alone — so the keepalive is what makes this a stream that has OPENED rather
-        // than one still buffered in the server.
-        res.write(': keepalive\n\n');
+        // The dial's outcome is decided on the response headers alone, so the keepalive is what
+        // makes this a stream that has OPENED rather than one still buffered in the server. The
+        // connect seed rides that same write, the way the controller's does.
+        res.write(
+          ': keepalive\n\n' + streamSeed.map((seed) => frameText(seed.event, seed.data)).join('')
+        );
         stream.connections += 1;
         held.push(res);
         res.on('close', () => {

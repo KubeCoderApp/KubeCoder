@@ -1180,6 +1180,32 @@ test('a pushed session set moves an open row in place', async () => {
   }
 });
 
+// The connect seed. The controller fills a subscriber's session slots before it yields its first
+// step, so those frames cross the socket in the SAME write as the response headers — ahead of the
+// fetch that drops every set on its way in. They are the only word on a set this window will get:
+// nothing fetches one, and the channel suppresses a republication of a set that has not moved, so
+// a window that lost them would draw a running environment as holding no sessions until somebody
+// started or ended one.
+test('the connect seed survives the fetch that drops the session sets', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+    streamSeed: [{ event: 'sessions', data: { envId: 'env-a', sessions: TWO_SESSIONS.sessions } }],
+  });
+  try {
+    await rowsSettle(harness, 1);
+    await settle();
+
+    assert.strictEqual(heldChildren(harness, 'env-a').length, 2);
+    assert.deepStrictEqual(
+      (await items(harness)).map((item) => item.collapsibleState),
+      [1]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
 // The 15 s revalidation and the per-environment list fetch behind it are gone with the policy that
 // needed them: the window asks the controller for a session list not once — not to open a row, not
 // on a fold, and not on a re-render.

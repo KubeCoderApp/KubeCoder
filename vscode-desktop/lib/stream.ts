@@ -6,9 +6,10 @@
 //
 // Each attempt is subscribe, THEN fetch — the stream opens carrying no snapshot, so the client's
 // own `GET /environments` is what populates it, and a change landing between the two is not lost:
-// frames that arrive while the fetch is in flight are QUEUED here and applied after it, in arrival
-// order. That queue is also what lets the fetch drop every session set on its way in: the frames
-// re-seeding them are behind it, never in front. That ordering is the whole of the convergence guarantee — a state frame carries the env
+// frames that arrive before the fetch has landed — the connect seed among them — are QUEUED here
+// and applied after it, in arrival order. That queue is also what lets the fetch drop every
+// session set on its way in: the frames re-seeding them are behind it, never in front. That
+// ordering is the whole of the convergence guarantee — a state frame carries the env
 // whole, so a re-delivered one is a no-op and there is nothing to de-duplicate. A reconnect
 // repeats the sequence, and its fetch is what reconciles whatever moved while the window was away.
 //
@@ -68,7 +69,7 @@ export class FleetSession {
   private handle: StreamHandle | null = null;
   private timer: NodeJS.Timeout | null = null;
   private wake: (() => void) | null = null;
-  // Non-null only between a connection opening and its seed landing: the frames that arrived in
+  // Non-null only between a dial being issued and its seed landing: the frames that arrived in
   // that window, in arrival order.
   private queued: SseFrame[] | null = null;
 
@@ -133,6 +134,11 @@ export class FleetSession {
   }
 
   private async attempt(generation: number): Promise<Attempt> {
+    // Opened BEFORE the dial, not after it resolves: the controller writes its connect seed into
+    // the same socket write as the response headers, and the reader delivers those frames ahead
+    // of the microtask that resumes this line — so a queue opened below would let the seed
+    // through in front of the fetch, which drops every session set on its way in (lib/fleet.ts).
+    this.queued = [];
     const outcome = await this.options.connect((frame) => this.receive(frame));
     if (!this.live(generation)) {
       // Stopped while the dial was in flight — the connection it just handed back is nobody's.
@@ -141,11 +147,9 @@ export class FleetSession {
       }
       return 'halt';
     }
-    if (outcome.outcome === 'unauthenticated') {
-      return 'halt';
-    }
     if (outcome.outcome !== 'ok') {
-      return 'retry';
+      this.queued = null;
+      return outcome.outcome === 'unauthenticated' ? 'halt' : 'retry';
     }
 
     // Open. The stream carries no snapshot, so this is the floor for the backoff and the point
@@ -153,7 +157,6 @@ export class FleetSession {
     const handle = outcome.body;
     this.handle = handle;
     this.backoffMs = this.floorMs;
-    this.queued = [];
     const seeded = await this.options.seed();
     if (!this.live(generation)) {
       // stop() closed this connection on its way past.

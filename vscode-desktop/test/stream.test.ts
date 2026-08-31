@@ -46,6 +46,9 @@ interface Script {
   dials?: Array<'open' | ControllerOutcome<StreamHandle>>;
   // Per fetch, in order; a fetch past the end succeeds.
   seeds?: boolean[];
+  // Frames the server delivers while the dial is still in flight — the connect seed, which the
+  // controller writes into the same socket write as the response headers.
+  dialFrames?: SseFrame[];
   // Leaves the first dial, or every fetch, in flight until released.
   holdDial?: boolean;
   holdSeed?: boolean;
@@ -106,6 +109,9 @@ function scriptedSession(script: Script): Recorder {
       }
       const connection = openConnection(onFrame);
       recorder.connections.push(connection);
+      for (const frame of script.dialFrames || []) {
+        connection.deliver(frame);
+      }
       return { outcome: 'ok', body: connection.handle };
     },
     seed: async () => {
@@ -170,6 +176,24 @@ test('frames that arrive during the fetch are applied after it, in order', async
     recorder.frames.map((frame) => frame.event),
     ['state', 'gone']
   );
+  recorder.session.stop();
+});
+
+// The seed the controller sends on connect crosses the socket in the same write as the response
+// headers, so the reader delivers it BEFORE the dial's promise resumes this loop — the queue is
+// open from before the dial for that reason. A frame that got in front of the fetch would be
+// erased by it: the fetch drops every session set on its way in (lib/fleet.ts).
+test('frames delivered while the dial is still in flight queue behind the fetch', async () => {
+  const recorder = scriptedSession({
+    dialFrames: [{ event: 'sessions', data: '{"envId":"a","sessions":[]}' }],
+  });
+  recorder.session.start();
+  await settle();
+
+  assert.deepStrictEqual(recorder.order, ['connect', 'seed', 'frame']);
+  assert.deepStrictEqual(recorder.frames, [
+    { event: 'sessions', data: '{"envId":"a","sessions":[]}' },
+  ]);
   recorder.session.stop();
 });
 
