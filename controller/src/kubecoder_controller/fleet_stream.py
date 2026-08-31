@@ -54,6 +54,22 @@ approve/deny prompt is what answers it. Its policy is neither of the other two's
 - **Every subscriber gets every announcement**, and only the bot acts on one. Authorization on
   surface ① is flat, so the frame discloses nothing a subscriber could not already fetch; no
   per-client filtering is built.
+
+A fourth kind rides it too — **session frames** (``event: sessions``, slice 189): an environment's
+whole Claude Code session set, both kinds, pushed whenever it changes. It is env-keyed and
+coalescing like the state channel, but seeded like the enrollment one:
+
+- **Its own frame, not a field on the projection.** The set moves on every Claude turn while the
+  projection does not, so carrying it on ``state`` would re-render every subscriber's env card on a
+  turn boundary. Two channels, two change gates, and an env's card still moves only when its
+  projection does.
+- **Seeded on connect from the last set published per env.** Unlike the state channel there is no
+  fetch for a client to reconcile against — the session set has no fleet-wide route — so a
+  subscriber that attached and saw no session frame could not tell "no sessions" from "not told
+  yet". The seed is taken under the same lock as registration, so a set published concurrently
+  overwrites the seeded slot instead of riding a second frame.
+- **Whole-set, never a delta**, and an env that departs drops its session slot with its state slot:
+  the ``gone`` frame is that env's last word on either channel.
 """
 
 from __future__ import annotations
@@ -68,7 +84,9 @@ from kubecoder_contracts import (
     AgentNotification,
     Environment,
     EnvironmentGone,
+    EnvironmentSessions,
     PendingClientEnrollment,
+    SessionView,
 )
 
 from .client_enrollment import EnrollmentRequest
@@ -97,6 +115,13 @@ def _state_frame(env: Environment) -> bytes:
 def _gone_frame(env_id: str) -> bytes:
     payload = EnvironmentGone(env_id=env_id).model_dump_json(by_alias=True)
     return b"event: gone\ndata: " + payload.encode() + b"\n\n"
+
+
+def _sessions_frame(env_id: str, sessions: list[SessionView]) -> bytes:
+    """One SSE frame carrying an env's whole Claude Code session set — both kinds, in the order the
+    worker listed them."""
+    payload = EnvironmentSessions(env_id=env_id, sessions=sessions).model_dump_json(by_alias=True)
+    return b"event: sessions\ndata: " + payload.encode() + b"\n\n"
 
 
 def _notification_frame(entry_id: int, note: AgentNotification) -> bytes:
@@ -146,9 +171,14 @@ class _Subscriber:
 
     ``enrollments`` is the third channel's slot, coalescing by request id the way ``pending`` does
     by env-id: an announcement is about a client and carries no env, so it cannot share that map.
+
+    ``sessions`` is the fourth channel's slot. It is env-keyed like ``pending`` and still cannot
+    share it: ``pending``'s two values *are* its two meanings — a projection to send, ``None`` for a
+    departure — so an env holding a session set and a state change at once needs a slot per channel
+    to hold both.
     """
 
-    __slots__ = ("client", "cursor", "enrollments", "loop", "pending", "wake")
+    __slots__ = ("client", "cursor", "enrollments", "loop", "pending", "sessions", "wake")
 
     def __init__(self, loop: asyncio.AbstractEventLoop, client: str, cursor: int) -> None:
         self.loop = loop
@@ -156,6 +186,7 @@ class _Subscriber:
         self.cursor = cursor
         self.pending: dict[str, Environment | None] = {}
         self.enrollments: dict[str, EnrollmentRequest] = {}
+        self.sessions: dict[str, list[SessionView]] = {}
         self.wake = asyncio.Event()
 
 
@@ -177,6 +208,11 @@ class FleetStreamHub:
         # The last projection published per env — the change gate, and what makes a departure for an
         # env this hub never carried a no-op.
         self._last: dict[str, Environment] = {}
+        # The last session set published per env — the sessions channel's own change gate, and the
+        # connect seed every subscriber is handed. It cannot share ``_last``: that map's presence
+        # doubles as "did this hub ever carry this env", which is what makes a departure ride the
+        # wire exactly once.
+        self._last_sessions: dict[str, list[SessionView]] = {}
         # The notification log and the id it last handed out. Ids are monotonic within THIS process
         # and restart at 1 with it, which is the case a persisted cursor has to degrade through.
         self._log: deque[tuple[int, AgentNotification]] = deque(maxlen=log_limit)
@@ -206,6 +242,23 @@ class FleetStreamHub:
         for sub in subs:
             self._wake(sub)
 
+    def publish_sessions(self, env_id: str, sessions: Sequence[SessionView]) -> None:
+        """Hand one env's whole session set to every subscriber, unchanged-suppressed.
+
+        Called with the reconciler's lock held beside :meth:`publish`, and O(1) in the same way. It
+        gates on its own map rather than the projection's, which is what keeps the two channels
+        independent: a Claude turn moves the set alone and wakes nobody's env card."""
+        listed = list(sessions)
+        with self._lock:
+            if self._last_sessions.get(env_id) == listed:
+                return
+            self._last_sessions[env_id] = listed
+            subs = list(self._subs)
+            for sub in subs:
+                sub.sessions[env_id] = listed
+        for sub in subs:
+            self._wake(sub)
+
     def forget(self, env_id: str) -> None:
         """The env is gone: drop its last projection and send every subscriber its departure frame.
 
@@ -215,9 +268,14 @@ class FleetStreamHub:
         with self._lock:
             if self._last.pop(env_id, None) is None:
                 return
+            # The departure drops the session channel's gate AND any set still parked in a
+            # subscriber's slot: the `gone` frame is this env's last word, so a set drained after it
+            # would describe an env the client has already dropped.
+            self._last_sessions.pop(env_id, None)
             subs = list(self._subs)
             for sub in subs:
                 sub.pending[env_id] = None
+                sub.sessions.pop(env_id, None)
         for sub in subs:
             self._wake(sub)
 
@@ -253,11 +311,11 @@ class FleetStreamHub:
     async def open(self, client: str) -> AsyncIterator[bytes]:
         """Attach ``client`` as a subscriber and return its SSE byte stream.
 
-        Attaching cannot fail: this stream opens with no env snapshot, so there is no projection to
-        pick and no env to be unknown, and the persisted cursor is read for its position rather than
-        for permission — every unusable value degrades to the head of the log. Registration happens
-        here rather than on the generator's first step, so every projection published from the
-        moment the route answers reaches this subscriber."""
+        Attaching cannot fail: this stream opens with no *projection* snapshot, so there is no
+        projection to pick and no env to be unknown, and the persisted cursor is read for its
+        position rather than for permission — every unusable value degrades to the head of the log.
+        Registration happens here rather than on the generator's first step, so every projection
+        published from the moment the route answers reaches this subscriber."""
         persisted = await asyncio.to_thread(self._cursors.read, client)
         loop = asyncio.get_running_loop()
         with self._lock:
@@ -268,6 +326,11 @@ class FleetStreamHub:
             sub = _Subscriber(loop, client, cursor)
             self._subs.add(sub)
             replay = bool(self._log) and self._log[-1][0] > cursor
+            # The session seed rides the registration lock rather than a read after it: the sets
+            # live in this hub, so seed and register are one atomic step and a set published
+            # concurrently lands in the same slot — latest wins, one frame.
+            sub.sessions.update(self._last_sessions)
+            seeded_sessions = bool(sub.sessions)
         # Read AFTER registration, so a request parked between the two reaches this subscriber
         # through its slot as well as through this snapshot — same request id, so one frame.
         seed = self.pending_enrollments()
@@ -275,7 +338,7 @@ class FleetStreamHub:
             with self._lock:
                 for request in seed:
                     sub.enrollments[request.request_id] = request
-        if replay or seed:
+        if replay or seed or seeded_sessions:
             # Nothing else will wake this subscriber if no further frame is ever published, and what
             # it missed — or is still owed an answer on — is owed to it now.
             sub.wake.set()
@@ -298,10 +361,15 @@ class FleetStreamHub:
                 sub.wake.clear()
                 with self._lock:
                     drained, sub.pending = sub.pending, {}
+                    session_sets, sub.sessions = sub.sessions, {}
                     announced, sub.enrollments = sub.enrollments, {}
                     missed = [entry for entry in self._log if entry[0] > sub.cursor]
                 for env_id, env in drained.items():
                     yield _state_frame(env) if env is not None else _gone_frame(env_id)
+                # After the state channel's: an env a client is meeting for the first time is one it
+                # has the projection for by the time its session set arrives.
+                for env_id, sessions in session_sets.items():
+                    yield _sessions_frame(env_id, sessions)
                 for request in announced.values():
                     yield _enrollment_frame(request)
                 if missed:

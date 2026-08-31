@@ -267,6 +267,8 @@ def create_app(context: ControllerContext) -> FastAPI:
         # 187 — the same subscription carries `event: enrollment`, and that one IS seeded on
         # connect, from whatever is still parked: a bot reconnecting inside a request's window has
         # to end up able to answer it, and nothing else would ever tell it.
+        # 189 — and `event: sessions`, an env's whole Claude Code session set, seeded on connect for
+        # the same reason: there is no fleet-wide session route for a client to reconcile against.
         frames = await context.fleet_stream_hub.open(principal.name)
         return StreamingResponse(frames, media_type="text/event-stream")
 

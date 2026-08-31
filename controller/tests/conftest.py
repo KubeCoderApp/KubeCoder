@@ -13,14 +13,14 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from kubecoder_contracts import Environment, EnvStatus
+from kubecoder_contracts import Environment, EnvStatus, SessionView
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore
@@ -51,6 +51,7 @@ from kubecoder_controller.testing import (
     seed_pod,
     seed_secret_catalog,
     seed_worker_status,
+    session_view,
     storage_aligned_config,
     write_corrupt_env,
     write_env,
@@ -94,6 +95,7 @@ __all__ = [
     "seed_pod",
     "seed_secret_catalog",
     "seed_worker_status",
+    "session_view",
     "storage_aligned_config",
     "write_corrupt_env",
     "write_env",
@@ -189,7 +191,9 @@ class RecordingFleetHub(FleetStreamHub):
 
     A subclass rather than a stand-in, so the two logs can be told apart: ``handed`` is every
     projection the reconciler passed in, ``published`` the subset the real change gate let through —
-    that is, the frames a subscriber receives."""
+    that is, the frames a subscriber receives. ``session_sets`` is the same pair collapsed for the
+    session channel (slice 189): only what its own gate let through, since a set handed over
+    unchanged is the whole point of having a second gate."""
 
     def __init__(self, root: Path) -> None:
         super().__init__(NotificationCursorStore(root))
@@ -197,6 +201,7 @@ class RecordingFleetHub(FleetStreamHub):
         self.published: list[Environment] = []
         self.forgotten: list[str] = []
         self.notifications: list[tuple[str, str]] = []
+        self.session_sets: list[tuple[str, list[str]]] = []
 
     def publish(self, env_id: str, env: Environment) -> None:
         self.handed.append(env)
@@ -204,6 +209,14 @@ class RecordingFleetHub(FleetStreamHub):
         # The gate stores exactly what it let through, so this identity is "a frame went out".
         if self._last.get(env_id) is env:
             self.published.append(env)
+
+    def publish_sessions(self, env_id: str, sessions: Sequence[SessionView]) -> None:
+        before = self._last_sessions.get(env_id)
+        super().publish_sessions(env_id, sessions)
+        # The gate stores exactly what it let through, so a new object there is "a frame went out".
+        after = self._last_sessions[env_id]
+        if after is not before:
+            self.session_sets.append((env_id, [s.name for s in after]))
 
     def forget(self, env_id: str) -> None:
         self.forgotten.append(env_id)

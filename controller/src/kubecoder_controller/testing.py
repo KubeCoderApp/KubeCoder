@@ -28,6 +28,9 @@ from fastapi import FastAPI
 from kubecoder_contracts import (
     ClaudeCodeStatus,
     RepoItem,
+    SessionMode,
+    SessionState,
+    SessionView,
     SetupStatus,
     SshdState,
     SshdStatus,
@@ -315,10 +318,15 @@ def seed_worker_status(
     sshd_certificate_not_after: datetime | None = None,
     setup: dict[str, Any] | None = None,
     setup_final: bool = False,
+    sessions: list[SessionView] | None = None,
 ) -> WorkerStatus:
     """Seed the in-memory worker-status cache with a hand-built ``WorkerStatus`` for ``env_id``
     (slice 044): the projection reads session/tunnel/setup from cache-entry presence, so this
-    is how a test asserts on worker-derived detail. Returns the seeded status."""
+    is how a test asserts on worker-derived detail. Returns the seeded status.
+
+    ``sessions`` is the env's whole Claude Code session set (slice 189) — what the fleet stream's
+    session frame is derived from. It stays off the projection, so it is the ONE field here a test
+    reads back through the stream rather than through ``Environment``."""
     status = WorkerStatus(
         env_id=env_id,
         phase="ready",
@@ -331,9 +339,32 @@ def seed_worker_status(
         ),
         setup=SetupStatus.model_validate(setup) if setup is not None else None,
         setup_final=setup_final,
+        sessions=sessions or [],
     )
     cache.set(env_id, status)
     return status
+
+
+def session_view(
+    name: str,
+    *,
+    title: str | None = None,
+    mode: SessionMode = SessionMode.interactive,
+    state: SessionState = SessionState.running,
+    cwd: str = "DA",
+    last_activity_at: datetime | None = None,
+) -> SessionView:
+    """One entry of the session set both session surfaces serve — the shape the fleet stream's
+    session frame carries. ``title`` defaults to the name so a test that does not care about the
+    label writes one field."""
+    return SessionView(
+        name=name,
+        title=title or name,
+        state=state,
+        mode=mode,
+        cwd=cwd,
+        last_activity_at=last_activity_at or datetime(2026, 8, 31, 12, 0, tzinfo=UTC),
+    )
 
 
 def _api_exception(

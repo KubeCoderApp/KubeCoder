@@ -13,6 +13,7 @@ from kubecoder_contracts import (
     GithubLevel,
     IssueSeverity,
     PortType,
+    SessionMode,
     SetupStatus,
     SetupStepStatus,
     SshdState,
@@ -42,6 +43,7 @@ from .conftest import (
     SSHD_CONFIG_BLOCK,
     make_store,
     seed_worker_status,
+    session_view,
     write_corrupt_env,
     write_env,
 )
@@ -3141,3 +3143,42 @@ def test_a_corrupt_record_projects_as_a_loud_error_env(
     # No sentinel identity is synthesized: an unsalvageable repo reads as unknown, and the profile
     # is the composed default every manifest-less env projects.
     assert env.repo == UNKNOWN_REPO
+
+
+def test_the_session_set_comes_off_the_cache_entry_and_stays_off_the_projection(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 189: the set is read from the same worker-status cache entry the projection reads, and
+    # is deliberately NOT a field on ``Environment`` — it moves on every Claude turn, and the
+    # projection must not. ``claude_code.session_state`` beside it is unmoved: it reports the boot
+    # `claude` session's own liveness and nothing about the rest (V15).
+    env_id = "e-sessions"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    seed_worker_status(
+        wsc,
+        env_id,
+        session_state="running",
+        sessions=[
+            session_view("claude", title="Reviewing the chart"),
+            session_view("batch-1", mode=SessionMode.headless),
+        ],
+    )
+
+    assert [s.name for s in store.sessions(env_id)] == ["claude", "batch-1"]
+    env = store.get(env_id)
+    assert env is not None
+    assert env.capabilities.claude_code.session_state == "running"
+    assert "sessions" not in env.model_dump(by_alias=True)
+
+
+def test_an_env_with_no_cache_entry_has_an_empty_session_set(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A stopped or unreachable env holds no entry, so worker-derived detail is structurally absent
+    # — and the set answers empty rather than raising or being unknown.
+    write_env(metadata_store, "e-nosessions", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    assert store.sessions("e-nosessions") == []

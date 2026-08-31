@@ -8,6 +8,11 @@ env's projection and hands it to both surface-① state streams — the per-env
 whole-``Environment`` change gate over what it is handed, so neither observes the cluster itself.
 On startup :meth:`baseline` walks every env, which is what seeds those gates.
 
+The fleet stream carries a second env-keyed channel this class feeds the same way — the env's
+Claude Code session set (slice 189). It is derived beside the projection and published beside it,
+under the same lock, so the one answer to "did this env change?" answers for both; it stays OFF the
+projection because it moves on every Claude turn, and a turn must not re-render an env's card.
+
 What the controller pushes is state: no display word, no typed event, no judgement about whether a
 human should be told. That decision belongs to the client, which derives it from the state it
 holds.
@@ -48,6 +53,7 @@ class ChangeReconciler:
             for env in self._store.list():
                 self._state_hub.publish(env.env_id, env)
                 self._fleet_hub.publish(env.env_id, env)
+                self._fleet_hub.publish_sessions(env.env_id, self._store.sessions(env.env_id))
 
     def reconcile(self, env_id: str) -> None:
         """Derive and publish as ONE unit under ``_lock``.
@@ -83,6 +89,7 @@ class ChangeReconciler:
                 return
             self._state_hub.publish(env_id, env)
             self._fleet_hub.publish(env_id, env)
+            self._fleet_hub.publish_sessions(env_id, self._store.sessions(env_id))
 
     def forget(self, env_id: str) -> None:
         """The delete path's own vanish: the env folder is gone, so nothing can re-derive it.

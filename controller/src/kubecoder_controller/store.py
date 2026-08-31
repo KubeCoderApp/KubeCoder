@@ -47,6 +47,7 @@ from kubecoder_contracts import (
     SambaCapability,
     ServiceSelector,
     ServiceStatus,
+    SessionView,
     SetupStatus,
     SetupStepStatus,
     SshdCapability,
@@ -1012,6 +1013,16 @@ class EnvironmentStore:
         than round-tripping through a projection it would then have to re-derive.
         """
         return self._cache.get_pod(env_id)
+
+    def sessions(self, env_id: str) -> list[SessionView]:
+        """The env's whole Claude Code session set, both kinds, as the controller knows it.
+
+        Read from the same worker-status cache entry the projection reads (D044), and deliberately
+        NOT projected onto ``Environment``: the set moves on every Claude turn where the projection
+        does not, so it rides the fleet stream as its own frame. An env with no cache entry — every
+        env that is not running-and-reachable — has an empty set."""
+        status = self._worker_status_cache.get(env_id)
+        return list(status.sessions) if status is not None else []
 
     def _load_manifest(self, env_id: str, meta: EnvMetadata) -> tuple[Manifest | None, bool]:
         """The env's on-disk manifest, plus whether it was **present but invalid**.

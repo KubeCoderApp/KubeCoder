@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from kubecoder_contracts import Environment, EnvStatus, TunnelState
+from kubecoder_contracts import Environment, EnvStatus, SessionMode, SessionView, TunnelState
 from kubecoder_controller.change_reconciler import ChangeReconciler
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.env_state_stream import EnvStateHub
@@ -27,6 +27,7 @@ from .conftest import (
     make_store,
     seed_pod,
     seed_worker_status,
+    session_view,
     write_corrupt_env,
     write_env,
 )
@@ -296,6 +297,110 @@ def test_both_vanish_paths_reach_the_fleet_stream(
     assert fleet.forgotten == ["v-1", "v-2"]
 
 
+# --- the session channel this chokepoint feeds beside the projection (slice 189) ---------
+
+
+def test_the_session_set_the_worker_reported_reaches_the_fleet_stream(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # One chokepoint, two env-keyed channels: the set is derived from the same worker-status cache
+    # entry the projection reads and published beside it, so the poke → /status pull → reconcile
+    # chain the controller already runs is the whole feed. No poller and no session read of its own.
+    rec, cache, wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "sx-1", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("sx-1", _ready_pod())
+    seed_worker_status(wsc, "sx-1", sessions=[session_view("claude")])
+    rec.reconcile("sx-1")
+
+    seed_worker_status(
+        wsc,
+        "sx-1",
+        sessions=[
+            session_view("claude"),
+            session_view("batch-1", mode=SessionMode.headless),
+        ],
+    )
+    rec.reconcile("sx-1")
+
+    assert fleet.session_sets == [
+        ("sx-1", ["claude"]),
+        ("sx-1", ["claude", "batch-1"]),
+    ]
+
+
+def test_a_turn_boundary_moves_the_session_set_and_not_the_projection(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V17 — the reason the set rides its own frame: a Claude turn retitles a session, and the env's
+    # projection must not move for it, or every subscriber re-renders that env's card on every turn.
+    rec, cache, wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "sx-2", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("sx-2", _ready_pod())
+    seed_worker_status(wsc, "sx-2", sessions=[session_view("claude", title="Reading the plan")])
+    rec.reconcile("sx-2")
+    fleet.published.clear()
+    fleet.session_sets.clear()
+
+    seed_worker_status(wsc, "sx-2", sessions=[session_view("claude", title="Writing the patch")])
+    rec.reconcile("sx-2")
+
+    assert fleet.published == []  # the projection stood still: no state frame
+    assert fleet.session_sets == [("sx-2", ["claude"])]  # …and the set rode one
+
+
+def test_an_env_with_no_worker_status_publishes_an_empty_set(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A stopped or unreachable env holds no cache entry, and an empty set is a fact rather than
+    # silence: it is what tells a subscriber the env has no sessions.
+    rec, _cache, _wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "sx-3", "pvginkel/DA", op=EnvOp.create)
+
+    rec.reconcile("sx-3")
+
+    assert fleet.session_sets == [("sx-3", [])]
+
+
+def test_the_baseline_seeds_the_session_channels_gate_for_every_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The gate the baseline seeds is also the connect seed, so this pass is what makes a subscriber
+    # attaching after startup know every env's set — and what keeps the first post-startup reconcile
+    # of an env whose sessions have not moved off the wire.
+    rec, cache, wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "sy-1", "pvginkel/DA", op=EnvOp.create)
+    write_env(metadata_store, "sy-2", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("sy-1", _ready_pod())
+    seed_worker_status(wsc, "sy-1", sessions=[session_view("claude")])
+
+    rec.baseline()
+    assert sorted(fleet.session_sets) == [("sy-1", ["claude"]), ("sy-2", [])]
+    fleet.session_sets.clear()
+
+    rec.reconcile("sy-1")  # nothing moved
+    assert fleet.session_sets == []
+
+
+def test_a_departed_env_takes_its_session_gate_with_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The departure is one frame on the state channel and the end of both: the same env-id coming
+    # back is announced afresh rather than suppressed against the gone env's set.
+    rec, cache, wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "sz-1", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("sz-1", _ready_pod())
+    seed_worker_status(wsc, "sz-1", sessions=[session_view("claude")])
+    rec.reconcile("sz-1")
+
+    shutil.rmtree(metadata_store.env_dir("sz-1"))
+    rec.reconcile("sz-1")
+    write_env(metadata_store, "sz-1", "pvginkel/DA", op=EnvOp.create)
+    rec.reconcile("sz-1")
+
+    assert fleet.forgotten == ["sz-1"]
+    assert fleet.session_sets == [("sz-1", ["claude"]), ("sz-1", ["claude"])]
+
+
 def test_an_agent_notification_reaches_the_fleet_streams_notification_channel(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -432,6 +537,9 @@ class ParkingStore:
         self.parked.set()
         assert self.release.wait(5), "the parked derive was never released"
         return self._stale
+
+    def sessions(self, _env_id: str) -> list[SessionView]:
+        return []
 
 
 def test_a_stale_snapshot_can_never_publish_after_a_newer_one(

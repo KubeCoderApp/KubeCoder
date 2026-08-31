@@ -3,8 +3,9 @@
 The route-level assertions live in ``test_api.py`` and the feed's in ``test_change_reconciler.py``;
 the policies that only exist a layer down — nothing on connect, one subscription carrying every env,
 coalescing per env, the departure frame, the notification channel's opposite policy (identified,
-ordered, replayed from a controller-held cursor) and the enrollment channel's third one (not
-env-keyed, seeded on connect from what is still parked) — are here.
+ordered, replayed from a controller-held cursor), the enrollment channel's third one (not
+env-keyed, seeded on connect from what is still parked) and the session channel's fourth (env-keyed
+and coalescing like the state one, seeded on connect like the enrollment one) — are here.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from kubecoder_contracts import (
     GithubCapability,
     GithubLevel,
     SambaCapability,
+    SessionMode,
+    SessionView,
     SshdCapability,
     Storage,
 )
@@ -34,6 +37,7 @@ from kubecoder_controller.client_credentials import IssuedCredential
 from kubecoder_controller.client_enrollment import PendingEnrollments
 from kubecoder_controller.fleet_stream import FleetStreamHub
 from kubecoder_controller.notification_cursors import NotificationCursorStore
+from kubecoder_controller.testing import session_view
 
 ENV_A = "pvginkel-da-abc"
 ENV_B = "pvginkel-kc-def"
@@ -560,6 +564,211 @@ def test_a_request_past_its_ttl_is_not_seeded(tmp_path: Path) -> None:
 
         stream = await hub.open(BOT)
         assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+# --- the session channel and its connect seed (slice 189) --------------------------------
+
+
+def _sessions(*names: str, mode: SessionMode = SessionMode.interactive) -> list[SessionView]:
+    return [session_view(name, mode=mode) for name in names]
+
+
+def test_a_session_set_rides_its_own_env_keyed_frame(tmp_path: Path) -> None:
+    # The whole set, both kinds, under the env it belongs to — never a delta, so a frame replaces
+    # what the subscriber holds for that env rather than amending it.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish_sessions(ENV_A, _sessions("claude", "batch-1"))
+
+        frame = await anext(stream)
+        assert _kind(frame) == "sessions"
+        payload = _payload(frame)
+        assert payload["envId"] == ENV_A
+        assert [s["name"] for s in payload["sessions"]] == ["claude", "batch-1"]
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_headless_session_rides_the_frame_on_the_same_terms(tmp_path: Path) -> None:
+    # V02: the set is unified across both kinds and the frame carries the `mode` discriminator, so
+    # a client that wants to tell them apart can — the stream does no filtering of its own.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish_sessions(
+            ENV_A, _sessions("claude") + _sessions("batch-1", mode=SessionMode.headless)
+        )
+
+        modes = [s["mode"] for s in _payload(await anext(stream))["sessions"]]
+        assert modes == ["interactive", "headless"]
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_subscriber_is_seeded_with_every_envs_set_on_connect(tmp_path: Path) -> None:
+    # The session channel's policy is the enrollment one, not the state one: there is no fleet-wide
+    # session route for a client to reconcile against, so a subscriber that saw no frame could not
+    # tell "no sessions" from "not told yet". Every env the hub holds a set for is seeded.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish_sessions(ENV_A, _sessions("claude"))
+        hub.publish_sessions(ENV_B, [])
+
+        stream = await hub.open(BOT)
+        seeded = {}
+        for _ in range(2):
+            payload = _payload(await anext(stream))
+            seeded[payload["envId"]] = [s["name"] for s in payload["sessions"]]
+        # The empty set is seeded too: "this env has no sessions" is what the desktop draws no
+        # expander from, and silence would not say it.
+        assert seeded == {ENV_A: ["claude"], ENV_B: []}
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_an_unchanged_session_set_is_suppressed(tmp_path: Path) -> None:
+    # The channel's own gate over the whole set: the reconciler publishes on every reconcile, and
+    # only a set that actually moved wakes a subscriber.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish_sessions(ENV_A, _sessions("claude"))
+        assert _kind(await anext(stream)) == "sessions"
+        hub.publish_sessions(ENV_A, _sessions("claude"))
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_the_two_env_keyed_channels_gate_independently(tmp_path: Path) -> None:
+    # V17 — why the set is its own frame rather than a field on the projection: a Claude turn moves
+    # the set and nothing else, and it must not re-render an env's card. Both ways round.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish(ENV_A, _env())
+        hub.publish_sessions(ENV_A, _sessions("claude"))
+        stream = await hub.open(BOT)
+
+        # a turn boundary: the set moves, the projection stands still
+        hub.publish(ENV_A, _env())
+        hub.publish_sessions(ENV_A, _sessions("claude", "batch-1"))
+        assert _kind(await anext(stream)) == "sessions"
+
+        # a lifecycle move: the projection changes, the set stands still
+        hub.publish(ENV_A, _env(status=EnvStatus.stopping))
+        hub.publish_sessions(ENV_A, _sessions("claude", "batch-1"))
+        assert _kind(await anext(stream)) == "state"
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_pending_set_coalesces_latest_wins_per_env(tmp_path: Path) -> None:
+    # Same policy as the state channel, and for the same reason: one slot per env, so a client that
+    # stops draining is caught up rather than backfilled — and the publisher never waits on it.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+
+        def publisher() -> None:
+            for i in range(50):
+                hub.publish_sessions(ENV_A, _sessions(f"a{i}"))
+                hub.publish_sessions(ENV_B, _sessions(f"b{i}"))
+
+        thread = threading.Thread(target=publisher, name="session-publisher")
+        thread.start()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "publish_sessions blocked on a subscriber not draining"
+
+        first, second = _payload(await anext(stream)), _payload(await anext(stream))
+        assert {p["envId"]: [s["name"] for s in p["sessions"]] for p in (first, second)} == {
+            ENV_A: ["a49"],
+            ENV_B: ["b49"],
+        }
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_departed_env_drops_its_session_slot_with_its_state_slot(tmp_path: Path) -> None:
+    # The `gone` frame is that env's last word on either channel: a set drained behind it would
+    # describe an env the client has already dropped.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish(ENV_A, _env())
+        stream = await hub.open(BOT)
+        hub.publish_sessions(ENV_A, _sessions("claude"))
+        hub.forget(ENV_A)
+
+        assert _kind(await anext(stream)) == "gone"
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_departure_clears_the_session_gate_so_a_re_created_env_is_told_again(
+    tmp_path: Path,
+) -> None:
+    # `forget` drops the session gate's memory as well as the slot, so the same env-id coming back
+    # with the same set is a change again rather than a suppressed repeat — and a subscriber that
+    # connects after the departure is seeded with nothing for it.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish(ENV_A, _env())
+        hub.publish_sessions(ENV_A, _sessions("claude"))
+        hub.forget(ENV_A)
+
+        stream = await hub.open(BOT)
+        assert await _quiet(stream)
+        await stream.aclose()
+
+        hub.publish(ENV_A, _env())
+        again = await hub.open(BOT)
+        hub.publish_sessions(ENV_A, _sessions("claude"))
+        assert _payload(await anext(again))["envId"] == ENV_A
+        await again.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_the_connect_seed_and_a_concurrent_publish_are_one_frame(tmp_path: Path) -> None:
+    # The seed is taken under the registration lock, so a set published between the two lands in
+    # the same slot the seed did — latest wins, one frame, and never the stale seeded value.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish_sessions(ENV_A, _sessions("claude"))
+        stream = await hub.open(BOT)
+        hub.publish_sessions(ENV_A, _sessions("claude", "batch-1"))
+
+        payload = _payload(await anext(stream))
+        assert [s["name"] for s in payload["sessions"]] == ["claude", "batch-1"]
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_session_frame_carries_no_identity(tmp_path: Path) -> None:
+    # Unidentified and never replayed, like the state frames: what makes a reconnect whole here is
+    # the connect seed, not an `id:` and a cursor.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish_sessions(ENV_A, _sessions("claude"))
+        assert set(_fields(await anext(stream))) == {"event", "data"}
         await stream.aclose()
 
     asyncio.run(scenario())

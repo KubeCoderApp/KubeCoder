@@ -56,6 +56,7 @@ from .conftest import (
     parked_watch,
     seed_secret_catalog,
     seed_worker_status,
+    session_view,
     write_env,
 )
 
@@ -920,6 +921,37 @@ def test_the_fleet_stream_carries_every_env_and_says_when_one_is_gone(
     assert gone == b'event: gone\ndata: {"envId":"netide-thing-def"}\n\n'
     # The client departed (http.disconnect), so the hub holds nothing for it.
     assert built.context.fleet_stream_hub._subs == set()
+
+
+def test_the_fleet_stream_seeds_a_connecting_client_with_every_envs_session_set(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # End-to-end at the route level (slice 189): unlike the state channel this one IS seeded on
+    # connect — there is no fleet-wide session route for a client to reconcile against — so a
+    # subscriber that has just attached knows every env's set before anything moves.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    write_env(metadata_store, "netide-thing-def", "netide/Thing", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+    built.context.fleet_stream_hub.publish_sessions(
+        "pvginkel-da-abc", [session_view("claude", title="Reviewing the chart")]
+    )
+    built.context.fleet_stream_hub.publish_sessions("netide-thing-def", [])
+
+    status, _headers, frames = asyncio.run(
+        drive_sse(built.app, "/stream", headers=AUTH, want=2)
+    )
+
+    assert status == 200
+    seeded = {}
+    for frame in frames:
+        assert frame.startswith(b"event: sessions\ndata: ")
+        payload = json.loads(frame.removeprefix(b"event: sessions\ndata: "))
+        seeded[payload["envId"]] = [s["title"] for s in payload["sessions"]]
+    assert seeded == {"pvginkel-da-abc": ["Reviewing the chart"], "netide-thing-def": []}
 
 
 def test_the_fleet_stream_resumes_notifications_at_the_clients_own_position(
