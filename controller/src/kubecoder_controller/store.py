@@ -380,11 +380,11 @@ def _dead_weight_detail(names: str) -> str:
     return f"Left over and no longer used: {names}. Cleaning up this environment removes them."
 
 
-# The four SSH-transport warnings (ssh-transport.md §4.5). All `warning`: the transport is a second
-# way in, it gates no readiness and no lifecycle, and an env whose sshd is down still runs its
-# workload — D165's "can't start" demarcation does not apply to any of them. None of the four
-# claims a status, for the reason the setup warning above carries none: they ride the worker-status
-# entry, which a `stopping` env can still hold.
+# The four SSH-transport warnings (slice 170, ssh-transport.md §4.5, which enumerates the first
+# three). All `warning`: the transport is a second way in, it gates no readiness and no lifecycle,
+# and an env whose sshd is down still runs its workload — D165's "can't start" demarcation does
+# not apply to any of them. None of the four claims a status, for the reason the setup warning
+# above carries none: they ride the worker-status entry, which a `stopping` env can still hold.
 #
 # The states are partitioned so that no entry follows the supervisor's restart cycle. A crashing
 # sshd alternates `failed` (for the whole backoff, 1s doubling to 30s) and `starting`, so an entry

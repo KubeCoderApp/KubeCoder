@@ -13,8 +13,8 @@ import (
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 )
 
-// installDeadline bounds the wait for the real Run loop's install. It only decides how long a wedged
-// run takes to become a failure — the wait returns the instant the runner is called.
+// installDeadline bounds the wait for the real Run loop's return. It only decides how long a wedged
+// run takes to become a failure — the wait returns the instant Run comes back.
 const installDeadline = 10 * time.Second
 
 // settleWindow is how long a "nothing happens" assertion watches an installer whose interval is a
@@ -23,27 +23,20 @@ const settleWindow = 100 * time.Millisecond
 
 // fakeRunner is a recording wexec.Runner: the argv is asserted, no process is spawned (the module's
 // subprocess pattern — docs/testing.md). It is lock-guarded because the Run-loop tests drive it from
-// the installer's own goroutine, and it publishes every spec on calls so those tests wait on a
-// handshake instead of sleeping.
+// the installer's own goroutine.
 type fakeRunner struct {
 	mu    sync.Mutex
 	specs []wexec.Spec
 	err   error
-	calls chan wexec.Spec
 }
 
-func newFakeRunner() *fakeRunner { return &fakeRunner{calls: make(chan wexec.Spec, 8)} }
+func newFakeRunner() *fakeRunner { return &fakeRunner{} }
 
 func (r *fakeRunner) Run(spec wexec.Spec) (string, error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.specs = append(r.specs, spec)
-	err := r.err
-	r.mu.Unlock()
-	select {
-	case r.calls <- spec:
-	default:
-	}
-	return "", err
+	return "", r.err
 }
 
 func (r *fakeRunner) setErr(err error) {
