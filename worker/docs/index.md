@@ -80,11 +80,13 @@ the root [`docs/`](../../docs/index.md).
 - [api/problem-json.md](api/problem-json.md) — the five slugs, the always-absent `detail`, and the two
   non-2xx paths that are plain text because the worker never renders them.
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556`
-  sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the SessionStart-hook
-  report route, the VS Code viewer-claim route, and the open-session push channel with its
+  sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the two hook routes —
+  the SessionStart report and the bodyless turn-boundary poke — the VS Code viewer-claim route, and
+  the open-session push channel with its
   window-id routing and its non-routing launch id (D071/D082/D103/D143/D201/D202).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
-  best-effort hub, and where the `status-changed` poke fires from (D074/D126).
+  best-effort hub, the six producers the `status-changed` poke fires from and the one fire that is a
+  route rather than a state-writer, and what stays reaper-sampled (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its one
   forward-only tool, what `--strict-mcp-config` costs a session that spawns with it, and honest
   delivery reporting.
@@ -99,7 +101,9 @@ the root [`docs/`](../../docs/index.md).
 - [setup/github-auth.md](setup/github-auth.md) — git identity, the token-gated credential store, and
   the read-before-write rule that keeps steady state lock-free (D109).
 - [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the SessionStart hook
-  and its report, the resume→survival→fresh dance, and the optimistic create path (D157).
+  and its report, the turn-boundary hooks and the two events they register on, the shared no-op guard
+  that keeps both inert outside a worker-launched session, the resume→survival→fresh dance, and the
+  optimistic create path (D157).
 - [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded preamble template,
   its six rendered sections, the eager-cost policy and the `## Tooling` carve-out (D054/D187).
 - [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md) — the locked, atomic,
@@ -157,8 +161,9 @@ the root [`docs/`](../../docs/index.md).
 
 ## Capabilities (`capabilities/`)
 
-- [capabilities/claude-code.md](capabilities/claude-code.md) — the read-only status derivation, a
-  `Status()`-only interface surfaced on `/status` alone.
+- [capabilities/claude-code.md](capabilities/claude-code.md) — the read-only status derivation of the
+  boot session alone, a `Status()`-only interface surfaced on `/status` beside the whole session set
+  it is not.
 - [capabilities/code-tunnel.md](capabilities/code-tunnel.md) — the `code tunnel` state machine, the
   enablement-vs-autostart split and why the deployment opts into a tunnel at all (D219), the
   deep-link URL, shared auth and server retention.

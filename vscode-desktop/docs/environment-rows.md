@@ -96,5 +96,12 @@ A decoration provider is called for every resource in the workbench, so the **sc
 tells this extension's rows from everything else's; the env-id is recovered by taking the leading
 slash back off. Env-ids are DNS-label-safe, so nothing needs escaping either way.
 
+There are **two** such schemes and one provider, `RowDecorations`, which branches on the scheme:
+`kubecoder-env` carries the attached marker below, and `kubecoder-session` the muted label a headless
+or lingering session row wears ([sessions.md](sessions.md)). A session row carries its URI **iff** it
+is muted, and the decoration behind that scheme never varies — together that is what keeps the host's
+per-URI decoration cache honest, since a row that stops being muted loses the URI rather than keeping
+one whose decoration would have to change under it.
+
 The marker itself — which environment this window is attached to — is
 [open-transports.md](open-transports.md).

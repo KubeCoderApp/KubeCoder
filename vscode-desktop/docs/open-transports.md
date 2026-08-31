@@ -115,10 +115,11 @@ transport this window is attached to it over.
 
 ## The marker
 
-A `FileDecorationProvider` returns a `●` badge and `charts.blue` for the one row whose synthetic
-`resourceUri` names the attached environment ([environment-rows.md](environment-rows.md)) — the same
-mechanism git tints Explorer rows with, so it reads as native. Settling the attachment re-decorates
-that row and re-renders the tree, once.
+`RowDecorations`, the provider that also mutes session rows
+([environment-rows.md](environment-rows.md)), returns a `●` badge and `charts.blue` for the one row
+whose synthetic `resourceUri` names the attached environment — the same mechanism git tints Explorer
+rows with, so it reads as native. Settling the attachment re-decorates that row and re-renders the
+tree, once. Only the environment half is ever re-decorated; the session half is a constant.
 
 On that row, the **whole pair for the transport this window is actually attached over** comes off:
 the arrow would open the folder the window already holds, and the new-window button asks the host

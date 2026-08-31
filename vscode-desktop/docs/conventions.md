@@ -33,11 +33,11 @@ between them — each has its own lockfile, its own `node_modules` and its own c
   themselves pressed — a refused rename, a failed start, a destructive confirmation, an
   enrollment's verification code — is not notification delivery and stays. Away-time delivery is
   not this extension's job at all.
-- **No refresh affordance**, anywhere, in any view. The fleet is pushed
-  ([fleet-state.md](fleet-state.md)), and what the push does not carry has a policy of its own
-  ([sessions.md](sessions.md), [capacity-view.md](capacity-view.md)) rather than a button. The
-  manifest is asserted against this: a `refresh` anywhere in the `contributes` block reds the
-  suite.
+- **No refresh affordance**, anywhere, in any view. The fleet is pushed, environments and their
+  session sets alike ([fleet-state.md](fleet-state.md), [sessions.md](sessions.md)), and the one
+  reading the push does not carry — node capacity — has a policy of its own
+  ([capacity-view.md](capacity-view.md)) rather than a button. The manifest is asserted against
+  this: a `refresh` anywhere in the `contributes` block reds the suite.
 - **No server-side state.** The extension mints nothing and stores nothing on the controller. It
   consumes a client credential and holds it locally ([credential.md](credential.md)).
 
@@ -80,7 +80,7 @@ from `vscode` with `import type`, which erases at compile and pulls nothing into
 
 `extension.ts` is the other half: the host calls, the wiring, and the classes that hold them
 (`ControllerAccess`, `FleetTree`, `CapacityTree`, `ConnectionIndicator`, `EnvironmentVerbs`,
-`SessionVerbs`, `AttachedWindow`, `AttachedDecorations`). It registers a provider for **both** views — a contributed view with no
+`SessionVerbs`, `AttachedWindow`, `RowDecorations`). It registers a provider for **both** views — a contributed view with no
 provider spins forever — pushes every registration into `context.subscriptions`, and has no
 `deactivate`.
 

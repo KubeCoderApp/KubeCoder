@@ -11,7 +11,8 @@ than by a button:
   open, costs the controller nothing — which is also what makes remembering the collapsed state
   worth something.
 - **while it is visible, every move of the fleet re-reads it**, since the figures are a function of
-  which environments hold a pod. A burst of frames collapses into one further read: a change
+  which environments hold a pod — with one exception, a `sessions` change, which moves no pod
+  ([fleet-state.md](fleet-state.md)). A burst of frames collapses into one further read: a change
   arriving under a read in flight marks the figures stale and the loop goes round once more when
   that read lands.
 

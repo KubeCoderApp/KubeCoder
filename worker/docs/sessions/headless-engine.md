@@ -104,6 +104,15 @@ release its name. **Any request resets the idle clock** (create / send / open th
 get_log / status / interrupt), as does turn activity; a `busy`/`interrupting` session is **never
 reaped mid-turn**. Errors are logged-and-continued (a background-loop swallow, per code-style).
 
+## The engine pokes the controller
+
+The engine holds the shared payload-less `status-changed` closure (`statusSignal`, wired once from
+`main.go` through `SetStatusSignal`) and fires it wherever it knows the env's session **set** moved or
+a turn resolved: `Create`, `End` (a no-op `End` for an unknown name pokes nothing), `finishTurn`, and
+**once per `ReapIdle` sweep that actually reaped**. `appendLog` fires nothing — a poke per streamed
+chunk would be a storm. So a headless session reaches the controller on the same terms an interactive
+one does, and `/status` carries it ([../api/notifications.md](../api/notifications.md)).
+
 Teardown (`End` and reap) sets a **`detached` generation flag** on the session under the lock
 **before** it deletes the log and releases the name. An in-flight turn goroutine still holds the old
 `*sessionState` and keeps draining its dying process (up to the `killGrace` SIGTERM→SIGKILL window),
@@ -114,8 +123,10 @@ the flag before the release guarantees no orphan write can land after the name i
 
 ## Pod-restart non-survival + the boot sweep (D149)
 
-Headless session state is **worker-in-memory (process-lifetime)**. It is **not** persisted to the
-durable `runtime-state.json` registry and does **not** survive a pod restart — neither the driven
+Headless session state is **worker-in-memory (process-lifetime)** — which is about *persistence*, not
+about visibility: a headless session is on `/status` and reaches the controller like any other. It is
+**not** persisted to the durable `runtime-state.json` registry and does **not** survive a pod
+restart — neither the driven
 process, nor the list entry, nor the on-disk log. A restart is the extreme "not warm"; the durable
 registry's restore semantics are tmux re-launch/re-attach, which have no meaning for a streamed-stdin
 process with no attach and no resumable running turn. A caller re-establishes continuity by creating a

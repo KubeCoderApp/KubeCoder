@@ -21,10 +21,17 @@ start/launch (D138). The full contract — the literal-path lock, 10 s staleness
 worker-retries/Claude-doesn't, the atomic 0600 write-through-symlink, and the failure arms — is in
 [claude-json-write-discipline.md](claude-json-write-discipline.md).
 
-`writeClaudeSettings` writes `~/.claude/settings.json` with the `SessionStart` hook and the
+`writeClaudeSettings` writes `~/.claude/settings.json` with **three** hook-event registrations — the
+`SessionStart` reporter and the two turn-boundary events below, each a single matcher-less group
+built by one `hookRegistration` helper so the merge stays byte-identical per pod — plus the
 skip-dangerous-permissions flag. It shares the same **unlocked** atomic-write primitive (temp + fsync +
 rename, at 0644) but is deliberately **not** lock-gated: Claude Code holds no lock on `settings.json`
 (D138 scope), so it keeps a permissive read and regenerates on a parse error.
+
+Two generated scripts sit under `~/.claude/kubecoder/`, both written at 0755 as part of the
+`render-claude-md` step and both gating `/readyz` ([state-machine.md](state-machine.md)):
+`record_session.sh` and `signal_activity.sh`. They share one discipline, stated once at the end of
+this section.
 
 ## The SessionStart hook (D041)
 
@@ -38,11 +45,13 @@ authoritative id + cwd + last-activity into the registry (and holds resumedFrom 
 [../api/localhost-subpath.md](../api/localhost-subpath.md)). This is what makes a session resumable
 after a pod restart.
 
-The hook **no-ops when `$KUBECODER_SESSION_NAME` is unset or empty** — it exits 0 before reading
+**Both hooks no-op when `$KUBECODER_SESSION_NAME` is unset or empty** — each exits 0 before reading
 stdin. `~/.claude` is shared home, so a `claude` the worker never launched (an operator's own terminal
-session) inherits `settings.json` and with it the hook, but has no session name and so nothing to
-report; without the guard `set -u` would kill it and Claude would print a `SessionStart:startup hook
-error`.
+session) inherits `settings.json` and with it both hooks, but has no session name and so nothing to
+report or signal; without the guard `set -u` would kill the script and Claude would print a
+`SessionStart:startup hook error`. The same guard is what keeps the turn-boundary hooks inert inside a
+**headless** session: the worker injects the session name into the tmux launch line alone, so a
+headless `claude` inherits the settings without it.
 
 **A `claude` started by hand *inside* a session reports under that session's name.** The launch
 command `export`s `$KUBECODER_SESSION_NAME` before it `exec`s Claude, so every descendant of that
@@ -54,10 +63,25 @@ them, so a pod restart resumes the wrong conversation. Start such a `claude` as
 alone. A row already taken over is corrected by the next report under that name — the outer session's
 own hook firing again on a resume after a restart.
 
-The POST is **best-effort with a bounded ~5s retry** (a few attempts + a short sleep) so a
+Each POST is **best-effort with a bounded ~5s retry** (a few attempts + a short sleep) so a
 not-yet-bound listener or a transient blip is absorbed; on exhaustion the hook logs to stderr and
-exits 0, so Claude's `SessionStart` is never materially blocked. The hook posts over loopback `curl`,
-not a `worker` CLI subcommand — so `curl` in the dev image is a requirement of this path.
+exits 0, so no hook materially blocks Claude. Both post over loopback `curl`,
+not a `worker` CLI subcommand — so `curl` in the dev image is a requirement of this path. Each script
+is pinned byte-for-byte by its own golden ([../testing.md](../testing.md)).
+
+## The turn-boundary hooks
+
+`signal_activity.sh` (`activityHookScript`) POSTs an **empty body** to
+[`POST /local/sessions/activity`](../api/localhost-subpath.md#turn-boundary-poke), which fires the
+worker's payload-less `status-changed` poke so the controller re-reads `/status`. It carries and folds
+nothing: both values a turn moves — the transcript-derived `title` and `lastActivityAt` — are derived
+per `/status` call from the transcript Claude has just appended to, so the hook only has to say that a
+boundary happened. It never reads stdin either.
+
+It is registered on **`UserPromptSubmit` and `Stop`** — the prompt landing in the transcript, and the
+answer being complete — the two events that bracket one turn. The per-tool events (`PreToolUse` /
+`PostToolUse`) are deliberately **not** registered: they fire many times inside a single turn and
+would poke per tool call.
 
 ## The launch + survival dance (D049)
 

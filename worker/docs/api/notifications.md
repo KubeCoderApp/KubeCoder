@@ -43,7 +43,7 @@ no caller to answer to, and a dropped one self-heals, because the controller pul
 as the stream establishes (D126).
 
 It is **fired from inside the producers' state-writers** (D126), so a `/status`-visible change and its
-signal are one operation and cannot drift apart. Five producers, eight sites:
+signal are one operation and cannot drift apart. Six producers, twelve sites:
 
 - the **session registry writer** — the single write funnel, firing only after a successful persist,
   under the manager lock;
@@ -54,7 +54,11 @@ signal are one operation and cannot drift apart. Five producers, eight sites:
   ([../capabilities/sshd.md](../capabilities/sshd.md));
 - the **advisory setup-status holder's** replace, under its own mutex, after the store;
 - the **gating setup state machine's** three writers — the per-step status write, the failure, and the
-  completion that flips the phase to `ready`.
+  completion that flips the phase to `ready`;
+- the **headless engine's** four — `Create`, `End` (a no-op `End` for an unknown name pokes nothing),
+  `finishTurn`, and **once per `ReapIdle` sweep that actually reaped**, a payload-less poke needing no
+  more than one for a batch. `appendLog` fires nothing: a poke per streamed chunk would be a storm
+  ([../sessions/headless-engine.md](../sessions/headless-engine.md)).
 
 The two setup producers are different types with confusingly similar names: the *advisory* holder
 ([../setup/advisory.md](../setup/advisory.md)) gates nothing, while the gating machine
@@ -64,12 +68,24 @@ that pair is one poke rather than two.
 
 The fire always happens **after** the new state is observable through `/status`.
 
+**One fire is not a producer's at all**: `POST /local/sessions/activity`, the localhost route the
+interactive kind's Claude turn-boundary hooks poke
+([localhost-subpath.md](localhost-subpath.md#turn-boundary-poke)). Its change originates in Claude
+rather than in this process — a turn starting or resolving moves the session's derived `title` and
+`lastActivityAt` — so there is no state-writer to fire from and nothing to fold: the route fires the
+shared closure held on the runtime (`Runtime.StatusSignal`) and both values are re-derived on the
+`/status` read that follows. A **headless** session's Claude inherits `settings.json` but not
+`$KUBECODER_SESSION_NAME`, so the hooks no-op there and the engine's own in-process signal stays that
+kind's only path — no double poke.
+
 That list is not the full set of `/status` contributors. The claude-code block's session state is a
 live tmux liveness probe with no state-writer to fire from; its freshness comes instead from the
 reaper, which samples tracked tmux sessions every few seconds and persists a death through the
-registry writer above. Session-state freshness is therefore **sampled, not instantaneous**: a
+registry writer above. **That block's** freshness is therefore sampled, not instantaneous: a
 `/status` read is live, but the poke that follows a tmux death waits for the reaper's next tick, so
-~3s — roughly one tick — is the system-level freshness floor for session state.
+~3s — roughly one tick — is the system-level freshness floor for it. The session **set** on `/status`
+is not sampled that way: a create, an end and a turn boundary each poke directly, so only a tmux death
+the worker did not drive waits for a tick.
 
 **No transition allowlist.** Firing from a writer unconditionally means the registry's boot-restore
 and its SIGTERM running→was-running flip fire too. Both are harmless: boot-restore runs before any
@@ -77,8 +93,9 @@ controller subscriber connects, so the best-effort hub drops it, and the SIGTERM
 the registry's internal status field, which `/status` does not surface, so the controller's
 change-gate suppresses the no-op re-render.
 
-The **headless engine fires nothing** — headless state is not part of `WorkerStatus`. The consequence
-is worth knowing: the surface-③ session list can change with no poke behind it.
+Both session kinds reach the controller on the same terms: `/status` carries the whole cross-kind set
+([surface-3.md](surface-3.md)), and every change to it — either kind's create, end or reap, and either
+kind's turn boundary — pokes.
 
 **Agent notifications** — forwarded by the MCP `notification` tool handler
 ([mcp-server.md](mcp-server.md)) for the controller to turn into a Telegram notification.

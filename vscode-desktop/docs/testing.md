@@ -57,8 +57,8 @@ Two things make it work:
 ## Time and timers are injected, never raced
 
 Every loop in the extension takes an injectable `sleep`, so its **shape** is asserted rather than
-its timing: the stream's backoff ladder, the session revalidation gap, the repo search's debounce,
-the tunnel poll and the update check all record the delay they asked for and return. Bounded waits
+its timing: the stream's backoff ladder, the repo search's debounce, the tunnel poll and the update
+check all record the delay they asked for and return. Bounded waits
 are counted in **polls**, not clocks, for the same reason.
 
 ## The manifest is matched, not compared
@@ -92,8 +92,10 @@ transport's in-window arrow; a typed query in the create picker keeps the contro
 window and the new-window half in a new one; the session attach crosses the two extension hosts and
 attaches the tmux session; and HTTPS to `kubecoder.home` needs no certificate work.
 
-**Still unattested**: the tunnel start flow and its device-login prompt, that an install
-self-updates and prompts to reload, that the Windows Samba open reaches Explorer's *Enter network
+**Still unattested**: the twistie drawn on content alone and the muted session rows — the headless
+block and a stopped environment's lingering ones — which are host-rendering facts the harness cannot
+see; the tunnel start flow and its device-login prompt; that an install self-updates and prompts to
+reload; that the Windows Samba open reaches Explorer's *Enter network
 credentials* prompt against a share the machine has not authenticated to, and Linux — every
 platform branch has run on Windows only. The suite does reach both Samba branches on a Linux host
 — the platform read and the process launch both cross the harness — which settles which launcher

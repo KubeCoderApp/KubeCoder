@@ -36,7 +36,10 @@ helper, so the two derivations can never disagree about where a transcript lives
 The field cannot mean one thing on the bot's list and another in `kc session status`: the surface-③
 list, the localhost list and the status snapshot all enrich through the manager, and
 `/status.claudeCode` — which reads the registry directly, with no manager at all — calls the same
-shared function ([../capabilities/claude-code.md](../capabilities/claude-code.md)).
+shared function ([../capabilities/claude-code.md](../capabilities/claude-code.md)). The session set on
+`/status` is the surface-③ list's own merge under another front door
+([../api/surface-3.md](../api/surface-3.md#get-status-carries-the-session-set)), so it inherits the
+derivation rather than adding one.
 
 ## The cost, and where the read runs
 
@@ -48,7 +51,12 @@ the lock is released, and only then is the transcript read.
 a list must be ordered by what it displays, not by the stored timestamp some of its rows fell back to.
 
 Every manager surface (`List`, `ListLocal`, `Status`) pays, per session, one bounded tail read for
-this derivation plus the title derivation's read ([session-title.md](session-title.md)). The two reads
+this derivation plus the title derivation's read ([session-title.md](session-title.md)). `/status`
+pays it too, through `List`, and that is the surface whose cadence matters: the controller pulls
+`/status` once per northbound poke, and a turn boundary is one of the things that pokes
+([../api/notifications.md](../api/notifications.md)) — so the per-turn cost is one bounded tail read
+per session, per turn. The warm path is one `os.Stat`, and a poke fires precisely when the memo would
+miss. The two reads
 stay separate because the two seams are injected and consumed independently — `/status.claudeCode`
 calls this derivation with no manager at all — and their read models differ: this one is an uncached
 bounded tail scan, the title a memoized whole-file read.

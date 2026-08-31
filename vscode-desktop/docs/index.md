@@ -30,8 +30,8 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 
 - [environment-rows.md](environment-rows.md) — the bare label and the stable row id, the status
   icon and its one warning override, the hover as the bot's card minus the SSH and SMB lines and every
-  length budget, why the hover is not an icon-bearing string, and the synthetic `resourceUri` the
-  attached marker hangs off.
+  length budget, why the hover is not an icon-bearing string, and the two synthetic `resourceUri`
+  schemes one decoration provider serves — the attached marker and the muted session row.
 - [row-actions.md](row-actions.md) — the `contextValue`-of-tokens mechanism and the reserved
   button order, D232's rule that status decides what the row offers, the lifecycle slot per status
   with its two-button `error` state, the context menu gated verb for verb as the bot's is, the
@@ -42,8 +42,9 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
   reading the `307` rather than following it and why the URI is never composed locally, the tunnel
   start flow and its device login, resolving which environment this window is attached to from the
   workspace authority, and the marker.
-- [sessions.md](sessions.md) — why sessions need a fetch policy at all, the cache's lifetime and
-  the 15-second revalidation that is the only bound on staleness, the row and its notice rows, the
+- [sessions.md](sessions.md) — the rows off the stream's `sessions` frame with nothing fetched or
+  cached, the twistie drawn on content alone, the two muted rows — headless below the interactive
+  block, and every row under a non-running environment, which carries no verb at all — the row, the
   verbs and the two halves of the launch-folder picker, and the cross-extension command the attach
   invokes.
 - [capacity-view.md](capacity-view.md) — the second view: when it reads, the four rows and the two

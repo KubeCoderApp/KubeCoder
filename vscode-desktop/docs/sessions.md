@@ -1,73 +1,84 @@
 # Session rows, and the verbs on them
 
-An environment's children in the fleet tree, the fetch policy that keeps them honest without a
-refresh button, and the cross-extension call the attach makes.
+An environment's children in the fleet tree, how the stream keeps them current, and the
+cross-extension call the attach makes.
 
-## Why sessions need a policy at all
+## The rows come off the stream
 
-Sessions are **not on the state stream**, and no frame announces one. The only session fact the
-environment projection carries is the boot session's tmux liveness, and an unchanged projection is
-published to nobody — so a second interactive session, and every headless one, move the wire not at
-all.
+The fleet stream carries an environment's **whole** Claude Code session set on its own `sessions`
+frame, latest-wins per environment, and the controller seeds one frame per environment on connect —
+empty sets included (`api/controller-api.md`). So a session created, ended or reaped anywhere (the
+`kc` TUI, the bot, the MCP adapter, another window), and a title or last-activity that moved on a
+Claude turn, reach these rows when the frame lands.
 
-So the only way this window learns a session list is to ask for it, and there is no refresh button
-to press instead. That leaves the **cache's lifetime** as the whole of the policy:
+There is nothing here to fetch, cache, revalidate or drop: `FleetStore` holds the set
+([fleet-state.md](fleet-state.md)) and `FleetTree.getChildren` is **synchronous**, rendering what the
+store holds. The window asks the controller for no session list at all. The one moment an environment
+has no set is between the reconnect fetch landing and the frames queued behind it draining — the
+fetch drops every set on its way in precisely so a stale one cannot outlive its connection, and the
+re-seeding frames are behind it, never in front.
 
-- a list is fetched when a row is expanded and nothing is held for that environment;
-- a held list is **read again every 15 s**, for as long as the row stays open **and the panel is
-  visible**. A panel that comes back kicks the loop: it reads at once where the loop had exited, and
-  otherwise lets the gap it is already sitting in run out;
-- it is dropped when the row is **collapsed**, so the next expansion asks again;
-- it is dropped when that environment's own projection moves — a narrow fast path, covering the
-  boot session's liveness and a status leaving `running` and nothing else of the session set;
-- it is dropped for every environment when the fleet is re-seeded or cleared.
-
-Holding the rows between those moments is what keeps the whole-tree re-render that every frame
-fires from re-asking the controller once per expanded row. A re-read that comes back with what is
-already held fires nothing.
-
-**15 s is the bound on how long a session started or stopped elsewhere — the TUI, the bot, another
-window — can stay off an open row, and it is the only bound there is.** The extension's own session
-verbs forget the list rather than waiting it out.
+A `sessions` change re-reads no capacity and re-probes no attachment: a session set moves no pod and
+no transport.
 
 ## Which rows are collapsible
 
-A row carries a twistie **only while its environment is `running`**. Every route in the
-worker-proxied family runs one gate and answers `409 conflict` at any other status, so a twistie
-elsewhere could only ever open on a refusal.
+An environment row carries a twistie **iff it currently has sessions**, and its status is no part of
+the question. A row that is a KubeCoder environment already says sessions are the thing it could
+hold, so the missing expander is what says it holds none right now — which is why there is no
+placeholder row saying so, and no notice row of any kind.
 
-**Headless sessions are rows like any other** — the list route is unified across both kinds and the
-kind rides the hover. The tmux-only gate is on the attach button, not on the row.
+## Two rows are muted, and one of them carries no verbs
+
+- **A headless session** is a driven engine session no operator is sitting in front of, so it reads
+  as secondary: headless rows sort **below** the interactive ones as a block, each half keeping the
+  worker's own order, and their labels are muted.
+- **Every row under an environment that is not running** is *lingering* — the last set that
+  environment's worker reported, which the controller keeps on the environment's record rather than
+  clearing on shutdown (`api/controller-api.md`). Those rows are muted too and carry **no buttons at
+  all**.
+
+`SessionRow.lingering` is the second of those conditions, set from the environment's status when the
+rows are built. The two treatments are deliberately **one**: a lingering headless row is not told
+apart from a lingering interactive one, and the environment's own row above is what says why both are
+muted.
+
+The gate is the environment's **status**, not its worker's reachability. A running environment whose
+worker has gone keeps live, actionable rows, and an action that does not go through reports the
+controller's refusal as a proper notification — a quieter UI with no real loss of function.
 
 ## The row
 
 - **Icon**: the sparkle, the same one the in-pod extension gives a session's terminal panel, so one
   session reads as one thing across the two extensions. A stopped session keeps the icon and loses
-  the colour, exactly as a stopped environment row does.
+  the colour, exactly as a stopped environment row does. A **lingering** row takes the stopped tint
+  whatever its `state` reads — that state names nothing that is running now. A live headless row
+  keeps its state's tint; only its label mutes.
 - **Label**: the session's title. Beside it, as the row's `description`, the session's folder in
   the TUI's own form — relative to `/work`, absolute when outside it. The trailing slash on the
   prefix is load-bearing: it is what keeps `/workshop` from reading as a child of `/work`.
 - **Hover**: the session's title, then its name with the state's and the kind's words, then the
-  raw folder, then a coarse single-unit age. Like the environment hover it is not
+  raw folder, then a coarse single-unit age. Left **verbatim** on a lingering row: what the worker
+  last said is what a lingering row is. Like the environment hover it is not
   `supportThemeIcons`, for the same reason ([environment-rows.md](environment-rows.md)).
 - **Id**: `<envId>::<name>`. Env-ids are DNS-label-safe, so a colon cannot occur in one and no
   child id can collide with the bare env-id an environment row carries — which is what keeps the
   host's selection and expansion straight across a re-render.
-
-An expanded environment with nothing to show gets a **notice row**, not a popup: `No sessions` for
-an empty list, `Sessions unavailable` carrying the cause for a refusal. The operator opened the
-node; the answer belongs in it.
+- **`resourceUri`**: `kubecoder-session:/<envId>::<name>`, and **only on a muted row**. It is the
+  resource the decoration provider tints the label through, the sibling of the environment rows'
+  ([environment-rows.md](environment-rows.md)).
 
 ## The verbs
 
 The row carries the arrow (attach) at `inline@1` and stop at `inline@2`, so both row kinds read the
-same way left to right. The sparkle that **starts** a session is on the parent environment row, in
-its reserved slot, and is on a `running` row and no other.
+same way left to right. A lingering row carries neither: its `contextValue` is the kind marker alone,
+and every session-row menu entry is gated on one of the two verb tokens
+([row-actions.md](row-actions.md)). The sparkle that **starts** a session is on the parent environment
+row, in its reserved slot, and is on a `running` row and no other.
 
 **Stop is ungated on liveness.** The delete removes the session and its slot either way, so it is
 what clears a stopped row too. A `not-found` is silence, as the environment delete's is; every
-other refusal is relayed, including the `409` a stopped environment answers — which is what stands
-in for a re-check on that verb.
+other refusal is relayed, including the `409` a stopped environment answers.
 
 **Create** reads the launch folders first; a refused read reports and starts nothing, since both
 routes share one gate. **Zero candidates skip the picker** and start with no folder at all — that
@@ -87,7 +98,8 @@ Every row is a real path and every pick posts one. Rows render **verbatim**: the
 that same form, so nothing here re-renders or prefixes one and the no-duplicate compare is a plain
 string match within one response.
 
-Both verbs forget the environment's session list when the call lands, refused or not.
+Neither verb touches the store: the session set moves when its next frame lands, and nothing here
+anticipates it.
 
 ## The attach is a cross-extension command
 
@@ -104,8 +116,8 @@ That indirection is not a preference. The worker's own open-a-panel route is bou
 nor the controller exposes an equivalent.
 
 The desktop side's gate is the attached-window resolution ([open-transports.md](open-transports.md))
-intersected with `interactive` + `running`. The resolution settles once and never moves, so the
-press takes no second gate; what a press can report is the cross-extension call **rejecting** — a
+intersected with `interactive` + `running`, on a row that is not lingering. The resolution settles
+once and never moves, so the press takes no second gate; what a press can report is the cross-extension call **rejecting** — a
 pod carrying no such command.
 
 The in-pod side takes the session's **name and nothing else**, and resolves the folder off the

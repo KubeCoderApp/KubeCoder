@@ -32,12 +32,16 @@ declaratively, so the worker never clones (D045), and the **serve path originate
    with the drive coordinator, the project service and the sshd capability injected after.
 7. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
    ([api/notifications.md](api/notifications.md)).
-8. One shared payload-less `status-changed` closure is built and injected into the four `/status`
+8. One shared payload-less `status-changed` closure is built and injected into the five `/status`
    producers that already exist — the session registry writer, the tunnel status setters, the sshd
-   status setter and the advisory setup-status holder. The sshd capability is constructed here too
+   status setter, the advisory setup-status holder and the headless engine. It is also stored on the
+   runtime itself as `Runtime.StatusSignal`, so the localhost turn-boundary route can fire it for a
+   change no producer of its own owns ([api/notifications.md](api/notifications.md)); like `Drive`,
+   `Projects` and `Sshd` that is a public field set after construction, defaulted to a no-op by
+   `runtime.New` so no route can call nil. The sshd capability is constructed here too
    and injected onto the runtime as a public field, so `runtime.New`'s signature stays stable.
 9. `setup.BuildSteps` derives the ordered gating steps and seeds the state from their names
-   ([setup/state-machine.md](setup/state-machine.md)). The machine is the **fifth** `/status`
+   ([setup/state-machine.md](setup/state-machine.md)). The machine is the **sixth** `/status`
    producer, so the same closure is injected here rather than in step 8: `runtime.New` leaves it nil
    until the step list is known, and it must be wired before setup runs or the first transitions poke
    nothing.

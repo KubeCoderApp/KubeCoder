@@ -21,13 +21,15 @@ sequence retried.
 
 ## What a frame does
 
-`lib/fleet.ts` is the model: a map of environments keyed by env-id, and three mutations.
+`lib/fleet.ts` is the model: a map of environments keyed by env-id, a second map of their Claude Code
+session sets, and four mutations.
 
 | | |
 | --- | --- |
-| the fetch | replaces the map whole — it *is* the reconcile, so an environment it does not carry is one that left while the window was not listening |
+| the fetch | replaces the map whole — it *is* the reconcile, so an environment it does not carry is one that left while the window was not listening — and drops **every** session set, because the connection this seed belongs to re-sends all of them |
 | a `state` frame | replaces one environment whole |
-| a `gone` frame | removes one environment |
+| a `sessions` frame | replaces one environment's session set whole |
+| a `gone` frame | removes one environment, session set and all |
 
 Frames are unidentified, coalescing and never replayed, so there is no cursor to keep, nothing to
 de-duplicate and no edit to track. A re-delivered `state` frame is a no-op because it carries the
@@ -38,16 +40,19 @@ identity is what keeps selection and expansion straight across that re-render
 Rows are listed in **label order**, ties broken by env-id. Insertion order is arrival order, which
 is not an order at all — sorting is what keeps a row where the operator last saw it.
 
-Each change is announced with a discriminator (`seeded`, `cleared`, `state`, `gone`) and, where it
-concerns one environment, that env-id. The view re-renders whole either way; the discriminator and
-the id are what the *session* cache reads, because an environment's sessions are not on the stream
-([sessions.md](sessions.md)).
+Each change is announced with a discriminator (`seeded`, `cleared`, `state`, `sessions`, `gone`) and,
+where it concerns one environment, that env-id. The view re-renders whole either way; what the
+discriminator decides is which *other* readings of the fleet move with it — capacity is a function of
+which environments hold a pod and the attachment probe of which transports are up, and neither is a
+function of one environment's session set, so a `sessions` change re-reads neither
+([capacity-view.md](capacity-view.md), [sessions.md](sessions.md)).
 
 ## The parser
 
 `lib/sse.ts` is the wire format and nothing else: chunks in, complete frames out. Both the `event:`
 and `data:` fields cross the boundary, because the fleet stream is multi-kind and names each
-frame's kind in `event:` — unlike the in-pod extension's reader
+frame's kind in `event:` — `applyFrame` takes `state`, `sessions` and `gone`, and drops every other
+kind before parsing — unlike the in-pod extension's reader
 ([open-session-events.md](../../vscode-extension/docs/open-session-events.md)), which consumes
 single-kind channels and drops the field.
 

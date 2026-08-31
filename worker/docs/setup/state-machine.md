@@ -9,7 +9,7 @@ background goroutine. `/readyz` is 200 iff the run completed; `/status` reports 
 | # | Step | Present | Enabled | Body |
 | --- | --- | --- | --- | --- |
 | 1 | `github-auth` | always | always | [github-auth.md](github-auth.md) |
-| 2 | `render-claude-md` | always | always | the preamble, the hook and `settings.json` — [claude-md-template.md](claude-md-template.md), [claude-launch.md](claude-launch.md) |
+| 2 | `render-claude-md` | always | always | the preamble, both hook scripts and `settings.json` — [claude-md-template.md](claude-md-template.md), [claude-launch.md](claude-launch.md) |
 | 3 | `launch-claude` | always | always | `Sessions.RestoreAll()` — [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md) |
 | 4 | `retain-vscode-server` | iff a `codeTunnel` block exists | always | `CodeTunnel.RetainServer()` |
 | 5 | `start-tunnel` | iff a `codeTunnel` block exists | iff its `autoStart` is set | `CodeTunnel.Start()` |
@@ -35,7 +35,7 @@ intended loud signal.
 unconditionally. Whatever the tunnel does — including coming up needing a device login — is not
 observed here.
 
-Within `render-claude-md` the split matters: the preamble render, the hook script and
+Within `render-claude-md` the split matters: the preamble render, both hook scripts and
 `~/.claude/settings.json` gate the step, but `SeedLauncherConfig` returns nothing and is best-effort,
 so a `~/.claude.json` merge that declines to write (see
 [claude-json-write-discipline.md](claude-json-write-discipline.md)) cannot fail readiness.

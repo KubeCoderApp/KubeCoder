@@ -23,7 +23,7 @@ The directory is an injectable seam: `Config.ManagedClaudeMdDir`, defaulted from
 `DefaultManagedClaudeMdDir` const and overridden to a `t.TempDir()` in tests (mirroring `EnvNamePath`,
 see [../config-input.md](../config-input.md)). `setup.RenderAndInstallClaude` owns the write —
 `MkdirAll` the directory, then `CLAUDE.md` at `0644`. Only the preamble lives there;
-`~/.claude/settings.json` and the SessionStart hook stay under `~/.claude` (see
+`~/.claude/settings.json` and both generated hook scripts stay under `~/.claude` (see
 [claude-launch.md](claude-launch.md)).
 
 ## The sections it renders

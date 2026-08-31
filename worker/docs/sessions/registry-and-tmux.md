@@ -29,8 +29,9 @@ and `resumedFrom` lives only in the in-memory report holder.
 
 The row's stored **`lastActivityAt` is the fallback, not the answer.** It is seeded at create/restore
 and overwritten by the `SessionStart` hook's report, which carries the hook script's wall-clock at
-hook-fire; the hook is registered on `SessionStart` alone, so the stored value tracks a session's
-starts/resumes rather than the messages in between. The **live surfaces derive** the field instead, from
+hook-fire; that hook is the only one that writes a report — the turn-boundary hooks beside it fold
+nothing ([../setup/claude-launch.md](../setup/claude-launch.md)) — so the stored value tracks a
+session's starts/resumes rather than the messages in between. The **live surfaces derive** the field instead, from
 the **message records** in the session's transcript (`session.DeriveLastActivity`, keyed by the row's
 session id + absolute cwd per D041), and fall back to this stored value only when no last-message
 instant is resolvable: an id the hook has not reported yet (the normal state on the optimistic create

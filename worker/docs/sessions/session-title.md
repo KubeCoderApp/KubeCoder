@@ -55,8 +55,11 @@ list) both derive it through the manager's one enrich step; `Status` derives it 
 after `statusTarget` returns and releases the lock; and the headless engine derives it on every
 boundary that hands out a `SessionView` or a `StatusSnapshot` (`ListViews`, `Create`, and every
 `GetSession` return). All three manager paths call the same `TitleDeriver` off the same lock, so
-they can never disagree. The controller proxies ③, so the bot and the MCP adapter see the same
-label `kc` shows in-pod. A headless session's title comes from the same derivation, keyed by the
+they can never disagree. `/status` carries the same `List` merge, so the label a controller learns
+from a poke is that one too ([../api/surface-3.md](../api/surface-3.md#get-status-carries-the-session-set));
+a turn boundary pokes precisely so a moved title is pushed rather than waited for
+([../api/notifications.md](../api/notifications.md)). The controller proxies ③, so the bot and the MCP
+adapter see the same label `kc` shows in-pod. A headless session's title comes from the same derivation, keyed by the
 captured Claude sessionId — transcript-driven and kind-agnostic.
 
 ## The lock rule (WK-08)

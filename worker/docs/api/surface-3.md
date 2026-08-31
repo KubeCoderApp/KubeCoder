@@ -23,12 +23,12 @@ the same fixture. Add a route there, not only here.
 | --- | --- | --- |
 | `GET /healthz` | none | liveness |
 | `GET /readyz` | none | the load-bearing ready signal — 503 until setup completes |
-| `GET /status` | bearer | the full `WorkerStatus` snapshot (phase + capabilities + setup), plus `setupFinal` — whether that `setup` block is the advisory sequence's last one |
+| `GET /status` | bearer | the full `WorkerStatus` snapshot (phase + capabilities + setup + the env's whole session set), plus `setupFinal` — whether that `setup` block is the advisory sequence's last one |
 | `GET\|POST\|POST /capabilities/code-tunnel[/start\|/stop]` | bearer | tunnel status / start / stop |
 | `GET /capabilities/sshd` | bearer | the sshd capability's `SshdStatus` |
 | `PUT /capabilities/sshd/host-identity` | bearer | the controller's host key + certificate push → 204 |
 | `POST /sessions` | bearer | start an interactive session at an optional `cwd` |
-| `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) |
+| `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) — the same set `/status` carries |
 | `GET /sessions/{name}` | bearer | the **unified** status snapshot (either kind); optional wake-on-idle `waitMs` |
 | `DELETE /sessions/{name}` | bearer | the **unified** end (kind-aware: headless teardown or tmux stop); idempotent 204 |
 | `POST /sessions/headless` | bearer | create a headless session → 200 status snapshot |
@@ -57,7 +57,8 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
   contract.
 - **An empty list drops its key.** Collections default rather than being required, so the generated
   projection tags them `omitempty` ([contracts.md](../contracts.md)) and a zero-length list is not
-  serialized at all — `GET /sessions` with no session of either kind answers a bare `{}`. A
+  serialized at all — `GET /sessions` with no session of either kind answers a bare `{}`, and
+  `/status` sends no `sessions` key at all under the same rule. A
   surface-③ consumer reads an absent list key as the empty list: **never** `null`, never `[]`.
   `{"sessions": []}` is what surface ① carries, because the controller re-serializes the proxied
   read through models that never drop an unset field (D083).
@@ -87,12 +88,27 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
   the same way. Success is **204**. `certificate: null` is meaningful — it means "no certificate in
   play" — so an empty string is a rejection, not an omission.
 
+## `GET /status` carries the session set
+
+`/status` answers with the env's **whole** session set beside the capability blocks: both kinds, from
+the same `Coordinator.List` merge `GET /sessions` serves and in **that** route's by-name order, never
+the localhost list's recency order. So one controller pull answers "what sessions exist, with title
+and mode" and no second call is owed — which is what lets the fleet stream carry the set without a
+round trip per poke ([notifications.md](notifications.md)).
+
+Nothing is stored: the set is derived per pull, each half snapshotted under its own producer's lock
+and the title / last-activity enrichment run off both (WK-08,
+[../sessions/session-title.md](../sessions/session-title.md)). It is **distinct from
+`claudeCode.sessionState`**, which stays the boot `claude` session's own liveness and says nothing
+about the rest ([../capabilities/claude-code.md](../capabilities/claude-code.md)).
+
 ## The headless session drive
 
 The worker exposes **one drive primitive** for the [headless engine](../sessions/headless-engine.md)
 that serves two consumers (the MCP toolset and the `kc session` CLI) — not one toolset mirrored. Both
 this token-protected ③ surface and the unauthenticated [localhost sub-path](localhost-subpath.md)
-mount the **same** handlers over the one cross-kind Drive coordinator (`internal/drive`): the
+mount the **same** handlers over the one cross-kind Drive coordinator (`internal/drive`) — and
+`/status` is that merge's third reader, off the same coordinator rather than a route of its own: the
 headless-only ops carry `headless` in the path; **status / end / list are unified across both kinds**
 on the kind-agnostic path. A name lives in exactly one kind (the single
 [cross-kind name authority](../sessions/registry-and-tmux.md)), so every `{name}` op dispatches by

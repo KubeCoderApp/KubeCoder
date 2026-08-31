@@ -1,9 +1,11 @@
 # The localhost sub-path
 
 A second listener, bound to `127.0.0.1:44556` only, serves an **unauthenticated** sub-path for in-pod
-callers (D071) — the session routes and the VS Code viewer claims. It is
+callers (D071) — the session routes, the VS Code viewer claims and the two pokes Claude's own hooks
+make. It is
 the deliberate, localhost-scoped exception to the API boundary: same-
-pod callers (the connect CLI and the VS Code extension) shouldn't need the per-env control token, and
+pod callers (the connect CLI, the VS Code extension and the hook scripts the worker generates)
+shouldn't need the per-env control token, and
 binding to loopback keeps that token boundary intact for every **off-pod** caller — while deliberately
 trusting every co-pod container
 (the [pod-internal trust model](../../../docs/platform/pod-internal-trust.md)).
@@ -77,6 +79,15 @@ no second registry/tmux implementation.
   is `204 No Content`. Mounted **only** here, so a pod-IP request for this path against the surface-③
   mux is 404 (off-pod exclusion, not co-pod isolation). It is a literal segment distinct from `GET /local/sessions/{name}`;
   the methods differ.
+- <a id="turn-boundary-poke"></a>`POST /local/sessions/activity` — the Claude **turn-boundary
+  hooks'** poke: a turn of an interactive session has started or resolved, so its derived `title` and
+  `lastActivityAt` may have moved (see [../setup/claude-launch.md](../setup/claude-launch.md)). The
+  request carries **no body** and folds **nothing** — both values a turn moves are re-derived on every
+  `/status` read — so all it has to say is that a boundary happened: it fires the shared
+  `status-changed` freshness signal held on the runtime and answers `204 No Content`
+  ([notifications.md](notifications.md)). Mounted **only** here, on the same literal-segment
+  precedence as the started-session report, so the surface-③ mux answers `404`. Headless sessions do
+  not use it: the engine signals from the turn boundaries it already holds in-process.
 - `POST /local/sessions/{name}/open` — ask the extension to **open an existing session** by name,
   **signal-only** (it creates no session, D103). The **name stays in the path**; the body is the
   worker-local `OpenRequest`, carrying only the optional **`windowId`** and **`launchId`** on exactly

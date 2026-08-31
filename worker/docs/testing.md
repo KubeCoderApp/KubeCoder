@@ -151,7 +151,8 @@ What stays faked is what sits *above* those binaries, or outside the pod:
 Three golden families, all refreshed with `-update` and **never** hand-edited:
 
 - the rendered `CLAUDE.md` ([setup/claude-md-template.md](setup/claude-md-template.md));
-- the SessionStart hook script;
+- both generated Claude Code hook scripts — the SessionStart reporter and the turn-boundary
+  signaller;
 - the generated `kc` CLI reference, where the golden is the *manual* itself and the `-update` command
   **is** the generator the CI drift gate runs
   ([binary-modes.md](binary-modes.md#the-generated-cli-reference)).
@@ -190,7 +191,8 @@ the redirection rather than assuming it.
 **Wiring is covered only by a test that leaves the wiring alone.** A constructor that field-injects
 its collaborators hands every factory a seam to override, and an overridden seam says nothing about
 what the constructor put there: `session.NewManager` fills in `kill`, `now`, `titler`, `statusSignal`,
-`openSignaler` and the create path's `dispatchWatch`, and the package's shared factories pin `now`
+`openSignaler` and the create path's `dispatchWatch`, and `headless.NewEngine` and `runtime.New` each
+default a `statusSignal` / `StatusSignal` no-op the same way, and the package's shared factories pin `now`
 and swap `kill` for a recorder. On a suite built from those factories alone, replacing
 `kill: killTmuxSession` with a no-op ships a `Stop` that kills no tmux session and goes green — the
 mutation that names the class. So each of those defaults has a test that builds through
