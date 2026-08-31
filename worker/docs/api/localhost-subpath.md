@@ -116,7 +116,7 @@ no second registry/tmux implementation.
 - `GET /local/sessions/cwds` — the **launch-cwd candidate list** (the folders carrying a tracked
   `CLAUDE.md` across every git repo the env can see), the **same** list as surface-③
   `GET /sessions/cwds` from the same discoverer (D104), carrying the env's **configured launch
-  folder** (`configuredCwd`, the cwd a body-less start launches in, in that same `/work`-relative
+  folder** (`configuredCwd`, the cwd a body-less start resolves to, in that same `/work`-relative
   form) beside them. An empty discovery drops the `cwds` key exactly as `sessions` does above — read
   its absence as the empty list — but the body is never a bare **`{}`**: `configuredCwd` carries no
   `omitempty` and is always present.

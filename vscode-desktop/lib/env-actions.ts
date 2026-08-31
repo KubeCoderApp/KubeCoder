@@ -66,9 +66,10 @@ export interface OpenActions {
 // every environment in a snapshot and a pair appears and disappears fleet-wide — and iff its
 // setting is on. Its absence is silent: no disabled ghost button, no explanatory row.
 //
-// `running` is the whole of the status gate, the footing create-session and the Samba folder are
-// already on: every other status is a row with no reachable pod, so there is nothing for either
-// transport to reach into.
+// `running` is the whole of the status gate — the footing create-session and the Samba folder are
+// already on. It is not a claim that every other status is a row without a pod: an environment
+// that errored may still have one up, which is exactly what Kill exists for above. It is that
+// `running` is the only status this extension offers to open a window on.
 //
 // The WHOLE pair comes off where this window is already attached to this environment over that
 // same transport: the arrow opens the folder the window already holds, and the new-window button

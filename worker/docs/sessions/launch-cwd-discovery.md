@@ -93,10 +93,12 @@ its caller still owns.
 ## The environment's configured folder
 
 Beside the candidates the response carries the env's **configured launch folder**: the cwd a
-body-less `POST /sessions` actually launches in — `config.LaunchCwd()`, the env's `cwd` (the per-env
+body-less `POST /sessions` resolves to — `config.LaunchCwd()`, the env's `cwd` (the per-env
 ConfigMap's, which the worker only reads) put through the single launch-cwd rule (D091) — rendered
 through the **same** `/work`-relative display rule the candidates come in (D087). It is snapshotted
-at construction, like the repo-dir list.
+at construction, like the repo-dir list. It is the *resolved* cwd, not a promise about the directory
+a session lands in: a resolved dir that no longer exists still degrades to the work root at launch
+time on the tmux path ([../cwd-resolution.md](../cwd-resolution.md)).
 
 It is **not necessarily one of the candidates**: the folder may carry no tracked `CLAUDE.md`, or sit
 outside every scanned root. The discoverer neither adds it to the candidate list nor filters the list

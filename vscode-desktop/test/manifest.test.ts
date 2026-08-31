@@ -800,8 +800,9 @@ test('the manifest matches the open pairs the deployment and the settings allow'
 });
 
 // The 2026-08-31 ruling on R3, matched by the host: both pairs are `running`-only, whatever the
-// deployment composes. Every other status is a row with no reachable pod, and the two buttons
-// beside the pairs — create-session and the Samba folder — are on that footing already.
+// deployment composes — the footing the two buttons beside them, create-session and the Samba
+// folder, are already on. Not that every other status is a row without a pod (an errored
+// environment may still hold one): `running` is simply the only status the pairs are offered on.
 test('the manifest matches no open button on a row that is not running', () => {
   const composed = (status: EnvStatus): Environment => ({
     ...environment({ status }),
@@ -845,14 +846,15 @@ test('a row with no share is matched by every clause but the Samba one', () => {
 });
 
 // The `\b` boundaries, matched rather than read: a clause that lost them would take `start` out of
-// a row carrying only `restart`, which is the value every `running` row now really carries. So the
-// two clauses have to tell themselves apart on a token a row emits, not on a synthetic one.
+// a row carrying `restart`, which every `running` row now does. The values below are pared down to
+// the one token each probe is about — the boundaries are what is under test, not a row's shape.
 test('no clause matches a token inside a longer word', () => {
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' restart'), [
     RESTART_ENVIRONMENT_COMMAND_ID,
   ]);
-  // The open tokens are camelCase pairs sharing a prefix, so each has to match itself alone: a
-  // row offering only the new-window half must not draw the arrow.
+  // The open tokens are camelCase pairs sharing a prefix, so each clause has to match its own
+  // token alone: `sshNew` must not draw the arrow `sshHere` does. Since P3 no row emits one half
+  // without the other, so these two values are probes rather than row shapes.
   assert.deepStrictEqual(
     buttonsOn(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT + ' ' + SSH_OPEN_NEW_TOKEN),
     [OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID]

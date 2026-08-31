@@ -221,10 +221,10 @@ test('transport liveness gates nothing', () => {
   ]);
 });
 
-// The 2026-08-31 ruling on R3: both pairs are offered on `running` and on nothing else — every
-// other status is a row with no reachable pod, so neither transport has anything to reach. The
-// same footing create-session and the Samba folder are already on. Every status is written out,
-// so a pair that came back on one of them reddens here.
+// The 2026-08-31 ruling on R3: both pairs are offered on `running` and on nothing else — the same
+// footing create-session and the Samba folder are already on. The gate is that ruling, not a claim
+// that every other status is a row without a pod: an errored environment may still hold one. Every
+// status is written out, so a pair that came back on one of them reddens here.
 test('both pairs are offered on running and on no other status', () => {
   const both = composing({ sshd: true, codeTunnel: true });
   const elsewhere: EnvStatus[] = [
