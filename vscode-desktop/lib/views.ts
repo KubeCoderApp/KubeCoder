@@ -101,14 +101,13 @@ export const RESET_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'resetEnvironment';
 export const DELETE_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'deleteEnvironment';
 export const RENAME_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'renameEnvironment';
 
-// The environment view holds TWO kinds of row — an environment, and the session or notice rows an
-// expanded environment carries — and a menu entry that named the view alone would put an
-// environment's buttons on its children too. The kind marker leading a row's `contextValue` is
-// what tells them apart; the tokens after it on an environment row say which verbs that row
-// offers (lib/env-actions.ts).
+// The environment view holds TWO kinds of row — an environment, and the session rows an expanded
+// environment carries — and a menu entry that named the view alone would put an environment's
+// buttons on its children too. The kind marker leading a row's `contextValue` is what tells them
+// apart; the tokens after it on an environment row say which verbs that row offers
+// (lib/env-actions.ts).
 export const ENVIRONMENT_ROW_CONTEXT = 'kubecoderEnvironment';
 export const SESSION_ROW_CONTEXT = 'kubecoderSession';
-export const NOTICE_ROW_CONTEXT = 'kubecoderNotice';
 
 // The `when` clause a row menu entry carries: this view, this row KIND, and — for a verb the row
 // offers conditionally — that verb's token. Tokens are word characters, so the `\b` boundaries
@@ -125,8 +124,7 @@ export function environmentRowWhen(token?: string): string {
 }
 
 // The same, for the session rows an expanded environment carries. Their kind marker is what keeps
-// an environment's buttons off them and theirs off it; a notice row takes no clause at all, so it
-// can carry no verb by construction.
+// an environment's buttons off them and theirs off it.
 export function sessionRowWhen(token?: string): string {
   return rowWhen(SESSION_ROW_CONTEXT, token);
 }

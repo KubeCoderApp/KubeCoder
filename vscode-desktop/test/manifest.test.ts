@@ -19,7 +19,6 @@ import {
   ENVIRONMENT_ROW_CONTEXT,
   IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
-  NOTICE_ROW_CONTEXT,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
@@ -531,9 +530,9 @@ test('an environment row carries the lifecycle slot inline and the rest in the o
   ]);
 });
 
-// The environment view holds three kinds of row, and a menu entry that named the view alone would
-// put an environment's buttons on the session rows under it and both on the notice. Every entry
-// names the row KIND too, which is what the `viewItem` half of each clause is.
+// The environment view holds two kinds of row, and a menu entry that named the view alone would
+// put an environment's buttons on the session rows under it. Every entry names the row KIND too,
+// which is what the `viewItem` half of each clause is.
 test('every row menu entry is scoped to the view and to a row kind', () => {
   for (const entry of manifest.contributes.menus['view/item/context']) {
     assert.ok(
@@ -922,9 +921,9 @@ test('the manifest matches the session buttons the attach gate allows', () => {
   }
 });
 
-// The three row kinds, kept apart by their markers, and the other view. An environment's buttons
-// may reach neither the session rows under it nor the notice one; a session's may not reach the
-// environment; and none of them belongs to the capacity panel.
+// The two row kinds, kept apart by their markers, and the other view. An environment's buttons
+// may not reach the session rows under it, a session's may not reach the environment, and neither
+// belongs to the capacity panel.
 test('no button reaches another row kind or the capacity view', () => {
   const environmentRow = environmentContextValue(environment(), OPEN_ON);
   const sessionRow = sessionContextValue(session(), true);
@@ -935,7 +934,6 @@ test('no button reaches another row kind or the capacity view', () => {
   for (const command of buttonsOn(ENVIRONMENTS_VIEW_ID, sessionRow)) {
     assert.ok(SESSION_VERBS.includes(command), command + ' reaches a session row');
   }
-  assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, NOTICE_ROW_CONTEXT), []);
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, SESSION_ROW_CONTEXT), []);
   assert.deepStrictEqual(buttonsOn(CAPACITY_VIEW_ID, environmentRow), []);
   assert.deepStrictEqual(buttonsOn(CAPACITY_VIEW_ID, sessionRow), []);

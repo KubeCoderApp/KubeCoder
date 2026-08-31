@@ -12,7 +12,6 @@ import {
   listEnvironments,
   listRecentRepos,
   listSessionCwds,
-  listSessions,
   readCapacity,
   readControllerConfig,
   readControllerOrigin,
@@ -192,25 +191,6 @@ test('the fleet read is a GET carrying the credential as a bearer', async () => 
   }
 });
 
-// One env's sessions, by the env-id in the path. Env-ids are DNS-label-safe (D027), so the id
-// goes in as it stands and reaches the controller as itself.
-test('the session list is a GET under the environment it belongs to', async () => {
-  const seen: SeenRequest = {};
-  const sessions = { sessions: [] };
-  const server = await scriptedServer(200, sessions, seen);
-  try {
-    const outcome = await listSessions(configFor(server.port), 'pvginkel-kubecoder-90d8b7');
-
-    assert.strictEqual(outcome.outcome, 'ok');
-    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, sessions);
-    assert.strictEqual(seen.method, 'GET');
-    assert.strictEqual(seen.url, '/environments/pvginkel-kubecoder-90d8b7/sessions');
-    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
-  } finally {
-    await server.close();
-  }
-});
-
 // The launch-cwd candidates the create-session picker is built from (D104).
 test('the launch-cwd read is a GET on the environment candidates', async () => {
   const seen: SeenRequest = {};
@@ -298,7 +278,8 @@ test('a session stop is a DELETE whose empty 204 is the answer', async () => {
 });
 
 // Everything that is not a 2xx decodes as any other route's answer does, so a caller reads the
-// stop's refusal off the same slug it reads every other one off.
+// stop's refusal off the same slug it reads every other one off — the `409 conflict` the env gate
+// answers for a non-running env included, which is the whole worker-proxied family's refusal.
 test('a refused session stop carries the controller problem document', async () => {
   const seen: SeenRequest = {};
   const problem: Problem = {
@@ -398,26 +379,6 @@ test('a create the admission gate blocks is a problem carrying its own document'
       failureCause(outcome),
       'Admission blocked — srvk8s4 has reached its configured maxEnvironments'
     );
-  } finally {
-    await server.close();
-  }
-});
-
-// The env gate the whole worker-proxied family runs answers `409 conflict` for an env that is not
-// running. It is a problem document like any other and reaches the caller by its slug.
-test('a session list refused by the env gate is a problem, not a failure', async () => {
-  const problem: Problem = {
-    type: 'conflict',
-    title: 'Conflict',
-    status: 409,
-    detail: 'the environment is not running',
-  };
-  const server = await scriptedServer(409, problem, {});
-  try {
-    const outcome = await listSessions(configFor(server.port), 'env-a');
-
-    assert.strictEqual(outcome.outcome, 'problem');
-    assert.strictEqual(outcome.outcome === 'problem' && outcome.type, 'conflict');
   } finally {
     await server.close();
   }

@@ -1,25 +1,32 @@
 // The fleet this window holds, and what a stream frame does to it.
 //
 // The store is the environment view's whole model: the client's own `GET /environments` seeds it
-// and the stream's frames move it (R6). A `state` frame is a WHOLE replacement for one env and a
-// `gone` frame is a removal — frames are unidentified, coalescing and never replayed, so there is
-// no cursor to keep, nothing to de-duplicate and no edit to track. Every mutation re-renders the
-// view from what the store holds.
+// and the stream's frames move it (R6). A `state` frame is a WHOLE replacement for one env, a
+// `sessions` frame a whole replacement for that env's Claude Code session set, and a `gone` frame
+// removes both — frames are unidentified, coalescing and never replayed, so there is no cursor to
+// keep, nothing to de-duplicate and no edit to track. Every mutation re-renders the view from what
+// the store holds.
+//
+// Nothing fetches a session set: the controller sends one `sessions` frame per environment on
+// connect, empty sets included, so what an env is holding is known from the moment its row is
+// drawn (api/controller-api.md).
 //
 // `vscode`-free, like everything else under lib/: the store signals a change through the callback
 // its owner hands it, so it runs under `node --test` with no host.
 
-import type { Environment } from '../contracts/contracts';
+import type { Environment, EnvironmentSessions, SessionView } from '../contracts/contracts';
 import type { SseFrame } from './sse';
 
 // What moved, handed to the store's owner with every change. The environment view re-renders
-// whole either way, but an env's sessions are NOT on the stream (sessions.ts): the id is the
-// only signal the window gets that one env's session list may have moved, and `cleared` is the
-// one change that must not send the window back to the controller — it is the credential going.
+// whole whichever it is; what the kind decides is which OTHER readings of the fleet moved with it
+// — capacity is a function of which environments hold a pod and the attachment probe of which
+// transports are up, and neither is a function of one env's session set. `cleared` is the one
+// change that must not send the window back to the controller — it is the credential going.
 export type FleetChange =
   | { kind: 'seeded' }
   | { kind: 'cleared' }
   | { kind: 'state'; envId: string }
+  | { kind: 'sessions'; envId: string }
   | { kind: 'gone'; envId: string };
 
 // The row's label: the env's name when it is set, else its env-id — the fleet-wide rule of
@@ -43,13 +50,19 @@ function compareEnvironments(left: Environment, right: Environment): number {
 
 export class FleetStore {
   private readonly environments = new Map<string, Environment>();
+  // One env's sessions, as its last `sessions` frame carried them. An env with no entry is one no
+  // frame has arrived for yet, which — the connect seed being one frame per env — is a state the
+  // tree sees only between the fetch landing and the frames queued behind it draining (stream.ts).
+  private readonly sessionSets = new Map<string, SessionView[]>();
 
   constructor(private readonly onChange: (change: FleetChange) => void) {}
 
   // The client's own fetch, adopted whole: it is the reconcile, so an env it does not carry is
-  // one that left while this window was not listening.
+  // one that left while this window was not listening. The session sets go with it — the
+  // connection this seed belongs to re-sends every one of them.
   seed(items: Environment[]): void {
     this.environments.clear();
+    this.sessionSets.clear();
     for (const environment of items) {
       this.environments.set(environment.envId, environment);
     }
@@ -61,8 +74,17 @@ export class FleetStore {
     this.onChange({ kind: 'state', envId: environment.envId });
   }
 
+  // One env's session set, whole. Every env the controller knows carries one, an env with no
+  // sessions included, so an absent entry says no frame has arrived rather than no sessions.
+  applySessions(envId: string, sessions: SessionView[]): void {
+    this.sessionSets.set(envId, sessions);
+    this.onChange({ kind: 'sessions', envId });
+  }
+
   applyGone(envId: string): void {
     this.environments.delete(envId);
+    // An env's `gone` frame is the last word on its set too: nothing further arrives for it.
+    this.sessionSets.delete(envId);
     this.onChange({ kind: 'gone', envId });
   }
 
@@ -72,6 +94,7 @@ export class FleetStore {
   // gone or refused.
   clear(): void {
     this.environments.clear();
+    this.sessionSets.clear();
     this.onChange({ kind: 'cleared' });
   }
 
@@ -81,6 +104,11 @@ export class FleetStore {
 
   environment(envId: string): Environment | undefined {
     return this.environments.get(envId);
+  }
+
+  // What one env's session rows are built from, and what decides whether its row opens at all.
+  sessions(envId: string): SessionView[] {
+    return this.sessionSets.get(envId) || [];
   }
 }
 
@@ -94,11 +122,12 @@ function readEnvId(parsed: unknown): string | undefined {
   return typeof envId === 'string' && envId !== '' ? envId : undefined;
 }
 
-// applyFrame folds one frame into the store, and is where the fleet stream's four kinds are
+// applyFrame folds one frame into the store, and is where the fleet stream's five kinds are
 // decided between:
 //
 //   state        this env's projection, whole — replaces what the store holds for it
-//   gone         the env left — removed
+//   sessions     this env's session set, whole — replaces what the store holds for it
+//   gone         the env left — removed, session set and all
 //   notification DROPPED. v1 raises nothing on a state change or an agent message (R31): three
 //                open windows would raise it three times, and Telegram is where notifications
 //                still land.
@@ -111,7 +140,7 @@ function readEnvId(parsed: unknown): string | undefined {
 // emit has ever seen one. Nothing else in the ladder echoes a payload either: a garbled frame is
 // reported by kind alone.
 export function applyFrame(store: FleetStore, frame: SseFrame): void {
-  if (frame.event !== 'state' && frame.event !== 'gone') {
+  if (frame.event !== 'state' && frame.event !== 'gone' && frame.event !== 'sessions') {
     return;
   }
   let parsed: unknown;
@@ -128,6 +157,11 @@ export function applyFrame(store: FleetStore, frame: SseFrame): void {
   }
   if (frame.event === 'state') {
     store.applyState(parsed as Environment);
+    return;
+  }
+  if (frame.event === 'sessions') {
+    // `sessions` is optional on the wire: an env holding none carries the key not at all.
+    store.applySessions(envId, (parsed as EnvironmentSessions).sessions || []);
     return;
   }
   store.applyGone(envId);

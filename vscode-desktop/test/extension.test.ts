@@ -23,7 +23,6 @@ import {
   ENVIRONMENT_ROW_CONTEXT,
   IN_POD_OPEN_SESSION_PANEL_COMMAND_ID,
   KILL_ENVIRONMENT_COMMAND_ID,
-  NOTICE_ROW_CONTEXT,
   OPEN_ENVIRONMENT_FILES_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_COMMAND_ID,
   OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
@@ -647,6 +646,32 @@ async function childItems(harness: Harness, node: unknown): Promise<FakeTreeItem
   return rendered as unknown as FakeTreeItem[];
 }
 
+// The session set as the stream pushes it. Nothing fetches a list — the controller sends one
+// `sessions` frame per environment on connect and one more whenever a set moves — so a test that
+// wants rows under an environment is a test that pushes the frame carrying them.
+async function pushSessions(
+  harness: Harness,
+  envId: string,
+  sessions: unknown[]
+): Promise<void> {
+  harness.controller.stream.push('sessions', { envId, sessions });
+  await waitFor(
+    () => heldChildren(harness, envId).length === sessions.length,
+    'the pushed session set to reach the rows of ' + envId
+  );
+}
+
+// One environment's children as the tree holds them right now. `getChildren` answers off the
+// store, so this is synchronous and can be polled.
+function heldChildren(harness: Harness, envId: string): unknown[] {
+  const found = rows(harness).find((row) => (row as Environment).envId === envId);
+  if (found === undefined) {
+    return [];
+  }
+  const children = provider(harness).getChildren(found);
+  return Array.isArray(children) ? children : [];
+}
+
 // How many times the window has asked for one path.
 function asked(harness: Harness, url: string): number {
   return harness.controller.requests.filter((seen) => seen.url === url).length;
@@ -1018,10 +1043,10 @@ test('an environment opens on its sessions', async () => {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
     controller: { status: 200, body: RUNNING },
-    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
   });
   try {
     await rowsSettle(harness, 1);
+    await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
     const children = await childItems(harness, environmentRow(harness, 'env-a'));
 
     assert.deepStrictEqual(
@@ -1058,10 +1083,10 @@ test('a session hover is markdown and is not icon-bearing', async () => {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
     controller: { status: 200, body: RUNNING },
-    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
   });
   try {
     await rowsSettle(harness, 1);
+    await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
     const [first] = await childItems(harness, environmentRow(harness, 'env-a'));
     const tooltip = markdownTooltip(first);
 
@@ -1073,10 +1098,13 @@ test('a session hover is markdown and is not icon-bearing', async () => {
   }
 });
 
-// The session routes sit behind the worker-proxied family's shared gate, which answers
-// `409 conflict` for an env at any status but `running`: a twistie on a stopped env could only
-// ever open on that refusal, so it does not carry one.
-test('only a running environment opens', async () => {
+// R4: the twistie says there is something under this row. A row that IS a KubeCoder environment
+// already says sessions are what it could hold, so the expander is drawn only where a set is
+// actually held, and its absence is what says there are none — which is why no "No sessions" row
+// stands in for one. The status gate stays beside it: every route in the worker-proxied family
+// answers `409 conflict` for an env that is not running, so a twistie on a stopped one could only
+// ever open on that refusal.
+test('an environment opens on its sessions, and only while it holds some', async () => {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
     controller: {
@@ -1093,150 +1121,86 @@ test('only a running environment opens', async () => {
   try {
     await rowsSettle(harness, 3);
 
+    // Every env is seeded with a frame on connect, the empty ones included: nothing opens yet.
+    for (const envId of ['env-a', 'env-b', 'env-c']) {
+      await pushSessions(harness, envId, []);
+    }
+    assert.deepStrictEqual(
+      (await items(harness)).map((item) => item.collapsibleState),
+      [0, 0, 0]
+    );
+
+    // A set arriving is what draws the twistie, and only on the running env.
+    await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
+    await pushSessions(harness, 'env-b', TWO_SESSIONS.sessions);
     assert.deepStrictEqual(
       (await items(harness)).map((item) => item.collapsibleState),
       [1, 0, 0]
+    );
+
+    // The frame is whole-set, so a set that empties elsewhere takes the twistie away again.
+    await pushSessions(harness, 'env-a', []);
+    assert.deepStrictEqual(
+      (await items(harness)).map((item) => item.collapsibleState),
+      [0, 0, 0]
     );
   } finally {
     await harness.close();
   }
 });
 
-// An expanded list is held: the host re-reads an open node's children on every one of the
-// re-renders a moving fleet fires, and the controller must not see one call per fold.
-test('an open environment is not re-read on every frame', async () => {
+// A set that moves anywhere — the `kc` TUI, the bot, another window — reaches an open row when
+// its frame lands, in place and with no press. That is the whole of the refresh policy.
+test('a pushed session set moves an open row in place', async () => {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
     controller: { status: 200, body: RUNNING },
-    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
   });
   try {
     await rowsSettle(harness, 1);
-    await childrenOf(harness, environmentRow(harness, 'env-a'));
-    assert.strictEqual(asked(harness, SESSIONS_PATH), 1);
+    await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
+    await pushSessions(harness, 'env-a', [TWO_SESSIONS.sessions[1]]);
 
-    harness.controller.stream.push('state', snapshot('env-b', { name: 'bravo' }));
-    await rowsSettle(harness, 2);
-    await childrenOf(harness, environmentRow(harness, 'env-a'));
+    const children = await childItems(harness, environmentRow(harness, 'env-a'));
+    assert.deepStrictEqual(
+      children.map((item) => item.label),
+      ['Porting the title algorithm']
+    );
 
-    assert.strictEqual(asked(harness, SESSIONS_PATH), 1);
-  } finally {
-    await harness.close();
-  }
-});
-
-// The env's own projection moving drops its list: what the projection carries of the session set
-// is the boot `claude` session's tmux liveness, plus a status that may have left `running`. It is
-// a NARROW signal — nothing else of the set rides it — so it is one trigger among several rather
-// than the policy, which lib/sessions.ts states whole.
-test('an environment whose state moves is read again', async () => {
-  const harness = await startHarness({
-    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
-    controller: { status: 200, body: RUNNING },
-    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
-  });
-  try {
-    await rowsSettle(harness, 1);
-    await childrenOf(harness, environmentRow(harness, 'env-a'));
-
-    harness.controller.routes.set(SESSIONS_PATH, { status: 200, body: { sessions: [] } });
+    // The env's own projection carries nothing of the set (the `state` frame stays as quiet as it
+    // was), and a state frame therefore leaves the rows exactly as they stand.
     harness.controller.stream.push(
       'state',
       snapshot('env-a', { name: 'renamed', status: 'running' })
     );
     await labelsSettle(harness, ['renamed']);
-    const children = await childItems(harness, environmentRow(harness, 'env-a'));
-
-    assert.strictEqual(asked(harness, SESSIONS_PATH), 2);
-    assert.deepStrictEqual(
-      children.map((item) => item.label),
-      ['No sessions']
-    );
+    assert.strictEqual(heldChildren(harness, 'env-a').length, 1);
   } finally {
     await harness.close();
   }
 });
 
-// Collapsing a row drops its list, so opening one is the read.
-test('a collapsed environment is read again when it is opened', async () => {
+// The 15 s revalidation and the per-environment list fetch behind it are gone with the policy that
+// needed them: the window asks the controller for a session list not once — not to open a row, not
+// on a fold, and not on a re-render.
+test('the window asks the controller for no session list at all', async () => {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
     controller: { status: 200, body: RUNNING },
-    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
   });
   try {
     await rowsSettle(harness, 1);
-    const row = environmentRow(harness, 'env-a');
-    await childrenOf(harness, row);
+    await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
+    await childItems(harness, environmentRow(harness, 'env-a'));
 
-    harness.host.treeViews[0].collapse(row);
-    await childrenOf(harness, environmentRow(harness, 'env-a'));
-
-    assert.strictEqual(asked(harness, SESSIONS_PATH), 2);
-  } finally {
-    await harness.close();
-  }
-});
-
-// Nothing is revalidated while the panel is hidden, so what an open row holds when the operator
-// comes back to it is as old as the moment they left: the panel becoming visible is a read. No
-// frame corrects that list on its own — a session started or stopped anywhere else moves the env
-// projection not at all — and there is no button to press instead (R11).
-test('an open environment is read again when the panel becomes visible', async () => {
-  const harness = await startHarness({
-    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
-    controller: { status: 200, body: RUNNING },
-    routes: { [SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS } },
-  });
-  try {
-    await rowsSettle(harness, 1);
-    await childrenOf(harness, environmentRow(harness, 'env-a'));
-    assert.strictEqual(asked(harness, SESSIONS_PATH), 1);
-
-    harness.controller.routes.set(SESSIONS_PATH, {
-      status: 200,
-      body: { sessions: [TWO_SESSIONS.sessions[0]] },
-    });
-    harness.host.treeViews[0].setVisible(true);
-    await waitFor(() => asked(harness, SESSIONS_PATH) === 2, 'the open list to be read again');
-
-    const children = await childItems(harness, environmentRow(harness, 'env-a'));
-    assert.deepStrictEqual(
-      children.map((item) => item.label),
-      ['Reviewing the deploy chart']
+    harness.controller.stream.push(
+      'state',
+      snapshot('env-a', { name: 'renamed', status: 'running' })
     );
-  } finally {
-    await harness.close();
-  }
-});
+    await labelsSettle(harness, ['renamed']);
+    await childItems(harness, environmentRow(harness, 'env-a'));
 
-// A list that could not be read is a row under the environment, not a popup: the operator opened
-// this node, so the answer belongs in it.
-test('a refused session list is a row under the environment', async () => {
-  const harness = await startHarness({
-    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
-    controller: { status: 200, body: RUNNING },
-    routes: {
-      [SESSIONS_PATH]: {
-        status: 502,
-        body: {
-          type: 'worker-unreachable',
-          title: 'Worker unreachable',
-          status: 502,
-        },
-      },
-    },
-  });
-  try {
-    await rowsSettle(harness, 1);
-    const children = await childItems(harness, environmentRow(harness, 'env-a'));
-
-    assert.deepStrictEqual(
-      children.map((item) => item.label),
-      ['Sessions unavailable']
-    );
-    assert.strictEqual(children[0].description, 'Worker unreachable');
-    assert.deepStrictEqual(harness.host.warnings, []);
+    assert.strictEqual(askedWith(harness, 'GET', SESSIONS_PATH), 0);
   } finally {
     await harness.close();
   }
@@ -1718,7 +1682,7 @@ test('an environment row addresses its verbs and its children do not', async () 
       ENVIRONMENT_ROW_CONTEXT + ' stop ' + CREATE_SESSION_TOKEN + ' samba' + RUNNING_MENU
     );
 
-    harness.controller.routes.set(SESSIONS_PATH, { status: 200, body: TWO_SESSIONS });
+    await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
     const children = await childItems(harness, environmentRow(harness, 'env-a'));
     assert.strictEqual(children.length, 2);
     // Each child leads with its own kind marker and carries its own verbs behind it. This window
@@ -1726,15 +1690,6 @@ test('an environment row addresses its verbs and its children do not', async () 
     for (const child of children) {
       assert.strictEqual(child.contextValue, SESSION_ROW_CONTEXT + ' ' + SESSION_STOP_TOKEN);
     }
-
-    // A notice — the row an environment with no sessions shows — carries its own kind too.
-    harness.controller.routes.set(SESSIONS_PATH, { status: 200, body: { sessions: [] } });
-    harness.host.treeViews[0].collapse(environmentRow(harness, 'env-a'));
-    const notices = await childItems(harness, environmentRow(harness, 'env-a'));
-    assert.deepStrictEqual(
-      notices.map((notice) => notice.contextValue),
-      [NOTICE_ROW_CONTEXT]
-    );
   } finally {
     await harness.close();
   }
@@ -2909,14 +2864,14 @@ async function sessionHarness(options?: {
     routes: {
       '/environments': { status: 200, body: RUNNING },
       [CWDS_PATH]: (options && options.cwds) || { status: 200, body: CWDS },
-      // The list and the start share one path, so each is scripted under its own method.
-      ['GET ' + SESSIONS_PATH]: { status: 200, body: TWO_SESSIONS },
       ['POST ' + SESSIONS_PATH]: { status: 200, body: STARTED },
       ...((options && options.routes) || {}),
     },
     controller: (options && options.controller) || { status: 200, body: STARTED },
   });
   await rowsSettle(harness, 1);
+  // The rows a session verb acts on are the pushed ones: nothing fetches a list.
+  await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
   return harness;
 }
 
@@ -3060,28 +3015,36 @@ test('a create press the state has outrun asks the controller nothing', async ()
   }
 });
 
-// Nothing on the wire announces a session, so the row the operator just acted on would otherwise
-// stand as it was until the revalidation interval came round. Both verbs drop that environment's
-// held list, which is what makes it read again on the next render.
-test('a session verb that lands drops the environment held list', async () => {
+// The accepted consequence of the push: a session the operator started or stopped from the tree
+// appears or disappears when its frame lands, not because the row re-fetched. Neither verb reads
+// a list back, and neither edits the rows behind the controller's answer.
+test('a session verb that lands moves the rows only when its frame lands', async () => {
   const harness = await sessionHarness({
     quickPickAnswers: [1],
     warningAnswers: ['Stop'],
     routes: { ['DELETE ' + SESSIONS_PATH + '/claude']: { status: 204, body: '' } },
   });
   try {
-    // The list route and the start share one path, so the reads are counted by METHOD.
-    await sessionRowsOf(harness);
-    assert.strictEqual(askedWith(harness, 'GET', SESSIONS_PATH), 1);
-
-    await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
-    await sessionRowsOf(harness);
-    assert.strictEqual(askedWith(harness, 'GET', SESSIONS_PATH), 2);
-
     const [first] = await sessionRowsOf(harness);
     await harness.invoke(STOP_SESSION_COMMAND_ID, first);
-    await sessionRowsOf(harness);
-    assert.strictEqual(askedWith(harness, 'GET', SESSIONS_PATH), 3);
+    await settle();
+
+    assert.strictEqual(askedWith(harness, 'DELETE', SESSIONS_PATH + '/claude'), 1);
+    assert.strictEqual(askedWith(harness, 'GET', SESSIONS_PATH), 0);
+    assert.strictEqual(heldChildren(harness, 'env-a').length, 2);
+
+    // The worker's own set is what the row follows, and it says so on the stream.
+    await pushSessions(harness, 'env-a', [TWO_SESSIONS.sessions[1]]);
+    assert.deepStrictEqual(
+      (await childItems(harness, environmentRow(harness, 'env-a'))).map((item) => item.label),
+      ['Porting the title algorithm']
+    );
+
+    await harness.invoke(CREATE_SESSION_COMMAND_ID, environmentRow(harness, 'env-a'));
+    await settle();
+    assert.strictEqual(askedWith(harness, 'POST', SESSIONS_PATH), 1);
+    assert.strictEqual(askedWith(harness, 'GET', SESSIONS_PATH), 0);
+    assert.deepStrictEqual(harness.host.errors, []);
   } finally {
     await harness.close();
   }

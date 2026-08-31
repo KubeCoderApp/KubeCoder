@@ -11,18 +11,16 @@
 
 import type * as vscode from 'vscode';
 
-// One `createTreeView` call, as the extension made it — and the handle it was given back. The
-// two host moves the extension listens for are driven from here: a view whose visibility changed
-// (the container opened, the section collapsed) and a row the operator folded shut.
+// One `createTreeView` call, as the extension made it — and the handle it was given back. The one
+// host move the extension listens for is driven from here: a view whose visibility changed (the
+// container opened, the section collapsed).
 export interface RecordedTreeView {
   viewId: string;
   options: vscode.TreeViewOptions<unknown>;
   disposals: number;
   visible: boolean;
   onDidChangeVisibility(listener: (event: { visible: boolean }) => void): { dispose(): void };
-  onDidCollapseElement(listener: (event: { element: unknown }) => void): { dispose(): void };
   setVisible(visible: boolean): void;
-  collapse(element: unknown): void;
   dispose(): void;
 }
 
@@ -547,7 +545,6 @@ export function createFakeVscode(host: FakeHost): unknown {
     window: {
       createTreeView(viewId: string, options: vscode.TreeViewOptions<unknown>): RecordedTreeView {
         const visibility = new FakeEventEmitter<{ visible: boolean }>();
-        const collapsed = new FakeEventEmitter<{ element: unknown }>();
         const recorded: RecordedTreeView = {
           viewId,
           options,
@@ -556,13 +553,9 @@ export function createFakeVscode(host: FakeHost): unknown {
           // opens it, and the host says so by firing the event.
           visible: false,
           onDidChangeVisibility: visibility.event,
-          onDidCollapseElement: collapsed.event,
           setVisible(visible: boolean): void {
             recorded.visible = visible;
             visibility.fire({ visible });
-          },
-          collapse(element: unknown): void {
-            collapsed.fire({ element });
           },
           dispose(): void {
             recorded.disposals += 1;

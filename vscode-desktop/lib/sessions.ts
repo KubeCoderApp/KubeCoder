@@ -1,35 +1,15 @@
-// An environment's children in the fleet tree — its sessions — and the fetch policy behind them.
+// An environment's children in the fleet tree — its Claude Code sessions — as the stream pushes
+// them.
 //
-// Sessions are NOT on the state stream, and no frame announces one either: the only session fact
-// the env projection carries is `capabilities.claudeCode.sessionState`, derived from the boot
-// `claude` session's tmux liveness alone (worker/internal/capability/claudecode.go), and an
-// unchanged projection is published to nobody (controller fleet_stream.publish). A second
-// interactive session, and every headless one, therefore move the wire not at all. So the only way
-// this window learns a session list is to ask for it (`GET /environments/{envId}/sessions`), and
-// there is no refresh button to press instead (R11), which leaves the cache's lifetime as the
-// whole of the policy:
-//
-//   * a list is fetched when a row is expanded and nothing is held for that env;
-//   * a held list is READ AGAIN every `REVALIDATE_MS` for as long as the row stays open and the
-//     panel is visible. A panel that comes back kicks the loop, which reads at once where the loop
-//     had exited and otherwise leaves the gap it is already sitting in to run out — so
-//     `REVALIDATE_MS` is the bound on how long a session started or stopped anywhere else (the
-//     TUI, the bot, another window) can stay off an open row, and it is the only bound there is;
-//   * it is dropped when the row is COLLAPSED, so the next expansion asks again;
-//   * it is dropped when that env's own projection moves, which is a NARROW signal — the boot
-//     session's liveness and a status leaving `running`, and nothing else of the session set;
-//   * it is dropped for every env when the fleet is re-seeded or cleared.
-//
-// Holding the rows between those moments is what keeps a whole-tree re-render — which every
-// single frame fires — from re-asking the controller once per expanded env. A re-read that comes
-// back with what is already held fires nothing, the way the controller suppresses a projection
-// that re-derived unchanged.
+// The set rides its own `sessions` frame, whole and latest-wins per env, and the controller seeds
+// one frame per environment on connect, empty sets included (api/controller-api.md). So a session
+// created, ended or reaped anywhere — the `kc` TUI, the bot, the MCP adapter, another window —
+// reaches these rows when its frame lands, and there is nothing here to fetch, cache, revalidate
+// or drop: `FleetStore` holds the set and the tree renders it.
 //
 // `vscode`-free like the rest of lib/: a row is data the entry point turns into a `TreeItem`.
 
-import type { SessionListResponse, SessionState, SessionMode, SessionView } from '../contracts/contracts';
-import type { ControllerOutcome } from './controller';
-import { failureCause } from './controller';
+import type { SessionState, SessionMode, SessionView } from '../contracts/contracts';
 import type { Confirmation } from './env-actions';
 import { HARD_BREAK, codeSpan, escapeMarkdown } from './rows';
 import type { RowIcon } from './rows';
@@ -41,19 +21,6 @@ export interface SessionRow {
   envId: string;
   session: SessionView;
 }
-
-// What an expanded environment shows when it has no sessions, or when the list could not be read
-// — a row rather than a popup: the operator opened this node, so the answer belongs in it (R31
-// leaves out notification delivery, not the reply to an action the operator took).
-export interface NoticeRow {
-  kind: 'notice';
-  id: string;
-  label: string;
-  description?: string;
-  icon: RowIcon;
-}
-
-export type EnvChild = SessionRow | NoticeRow;
 
 // R24: the sparkle the in-pod extension gives a session's terminal panel
 // (vscode-extension/extension.ts), so one session reads as one thing across the two extensions.
@@ -75,7 +42,7 @@ const MODE_WORDS: Record<SessionMode, string> = {
   headless: 'Headless',
 };
 
-// A child row's id. Env-ids are DNS-label-safe (D027), so a colon cannot occur in one and no id
+// A session row's id. Env-ids are DNS-label-safe (D027), so a colon cannot occur in one and no id
 // composed here can collide with the bare env-id an environment row carries (env-row.ts) — which
 // is what keeps the host's selection and expansion state straight across a re-render.
 export function sessionRowId(envId: string, name: string): string {
@@ -144,40 +111,15 @@ export function sessionTooltip(session: SessionView, nowMs: number): string {
   ].join(HARD_BREAK);
 }
 
-// One env's children, from the answer that was asked for. The sessions are kept in the order the
-// worker listed them — the bot's rule too, and the only order either surface states.
-export function sessionRows(
-  envId: string,
-  outcome: ControllerOutcome<SessionListResponse>
-): EnvChild[] {
-  if (outcome.outcome !== 'ok') {
-    return [
-      {
-        kind: 'notice',
-        id: sessionRowId(envId, 'unavailable'),
-        label: 'Sessions unavailable',
-        description: failureCause(outcome),
-        icon: { icon: 'warning', color: 'charts.yellow' },
-      },
-    ];
-  }
-  const sessions = outcome.body.sessions || [];
-  if (sessions.length === 0) {
-    return [
-      {
-        kind: 'notice',
-        id: sessionRowId(envId, 'empty'),
-        label: 'No sessions',
-        icon: { icon: 'info', color: 'descriptionForeground' },
-      },
-    ];
-  }
-  return sessions.map((session) => ({ kind: 'session', envId, session }) as SessionRow);
+// One env's children, from the set its last frame carried. They keep the order the worker listed
+// them in — the bot's rule too, and the only order either surface states. An env with no sessions
+// has no children, and the expander the tree then leaves off is what says so (R4).
+export function sessionRows(envId: string, sessions: SessionView[]): SessionRow[] {
+  return sessions.map((session) => ({ kind: 'session', envId, session }));
 }
 
 // The two tokens a session row's own buttons ride on (R24), matched by `sessionRowWhen` in
-// views.ts the way the environment row's are. A notice row carries neither the kind nor a token,
-// so it offers nothing by construction.
+// views.ts the way the environment row's are.
 export const SESSION_ATTACH_TOKEN = 'attach';
 export const SESSION_STOP_TOKEN = 'stopSession';
 
@@ -232,193 +174,4 @@ export function launchFolderPicks(cwds: string[], configuredCwd: string): Launch
     return candidates;
   }
   return [{ label: configuredCwd, cwd: configuredCwd }, ...candidates];
-}
-
-export type SessionLoad = (envId: string) => Promise<ControllerOutcome<SessionListResponse>>;
-
-// How long a held list may stand before it is read again. Short enough that a session the operator
-// started elsewhere is on the row by the time they look for it, long enough that an open row costs
-// the controller four worker-proxied reads a minute and no more.
-const REVALIDATE_MS = 15000;
-
-export interface SessionStoreOptions {
-  // One env's rows have moved: the tree re-renders and asks for them again. Only a revalidation
-  // calls it — every other path here answers a render that is already under way.
-  changed?: () => void;
-  revalidateMs?: number;
-  // The gap itself. The default is a cancellable timer; a test injects one it steps by hand, so
-  // the loop's shape is asserted rather than raced.
-  sleep?: (delayMs: number) => Promise<void>;
-}
-
-// The per-environment session cache the policy at the top of this file is written on.
-export class SessionStore {
-  private readonly rows = new Map<string, EnvChild[]>();
-  private readonly reads = new Map<string, Promise<EnvChild[]>>();
-  // Bumped by every drop. A read that started before one has answered a question that has since
-  // been asked again, so its rows are handed to the render that asked and never cached.
-  private readonly generations = new Map<string, number>();
-  private readonly options: SessionStoreOptions;
-  private readonly revalidateMs: number;
-  // Whether the operator can see the panel at all. A hidden view is asked for nothing and shows
-  // nothing, so revalidating one is a read no eye is on.
-  private visible = false;
-  private looping = false;
-  private timer: NodeJS.Timeout | null = null;
-  private wake: (() => void) | null = null;
-
-  constructor(
-    private readonly load: SessionLoad,
-    options?: SessionStoreOptions
-  ) {
-    this.options = options || {};
-    this.revalidateMs =
-      typeof this.options.revalidateMs === 'number' ? this.options.revalidateMs : REVALIDATE_MS;
-  }
-
-  // What the tree shows under one environment. Held rows come back synchronously — the host asks
-  // for them again on every re-render, and a promise per fold would put a spinner under a row
-  // whose sessions have not moved.
-  children(envId: string): EnvChild[] | Promise<EnvChild[]> {
-    const held = this.rows.get(envId);
-    if (held !== undefined) {
-      return held;
-    }
-    const reading = this.reads.get(envId);
-    if (reading !== undefined) {
-      return reading;
-    }
-    const generation = this.generation(envId);
-    const read = this.load(envId).then((outcome) => {
-      const rows = sessionRows(envId, outcome);
-      if (this.generation(envId) !== generation) {
-        return rows;
-      }
-      this.reads.delete(envId);
-      this.rows.set(envId, rows);
-      // A row that was just opened is a row to keep honest from here on.
-      void this.revalidate(false);
-      return rows;
-    });
-    this.reads.set(envId, read);
-    return read;
-  }
-
-  // The panel's visibility, as the host reports it. Held lists survive the panel going away — the
-  // operator's expansions do — and coming back kicks the loop, since nothing was revalidated while
-  // it was hidden and what it holds is as old as the moment it went. Where the loop is still
-  // sitting out the gap it entered before the hide, `looping` swallows the kick and the read lands
-  // at that gap's end instead: the bound is `REVALIDATE_MS` either way.
-  setVisible(visible: boolean): void {
-    if (visible === this.visible) {
-      return;
-    }
-    this.visible = visible;
-    if (visible) {
-      void this.revalidate(true);
-    }
-  }
-
-  // Ends the loop now rather than at the end of a gap it is sitting out: a disposed window leaves
-  // no timer behind. A window that is gone can see nothing, so the loop's own visibility check is
-  // what stops it — there is no second flag to keep in step with this one.
-  dispose(): void {
-    this.visible = false;
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-    const wake = this.wake;
-    this.wake = null;
-    if (wake) {
-      wake();
-    }
-  }
-
-  forget(envId: string): void {
-    this.rows.delete(envId);
-    this.reads.delete(envId);
-    this.generations.set(envId, this.generation(envId) + 1);
-  }
-
-  clear(): void {
-    for (const envId of new Set([...this.rows.keys(), ...this.reads.keys()])) {
-      this.forget(envId);
-    }
-  }
-
-  private generation(envId: string): number {
-    return this.generations.get(envId) || 0;
-  }
-
-  // One revalidation loop at a time, for as long as there is an open row on a visible panel to
-  // keep honest. `now` is the panel coming back: everything held is already as old as the time it
-  // spent hidden, so that round runs before the first gap rather than after it — where a loop was
-  // still running, `looping` returns instead and the running loop's own gap is the wait.
-  private async revalidate(now: boolean): Promise<void> {
-    if (this.looping) {
-      return;
-    }
-    this.looping = true;
-    try {
-      let immediate = now;
-      while (this.visible && this.rows.size > 0) {
-        if (!immediate) {
-          await this.pause();
-          if (!this.visible) {
-            return;
-          }
-        }
-        immediate = false;
-        await this.round();
-      }
-    } finally {
-      this.looping = false;
-    }
-  }
-
-  // Every held list, read again. A list that comes back what it was is left alone: the tree
-  // re-renders whole, so firing on an answer nothing moved in would rebuild every row in the panel
-  // four times a minute.
-  private async round(): Promise<void> {
-    for (const envId of [...this.rows.keys()]) {
-      const generation = this.generation(envId);
-      const outcome = await this.load(envId);
-      // The panel went while this read was in flight — hidden, or the window with it: the answer
-      // is nobody's, and the envs behind this one in the round are not asked for at all.
-      if (!this.visible) {
-        return;
-      }
-      // Collapsed, or its env's state moved, while the read was in flight. Caching the answer now
-      // would put a list back under a row that dropped it.
-      if (this.generation(envId) !== generation) {
-        continue;
-      }
-      const rows = sessionRows(envId, outcome);
-      if (JSON.stringify(rows) === JSON.stringify(this.rows.get(envId))) {
-        continue;
-      }
-      this.rows.set(envId, rows);
-      if (this.options.changed) {
-        this.options.changed();
-      }
-    }
-  }
-
-  private pause(): Promise<void> {
-    const sleep = this.options.sleep;
-    return sleep ? sleep(this.revalidateMs) : this.wait(this.revalidateMs);
-  }
-
-  // Cancellable, like the stream's backoff: dispose() resolves it.
-  private wait(delayMs: number): Promise<void> {
-    return new Promise((resolve) => {
-      this.wake = resolve;
-      this.timer = setTimeout(() => {
-        this.timer = null;
-        this.wake = null;
-        resolve();
-      }, delayMs);
-    });
-  }
 }

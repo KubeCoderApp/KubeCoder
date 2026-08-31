@@ -47,7 +47,6 @@ import type {
   Problem,
   RenameEnvironmentRequest,
   SessionCwdsResponse,
-  SessionListResponse,
   SessionOpResult,
   SessionStartRequest,
   TunnelStatus,
@@ -536,24 +535,6 @@ export function renameEnvironment(
     'POST',
     '/environments/' + envId + '/rename',
     request,
-    options
-  );
-}
-
-// One environment's sessions — the unified list across both kinds, each entry carrying its own
-// `mode` discriminator. The env-id goes into the path as it stands: env-ids are DNS-label-safe
-// (D027), so there is nothing in one to encode. The route sits behind the worker-proxied family's
-// shared gate, which answers `409 conflict` for an env whose status is not `running`.
-export function listSessions(
-  config: ControllerConfig,
-  envId: string,
-  options?: ControllerCallOptions
-): Promise<ControllerOutcome<SessionListResponse>> {
-  return sendRequest<SessionListResponse>(
-    config,
-    'GET',
-    '/environments/' + envId + '/sessions',
-    null,
     options
   );
 }

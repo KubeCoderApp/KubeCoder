@@ -156,8 +156,8 @@ export class RepoSearch {
     return sleep ? sleep(delayMs) : this.wait(delayMs);
   }
 
-  // Cancellable, like the stream's backoff and the session revalidation's: a superseding
-  // keystroke and dispose() both resolve it, so no timer outlives the picker.
+  // Cancellable, like the stream's backoff: a superseding keystroke and dispose() both resolve
+  // it, so no timer outlives the picker.
   private wait(delayMs: number): Promise<void> {
     return new Promise((resolve) => {
       this.wake = resolve;

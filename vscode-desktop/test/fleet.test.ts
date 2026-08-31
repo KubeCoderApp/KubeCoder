@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
-import type { Environment } from '../contracts/contracts';
+import type { Environment, SessionView } from '../contracts/contracts';
 import { FleetStore, applyFrame, displayName } from '../lib/fleet';
 
 // An environment as the fleet holds one. The store keys on `envId` and carries every other field
@@ -16,6 +16,23 @@ function storeWithCount(): { store: FleetStore; changes: () => number } {
     changes += 1;
   });
   return { store, changes: () => changes };
+}
+
+// One session as a `sessions` frame carries it. The store keys nothing off the fields, so the
+// fixture states the name these assertions read and the rest of the required shape.
+function view(name: string): SessionView {
+  return {
+    name,
+    title: 'Reviewing the deploy chart',
+    state: 'running',
+    mode: 'interactive',
+    cwd: '/work/DesignAssistant',
+    lastActivityAt: '2026-08-01T09:00:00Z',
+  };
+}
+
+function names(store: FleetStore, envId: string): string[] {
+  return store.sessions(envId).map((session) => session.name);
 }
 
 function ids(store: FleetStore): string[] {
@@ -77,6 +94,48 @@ test('a gone frame removes the environment, and a second one is harmless', () =>
   assert.deepStrictEqual(ids(store), []);
 });
 
+// The set is whole and latest-wins per env, and it touches no other env's. An env no frame has
+// arrived for holds none — which is the same answer as an env whose frame carried an empty set,
+// and is why the connect seed sends one frame per env rather than staying silent on the empty
+// ones.
+test('a session set replaces one environment set whole, and no other', () => {
+  const { store, changes } = storeWithCount();
+  store.seed([environment('env-a', 'alpha'), environment('env-b', 'bravo')]);
+  store.applySessions('env-a', [view('claude'), view('claude-2')]);
+  store.applySessions('env-b', [view('claude-9')]);
+  store.applySessions('env-a', [view('claude-3')]);
+
+  assert.deepStrictEqual(names(store, 'env-a'), ['claude-3']);
+  assert.deepStrictEqual(names(store, 'env-b'), ['claude-9']);
+  assert.deepStrictEqual(names(store, 'env-c'), []);
+  assert.strictEqual(changes(), 4);
+});
+
+// The env's departure is the last word on its set too: nothing further arrives for it, so a set
+// left behind would be one no frame could ever correct.
+test('a gone frame takes the environment session set with it', () => {
+  const { store } = storeWithCount();
+  store.seed([environment('env-a', 'alpha')]);
+  store.applySessions('env-a', [view('claude')]);
+  store.applyGone('env-a');
+
+  assert.deepStrictEqual(names(store, 'env-a'), []);
+});
+
+// Both drops take the sets: a re-seed is a fresh connection, which re-sends every set behind it,
+// and a cleared fleet is a credential the controller no longer accepts.
+test('a re-seed and a clear both drop every session set', () => {
+  const { store } = storeWithCount();
+  store.seed([environment('env-a', 'alpha')]);
+  store.applySessions('env-a', [view('claude')]);
+  store.seed([environment('env-a', 'alpha')]);
+  assert.deepStrictEqual(names(store, 'env-a'), []);
+
+  store.applySessions('env-a', [view('claude')]);
+  store.clear();
+  assert.deepStrictEqual(names(store, 'env-a'), []);
+});
+
 // A state frame for an env the fetch never carried is not a mistake: the two converge in either
 // order, so a frame that arrives first stands on its own.
 test('a state frame for an unheld environment adds it', () => {
@@ -130,6 +189,25 @@ test('a gone frame is decoded and applied', () => {
 
   assert.deepStrictEqual(ids(store), []);
   assert.deepStrictEqual(warnings, []);
+});
+
+// The session frame is decoded and folded like the other two, and its payload's `sessions` is
+// OPTIONAL on the wire: an env holding none carries the key not at all, which reads as the empty
+// set rather than as a frame that could not be read.
+test('a sessions frame is decoded and applied, key or no key', () => {
+  const { store } = storeWithCount();
+  const warnings = captureWarnings(() => {
+    applyFrame(store, {
+      event: 'sessions',
+      data: '{"envId":"env-a","sessions":[{"name":"claude","title":"t","state":"running","mode":"interactive","cwd":"/work/x","lastActivityAt":"2026-08-01T09:00:00Z"}]}',
+    });
+  });
+
+  assert.deepStrictEqual(names(store, 'env-a'), ['claude']);
+  assert.deepStrictEqual(warnings, []);
+
+  applyFrame(store, { event: 'sessions', data: '{"envId":"env-a"}' });
+  assert.deepStrictEqual(names(store, 'env-a'), []);
 });
 
 // R31: v1 raises nothing on an agent's message — three open windows would raise it three times,
@@ -186,10 +264,11 @@ test('an undecodable or id-less frame is dropped, reported without its payload',
     applyFrame(store, { event: 'state', data: '{"envId":' });
     applyFrame(store, { event: 'gone', data: '["env-a"]' });
     applyFrame(store, { event: 'state', data: '{"envId":""}' });
+    applyFrame(store, { event: 'sessions', data: '{"envId":' });
   });
 
   assert.strictEqual(changes(), 0);
-  assert.strictEqual(warnings.length, 3);
+  assert.strictEqual(warnings.length, 4);
   for (const line of warnings) {
     assert.ok(!line.includes('envId'), line);
   }

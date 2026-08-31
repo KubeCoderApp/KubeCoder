@@ -1,13 +1,14 @@
 // The window's live subscription to the fleet (R5): one connection to the controller's
 // `GET /stream`, held for as long as the window holds a credential the controller accepts, and
 // reopened with capped backoff whenever it drops. The fleet's own state is pushed and never
-// polled; there is no refresh (R11), so this loop is what keeps it honest. What the projection
-// does not carry is another matter and another policy (lib/sessions.ts).
+// polled; there is no refresh (R11), so this loop is what keeps it honest — the environments and
+// their session sets alike (lib/sessions.ts).
 //
 // Each attempt is subscribe, THEN fetch — the stream opens carrying no snapshot, so the client's
 // own `GET /environments` is what populates it, and a change landing between the two is not lost:
 // frames that arrive while the fetch is in flight are QUEUED here and applied after it, in arrival
-// order. That ordering is the whole of the convergence guarantee — a state frame carries the env
+// order. That queue is also what lets the fetch drop every session set on its way in: the frames
+// re-seeding them are behind it, never in front. That ordering is the whole of the convergence guarantee — a state frame carries the env
 // whole, so a re-delivered one is a no-op and there is nothing to de-duplicate. A reconnect
 // repeats the sequence, and its fetch is what reconciles whatever moved while the window was away.
 //
