@@ -47,6 +47,7 @@ import {
 } from '../lib/env-actions';
 import {
   SESSION_ATTACH_TOKEN,
+  SESSION_ROW_SCHEME,
   SESSION_STOP_TOKEN,
 } from '../lib/sessions';
 import { ENV_ROW_SCHEME } from '../lib/env-row';
@@ -718,6 +719,29 @@ const TWO_SESSIONS = {
   ],
 };
 
+// A set the worker listed headless-first, so the block the rows draw it in is observable rather
+// than inherited from the wire order.
+const MIXED_SESSIONS = [
+  {
+    name: 'agent-1',
+    title: 'Sweeping the backlog',
+    state: 'running',
+    mode: 'headless',
+    cwd: '/work/KubeCoder',
+    lastActivityAt: '2026-08-01T09:30:00Z',
+  },
+  TWO_SESSIONS.sessions[0],
+  {
+    name: 'agent-2',
+    title: 'Re-running the gate',
+    state: 'stopped',
+    mode: 'headless',
+    cwd: '/work/KubeCoder',
+    lastActivityAt: '2026-08-01T07:30:00Z',
+  },
+  TWO_SESSIONS.sessions[1],
+];
+
 const CAPACITY = {
   node: 'srvk8s4',
   allocatableMemory: '60Gi',
@@ -1101,9 +1125,8 @@ test('a session hover is markdown and is not icon-bearing', async () => {
 // R4: the twistie says there is something under this row. A row that IS a KubeCoder environment
 // already says sessions are what it could hold, so the expander is drawn only where a set is
 // actually held, and its absence is what says there are none — which is why no "No sessions" row
-// stands in for one. The status gate stays beside it: every route in the worker-proxied family
-// answers `409 conflict` for an env that is not running, so a twistie on a stopped one could only
-// ever open on that refusal.
+// stands in for one. The set is the whole of the question: an environment that is not running
+// still reports the sessions it last had, and it opens on them.
 test('an environment opens on its sessions, and only while it holds some', async () => {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
@@ -1130,19 +1153,161 @@ test('an environment opens on its sessions, and only while it holds some', async
       [0, 0, 0]
     );
 
-    // A set arriving is what draws the twistie, and only on the running env.
+    // A set arriving is what draws the twistie, on the stopped environment as much as on the
+    // running one: the stopped one's set is the last its worker reported and it lingers.
     await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
     await pushSessions(harness, 'env-b', TWO_SESSIONS.sessions);
     assert.deepStrictEqual(
       (await items(harness)).map((item) => item.collapsibleState),
-      [1, 0, 0]
+      [1, 1, 0]
     );
 
     // The frame is whole-set, so a set that empties elsewhere takes the twistie away again.
     await pushSessions(harness, 'env-a', []);
     assert.deepStrictEqual(
       (await items(harness)).map((item) => item.collapsibleState),
-      [0, 0, 0]
+      [0, 1, 0]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// R3: the headless rows sit below the interactive ones and read as secondary at a glance. The
+// mute is a `FileDecorationProvider` colour over a synthetic `resourceUri`, which is the one
+// mechanism that reaches a row's LABEL — the same one the attached-environment marker uses, told
+// apart from it by its scheme. Everything else about the row is what it always was: the worker's
+// title, the `/work`-relative folder, the state's own icon tint, and both verbs.
+test('the headless rows follow the interactive ones, muted', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: RUNNING },
+  });
+  try {
+    await rowsSettle(harness, 1);
+    await pushSessions(harness, 'env-a', MIXED_SESSIONS);
+    const children = await childItems(harness, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(
+      children.map((item) => item.label),
+      [
+        'Reviewing the deploy chart',
+        'Sweeping the backlog',
+        'Re-running the gate',
+        'Porting the title algorithm',
+      ]
+    );
+    // An interactive row is addressed for muting not at all: no resource, no decoration.
+    assert.deepStrictEqual(
+      children.map((item) => item.resourceUri?.scheme),
+      [undefined, SESSION_ROW_SCHEME, SESSION_ROW_SCHEME, SESSION_ROW_SCHEME]
+    );
+    assert.deepStrictEqual(
+      children.map((item) => item.resourceUri?.path),
+      [undefined, '/env-a::agent-1', '/env-a::agent-2', '/env-a::claude-2']
+    );
+    assert.strictEqual(
+      decorationFor(harness.host, SESSION_ROW_SCHEME + ':/env-a::agent-1')?.color?.id,
+      'disabledForeground'
+    );
+    // The scheme is the whole gate on the session half, so the marker's own resource keeps
+    // answering the marker's decoration.
+    assert.strictEqual(decorationFor(harness.host, ENV_ROW_SCHEME + ':/env-a'), undefined);
+
+    // The rest of the row is untouched by the mute: the folder, the state's tint, and the stop.
+    assert.deepStrictEqual(
+      children.map((item) => item.description),
+      ['DesignAssistant', 'KubeCoder', 'KubeCoder', '/home/ubuntu']
+    );
+    assert.deepStrictEqual(
+      children.map((item) => item.iconPath?.color?.id),
+      ['charts.green', 'charts.green', 'disabledForeground', 'disabledForeground']
+    );
+    for (const item of children) {
+      assert.ok(
+        (item.contextValue || '').includes(SESSION_STOP_TOKEN),
+        item.label + ' offers no stop'
+      );
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+// The lingering set: nothing clears it when an environment stops, so its rows stay on the tree —
+// visible, muted, and carrying no verb at all. The gate is the ENVIRONMENT's status and nothing
+// else, which is what an environment coming back shows: the same rows regain their buttons with
+// no new frame.
+test('a stopped environment keeps its rows, verb-less, until it runs again', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: {
+      status: 200,
+      body: {
+        items: [
+          snapshot('env-a', { name: 'alpha', status: 'running' }),
+          snapshot('env-b', { name: 'bravo', status: 'stopped' }),
+        ],
+      },
+    },
+  });
+  try {
+    await rowsSettle(harness, 2);
+    await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
+    await pushSessions(harness, 'env-b', TWO_SESSIONS.sessions);
+
+    const lingering = await childItems(harness, environmentRow(harness, 'env-b'));
+    assert.deepStrictEqual(
+      lingering.map((item) => item.label),
+      ['Reviewing the deploy chart', 'Porting the title algorithm']
+    );
+    // No token past the kind marker, so the manifest draws no button on any of them.
+    assert.deepStrictEqual(
+      lingering.map((item) => item.contextValue),
+      [SESSION_ROW_CONTEXT, SESSION_ROW_CONTEXT]
+    );
+    // Muted, both of them — the interactive row included, which is what the environment's status
+    // adds over the headless rule. A `running` state on a lingering row is the last thing its
+    // worker said, so the icon does not report it as live either.
+    assert.deepStrictEqual(
+      lingering.map((item) => item.resourceUri?.scheme),
+      [SESSION_ROW_SCHEME, SESSION_ROW_SCHEME]
+    );
+    assert.deepStrictEqual(
+      lingering.map((item) => item.iconPath?.color?.id),
+      ['disabledForeground', 'disabledForeground']
+    );
+    assert.strictEqual(
+      decorationFor(harness.host, SESSION_ROW_SCHEME + ':/env-b::claude')?.color?.id,
+      'disabledForeground'
+    );
+
+    // The same set under the running environment is live: the rows carry their verbs, and the
+    // worker being reachable or not is no part of the question — an action that does not go
+    // through is reported instead.
+    const live = await childItems(harness, environmentRow(harness, 'env-a'));
+    assert.deepStrictEqual(
+      live.map((item) => item.contextValue),
+      [
+        SESSION_ROW_CONTEXT + ' ' + SESSION_STOP_TOKEN,
+        SESSION_ROW_CONTEXT + ' ' + SESSION_STOP_TOKEN,
+      ]
+    );
+
+    // The environment coming back is what makes its rows live again, off the state frame alone.
+    harness.controller.stream.push(
+      'state',
+      snapshot('env-b', { name: 'bravo', status: 'running' })
+    );
+    await settle();
+    assert.deepStrictEqual(
+      (await childItems(harness, environmentRow(harness, 'env-b'))).map(
+        (item) => item.contextValue
+      ),
+      [
+        SESSION_ROW_CONTEXT + ' ' + SESSION_STOP_TOKEN,
+        SESSION_ROW_CONTEXT + ' ' + SESSION_STOP_TOKEN,
+      ]
     );
   } finally {
     await harness.close();

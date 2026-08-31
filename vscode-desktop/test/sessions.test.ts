@@ -3,6 +3,7 @@ import * as assert from 'node:assert';
 import type { SessionView } from '../contracts/contracts';
 import {
   SESSION_ATTACH_TOKEN,
+  SESSION_ROW_SCHEME,
   SESSION_STOP_TOKEN,
   displayCwd,
   launchFolderPicks,
@@ -10,11 +11,14 @@ import {
   sessionContextValue,
   sessionIcon,
   sessionRowId,
+  sessionRowResourceUri,
   sessionRows,
   sessionTooltip,
   stopSessionConfirmation,
 } from '../lib/sessions';
+import type { SessionRow } from '../lib/sessions';
 import { SESSION_ROW_CONTEXT } from '../lib/views';
+import { ENV_ROW_SCHEME } from '../lib/env-row';
 
 function session(overrides?: Partial<SessionView>): SessionView {
   return {
@@ -26,6 +30,12 @@ function session(overrides?: Partial<SessionView>): SessionView {
     lastActivityAt: '2026-06-16T18:40:11Z',
     ...overrides,
   };
+}
+
+// The row that session becomes under an environment. Built through the tree's own constructor, so
+// no test asserts against a row shape the tree never builds.
+function row(overrides?: Partial<SessionView>, lingering = false): SessionRow {
+  return sessionRows('env-a', [session(overrides)], lingering)[0];
 }
 
 // D087, the fleet-wide display rule: a cwd under `/work/` shows the segment after it and
@@ -66,41 +76,91 @@ test('an unreadable last-activity stamp renders verbatim', () => {
 // R24: the sparkle the in-pod extension gives a session's terminal panel. A stopped session keeps
 // the icon and loses the colour, as a stopped environment row does.
 test('a session row carries the sparkle, tinted by its state', () => {
-  assert.deepStrictEqual(sessionIcon(session()), { icon: 'sparkle', color: 'charts.green' });
-  assert.deepStrictEqual(sessionIcon(session({ state: 'stopped' })), {
+  assert.deepStrictEqual(sessionIcon(row()), { icon: 'sparkle', color: 'charts.green' });
+  assert.deepStrictEqual(sessionIcon(row({ state: 'stopped' })), {
     icon: 'sparkle',
     color: 'disabledForeground',
   });
 });
 
-// The order is the worker's own: neither surface states another, so nothing is re-sorted here.
+// A lingering row's `state` is the last thing the worker said before the environment left
+// `running`: it names nothing that is running now, so the row takes the stopped tint whatever that
+// state reads.
+test('a lingering row is tinted stopped whatever its state says', () => {
+  assert.deepStrictEqual(sessionIcon(row({}, true)), {
+    icon: 'sparkle',
+    color: 'disabledForeground',
+  });
+});
+
+// The order within a kind is the worker's own: neither surface states another, so nothing is
+// re-sorted inside the interactive half.
 test('the sessions are the rows, in the order the worker listed them', () => {
-  const rows = sessionRows('env-a', [
-    session({ name: 'claude-2', title: 'Porting the title algorithm' }),
-    session({ name: 'claude' }),
-  ]);
+  const rows = sessionRows(
+    'env-a',
+    [
+      session({ name: 'claude-2', title: 'Porting the title algorithm' }),
+      session({ name: 'claude' }),
+    ],
+    false
+  );
 
   assert.deepStrictEqual(
-    rows.map((row) => row.session.name),
+    rows.map((entry) => entry.session.name),
     ['claude-2', 'claude']
   );
   assert.deepStrictEqual(
-    rows.map((row) => row.kind),
+    rows.map((entry) => entry.kind),
     ['session', 'session']
+  );
+});
+
+// R3: the headless ones go to the bottom as a block, wherever the worker listed them, and each
+// half keeps that listing order inside itself.
+test('the headless rows follow the interactive ones as a block', () => {
+  const rows = sessionRows(
+    'env-a',
+    [
+      session({ name: 'h-1', mode: 'headless' }),
+      session({ name: 'i-1' }),
+      session({ name: 'h-2', mode: 'headless' }),
+      session({ name: 'i-2' }),
+    ],
+    false
+  );
+
+  assert.deepStrictEqual(
+    rows.map((entry) => entry.session.name),
+    ['i-1', 'i-2', 'h-1', 'h-2']
+  );
+});
+
+// The rows of an environment that is not running are its last known set, and every one of them is
+// lingering — the flag is the environment's status and nothing about the session.
+test('every row under a non-running environment lingers', () => {
+  const rows = sessionRows('env-a', [session(), session({ name: 'h-1', mode: 'headless' })], true);
+
+  assert.deepStrictEqual(
+    rows.map((entry) => entry.lingering),
+    [true, true]
+  );
+  assert.deepStrictEqual(
+    sessionRows('env-a', [session()], false).map((entry) => entry.lingering),
+    [false]
   );
 });
 
 // R4: an environment with no sessions has no children at all — no notice row stands in for the
 // empty set, because the expander the tree then leaves off is what says there are none.
 test('an environment with no sessions has no rows', () => {
-  assert.deepStrictEqual(sessionRows('env-a', []), []);
+  assert.deepStrictEqual(sessionRows('env-a', [], false), []);
 });
 
 // A child's id shares the tree's id space with the environment rows, whose ids are bare env-ids.
 // Env-ids are DNS-label-safe, so the separator is what keeps the two apart.
 test('a child row id cannot collide with an environment row id', () => {
   const envId = 'pvginkel-kubecoder-90d8b7';
-  const rows = sessionRows(envId, [session()]);
+  const rows = sessionRows(envId, [session()], false);
 
   assert.strictEqual(sessionRowId(envId, 'claude'), envId + '::claude');
   assert.strictEqual(rows[0].envId, envId);
@@ -151,24 +211,40 @@ test('the hover writes no theme-icon sequence of its own', () => {
 // The kind marker leads, so an environment's buttons cannot reach a session row and a session's
 // cannot reach an environment one.
 test('a session row leads with its kind', () => {
-  assert.ok(sessionContextValue(session(), true).startsWith(SESSION_ROW_CONTEXT + ' '));
-  assert.ok(sessionContextValue(session(), false).startsWith(SESSION_ROW_CONTEXT + ' '));
+  assert.ok(sessionContextValue(row(), true).startsWith(SESSION_ROW_CONTEXT + ' '));
+  assert.ok(sessionContextValue(row(), false).startsWith(SESSION_ROW_CONTEXT + ' '));
 });
 
 // Stop is ungated: the route removes the session and its slot whatever its liveness, so it is what
 // clears a stopped row too — the bot offers it on every session's detail for the same reason.
-test('the stop token is on every session row', () => {
-  for (const row of [
-    session(),
-    session({ state: 'stopped' }),
-    session({ mode: 'headless' }),
-    session({ mode: 'headless', state: 'stopped' }),
+test('the stop token is on every live session row', () => {
+  for (const entry of [
+    row(),
+    row({ state: 'stopped' }),
+    row({ mode: 'headless' }),
+    row({ mode: 'headless', state: 'stopped' }),
   ]) {
     for (const attached of [true, false]) {
       assert.ok(
-        sessionContextValue(row, attached).split(' ').includes(SESSION_STOP_TOKEN),
-        JSON.stringify(row) + ' offers no stop'
+        sessionContextValue(entry, attached).split(' ').includes(SESSION_STOP_TOKEN),
+        JSON.stringify(entry.session) + ' offers no stop'
       );
+    }
+  }
+});
+
+// A lingering row carries the kind marker and nothing else: every button a session row can draw is
+// gated on one of the two tokens, so dropping both is what leaves it with none. The gate is the
+// ENVIRONMENT's status — a running environment whose worker has gone keeps its verbs, and a call
+// that does not go through is reported instead.
+test('a lingering row carries the kind marker and no verb at all', () => {
+  for (const entry of [
+    row({}, true),
+    row({ state: 'stopped' }, true),
+    row({ mode: 'headless' }, true),
+  ]) {
+    for (const attached of [true, false]) {
+      assert.strictEqual(sessionContextValue(entry, attached), SESSION_ROW_CONTEXT);
     }
   }
 });
@@ -177,20 +253,60 @@ test('the stop token is on every session row', () => {
 // environment, an `interactive` session (the list is unified across both kinds and a headless one
 // has no tmux at all), and a session that is running.
 test('the attach token needs the window, the kind and the liveness', () => {
-  const cases: Array<{ session: SessionView; attached: boolean; offered: boolean }> = [
-    { session: session(), attached: true, offered: true },
-    { session: session(), attached: false, offered: false },
-    { session: session({ mode: 'headless' }), attached: true, offered: false },
-    { session: session({ state: 'stopped' }), attached: true, offered: false },
-    { session: session({ mode: 'headless', state: 'stopped' }), attached: true, offered: false },
+  const cases: Array<{ row: SessionRow; attached: boolean; offered: boolean }> = [
+    { row: row(), attached: true, offered: true },
+    { row: row(), attached: false, offered: false },
+    { row: row({ mode: 'headless' }), attached: true, offered: false },
+    { row: row({ state: 'stopped' }), attached: true, offered: false },
+    { row: row({ mode: 'headless', state: 'stopped' }), attached: true, offered: false },
   ];
-  for (const row of cases) {
+  for (const entry of cases) {
     assert.strictEqual(
-      sessionContextValue(row.session, row.attached).split(' ').includes(SESSION_ATTACH_TOKEN),
-      row.offered,
-      JSON.stringify(row.session) + ' attached=' + row.attached
+      sessionContextValue(entry.row, entry.attached).split(' ').includes(SESSION_ATTACH_TOKEN),
+      entry.offered,
+      JSON.stringify(entry.row.session) + ' attached=' + entry.attached
     );
   }
+});
+
+// --- the muted rows (R3, and the lingering set) ------------------------------------------------
+
+// The muting hangs off a synthetic `resourceUri`, which is the one mechanism that colours a row's
+// LABEL. A row carries it IFF it is muted: the decoration behind the scheme never moves, so a row
+// that stops being muted has to lose the URI rather than keep one the host has already cached a
+// colour for.
+test('a headless row and a lingering row are addressed for muting; a live one is not', () => {
+  assert.strictEqual(sessionRowResourceUri(row()), undefined);
+  assert.strictEqual(sessionRowResourceUri(row({ state: 'stopped' })), undefined);
+
+  assert.strictEqual(
+    sessionRowResourceUri(row({ mode: 'headless' })),
+    SESSION_ROW_SCHEME + ':/env-a::claude'
+  );
+  assert.strictEqual(
+    sessionRowResourceUri(row({}, true)),
+    SESSION_ROW_SCHEME + ':/env-a::claude'
+  );
+  assert.strictEqual(
+    sessionRowResourceUri(row({ mode: 'headless' }, true)),
+    SESSION_ROW_SCHEME + ':/env-a::claude'
+  );
+});
+
+// The URI addresses the row it is on, so two rows are two resources — the host decorates per URI,
+// and a scheme shared with the environment rows' would put the attached marker on a session.
+test('a muted row is addressed by its own row id, under its own scheme', () => {
+  const rows = sessionRows(
+    'env-a',
+    [session({ name: 'h-1', mode: 'headless' }), session({ name: 'h-2', mode: 'headless' })],
+    false
+  );
+
+  assert.deepStrictEqual(rows.map((entry) => sessionRowResourceUri(entry)), [
+    SESSION_ROW_SCHEME + ':/' + sessionRowId('env-a', 'h-1'),
+    SESSION_ROW_SCHEME + ':/' + sessionRowId('env-a', 'h-2'),
+  ]);
+  assert.notStrictEqual(SESSION_ROW_SCHEME, ENV_ROW_SCHEME);
 });
 
 // The stop's copy names what the operator loses, in the bot's own facts, and the session by the

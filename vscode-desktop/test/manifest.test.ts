@@ -48,10 +48,12 @@ import {
   environmentContextValue,
 } from '../lib/env-actions';
 import type { OpenActions } from '../lib/env-actions';
+import type { SessionRow } from '../lib/sessions';
 import {
   SESSION_ATTACH_TOKEN,
   SESSION_STOP_TOKEN,
   sessionContextValue,
+  sessionRows,
 } from '../lib/sessions';
 import type { EnvStatus, Environment, SessionView } from '../contracts/contracts';
 
@@ -878,45 +880,70 @@ function session(overrides: Partial<SessionView> = {}): SessionView {
   };
 }
 
+// The row that session becomes under an environment, built by the tree's own constructor so the
+// `lingering` half of the gate is the one the rows really carry.
+function row(view: SessionView, lingering: boolean): SessionRow {
+  return sessionRows('env-a', [view], lingering)[0];
+}
+
 // R24/R26, matched by the host rather than compared to itself: the session row's own two buttons,
 // run through the manifest's raw clauses against the value a row really emits. Stop is on every
 // row; the arrow is on a running INTERACTIVE session of the environment this window is attached
 // to, and nothing else — a tmux attach reaches no other row.
 test('the manifest matches the session buttons the attach gate allows', () => {
-  const cases: Array<{ name: string; session: SessionView; attached: boolean; buttons: string[] }> =
-    [
-      {
-        name: 'attached, running, interactive',
-        session: session(),
-        attached: true,
-        buttons: [ATTACH_SESSION_COMMAND_ID, STOP_SESSION_COMMAND_ID],
-      },
-      {
-        name: 'a window attached to another environment',
-        session: session(),
-        attached: false,
-        buttons: [STOP_SESSION_COMMAND_ID],
-      },
-      {
-        name: 'headless',
-        session: session({ mode: 'headless' }),
-        attached: true,
-        buttons: [STOP_SESSION_COMMAND_ID],
-      },
-      {
-        name: 'stopped',
-        session: session({ state: 'stopped' }),
-        attached: true,
-        buttons: [STOP_SESSION_COMMAND_ID],
-      },
-    ];
+  const cases: Array<{
+    name: string;
+    row: SessionRow;
+    attached: boolean;
+    buttons: string[];
+  }> = [
+    {
+      name: 'attached, running, interactive',
+      row: row(session(), false),
+      attached: true,
+      buttons: [ATTACH_SESSION_COMMAND_ID, STOP_SESSION_COMMAND_ID],
+    },
+    {
+      name: 'a window attached to another environment',
+      row: row(session(), false),
+      attached: false,
+      buttons: [STOP_SESSION_COMMAND_ID],
+    },
+    {
+      name: 'headless',
+      row: row(session({ mode: 'headless' }), false),
+      attached: true,
+      buttons: [STOP_SESSION_COMMAND_ID],
+    },
+    {
+      name: 'stopped',
+      row: row(session({ state: 'stopped' }), false),
+      attached: true,
+      buttons: [STOP_SESSION_COMMAND_ID],
+    },
+    // The lingering row an environment that is not running still holds. It is the manifest that
+    // has to leave it button-less: the row drops both tokens, and every session entry is gated on
+    // one of them.
+    {
+      name: 'lingering, under an environment that is not running',
+      row: row(session(), true),
+      attached: true,
+      buttons: [],
+    },
+    {
+      name: 'lingering and headless',
+      row: row(session({ mode: 'headless', state: 'stopped' }), true),
+      attached: true,
+      buttons: [],
+    },
+  ];
 
-  for (const row of cases) {
-    const contextValue = sessionContextValue(row.session, row.attached);
+  for (const entry of cases) {
+    const contextValue = sessionContextValue(entry.row, entry.attached);
     assert.deepStrictEqual(
       buttonsOn(ENVIRONMENTS_VIEW_ID, contextValue),
-      row.buttons,
-      row.name + ' carries the wrong buttons for ' + JSON.stringify(contextValue)
+      entry.buttons,
+      entry.name + ' carries the wrong buttons for ' + JSON.stringify(contextValue)
     );
   }
 });
@@ -926,7 +953,7 @@ test('the manifest matches the session buttons the attach gate allows', () => {
 // belongs to the capacity panel.
 test('no button reaches another row kind or the capacity view', () => {
   const environmentRow = environmentContextValue(environment(), OPEN_ON);
-  const sessionRow = sessionContextValue(session(), true);
+  const sessionRow = sessionContextValue(row(session(), false), true);
 
   for (const command of buttonsOn(ENVIRONMENTS_VIEW_ID, environmentRow)) {
     assert.ok(!SESSION_VERBS.includes(command), command + ' reaches an environment row');

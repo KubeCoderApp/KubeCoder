@@ -15,12 +15,22 @@ import { HARD_BREAK, codeSpan, escapeMarkdown } from './rows';
 import type { RowIcon } from './rows';
 import { SESSION_ROW_CONTEXT } from './views';
 
-// One session under its environment.
+// One session under its environment. `lingering` says the environment is not running, so this row
+// is the last set its worker reported rather than a live one (api/controller-api.md): the frame
+// carrying it is never cleared on shutdown, and the only way to be rid of the row is to start the
+// environment and end the session.
 export interface SessionRow {
   kind: 'session';
   envId: string;
   session: SessionView;
+  lingering: boolean;
 }
+
+// The scheme of a muted session row's synthetic `resourceUri`, the sibling of the environment
+// rows' (env-row.ts). It addresses no file and nothing opens it: the FileDecorationProvider needs
+// a resource to key a row's label colour on, and the scheme is what tells this extension's rows
+// from every other resource in the workbench.
+export const SESSION_ROW_SCHEME = 'kubecoder-session';
 
 // R24: the sparkle the in-pod extension gives a session's terminal panel
 // (vscode-extension/extension.ts), so one session reads as one thing across the two extensions.
@@ -90,8 +100,26 @@ export function relativeAge(at: string, nowMs: number): string {
   return days + (days === 1 ? ' day' : ' days');
 }
 
-export function sessionIcon(session: SessionView): RowIcon {
-  return SESSION_ICONS[session.state];
+// A lingering row's `state` is the last thing its worker said before the environment left
+// `running`, so the row takes the stopped tint whatever that state reads — it names nothing that
+// is running now.
+export function sessionIcon(row: SessionRow): RowIcon {
+  return SESSION_ICONS[row.lingering ? 'stopped' : row.session.state];
+}
+
+// The row a decoration provider mutes, addressed. A row carries this URI IFF it is muted, and the
+// decoration behind the scheme never varies — together that is what keeps the host's per-URI
+// decoration cache honest across a re-render, since a row that stops being muted loses the URI
+// rather than keeping one whose decoration would have to change under it.
+//
+// Two rows are muted, and both read as secondary beside a live interactive one: a headless
+// session, which is a driven engine session no operator is sitting in front of (R3), and every
+// row under an environment that is not running, which carries no verbs either.
+export function sessionRowResourceUri(row: SessionRow): string | undefined {
+  if (!row.lingering && row.session.mode !== 'headless') {
+    return undefined;
+  }
+  return SESSION_ROW_SCHEME + ':/' + sessionRowId(row.envId, row.session.name);
 }
 
 // The session's hover: what the row's label and its cwd do not say. The title is free text lifted
@@ -111,11 +139,25 @@ export function sessionTooltip(session: SessionView, nowMs: number): string {
   ].join(HARD_BREAK);
 }
 
-// One env's children, from the set its last frame carried. They keep the order the worker listed
-// them in — the bot's rule too, and the only order either surface states. An env with no sessions
+// One env's children, from the set its last frame carried. The interactive rows lead, in the order
+// the worker listed them — the bot's rule too, and the only order either surface states — and the
+// headless ones follow as a block behind them, in that same order (R3). An env with no sessions
 // has no children, and the expander the tree then leaves off is what says so (R4).
-export function sessionRows(envId: string, sessions: SessionView[]): SessionRow[] {
-  return sessions.map((session) => ({ kind: 'session', envId, session }));
+export function sessionRows(
+  envId: string,
+  sessions: SessionView[],
+  lingering: boolean
+): SessionRow[] {
+  const rows: SessionRow[] = sessions.map((session) => ({
+    kind: 'session',
+    envId,
+    session,
+    lingering,
+  }));
+  return [
+    ...rows.filter((row) => row.session.mode === 'interactive'),
+    ...rows.filter((row) => row.session.mode !== 'interactive'),
+  ];
 }
 
 // The two tokens a session row's own buttons ride on (R24), matched by `sessionRowWhen` in
@@ -132,7 +174,16 @@ export const SESSION_STOP_TOKEN = 'stopSession';
 // only kind with a tmux to attach at all — the list is unified across both kinds — and a session
 // that is not running has no client to join. `attached` is the window-authority resolution in
 // lib/open.ts, which answers for this env alone and for no other row.
-export function sessionContextValue(session: SessionView, attached: boolean): string {
+//
+// A lingering row offers neither: the kind marker alone leaves it with no button at all, since
+// every session row's menu entry is gated on one of the two tokens (package.json). The gate is the
+// ENVIRONMENT's status and not the worker's reachability — a running environment whose worker has
+// gone keeps live rows, and an action that does not go through reports the controller's refusal.
+export function sessionContextValue(row: SessionRow, attached: boolean): string {
+  if (row.lingering) {
+    return SESSION_ROW_CONTEXT;
+  }
+  const session = row.session;
   const tokens: string[] = [SESSION_ROW_CONTEXT, SESSION_STOP_TOKEN];
   if (attached && session.mode === 'interactive' && session.state === 'running') {
     tokens.push(SESSION_ATTACH_TOKEN);

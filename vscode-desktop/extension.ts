@@ -118,11 +118,13 @@ import type { CapacityRow } from './lib/capacity';
 import { RepoSearch } from './lib/create';
 import type { RepoCatalog, RepoPick } from './lib/create';
 import {
+  SESSION_ROW_SCHEME,
   displayCwd,
   launchFolderPicks,
   sessionContextValue,
   sessionIcon,
   sessionRowId,
+  sessionRowResourceUri,
   sessionRows,
   sessionTooltip,
   stopSessionConfirmation,
@@ -193,7 +195,11 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     if (!isEnvironment(element)) {
       return [];
     }
-    return sessionRows(element.envId, this.fleet.sessions(element.envId));
+    return sessionRows(
+      element.envId,
+      this.fleet.sessions(element.envId),
+      element.status !== 'running'
+    );
   }
 
   getTreeItem(node: FleetNode): vscode.TreeItem {
@@ -229,12 +235,12 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
     item.tooltip = new vscode.MarkdownString(environmentTooltip(environment));
     // The twistie says there is something under this row, so it is drawn only where there is
     // (R4): a row that is a KubeCoder environment already says sessions are the thing it could
-    // hold, and the missing expander is what says it holds none right now. Sessions are also
-    // reachable only while the env is running — every route in the worker-proxied family runs one
-    // gate, which answers `409 conflict` for an env at any other status (api/controller-api.md,
-    // "Worker-proxied families").
+    // hold, and the missing expander is what says it holds none right now. The set is what it is
+    // drawn on and the status is no part of the question — an environment that is not running
+    // still reports the sessions it last had, and those rows open under it carrying no verbs
+    // (lib/sessions.ts).
     item.collapsibleState =
-      environment.status === 'running' && this.fleet.sessions(environment.envId).length > 0
+      this.fleet.sessions(environment.envId).length > 0
         ? vscode.TreeItemCollapsibleState.Collapsed
         : vscode.TreeItemCollapsibleState.None;
     return item;
@@ -254,11 +260,18 @@ function sessionItem(child: SessionRow, attachable: boolean): vscode.TreeItem {
   const session = child.session;
   const item = new vscode.TreeItem(session.title);
   item.id = sessionRowId(child.envId, session.name);
-  // The row's own two buttons (R24), and the kind marker that keeps its environment's off it.
-  item.contextValue = sessionContextValue(session, attachable);
+  // The row's own two buttons (R24), and the kind marker that keeps its environment's off it. A
+  // lingering row carries the marker alone, which is what leaves it with none.
+  item.contextValue = sessionContextValue(child, attachable);
   // The folder in the TUI's display form (D087): relative under `/work`, absolute outside it.
   item.description = displayCwd(session.cwd);
-  item.iconPath = themeIcon(sessionIcon(session));
+  item.iconPath = themeIcon(sessionIcon(child));
+  // Synthetic, and addressed by nothing: it is the resource the decoration provider mutes this
+  // row's label through, and a row that is not muted carries none.
+  const muted = sessionRowResourceUri(child);
+  if (muted !== undefined) {
+    item.resourceUri = vscode.Uri.parse(muted);
+  }
   // Not flagged `supportThemeIcons`, for the reason the environment hover is not: the title is
   // free text off a Claude transcript, and a `$(…)` in it must reach the operator as text.
   item.tooltip = new vscode.MarkdownString(sessionTooltip(session, Date.now()));
@@ -491,7 +504,15 @@ class AttachedWindow {
 const ATTACHED_DECORATION_BADGE = '●';
 const ATTACHED_DECORATION_TOOLTIP = 'This window is attached to this environment';
 
-class AttachedDecorations implements vscode.FileDecorationProvider {
+// The muted session row (R3, and the lingering rows under an environment that is not running): a
+// decoration is the one mechanism that reaches a row's LABEL, which is what makes such a row read
+// as secondary beside a live interactive one at a glance. The tint is the theme's own disabled
+// colour, the same one the icons take for a session that is not running.
+const MUTED_SESSION_COLOR = 'disabledForeground';
+
+// The decorations this extension's two kinds of row carry. Both hang off a synthetic
+// `resourceUri` the row sets and nothing opens, and the scheme is what tells them apart.
+class RowDecorations implements vscode.FileDecorationProvider {
   private readonly changed = new vscode.EventEmitter<vscode.Uri[]>();
   readonly onDidChangeFileDecorations = this.changed.event;
 
@@ -500,6 +521,12 @@ class AttachedDecorations implements vscode.FileDecorationProvider {
   // The host calls this for every resource it renders, this extension's rows and every file in the
   // window alike, so the scheme is the first gate — it is what tells one from the other.
   provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
+    // A session row carries its URI only while it is muted (lib/sessions.ts), so the scheme alone
+    // answers for it — which is why no session row is ever re-decorated: the host caches a
+    // decoration per URI, and this one never moves.
+    if (uri.scheme === SESSION_ROW_SCHEME) {
+      return { color: new vscode.ThemeColor(MUTED_SESSION_COLOR) };
+    }
     if (uri.scheme !== ENV_ROW_SCHEME) {
       return undefined;
     }
@@ -1410,7 +1437,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const attached = new AttachedWindow((envId) =>
     access.call((config) => readTunnelOpenLink(config, envId))
   );
-  const decorations = new AttachedDecorations(attached);
+  const decorations = new RowDecorations(attached);
 
   // `tree` is initialized just below and this lookup only ever runs from a render: a
   // `CapacityEnvironment` carries no name, so the label is the one the fleet tree draws for the
