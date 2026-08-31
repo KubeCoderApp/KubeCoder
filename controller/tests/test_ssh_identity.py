@@ -375,6 +375,93 @@ def test_signing_failure_keeps_the_certificate_already_in_hand(
     assert renewed.certificate == issued.certificate
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [FileNotFoundError(2, "No such file or directory", "step"), PermissionError(13, "step")],
+    ids=["step-missing", "step-not-executable"],
+)
+def test_a_step_binary_that_cannot_run_yields_the_bare_key(
+    settings: Settings, metadata_store: MetadataStore, failure: OSError
+) -> None:
+    # V06: `subprocess.run` raises these two before `step` ever exits, so neither is ever mapped to
+    # a StepCaError. Uncaught they cost the env its whole identity: `_identity` logs, the pass
+    # skips the env, and sshd sits in awaiting-identity with no host key at all.
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    harness = _harness(metadata_store, settings, step=FakeStep(raises=failure))
+
+    identity = harness.service.ensure_identity(ENV_ID)
+
+    assert identity.private_key
+    assert identity.certificate is None
+
+
+def test_an_unwritable_scratch_root_yields_the_bare_key(
+    settings: Settings, metadata_store: MetadataStore, tmp_path: Path
+) -> None:
+    # V06: the signing pass mkdirs /run/kubecoder and mkdtemps under it before the CA is dialled,
+    # so a fault there raises on the controller's side of the call and is no StepCaError either. A
+    # plain file in its place is that fault.
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    scratch_root = tmp_path / "run-kubecoder"
+    scratch_root.write_text("not a directory", encoding="utf-8")
+    harness = _harness(metadata_store, settings, step=FakeStep(), scratch_root=scratch_root)
+
+    identity = harness.service.ensure_identity(ENV_ID)
+
+    assert identity.private_key
+    assert identity.certificate is None
+
+
+def test_a_certificate_that_cannot_be_written_to_the_share_yields_the_bare_key(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06: the share write lands AFTER the CA call, so a signed certificate that cannot be stored
+    # costs the env its whole identity unless the write degrades too. The witness is a directory at
+    # the atomic write's temp path.
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    step = FakeStep()
+    harness = _harness(metadata_store, settings, step=step)
+    cert_path = harness.service.cert_path(ENV_ID)
+    cert_path.with_suffix(cert_path.suffix + ".tmp").mkdir(parents=True)
+
+    identity = harness.service.ensure_identity(ENV_ID)
+
+    assert step.calls  # the CA call itself succeeded; only storing its result failed
+    assert identity.private_key
+    assert identity.certificate is None
+
+
+def test_a_certificate_that_cannot_be_read_yields_the_bare_key(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06: the read of the certificate in hand runs BEFORE the signing catch, so anything other
+    # than absence escaping it costs the env its whole identity. A directory at the certificate's
+    # path is such a fault; with the CA down behind it, that read is the only thing that can raise.
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    harness = _harness(
+        metadata_store, settings, step=FakeStep(raises=StepCaError("ca unreachable"))
+    )
+    harness.service.cert_path(ENV_ID).mkdir(parents=True)
+
+    identity = harness.service.ensure_identity(ENV_ID)
+
+    assert identity.private_key
+    assert identity.certificate is None
+
+
+def test_an_unrecognised_signing_failure_still_raises(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V07: the degrade is StepCaError + the OSError family, NOT a blanket `except Exception`. A
+    # fault outside those two surfaces as an exception the pass logs with its traceback, rather
+    # than being read as "no certificate today" for the life of the deployment.
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    harness = _harness(metadata_store, settings, step=FakeStep(raises=RuntimeError("boom")))
+
+    with pytest.raises(RuntimeError):
+        harness.service.ensure_identity(ENV_ID)
+
+
 def test_step_client_maps_a_failed_run_to_step_ca_error(settings: Settings) -> None:
     # The subprocess boundary translation: a non-zero `step` exit is a StepCaError the service's
     # own catch handles, never a CalledProcessError escaping into the pass.
@@ -482,12 +569,18 @@ def test_pass_is_a_no_op_when_the_worker_already_holds_the_identity(
     assert harness.worker.calls == []
 
 
-def test_pass_pushes_a_bare_key_while_the_ca_is_down(
-    settings: Settings, metadata_store: MetadataStore
+@pytest.mark.parametrize(
+    "failure",
+    [StepCaError("ca unreachable"), FileNotFoundError(2, "No such file or directory", "step")],
+    ids=["ca-down", "step-missing"],
+)
+def test_pass_pushes_a_bare_key_when_no_certificate_can_be_produced(
+    settings: Settings, metadata_store: MetadataStore, failure: Exception
 ) -> None:
-    # V18: with the CA unreachable at pod start the bare key still reaches the worker, so sshd
-    # comes up — a CA outage never costs the operator access.
-    step = FakeStep(raises=StepCaError("ca unreachable"))
+    # V18 / V06: whatever goes wrong on the signing path at pod start, the bare key still reaches
+    # the worker and sshd comes up on it — the env never sits in awaiting-identity because a
+    # certificate could not be minted.
+    step = FakeStep(raises=failure)
     harness = _harness(metadata_store, settings, step=step)
     _seed_reachable(harness, metadata_store)
     seed_worker_status(harness.statuses, ENV_ID, sshd_state="awaiting-identity")
@@ -639,26 +732,53 @@ def test_loop_tick_survives_a_raising_pass(
     asyncio.run(loop.tick_once())
 
 
-def test_loop_starts_and_stops_cleanly(
+def test_loop_ticks_drive_the_pass_and_stop_with_the_loop(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
+    # V04: the renewal half of the transport rests on this three-line driver. A tick that no longer
+    # calls the pass renews nothing and surfaces 168h later as every client refusing every env's
+    # host key, so the tick is asserted, not merely run: start → the pass runs, stop → it stops.
     harness = _harness(metadata_store, settings)
+    passes = 0
+    ran = asyncio.Event()
+
+    async def record() -> None:
+        nonlocal passes
+        passes += 1
+        ran.set()
+
+    harness.service.run_pass = record  # type: ignore[method-assign]
     loop = SshHostIdentityLoop(harness.service, tick=0.01)
 
-    async def scenario() -> None:
+    async def scenario() -> int:
         loop.start()
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(ran.wait(), timeout=5)
         await loop.stop()
+        settled = passes
+        await asyncio.sleep(0.05)
+        return settled
 
-    asyncio.run(scenario())
+    settled = asyncio.run(scenario())
+
+    assert settled >= 1
+    assert passes == settled
+    assert loop._task is None
 
 
-def test_composition_root_wires_the_poke_to_this_service(
+def test_both_composition_roots_wire_the_poke_to_the_identity_service(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The pod-start trigger is the notification subscriber's /status re-pull, so the manager's
-    # push sink IS this service's ensure_pushed — not a stub the wiring forgot to connect.
-    ctx = make_context(config, settings, metadata_store)
+    # V05: the pod-start trigger is the notification subscriber's /status re-pull, so the manager's
+    # push sink IS this service's ensure_pushed — not a stub the wiring forgot to connect, and not
+    # a second instance whose renewals nobody pushes. Asserted over the PRODUCTION root as well as
+    # the test one: over testing.py's hand-written mirror alone, a production root that drifted to
+    # a wrong sink ships green.
+    from kubecoder_controller.context import build_context
 
-    assert ctx.notifications._push_ssh_identity.__self__ is ctx.ssh_identity
-    assert ctx.ssh_identity_loop is not None
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    production = build_context(settings, config, k8s)
+    test_root = make_context(config, settings, metadata_store)
+
+    for context in (production, test_root):
+        assert context.notifications._push_ssh_identity.__self__ is context.ssh_identity
+        assert context.ssh_identity_loop._service is context.ssh_identity

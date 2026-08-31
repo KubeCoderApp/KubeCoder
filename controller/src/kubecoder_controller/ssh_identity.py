@@ -17,11 +17,12 @@ Two triggers drive that one path:
   tick: re-sign every certificate inside :data:`RENEW_BEFORE` of expiry, and push whatever the
   worker does not already hold.
 
-A signing failure never blocks sshd (§4.2 step 4): the bare key is pushed, sshd runs on it, and the
-next tick re-signs — availability is the point of the transport and the certificate is an upgrade
-on top. The key is the opposite: it is durable state nothing can re-derive, so a read that fails
-for any reason other than absence raises rather than minting over a value that may already exist
-(the control Secret's rule — ``environment_service._resolve_tokens``).
+A signing failure never blocks sshd (§4.2 step 4) — the CA being unreachable, and equally any IO
+fault around it: the bare key is pushed, sshd runs on it, and the next tick re-signs — availability
+is the point of the transport and the certificate is an upgrade on top. The key is the opposite: it
+is durable state nothing can re-derive, so a read that fails for any reason other than absence
+raises rather than minting over a value that may already exist (the control Secret's rule —
+``environment_service._resolve_tokens``).
 
 The loop is an ``asyncio`` task rather than the daemon thread the other periodic subsystems run on,
 for the reason the notification subscribers are tasks: its pass ends in a call on the shared async
@@ -296,12 +297,15 @@ class SshHostIdentityService:
             certificate = self._ca.sign_host_key(
                 f"{env_id}.home", _public_key(private_key), (f"{env_id}.home", env_id)
             )
-        except StepCaError as exc:
-            # §4.2 step 4: a CA outage never costs the operator access. Whatever is in hand — a
-            # still-valid certificate, or none at all — goes out, and the next tick re-signs.
+            _atomic_write(self.cert_path(env_id), certificate + "\n")
+        except (StepCaError, OSError) as exc:
+            # §4.2 step 4: a CA outage — or any IO fault along the signing path (`step` missing or
+            # unexecutable, an unwritable scratch dir, an unwritable share) — never costs the
+            # operator access. Whatever is in hand — a still-valid certificate, or none at all —
+            # goes out, and the next tick re-signs. Deliberately NOT a blanket catch:
+            # :meth:`_ensure_key`'s read failure has no bare-key fallback and must still raise.
             logger.warning("env %s: ssh host certificate signing failed: %s", env_id, exc)
             return current
-        _atomic_write(self.cert_path(env_id), certificate + "\n")
         logger.info(
             "env %s: ssh host certificate signed, valid until %s",
             env_id,
@@ -310,9 +314,13 @@ class SshHostIdentityService:
         return certificate
 
     def _read_certificate(self, env_id: str) -> str | None:
+        """The certificate on the share, or ``None`` when none is in hand. ANY ``OSError`` reads as
+        none, not just absence: the certificate is derived state, so a mode or ACL fault on it is
+        re-signed over rather than raised out of the pass — this call sits outside
+        :meth:`_ensure_certificate`'s catch, so a raise here would leave sshd with no key at all."""
         try:
             return self.cert_path(env_id).read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
+        except OSError:
             return None
 
     def _due_for_renewal(self, certificate: str) -> bool:
