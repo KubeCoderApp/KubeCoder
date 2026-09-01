@@ -1,10 +1,11 @@
 # Slice doc plan — the doc phase's procedure
 
 KubeCoder's documentation pass. The run loop's **doc phase** executes this doc: after the test
-phase completes, the driver dispatches one doc-writer session whose instruction is "read this doc
-and execute it". This is the slice's **only** prose-doc writer — the executors were told to write
-none — so every doc surface the slice's behavior touches is updated here, once, with the whole
-shipped behavior in view.
+phase completes, the driver dispatches one doc-writer session — the coordinator — whose
+instruction is "read this doc and execute it"; it packages the writing into units it dispatches
+as `dev:doc-unit` sub-agents and reconciles after them. This is the slice's **only** prose-doc
+pass — the executors were told to write none — so every doc surface the slice's behavior touches
+is updated here, once, with the whole shipped behavior in view.
 
 ## 1. Inputs
 
@@ -22,9 +23,13 @@ shipped behavior in view.
 - **`verification.json`** — checked off by the test phase; a criterion's evidence often names the
   behavior a page must describe.
 
-## 2. The pass — one writer, whole-slice view
+## 2. The pass — one unit per scope, whole-slice view
 
-Walk the diff and collect every affected doc surface, then update them all in a single pass:
+Walk the diff and collect every affected doc surface, then package the writing. **A unit is one
+documentation scope** as [documentation-model.md](../documentation-model.md) lays them out — the
+root `docs/`, each subproject's `docs/` together with its README, and the manual — merged into a
+neighbouring unit when a scope has fewer than about three pages to touch. The indexes and item 3
+are the coordinator's own, after the units. The surfaces:
 
 1. **The user-facing manual** (`manual/`, D158). The binding rule is
    [operator-manual.md](../conventions/operator-manual.md): a slice that changed user-visible
@@ -53,6 +58,10 @@ Walk the diff and collect every affected doc surface, then update them all in a 
    surface — a route, a payload, a status code, a deciding condition — read the contract section
    that states it and check it still holds. A claim the diff falsified is a finding for your
    verdict, not silent repair work: the correction was owed to a phase, and the gap must surface.
+7. **Doc-comments in the diff's own files.** A module comment, a docstring, a test's comment, a
+   Jenkinsfile comment, a `CLAUDE.md` line that the diff falsified in a file the slice touched
+   belongs to the unit whose scope holds the file, the same as that scope's pages — these are the
+   doc-comment surfaces the components' gates cover (§ 3).
 
 ## 3. Gates
 
