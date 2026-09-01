@@ -58,8 +58,9 @@ controller's refusal as a proper notification — a quieter UI with no real loss
   the TUI's own form — relative to `/work`, absolute when outside it. The trailing slash on the
   prefix is load-bearing: it is what keeps `/workshop` from reading as a child of `/work`.
 - **Hover**: the session's title, then its name with the state's and the kind's words, then the
-  raw folder, then a coarse single-unit age. Left **verbatim** on a lingering row: what the worker
-  last said is what a lingering row is. Like the environment hover it is not
+  raw folder, then a coarse single-unit age. On a lingering row the state word is kept — what the
+  worker last said is what a lingering row is — but qualified `(last known)`, so the hover cannot
+  read as a claim about now beside an icon that says stopped. Like the environment hover it is not
   `supportThemeIcons`, for the same reason ([environment-rows.md](environment-rows.md)).
 - **Id**: `<envId>::<name>`. Env-ids are DNS-label-safe, so a colon cannot occur in one and no
   child id can collide with the bare env-id an environment row carries — which is what keeps the

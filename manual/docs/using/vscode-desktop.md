@@ -150,8 +150,9 @@ Claude works. Nothing is polled and there is nothing to refresh.
 colour.** They have no terminal to attach, so **Stop** is the only button they carry.
 
 **A stopped environment still shows the sessions it last had**, muted and with no buttons at all —
-they say what was there rather than offering anything to do about it. Nothing clears them while the
-environment is down; start it, and the rows become whatever it then actually has.
+they say what was there rather than offering anything to do about it, and a hover marks the state
+they show as last known. Nothing clears them while the environment is down; start it, and the rows
+become whatever it then actually has.
 
 - **Attach** (the arrow) opens the session as a terminal panel in this window. It is offered only
   for a running interactive session **of the environment this window is attached to** — attaching a

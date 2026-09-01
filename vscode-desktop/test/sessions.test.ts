@@ -174,7 +174,7 @@ test('a child row id cannot collide with an environment row id', () => {
 // the absolute path and how long ago it moved.
 test('the hover carries the session beyond its label', () => {
   const now = Date.parse('2026-06-16T18:45:11Z');
-  const value = sessionTooltip(session({ name: 'claude-2', mode: 'headless' }), now);
+  const value = sessionTooltip(row({ name: 'claude-2', mode: 'headless' }), now);
 
   assert.ok(value.startsWith('**Reviewing the deploy chart**'), value);
   assert.ok(value.includes('`claude-2` · Running · Headless'), value);
@@ -182,10 +182,24 @@ test('the hover carries the session beyond its label', () => {
   assert.ok(value.includes('Last activity: 5 minutes'), value);
 });
 
+// A lingering row's icon is already stopped whatever its state says (above), and the hover may
+// not contradict it. The state word stays — it is the last thing the worker said, and worth
+// knowing — but qualified, so the line reads as history rather than as a claim about now.
+test('a lingering row qualifies the state in its hover as last known', () => {
+  const now = Date.parse('2026-06-16T18:45:11Z');
+
+  const lingering = sessionTooltip(row({ state: 'running' }, true), now);
+  assert.ok(lingering.includes('`claude` · Running (last known) · Interactive'), lingering);
+
+  const live = sessionTooltip(row({ state: 'running' }), now);
+  assert.ok(live.includes('`claude` · Running · Interactive'), live);
+  assert.ok(!live.includes('last known'), live);
+});
+
 // The title is free text lifted out of a Claude transcript: it is prose, not markup, and an
 // underscore in it must not turn the rest of the hover into emphasis.
 test('a title carrying markdown is escaped into the hover', () => {
-  const value = sessionTooltip(session({ title: 'fix _the_ *thing*' }), Date.now());
+  const value = sessionTooltip(row({ title: 'fix _the_ *thing*' }), Date.now());
 
   assert.ok(value.includes('**fix \\_the\\_ \\*thing\\***'), value);
 });
@@ -196,12 +210,9 @@ test('a title carrying markdown is escaped into the hover', () => {
 // sits in a code span, where markdown has no escape at all, so what keeps that one text is the
 // absent flag (asserted over the wiring in test/extension.test.ts).
 test('the hover writes no theme-icon sequence of its own', () => {
-  assert.ok(!sessionTooltip(session(), Date.now()).includes('$('));
+  assert.ok(!sessionTooltip(row(), Date.now()).includes('$('));
 
-  const value = sessionTooltip(
-    session({ title: 'run $(date)', cwd: '/work/$(date)' }),
-    Date.now()
-  );
+  const value = sessionTooltip(row({ title: 'run $(date)', cwd: '/work/$(date)' }), Date.now());
   assert.ok(value.includes('run $\\(date\\)'), value);
   assert.ok(value.includes('`/work/$(date)`'), value);
 });

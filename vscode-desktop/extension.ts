@@ -274,7 +274,7 @@ function sessionItem(child: SessionRow, attachable: boolean): vscode.TreeItem {
   }
   // Not flagged `supportThemeIcons`, for the reason the environment hover is not: the title is
   // free text off a Claude transcript, and a `$(…)` in it must reach the operator as text.
-  item.tooltip = new vscode.MarkdownString(sessionTooltip(session, Date.now()));
+  item.tooltip = new vscode.MarkdownString(sessionTooltip(child, Date.now()));
   return item;
 }
 

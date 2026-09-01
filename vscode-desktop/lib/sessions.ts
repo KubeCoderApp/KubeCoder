@@ -125,15 +125,15 @@ export function sessionRowResourceUri(row: SessionRow): string | undefined {
 // The session's hover: what the row's label and its cwd do not say. The title is free text lifted
 // out of a Claude transcript and the cwd is the worker's own path, so both are escaped — and the
 // string carries no `$(…)` of its own, since the entry point may not flag a hover built out of
-// wire text `supportThemeIcons` (rows.ts).
-export function sessionTooltip(session: SessionView, nowMs: number): string {
+// wire text `supportThemeIcons` (rows.ts). A lingering row's state is qualified as last known:
+// the icon beside it already says stopped, and the word is the worker's last report, not a claim
+// about now.
+export function sessionTooltip(row: SessionRow, nowMs: number): string {
+  const session = row.session;
+  const state = STATE_WORDS[session.state] + (row.lingering ? ' (last known)' : '');
   return [
     '**' + escapeMarkdown(session.title) + '**',
-    codeSpan(session.name) +
-      ' · ' +
-      STATE_WORDS[session.state] +
-      ' · ' +
-      MODE_WORDS[session.mode],
+    codeSpan(session.name) + ' · ' + state + ' · ' + MODE_WORDS[session.mode],
     codeSpan(session.cwd),
     'Last activity: ' + escapeMarkdown(relativeAge(session.lastActivityAt, nowMs)),
   ].join(HARD_BREAK);
