@@ -1,8 +1,9 @@
 // The permanent wiring harness over extension.ts. It loads a FRESH copy of the compiled entry
 // point with `vscode` supplied by the recorder (fake-vscode.ts), `node:child_process` by a spawner
-// that starts nothing, and — where a test names one — `node:os` by a module answering that
-// platform. It then drives the real `activate()`, so what the suite asserts is the wiring: what
-// was registered, published, stored, spawned and disposed.
+// that starts nothing, `./lib/clock` by a clock that moves only when a test moves it, and — where
+// a test names one — `node:os` by a module answering that platform. It then drives the real
+// `activate()`, so what the suite asserts is the wiring: what was registered, published, stored,
+// spawned and disposed.
 //
 // The interception is scoped to extension.js's own requires, by comparing resolved absolute
 // filenames: a `lib/` module requiring the same name still gets the real one. That compare is why
@@ -21,6 +22,7 @@ import {
   UPDATE_MANIFEST_URL_SETTING,
 } from '../../lib/views';
 import type * as entryPoint from '../../extension';
+import type { Clock, ClockTimer } from '../../lib/clock';
 import type { AddressInfo } from 'node:net';
 import type { RequestListener, Server, ServerResponse } from 'node:http';
 
@@ -106,6 +108,12 @@ export interface FakeController {
   answer: FakeAnswer;
   routes: Map<string, FakeRoute>;
   stream: FakeStream;
+  // Paths whose answers this server holds back. A request to one is recorded like any other and
+  // then left unanswered — which is what puts a call IN FLIGHT for as long as a test needs it
+  // there. Keyed the way `routes` is.
+  hold: Set<string>;
+  // Answers everything held so far and stops holding. A test that never holds never calls it.
+  release(): void;
 }
 
 export interface HarnessOptions {
@@ -162,6 +170,70 @@ export interface HarnessOptions {
   spawnError?: string;
 }
 
+// The clock the entry point sees, as a test steps it. It starts at zero and moves only in
+// `advance`, so the capacity panel's five-minute tick and the ten-second gap under it are asserted
+// in a few milliseconds — and a timer the extension left behind is a `pending()` that never
+// reaches zero.
+export interface HarnessClock {
+  now(): number;
+  // Timers the extension is holding right now.
+  pending(): number;
+  // Moves the clock on, firing each timer that comes due AT the time it comes due — so a callback
+  // that schedules another timer sees the clock the real one would have seen. Yields after each,
+  // which is what lets the read a fired timer started reach the controller.
+  advance(deltaMs: number): Promise<void>;
+}
+
+interface PendingTimer {
+  at: number;
+  run: () => void;
+}
+
+function createClock(): { module: unknown; handle: HarnessClock } {
+  let current = 0;
+  let nextId = 0;
+  const timers = new Map<number, PendingTimer>();
+  const clock: Clock = {
+    now: (): number => current,
+    after(delayMs: number, run: () => void): ClockTimer {
+      const id = nextId;
+      nextId += 1;
+      timers.set(id, { at: current + delayMs, run });
+      return {
+        cancel(): void {
+          timers.delete(id);
+        },
+      };
+    },
+  };
+  const handle: HarnessClock = {
+    now: (): number => current,
+    pending: (): number => timers.size,
+    async advance(deltaMs: number): Promise<void> {
+      const target = current + deltaMs;
+      for (;;) {
+        let dueId: number | undefined;
+        let due: PendingTimer | undefined;
+        for (const [id, timer] of timers) {
+          if (timer.at <= target && (due === undefined || timer.at < due.at)) {
+            dueId = id;
+            due = timer;
+          }
+        }
+        if (dueId === undefined || due === undefined) {
+          break;
+        }
+        timers.delete(dueId);
+        current = due.at;
+        due.run();
+        await settle();
+      }
+      current = target;
+    },
+  };
+  return { module: { systemClock: clock }, handle };
+}
+
 // What the entry point LAUNCHED. `explorer.exe` on the Windows share branch is the one process it
 // spawns (extension.ts), and nothing here starts anything: a test reads the argv off this list and
 // scripts the launch's fate with `spawnError`.
@@ -195,6 +267,8 @@ export interface Harness {
   host: FakeHost;
   context: FakeExtensionContext;
   controller: FakeController;
+  // The clock the entry point paces the capacity panel by (lib/clock.ts).
+  clock: HarnessClock;
   // The window's global storage, as a real directory: what the self-update downloads a VSIX into,
   // and what a test reads the downloaded file back out of. Removed by `close()`.
   storageDir: string;
@@ -294,12 +368,23 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     },
   };
   const routes = new Map<string, FakeRoute>(Object.entries((options && options.routes) || {}));
+  const hold = new Set<string>();
+  // Requests this server took and did not answer, in the order they arrived.
+  const heldRequests: Array<() => void> = [];
   const controller: FakeController = {
     port: 0,
     requests,
     answer: controllerAnswer,
     routes,
     stream,
+    hold,
+    release(): void {
+      hold.clear();
+      const pending = heldRequests.splice(0, heldRequests.length);
+      for (const answer of pending) {
+        answer();
+      }
+    },
   };
 
   const { server, port } = await listen((req, res) => {
@@ -340,12 +425,19 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
           ? stream
           : routes.get(req.method + ' ' + path) || routes.get(path) || controller.answer;
       const ok = answer.status >= 200 && answer.status < 300;
-      res.writeHead(answer.status, {
-        'content-type': ok ? 'application/json' : 'application/problem+json',
-        ...((answer as FakeAnswer).headers || {}),
-      });
-      const body = answer.body;
-      res.end(typeof body === 'string' ? body : JSON.stringify(body));
+      const send = (): void => {
+        res.writeHead(answer.status, {
+          'content-type': ok ? 'application/json' : 'application/problem+json',
+          ...((answer as FakeAnswer).headers || {}),
+        });
+        const body = answer.body;
+        res.end(typeof body === 'string' ? body : JSON.stringify(body));
+      };
+      if (hold.has(req.method + ' ' + path) || hold.has(path)) {
+        heldRequests.push(send);
+        return;
+      }
+      send();
     });
   });
   controller.port = port;
@@ -380,9 +472,11 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     globalStorageDir: storageDir,
   });
   const spawned: SpawnCall[] = [];
+  const clock = createClock();
   const overrides: Record<string, unknown> = {
     vscode: createFakeVscode(host),
     'node:child_process': createSpawner(spawned, options && options.spawnError),
+    './lib/clock': clock.module,
   };
   const platform = options && options.platform;
   if (platform !== undefined) {
@@ -407,6 +501,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     host,
     context,
     controller,
+    clock: clock.handle,
     storageDir,
     spawned,
     invoke(commandId: string, ...args: unknown[]): Promise<unknown> {
@@ -421,6 +516,9 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
         return Promise.resolve();
       }
       closed = true;
+      // Before the disposals: a call the test parked in `hold` is a socket the shutdown below
+      // would otherwise wait out.
+      controller.release();
       for (const subscription of context.subscriptions) {
         subscription.dispose();
       }

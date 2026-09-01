@@ -28,6 +28,19 @@ export interface CapacityRow {
   children?: CapacityRow[];
 }
 
+// The panel's cadence. There is no refresh button (R11), so the figures are paced rather than
+// pressed, and the two numbers are the whole of that pacing.
+//
+// The tick is what a quiet fleet is re-read on: `usedMemory` is a node-wide metrics sample that
+// moves with no relation to the fleet's projections, so an idle fleet pushes no frame and the
+// panel would otherwise go on presenting the reading taken when it was opened.
+export const CAPACITY_TICK_MS = 5 * 60 * 1000;
+
+// The floor under a fleet-change read. A move of the fleet is figures that moved and still reads
+// at once, but a provisioning burst is many frames within seconds — so no two reads start closer
+// together than this, the further read a coalesced burst issues included.
+export const CAPACITY_MIN_READ_GAP_MS = 10 * 1000;
+
 // k8s memory quantities arrive in mixed units — every memory figure on the contract is a free-form
 // quantity string — so each is normalised to one uniform Gi display rather than shown as it came.
 // Binary suffixes are powers of 1024 and decimal ones powers of 1000; a bare number is bytes. The

@@ -37,6 +37,7 @@ import {
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
 } from '../lib/views';
+import { CAPACITY_MIN_READ_GAP_MS, CAPACITY_TICK_MS } from '../lib/capacity';
 import { CREDENTIAL_SECRET_KEY } from '../lib/credential';
 import {
   CREATE_SESSION_TOKEN,
@@ -1599,24 +1600,179 @@ test('capacity is read when the panel becomes visible, and not before', async ()
   }
 });
 
-// The figures are a function of which environments hold a pod, so a fleet that moved is figures
-// that moved — and the stream is what says so.
-test('a visible panel is re-read when the fleet moves', async () => {
+// A window holding a credential, on a running fleet, with the capacity panel open: the read that
+// opening it causes has landed and the tick behind it is scheduled, so what each test below drives
+// from here is the cadence and nothing else.
+async function capacityHarness(): Promise<Harness> {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
     controller: { status: 200, body: RUNNING },
     routes: { '/capacity': { status: 200, body: CAPACITY } },
   });
-  try {
-    await rowsSettle(harness, 1);
-    harness.host.treeViews[1].setVisible(true);
-    await waitFor(() => asked(harness, '/capacity') === 1, 'capacity to be read');
+  await rowsSettle(harness, 1);
+  harness.host.treeViews[1].setVisible(true);
+  await waitFor(() => asked(harness, '/capacity') === 1, 'the panel to be read when it opens');
+  await waitFor(() => harness.clock.pending() === 1, 'the tick to be scheduled');
+  return harness;
+}
 
+// The figures are a function of which environments hold a pod, so a fleet that moved is figures
+// that moved — and the stream is what says so. The read that follows a frame is immediate unless
+// another read went inside the gap: a provisioning burst is many frames within seconds, and the
+// gap is what bounds what they cost.
+test('a visible panel is re-read when the fleet moves, no sooner than the gap', async () => {
+  const harness = await capacityHarness();
+  try {
+    // Inside the gap, so this frame's read waits it out rather than going with the frame.
     harness.controller.stream.push('state', snapshot('env-b', { name: 'bravo' }));
+    await rowsSettle(harness, 2);
+    assert.strictEqual(asked(harness, '/capacity'), 1);
+
+    await harness.clock.advance(CAPACITY_MIN_READ_GAP_MS - 1);
+    assert.strictEqual(asked(harness, '/capacity'), 1);
+    await harness.clock.advance(1);
     await waitFor(() => asked(harness, '/capacity') === 2, 'capacity to be re-read');
 
+    // Past the gap, a frame is read at once: no clock moves between the push and the read.
+    await harness.clock.advance(CAPACITY_MIN_READ_GAP_MS);
     harness.controller.stream.push('gone', { envId: 'env-b' });
-    await waitFor(() => asked(harness, '/capacity') === 3, 'capacity to be re-read');
+    await waitFor(() => asked(harness, '/capacity') === 3, 'capacity to be read with the frame');
+
+    // A session set moving is neither a pod nor a transport, so it asks for nothing — not now,
+    // and not when the gap it would have waited out has passed.
+    await waitFor(() => harness.clock.pending() === 1, 'the tick to be scheduled');
+    await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
+    await harness.clock.advance(CAPACITY_MIN_READ_GAP_MS * 2);
+    assert.strictEqual(asked(harness, '/capacity'), 3);
+  } finally {
+    await harness.close();
+  }
+});
+
+// B5: `usedMemory` is a node-wide metrics sample that moves with no relation to the fleet's
+// projections, so a fleet that pushes no frame is not a fleet whose figures stand still. The tick
+// is what a quiet fleet is re-read on — without it the panel presents the reading taken when it
+// was opened, hours old, as current.
+test('a quiet fleet is re-read on the tick', async () => {
+  const harness = await capacityHarness();
+  try {
+    await harness.clock.advance(CAPACITY_TICK_MS - 1);
+    assert.strictEqual(asked(harness, '/capacity'), 1);
+
+    await harness.clock.advance(1);
+    await waitFor(() => asked(harness, '/capacity') === 2, 'the tick to re-read the figures');
+    await waitFor(() => harness.clock.pending() === 1, 'the next tick to be scheduled');
+
+    await harness.clock.advance(CAPACITY_TICK_MS);
+    await waitFor(() => asked(harness, '/capacity') === 3, 'the tick to re-read the figures');
+
+    // The stream said nothing throughout: the tick is the whole reason these reads went.
+    assert.strictEqual(harness.controller.stream.connections, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The tick is bounded by the same fact every other capacity read is: a panel the operator cannot
+// see costs the controller nothing, and holds no timer while it is closed.
+test('a panel that is not visible is not ticked and holds no timer', async () => {
+  const harness = await capacityHarness();
+  try {
+    harness.host.treeViews[1].setVisible(false);
+    assert.strictEqual(harness.clock.pending(), 0);
+
+    await harness.clock.advance(CAPACITY_TICK_MS * 3);
+
+    assert.strictEqual(asked(harness, '/capacity'), 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The gap governs the fleet's frames, not the operator's own move: a panel that has just been
+// opened shows the fleet as it stands rather than an answer held back for ten seconds.
+test('the panel becoming visible is read at once, gap or no gap', async () => {
+  const harness = await capacityHarness();
+  try {
+    harness.host.treeViews[1].setVisible(false);
+    harness.host.treeViews[1].setVisible(true);
+    await waitFor(() => asked(harness, '/capacity') === 2, 'the reopened panel to be read');
+
+    // Not one millisecond passed between the two reads, so nothing but the visibility released it.
+    assert.strictEqual(harness.clock.now(), 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+// S17, the other end of the same cadence. A burst arriving under a read in flight collapses into
+// exactly ONE further read, and that read waits the gap out rather than going the instant the
+// read in flight lands.
+test('a burst under a read in flight is one further read, which waits the gap out', async () => {
+  const harness = await capacityHarness();
+  try {
+    await harness.clock.advance(CAPACITY_MIN_READ_GAP_MS);
+    harness.controller.hold.add('/capacity');
+
+    harness.controller.stream.push('state', snapshot('env-b', { name: 'bravo' }));
+    await waitFor(() => asked(harness, '/capacity') === 2, 'the second read to be in flight');
+    // Nothing is scheduled while a read is in flight: what the frames below ask for is decided
+    // when it lands.
+    assert.strictEqual(harness.clock.pending(), 0);
+
+    harness.controller.stream.push('state', snapshot('env-c', { name: 'charlie' }));
+    harness.controller.stream.push('state', snapshot('env-d', { name: 'delta' }));
+    await rowsSettle(harness, 4);
+    harness.controller.stream.push('gone', { envId: 'env-d' });
+    await rowsSettle(harness, 3);
+
+    harness.controller.release();
+    await waitFor(() => harness.clock.pending() === 1, 'one further read to be scheduled');
+    assert.strictEqual(asked(harness, '/capacity'), 2);
+
+    await harness.clock.advance(CAPACITY_MIN_READ_GAP_MS - 1);
+    assert.strictEqual(asked(harness, '/capacity'), 2);
+    await harness.clock.advance(1);
+    await waitFor(() => asked(harness, '/capacity') === 3, 'the further read to go');
+
+    // One further read, not four: the burst collapsed into it.
+    await harness.clock.advance(CAPACITY_TICK_MS - 1);
+    assert.strictEqual(asked(harness, '/capacity'), 3);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The credential the read was made with is gone by the time it lands, so its answer is one to a
+// question that no longer stands — and the panel the welcome contents need empty stays empty.
+test('a capacity answer landing after the credential was dropped is discarded', async () => {
+  const harness = await capacityHarness();
+  try {
+    await harness.clock.advance(CAPACITY_MIN_READ_GAP_MS);
+    harness.controller.hold.add('/capacity');
+    harness.controller.stream.push('state', snapshot('env-b', { name: 'bravo' }));
+    await waitFor(() => asked(harness, '/capacity') === 2, 'the second read to be in flight');
+
+    await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+    await settle();
+    harness.controller.release();
+    await settle();
+
+    assert.deepStrictEqual(await capacityItems(harness), []);
+    assert.strictEqual(harness.clock.pending(), 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The tick ends with the extension, the way the stream's connection and the self-update's own
+// timer do: an unloaded window leaves nothing behind to fire.
+test('an unloaded window leaves no capacity timer behind', async () => {
+  const harness = await capacityHarness();
+  try {
+    await harness.close();
+
+    assert.strictEqual(harness.clock.pending(), 0);
   } finally {
     await harness.close();
   }

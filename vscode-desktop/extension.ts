@@ -107,8 +107,10 @@ import { deviceLoginMessage, startTunnelFlow } from './lib/tunnel';
 import type { DeviceLogin, TunnelFlowResult } from './lib/tunnel';
 import { runEnrollment, suggestedClientName } from './lib/enrollment';
 import type { EnrollmentResult } from './lib/enrollment';
-import { capacityRows } from './lib/capacity';
+import { CAPACITY_MIN_READ_GAP_MS, CAPACITY_TICK_MS, capacityRows } from './lib/capacity';
 import type { CapacityRow } from './lib/capacity';
+import { systemClock } from './lib/clock';
+import type { Clock, ClockTimer } from './lib/clock';
 import { RepoSearch } from './lib/create';
 import type { RepoCatalog, RepoPick } from './lib/create';
 import {
@@ -273,17 +275,22 @@ function sessionItem(child: SessionRow, attachable: boolean): vscode.TreeItem {
 }
 
 // The capacity view: the second panel in the container, pinned to the bottom (R9). Capacity is
-// not on the state stream, so it is read — and the read is bounded by two facts rather than by a
-// button the operator presses (R11):
+// not on the state stream, so it is read — and there is no refresh button (R11), so the reads are
+// paced rather than pressed:
 //
-//   * it is read only while the view is VISIBLE. A view collapsed to its header, or one whose
+//   * nothing is read while the view is not VISIBLE. A view collapsed to its header, or one whose
 //     container is not open, costs the controller nothing — which is also what makes remembering
 //     the collapsed state worth something;
-//   * while it is visible, every move of the fleet re-reads it, since the figures are a function
-//     of which environments hold a pod.
+//   * a panel that becomes visible reads at once, and so does a credential that lands: what the
+//     operator just opened shows the fleet as it stands rather than a gap-delayed answer;
+//   * while it is visible the figures are re-read every CAPACITY_TICK_MS, because the node-wide
+//     memory sample moves with nothing on the stream to announce it;
+//   * a fleet that moved is figures that moved and reads at once too — but no two reads start
+//     closer together than CAPACITY_MIN_READ_GAP_MS, which is what bounds a provisioning burst.
 //
-// A burst of frames collapses into one further read: a change arriving under a read in flight
-// marks the figures stale and the loop goes round once more when that read lands.
+// A burst of frames arriving under a read in flight collapses into one further read: the figures
+// are marked stale and one more read goes when that gap has passed, rather than the instant the
+// read in flight lands.
 class CapacityTree implements vscode.TreeDataProvider<CapacityRow> {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
@@ -291,7 +298,14 @@ class CapacityTree implements vscode.TreeDataProvider<CapacityRow> {
   private visible = false;
   private ready = false;
   private reading = false;
+  // A read is wanted beyond the tick — and `unpaced`, one the gap does not hold back.
   private stale = false;
+  private unpaced = false;
+  // When the last read STARTED. Both cadences are measured from it, so a slow answer does not
+  // push the next read out by its own duration.
+  private startedAt: number | undefined;
+  // The one timer this view holds: the next read, whichever cadence asked for it.
+  private timer: ClockTimer | null = null;
   // Bumped by every drop of the figures. A read that started before one is answering a question
   // that no longer stands — the credential it was made with is gone — so its rows are discarded.
   private generation = 0;
@@ -299,7 +313,8 @@ class CapacityTree implements vscode.TreeDataProvider<CapacityRow> {
 
   constructor(
     private readonly load: () => Promise<ControllerOutcome<CapacityView>>,
-    private readonly labelFor: (envId: string) => string
+    private readonly labelFor: (envId: string) => string,
+    private readonly clock: Clock
   ) {}
 
   getChildren(element?: CapacityRow): CapacityRow[] {
@@ -323,7 +338,7 @@ class CapacityTree implements vscode.TreeDataProvider<CapacityRow> {
 
   setVisible(visible: boolean): void {
     this.visible = visible;
-    this.refresh();
+    this.request(true);
   }
 
   // The window holds a credential the controller has not refused. Until it does there is nothing
@@ -331,31 +346,66 @@ class CapacityTree implements vscode.TreeDataProvider<CapacityRow> {
   setReady(ready: boolean): void {
     this.ready = ready;
     if (ready) {
-      this.refresh();
+      this.request(true);
       return;
     }
     this.clear();
   }
 
+  // The fleet moved. Paced: this read waits out whatever is left of the gap since the last one
+  // started.
   refresh(): void {
-    if (!this.visible || !this.ready) {
-      return;
-    }
-    this.stale = true;
-    if (this.reading) {
-      return;
-    }
-    void this.read();
+    this.request(false);
   }
 
   dispose(): void {
     this.disposed = true;
+    this.cancelTimer();
     this.changed.dispose();
+  }
+
+  private request(unpaced: boolean): void {
+    if (this.visible && this.ready) {
+      this.stale = true;
+      this.unpaced = this.unpaced || unpaced;
+    }
+    this.schedule();
+  }
+
+  // The one place that decides whether a read goes now, later, or not at all. Every move of the
+  // state it reads ends here, so the single timer it holds is always the one the state as it
+  // stands asks for — and a view that is hidden or has no credential holds none.
+  private schedule(): void {
+    this.cancelTimer();
+    if (this.disposed || this.reading || !this.visible || !this.ready) {
+      return;
+    }
+    const delay = this.delayUntilRead();
+    if (delay <= 0) {
+      void this.read();
+      return;
+    }
+    this.timer = this.clock.after(delay, () => {
+      this.timer = null;
+      this.schedule();
+    });
+  }
+
+  private delayUntilRead(): number {
+    // Nothing read yet, or a read the gap does not govern: the panel opening, and the credential
+    // landing.
+    if (this.startedAt === undefined || (this.stale && this.unpaced)) {
+      return 0;
+    }
+    const gap = this.stale ? CAPACITY_MIN_READ_GAP_MS : CAPACITY_TICK_MS;
+    return gap - (this.clock.now() - this.startedAt);
   }
 
   private clear(): void {
     this.generation += 1;
     this.stale = false;
+    this.unpaced = false;
+    this.cancelTimer();
     if (this.rows.length === 0) {
       return;
     }
@@ -363,22 +413,31 @@ class CapacityTree implements vscode.TreeDataProvider<CapacityRow> {
     this.changed.fire();
   }
 
+  private cancelTimer(): void {
+    if (this.timer !== null) {
+      this.timer.cancel();
+      this.timer = null;
+    }
+  }
+
+  // One read, start to finish. It ends by scheduling again: the tick and a change that arrived
+  // while this read was in flight are the same question, asked of the state as it now stands.
   private async read(): Promise<void> {
     this.reading = true;
+    this.stale = false;
+    this.unpaced = false;
+    this.startedAt = this.clock.now();
+    const generation = this.generation;
     try {
-      while (this.stale) {
-        this.stale = false;
-        const generation = this.generation;
-        const outcome = await this.load();
-        if (this.disposed || generation !== this.generation) {
-          return;
-        }
+      const outcome = await this.load();
+      if (!this.disposed && generation === this.generation) {
         this.rows = capacityRows(outcome, this.labelFor);
         this.changed.fire();
       }
     } finally {
       this.reading = false;
     }
+    this.schedule();
   }
 }
 
@@ -1523,7 +1582,8 @@ export function activate(context: vscode.ExtensionContext): void {
     (envId) => {
       const environment = tree.fleet.environment(envId);
       return environment === undefined ? envId : displayName(environment);
-    }
+    },
+    systemClock
   );
 
   const tree = new FleetTree(
