@@ -113,6 +113,25 @@ def test_build_app_installs_gate_when_token_set() -> None:
     assert any(m.cls is BearerAuthMiddleware for m in app.user_middleware)
 
 
+def test_the_static_bearer_gate_admits_the_configured_token() -> None:
+    """The in-cluster consumer's permanent path, over the real transport: the middleware
+    ``build_app`` installs is wired with ``settings.mcp_auth_token``, so that credential reaches a
+    tool. The neighbouring test proves the middleware is there; this one proves which token it
+    holds."""
+    context = make_context(
+        lambda request: httpx.Response(200, json=env_json("e-7")),
+        settings=make_settings(mcp_auth_token="s3cret"),
+    )
+
+    async def _run() -> None:
+        async with http_mcp_session(context, headers={"Authorization": "Bearer s3cret"}) as session:
+            result = await session.call_tool("get_environment", {"env": "e-7"})
+            assert result.isError is False
+            assert result.structuredContent["envId"] == "e-7"
+
+    asyncio.run(_run())
+
+
 def test_build_app_no_gate_when_token_unset() -> None:
     context = make_context(lambda request: httpx.Response(200, json=env_json()))
     app = build_app(context)
