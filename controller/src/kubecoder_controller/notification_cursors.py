@@ -13,19 +13,33 @@ in the credential, so re-issuing a client's credential leaves its position untou
 
 **Every read degrades to "no cursor"** — absent file, unreadable file, garbage bytes, a non-integer
 entry. A connect is never refused over the cursor: a client without a usable position starts at the
-head of the log (``fleet_stream.py``), which is also what a brand-new client gets.
+head of the log (``fleet_stream.py``), which is also what a brand-new client gets. A file that is
+*there* and yielded no cursor map says so in the log (slice 190): the degrade is a fault, not the
+empty share an absent file is, and ``record``'s next read-modify-write replaces the file from the
+map it read as empty.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from pathlib import Path
 from typing import Any
 
 from .config import SYSTEM_SUBDIR
 
+logger = logging.getLogger(__name__)
+
 CURSORS_FILENAME = "notification-cursors.json"
+
+# What an unreadable file costs. Every client is one file, so a fault here is fleet-wide: each
+# reconnecting client replays from the head of the log, and the first `record` after it writes the
+# empty map plus its own position over whatever the file held.
+UNREADABLE_CURSORS_CONSEQUENCE = (
+    "every client reads as having no delivered position, so each replays the notification log from "
+    "its head, and the next recorded cursor replaces the file"
+)
 
 
 class NotificationCursorStore:
@@ -62,12 +76,24 @@ class NotificationCursorStore:
             tmp.replace(path)
 
     def _read_all(self) -> dict[str, Any]:
+        """Every client's position. Empty for an **absent** file — a share nobody has been
+        delivered from yet, and silent — and empty-and-logged when the file is there and no cursor
+        map came out of it."""
         path = self.path
         if not path.is_file():
             return {}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            logger.error(
+                "%s is present and could not be read: %s",
+                path,
+                UNREADABLE_CURSORS_CONSEQUENCE,
+                exc_info=True,
+            )
             return {}
         cursors = data.get("cursors") if isinstance(data, dict) else None
-        return dict(cursors) if isinstance(cursors, dict) else {}
+        if not isinstance(cursors, dict):
+            logger.error("%s holds no cursor map: %s", path, UNREADABLE_CURSORS_CONSEQUENCE)
+            return {}
+        return dict(cursors)

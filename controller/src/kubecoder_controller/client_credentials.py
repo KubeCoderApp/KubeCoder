@@ -31,6 +31,15 @@ from the share rather than left for the resolver to arbitrate.
 **Every read degrades to "nothing"** — absent file, unreadable file, garbage bytes, a malformed
 entry. Degrading here means the credential does not resolve: a corrupt store closes the surface
 rather than opening it, and never crashes the controller.
+
+**A file that read into no record set at all closes the WRITE path with it.** An absent file is a
+legitimately empty store and mints as normal. A file that is *there* and yielded no set — it could
+not be opened or decoded, or it holds no ``clients`` list — is a fault, and this process has no set
+to write from: :meth:`issue` and :meth:`revoke` raise
+:class:`ClientCredentialStoreUnreadable` rather than persisting what they never read over records
+still on disk. The file is read **once, at construction** (``context.py``), so the refusal lasts the
+process: the operator makes the file readable and restarts the controller, and every record it holds
+resolves again.
 """
 
 from __future__ import annotations
@@ -61,6 +70,14 @@ CREDENTIALS_FILENAME = "client-credentials.json"
 # derives anything from one — so its only security property is that it cannot be guessed (D224).
 CREDENTIAL_ENTROPY_BYTES = 32
 
+# What an unreadable file costs, said the same way in the log and on the wire. Both halves are
+# operator-facing copy: the second sentence is the remedy, and a restart is part of it because the
+# file is read once per process.
+UNREADABLE_STORE_CONSEQUENCE = (
+    "no minted client credential resolves, and no mint or revoke is taken, until the file is "
+    "readable and the controller has been restarted"
+)
+
 
 # What a client name may be on the wire. A name is per-machine and proposed by whoever is asking
 # for the credential (an enrolling client, or an operator calling the mint route), so it is checked
@@ -78,6 +95,12 @@ CLIENT_NAME_RULE = (
 class ClientNameRefused(ValueError):
     """A name no record will be held under: blank, a static client's, or one the wire-level check
     refuses."""
+
+
+class ClientCredentialStoreUnreadable(RuntimeError):
+    """A write refused because the store never read the file it would overwrite. Nothing about the
+    request is wrong: the share's file is there and could not be read into a record set, so the set
+    in memory is not the set on disk and writing it would destroy records."""
 
 
 def validate_client_name(name: str) -> str:
@@ -120,7 +143,11 @@ class ClientCredentialStore:
         self._root = zfs_root
         self._static = frozenset(normalize_client_name(name) for name in static_names)
         self._lock = threading.Lock()
-        stored = self._read_share()
+        read = self._read_share()
+        # A file that is there and produced no set is NOT an empty store: it closes `issue` and
+        # `revoke` for this process's life, so the records on disk outlive the fault.
+        self._unread = read is None
+        stored = read or {}
         shadowed = sorted(name for name in stored if name in self._static)
         records = {name: digest for name, digest in stored.items() if name not in self._static}
         self._records = self._snapshot(records)
@@ -163,8 +190,10 @@ class ClientCredentialStore:
     def issue(self, name: str) -> IssuedCredential:
         """Mint a credential for ``name``, store its digest, and return the credential — the only
         time anything sees it. Replaces any record the name already held. Raises
-        :class:`ClientNameRefused` for a blank name or a static client's."""
+        :class:`ClientNameRefused` for a blank name or a static client's, and
+        :class:`ClientCredentialStoreUnreadable` when the store never read its file."""
         client = self._accept(name)
+        self._refuse_unread_write()
         credential = secrets.token_urlsafe(CREDENTIAL_ENTROPY_BYTES)
         with self._lock:
             records = dict(self._records)
@@ -177,8 +206,11 @@ class ClientCredentialStore:
         """Drop ``name``'s record — effective on the next resolve, with no restart. ``False`` when
         the store held no record for it. Raises :class:`ClientNameRefused` for a blank name or a
         static client's: those are revoked by dropping the chart entry and redeploying, so silently
-        doing nothing here would read as a revocation that took."""
+        doing nothing here would read as a revocation that took. Raises
+        :class:`ClientCredentialStoreUnreadable` when the store never read its file — ahead of the
+        "no such record" answer, which would be a lie about a set this process never saw."""
         client = self._accept(name)
+        self._refuse_unread_write()
         with self._lock:
             records = dict(self._records)
             if records.pop(client, None) is None:
@@ -196,6 +228,14 @@ class ClientCredentialStore:
                 "its chart entry and redeploying, and it is never minted here"
             )
         return client
+
+    def _refuse_unread_write(self) -> None:
+        if self._unread:
+            raise ClientCredentialStoreUnreadable(
+                f"{SYSTEM_SUBDIR}/{CREDENTIALS_FILENAME} on the share is present and could not be "
+                f"read, so the controller holds no record set to write over it: "
+                f"{UNREADABLE_STORE_CONSEQUENCE}"
+            )
 
     def _persist(self, records: dict[str, bytes]) -> None:
         """Write ``records`` to the share and publish them, in that order — a set that resolves is
@@ -218,17 +258,29 @@ class ClientCredentialStore:
     def _snapshot(records: dict[str, bytes]) -> tuple[tuple[str, bytes], ...]:
         return tuple(sorted(records.items()))
 
-    def _read_share(self) -> dict[str, bytes]:
+    def _read_share(self) -> dict[str, bytes] | None:
+        """The stored records, or ``None`` when the file is there and no record set could be read
+        from it. An **absent** file is ``{}`` and stays silent — that is a fresh share, not a
+        fault. An entry `_record_of` refuses is not this: the set was read, and is smaller."""
         path = self.path
         if not path.is_file():
             return {}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-            return {}
+            logger.error(
+                "%s is present and could not be read: %s",
+                path,
+                UNREADABLE_STORE_CONSEQUENCE,
+                exc_info=True,
+            )
+            return None
         entries = data.get("clients") if isinstance(data, dict) else None
         if not isinstance(entries, list):
-            return {}
+            logger.error(
+                "%s holds no list of client records: %s", path, UNREADABLE_STORE_CONSEQUENCE
+            )
+            return None
         records: dict[str, bytes] = {}
         for entry in entries:
             record = _record_of(entry)

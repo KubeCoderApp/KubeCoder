@@ -8,6 +8,7 @@ write and a revoke do to it, and what an unusable file degrades to, is here.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from kubecoder_controller.auth import ClientPrincipal
 from kubecoder_controller.client_credentials import (
     CLIENT_NAME_MAX_LENGTH,
     ClientCredentialStore,
+    ClientCredentialStoreUnreadable,
     ClientNameRefused,
     validate_client_name,
 )
@@ -161,15 +163,35 @@ def test_a_write_leaves_no_partial_file_behind(tmp_path: Path) -> None:
     assert [p.name for p in (tmp_path / "system").iterdir()] == ["client-credentials.json"]
 
 
-def test_an_unusable_file_resolves_nothing_and_the_next_write_replaces_it(tmp_path: Path) -> None:
-    # V06: every read degrades to "nothing", and degrading here CLOSES the surface — a corrupt
-    # store must never open it, and must never crash the controller either.
+def test_a_file_that_read_into_no_set_resolves_nothing_and_takes_no_write(tmp_path: Path) -> None:
+    # V06/V04: every read degrades to "nothing", and degrading here CLOSES the surface — a corrupt
+    # store must never open it, and must never crash the controller either. Each shape below is a
+    # file that yielded NO record set at all, so the write path is closed with the read one: the
+    # empty set in memory is not what the file holds, and persisting it would erase the difference.
+    path = tmp_path / "system" / "client-credentials.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for content in ("not json at all", "[]", '{"clients": {}}'):
+        path.write_text(content, encoding="utf-8")
+        store = _store(tmp_path)
+        assert store.names == ()
+        assert store.resolve("anything") is None
+        with pytest.raises(ClientCredentialStoreUnreadable):
+            store.issue("laptop")
+        with pytest.raises(ClientCredentialStoreUnreadable):
+            store.revoke("laptop")
+        assert path.read_text(encoding="utf-8") == content
+
+
+def test_a_file_whose_every_entry_is_unusable_is_an_empty_set_and_still_mints(
+    tmp_path: Path,
+) -> None:
+    # The OTHER degrade shape, and deliberately not the refusal above: the `clients` list was read,
+    # and `_record_of` dropped every entry in it, so the store holds a set that happens to be empty
+    # and the next write replaces the file. A record no presented credential could ever match is
+    # not a fault the store refuses to write over.
     path = tmp_path / "system" / "client-credentials.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     unusable = (
-        "not json at all",
-        "[]",
-        '{"clients": {}}',
         '{"clients": ["laptop"]}',
         '{"clients": [{"name": "laptop"}]}',
         '{"clients": [{"name": "laptop", "digest": 7}]}',
@@ -183,10 +205,60 @@ def test_an_unusable_file_resolves_nothing_and_the_next_write_replaces_it(tmp_pa
         assert store.names == ()
         assert store.resolve("anything") is None
 
-    # ...and a store that degraded still mints: the next write replaces the unusable file.
     store = _store(tmp_path)
     issued = store.issue("laptop")
     assert _store(tmp_path).resolve(issued.credential) == ClientPrincipal("laptop")
+
+
+def test_an_unreadable_file_keeps_its_records_and_resolves_again_after_a_restart(
+    tmp_path: Path,
+) -> None:
+    # V04, the card's reproduction verbatim (#742): a store holding `laptop` and `desktop`, the
+    # file chmod 000, a fresh store, then one issue('newbox'). That write used to leave the share
+    # holding `newbox` alone, de-enrolling both machines with nothing on disk to recover from.
+    minted = _store(tmp_path)
+    laptop = minted.issue("laptop")
+    minted.issue("desktop")
+    path, before = minted.path, minted.path.read_bytes()
+
+    path.chmod(0o000)
+    degraded = _store(tmp_path)
+    assert degraded.names == ()
+    assert degraded.resolve(laptop.credential) is None
+    with pytest.raises(ClientCredentialStoreUnreadable):
+        degraded.issue("newbox")
+
+    path.chmod(0o644)
+    assert path.read_bytes() == before
+    # The remedy is the permissions fix AND a restart, in that order: the file is read once, at
+    # construction, so this store resolves nothing for the rest of its process's life.
+    assert degraded.resolve(laptop.credential) is None
+    restarted = _store(tmp_path)
+    assert restarted.names == ("desktop", "laptop")
+    assert restarted.resolve(laptop.credential) == ClientPrincipal("laptop")
+
+
+def test_a_present_unreadable_file_is_logged_and_an_absent_one_is_not(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # V05: the degrade is announced, naming the file and what it costs — a fault that explains
+    # nothing is what made this Major. An ABSENT file is a legitimately empty store and stays
+    # silent: that is what every fresh share is hit with.
+    caplog.set_level(logging.ERROR)
+    _store(tmp_path)
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+    path = tmp_path / "system" / "client-credentials.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for content in ("not json at all", '{"clients": {}}'):
+        caplog.clear()
+        path.write_text(content, encoding="utf-8")
+        _store(tmp_path)
+        logged = "\n".join(
+            r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR
+        )
+        assert "client-credentials.json" in logged
+        assert "no minted client credential resolves" in logged
 
 
 def test_one_malformed_entry_does_not_take_the_usable_ones_with_it(tmp_path: Path) -> None:

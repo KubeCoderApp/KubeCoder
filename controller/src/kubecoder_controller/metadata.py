@@ -63,6 +63,14 @@ logger = logging.getLogger(__name__)
 
 METADATA_FILENAME = "metadata.json"
 RECENTS_FILENAME = "recents.json"
+
+# What an unreadable MRU file costs. It is one shared file, so a fault is fleet-wide: every create
+# offers an empty recent-repo list, and `record_recent`'s read-modify-write writes over the file
+# from the list it read as empty.
+UNREADABLE_RECENTS_CONSEQUENCE = (
+    "the recent-repo list reads as empty for every caller, and the next recorded repo replaces the "
+    "file"
+)
 RECENTS_LIMIT = 10
 # Where a corrupt record's bytes are preserved for inspection — a SIBLING of ``metadata.json``,
 # never a rename of it (:meth:`MetadataStore._quarantine`).
@@ -785,15 +793,27 @@ class MetadataStore:
         return self._root / SYSTEM_SUBDIR / RECENTS_FILENAME
 
     def recents(self) -> list[str]:
+        """The MRU. Empty for an **absent** file — nothing has been created on this share yet, and
+        silent — and empty-and-logged when the file is there and no list came out of it, because
+        that is a fault and ``record_recent``'s next read-modify-write writes over it."""
         path = self._recents_path()
         if not path.is_file():
             return []
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
+            logger.error(
+                "%s is present and could not be read: %s",
+                path,
+                UNREADABLE_RECENTS_CONSEQUENCE,
+                exc_info=True,
+            )
             return []
         items = data.get("repos") if isinstance(data, dict) else None
-        return [str(item) for item in items] if isinstance(items, list) else []
+        if not isinstance(items, list):
+            logger.error("%s holds no repo list: %s", path, UNREADABLE_RECENTS_CONSEQUENCE)
+            return []
+        return [str(item) for item in items]
 
     def record_recent(self, repo: str) -> None:
         """Push ``repo`` to the front of the MRU (deduped, capped at 10). Under the recents lock:

@@ -6,7 +6,10 @@ share holds, and what an unusable file degrades to, is here.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+
+import pytest
 
 from kubecoder_controller.notification_cursors import NotificationCursorStore
 
@@ -53,6 +56,29 @@ def test_an_unusable_file_reads_as_no_cursor(tmp_path: Path) -> None:
         store.path.write_text(content, encoding="utf-8")
         assert store.read("bot") is None
 
-    # ...and a store that degraded still records: the next write replaces the unusable file.
+    # ...and a store that degraded still records: the next write replaces the unusable file. That
+    # write-back is deliberate here and NOT the credential store's refusal (slice 190): a lost
+    # position costs a replay from the head of the log, which the channel is built to absorb.
     store.record("bot", 5)
     assert store.read("bot") == 5
+
+
+def test_a_present_unreadable_file_is_logged_and_an_absent_one_is_not(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # V05: the degrade says so, naming the file and what it costs — every client replaying from the
+    # head, and the next recorded cursor writing over whatever the file held. An ABSENT file is a
+    # share nobody has been delivered from yet and stays silent.
+    caplog.set_level(logging.ERROR)
+    store = NotificationCursorStore(tmp_path)
+    assert store.read("bot") is None
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    for content in ("not json at all", '{"cursors": []}'):
+        caplog.clear()
+        store.path.write_text(content, encoding="utf-8")
+        assert store.read("bot") is None
+        logged = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR)
+        assert "notification-cursors.json" in logged
+        assert "replays the notification log from its head" in logged

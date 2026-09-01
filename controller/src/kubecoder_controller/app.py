@@ -78,7 +78,11 @@ from .auth import (
     current_principal,
     make_self_action_guard,
 )
-from .client_credentials import ClientNameRefused, validate_client_name
+from .client_credentials import (
+    ClientCredentialStoreUnreadable,
+    ClientNameRefused,
+    validate_client_name,
+)
 from .client_enrollment import EnrollmentCapacityReached
 from .config import profile_memory_limit
 from .context import ControllerContext
@@ -695,6 +699,19 @@ def create_app(context: ControllerContext) -> FastAPI:
             detail=str(exc),
         )
 
+    def _refuse_unreadable_store(exc: ClientCredentialStoreUnreadable) -> ProblemException:
+        # A stated answer, not a 500 and not a silent success: the store is there and unread, so
+        # this write would destroy the records on disk. Told apart from the chart-provisioned 409
+        # above by its title — that one is about the NAME, and the operator fixes it by choosing
+        # another; this one is about the FILE, and no name gets past it until the controller has
+        # been restarted over a readable one.
+        return ProblemException(
+            409,
+            ProblemType.conflict,
+            "the minted client store is unreadable",
+            detail=str(exc),
+        )
+
     def _client_name(name: str) -> str:
         try:
             return validate_client_name(name)
@@ -726,6 +743,8 @@ def create_app(context: ControllerContext) -> FastAPI:
             issued = await anyio.to_thread.run_sync(context.client_credentials.issue, name)
         except ClientNameRefused as exc:
             raise _refuse_chart_provisioned(exc) from exc
+        except ClientCredentialStoreUnreadable as exc:
+            raise _refuse_unreadable_store(exc) from exc
         logger.info(
             "minted a surface ① credential for client %s (replaced an existing record: %s)",
             issued.name,
@@ -744,6 +763,8 @@ def create_app(context: ControllerContext) -> FastAPI:
             revoked = await anyio.to_thread.run_sync(context.client_credentials.revoke, client)
         except ClientNameRefused as exc:
             raise _refuse_chart_provisioned(exc) from exc
+        except ClientCredentialStoreUnreadable as exc:
+            raise _refuse_unreadable_store(exc) from exc
         if not revoked:
             raise ProblemException(
                 404, ProblemType.not_found, f"no minted credential for client {client!r}"
@@ -816,9 +837,15 @@ def create_app(context: ControllerContext) -> FastAPI:
         # so a re-enrolment kills the old credential as it lands (V18). The credential never comes
         # back here — it waits for the asking machine's poll — so nothing this route returns or
         # logs could carry it into Telegram.
-        approved = await anyio.to_thread.run_sync(
-            context.enrollments.approve, request_id, context.client_credentials.issue
-        )
+        try:
+            approved = await anyio.to_thread.run_sync(
+                context.enrollments.approve, request_id, context.client_credentials.issue
+            )
+        except ClientCredentialStoreUnreadable as exc:
+            # `issue` raises under the enrollment lock, before the request is marked approved, so
+            # the request is still PENDING here: the operator can answer it again once the
+            # controller has been restarted over a readable file.
+            raise _refuse_unreadable_store(exc) from exc
         if approved is None:
             raise ProblemException(
                 404, ProblemType.not_found, "that enrollment request is no longer pending"

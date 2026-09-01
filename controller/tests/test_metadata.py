@@ -237,6 +237,28 @@ def test_recents_empty_when_absent(tmp_path: Path) -> None:
     assert MetadataStore(tmp_path).recents() == []
 
 
+def test_a_present_unreadable_recents_file_is_logged_and_an_absent_one_is_not(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # V05: the MRU degrades to empty on a file it could not read, and says so — naming the file and
+    # what it costs, since `record_recent`'s next read-modify-write replaces it from that empty
+    # list. An ABSENT file is a share nothing has been created on and stays silent.
+    caplog.set_level(logging.ERROR)
+    store = MetadataStore(tmp_path)
+    assert store.recents() == []
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+    path = tmp_path / "system" / "recents.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for content in ("not json at all", '{"repos": {}}'):
+        caplog.clear()
+        path.write_text(content, encoding="utf-8")
+        assert store.recents() == []
+        logged = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR)
+        assert "recents.json" in logged
+        assert "the recent-repo list reads as empty" in logged
+
+
 # --- slice 058: nested list_env_ids + orphan_env_dirs (TS-04, D122) ---------------------
 
 

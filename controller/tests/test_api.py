@@ -2325,6 +2325,47 @@ def test_revoke_an_unheld_name_is_404(
     assert resp.json()["type"] == "not-found"
 
 
+def test_every_write_route_refuses_an_unreadable_store_and_leaves_the_file_alone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06 (190): a store that never read its file closes all three write routes with a STATED
+    # answer — never a 500, never a silent success — and the refused approval leaves its enrollment
+    # request answerable, so the operator can approve it again after the restart. The file the
+    # controller could not read is still on disk, byte for byte, when they do.
+    minting, context = _clients_client(config, settings, metadata_store)
+    minting.post("/clients", headers=AUTH, json={"name": "laptop"})
+    chart = minting.post("/clients", headers=AUTH, json={"name": "bot"}).json()
+    path, before = context.client_credentials.path, context.client_credentials.path.read_bytes()
+
+    # A second controller over the same share, opening it after the fault: the store is read once,
+    # at construction, so this is the whole process's condition and not one call's.
+    path.chmod(0o000)
+    client, _ = _clients_client(config, settings, metadata_store)
+    ticket = client.post("/clients/enrollments", json={"name": "desktop"}).json()
+    poll = f"/clients/enrollments/{ticket['requestId']}"
+
+    refusals = [
+        client.post("/clients", headers=AUTH, json={"name": "newbox"}),
+        client.delete("/clients/laptop", headers=AUTH),
+        client.post(f"{poll}/approve", headers=AUTH),
+    ]
+
+    for resp in refusals:
+        assert resp.status_code == 409
+        assert resp.headers["content-type"] == "application/problem+json"
+        assert resp.json()["type"] == "conflict"
+        assert resp.json()["title"] == "the minted client store is unreadable"
+        assert "restarted" in resp.json()["detail"]
+    # Told apart from the chart-provisioned refusal, which is about the name and is fixed by
+    # choosing another one — same status and slug, a different answer.
+    assert chart["title"] != refusals[0].json()["title"]
+    # Still answerable: `issue` raises before the request is marked approved.
+    assert client.get(poll).json()["state"] == "pending"
+
+    path.chmod(0o644)
+    assert path.read_bytes() == before
+
+
 def test_the_client_routes_are_operator_guarded(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
