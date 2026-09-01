@@ -109,10 +109,14 @@ It covers every way `get` can answer `None` over a record that is on disk, not t
 a poison record whose repair write itself failed is held on both streams the same way, rather than
 announced as departed.
 
-The fault is caught here rather than at the producer because here is the single place it becomes
-something a user sees. A producer-side *unreadable* outcome on `MetadataStore.read`, plumbed through
-its two dozen callers, and hardening `forget` itself with an absence counter, were both weighed and
-refused; every other caller of `read` gets the single answer and nothing beside it.
+The discrimination is made by each consumer that turns the `None` into something a user sees, never
+by `MetadataStore.read` itself: a producer-side *unreadable* outcome plumbed through its two dozen
+callers, and hardening `forget` with an absence counter, were both weighed and refused, and every
+caller of `read` still gets the single answer and nothing beside it. Two other consumers ask
+`has_record` for the same reason — `EnvironmentStore.list`, whose `unprojectable` class keeps a
+diffing client from reading a read fault as a deletion, and `GET /environments/{envId}`, which
+answers `503 environment-unreadable` rather than `404` for a record that is still there
+([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)).
 
 `forget(env_id)` is the delete path's own vanish — the env folder is gone, so nothing can re-derive
 it. It runs under the lock, so a concurrent reconcile holding a pre-delete projection cannot publish

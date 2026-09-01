@@ -26,8 +26,8 @@ Different surface, different table — nothing here is cross-checked against it.
 
 | Route | What it does | Auth | Answer |
 | --- | --- | --- | --- |
-| `GET /environments` | list, optionally filtered by `status` and `repo` | operator | `200` |
-| `GET /environments/{envId}` | one environment snapshot | operator · env `read` (D184) | `200` |
+| `GET /environments` | list, optionally filtered by `status` and `repo`, in the fleet's own envelope — `items` plus the `unprojectable` env-ids it could not project ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)) | operator | `200` |
+| `GET /environments/{envId}` | one environment snapshot | operator · env `read` (D184) | `200`, `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
 | `GET /environments/{envId}/state` | that snapshot **pushed**: an SSE stream carrying the whole `Environment` on connect and on every change ([env-state-stream.md](../surfaces/env-state-stream.md)) | operator · env `read` | `200` `text/event-stream`, or `404` before the first byte |
 | `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `sessions` / `notification` / `enrollment` frames, no env snapshot on connect — though the enrollment and session channels are seeded ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
 | `POST /environments` | create from an `owner/Name` repo and schedule bring-up | operator | `202` + `Location` |

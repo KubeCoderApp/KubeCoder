@@ -11,9 +11,14 @@ It wraps one shared `httpx.AsyncClient` created at boot with a **15 s** timeout
 
 Every method returns the shared `kubecoder_contracts` model — `Environment`, `TunnelStatus`,
 `SessionOpResult`, `CapacityView`, `RepoItem`, `ClientItem` — with no remodelling. Envelope-shaped
-responses are unwrapped to the thing the caller wants (`list_environments` returns the `items` list,
-`list_session_cwds` and `list_clients` unwrap their response models), and that is
-the extent of it.
+responses are unwrapped to the thing the caller wants (`list_session_cwds` and `list_clients` unwrap
+their response models), and that is the extent of it.
+
+`list_environments` is the exception, and deliberately: it returns the whole
+`EnvironmentListResponse`. The fleet envelope carries a second field beside `items` — the
+`unprojectable` env-ids the controller could not project this time — and the seed's departure diff is
+wrong without it ([fleet-view.md](fleet-view.md)). Unwrapping to `items` would drop the class at the
+one seam that needs it.
 
 There is **no session-list call**: an env's session set arrives on the fleet stream and the Sessions
 screens render from what the bot holds ([event-rendering.md](event-rendering.md)). What remains on

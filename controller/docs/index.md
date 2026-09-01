@@ -147,7 +147,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   four sources an `Environment` is rebuilt from, the samba capability as a deployment-wide mirror
   (D170), how the on-disk file's divergence from the running pod is resolved in the pod's favour —
   the profile fallback and the service list filtered against the pod's own containers — where a
-  manifest-less env's `github` grant comes from, and `env-id` as the join key.
+  manifest-less env's `github` grant comes from, why a read fault leaves an env in the list's
+  `unprojectable` class rather than out of the answer, and `env-id` as the join key.
 - [state/watch.md](state/watch.md) — the Kubernetes watch (D002): list → watch → relist into the
   cache, the both-kinds warm-up against the per-kind reconnect relist and its replay over the
   caches ∪ the durably-known env-ids (D132), the boot burst of synthetic `ADDED`s the opening

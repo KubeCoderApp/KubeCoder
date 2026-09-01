@@ -12,8 +12,9 @@ module rather than being filed under whichever surface came first.
   shapes hanging off it. One schema for both, so a fetch and a frame are byte-identical.
 - **`controller_api.py`** — everything on ① that is not the `Environment`: the create and rename
   requests, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node
-  capacity, the `/catalog` view, the generic `ListResponse[T]` envelope, the named-client credential
-  lifecycle (the client list, the mint pair, and the enrollment request / ticket / status trio), and
+  capacity, the `/catalog` view, the generic `ListResponse[T]` envelope and the fleet's own
+  `EnvironmentListResponse`, the named-client credential lifecycle (the client list, the mint pair,
+  and the enrollment request / ticket / status trio), and
   the fleet stream's four non-`Environment` frame payloads — `EnvironmentGone` (`{envId}`),
   `EnvironmentSessions` (`{envId, sessions}`), `AgentNotification` (`{envId, message}`) and
   `PendingClientEnrollment`, each carrying the fact and nothing a client already holds.

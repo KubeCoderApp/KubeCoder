@@ -26,10 +26,16 @@ session sets, and four mutations.
 
 | | |
 | --- | --- |
-| the fetch | replaces the map whole — it *is* the reconcile, so an environment it does not carry is one that left while the window was not listening — and drops **every** session set, because the connection this seed belongs to re-sends all of them |
+| the fetch | replaces the map whole from the answer's `items` — it *is* the reconcile, so an environment `items` does not carry is one that left while the window was not listening — and drops **every** session set, because the connection this seed belongs to re-sends all of them |
 | a `state` frame | replaces one environment whole |
 | a `sessions` frame | replaces one environment's session set whole |
 | a `gone` frame | removes one environment, session set and all |
+
+The fleet answer's other field is `unprojectable` — the env-ids the controller could not project
+this time, present rather than gone. The panel reads only `items`, so such an environment's row
+leaves the view silently and comes back on the next fetch, or earlier on a `state` frame — which
+needs that environment's projection to actually move, since the stream's change gate is what decides
+whether one is pushed.
 
 Frames are unidentified, coalescing and never replayed, so there is no cursor to keep, nothing to
 de-duplicate and no edit to track. A re-delivered `state` frame is a no-op because it carries the

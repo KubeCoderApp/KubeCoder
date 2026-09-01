@@ -13,7 +13,7 @@ synchronous path.
 
 ## The verbs
 
-- **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e|--env NAME=VALUE]… [--disable-slash-commands] [--strict-mcp-config] [--mcp-config V]…`**
+- **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e|--env NAME=VALUE]… [--disable-slash-commands] [--strict-mcp-config] [--enable-cross-session-messaging] [--mcp-config V]…`**
   — POST `/local/sessions/headless` and print the assigned name. Every flag is threaded verbatim into
   the create request; the nullable ones are set **only when changed** (an unset flag stays nil → the
   worker's env default), and `--cwd` is sent unvalidated — the worker's `ResolveLaunchCwd` owns it.
@@ -41,8 +41,12 @@ synchronous path.
   the nested `claude` still looks like a fresh top-level session.
   `--disable-slash-commands`, `--strict-mcp-config` and `--mcp-config` carry the three same-named
   `claude` flags into the spawned argv ([headless-engine.md](headless-engine.md) holds the emission
-  rule). The two booleans have **no unset state** — absent is `false`, and `false` means the flag is
-  not passed — so they read straight off the flag set with no `Changed` check. `--mcp-config` is a
+  rule), and `--enable-cross-session-messaging` is a fourth create knob with no same-named `claude`
+  flag behind it. All three booleans have **no unset state** — absent is `false` — so they read straight off the
+  flag set with no `Changed` check. For the first two, `false` means the flag is not passed; for
+  `--enable-cross-session-messaging` the polarity is **inverted**, and `false` is what makes the
+  worker pass `claude` the settings that refuse inbound peer messages and deny peer discovery, on
+  every turn of the session. Absent therefore leaves the protection on. `--mcp-config` is a
   **repeatable** `StringArray` like `-e`/`--env` (never comma-split — a VALUE may be inline JSON
   carrying `,` or `=`; order and duplicates are preserved) and is the one create knob the CLI does
   not check at all: a filesystem path and inline JSON are both legal, so `kc` passes the string

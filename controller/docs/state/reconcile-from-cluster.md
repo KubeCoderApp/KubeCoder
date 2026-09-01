@@ -24,9 +24,9 @@ controller's gathering seam — the sources, the join key, and what the projecti
    and DNS name, plus the container names the pod's spec declares
    ([watch.md](watch.md)).
 4. the worker's **`GET /status`** (surface ③), held in the in-memory `WorkerStatusCache` keyed by
-   env-id → Claude session state, tunnel state, advisory setup, and the env's whole Claude Code
-   session set — which alone of these does not ride the projection. The controller **pulls** it — the
-   cache is fed on the SSE path ([notifications.md](../surfaces/notifications.md)) and read
+   env-id → tunnel state, advisory setup, and the env's whole Claude Code session set — which alone
+   of these does not ride the projection. The controller **pulls** it — the cache is fed on the SSE
+   path ([notifications.md](../surfaces/notifications.md)) and read
    synchronously here, exactly like the pod cache — and the worker never dials out (D002). This detail
    is projected from cache-entry **presence** ([status-derivation.md](status-derivation.md)).
 
@@ -35,6 +35,31 @@ gathers them, and detects the env's dead-weight repo copies ([shared-repos.md](s
 handing everything to the builder. `status` itself is a pure derivation
 ([status-derivation.md](status-derivation.md)), so a restart or a missed watch event always re-derives
 the same value.
+
+## A read fault is a degradation, not a departure
+
+`EnvironmentStore.get` answers `None` for a record that is absent **and** for one whose read faulted
+— deliberately one answer ([metadata-repair.md](metadata-repair.md)). `has_record` is the
+discriminator that separates them, a bare lock-free `stat` of the record path, and the invariant it
+serves is stated with the reconciler's vanish arm
+([change-reconciler.md](../surfaces/change-reconciler.md), D238). Two of its three callers are here.
+
+**`list` answers an `EnvironmentListing`, not a bare list.** `items` carries every env it projected;
+`unprojectable` carries the env-ids whose record is still on the share and whose projection faulted.
+Both classes are missing from `items`, so a caller that only counts sees no difference — the class is
+what a caller **diffing** what it holds against `items` needs, because a one-shot read fault must
+otherwise read to it as a deletion. `GET /environments` carries the pair through as
+`EnvironmentListResponse`, the one list route that does not answer the shared `ListResponse[T]`
+envelope. `unprojectable` is never narrowed by the route's `status` / `repo` query: an env that did
+not project carries no field either filter could read.
+
+The withhold is the last point at which the two classes are distinguishable, so `list` names every
+env it withholds and the class it assigned — `warning` for unprojectable, `info` for absent. Nothing
+downstream of it can still tell them apart.
+
+**`GET /environments/{envId}` splits its `404` the same way.** No record on the share is
+`404 not-found`, its whole meaning; a record that is there and would not read is
+`503 environment-unreadable`, retryable ([errors.md](../architecture/errors.md#the-catalog)).
 
 ## The samba capability mirrors a deployment-wide switch (D170)
 
@@ -52,9 +77,9 @@ fields: each block's `state` and `url` ride beside them from source 4, so a bloc
 "composed" and "up" and a consumer needs no reachability gate of its own
 ([ssh-transport.md](../../../docs/platform/ssh-transport.md)).
 
-Its neighbours in `Capabilities` come from elsewhere and must not be assimilated to it: `claudeCode`
-from source 4 (presence-gated), `github` from the manifest. The grant is **two-way**: a manifest
-source 2 could read answers it, and every manifest-less env projects `none`. That is exact
+Its one neighbour in `Capabilities` comes from elsewhere and must not be assimilated to it:
+`github`, from the manifest. The grant is **two-way**: a manifest source 2 could read answers it,
+and every manifest-less env projects `none`. That is exact
 for an env in [recovery mode](../lifecycle/recovery-mode.md), whose floor pod was composed at
 `github: none`, and it under-reports the one whose `config.yaml` was deleted or went invalid *after*
 compose — that pod holds its compose-time grant, which nothing records (D045). The residual is

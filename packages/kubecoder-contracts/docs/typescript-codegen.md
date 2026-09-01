@@ -18,22 +18,24 @@ The projection has **its own** root tuple, `TS_ROOT_MODELS` — twenty roots —
 worker's `ROOT_MODELS`, because most of surface ① is controller-side and outside the worker subset.
 The in-pod extension's own needs are a small part of it (`SessionListResponse`, `SessionView`,
 `Problem`, `WorkerEnvConfig`, `Environment`); the desktop extension is what carries the
-controller-side half — the `ListResponse` envelopes the list routes answer in, the fleet stream's
-`EnvironmentGone` and `EnvironmentSessions`, `CapacityView`, `TunnelStatus`, the
-create/rename/session-start request bodies, `SessionOpResult`, `SessionCwdsResponse` and the three
-enrollment shapes.
+controller-side half — the envelopes the list routes answer in (the fleet's own
+`EnvironmentListResponse`, which also names what the controller could not project, and the generic
+`ListResponse[T]` the repo routes use), the fleet stream's `EnvironmentGone` and
+`EnvironmentSessions`, `CapacityView`, `TunnelStatus`, the create/rename/session-start request
+bodies, `SessionOpResult`, `SessionCwdsResponse` and the three enrollment shapes.
 
-The file is the full transitive closure of those roots, unpruned: 55 defs today, 44 interfaces and
+The file is the full transitive closure of those roots, unpruned: 54 defs today, 43 interfaces and
 11 enum unions, `Environment`'s controller-side companions (`EnvIssue`, `Capabilities`, `Storage`,
 …) included. Pruning it to the members either extension happens to read is deliberately not done —
 the rest costs file size and stays correct by construction. `ProblemType` is not in it: that enum is
 a Go-side merge, unreachable from the models because `Problem.type` is typed `str`, so
 `Problem.type` projects as `string`.
 
-`ListResponse[T]` is rooted **per element type**, so the list routes type as
-`ListResponse_Environment_`, `ListResponse_RepoItem_` and `ListResponse_ScoredRepoItem_`. Pydantic
-mangles the parameterized name and the renderer takes def keys verbatim; it is deliberately not
-special-cased for cosmetics.
+`ListResponse[T]` is rooted **per element type**, so the two routes that answer it type as
+`ListResponse_RepoItem_` and `ListResponse_ScoredRepoItem_`. Pydantic mangles the parameterized name
+and the renderer takes def keys verbatim; it is deliberately not special-cased for cosmetics. The
+fleet route escapes the mangling by not being generic at all — `EnvironmentListResponse` is a model
+of its own, because its envelope carries a second field.
 
 ## Direct emission, and the two axes (D223)
 

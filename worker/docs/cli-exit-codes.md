@@ -81,7 +81,9 @@ block indents its own.
 **A `503` with no problem document is unreachable, not a refusal (D212).** The status alone does not
 say which of two things happened, so that media-type signal is what tells them apart. A `503`
 **carrying** a problem document is a refusal the controller composed — `secret-catalog-unavailable`
-is the one it raises — and keeps whatever class the verb that met it already gives a refusal. A
+and `environment-unreadable` are the two it raises
+([errors.md](../../controller/docs/architecture/errors.md#the-catalog)) — and keeps whatever class
+the verb that met it already gives a refusal. A
 `503` carrying **none** came from in front of the controller: an ingress
 answering while it rolls, with nothing behind it to consider the request. That is a transport
 failure wearing a status code, so all six controller-talking verbs classify it as **unreachable**
@@ -96,12 +98,12 @@ considered the request* — and the three that have a `5` arm exit **5** for it.
   token is a cobra usage 2 before the seam.
 - **`env rename`** — 3 a refusal, folding **both** `422` invalid-name and `409` conflict/deleting / 4 a
   `403` / 5 unreachable — a transport failure or a document-less `503` / 2 the wrong positional
-  count / 1 any other status, a *documented* `503` included — the only one the controller raises
-  comes off a restart's composition, which a rename never runs. Which of the two the
-  refusal was is in the problem it prints, not in the exit code — the controller has already told
-  them apart, so the command quotes it rather than guessing between them. Exit 0 covers both
-  "renamed and observed" and "renamed, propagation unobserved" — the wait timing out is not a
-  failure.
+  count / 1 any other status, a *documented* `503` included — neither of the two the controller
+  raises rides a rename: one comes off a restart's composition, the other off the single-env read.
+  Which of the two the refusal was is in the problem it prints, not in the exit code — the controller
+  has already told them apart, so the command quotes it rather than guessing between them. Exit 0
+  covers both "renamed and observed" and "renamed, propagation unobserved" — the wait timing out is
+  not a failure.
 - **`env describe`**, **`catalog`**, **`status`** — 0 / 1 / 2 only. They classify a document-less
   `503` as unreachable like the rest and say so in their text, but none has a `5` arm, so it stays
   exit 1. `status` exits 0 iff **both** health checks pass; both always run and print, so

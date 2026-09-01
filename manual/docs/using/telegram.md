@@ -427,7 +427,9 @@ a stretch, nothing queues up for it: when it comes back it re-reads every enviro
 that landed in the gap is never announced. It does bring the screen up to date as it re-reads — the
 cards it still has track of and any live environment list are edited onto what it found, and anything
 deleted while it was away gets its closing line — so what the gap costs you is the message, not the
-picture. Tapping **Envs** shows an environment as it is now, either way. An
+picture. An environment the controller could not read at that moment is left exactly as it stands
+rather than closed: a storage hiccup never turns a live environment's card into a deleted one.
+Tapping **Envs** shows an environment as it is now, either way. An
 **agent notification** is the one exception: while the bot alone is away, one is held for it and
 delivered when it comes back.
 

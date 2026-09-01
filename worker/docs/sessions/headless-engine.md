@@ -51,15 +51,51 @@ no `--reasoning-effort`; verified against `claude --help`) — the `reasoningEff
 `--reasoning-effort` CLI knob translate to it. The process env drops `CLAUDECODE` so the nested
 `claude` is not detected as running inside Claude.
 
-`disableSlashCommands`, `strictMcpConfig` and `mcpConfig` are first-class on `Create` the same way,
-carrying `claude`'s `--disable-slash-commands`, `--strict-mcp-config` and `--mcp-config` flags. They
-are held on the session and re-read at **every** turn's spawn rather than baked into the first turn's
-argv. Each boolean emits a bare flag when true and nothing when false; each `mcpConfig` entry emits
-its **own** `--mcp-config <value>` pair, in order and with duplicates kept, and those pairs come
-**last** in the argv so `claude`'s variadic parsing of that flag has no following entry to swallow.
-An empty `mcpConfig` emits no pair at all. A value is a filesystem path or inline JSON, and nothing
-below `claude` itself validates it. What `strictMcpConfig` costs the session's MCP reach is in
-[../api/mcp-server.md](../api/mcp-server.md).
+`disableSlashCommands`, `strictMcpConfig`, `enableCrossSessionMessaging` and `mcpConfig` are
+first-class on `Create` the same way. They are held on the session and re-read at **every** turn's
+spawn rather than baked into the first turn's argv. `disableSlashCommands` and `strictMcpConfig`
+carry `claude`'s two same-named flags, each emitting a bare flag when true and nothing when false;
+each `mcpConfig` entry emits its **own** `--mcp-config <value>` pair, in order and with duplicates
+kept, and those pairs come **last** in the argv so `claude`'s variadic parsing of that flag has no
+following entry to swallow. An empty `mcpConfig` emits no pair at all. A value is a filesystem path
+or inline JSON, and nothing below `claude` itself validates it. What `strictMcpConfig` costs the
+session's MCP reach is in [../api/mcp-server.md](../api/mcp-server.md).
+
+### A headless session refuses inbound peer messages (D241)
+
+`enableCrossSessionMessaging` is the fourth knob and the odd one out: its polarity is **inverted**,
+so `false` — the zero value, and what an absent create field means — is what emits something. Every
+turn of such a session carries
+
+```
+--settings {"crossSessionInbound":"refuse","permissions":{"deny":["ListAgents"]}}
+```
+
+between the two booleans and the `--mcp-config` pairs, which is where it has to sit: the pairs stay
+last. Setting the knob true suppresses the payload and restores Claude Code's own peer messaging.
+
+The default exists because the headless turn model assumes every turn starts with the session's own
+`send`. An inbound peer message to an idle `-p` session starts an unsolicited turn nobody reads, so
+inbound is refused and `ListAgents` — peer *discovery* — is denied. Interactive tmux sessions are a
+different launch path and keep the feature.
+
+Two properties of the payload are load-bearing:
+
+- **`crossSessionInbound` takes exactly `accept | hold | refuse`, and an invalid value is dropped
+  silently** rather than rejected, so a typo would disable the protection with nothing red. The
+  payload is therefore pinned by parsing it and checking the value against that set, never by
+  comparing strings. The deny rule is not bypassed by the `--dangerously-skip-permissions` this argv
+  always carries.
+- **`SendMessage` is deliberately NOT denied.** The same tool serves a session's own resumed
+  sub-agents, and denying it would take those away too. So the protection is on the *inbound* side
+  only: an agent that learns a peer's name some other way can still send to it. That softness is
+  accepted, not overlooked, and the pin reds if the carve-out is tidied away.
+
+A `--settings` `permissions` rule loses to a policy-settings tier that sets
+`allowManagedPermissionRulesOnly`. The worker does write a managed-settings file at that tier
+([../setup/claude-launch.md](../setup/claude-launch.md), D235) — but it carries `hooks` and nothing
+else and is rewritten whole on every start, so this payload wins both its keys. A managed-settings
+key added there later would defeat it silently.
 
 ## The condensed log + the response stream
 

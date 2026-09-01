@@ -85,8 +85,15 @@ point no frame drives. Adopting the fetched fleet is not enough on a *re*connect
 adopts rode frames no subscriber was there to read, so each of them has a screen owed to it. So the
 seed renders too, in this order — an env the fetch no longer holds goes through `handle_gone`,
 **before** the fleet is replaced, because the deleted line's label and repo come from the env still
-held; then every env the fetch does hold re-renders its card; then every chat's list refreshes off
-the adopted fleet. Without that a chat would keep a departed env's row, a status that moved while the
+held; then every env the fetch **projected** re-renders its card; then every chat's list refreshes off
+the adopted fleet.
+
+The departure set subtracts the fetch's `unprojectable` class as well as its `items`
+([fleet-view.md](fleet-view.md)): an env the controller could not project is absent from `items`
+without having departed, and a departure taken here is terminal — the deleted line is the last word
+that env's card ever gets. A retained env re-renders nothing either, for the same reason it was
+retained: the fetch carries no newer state to render it from, so its card, its screens and its row
+stand as they were. Without that a chat would keep a departed env's row, a status that moved while the
 bot was away, and a tracked card for an env the fleet no longer holds, until an unrelated env
 produced a frame.
 

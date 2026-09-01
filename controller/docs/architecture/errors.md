@@ -46,7 +46,7 @@ All fifteen slugs the controller raises, with the status each is raised at:
 | `unauthenticated` | 401 | no bearer, a malformed `Authorization` header, or a bearer that resolves to no principal |
 | `forbidden` | 403 | a recognized env principal on a non-whitelisted self-action, or on another env's route |
 | `namespace-not-whitelisted` | 403 | a create whose repo owner is not a whitelisted namespace |
-| `not-found` | 404 | unknown env id; unknown session; an unknown project verb or component; a client name the credential store holds no record for; an enrollment request that is no longer pending |
+| `not-found` | 404 | unknown env id — on `GET /environments/{envId}` narrowed to an id the share holds **no record** for, the present-but-unreadable case answering the `503` below; unknown session; an unknown project verb or component; a client name the credential store holds no record for; an enrollment request that is no longer pending |
 | `conflict` | 409 | the env is in the wrong state for the operation — not running, deleting, a `reset` outside `stopped` — a repo cleanup that could not remove every copy; a chart-provisioned client name offered to mint, revoke or enrollment; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it ([client-credentials.md](client-credentials.md)); a full pending-enrollment set |
 | `admission-blocked` | 409 | the target node already holds `maxEnvironments` — carrying `node`, `runningEnvironments` and `maxEnvironments` extensions — or it carries no cap entry at all, which is refused too (D140) and carries `node` alone |
 | `name-conflict` | 409 | a rename whose casefolded display name matches another environment's |
@@ -56,11 +56,19 @@ All fifteen slugs the controller raises, with the status each is raised at:
 | `internal` | 500 | a controller invariant broke — no node matches the configured placement, no controller node name, a node reporting no allocatable memory, an env whose record could not be read back after its own write — a worker-origin status with no mapping, or **any exception no handler maps**, through the backstop above |
 | `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the proxies' reader fails closed — or the worker call failed at the transport level |
 | `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |
+| `environment-unreadable` | 503 | the env's record is still on the share and the controller could not read it — the answer `GET /environments/{envId}` gives in place of a `404` for a present record ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)) |
 | `secret-catalog-unavailable` | 503 | the catalog Secret is unreadable, or readable but missing one of the keys the **controller** requires of every deployment. A key the *manifest* names and the catalog does not hold is the operator's file at fault, so it is a `422` instead ([manifest-guards.md](../lifecycle/manifest-guards.md)) |
 
 `name-conflict` is a canonical member of the shared enum like any other, raised by the rename path.
 It is deliberately **distinct** from `conflict` so a consumer can tell "that name is taken" — which
 the operator fixes by choosing another — from "the environment is busy", which it cannot.
+
+`environment-unreadable` splits the single-env route's `404` on the same terms, and only that
+route's: `GET /environments/{envId}` answers `not-found` for an env-id with no record on the share —
+which a client may act on terminally — and `environment-unreadable` where the record is there and
+the read failed, which is retryable and never a departure. Every other route that looks an env up
+still resolves both cases to `not-found`, because none of them is the answer a client buries an
+environment on.
 
 The clients routes carry the opposite trade: their two refusals — a chart-provisioned **name**, and
 an **unreadable store file** — share `conflict` and are told apart by `title` alone. The remedies

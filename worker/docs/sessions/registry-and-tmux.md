@@ -102,11 +102,30 @@ step's record, not a second log of the write, and it stays.
   which kind owns the name, and merges both kinds into the unified `GET /sessions` list.
 - **Stop** kills the tmux session and removes the entry; idempotent (an unknown name is a no-op → 204).
 - **RestoreAll** restores every entry on boot (the `launch-claude` step): skip-if-alive, resume→
-  fresh-fallback keeping the slot, force `running`, and consume the row's restore-nudge evidence
-  ([restore-nudge.md](restore-nudge.md)). An empty registry seeds exactly one fresh
-  `claude` **only when `claudeCode.autoStart`** is set; otherwise it seeds nothing and the step still
-  completes (the env stays Ready with no sessions). Restoring an existing registry is unaffected by
-  the gate.
+  fresh-fallback keeping the slot, force `running`, and consume the restore-nudge verdict captured
+  for that name before the first relaunch ([restore-nudge.md](restore-nudge.md)). An empty registry
+  seeds exactly one fresh `claude` **only when `claudeCode.autoStart`** is set; otherwise it seeds
+  nothing and the step still completes (the env stays Ready with no sessions). Restoring an existing
+  registry is unaffected by the gate.
+
+  **It takes the mutex per row, not across the loop.** One acquisition opens the restore — the
+  nudge capture and the name list, plus the whole empty-registry branch — and then each row is
+  restored under its own, re-reading the registry inside that lock so every iteration is a whole
+  read-modify-write cycle: an operation that landed in the gap between two rows is carried forward
+  instead of being clobbered by a snapshot read before it, and a row a mid-boot `Stop` removed is
+  skipped rather than resurrected. Each launch **blocks** on its survival poll
+  ([../setup/claude-launch.md](../setup/claude-launch.md)), so a whole-loop hold would make any
+  reader wait on the session *count*; per row it waits on the launches around it instead — the row
+  holding the lock plus at most one more, because Go's mutex lets the loop's next iteration barge
+  past a waiter that has not yet lost a round. That bound is what keeps a boot-time `GET /status`
+  inside the controller's 15 s read timeout, which a whole-loop hold blows at roughly six rows.
+
+  Nothing depends on the restore being atomic: the reaper gate opens on `RestoreAll`'s nil return
+  rather than on the lock ([status-machine.md](status-machine.md)), the name authority allocates over
+  the durable registry file whose rows are all present throughout, and skip-if-alive and `reapDead`'s
+  in-lock re-checks were built for interleaving. A `List` — and so a `/status` — landing mid-restore
+  reports a not-yet-restored row as `stopped`, derived from tmux liveness like every other row, and
+  each restored row's write pokes the controller to re-read.
 
 ## The last-activity derivation
 

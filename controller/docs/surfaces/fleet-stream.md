@@ -83,8 +83,8 @@ An environment's whole Claude Code session set, seeded on connect.
 The set moves on every Claude turn where the projection does not, so carrying it on `state` would
 re-render every subscriber's env card on a turn boundary. Two channels and two change gates instead:
 an env's card still moves only when its projection does, and only the surfaces that show sessions
-react to a turn. `capabilities.claudeCode.sessionState` is not the set and does not become it — it
-stays the boot `claude` session's own liveness.
+react to a turn. No field on `Environment` reports a session's liveness at all: the boot `claude`
+session's own state rides this channel like every other session's.
 
 The payload is `EnvironmentSessions` (`envId` + the same `SessionView` list
 `GET /environments/{envId}/sessions` serves), published by the reconciler beside the projection and

@@ -13,13 +13,21 @@ window in the VS Code extension.
 
 ## Seeding is silent; observing is not
 
-`seed(envs)` adopts the fleet as it stands, **replacing** what was held. It is run on every connect to
-the fleet stream ([fleet-subscription.md](fleet-subscription.md)), and nothing in it is observed, so
-an env already failed — or already restarted — at seed time announces nothing.
+`seed(envs, retain=…)` adopts the fleet as it stands, **replacing** what was held. It is run on every
+connect to the fleet stream ([fleet-subscription.md](fleet-subscription.md)), and nothing in it is
+observed, so an env already failed — or already restarted — at seed time announces nothing.
 
 Replacing rather than merging is what the reconnect needs: an env deleted while the bot was away
 rides no departure frame it can see, so a seed that only added would leave that env standing in the
 list a chat is showing forever.
+
+`retain` is the one exception, and it is the fetch's own second class: the `unprojectable` env-ids
+the controller could not project ([controller-client.md](controller-client.md)). Those envs are
+present, and the fetch simply carries no state for them, so each one the bot already holds survives
+the replacement exactly as it stood — its projection and its restart facts both. The restart facts
+ride along rather than being recomputed, because they advance only when a restart is *announced*: a
+recomputed baseline would announce a restart the operator has already been told about. An env in
+`retain` the bot does not hold is nothing to retain, and is skipped rather than adopted.
 
 Silent is not inert. `EventRenderer.seed`, which drives this one, re-renders what it adopted into the
 messages already on screen — a departure line, the cards, each chat's list — by edit and with no

@@ -90,8 +90,8 @@ it. Two things follow:
   ([env-configmap.md](../kubernetes/env-configmap.md)): absence is the wire signal, and the worker's
   `409 capability-unavailable` is the right answer to an env config carrying no such block.
 - **The env `capabilities` object is live state and deployment switches, not a profile listing** —
-  `claudeCode.sessionState`, `codeTunnel.enabled` / `autoStart` / `state` / `url`, `github.level`,
-  `samba` (D170) and `sshd`. `ProfileItem` on `GET /profiles` carries no capability array, and no
+  `codeTunnel.enabled` / `autoStart` / `state` / `url`, `github.level`, `samba` (D170) and `sshd`.
+  `ProfileItem` on `GET /profiles` carries no capability array, and no
   entry here is a value-free boolean: `codeTunnel.enabled` and `sshd.enabled` mirror their
   deployment switches on samba's terms, and neither is the whole block — the worker-derived `state`
   and the projected `url` ride beside them.

@@ -190,6 +190,19 @@ checks a `--mcp-config` value here, because a path and inline JSON are both lega
 `create-headless` starts no process, so a value Claude will not accept surfaces on the **first
 `send`**, not at create.
 
+**A headless session ignores messages from other sessions.** Claude Code lets sessions message each
+other; a headless session is driven by your `send` and nothing else, so an incoming message from
+another session would start a turn nobody asked for and nobody reads. Every headless session is
+therefore created with inbound messages **refused** and the tool that lists other sessions taken
+away, so it can neither be handed a turn by another session nor go looking for one. That holds for every turn
+of the session, not just its first.
+
+`--enable-cross-session-messaging` turns it back on, for scripts that deliberately want sessions
+talking to each other. Pass it at create — there is no way to change it afterwards. The block it
+lifts is one-directional: a session that has *not* opted in can still send a message to a session
+whose name it already knows; what it cannot do is receive one, or discover which sessions exist.
+Sending to a session's own sub-agents keeps working either way.
+
 **`--strict-mcp-config` costs you the in-pod tool.** It tells Claude to use only the MCP servers
 named by `--mcp-config` and ignore every other MCP configuration — and the
 [`notification` tool below](#the-tool-an-agent-inside-an-environment-already-has) reaches a session

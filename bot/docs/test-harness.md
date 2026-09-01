@@ -23,14 +23,15 @@ orderings this bot depends on.
   call four of the renderer's entry points directly — it is not a PTB handler, so it is driven on its
   own. The fifth, `handle_enrollment`, has no `Driver` shorthand: its frame carries no env, so a test
   builds the payload with `make_enrollment` and calls the renderer or the subscriber with it.
-- **`Driver.seed(*envs)`** establishes the baseline the rest of the test is observed against, through
-  the production entry point (`EventRenderer.seed`). It makes the same envs the `FakeController`'s
-  answer to `list_environments`, so a handler rendering the list afterwards sees the fleet the bot
-  adopted. Seeding is silent, so a test that wants an *announcement* seeds the before-state and then
-  delivers a frame carrying the after-state. Silent is not inert, though: the seed edits every
-  tracked card and any list on screen ([runtime/event-rendering.md](runtime/event-rendering.md)), so
-  a test that tracks a card *before* seeding sees those edits, while one that seeds first sees
-  nothing at all.
+- **`Driver.seed(*envs, unprojectable=[…])`** establishes the baseline the rest of the test is
+  observed against, through the production entry point (`EventRenderer.seed`). It makes the same envs
+  the `FakeController`'s answer to `list_environments`, so a handler rendering the list afterwards
+  sees the fleet the bot adopted; `unprojectable` fills the same answer's second class, which is how
+  a degraded fetch is driven from the production entry point. Seeding is silent, so a test that wants
+  an *announcement* seeds the before-state and then delivers a frame carrying the after-state. Silent
+  is not inert, though: the seed edits every tracked card and any list on screen
+  ([runtime/event-rendering.md](runtime/event-rendering.md)), so a test that tracks a card *before*
+  seeding sees those edits, while one that seeds first sees nothing at all.
 - **`bot_app(controller, …)`** is the async context manager that builds and initialises all of that;
   **`drive(controller, body, …)`** is the synchronous entry point that runs an `async def body(d)`
   inside `asyncio.run` against a fresh app. Almost every dispatcher test is a nested `async def body`

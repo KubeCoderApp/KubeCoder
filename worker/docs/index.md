@@ -114,7 +114,8 @@ the root [`docs/`](../../docs/index.md).
 
 - [sessions/registry-and-tmux.md](sessions/registry-and-tmux.md) — the runtime-state registry and its
   two state-dir occupants, the hook-report fold, naming and the cross-kind authority, the manager
-  primitives, and exact-match tmux targeting (D069/D070).
+  primitives, why the boot restore takes the mutex per row rather than across the loop, and
+  exact-match tmux targeting (D069/D070).
 - [sessions/last-activity.md](sessions/last-activity.md) — why `lastActivityAt` comes from transcript
   message **records** and never the file mtime, the discriminator, and the read cost (D164).
 - [sessions/session-title.md](sessions/session-title.md) — the required, never-empty `title` on every
@@ -124,11 +125,13 @@ the root [`docs/`](../../docs/index.md).
   SIGTERM flip, the reaper's in-lock re-check, and its second caller, the launch-survival watch.
 - [sessions/restore-nudge.md](sessions/restore-nudge.md) — why a restored session that was still
   working comes back told to carry on: Claude's private status file as the evidence, the
-  `{busy, shell}` allowlist, the two capture points and the sweep that orders them, and the launch
-  paths deliberately left un-nudged (D200).
+  `{busy, shell}` allowlist, the two asymmetric capture points — one writing the row, one building
+  the whole verdict set in memory — the sweep that orders them, and the launch paths deliberately
+  left un-nudged (D200).
 - [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the
   queue-less status machine, the replayable on-disk log with its offset stream, the idle reaper,
-  pod-restart non-survival and the boot sweep (D149/D150).
+  pod-restart non-survival and the boot sweep (D149/D150), and why a headless turn refuses inbound
+  peer messages unless the create opted in (D241).
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the one interactive `kc session` verb (bare /
   `--new` / `--ui`), TTY detection and the no-TTY create rule, the two-tab picker's construction, and
   the two tabs' row rules (D072/D163/D172).
