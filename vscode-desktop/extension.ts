@@ -21,6 +21,7 @@ import {
   OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
   OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
   OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
+  OPEN_HELP_COMMAND_ID,
   RENAME_ENVIRONMENT_COMMAND_ID,
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
@@ -48,6 +49,7 @@ import {
   deleteEnvironment,
   enrollClient,
   failureCause,
+  HELP_PATH,
   killEnvironment,
   listEnvironments,
   listRecentRepos,
@@ -1054,6 +1056,26 @@ const LIFECYCLE_ROUTES: Record<
   kill: killEnvironment,
 };
 
+// The help verb (R10). The manual is served on the controller's own origin, so the URL is composed
+// off the controller setting rather than configured beside it — a window pointed at another
+// controller gets that controller's manual. Nothing here needs a credential or a fleet.
+async function runOpenHelp(): Promise<void> {
+  const origin = readControllerOrigin(
+    vscode.workspace.getConfiguration(CONFIG_SECTION).get<string>(CONTROLLER_URL_SETTING)
+  );
+  if (origin.outcome !== 'ok') {
+    vscode.window.showErrorMessage(
+      'KubeCoder: could not open the manual — ' + origin.reason + '.'
+    );
+    return;
+  }
+
+  const manual = origin.baseUrl + HELP_PATH;
+  if (!(await vscode.env.openExternal(vscode.Uri.parse(manual)))) {
+    vscode.window.showErrorMessage('KubeCoder: this desktop could not open ' + manual + '.');
+  }
+}
+
 // The two open routes, by transport. Both are unauthenticated redirects this client READS rather
 // than follows (lib/controller.ts).
 const OPEN_LINK_ROUTES: Record<
@@ -1650,9 +1672,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const environments = vscode.window.createTreeView(ENVIRONMENTS_VIEW_ID, {
     treeDataProvider: tree,
-    // The second of the environment view's two title actions (R10). The host draws and runs this
-    // one itself; the other, the `+`, is the command registered below and contributed into
-    // `view/title`. Nothing else is contributed there — there is no refresh button (R11).
+    // The third of the environment view's title actions (R10). The host draws and runs this one
+    // itself; the other two — the `+` and the help icon — are commands registered below and
+    // contributed into `view/title`. Nothing else is contributed there — no refresh button (R11).
     showCollapseAll: true,
   });
   const capacityView = vscode.window.createTreeView(CAPACITY_VIEW_ID, {
@@ -1688,6 +1710,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(CREATE_ENVIRONMENT_COMMAND_ID, () =>
       runCreateEnvironment(access)
     ),
+    vscode.commands.registerCommand(OPEN_HELP_COMMAND_ID, () => runOpenHelp()),
     vscode.commands.registerCommand(ENROLL_MACHINE_COMMAND_ID, () => access.enrollMachine()),
     vscode.commands.registerCommand(ENTER_CREDENTIAL_COMMAND_ID, () => access.enterCredential()),
     vscode.commands.registerCommand(CLEAR_CREDENTIAL_COMMAND_ID, () => access.clearCredential()),

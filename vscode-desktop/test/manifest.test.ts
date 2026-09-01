@@ -24,6 +24,7 @@ import {
   OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
   OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
   OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
+  OPEN_HELP_COMMAND_ID,
   RENAME_ENVIRONMENT_COMMAND_ID,
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
@@ -225,15 +226,16 @@ test('declares no runtime dependency', () => {
   assert.strictEqual(manifest.dependencies, undefined);
 });
 
-// R16/R30/R33: the create verb, the three palette entries the credential is held behind, and the
-// nine verbs an environment row carries. Their ids are the same constants the host registrations
-// use (test/extension.test.ts pins that half), so a rename on either side leaves a contributed
-// command with nothing behind it and reddens here.
-test('contributes the create verb, the credential commands and the row verbs', () => {
+// R10/R16/R30/R33: the environment title's two verbs, the three palette entries the credential is
+// held behind, and the nine verbs an environment row carries. Their ids are the same constants the
+// host registrations use (test/extension.test.ts pins that half), so a rename on either side
+// leaves a contributed command with nothing behind it and reddens here.
+test('contributes the title verbs, the credential commands and the row verbs', () => {
   assert.deepStrictEqual(
     (manifest.contributes.commands || []).map((entry) => entry.command),
     [
       CREATE_ENVIRONMENT_COMMAND_ID,
+      OPEN_HELP_COMMAND_ID,
       ENROLL_MACHINE_COMMAND_ID,
       ENTER_CREDENTIAL_COMMAND_ID,
       CLEAR_CREDENTIAL_COMMAND_ID,
@@ -344,12 +346,18 @@ test('both first-run states offer enrolling and the manual entry', () => {
   }
 });
 
-// R10: the environment view's title carries exactly two actions. This is one of them — the `+`,
-// contributed here, drawn as an icon because it sits in the `navigation` group and carries one.
-// The other is collapse-all, which the host draws for a tree view created with `showCollapseAll`
-// (test/extension.test.ts pins that half) and which is contributed nowhere. So this menu holding
-// one entry, for this view, IS the two-action rule: a third action could only arrive here.
-test('the environment view title carries the create action and nothing else', () => {
+// R10: the environment view's title carries exactly three actions. Two are contributed here — the
+// `+` and the help icon, both drawn as icons because they sit in the `navigation` group and carry
+// one. The third is collapse-all, which the host draws for a tree view created with
+// `showCollapseAll` (test/extension.test.ts pins that half) and which is contributed nowhere. So
+// this menu holding these two entries, for this view, IS the three-action rule: a fourth action
+// could only arrive here.
+//
+// Help is the far-right one BECAUSE of the `@` ordinal on its group: the host orders a group's
+// entries by that ordinal and, where an entry carries none, by comparing the entries' titles — so
+// an unordinalled help entry would land either side of the `+` on how `KubeCoder: Open Help`
+// happens to sort against `KubeCoder: Create Environment`.
+test('the environment view title carries the create and help actions, in that order', () => {
   assert.deepStrictEqual(manifest.contributes.menus['view/title'], [
     {
       command: CREATE_ENVIRONMENT_COMMAND_ID,
@@ -359,15 +367,25 @@ test('the environment view title carries the create action and nothing else', ()
         ' && ' +
         CREDENTIAL_STATE_CONTEXT_KEY +
         ' == ready',
-      group: 'navigation',
+      group: 'navigation@1',
+    },
+    {
+      command: OPEN_HELP_COMMAND_ID,
+      when: 'view == ' + ENVIRONMENTS_VIEW_ID,
+      group: 'navigation@2',
     },
   ]);
 
-  const create = (manifest.contributes.commands || []).find(
-    (entry) => entry.command === CREATE_ENVIRONMENT_COMMAND_ID
-  );
   // A title action with no icon renders as a text label in the overflow rather than as a button.
-  assert.strictEqual(create && create.icon, '$(add)');
+  for (const [command, icon] of [
+    [CREATE_ENVIRONMENT_COMMAND_ID, '$(add)'],
+    [OPEN_HELP_COMMAND_ID, '$(question)'],
+  ]) {
+    const contributed = (manifest.contributes.commands || []).find(
+      (entry) => entry.command === command
+    );
+    assert.strictEqual(contributed && contributed.icon, icon, command + ' is not drawn as a button');
+  }
 });
 
 // A verb that cannot work is not offered: creating needs a credential this window knows is held
@@ -394,6 +412,22 @@ test('enrolling is offered in every credential state', () => {
     (entry) => entry.command === ENROLL_MACHINE_COMMAND_ID
   );
   assert.ok(!gated, 'enrolling is gated in the palette');
+});
+
+// Help reads a setting and opens a URL: it needs no credential and no fleet, and the operator who
+// cannot enroll is exactly who reaches for it. So neither of its two surfaces is gated — unlike
+// the create action it sits beside in the title.
+test('help is offered in every credential state', () => {
+  const gated = manifest.contributes.menus.commandPalette.some(
+    (entry) => entry.command === OPEN_HELP_COMMAND_ID
+  );
+  assert.ok(!gated, 'help is gated in the palette');
+
+  const title = manifest.contributes.menus['view/title'].find(
+    (entry) => entry.command === OPEN_HELP_COMMAND_ID
+  );
+  assert.ok(title, 'the environment view title carries no help action');
+  assert.doesNotMatch(title.when || '', new RegExp(CREDENTIAL_STATE_CONTEXT_KEY));
 });
 
 // Every row verb acts on the environment the pressed row addresses, and the palette hands a

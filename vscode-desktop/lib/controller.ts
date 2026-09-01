@@ -173,6 +173,13 @@ export type ControllerOriginRead =
   | { outcome: 'ok'; baseUrl: string }
   | { outcome: 'unconfigured'; reason: string };
 
+// The manual's prefix on the controller's own origin: one pod, whose ingress routes /help/ to the
+// manual sidecar and everything else to the controller (controller/ingress/nginx.conf, D158/D159;
+// test/publish.test.ts holds the two ends together). So the help verb composes its URL off the
+// controller setting and needs none of its own — the manual follows whichever controller a window
+// is pointed at.
+export const HELP_PATH = '/help/';
+
 export function readControllerOrigin(baseUrl: string | undefined): ControllerOriginRead {
   const origin = normalizeBaseUrl(baseUrl);
   return origin === undefined

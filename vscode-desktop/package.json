@@ -74,6 +74,11 @@
         "icon": "$(add)"
       },
       {
+        "command": "kubecoderDesktop.openHelp",
+        "title": "KubeCoder: Open Help",
+        "icon": "$(question)"
+      },
+      {
         "command": "kubecoderDesktop.enrollMachine",
         "title": "KubeCoder: Enroll This Machine"
       },
@@ -183,7 +188,12 @@
         {
           "command": "kubecoderDesktop.createEnvironment",
           "when": "view == kubecoderDesktop.environments && kubecoderDesktop.credentialState == ready",
-          "group": "navigation"
+          "group": "navigation@1"
+        },
+        {
+          "command": "kubecoderDesktop.openHelp",
+          "when": "view == kubecoderDesktop.environments",
+          "group": "navigation@2"
         }
       ],
       "commandPalette": [

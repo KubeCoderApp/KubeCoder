@@ -26,10 +26,16 @@ export const ENROLL_MACHINE_COMMAND_ID = COMMAND_PREFIX + 'enrollMachine';
 export const ENTER_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'enterCredential';
 export const CLEAR_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'clearCredential';
 
-// The create verb (R30). It is the `+` in the environment view's title — one of the two actions
-// that title carries (R10), the other being the collapse-all the host draws for a tree view that
-// asked for it — and a palette entry beside it.
+// The two verbs the environment view's title contributes (R10, R30): the `+` that creates, and
+// the help icon that opens the manual. Each carries an explicit `@` ordinal on the `navigation`
+// group, which is what puts help to the right of create — the host sorts on that ordinal and
+// falls back to comparing titles where one carries none. The third action that title shows is
+// the collapse-all the host draws for a tree view that asked for it, contributed nowhere.
+//
+// Creating is a palette entry the credential gates; help is one nothing gates, because an
+// operator whose window cannot reach the controller is exactly who reaches for it.
 export const CREATE_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'createEnvironment';
+export const OPEN_HELP_COMMAND_ID = COMMAND_PREFIX + 'openHelp';
 
 // The settings section and the keys in it. The controller this window talks to: one controller,
 // one fleet (R4) — no per-window override, which is what the manifest's `application` scope on the

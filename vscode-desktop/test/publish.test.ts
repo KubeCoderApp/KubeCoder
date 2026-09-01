@@ -3,6 +3,7 @@ import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CONFIG_SECTION, CONTROLLER_URL_SETTING, UPDATE_MANIFEST_URL_SETTING } from '../lib/views';
+import { HELP_PATH } from '../lib/controller';
 import { resolveVsixUrl } from '../lib/update';
 
 // The suite runs from the compiled mirror under out/, so this subproject sits two levels up
@@ -88,6 +89,14 @@ test('the pod ingress routes the published prefix to the manual sidecar, unstrip
     ingressRoute(PUBLISH_DIR),
     ingressRoute('help').replace('/help/', `/${PUBLISH_DIR}/`),
   );
+});
+
+// R10: the help button opens this prefix on the controller's own origin, so the prefix has to be
+// one the pod ingress hands to the manual sidecar rather than to the controller. Held against the
+// ingress, not restated: moving the manual's location without moving the button reddens here.
+test('the help button opens the prefix the pod ingress serves the manual on', () => {
+  assert.match(HELP_PATH, /^\/[a-z-]+\/$/);
+  assert.strictEqual(ingressRoute(HELP_PATH.slice(1, -1)), ingressRoute('help'));
 });
 
 test('CI packages the extension before the manual image is built', () => {

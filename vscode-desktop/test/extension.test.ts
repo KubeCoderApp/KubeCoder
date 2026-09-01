@@ -28,6 +28,7 @@ import {
   OPEN_ENVIRONMENT_SSH_NEW_WINDOW_COMMAND_ID,
   OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
   OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
+  OPEN_HELP_COMMAND_ID,
   RENAME_ENVIRONMENT_COMMAND_ID,
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
@@ -89,6 +90,7 @@ test('activation registers every contributed command', async () => {
       harness.host.commands.map((entry) => entry.id),
       [
         CREATE_ENVIRONMENT_COMMAND_ID,
+        OPEN_HELP_COMMAND_ID,
         ENROLL_MACHINE_COMMAND_ID,
         ENTER_CREDENTIAL_COMMAND_ID,
         CLEAR_CREDENTIAL_COMMAND_ID,
@@ -131,7 +133,7 @@ test('every registration is disposed with the extension context', async () => {
       harness.host.commands.map((entry) => entry.disposals),
       harness.host.commands.map(() => 1)
     );
-    assert.strictEqual(harness.host.commands.length, 20);
+    assert.strictEqual(harness.host.commands.length, 21);
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
       [1]
@@ -1861,7 +1863,7 @@ function creatingHarness(controller?: { status: number; body: unknown }): Promis
   });
 }
 
-// R10: the title's second action. Collapse-all is drawn and run by the host for a tree view that
+// R10: the title's third action. Collapse-all is drawn and run by the host for a tree view that
 // asks for it, which is why it is contributed nowhere — the manifest test pins that half. The
 // capacity view asks for none: it holds one collapsible group, not a tree.
 test('the environment view asks the host for a collapse-all and capacity does not', async () => {
@@ -2093,6 +2095,64 @@ test('every call the create verb makes carries the credential and never echoes i
       !JSON.stringify(harness.host.errors).includes(CREDENTIAL),
       'the credential was echoed to the operator'
     );
+  } finally {
+    await harness.close();
+  }
+});
+
+// --- the help verb (R10) ---------------------------------------------------------------------
+
+// A window pointed at a controller, with nothing else set up: help reads a setting and opens a
+// URL, so it needs neither a credential nor a fleet behind it.
+function helpHarness(controllerUrl: string, refuseOpen?: boolean): Promise<Harness> {
+  return startHarness({
+    settings: { [CONFIG_SECTION + '.' + CONTROLLER_URL_SETTING]: controllerUrl },
+    openExternalAnswers: refuseOpen ? [false] : undefined,
+  });
+}
+
+// R10: the manual is served on the controller's own origin, so the URL is composed off the
+// controller setting — a window pointed elsewhere gets THAT controller's manual, which is what
+// having no help-URL setting of its own buys. The trailing slash on the setting is the reader's
+// (lib/controller.ts), so the composed URL carries one separator and not two.
+test('help opens the manual on the controller this window talks to', async () => {
+  const harness = await helpHarness('https://kubecoder.example/');
+  try {
+    await harness.invoke(OPEN_HELP_COMMAND_ID);
+
+    assert.deepStrictEqual(harness.host.openedExternally, ['https://kubecoder.example/help/']);
+    assert.deepStrictEqual(harness.host.errors, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The one state the derivation has no answer for: a window whose controller setting was emptied
+// has no origin to hang the manual off, and says so rather than opening `/help/` on nothing.
+test('help with no controller configured opens nothing and says why', async () => {
+  const harness = await helpHarness('   ');
+  try {
+    await harness.invoke(OPEN_HELP_COMMAND_ID);
+
+    assert.deepStrictEqual(harness.host.openedExternally, []);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: could not open the manual — no controller URL is configured.',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A desktop that would not take the URL is a failed press, and a failed press is reported — the
+// button is the only place the manual's address is on screen.
+test('a manual the desktop will not open is reported', async () => {
+  const harness = await helpHarness('https://kubecoder.example', true);
+  try {
+    await harness.invoke(OPEN_HELP_COMMAND_ID);
+
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: this desktop could not open https://kubecoder.example/help/.',
+    ]);
   } finally {
     await harness.close();
   }
