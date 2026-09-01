@@ -46,12 +46,14 @@ class AdapterContext:
 
 def build_context(settings: Settings) -> AdapterContext:
     controller_http = httpx.AsyncClient(timeout=CONTROLLER_TIMEOUT_SECONDS)
-    controller = ControllerClient(controller_http, settings.controller_url, settings.api_token)
+    controller = ControllerClient(controller_http, settings.controller_url, settings.client_token)
     project_http = httpx.AsyncClient(timeout=PROJECT_COMMAND_TIMEOUT)
-    project_controller = ControllerClient(project_http, settings.controller_url, settings.api_token)
+    project_controller = ControllerClient(
+        project_http, settings.controller_url, settings.client_token
+    )
     stream_http = httpx.AsyncClient(timeout=RESPONSE_STREAM_TIMEOUT)
     sessions_stream_controller = ControllerClient(
-        stream_http, settings.controller_url, settings.api_token
+        stream_http, settings.controller_url, settings.client_token
     )
     return AdapterContext(
         settings=settings,

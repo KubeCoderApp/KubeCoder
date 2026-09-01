@@ -98,7 +98,7 @@ def make_settings(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
         "bot_token": TOKEN,
         "controller_url": "http://controller:8080",
-        "api_token": "api-token",
+        "client_token": "api-token",
         "allowed_chat_ids": frozenset({CHAT_ID}),
     }
     base.update(overrides)

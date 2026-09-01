@@ -32,7 +32,7 @@ from kubecoder_mcp.controller_client import ControllerClient
 from kubecoder_mcp.server import build_app, build_server
 
 CONTROLLER_URL = "http://controller:8080"
-API_TOKEN = "api-token"
+CLIENT_TOKEN = "api-token"
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -40,7 +40,7 @@ Handler = Callable[[httpx.Request], httpx.Response]
 def make_settings(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
         "controller_url": CONTROLLER_URL,
-        "api_token": API_TOKEN,
+        "client_token": CLIENT_TOKEN,
         "mcp_host": "0.0.0.0",
         "mcp_port": 8080,
         "mcp_auth_token": None,
@@ -52,7 +52,7 @@ def make_settings(**overrides: Any) -> Settings:
 def make_client(handler: Handler) -> ControllerClient:
     """A real ``ControllerClient`` whose transport is an ``httpx.MockTransport`` on ``handler``."""
     return ControllerClient(
-        httpx.AsyncClient(transport=httpx.MockTransport(handler)), CONTROLLER_URL, API_TOKEN
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)), CONTROLLER_URL, CLIENT_TOKEN
     )
 
 
@@ -71,12 +71,14 @@ def make_context(
     rides — pass a distinct one to prove which client a tool used."""
     settings = settings or make_settings()
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    controller = ControllerClient(http, settings.controller_url, settings.api_token)
+    controller = ControllerClient(http, settings.controller_url, settings.client_token)
     project_http = httpx.AsyncClient(transport=httpx.MockTransport(project_handler or handler))
-    project_controller = ControllerClient(project_http, settings.controller_url, settings.api_token)
+    project_controller = ControllerClient(
+        project_http, settings.controller_url, settings.client_token
+    )
     stream_http = httpx.AsyncClient(transport=httpx.MockTransport(stream_handler or handler))
     sessions_stream_controller = ControllerClient(
-        stream_http, settings.controller_url, settings.api_token
+        stream_http, settings.controller_url, settings.client_token
     )
     return AdapterContext(
         settings=settings,

@@ -76,7 +76,7 @@ def build_application(
 
 def build_context(settings: Settings) -> BotContext:
     controller_http = httpx.AsyncClient(timeout=CONTROLLER_TIMEOUT_SECONDS)
-    controller = ControllerClient(controller_http, settings.controller_url, settings.api_token)
+    controller = ControllerClient(controller_http, settings.controller_url, settings.client_token)
     state = BotState()
     # One store, two readers: the renderer folds each pushed session set into it, the handler
     # layer renders the Sessions screen from it.

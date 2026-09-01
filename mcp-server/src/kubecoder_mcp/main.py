@@ -1,7 +1,7 @@
 """Entrypoint: load settings, wire the runtime, and serve the Streamable-HTTP MCP surface.
 
 The adapter is useless without its surface-① client credential, so a missing
-``KUBECODER_API_TOKEN`` is a **fail-fast** at startup (a clear message, not a runtime surprise on
+``KUBECODER_CLIENT_TOKEN`` is a **fail-fast** at startup (a clear message, not a runtime surprise on
 the first tool call).
 """
 
@@ -18,30 +18,30 @@ from .server import build_app
 logger = logging.getLogger(__name__)
 
 
-class MissingApiTokenError(RuntimeError):
+class MissingClientTokenError(RuntimeError):
     """Raised at startup when the adapter's surface-① client credential is not configured."""
 
     def __init__(self) -> None:
         super().__init__(
-            "KUBECODER_API_TOKEN is not set — the MCP adapter cannot call the controller (surface "
-            "①) without its own client credential. Provide the kubecoder-client-token-mcp Secret "
-            "and restart."
+            "KUBECODER_CLIENT_TOKEN is not set — the MCP adapter cannot call the controller "
+            "(surface ①) without its own client credential. Provide the "
+            "kubecoder-client-token-mcp Secret and restart."
         )
 
 
-def _require_api_token(settings: Settings) -> None:
-    if not settings.api_token:
-        raise MissingApiTokenError
+def _require_client_token(settings: Settings) -> None:
+    if not settings.client_token:
+        raise MissingClientTokenError
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = load_settings()
-    _require_api_token(settings)
+    _require_client_token(settings)
     context = build_context(settings)
     app = build_app(context)
     logger.info(
-        "mcp adapter config loaded: controller=%s, api-token=set, north-auth=%s, bind=%s:%d",
+        "mcp adapter config loaded: controller=%s, client-token=set, north-auth=%s, bind=%s:%d",
         settings.controller_url,
         "enabled" if settings.mcp_auth_token else "disabled",
         settings.mcp_host,

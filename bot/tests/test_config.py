@@ -6,7 +6,7 @@ from kubecoder_bot.config import load_settings
 def test_defaults_when_env_empty() -> None:
     s = load_settings({})
     assert s.bot_token is None
-    assert s.api_token is None
+    assert s.client_token is None
     assert s.allowed_chat_ids == frozenset()
     assert s.controller_url == "http://kubecoder-controller:8080"
     assert s.telegram_api_base == "https://api.telegram.org"
@@ -27,11 +27,11 @@ def test_secret_and_token_passthrough() -> None:
     s = load_settings(
         {
             "KUBECODER_BOT_TOKEN": "bot-tok",
-            "KUBECODER_API_TOKEN": "api-tok",
+            "KUBECODER_CLIENT_TOKEN": "api-tok",
             "KUBECODER_CONTROLLER_URL": "http://c:9",
             "KUBECODER_TELEGRAM_API_BASE": "http://tg.local",
         }
     )
-    assert (s.bot_token, s.api_token) == ("bot-tok", "api-tok")
+    assert (s.bot_token, s.client_token) == ("bot-tok", "api-tok")
     assert s.controller_url == "http://c:9"
     assert s.telegram_api_base == "http://tg.local"

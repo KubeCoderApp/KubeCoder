@@ -6,7 +6,7 @@ needs is operational and secret-backed:
 - ``KUBECODER_BOT_TOKEN`` — the Telegram bot token (ESO leaf ``kubecoder-bot-token``).
 - ``KUBECODER_CONTROLLER_URL`` — base URL of the controller REST API (surface ①), e.g.
   ``http://kubecoder-controller:8080``.
-- ``KUBECODER_API_TOKEN`` — the surface ① bearer the bot calls the controller with
+- ``KUBECODER_CLIENT_TOKEN`` — the surface ① bearer the bot calls the controller with
   (ESO leaf ``kubecoder-client-token-bot``): the bot's **own** credential, which the controller
   resolves to the named ``bot`` client. It is opaque — the bot presents it and never reads it.
 - ``KUBECODER_ALLOWED_CHAT_IDS`` — CSV of authorised Telegram chat ids (R5/Q013;
@@ -31,7 +31,7 @@ class Settings:
 
     bot_token: str | None  # Telegram bot token
     controller_url: str  # surface ① base URL
-    api_token: str | None  # surface ① bearer
+    client_token: str | None  # surface ① bearer
     allowed_chat_ids: frozenset[int] = field(default_factory=frozenset)
     telegram_api_base: str = DEFAULT_TELEGRAM_API_BASE
 
@@ -55,7 +55,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     return Settings(
         bot_token=environ.get("KUBECODER_BOT_TOKEN"),
         controller_url=environ.get("KUBECODER_CONTROLLER_URL", "http://kubecoder-controller:8080"),
-        api_token=environ.get("KUBECODER_API_TOKEN"),
+        client_token=environ.get("KUBECODER_CLIENT_TOKEN"),
         allowed_chat_ids=_parse_chat_ids(environ.get("KUBECODER_ALLOWED_CHAT_IDS")),
         telegram_api_base=environ.get("KUBECODER_TELEGRAM_API_BASE", DEFAULT_TELEGRAM_API_BASE),
     )
