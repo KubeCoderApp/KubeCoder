@@ -81,10 +81,14 @@ func TestCreateHeadlessRoutesSeam(t *testing.T) {
 	if gotReq.Env != nil {
 		t.Errorf("req.Env = %v, want nil (no -e/--env supplied)", gotReq.Env)
 	}
-	// None of the three claude flag knobs supplied → each stays at its zero, so the spawned argv is
-	// unchanged from a create that predates them.
+	// None of the claude flag knobs supplied → each stays at its zero. For the two --disable/--strict
+	// flags that zero emits nothing; for --enable-cross-session-messaging the zero is the protection
+	// ON, so the worker emits the refusal settings for a create that carries no opinion.
 	if gotReq.DisableSlashCommands {
 		t.Error("req.DisableSlashCommands = true, want false (flag not set)")
+	}
+	if gotReq.EnableCrossSessionMessaging {
+		t.Error("req.EnableCrossSessionMessaging = true, want false (flag not set: inbound stays refused)")
 	}
 	if gotReq.StrictMcpConfig {
 		t.Error("req.StrictMcpConfig = true, want false (flag not set)")
@@ -141,7 +145,7 @@ func TestCreateHeadlessEnvThreads(t *testing.T) {
 	}
 }
 
-// TestCreateHeadlessClaudeFlagKnobs: the three claude flag knobs are first-class — two plain bools
+// TestCreateHeadlessClaudeFlagKnobs: the claude flag knobs are first-class — three plain bools
 // (absent is false, so no shorthand and no presence gymnastics) and a repeatable StringArray whose
 // VALUE may be inline JSON and so is never comma-split.
 func TestCreateHeadlessClaudeFlagKnobs(t *testing.T) {
@@ -149,6 +153,7 @@ func TestCreateHeadlessClaudeFlagKnobs(t *testing.T) {
 	for _, tc := range []struct{ name, typ string }{
 		{"disable-slash-commands", "bool"},
 		{"strict-mcp-config", "bool"},
+		{"enable-cross-session-messaging", "bool"},
 		{"mcp-config", "stringArray"},
 	} {
 		f := cmd.Flags().Lookup(tc.name)
@@ -168,8 +173,8 @@ func TestCreateHeadlessClaudeFlagKnobs(t *testing.T) {
 	}
 }
 
-// TestCreateHeadlessClaudeFlagKnobsThread: the three flags thread verbatim into the request body —
-// both bools true, and repeated --mcp-config values in order, duplicates kept, a value carrying `,`
+// TestCreateHeadlessClaudeFlagKnobsThread: the flags thread verbatim into the request body — all
+// three bools true, and repeated --mcp-config values in order, duplicates kept, a value carrying `,`
 // and `=` unsplit. Nothing here is validated: a path and inline JSON are both legal, and claude
 // judges the value.
 func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
@@ -186,6 +191,7 @@ func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
 		"session", "create-headless",
 		"--disable-slash-commands",
 		"--strict-mcp-config",
+		"--enable-cross-session-messaging",
 		"--mcp-config", ".mcp.json",
 		"--mcp-config", inline,
 		"--mcp-config", ".mcp.json",
@@ -199,6 +205,9 @@ func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
 	if !gotReq.StrictMcpConfig {
 		t.Error("req.StrictMcpConfig = false, want true")
 	}
+	if !gotReq.EnableCrossSessionMessaging {
+		t.Error("req.EnableCrossSessionMessaging = false, want true")
+	}
 	want := []string{".mcp.json", inline, ".mcp.json"}
 	if len(gotReq.McpConfig) != len(want) {
 		t.Fatalf("req.McpConfig = %v, want %v (StringArray, in order, duplicates kept)", gotReq.McpConfig, want)
@@ -211,17 +220,20 @@ func TestCreateHeadlessClaudeFlagKnobsThread(t *testing.T) {
 }
 
 // TestCreateHeadlessBooleanKnobsMapIndependently proves each boolean flag fills its OWN request
-// field. The thread test passes both on one invocation, where a swapped read of the two flag names
+// field. The thread test passes all three on one invocation, where a swapped read of the flag names
 // is invisible — `--disable-slash-commands` alone would then spawn `--strict-mcp-config`, which with
-// no --mcp-config alongside it strips every MCP server from the session.
+// no --mcp-config alongside it strips every MCP server from the session, or would silently open the
+// session to inbound peer turns.
 func TestCreateHeadlessBooleanKnobsMapIndependently(t *testing.T) {
 	for _, tc := range []struct {
 		flag        string
 		wantDisable bool
 		wantStrict  bool
+		wantEnable  bool
 	}{
-		{"--disable-slash-commands", true, false},
-		{"--strict-mcp-config", false, true},
+		{"--disable-slash-commands", true, false, false},
+		{"--strict-mcp-config", false, true, false},
+		{"--enable-cross-session-messaging", false, false, true},
 	} {
 		t.Run(tc.flag, func(t *testing.T) {
 			orig := createHeadlessSession
@@ -236,9 +248,11 @@ func TestCreateHeadlessBooleanKnobsMapIndependently(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit = %d, want 0", code)
 			}
-			if gotReq.DisableSlashCommands != tc.wantDisable || gotReq.StrictMcpConfig != tc.wantStrict {
-				t.Errorf("%s → req.DisableSlashCommands=%v req.StrictMcpConfig=%v, want %v/%v",
-					tc.flag, gotReq.DisableSlashCommands, gotReq.StrictMcpConfig, tc.wantDisable, tc.wantStrict)
+			if gotReq.DisableSlashCommands != tc.wantDisable || gotReq.StrictMcpConfig != tc.wantStrict ||
+				gotReq.EnableCrossSessionMessaging != tc.wantEnable {
+				t.Errorf("%s → req.DisableSlashCommands=%v req.StrictMcpConfig=%v req.EnableCrossSessionMessaging=%v, want %v/%v/%v",
+					tc.flag, gotReq.DisableSlashCommands, gotReq.StrictMcpConfig, gotReq.EnableCrossSessionMessaging,
+					tc.wantDisable, tc.wantStrict, tc.wantEnable)
 			}
 		})
 	}

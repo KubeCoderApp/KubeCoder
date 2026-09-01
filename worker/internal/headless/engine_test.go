@@ -843,6 +843,7 @@ func TestClaudeFlagKnobsReachSpawnedCommand(t *testing.T) {
 	want := argvWith(
 		"--disable-slash-commands",
 		"--strict-mcp-config",
+		"--settings", crossSessionRefusalSettings,
 		"--mcp-config", ".mcp.json",
 		"--mcp-config", inline,
 		"--mcp-config", ".mcp.json",
@@ -859,12 +860,34 @@ func TestClaudeFlagBooleansMapIndependentlyAtCreate(t *testing.T) {
 		req  contracts.HeadlessCreateRequest
 		want []string
 	}{
-		{"disable-slash-commands alone", contracts.HeadlessCreateRequest{DisableSlashCommands: true}, argvWith("--disable-slash-commands")},
-		{"strict-mcp-config alone", contracts.HeadlessCreateRequest{StrictMcpConfig: true}, argvWith("--strict-mcp-config")},
+		{"disable-slash-commands alone", contracts.HeadlessCreateRequest{DisableSlashCommands: true}, argvWith("--disable-slash-commands", "--settings", crossSessionRefusalSettings)},
+		{"strict-mcp-config alone", contracts.HeadlessCreateRequest{StrictMcpConfig: true}, argvWith("--strict-mcp-config", "--settings", crossSessionRefusalSettings)},
+		{"enable-cross-session-messaging alone", contracts.HeadlessCreateRequest{EnableCrossSessionMessaging: true}, argvWith()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, sp := newTestEngine(t)
 			snap, _ := e.Create(tc.req)
+			assertArgv(t, spawnArgvForTurn(t, e, sp, snap.Name), tc.want)
+		})
+	}
+}
+
+// TestCrossSessionRefusalRidesEveryTurn proves the default protection is a property of the session,
+// not of its first spawn: a session created with a bare request carries the refusal on turn 2 as well
+// as turn 1, and one created with the opt-in carries none on either.
+func TestCrossSessionRefusalRidesEveryTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  contracts.HeadlessCreateRequest
+		want []string
+	}{
+		{"default refuses", contracts.HeadlessCreateRequest{}, argvWith("--settings", crossSessionRefusalSettings)},
+		{"opt-in allows", contracts.HeadlessCreateRequest{EnableCrossSessionMessaging: true}, argvWith()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, sp := newTestEngine(t)
+			snap, _ := e.Create(tc.req)
+			assertArgv(t, spawnArgvForTurn(t, e, sp, snap.Name), tc.want)
 			assertArgv(t, spawnArgvForTurn(t, e, sp, snap.Name), tc.want)
 		})
 	}

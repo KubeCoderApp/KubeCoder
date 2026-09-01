@@ -449,6 +449,7 @@ func newCreateHeadlessCmd() *cobra.Command {
 	cmd.Flags().StringArrayP("env", "e", nil, "pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins; NAME must not begin with KUBECODER_)")
 	cmd.Flags().Bool("disable-slash-commands", false, "pass --disable-slash-commands to the spawned claude")
 	cmd.Flags().Bool("strict-mcp-config", false, "pass --strict-mcp-config to the spawned claude")
+	cmd.Flags().Bool("enable-cross-session-messaging", false, "let the spawned claude take inbound messages from other sessions and discover them (off by default: inbound is refused and peer discovery denied)")
 	// StringArray, like --env: a VALUE may be inline JSON (commas and `=` inside), so it must never
 	// comma-split. Unvalidated here — a path and inline JSON are both legal, so claude judges the value.
 	cmd.Flags().StringArray("mcp-config", nil, "pass an MCP config (a path or inline JSON) to the spawned claude as --mcp-config (repeatable; not validated here)")
@@ -478,9 +479,10 @@ func envTokenError(kv string) string {
 // headlessCreateRequest builds the create request from the flags, setting each nullable field ONLY
 // when the flag was changed so an unset flag stays nil (the worker falls back to the env's configured
 // default). Presence via Flags().Changed keeps `--cwd ""` meaningful (force the env.cwd default) and
-// leaves the two repeatable lists empty when their flag was not supplied. The two boolean knobs have
-// no unset state — absent is false, and false means "do not pass the flag" — so they read straight
-// off the flag set.
+// leaves the two repeatable lists empty when their flag was not supplied. The three boolean knobs
+// have no unset state — absent is false — so they read straight off the flag set;
+// --enable-cross-session-messaging is the one whose false makes the worker emit something (the
+// refusal settings) rather than nothing.
 func headlessCreateRequest(cmd *cobra.Command) contracts.HeadlessCreateRequest {
 	var req contracts.HeadlessCreateRequest
 	set := func(flag string, dst **string) {
@@ -499,6 +501,7 @@ func headlessCreateRequest(cmd *cobra.Command) contracts.HeadlessCreateRequest {
 	}
 	req.DisableSlashCommands, _ = cmd.Flags().GetBool("disable-slash-commands")
 	req.StrictMcpConfig, _ = cmd.Flags().GetBool("strict-mcp-config")
+	req.EnableCrossSessionMessaging, _ = cmd.Flags().GetBool("enable-cross-session-messaging")
 	if cmd.Flags().Changed("mcp-config") {
 		req.McpConfig, _ = cmd.Flags().GetStringArray("mcp-config")
 	}

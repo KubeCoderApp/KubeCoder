@@ -49,10 +49,24 @@ type argvOptions struct {
 	disableSlashCommands bool
 	strictMCPConfig      bool
 
+	// enableCrossSessionMessaging has no unset state either, and its polarity is INVERTED: false —
+	// the zero value, and what an absent create field means — emits crossSessionRefusalSettings.
+	enableCrossSessionMessaging bool
+
 	// mcpConfig values are each a path or inline JSON, unvalidated above `claude`. Order and
 	// duplicates are preserved.
 	mcpConfig []string
 }
+
+// crossSessionRefusalSettings is the `--settings` payload a turn carries unless its session was
+// created with cross-session messaging enabled. A headless turn always starts with the session's own
+// send, so an inbound peer message to an idle `-p` session would start an unsolicited turn nobody
+// reads: inbound is refused and ListAgents (peer discovery) denied. `crossSessionInbound` accepts
+// exactly accept|hold|refuse and an INVALID value is dropped silently rather than rejected, so a typo
+// here disables the protection with nothing red. The deny rule is not bypassed by the
+// `--dangerously-skip-permissions` this argv always carries. SendMessage is deliberately NOT denied —
+// the same tool serves a session's own resumed sub-agents — so outbound messaging stays soft.
+const crossSessionRefusalSettings = `{"crossSessionInbound":"refuse","permissions":{"deny":["ListAgents"]}}`
 
 // buildArgv builds the `claude` command for a turn (port of _build_cmd). `--input-format
 // stream-json` is what keeps the process reading stdin instead of exiting after one turn.
@@ -87,6 +101,9 @@ func buildArgv(opts argvOptions) []string {
 	}
 	if opts.strictMCPConfig {
 		argv = append(argv, "--strict-mcp-config")
+	}
+	if !opts.enableCrossSessionMessaging {
+		argv = append(argv, "--settings", crossSessionRefusalSettings)
 	}
 	for _, cfg := range opts.mcpConfig {
 		argv = append(argv, "--mcp-config", cfg)

@@ -2,6 +2,7 @@ package headless
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -84,18 +85,21 @@ func TestBuildArgv(t *testing.T) {
 		"--agent", "code-writer",
 		"--model", "sonnet",
 		"--effort", "high",
+		"--settings", crossSessionRefusalSettings,
 	))
 }
 
-// TestBuildArgvOmitsAbsentKnobs is the "absent changes nothing" pin: a session that carries no
-// optional knob spawns exactly the preamble, nothing appended.
+// TestBuildArgvOmitsAbsentKnobs is the "absent changes nothing" pin, with the one exception the
+// inverted knob makes: a session that carries no optional knob spawns the preamble plus the
+// cross-session refusal, and nothing else.
 func TestBuildArgvOmitsAbsentKnobs(t *testing.T) {
-	assertArgv(t, buildArgv(argvOptions{}), argvWith())
+	assertArgv(t, buildArgv(argvOptions{}), argvWith("--settings", crossSessionRefusalSettings))
 }
 
-// TestBuildArgvClaudeFlagKnobs pins the three create knobs' emission: each boolean as a bare flag and
-// each --mcp-config value as its own pair, in the order given and with duplicates kept. The pairs are
-// last, so nothing trails a value.
+// TestBuildArgvClaudeFlagKnobs pins the create knobs' emission: each boolean as a bare flag, the
+// refusal as a --settings pair and each --mcp-config value as its own pair, in the order given and
+// with duplicates kept. The --mcp-config pairs are last — so nothing trails a value, and --settings
+// is ahead of them rather than being swallowed as one.
 func TestBuildArgvClaudeFlagKnobs(t *testing.T) {
 	argv := buildArgv(argvOptions{
 		resume:               "sid-9",
@@ -109,17 +113,47 @@ func TestBuildArgvClaudeFlagKnobs(t *testing.T) {
 		"--model", "opus",
 		"--disable-slash-commands",
 		"--strict-mcp-config",
+		"--settings", crossSessionRefusalSettings,
 		"--mcp-config", ".mcp.json",
 		"--mcp-config", `{"mcpServers":{}}`,
 		"--mcp-config", ".mcp.json",
 	))
 }
 
-// TestBuildArgvBooleansMapIndependently proves each boolean gates its OWN flag — with both set, the
-// emitted order alone cannot catch a swapped mapping.
+// TestBuildArgvBooleansMapIndependently proves each boolean gates its OWN flag — with several set,
+// the emitted order alone cannot catch a swapped mapping. enableCrossSessionMessaging is the
+// inverted one: setting it REMOVES the refusal and adds nothing.
 func TestBuildArgvBooleansMapIndependently(t *testing.T) {
-	assertArgv(t, buildArgv(argvOptions{disableSlashCommands: true}), argvWith("--disable-slash-commands"))
-	assertArgv(t, buildArgv(argvOptions{strictMCPConfig: true}), argvWith("--strict-mcp-config"))
+	refusal := []string{"--settings", crossSessionRefusalSettings}
+	assertArgv(t, buildArgv(argvOptions{disableSlashCommands: true}), argvWith(append([]string{"--disable-slash-commands"}, refusal...)...))
+	assertArgv(t, buildArgv(argvOptions{strictMCPConfig: true}), argvWith(append([]string{"--strict-mcp-config"}, refusal...)...))
+	assertArgv(t, buildArgv(argvOptions{enableCrossSessionMessaging: true}), argvWith())
+}
+
+// TestCrossSessionRefusalPayload reads the payload the way claude does. An invalid
+// crossSessionInbound value is dropped silently rather than rejected, so a typo would leave the
+// spawned session accepting inbound turns with nothing red anywhere: the value has to stay one of
+// accept|hold|refuse. SendMessage staying OUT of the deny list is the deliberate carve-out — the same
+// tool serves a session's own resumed sub-agents.
+func TestCrossSessionRefusalPayload(t *testing.T) {
+	var payload struct {
+		CrossSessionInbound string `json:"crossSessionInbound"`
+		Permissions         struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(crossSessionRefusalSettings), &payload); err != nil {
+		t.Fatalf("--settings payload is not the JSON object claude parses: %v", err)
+	}
+	if !slices.Contains([]string{"accept", "hold", "refuse"}, payload.CrossSessionInbound) {
+		t.Errorf("crossSessionInbound = %q, want one of accept|hold|refuse", payload.CrossSessionInbound)
+	}
+	if payload.CrossSessionInbound != "refuse" {
+		t.Errorf("crossSessionInbound = %q, want refuse", payload.CrossSessionInbound)
+	}
+	if !slices.Equal(payload.Permissions.Deny, []string{"ListAgents"}) {
+		t.Errorf("permissions.deny = %v, want exactly [ListAgents] (SendMessage stays)", payload.Permissions.Deny)
+	}
 }
 
 func TestBuildEnvDropsClaudeCode(t *testing.T) {

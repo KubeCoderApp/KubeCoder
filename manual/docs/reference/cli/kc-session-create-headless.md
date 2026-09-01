@@ -10,16 +10,17 @@ Usage:
   kc session create-headless [flags]
 
 Flags:
-      --agent string              the agent to drive
-      --cwd string                launch directory (a relative path resolves against /work; not validated — a missing directory fails the spawn)
-      --disable-slash-commands    pass --disable-slash-commands to the spawned claude
-  -e, --env stringArray           pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins; NAME must not begin with KUBECODER_)
-  -h, --help                      help for create-headless
-      --mcp-config stringArray    pass an MCP config (a path or inline JSON) to the spawned claude as --mcp-config (repeatable; not validated here)
-      --model string              the model to drive
-      --reasoning-effort string   the reasoning-effort level
-      --resume string             resume a prior session by its sessionId
-      --strict-mcp-config         pass --strict-mcp-config to the spawned claude
+      --agent string                     the agent to drive
+      --cwd string                       launch directory (a relative path resolves against /work; not validated — a missing directory fails the spawn)
+      --disable-slash-commands           pass --disable-slash-commands to the spawned claude
+      --enable-cross-session-messaging   let the spawned claude take inbound messages from other sessions and discover them (off by default: inbound is refused and peer discovery denied)
+  -e, --env stringArray                  pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins; NAME must not begin with KUBECODER_)
+  -h, --help                             help for create-headless
+      --mcp-config stringArray           pass an MCP config (a path or inline JSON) to the spawned claude as --mcp-config (repeatable; not validated here)
+      --model string                     the model to drive
+      --reasoning-effort string          the reasoning-effort level
+      --resume string                    resume a prior session by its sessionId
+      --strict-mcp-config                pass --strict-mcp-config to the spawned claude
 
 Full manual: https://kubecoder.home/help/
 ```
