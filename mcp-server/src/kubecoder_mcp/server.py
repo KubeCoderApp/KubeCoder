@@ -11,19 +11,36 @@ Transport shape (deliberate, documented in ``docs/conventions.md``):
 - ``stateless_http`` + ``json_response`` — the surface is request/response and **polling only**
   (no server→client notifications, CT-18), so a buffered JSON reply per tool call suffices and a
   stateless server needs no session affinity behind the Deployment's Service.
-- DNS-rebinding protection **off** — that guard defends browser-facing localhost servers; this
-  adapter's client is another in-cluster pod, and the north-leg boundary is a bearer token /
-  NetworkPolicy (``auth.py`` + ``docs/authorization.md``), not a Host-header check.
+- DNS-rebinding protection **off** — that guard defends browser-facing localhost servers, and the
+  north-leg boundary is the inbound gate below (``docs/authorization.md``), not a Host-header check.
+
+:func:`build_app` installs **one** inbound gate — never two stacked — chosen from the settings by
+:func:`select_north_gate`:
+
+- :attr:`NorthGate.OIDC` — the SDK's resource-server gate (``AuthSettings`` + our
+  :class:`~kubecoder_mcp.token_verifier.InboundTokenVerifier`). It wraps ``/mcp`` alone, answers
+  ``401 invalid_token`` naming the protected-resource metadata, and serves that metadata
+  unauthenticated. The static bearer, when one is configured, rides this gate as the verifier's
+  short-circuit rather than a second middleware.
+- :attr:`NorthGate.STATIC_BEARER` — :class:`~kubecoder_mcp.auth.BearerAuthMiddleware` over every
+  request, the shape a deployment without an authorization server runs.
+- :attr:`NorthGate.NONE` — no gate; the operator relies on a NetworkPolicy.
 """
 
 from __future__ import annotations
 
+from enum import StrEnum
+
+from mcp.server.auth.provider import TokenVerifier
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 
 from .auth import BearerAuthMiddleware
+from .config import OidcSettings, Settings
 from .context import AdapterContext
+from .token_verifier import InboundTokenVerifier, build_jwks_http_client
 from .tools.environment import register_env_tools
 from .tools.project import register_project_tools
 from .tools.session import register_session_tools
@@ -36,16 +53,44 @@ SERVER_INSTRUCTIONS = (
 STREAMABLE_HTTP_PATH = "/mcp"
 
 
-def build_server(context: AdapterContext) -> FastMCP:
-    """Construct the FastMCP server and register every tool family bound to ``context``."""
+class NorthGate(StrEnum):
+    """The inbound gate a running adapter installs — exactly one of these, always."""
+
+    OIDC = "oidc"
+    STATIC_BEARER = "static-bearer"
+    NONE = "none"
+
+
+def select_north_gate(settings: Settings) -> NorthGate:
+    """The gate :func:`build_app` installs for ``settings`` (also what startup logs)."""
+    if settings.oidc is not None:
+        return NorthGate.OIDC
+    if settings.mcp_auth_token:
+        return NorthGate.STATIC_BEARER
+    return NorthGate.NONE
+
+
+def build_server(
+    context: AdapterContext,
+    *,
+    auth: AuthSettings | None = None,
+    token_verifier: TokenVerifier | None = None,
+) -> FastMCP:
+    """Construct the FastMCP server and register every tool family bound to ``context``.
+
+    ``auth`` and ``token_verifier`` are passed together or not at all — the SDK refuses either
+    alone.
+    """
     mcp = FastMCP(
         SERVER_NAME,
         instructions=SERVER_INSTRUCTIONS,
+        token_verifier=token_verifier,
         host=context.settings.mcp_host,
         port=context.settings.mcp_port,
         streamable_http_path=STREAMABLE_HTTP_PATH,
         stateless_http=True,
         json_response=True,
+        auth=auth,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     register_env_tools(mcp, context)
@@ -55,10 +100,39 @@ def build_server(context: AdapterContext) -> FastMCP:
 
 
 def build_app(context: AdapterContext) -> Starlette:
-    """The Streamable-HTTP ASGI app to serve. Installs the north-leg bearer gate iff a token is
-    configured (else the operator relies on a NetworkPolicy — see ``docs/authorization.md``)."""
-    app = build_server(context).streamable_http_app()
-    token = context.settings.mcp_auth_token
-    if token:
-        app.add_middleware(BearerAuthMiddleware, token=token)
-    return app
+    """The Streamable-HTTP ASGI app to serve, behind the one gate the settings select."""
+    settings = context.settings
+    match select_north_gate(settings):
+        case NorthGate.OIDC:
+            return _build_resource_server_app(context, settings.oidc)
+        case NorthGate.STATIC_BEARER:
+            app = build_server(context).streamable_http_app()
+            app.add_middleware(BearerAuthMiddleware, token=settings.mcp_auth_token)
+            return app
+        case NorthGate.NONE:
+            return build_server(context).streamable_http_app()
+
+
+def _build_resource_server_app(context: AdapterContext, oidc: OidcSettings) -> Starlette:
+    """The OAuth 2.1 resource-server shape: the SDK gates ``/mcp`` with our verifier and serves the
+    protected-resource metadata derived from ``public_url``."""
+    settings = context.settings
+    jwks_http = build_jwks_http_client()
+    context.http_clients.append(jwks_http)  # or the teardown leaks it
+    verifier = InboundTokenVerifier(
+        oidc=oidc,
+        allowed_subjects=settings.allowed_subjects,
+        http=jwks_http,
+        static_token=settings.mcp_auth_token,
+    )
+    auth = AuthSettings(
+        # Advertised to clients; the verifier compares `iss` against the configured string itself,
+        # never against this URL type's normalisation of it.
+        issuer_url=oidc.issuer_url,
+        # The with-path URL the client dials. The SDK inserts /.well-known/oauth-protected-resource
+        # ahead of its path, serves the metadata there and names that URL in the 401.
+        resource_server_url=oidc.public_url,
+        # No `required_scopes`: the authorization contract is the audience plus the subject
+        # allow-list (docs/authorization.md), so the metadata advertises no `scopes_supported`.
+    )
+    return build_server(context, auth=auth, token_verifier=verifier).streamable_http_app()

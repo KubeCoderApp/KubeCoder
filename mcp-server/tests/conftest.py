@@ -129,12 +129,15 @@ async def mcp_session(context: AdapterContext) -> AsyncIterator[ClientSession]:
 
 
 @asynccontextmanager
-async def http_mcp_session(context: AdapterContext) -> AsyncIterator[ClientSession]:
+async def http_mcp_session(
+    context: AdapterContext, *, headers: dict[str, str] | None = None
+) -> AsyncIterator[ClientSession]:
     """A real MCP ``ClientSession`` connected over the **Streamable-HTTP transport** — the app is
-    served in-process through an ``httpx`` ASGI transport (no port binding)."""
+    served in-process through an ``httpx`` ASGI transport (no port binding). ``headers`` rides every
+    request the transport makes, which is how a test presents a north-leg credential."""
     app = build_app(context)
     http_client = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://mcp.test"
+        transport=httpx.ASGITransport(app=app), base_url="http://mcp.test", headers=headers or {}
     )
     async with app.router.lifespan_context(app):
         async with streamable_http_client("http://mcp.test/mcp", http_client=http_client) as (

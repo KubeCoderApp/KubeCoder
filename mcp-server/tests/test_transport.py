@@ -1,19 +1,31 @@
-"""The Streamable-HTTP transport surface + the north-leg bearer gate.
+"""The Streamable-HTTP transport surface + the north leg's one inbound gate.
 
 Proves the env tools are reachable over the **real Streamable-HTTP transport** (in-process, no port
-binding) and that the optional inbound-bearer gate (the flagged north-auth knob) admits/denies as
-configured."""
+binding) and that ``build_app`` installs exactly one of the three gates its settings select: the
+SDK's resource-server gate when OIDC is configured, the static-bearer middleware when it is not,
+and nothing when neither credential is. The OIDC tests sign with a real RSA key whose public half
+the stubbed key-set endpoint publishes; only the network under that fetch is stubbed."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 
 import httpx
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
+from starlette.applications import Starlette
 
+from kubecoder_mcp import server
 from kubecoder_mcp.auth import BearerAuthMiddleware
-from kubecoder_mcp.server import build_app
+from kubecoder_mcp.config import OidcSettings
+from kubecoder_mcp.context import AdapterContext
+from kubecoder_mcp.server import NorthGate, build_app, select_north_gate
 
-from .conftest import env_json, http_mcp_session, make_context, make_settings
+from .conftest import Handler, env_json, http_mcp_session, make_context, make_settings
 
 
 def test_env_tools_reachable_over_streamable_http() -> None:  # CT-05 over the real transport
@@ -105,3 +117,201 @@ def test_build_app_no_gate_when_token_unset() -> None:
     context = make_context(lambda request: httpx.Response(200, json=env_json()))
     app = build_app(context)
     assert not any(m.cls is BearerAuthMiddleware for m in app.user_middleware)
+
+
+# --- the OAuth 2.1 resource-server gate (the OIDC shape) --------------------------------
+
+# A **bare-host** issuer on purpose: ``AnyHttpUrl`` normalises it to a trailing slash, so a token
+# whose `iss` is this exact string is admitted only when the raw configured string — not the
+# ``AuthSettings`` URL — reaches the verifier.
+OIDC = OidcSettings(
+    issuer_url="https://issuer.test",
+    jwks_url="https://issuer.test/keys",
+    audience="https://kubecoder-mcp.test/mcp",
+    public_url="https://kubecoder-mcp.test/mcp",
+)
+SUBJECT = "operator-subject"
+METADATA_PATH = "/.well-known/oauth-protected-resource/mcp"
+
+_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_KID = "signing-key-1"
+
+
+class _Jwks:
+    """The issuer's key-set endpoint, built from the real public half of ``_KEY`` and recording
+    every fetch it served."""
+
+    def __init__(self) -> None:
+        self.fetches = 0
+        entry = json.loads(RSAAlgorithm.to_jwk(_KEY.public_key()))
+        entry.update({"kid": _KID, "use": "sig", "alg": "RS256"})
+        self.document = {"keys": [entry]}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.fetches += 1
+        return httpx.Response(200, json=self.document)
+
+
+def _jwt() -> str:
+    """A valid access token, signed by the key the stubbed key-set endpoint publishes."""
+    body = {
+        "iss": OIDC.issuer_url,
+        "aud": OIDC.audience,
+        "sub": SUBJECT,
+        "exp": int(time.time()) + 300,
+        "client_id": "connector-client",
+    }
+    pem = _KEY.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return jwt.encode(body, pem, algorithm="RS256", headers={"kid": _KID})
+
+
+def _oidc_context(
+    monkeypatch,
+    handler: Handler | None = None,
+    *,
+    static_token: str | None = None,
+    allowed_subjects: tuple[str, ...] = (SUBJECT,),
+) -> tuple[AdapterContext, _Jwks]:
+    """A context in the OIDC shape, with the verifier's key-set fetch on a mock transport."""
+    jwks = _Jwks()
+    monkeypatch.setattr(
+        server,
+        "build_jwks_http_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(jwks)),
+    )
+    context = make_context(
+        handler or (lambda request: httpx.Response(200, json=env_json("e-7"))),
+        settings=make_settings(
+            oidc=OIDC,
+            allowed_subjects=frozenset(allowed_subjects),
+            mcp_auth_token=static_token,
+        ),
+    )
+    return context, jwks
+
+
+def _http(
+    app: Starlette, method: str, path: str, headers: dict[str, str] | None = None
+) -> httpx.Response:
+    """One raw HTTP request against the built app (no MCP session)."""
+
+    async def _run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://mcp.test") as client:
+            return await client.request(method, path, headers=headers or {})
+
+    return asyncio.run(_run())
+
+
+def test_select_north_gate_names_the_installed_shape() -> None:
+    assert select_north_gate(make_settings(oidc=OIDC, mcp_auth_token="s3cret")) is NorthGate.OIDC
+    assert select_north_gate(make_settings(oidc=OIDC)) is NorthGate.OIDC
+    assert select_north_gate(make_settings(mcp_auth_token="s3cret")) is NorthGate.STATIC_BEARER
+    assert select_north_gate(make_settings()) is NorthGate.NONE
+
+
+def test_the_oidc_shape_installs_the_sdk_gate_and_not_the_middleware(monkeypatch) -> None:
+    """One gate, never two: with a static token *and* OIDC configured the bearer middleware is not
+    installed — the static credential rides the verifier instead."""
+    context, _ = _oidc_context(monkeypatch, static_token="s3cret")
+
+    app = build_app(context)
+
+    assert not any(m.cls is BearerAuthMiddleware for m in app.user_middleware)
+    assert METADATA_PATH in {route.path for route in app.routes}
+
+
+def test_a_valid_jwt_reaches_a_tool_over_the_oidc_gate(monkeypatch) -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        return httpx.Response(200, json=env_json("e-7"))
+
+    context, jwks = _oidc_context(monkeypatch, handler)
+
+    async def _run() -> None:
+        headers = {"Authorization": f"Bearer {_jwt()}"}
+        async with http_mcp_session(context, headers=headers) as session:
+            result = await session.call_tool("get_environment", {"env": "e-7"})
+            assert result.isError is False
+            assert result.structuredContent["envId"] == "e-7"
+
+    asyncio.run(_run())
+    assert seen["path"] == "/environments/e-7"
+    assert jwks.fetches == 1  # the key set is fetched once and cached across the session
+
+
+def test_the_static_bearer_reaches_a_tool_over_the_oidc_gate(monkeypatch) -> None:
+    """The in-cluster consumer's permanent credential, ahead of any key-set work — an unreachable
+    issuer or a cold cache never blocks it."""
+    context, jwks = _oidc_context(monkeypatch, static_token="s3cret")
+
+    async def _run() -> None:
+        async with http_mcp_session(context, headers={"Authorization": "Bearer s3cret"}) as session:
+            result = await session.call_tool("get_environment", {"env": "e-7"})
+            assert result.isError is False
+
+    asyncio.run(_run())
+    assert jwks.fetches == 0
+
+
+def test_the_oidc_gate_refuses_an_unlisted_subject(monkeypatch) -> None:
+    context, _ = _oidc_context(monkeypatch, allowed_subjects=())
+
+    response = _http(build_app(context), "POST", "/mcp", {"Authorization": f"Bearer {_jwt()}"})
+
+    assert response.status_code == 401
+    assert response.json()["error"] == "invalid_token"
+
+
+def test_the_metadata_route_answers_without_a_credential(monkeypatch) -> None:
+    """RFC 9728: the metadata is public while ``/mcp`` is not, and with no required scopes it
+    advertises no ``scopes_supported``."""
+    context, _ = _oidc_context(monkeypatch)
+    app = build_app(context)
+
+    metadata = _http(app, "GET", METADATA_PATH)
+
+    assert metadata.status_code == 200
+    body = metadata.json()
+    assert body["resource"] == OIDC.public_url
+    assert body["authorization_servers"] == ["https://issuer.test/"]
+    assert "scopes_supported" not in body
+    assert _http(app, "POST", "/mcp").status_code == 401
+
+
+def test_the_two_gates_answer_a_missing_credential_differently(monkeypatch) -> None:
+    """The SDK gate wraps ``/mcp`` alone and points at the metadata; the static-bearer middleware
+    wraps every request and answers a bare ``Bearer`` challenge."""
+    oidc_context, _ = _oidc_context(monkeypatch)
+    static_context = make_context(
+        lambda request: httpx.Response(200, json=env_json()),
+        settings=make_settings(mcp_auth_token="s3cret"),
+    )
+    static_app = build_app(static_context)
+
+    from_sdk = _http(build_app(oidc_context), "POST", "/mcp")
+    from_middleware = _http(static_app, "POST", "/mcp")
+
+    assert from_sdk.json()["error"] == "invalid_token"
+    assert "resource_metadata=" in from_sdk.headers["www-authenticate"]
+    assert f"https://kubecoder-mcp.test{METADATA_PATH}" in from_sdk.headers["www-authenticate"]
+    assert from_middleware.json() == {"error": "unauthorized"}
+    assert from_middleware.headers["www-authenticate"] == "Bearer"
+    # The middleware covers every path, so it has no unauthenticated metadata route to serve.
+    assert _http(static_app, "GET", METADATA_PATH).status_code == 401
+
+
+def test_the_jwks_client_is_closed_with_the_context(monkeypatch) -> None:
+    context, _ = _oidc_context(monkeypatch)
+
+    build_app(context)
+
+    assert len(context.http_clients) == 4  # the three controller clients + the key-set client
+    asyncio.run(context.aclose())
+    assert all(client.is_closed for client in context.http_clients)

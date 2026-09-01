@@ -13,7 +13,7 @@ import uvicorn
 
 from .config import Settings, load_settings
 from .context import build_context
-from .server import build_app
+from .server import build_app, select_north_gate
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +41,11 @@ def main() -> None:
     context = build_context(settings)
     app = build_app(context)
     logger.info(
-        "mcp adapter config loaded: controller=%s, client-token=set, north-auth=%s, bind=%s:%d",
+        "mcp adapter config loaded: controller=%s, client-token=set, north-gate=%s, "
+        "static-bearer=%s, bind=%s:%d",
         settings.controller_url,
-        "enabled" if settings.mcp_auth_token else "disabled",
+        select_north_gate(settings).value,
+        "set" if settings.mcp_auth_token else "unset",
         settings.mcp_host,
         settings.mcp_port,
     )
