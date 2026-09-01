@@ -1622,9 +1622,10 @@ export function activate(context: vscode.ExtensionContext): void {
       session.start();
       return;
     }
-    // No credential, or one the controller refused. VS Code renders a view's welcome contents
-    // only while it has NO children, so the fleet goes with the session: a tree still holding the
-    // last fleet it saw would hide the surface that says the credential is gone.
+    // Every state but `ready`: no credential, one the controller refused, or one the keychain
+    // would not read. VS Code renders a view's welcome contents only while it has NO children, so
+    // the fleet goes with the session: a tree still holding the last fleet it saw would hide the
+    // surface that says the credential is gone.
     session.stop();
     tree.fleet.clear();
   }
