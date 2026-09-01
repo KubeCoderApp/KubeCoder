@@ -55,7 +55,7 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | DNS resolving `<env-id>.<suffix>` to the env | Required | suffix hard-coded `.home` | `naming.py:81,91`, `store.py:746`, `ssh_identity.py:297` — *gap*, and the provider is **undecided** (below) |
 | The `dns.webathome.org/hostname` annotation — the only thing that mints a DNS name today | Pluggable, seam: aspirational — homelab-bound | none | `podcomposer.py:1127`, consumed back at `live.py:573-577` |
 | Controller REST API exposure | Optional | chart `service.controller.{type,serverName,dnsName,isPublic}`, default `ClusterIP` | chart `values.yaml:528-537` |
-| MCP adapter exposure | **not a dependency** | ClusterIP only, no ingress | chart `values.yaml:537-538` |
+| MCP adapter exposure | Optional | chart `service.mcpPublic.{type,serverName,dnsName,isPublic}`, unset by default; the intranet Service stands alone without it | chart `values.yaml:560-564`, `templates/mcp-public-service.yaml` |
 
 **The DNS provider is undecided.** Four options, each viable:
 
