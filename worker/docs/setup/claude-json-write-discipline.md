@@ -51,8 +51,9 @@ Marshal (indent + trailing newline), resolve **one level** of symlink and write 
 the **same directory** as the resolved target, `fsync` the fd before close, `chmod` to **0600**, then
 `os.Rename` onto the resolved target. The same-dir temp guarantees the rename never crosses a device;
 the rename bumps mtime, which is how Claude notices the change and reloads. On any error the temp is
-removed. This `atomicWriteJSON` primitive is **shared, unlocked**: `settings.json` uses it too (at
-0644), but `settings.json` is **not** lock-gated — see below.
+removed. This `atomicWriteJSON` primitive is **shared, unlocked**: `settings.json` and the
+managed settings beside the preamble both use it too (at 0644), and neither is lock-gated — for
+`settings.json`, see below.
 
 ## Failure posture — always best-effort
 
@@ -76,8 +77,8 @@ start/launch.
 
 Claude Code holds **no** counterparty lock on `~/.claude/settings.json`, so `writeClaudeSettings` must
 **not** acquire the Claude lock. It routes through the same **unlocked** `atomicWriteJSON` primitive
-(at 0644) and keeps a **permissive read**: a parse error simply regenerates the file from scratch (it
-is worker-owned idempotent content, unlike `~/.claude.json`). The interop lock is `~/.claude.json`-only.
+(at 0644) and keeps a **permissive read**: a parse error simply regenerates the file from scratch,
+the worker's own contribution to it being a single idempotent flag, unlike `~/.claude.json`. The interop lock is `~/.claude.json`-only.
 
 ## Accepted staleness bound (do NOT "fix" by re-adding an updater)
 

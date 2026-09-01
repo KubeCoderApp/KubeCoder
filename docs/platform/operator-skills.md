@@ -11,9 +11,11 @@ posture as the credential beside it.
 ## KubeCoder ships no delivery seam
 
 There is no controller config field, no chart value and no mount for skills, and none is needed. The
-shared home already reaches every env pod; no overlay covers `~/.claude`; and the worker writes only
-`settings.json` and its own hook scripts under `~/.claude/kubecoder/`. The absence of a seam
-here is the design, not a gap.
+shared home already reaches every env pod; no overlay covers `~/.claude`; and what the worker writes
+there is confined to its own hook scripts under `~/.claude/kubecoder/` and one flag merged into
+`settings.json` — its hook registrations go to the container-local managed scope instead (D235,
+[../../worker/docs/setup/claude-launch.md](../../worker/docs/setup/claude-launch.md)), so operator
+content in that file is never displaced. The absence of a seam here is the design, not a gap.
 
 This is the same test D137 applies to the Claude preamble, run the other way. The preamble is
 **per-env** — it renders that env's GitHub level and kube write grants — and a shared file cannot be

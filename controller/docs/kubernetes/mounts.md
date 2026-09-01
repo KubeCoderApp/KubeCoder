@@ -23,7 +23,7 @@ Seven mounts, in the order the composer emits them, plus two conditional ones be
 | `/work` | `work` hostPath | the source tree |
 | `/var/lib/kubecoder-worker` | `state` hostPath | worker-private durable state (D099) |
 | `/run/kubecoder` (writable) | per-pod `emptyDir` | the worker writes `env-name` here (D113) |
-| `/etc/claude-code` | per-pod `emptyDir` | the rendered Claude preamble (D137) |
+| `/etc/claude-code` | per-pod `emptyDir` | the rendered Claude preamble and the worker's managed Claude settings (D137) |
 
 `/opt/kubecoder` itself is not a mount — it is an ordinary directory of the dev image holding those
 two ImageVolumes as siblings.
@@ -64,10 +64,19 @@ this page covers the env pod's.
 
 Two plain `emptyDir`s — `/tmp` and `/run/user/<home_uid>` — are mounted at identical paths into the
 dev container **and** every tool sidecar (D117), so a unix socket, an X or wayland socket, or a build
-artefact created in one is reachable from the other. They need no mode and no init `chmod` because
-every container runs as the home uid under `fsGroup`, and they are **mounts only**: no `TMPDIR` or
+artefact created in one is reachable from the other. They are **mounts only**: no `TMPDIR` or
 `XDG_RUNTIME_DIR` is set, since propagating environment into a `cexec` session is the worker's
-mirror's job. Service sidecars and run-to-completion inits get neither.
+mirror's job.
+
+No service sidecar mounts either, and past the tool sidecars above — native sidecars, so
+`initContainers` entries themselves — exactly one init container mounts one: the home-seed init,
+which takes the shared `/tmp` aside to set its **sticky bit** and nothing more
+([home-and-overlays.md](home-and-overlays.md)). `emptyDir` has no mode field, so the bit cannot come
+from the volume spec — and it is needed, because the kubelet leaves the mount world-writable and
+Claude Code refuses to bind its cross-session messaging socket directory under a world-writable
+parent that lacks it. `chmod a+t` adds that one bit and leaves the rest of the mode alone, so
+`fsGroup`'s setgid survives. `/run/user/<home_uid>` keeps the mode the kubelet gives it: no
+`XDG_RUNTIME_DIR` points at it, so nothing creates a socket directory there to be vetted.
 
 `/run/user/<home_uid>` is what makes a parity tool sidecar reachable: its exec daemon binds
 `cexec-<container>.sock` **directly in that emptyDir**, so one string serves both the daemon that

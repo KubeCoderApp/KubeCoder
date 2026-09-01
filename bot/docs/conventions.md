@@ -87,7 +87,7 @@ ESO-materialised env vars; they never appear in code or a config file.
 | ------------------------------ | -------------------------------------------------------------- |
 | `KUBECODER_BOT_TOKEN`          | The Telegram bot token. Unset ⇒ the offline boot above.        |
 | `KUBECODER_CONTROLLER_URL`     | Surface ① base URL; defaults to `http://kubecoder-controller:8080`. |
-| `KUBECODER_API_TOKEN`          | The bot's own surface ① credential, which the controller resolves to the named `bot` client. |
+| `KUBECODER_CLIENT_TOKEN`       | The bot's own surface ① credential, which the controller resolves to the named `bot` client. |
 | `KUBECODER_ALLOWED_CHAT_IDS`   | CSV of authorised Telegram chat ids.                           |
 | `KUBECODER_TELEGRAM_API_BASE`  | Telegram Bot API base; defaults to `https://api.telegram.org`.  |
 

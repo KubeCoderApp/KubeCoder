@@ -100,10 +100,11 @@ the root [`docs/`](../../docs/index.md).
   that marks the sequence over.
 - [setup/github-auth.md](setup/github-auth.md) — git identity, the token-gated credential store, and
   the read-before-write rule that keeps steady state lock-free (D109).
-- [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the SessionStart hook
-  and its report, the turn-boundary hooks and the two events they register on, the shared no-op guard
-  that keeps both inert outside a worker-launched session, the resume→survival→fresh dance, and the
-  optimistic create path (D157).
+- [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, why the three hook
+  registrations live in container-local managed settings rather than the shared home (D235), the
+  SessionStart hook and its report, the turn-boundary hooks and the two events they register on, the
+  shared no-op guard that keeps both inert outside a worker-launched session, the
+  resume→survival→fresh dance, and the optimistic create path (D157).
 - [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded preamble template,
   its six rendered sections, the eager-cost policy and the `## Tooling` carve-out (D054/D187).
 - [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md) — the locked, atomic,

@@ -116,11 +116,21 @@ It seeds nothing else. **No home overlay is image-seeded**, so there is no overl
 persistent tier starts empty by design, the per-pod `.kube` `emptyDir` is meant to be empty, and
 `.local` arrives as an ImageVolume rather than a copy.
 
+**It also sets the shared `/tmp`'s sticky bit.** That mode can only come from a root container — the
+env uid cannot `chmod` a root-owned mount root — and this init is the one the pod already runs, so
+the bit costs no extra container on the cold-start path. The volume is staged aside at `/shared-tmp`
+for the same reason the home is, leaving the init's own `/tmp` unshadowed, and the script `chmod
+a+t`s that stage before it copies a dotfile. Why the bit is needed, and why `a+t` rather than a
+literal mode, is [mounts.md](mounts.md).
+
 ## The Claude preamble renders outside the home (D137)
 
 The per-env Claude preamble is rendered by the worker to `/etc/claude-code/CLAUDE.md`, Claude Code's
 system-level memory path, backed by a per-pod ephemeral `emptyDir` mounted on the **dev container
-only** — Claude runs nowhere else, so no service or tool sidecar gets it. The path is outside `$HOME`
+only** — Claude runs nowhere else, so no service or tool sidecar gets it. The same directory is
+Claude Code's managed-settings scope, and the worker's hook registrations render into it beside the
+preamble ([claude-launch.md](../../../worker/docs/setup/claude-launch.md)); everything below holds
+for both files. The path is outside `$HOME`
 and therefore not routed through the overlay machinery above; it is a standalone `emptyDir` plus a
 fixed-literal mount, the same shape as the `/run/kubecoder` worker scratch.
 

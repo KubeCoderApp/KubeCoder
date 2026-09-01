@@ -64,9 +64,15 @@ These consequences are load-bearing:
 - **The per-env Claude preamble** (D137) — the `CLAUDE.md` the worker renders into each env pod. It
   is per-env by nature (it carries that env's GitHub level and kube write grants), and a shared file
   cannot be per-env, so it renders to `/etc/claude-code/CLAUDE.md` on a per-pod, unshared mount and
-  is never visible to another environment. `~/.claude` itself — its `settings.json` and the two
-  generated hook scripts under `~/.claude/kubecoder/`, `record_session.sh` and `signal_activity.sh` —
-  stays shared.
+  is never visible to another environment.
+- **The worker's three Claude hook registrations** (D235) — they render into that same per-pod
+  `/etc/claude-code`, which is Claude Code's managed-settings scope as well as its memory path. What
+  keeps them out is not per-env-ness this time: a registration written into the shared
+  `~/.claude/settings.json` would reach every environment at once and stand between the operator and
+  their own hooks, while managed-scope hooks merge additively with theirs
+  ([../../worker/docs/setup/claude-launch.md](../../worker/docs/setup/claude-launch.md)). `~/.claude`
+  itself — its `settings.json`, into which the worker merges one flag, and the two generated hook
+  scripts under `~/.claude/kubecoder/`, `record_session.sh` and `signal_activity.sh` — stays shared.
 - **`~/.local`** (D075) — a Kubernetes ImageVolume mounting the local-home image's root, distributed
   by the kubelet. It is image content per pod, not home content.
 - **`~/.kube`** — a per-pod `emptyDir`, so the projected kubeconfig files land in a directory built

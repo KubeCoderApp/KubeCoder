@@ -51,7 +51,7 @@ Startup is four constructors, each taking the previous one's product
 4. `build_app(context)` wraps that in the Streamable-HTTP ASGI app and installs the inbound
    [auth gate](transport.md); `uvicorn.run` serves it.
 
-`main` **fails fast** when `KUBECODER_API_TOKEN` is unset (`main.py:31-33`) rather than starting a
+`main` **fails fast** when `KUBECODER_CLIENT_TOKEN` is unset (`main.py:32-34`) rather than starting a
 server whose every tool call would fail: the adapter is nothing without the ① bearer, and a startup
 error names the missing Secret while a first-tool-call error would not.
 

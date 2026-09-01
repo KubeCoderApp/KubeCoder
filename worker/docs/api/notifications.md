@@ -74,8 +74,8 @@ interactive kind's Claude turn-boundary hooks poke
 rather than in this process — a turn starting or resolving moves the session's derived `title` and
 `lastActivityAt` — so there is no state-writer to fire from and nothing to fold: the route fires the
 shared closure held on the runtime (`Runtime.StatusSignal`) and both values are re-derived on the
-`/status` read that follows. A **headless** session's Claude inherits `settings.json` but not
-`$KUBECODER_SESSION_NAME`, so the hooks no-op there and the engine's own in-process signal stays that
+`/status` read that follows. A **headless** session's Claude runs the managed hooks but has no
+`$KUBECODER_SESSION_NAME`, so they no-op there and the engine's own in-process signal stays that
 kind's only path — no double poke.
 
 That list is not the full set of `/status` contributors. The claude-code block's session state is a

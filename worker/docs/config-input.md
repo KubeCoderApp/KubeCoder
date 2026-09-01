@@ -64,7 +64,8 @@ delivered env vars, so production reads one value and tests point them at a `t.T
   rename, and `kc env rename` polls it to observe propagation — three readers, one field, so they
   cannot drift.
 - **`ManagedClaudeMdDir`** (`/etc/claude-code`) — where the per-env preamble renders
-  ([setup/claude-md-template.md](setup/claude-md-template.md)).
+  ([setup/claude-md-template.md](setup/claude-md-template.md)) and, beside it, the managed settings
+  the worker's Claude hooks register in ([setup/claude-launch.md](setup/claude-launch.md)).
 - **`SshdDir`** (`/run/kubecoder-sshd`) — where the sshd capability renders its config,
   `authorized_keys`, host key and host certificate
   ([capabilities/sshd.md](capabilities/sshd.md)). Deliberately **not** under `/run/kubecoder`: that

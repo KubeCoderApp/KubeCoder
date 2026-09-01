@@ -5,7 +5,7 @@ Handlers call typed methods; nothing else touches `httpx`.
 
 It wraps one shared `httpx.AsyncClient` created at boot with a **15 s** timeout
 (`CONTROLLER_TIMEOUT_SECONDS`), prefixes `settings.controller_url`, and sends
-`Authorization: Bearer <api_token>` when a token is configured.
+`Authorization: Bearer <client_token>` when a token is configured.
 
 ## Wire models pass through verbatim
 

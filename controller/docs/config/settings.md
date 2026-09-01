@@ -35,7 +35,10 @@ error — blank is how a Secret key that materialised empty arrives — and a re
 logs a warning naming the prefix. Reading by prefix means the bare `KUBECODER_CLIENT_TOKEN_` matches
 too, leaving no suffix to name the client; that variable is skipped with a warning naming it, because
 the name is what the guard logs and what per-client state keys by, so a principal called `""` is the
-one thing the scan must not produce. The registered names log at startup; a credential never does.
+one thing the scan must not produce. The prefix carries its trailing underscore, so the
+`KUBECODER_CLIENT_TOKEN` the bot and the MCP adapter each carry — one client's own credential,
+presented rather than registered — is not a member of this family; it is also set on their pods and
+never on the controller's, which is the environment this scan reads. The registered names log at startup; a credential never does.
 
 **One of them can refuse startup, and it is a *pairing* that does so, not the variable.**
 `load_config` takes the same environment mapping and `assert_sshd_config` refuses a config whose

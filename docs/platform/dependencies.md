@@ -82,7 +82,7 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 | --- | --- | --- | --- |
 | An OCI registry the node can pull from | Required | all refs come from chart values | `config.py:347-359` |
 | **Telegram** — the bot is the only enrollment-approval UI | Required today | no `bot.enabled` key exists; a token-less boot and `replicas: 0` both work | `bot/src/kubecoder_bot/app.py:78` — *gap*: it should become optional |
-| MCP consumers of the adapter | Optional | bearer `KUBECODER_MCP_AUTH_TOKEN`; the adapter refuses to start without `KUBECODER_API_TOKEN` | `mcp-server/src/kubecoder_mcp/auth.py:22`, `main.py:32-34` |
+| MCP consumers of the adapter | Optional | bearer `KUBECODER_MCP_AUTH_TOKEN`; the adapter refuses to start without `KUBECODER_CLIENT_TOKEN` | `mcp-server/src/kubecoder_mcp/auth.py:22`, `main.py:32-34` |
 | **Microsoft dev-tunnel relay** — `code tunnel`, shared device login (D110) | Optional | `codeTunnel.enabled`, default **off** (D219) | `config.py:471`, `worker/internal/capability/codetunnel.go:558` |
 | **VS Code Remote-SSH** server download from Microsoft | Optional | `sshd.enabled` | `config.py:455` |
 | **step-ca** — signs each env's SSH host certificate; absent means clients fall back to TOFU | Optional, smallstep-specific | `sshd.stepCa` | `config.py:460`, `ssh_identity.py:155-159` |

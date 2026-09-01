@@ -22,9 +22,10 @@ what keeps one env's preamble out of every other env — the shared home cannot 
 The directory is an injectable seam: `Config.ManagedClaudeMdDir`, defaulted from the single-literal
 `DefaultManagedClaudeMdDir` const and overridden to a `t.TempDir()` in tests (mirroring `EnvNamePath`,
 see [../config-input.md](../config-input.md)). `setup.RenderAndInstallClaude` owns the write —
-`MkdirAll` the directory, then `CLAUDE.md` at `0644`. Only the preamble lives there;
-`~/.claude/settings.json` and both generated hook scripts stay under `~/.claude` (see
-[claude-launch.md](claude-launch.md)).
+`MkdirAll` the directory, then `CLAUDE.md` at `0644`. The preamble does not have the directory to
+itself — the worker's hook registrations render beside it as `managed-settings.json` (D235), while
+both generated hook scripts and the `settings.json` the worker merges one flag into stay under
+`~/.claude` (see [claude-launch.md](claude-launch.md)).
 
 ## The sections it renders
 

@@ -62,7 +62,8 @@ startup `chmod`.
 
 Exactly three containers the composer builds itself override the uid to root, each because it does
 something the env uid cannot: the **home-seed init**, so `cp -a` preserves times and ownership onto
-the shared-home mountpoint ([home-and-overlays.md](home-and-overlays.md)); the **samba sidecar**,
+the shared-home mountpoint and `chmod` reaches the shared `/tmp`'s root-owned mount root
+([home-and-overlays.md](home-and-overlays.md)); the **samba sidecar**,
 because `smbd` binds the privileged port 445 and its init script runs `useradd`/`smbpasswd`
 ([samba-work-share.md](../../../docs/platform/samba-work-share.md)); and the **image-builder
 sidecar**, because kaniko's executor unpacks image layers into its own root filesystem

@@ -21,17 +21,37 @@ start/launch (D138). The full contract — the literal-path lock, 10 s staleness
 worker-retries/Claude-doesn't, the atomic 0600 write-through-symlink, and the failure arms — is in
 [claude-json-write-discipline.md](claude-json-write-discipline.md).
 
-`writeClaudeSettings` writes `~/.claude/settings.json` with **three** hook-event registrations — the
-`SessionStart` reporter and the two turn-boundary events below, each a single matcher-less group
-built by one `hookRegistration` helper so the merge stays byte-identical per pod — plus the
-skip-dangerous-permissions flag. It shares the same **unlocked** atomic-write primitive (temp + fsync +
-rename, at 0644) but is deliberately **not** lock-gated: Claude Code holds no lock on `settings.json`
-(D138 scope), so it keeps a permissive read and regenerates on a parse error.
-
 Two generated scripts sit under `~/.claude/kubecoder/`, both written at 0755 as part of the
 `render-claude-md` step and both gating `/readyz` ([state-machine.md](state-machine.md)):
 `record_session.sh` and `signal_activity.sh`. They share one discipline, stated once at the end of
-this section.
+the SessionStart section below.
+
+## The hooks register in managed settings, not the shared home (D235)
+
+The **three** hook-event registrations — the `SessionStart` reporter and the two turn-boundary events
+below, each a single matcher-less group built by one `hookRegistration` helper — are written by
+`writeManagedSettings` into `managed-settings.json` in `Config.ManagedClaudeMdDir`, Claude Code's
+Linux managed-settings scope and the same container-local `/etc/claude-code` the per-env preamble
+renders into (D137, [claude-md-template.md](claude-md-template.md)). That directory is a per-pod
+`emptyDir` the worker is the sole writer of, so the file is written **whole** on every start —
+through the shared unlocked atomic-write primitive at 0644, with no read and nothing to merge.
+
+Managed scope is what keeps a worker-owned registration out of `~/.claude/settings.json`, which is
+fleet-shared and the operator's ([../../../docs/platform/shared-home.md](../../../docs/platform/shared-home.md)).
+Nothing is lost by the move: `hooks` is a list-type settings key, so entries from every scope merge
+**additively** rather than the highest scope winning, and the worker's three add to whatever the
+operator registered rather than displacing it. Verified on Claude Code 2.1.250 — a managed hook and
+a user hook on one event both fire, neither blocking the other.
+
+`writeClaudeSettings` still owns `~/.claude/settings.json`, now for the skip-dangerous-permissions
+flag alone, merged into whatever is already there. It also **prunes** the worker's own hook
+registrations from that file: the shared home outlives the pod and carries what earlier workers wrote
+there, and leaving those in place would double-fire every hook beside the managed copy. The prune
+matches on `command` against the two script paths and drops one **entry** at a time — a group that
+empties goes, then the event key, then the `hooks` map — so an operator hook that shares an event
+with a worker one survives it. The write shares the same **unlocked** atomic-write primitive (temp +
+fsync + rename, at 0644) and is deliberately **not** lock-gated: Claude Code holds no lock on
+`settings.json` (D138 scope), so it keeps a permissive read and regenerates on a parse error.
 
 ## The SessionStart hook (D041)
 
@@ -46,12 +66,12 @@ authoritative id + cwd + last-activity into the registry (and holds resumedFrom 
 after a pod restart.
 
 **Both hooks no-op when `$KUBECODER_SESSION_NAME` is unset or empty** — each exits 0 before reading
-stdin. `~/.claude` is shared home, so a `claude` the worker never launched (an operator's own terminal
-session) inherits `settings.json` and with it both hooks, but has no session name and so nothing to
-report or signal; without the guard `set -u` would kill the script and Claude would print a
-`SessionStart:startup hook error`. The same guard is what keeps the turn-boundary hooks inert inside a
-**headless** session: the worker injects the session name into the tmux launch line alone, so a
-headless `claude` inherits the settings without it.
+stdin. Managed settings are container-wide, so every `claude` in the dev container runs the hooks —
+including one the worker never launched (an operator's own terminal session), which has no session
+name and so nothing to report or signal; without the guard `set -u` would kill the script and Claude
+would print a `SessionStart:startup hook error`. The same guard is what keeps the turn-boundary hooks
+inert inside a **headless** session: the worker injects the session name into the tmux launch line
+alone, so a headless `claude` runs them without it.
 
 **A `claude` started by hand *inside* a session reports under that session's name.** The launch
 command `export`s `$KUBECODER_SESSION_NAME` before it `exec`s Claude, so every descendant of that

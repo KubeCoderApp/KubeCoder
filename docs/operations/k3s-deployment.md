@@ -83,8 +83,8 @@ default.
 | Secret material | Consumed as |
 | --- | --- |
 | Telegram bot token | `KUBECODER_BOT_TOKEN` (bot) |
-| Client token, bot | `KUBECODER_CLIENT_TOKEN_BOT` (controller) + `KUBECODER_API_TOKEN` (bot) |
-| Client token, mcp | `KUBECODER_CLIENT_TOKEN_MCP` (controller) + `KUBECODER_API_TOKEN` (mcp) |
+| Client token, bot | `KUBECODER_CLIENT_TOKEN_BOT` (controller) + `KUBECODER_CLIENT_TOKEN` (bot) |
+| Client token, mcp | `KUBECODER_CLIENT_TOKEN_MCP` (controller) + `KUBECODER_CLIENT_TOKEN` (mcp) |
 | MCP bearer token | `KUBECODER_MCP_AUTH_TOKEN` (mcp) |
 | GitHub PAT | `KUBECODER_GITHUB_TOKEN` (controller) |
 | step-ca provisioner password | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` — only with `sshd.stepCa` |
