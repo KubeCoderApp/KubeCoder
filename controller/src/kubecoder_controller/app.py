@@ -843,8 +843,11 @@ def create_app(context: ControllerContext) -> FastAPI:
             )
         except ClientCredentialStoreUnreadable as exc:
             # `issue` raises under the enrollment lock, before the request is marked approved, so
-            # the request is still PENDING here: the operator can answer it again once the
-            # controller has been restarted over a readable file.
+            # the request is left PENDING rather than spent: the asking machine's poll keeps
+            # reading `pending` instead of a settled answer, and this fault burns nothing the
+            # operator was mid-approval on. It is not what carries across the restart the recovery
+            # needs — the parked set is process state, not share state (`client_enrollment.py`) —
+            # so the machine that asked enrols again once the file is readable.
             raise _refuse_unreadable_store(exc) from exc
         if approved is None:
             raise ProblemException(

@@ -2330,8 +2330,8 @@ def test_every_write_route_refuses_an_unreadable_store_and_leaves_the_file_alone
 ) -> None:
     # V06 (190): a store that never read its file closes all three write routes with a STATED
     # answer — never a 500, never a silent success — and the refused approval leaves its enrollment
-    # request answerable, so the operator can approve it again after the restart. The file the
-    # controller could not read is still on disk, byte for byte, when they do.
+    # request pending rather than spent, so it stays answerable for the rest of its TTL. The file
+    # the controller could not read is still on disk, byte for byte, afterwards.
     minting, context = _clients_client(config, settings, metadata_store)
     minting.post("/clients", headers=AUTH, json={"name": "laptop"})
     chart = minting.post("/clients", headers=AUTH, json={"name": "bot"}).json()
