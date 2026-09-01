@@ -2689,6 +2689,8 @@ def test_headless_create_request_all_fields_optional() -> None:
     assert req.disable_slash_commands is False
     assert req.strict_mcp_config is False
     assert req.mcp_config == []
+    # slice 194: the inverted knob is False-defaulted the same way — absent ⇒ inbound refused.
+    assert req.enable_cross_session_messaging is False
 
 
 def test_headless_create_request_rejects_unknown_key() -> None:
@@ -2749,6 +2751,17 @@ def test_headless_create_request_mcp_config_defaults_empty() -> None:
     # present empty list is equivalent to absent.
     assert HeadlessCreateRequest.model_validate({}).mcp_config == []
     assert HeadlessCreateRequest.model_validate({"mcpConfig": []}).mcp_config == []
+
+
+def test_headless_create_request_cross_session_messaging_knob_round_trips() -> None:
+    # slice 194: the opt-in serializes on its camelCase wire key and round-trips. Its polarity is
+    # the inverse of the slice-179 knobs: `False` — what an absent field means — is the protection
+    # ON (the worker refuses inbound peer turns), and `True` is what suppresses it.
+    req = HeadlessCreateRequest(enable_cross_session_messaging=True)
+    wire = req.model_dump(by_alias=True)
+    assert wire["enableCrossSessionMessaging"] is True
+    assert HeadlessCreateRequest.model_validate(wire) == req
+    assert HeadlessCreateRequest().model_dump(by_alias=True)["enableCrossSessionMessaging"] is False
 
 
 def test_headless_send_request_round_trips() -> None:

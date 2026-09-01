@@ -81,6 +81,17 @@ const GithubLevelRw GithubLevel = "rw"
 // order and
 // duplicates preserved, and unvalidated anywhere below “claude“ itself.
 //
+// “enable_cross_session_messaging“ is the same shape with the opposite polarity
+// (slice 194):
+// “False“ — the default, and what an absent field means — leaves the protection
+// ON, and the
+// worker passes “claude“'s refusing cross-session settings on every turn of the
+// session, so an
+// idle headless session cannot be handed an unsolicited turn by a peer. “True“
+// suppresses that
+// payload, restoring Claude Code's own peer messaging. It has no env-configured
+// default either.
+//
 // Absent optional fields fall back to the env's configured defaults; an
 // absent/empty “env“
 // adds no pass-through vars, and an absent/empty “mcp_config“ adds no
@@ -95,6 +106,10 @@ type HeadlessCreateRequest struct {
 	// DisableSlashCommands corresponds to the JSON schema field
 	// "disableSlashCommands".
 	DisableSlashCommands bool `json:"disableSlashCommands,omitempty"`
+
+	// EnableCrossSessionMessaging corresponds to the JSON schema field
+	// "enableCrossSessionMessaging".
+	EnableCrossSessionMessaging bool `json:"enableCrossSessionMessaging,omitempty"`
 
 	// Env corresponds to the JSON schema field "env".
 	Env []string `json:"env,omitempty"`

@@ -220,6 +220,12 @@ class HeadlessCreateRequest(CamelModel):
     of ``--mcp-config`` values, each a path or inline JSON — never comma-split, order and
     duplicates preserved, and unvalidated anywhere below ``claude`` itself.
 
+    ``enable_cross_session_messaging`` is the same shape with the opposite polarity (slice 194):
+    ``False`` — the default, and what an absent field means — leaves the protection ON, and the
+    worker passes ``claude``'s refusing cross-session settings on every turn of the session, so an
+    idle headless session cannot be handed an unsolicited turn by a peer. ``True`` suppresses that
+    payload, restoring Claude Code's own peer messaging. It has no env-configured default either.
+
     Absent optional fields fall back to the env's configured defaults; an absent/empty ``env``
     adds no pass-through vars, and an absent/empty ``mcp_config`` adds no ``--mcp-config`` flags.
     """
@@ -233,6 +239,7 @@ class HeadlessCreateRequest(CamelModel):
     disable_slash_commands: bool = False  # → disableSlashCommands; pass claude's flag when true
     strict_mcp_config: bool = False  # → strictMcpConfig; pass claude's flag when true
     mcp_config: list[str] = Field(default_factory=list)  # ordered --mcp-config path/inline values
+    enable_cross_session_messaging: bool = False  # → enableCrossSessionMessaging; absent ⇒ refused
 
 
 class HeadlessSendRequest(CamelModel):

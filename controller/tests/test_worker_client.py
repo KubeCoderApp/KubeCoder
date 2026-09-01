@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from kubecoder_contracts import SshdHostIdentity
+from kubecoder_contracts import HeadlessCreateRequest, SshdHostIdentity
 from kubecoder_controller.worker_client import WorkerClient, WorkerUnreachable
 
 
@@ -166,6 +166,43 @@ def test_start_session_sends_cwd_body_when_given() -> None:
     assert seen["url"] == "http://10.2.0.9:44555/sessions"
     assert seen["method"] == "POST"
     assert seen["json"] == {"cwd": "DA/packages"}
+    assert result.name == "claude-2"
+
+
+def test_create_headless_sends_the_create_fields_as_the_camelcase_body() -> None:
+    # slice 194: the create body is a verbatim camelCase dump of the request, so a knob the
+    # controller knows nothing about still reaches the worker. `enableCrossSessionMessaging` is
+    # `False`-defaulted, and a `False` bool rides the body — `exclude_none` drops absent optionals,
+    # never a flag whose default is what the worker acts on.
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "name": "claude-2",
+                "title": "a headless turn",
+                "mode": "headless",
+                "cwd": "/work/DA",
+                "lastActivityAt": "2026-09-01T10:00:00Z",
+                "status": "idle",
+            },
+        )
+
+    request = HeadlessCreateRequest(cwd="DA/pkg", enable_cross_session_messaging=True)
+    result = asyncio.run(_client(handler).create_headless("10.2.0.9", "env-token", request))
+
+    assert seen["url"] == "http://10.2.0.9:44555/sessions/headless"
+    assert seen["json"] == {
+        "cwd": "DA/pkg",
+        "env": [],
+        "disableSlashCommands": False,
+        "strictMcpConfig": False,
+        "mcpConfig": [],
+        "enableCrossSessionMessaging": True,
+    }
     assert result.name == "claude-2"
 
 
