@@ -15,7 +15,10 @@ The MVP is done; the repo runs in maintenance mode.
 `/dev:run-slice`. It is the `dev` plugin, installed from the `aiworkflow` marketplace
 (`/work/AIWorkflow`), and it is not vendored here: the skills, agents, scripts and contract docs
 all live in `plugins/dev/` there — start at its `docs/run-loop.md`. Do not edit application code ad
-hoc unless the operator explicitly tells you to.
+hoc unless the operator explicitly tells you to. **A finding against the workflow itself** — its
+driver scripts, skills or docs — is never a KubeCoder slice: it goes to the Triage board's
+**Operator Actions** list and is worked from the orchestrator session, because a run-slice session
+editing the driver would be editing the process executing it.
 
 ## Specs + layout
 
@@ -29,9 +32,15 @@ before overruling anything). **Transient docs** (handovers, scratch plans) live 
 **Commit straight to `main`, as you go — don't ask.** One-person homelab shop: no PRs, no "shall
 I commit?" checkpoints. Commit each coherent piece yourself, small and often, in whichever repo it
 lives. **`../KubeCoderSpecs` is one working tree shared by several parallel sessions** — never
-`git add -A` there; stage files by name, and re-read shared files (`decisions.md`, `api/*.md`)
-right before appending. A parallel session's commit that sweeps up your specs files is an
-accident of the shared tree, not another agent working your change.
+`git add -A` there; stage files by name and check the `add`'s exit code (one stale pathspec aborts
+the whole add, and the commit that follows is empty), and re-read shared files (`decisions.md`,
+`api/*.md`) right before appending. A parallel session's commit that sweeps up your specs files is
+an accident of the shared tree, not another agent working your change. **Check the branch before
+every commit there** (`git -C ../KubeCoderSpecs rev-parse --abbrev-ref HEAD`), including after a
+background loop returns: a run loop whose phase targets the spec repo checks the shared tree out
+onto its `phase/NNN-PN` branch and leaves it there when it bails. If the tree is not on `main`, do
+not switch it or reset their branch — commit as normal, then move `main` forward from a throwaway
+worktree (`git worktree add /tmp/specs-main main`, cherry-pick your commits there).
 
 **Pushing `main` rolls `kubecoder@dev`, and the run loop arranges that itself** — `run_loop.py`
 takes the spec repo's devlock across its test and doc phases and pushes under that hold. **Never
@@ -65,6 +74,14 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
   [`docs/conventions/change-discipline.md`](docs/conventions/change-discipline.md).
 - **No tombstones.** Delete replaced code completely — no commented-out blocks, no "moved to X"
   stubs, no deprecated re-exports.
+- **Nits are culled, not reworded.** A nit-level finding about comment or doc prose — a restated
+  predicate, an over-claiming docstring, a redundant clause — is resolved by deleting the clause;
+  load-bearing documentation is kept and corrected. Doc nits are not operator decisions: ground
+  them, make the call, ship the edit, and report what you decided.
+- **Environments are dormant most of the time.** Most envs are stopped, and the common fault path
+  is a long-dormant env failing to cold-start after a rollout — not a manual edit-then-restart.
+  Recomposition has a dozen triggers (fresh start, create, OS/package updates, OOM, a prd rollout),
+  so lifecycle and error handling weight cold start and rolls as the common case.
 - **Document the mechanism, not the toolchains.** Every image an environment runs — its toolchains
   and the dev image alike — is user configuration KubeCoder does not own: it states requirements,
   never contents (D217). No doc here asserts what one contains or which caches it declares, and
@@ -118,14 +135,18 @@ are unpinned. Detail:
 
 ## Issue tracking + notifications
 
-Work is tracked on the two shared Trello boards described in `~/.claude/CLAUDE.md` (Triage for
-intake, Kanban for slices); KubeCoder's cards carry the **`KubeCoder`** tag — act only on those.
-Keep card descriptions within the word limits set there; when a card needs more, park the detail in
-a card-linked handover doc — format in
+Work is tracked on the two shared Trello boards described in the `kubecoder:trello-usage` skill
+(Triage for intake, Kanban for slices); KubeCoder's cards carry the **`KubeCoder`** tag — act only
+on those. **Card writes need no confirmation** — creating, commenting on and editing cards is
+pre-authorized (sessions co-own the boards, and a slice folder without a card is invisible to the
+operator); only pushing needs their word. Keep card descriptions within the word limits set in the
+skill; when a card needs more, park the detail in a card-linked handover doc — format in
 [`docs/conventions/card-overflow-docs.md`](docs/conventions/card-overflow-docs.md) — and leave a
 one-line pointer in the card.
-Push notifications reach the operator through the environment's `notification` MCP tool — ask for
-one in plain words; there is no in-repo notification script.
+Push notifications reach the operator through the environment's `notification` MCP tool
+(`mcp__kubecoder-worker__notification`) — ask for one in plain words; there is no in-repo
+notification script. The separately registered `telegram` MCP server is an unrelated intercom that
+broadcasts to every chat it knows; it is never the operator path.
 
 ## When in doubt
 
