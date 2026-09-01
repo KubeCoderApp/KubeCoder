@@ -584,21 +584,46 @@ class ConnectionIndicator {
   }
 }
 
+// What a rejection is called when it is reported. Anything can be thrown; a message is what the
+// operator can act on.
+function causeOf(err: unknown): string {
+  return String(err instanceof Error && err.message ? err.message : err);
+}
+
+// The one place the context key the manifest's welcome contents are gated on is written. A view
+// whose key was never published renders no welcome contents at all (lib/views.ts), so activation
+// writes a state ahead of everything and `ControllerAccess` writes every state after it.
+async function publishCredentialState(state: CredentialState): Promise<void> {
+  await vscode.commands.executeCommand('setContext', CREDENTIAL_STATE_CONTEXT_KEY, state);
+}
+
+// What the operator watches while a credential verb waits on activation's read. A keychain that
+// is locked rather than merely slow holds that read open for as long as its unlock prompt sits.
+const KEYCHAIN_WAIT_TITLE = 'KubeCoder: waiting for the keychain';
+
 // The credential this window holds, and everything that reaches the controller with it.
 //
-// Two facts decide what the panel shows: whether SecretStorage holds a credential at all, and
-// whether the controller has since refused it. Both are published on one context key, which the
-// manifest's welcome contents are gated on — so a machine with no credential, and a machine whose
-// credential was refused, each land on a first-run surface that says which (R12) rather than on an
-// empty tree or an error.
+// Three facts decide what the panel shows: whether SecretStorage answered the read at all,
+// whether it holds a credential, and whether the controller has since refused it. All three are
+// published on one context key, which the manifest's welcome contents are gated on — so a machine
+// with no credential, one whose credential was refused, and one whose storage would not say, each
+// land on a surface that says which (R12) rather than on an empty tree or an error.
 class ControllerAccess {
   private credential: string | undefined;
   private refused = false;
+  // Set where activation's read rejected. Nothing re-reads storage, so what this machine holds
+  // stays unknown for the window — until a write, which is known whatever the read would not say.
+  private unreadable = false;
+  // Whether activation's read has answered. Read to decide whether a credential verb has to show
+  // the operator that it is waiting: a wait that is already over is nothing to report.
+  private answered = false;
   // Activation's SecretStorage read, in flight. Everything that touches the credential waits on
   // it first: both palette commands are registered before it lands, and a keychain that is
-  // locked rather than merely slow holds it open on an unlock prompt. A command that ran inside
-  // that window without waiting would be undone by the read it raced — an entered credential the
-  // panel then reports as absent, a cleared one the window goes on presenting.
+  // locked rather than merely slow holds it open on an unlock prompt — which is the wait the two
+  // credential verbs show progress over. A command that ran inside that window without waiting
+  // would be undone by the read it raced — an entered credential the panel then reports as
+  // absent, a cleared one the window goes on presenting. It never rejects (`load`), so no awaiter
+  // of it becomes an unhandled rejection of its own.
   private readonly loaded: Promise<void>;
 
   constructor(
@@ -608,10 +633,31 @@ class ControllerAccess {
     this.loaded = this.load();
   }
 
-  // Reads the stored credential and publishes the state it implies.
+  // Reads the stored credential and publishes the state it implies. A keychain that refuses the
+  // read is a state rather than an exception: nothing here is behind a press, so the welcome
+  // contents `unreadable` gates are the whole of the report.
   private async load(): Promise<void> {
-    this.credential = await readCredential(this.secrets);
+    try {
+      this.credential = await readCredential(this.secrets);
+    } catch {
+      this.unreadable = true;
+    }
+    this.answered = true;
     await this.publish();
+  }
+
+  // Activation's read, waited on where the operator can see it. Both callers were pressed, and a
+  // press answered by nothing at all for the length of an unlock prompt is the one this replaces;
+  // progress for an action the operator took is not the notification delivery v1 leaves out (R31).
+  private async waitForKeychain(): Promise<void> {
+    if (this.answered) {
+      await this.loaded;
+      return;
+    }
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: KEYCHAIN_WAIT_TITLE },
+      () => this.loaded
+    );
   }
 
   // Every controller call this extension makes goes through here — the fleet stream's dial
@@ -649,7 +695,11 @@ class ControllerAccess {
 
     // Waited on here rather than before the box, so a locked keychain delays the write and not
     // the prompt: what the operator just entered is the newer fact and lands on top of the read.
-    await this.store(credential);
+    // A write the keychain refused has already been reported by `store`, and the paste reached
+    // nothing — so there is no fleet to read with it.
+    if (!(await this.store(credential))) {
+      return;
+    }
 
     // The entry is an action the operator took, so its outcome is reported back to them — which
     // is not the notification delivery v1 leaves out (R31). This read is that report and nothing
@@ -726,8 +776,11 @@ class ControllerAccess {
   private async applyEnrollment(result: EnrollmentResult): Promise<void> {
     if (result.outcome === 'approved') {
       // The panel is live from here: publishing `ready` is what starts the stream and the fetch,
-      // so nothing probes the controller again to report this one.
-      await this.store(result.credential);
+      // so nothing probes the controller again to report this one. A credential the keychain
+      // refused to take is not an enrollment to announce; `store` reported that already.
+      if (!(await this.store(result.credential))) {
+        return;
+      }
       void vscode.window.showInformationMessage(
         'KubeCoder: this machine is enrolled as ' + result.name + '.',
         { modal: false }
@@ -757,23 +810,55 @@ class ControllerAccess {
   // F1 → "KubeCoder: Clear Credential". Drops the credential and returns the panel to its
   // first-run state. A minted credential is displayable once, so what is dropped here is gone:
   // the way back is a new one.
+  //
+  // It is offered wherever a credential MAY be held, the window whose read failed included — that
+  // failure can be transient, and clearing is the only way out of a bad stored credential short
+  // of a reload. There the move to first-run reports nothing, because nothing ever said what was
+  // held, so the press is answered in words instead.
   async clearCredential(): Promise<void> {
-    await this.loaded;
-    await deleteCredential(this.secrets);
+    await this.waitForKeychain();
+    const unknown = this.unreadable;
+    try {
+      await deleteCredential(this.secrets);
+    } catch (err) {
+      vscode.window.showErrorMessage(
+        'KubeCoder: the credential could not be cleared — ' + causeOf(err) + '.'
+      );
+      return;
+    }
     this.credential = undefined;
     this.refused = false;
+    this.unreadable = false;
     await this.publish();
+    if (unknown) {
+      void vscode.window.showInformationMessage(
+        'KubeCoder: the stored credential was cleared.',
+        { modal: false }
+      );
+    }
   }
 
   // The one place a credential is written: SecretStorage first, then the window's own copy, then
   // the state the panel renders off it. Both ways in — the enrollment poll's answer and a pasted
-  // one — land here, so neither can leave the panel saying something storage does not.
-  private async store(credential: string): Promise<void> {
-    await this.loaded;
-    await writeCredential(this.secrets, credential);
+  // one — land here, so neither can leave the panel saying something storage does not. Both are
+  // behind a press, so a keychain that refuses the write is reported; answering `false` is what
+  // keeps the caller from going on to announce a credential that reached nothing.
+  private async store(credential: string): Promise<boolean> {
+    await this.waitForKeychain();
+    try {
+      await writeCredential(this.secrets, credential);
+    } catch (err) {
+      vscode.window.showErrorMessage(
+        'KubeCoder: the credential could not be stored — ' + causeOf(err) + '.'
+      );
+      return false;
+    }
     this.credential = credential;
     this.refused = false;
+    // What was just written is known, whatever activation's read would not say.
+    this.unreadable = false;
     await this.publish();
+    return true;
   }
 
   // The two values a call needs, read at invocation: an edited setting takes effect on the next
@@ -798,8 +883,8 @@ class ControllerAccess {
   // The context key first, so the welcome contents a cleared or refused credential falls back to
   // are already gated on the new state when the tree that hides them empties.
   private async publish(): Promise<void> {
-    const state = credentialState(this.credential, this.refused);
-    await vscode.commands.executeCommand('setContext', CREDENTIAL_STATE_CONTEXT_KEY, state);
+    const state = credentialState(this.credential, this.refused, this.unreadable);
+    await publishCredentialState(state);
     this.onCredentialState(state);
   }
 }
@@ -1361,10 +1446,7 @@ class SessionVerbs {
       );
     } catch (err) {
       vscode.window.showErrorMessage(
-        'KubeCoder: could not attach session ' +
-          node.session.name +
-          ' — ' +
-          String(err instanceof Error && err.message ? err.message : err)
+        'KubeCoder: could not attach session ' + node.session.name + ' — ' + causeOf(err)
       );
     }
   }
@@ -1430,6 +1512,14 @@ function installedVersion(extension: vscode.Extension<unknown>): string {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  // Before anything is registered and before anything waits on the keychain. The environment
+  // view's welcome contents are gated on this key and a view whose key was never published
+  // renders none of them, so a window still waiting on a slow keychain would otherwise show a
+  // blank panel with no way in. `none` is what a window that has not read storage yet knows; the
+  // read started below publishes what it finds. Deliberately not routed through
+  // `applyCredentialState`: that callback stops the fleet session, which does not exist yet.
+  void publishCredentialState('none');
+
   const indicator = new ConnectionIndicator();
 
   // `access` is initialized further down and this closure only ever runs from a fleet change,
@@ -1471,9 +1561,10 @@ export function activate(context: vscode.ExtensionContext): void {
     (envId) => attached.transportFor(envId) !== undefined
   );
 
-  // `session` is initialized further down and this hook only ever runs later: the SecretStorage
-  // read that publishes the first state is started by the constructor below and cannot land
-  // before this function returns, and every other call site is a command press.
+  // `session` is initialized further down and this hook only ever runs later: activation's own
+  // first publication above does not route through here, the SecretStorage read that publishes
+  // the next state is started by the constructor below and cannot land before this function
+  // returns, and every other call site is a command press.
   function applyCredentialState(state: CredentialState): void {
     capacity.setReady(state === 'ready');
     if (state === 'ready') {

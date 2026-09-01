@@ -60,6 +60,11 @@
         "view": "kubecoderDesktop.environments",
         "contents": "The controller refused this machine's credential.\nEnrolling this machine again replaces the record the controller holds for it.\n[Enroll This Machine](command:kubecoderDesktop.enrollMachine)\n[Enter a Credential](command:kubecoderDesktop.enterCredential)",
         "when": "kubecoderDesktop.credentialState == refused"
+      },
+      {
+        "view": "kubecoderDesktop.environments",
+        "contents": "This machine's secret storage could not be read, so KubeCoder does not know which credential it holds.\nReload the window once the keychain is unlocked, or enroll this machine again to replace what is stored.\n[Enroll This Machine](command:kubecoderDesktop.enrollMachine)\n[Enter a Credential](command:kubecoderDesktop.enterCredential)",
+        "when": "kubecoderDesktop.credentialState == unreadable"
       }
     ],
     "commands": [

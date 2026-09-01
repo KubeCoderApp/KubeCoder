@@ -115,6 +115,10 @@ export interface HarnessOptions {
   // harness then returns with nothing published yet, so a test can drive the window that read
   // leaves open.
   holdSecretRead?: boolean;
+  // Rejects the named SecretStorage calls with this message, the way a keychain that will not
+  // unlock does. `get` is activation's read; `store` and `delete` are the two writes behind a
+  // press.
+  secretErrors?: { get?: string; store?: string; delete?: string };
   // Settings by full id. `kubecoderDesktop.controllerUrl` defaults to the fake controller.
   settings?: Record<string, unknown>;
   inputBoxAnswers?: Array<string | undefined>;
@@ -359,6 +363,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
   const host = createHost({
     secrets: options && options.secrets,
     holdSecretRead: options && options.holdSecretRead,
+    secretErrors: options && options.secretErrors,
     settings,
     inputBoxAnswers: options && options.inputBoxAnswers,
     messageAnswers: options && options.messageAnswers,
@@ -386,12 +391,14 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
   const extension = loadExtension(overrides);
   extension.activate(context);
 
-  // Activation's SecretStorage read decides the panel's first state, and every test asserts
-  // against a settled one — except a test that holds the read open on purpose.
+  // Activation publishes `none` synchronously and its SecretStorage read publishes again when it
+  // lands, so the SECOND publication is the settled state every test asserts against — except a
+  // test that holds the read open on purpose.
   if (!(options && options.holdSecretRead)) {
     await waitFor(
-      () => host.contexts.some((entry) => entry.key === CREDENTIAL_STATE_CONTEXT_KEY),
-      'activation to publish the credential state'
+      () =>
+        host.contexts.filter((entry) => entry.key === CREDENTIAL_STATE_CONTEXT_KEY).length >= 2,
+      "activation's storage read to publish the credential state"
     );
   }
 

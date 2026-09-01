@@ -179,6 +179,9 @@ export interface FakeHost {
   // commands are registered inside, and the one a locked keychain leaves open.
   secretRead: Promise<void>;
   releaseSecretRead(): void;
+  // What secret storage REFUSES, by call, as the message it rejects with. A keychain that will
+  // not unlock rejects rather than answers, and that is the one way activation's read fails.
+  secretErrors: { get?: string; store?: string; delete?: string };
 }
 
 // The subset of SecretStorage the extension touches. The real one carries an `onDidChange` this
@@ -223,6 +226,9 @@ export interface FakeHostSeed {
   // Leaves the `secrets.get` gate closed, so activation's read stays in flight until
   // `releaseSecretRead`.
   holdSecretRead?: boolean;
+  // Rejects the named SecretStorage calls with this message, the way a keychain that will not
+  // unlock does.
+  secretErrors?: { get?: string; store?: string; delete?: string };
   settings?: Record<string, unknown>;
   inputBoxAnswers?: Array<string | undefined>;
   messageAnswers?: Array<string | undefined>;
@@ -279,6 +285,7 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
     secrets: new Map(Object.entries((seed && seed.secrets) || {})),
     secretRead,
     releaseSecretRead: open,
+    secretErrors: (seed && seed.secretErrors) || {},
   };
 }
 
@@ -304,13 +311,24 @@ export function createContext(host: FakeHost, seed?: FakeContextSeed): FakeExten
         // in flight carries what storage held when it was asked, not what a write that landed
         // meanwhile put there.
         const value = host.secrets.get(key);
-        return host.secretRead.then(() => value);
+        return host.secretRead.then(() => {
+          if (host.secretErrors.get !== undefined) {
+            throw new Error(host.secretErrors.get);
+          }
+          return value;
+        });
       },
       store(key: string, value: string): Promise<void> {
+        if (host.secretErrors.store !== undefined) {
+          return Promise.reject(new Error(host.secretErrors.store));
+        }
         host.secrets.set(key, value);
         return Promise.resolve();
       },
       delete(key: string): Promise<void> {
+        if (host.secretErrors.delete !== undefined) {
+          return Promise.reject(new Error(host.secretErrors.delete));
+        }
         host.secrets.delete(key);
         return Promise.resolve();
       },

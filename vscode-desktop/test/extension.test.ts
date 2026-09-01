@@ -318,6 +318,158 @@ test('a credential cleared while activation is still reading storage stays clear
   }
 });
 
+// V01: the welcome contents are gated on a context key, and a view whose key was never published
+// renders none of them — a blank panel with no way in. Activation writes `none` ahead of
+// everything, so the window a slow or locked keychain leaves open shows the first-run surface
+// while the read is still out.
+test('the credential state is published before activation waits on the keychain', async () => {
+  const harness = await startHarness({
+    holdSecretRead: true,
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+  });
+  try {
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+    // Ahead of everything: the first thing the window did, with the views and the commands
+    // registered after it.
+    assert.strictEqual(harness.host.executions[0].command, 'setContext');
+    assert.strictEqual(harness.host.executions[0].args[0], CREDENTIAL_STATE_CONTEXT_KEY);
+    assert.ok(harness.host.treeViews.length > 0, 'no view was registered');
+    assert.ok(harness.host.commands.length > 0, 'no command was registered');
+
+    // And the read that lands replaces it with what storage actually holds.
+    harness.host.releaseSecretRead();
+    await waitFor(
+      () => publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY) === 'ready',
+      'the stored credential to publish ready'
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// V02: a keychain that rejects the read leaves the window unable to say what this machine holds,
+// and nothing re-reads storage — so it is unable for as long as the window is open. That is a
+// state with a welcome of its own rather than a key nothing ever published.
+test('a secret storage read that fails lands in a state the panel can render', async () => {
+  const harness = await startHarness({ secretErrors: { get: 'the keychain is locked' } });
+  try {
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'unreadable');
+    // Nothing pressed it, so nothing is raised over it: the welcome contents are the report.
+    assert.deepStrictEqual(harness.host.errors, []);
+    assert.deepStrictEqual(harness.host.warnings, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// V03: the window recovers in place. What the operator pastes is written and the panel goes live
+// off it — the failed read is left behind rather than swallowing the paste.
+test('a credential entered after a failed read is stored and takes the panel live', async () => {
+  const harness = await startHarness({
+    secretErrors: { get: 'the keychain is locked' },
+    inputBoxAnswers: [CREDENTIAL],
+  });
+  try {
+    await harness.invoke(ENTER_CREDENTIAL_COMMAND_ID);
+
+    assert.strictEqual(harness.host.secrets.get(CREDENTIAL_SECRET_KEY), CREDENTIAL);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'ready');
+  } finally {
+    await harness.close();
+  }
+});
+
+// V03/V04: clearing is the only way out of a bad stored credential short of a reload, so it stays
+// offered where the read failed. The move to first-run reports nothing there — nothing ever said
+// what was held — so the press is answered in words.
+test('clearing after a failed read drops the entry and says so', async () => {
+  const harness = await startHarness({
+    secretErrors: { get: 'the keychain is locked' },
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+  });
+  try {
+    await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+
+    assert.deepStrictEqual([...harness.host.secrets.keys()], []);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+    assert.strictEqual(harness.host.messages.length, 1);
+    assert.match(harness.host.messages[0].message, /cleared/);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The other end of the same keychain: one that refuses the delete. The press is answered with the
+// cause, and the panel goes on saying what it said, because nothing was dropped.
+test('a clear the keychain refuses is reported rather than silently lost', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    secretErrors: { delete: 'the keychain is locked' },
+  });
+  try {
+    await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+
+    assert.strictEqual(harness.host.errors.length, 1);
+    assert.match(harness.host.errors[0], /the keychain is locked/);
+    assert.strictEqual(harness.host.secrets.get(CREDENTIAL_SECRET_KEY), CREDENTIAL);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'ready');
+  } finally {
+    await harness.close();
+  }
+});
+
+// A paste the keychain refuses to store reached nothing, so it is reported and the window does not
+// go on to read the fleet with a credential it never wrote.
+test('a credential the keychain refuses to store is reported and changes nothing', async () => {
+  const harness = await startHarness({
+    inputBoxAnswers: [CREDENTIAL],
+    secretErrors: { store: 'the keychain is locked' },
+  });
+  try {
+    await harness.invoke(ENTER_CREDENTIAL_COMMAND_ID);
+
+    assert.deepStrictEqual([...harness.host.secrets.keys()], []);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+    assert.strictEqual(harness.host.errors.length, 1);
+    assert.match(harness.host.errors[0], /the keychain is locked/);
+    assert.deepStrictEqual(harness.host.warnings, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// V06: a press that lands inside the read's window waits on it, and a locked keychain makes that
+// window as long as its unlock prompt sits. The wait is shown, so the operator sees a window
+// working rather than a press that did nothing at all.
+test('a credential verb pressed before the keychain answers shows the wait', async () => {
+  const harness = await startHarness({ holdSecretRead: true, inputBoxAnswers: [CREDENTIAL] });
+  try {
+    const entering = harness.invoke(ENTER_CREDENTIAL_COMMAND_ID);
+    await settle();
+
+    assert.strictEqual(harness.host.progresses.length, 1);
+    assert.match(harness.host.progresses[0].title || '', /keychain/);
+
+    harness.host.releaseSecretRead();
+    await entering;
+    assert.strictEqual(harness.host.secrets.get(CREDENTIAL_SECRET_KEY), CREDENTIAL);
+  } finally {
+    await harness.close();
+  }
+});
+
+// And the common case raises nothing: a read that has already answered is not a wait to report.
+test('a credential verb pressed after the keychain answered shows no wait', async () => {
+  const harness = await startHarness({ secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL } });
+  try {
+    await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+
+    assert.deepStrictEqual(harness.host.progresses, []);
+  } finally {
+    await harness.close();
+  }
+});
+
 // The enrollment flow's fixtures (R35). The request id is what the poll route is keyed by, so
 // the ticket and the route below name the same one.
 // The credential a window is already holding where the flow's job is to REPLACE it.

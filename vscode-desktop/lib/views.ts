@@ -53,7 +53,7 @@ export const UPDATE_MANIFEST_URL_SETTING = 'updateManifestUrl';
 // The context key the environment view's welcome contents are gated on. Its values are
 // lib/credential.ts's CredentialState, published with `setContext` on every change; a view
 // whose key was never published renders no welcome contents at all, so activation publishes
-// one before anything else.
+// `none` before it registers anything and before anything waits on the keychain.
 export const CREDENTIAL_STATE_CONTEXT_KEY = 'kubecoderDesktop.credentialState';
 
 // The row verbs (R16). Each is an inline button or an overflow entry on an environment row, and

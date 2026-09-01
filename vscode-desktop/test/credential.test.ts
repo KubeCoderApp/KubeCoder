@@ -66,13 +66,16 @@ test('an entered credential is taken as trimmed, and blank entries are nothing a
   assert.strictEqual(trimCredential(undefined), undefined);
 });
 
-// The three states the panel renders, and the one that cannot exist: `refused` says the
-// controller turned a credential down, so it is meaningless without one held.
+// The states the panel renders, and the one that cannot exist: `refused` says the controller
+// turned a credential down, so it is meaningless without one held. A read that never answered
+// outranks both, because it is what would have said which of them applies.
 test('the panel state follows what is held and whether it was refused', () => {
-  assert.strictEqual(credentialState(undefined, false), 'none');
-  assert.strictEqual(credentialState(undefined, true), 'none');
-  assert.strictEqual(credentialState(CREDENTIAL, false), 'ready');
-  assert.strictEqual(credentialState(CREDENTIAL, true), 'refused');
+  assert.strictEqual(credentialState(undefined, false, false), 'none');
+  assert.strictEqual(credentialState(undefined, true, false), 'none');
+  assert.strictEqual(credentialState(CREDENTIAL, false, false), 'ready');
+  assert.strictEqual(credentialState(CREDENTIAL, true, false), 'refused');
+  assert.strictEqual(credentialState(undefined, false, true), 'unreadable');
+  assert.strictEqual(credentialState(CREDENTIAL, true, true), 'unreadable');
 });
 
 // Which answers judge the credential. The load-bearing case is the last pair: a controller that

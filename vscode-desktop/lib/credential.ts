@@ -20,15 +20,27 @@ export const CREDENTIAL_SECRET_KEY = 'kubecoderDesktop.controllerCredential';
 // What the panel says about the credential, published on the context key the welcome contents
 // are gated on (lib/views.ts):
 //
-//   none     no credential is held — the first-run state (R12)
-//   refused  a credential is held and the controller answered 401 to it
-//   ready    a credential is held and nothing has refused it
+//   none        no credential is held — the first-run state (R12)
+//   refused     a credential is held and the controller answered 401 to it
+//   ready       a credential is held and nothing has refused it
+//   unreadable  secret storage refused the read, so what this machine holds is unknown
 //
 // `refused` is a state rather than a toast: a credential the controller turns down returns
-// the view to its first-run surface, which says so and offers the same way back in.
-export type CredentialState = 'none' | 'refused' | 'ready';
+// the view to its first-run surface, which says so and offers the same way back in. `unreadable`
+// is that same shape at the other end — a keychain that rejects activation's read leaves a window
+// which can say so, rather than one that says nothing for as long as it is open.
+export type CredentialState = 'none' | 'refused' | 'ready' | 'unreadable';
 
-export function credentialState(credential: string | undefined, refused: boolean): CredentialState {
+// A read that never answered outranks what is held, because that read is what would have said:
+// a window in `unreadable` knows of no credential to be ready or refused with.
+export function credentialState(
+  credential: string | undefined,
+  refused: boolean,
+  unreadable: boolean
+): CredentialState {
+  if (unreadable) {
+    return 'unreadable';
+  }
   if (credential === undefined) {
     return 'none';
   }

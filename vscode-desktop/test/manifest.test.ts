@@ -294,20 +294,22 @@ test('the context-menu verbs read bare and the lifecycle buttons keep their suff
 
 // R12: the first-run surface. Welcome contents are what an empty view shows, and they are gated
 // on the credential state the extension publishes — one entry for a machine holding nothing, one
-// for a credential the controller refused. A `when` naming a key nothing publishes renders
-// nothing at all, so both halves are pinned against the same constant.
+// for a credential the controller refused, one for storage that would not say which. A `when`
+// naming a key nothing publishes renders nothing at all, so both halves are pinned against the
+// same constant.
 test('the environment view carries a first-run state for each credential state', () => {
   const welcome = manifest.contributes.viewsWelcome;
 
   assert.deepStrictEqual(
     welcome.map((entry) => entry.view),
-    [ENVIRONMENTS_VIEW_ID, ENVIRONMENTS_VIEW_ID]
+    [ENVIRONMENTS_VIEW_ID, ENVIRONMENTS_VIEW_ID, ENVIRONMENTS_VIEW_ID]
   );
   assert.deepStrictEqual(
     welcome.map((entry) => entry.when),
     [
       CREDENTIAL_STATE_CONTEXT_KEY + ' == none',
       CREDENTIAL_STATE_CONTEXT_KEY + ' == refused',
+      CREDENTIAL_STATE_CONTEXT_KEY + ' == unreadable',
     ]
   );
 });
@@ -369,7 +371,8 @@ test('the environment view title carries the create action and nothing else', ()
 });
 
 // A verb that cannot work is not offered: creating needs a credential the controller has not
-// refused, and clearing needs one to be held at all. Both read the same key the welcome contents
+// refused, and clearing needs one that MAY be held — every state but the one that knows nothing
+// is stored, the window whose read failed included. Both read the same key the welcome contents
 // are gated on.
 test('the palette offers each verb only where it can work', () => {
   assert.deepStrictEqual(manifest.contributes.menus.commandPalette, [
