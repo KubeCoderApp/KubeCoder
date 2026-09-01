@@ -2,10 +2,10 @@
 
 Machines get their own doors into KubeCoder — three of them:
 
-- **The MCP adapter** — a network service inside the cluster that exposes KubeCoder's environment,
-  project and session operations as MCP tools. This is how an autonomous agent *outside* any
-  environment drives KubeCoder: creating environments, running builds and tests in them, holding
-  Claude conversations with them.
+- **The MCP adapter** — a network service that exposes KubeCoder's environment, project and session
+  operations as MCP tools. This is how an autonomous agent *outside* any environment drives
+  KubeCoder: creating environments, running builds and tests in them, holding Claude conversations
+  with them.
 - **Headless sessions from `kc`** — inside an environment, a script (or an agent) creates a Claude
   session with no terminal, sends it a prompt, and reads the answer from stdout.
 - **The in-pod MCP tool** — the one small tool an agent *inside* an environment already has, for
@@ -15,8 +15,8 @@ The first two compose: an MCP client can itself create and drive headless sessio
 adapter — the same headless sessions `kc` drives from within the pod.
 
 **Two of those are MCP servers, and they are not the same thing.** The **adapter** is the one you
-point a client at: a service in the cluster, bearer-token gated, twenty-five tools for driving
-environments *from outside*. The **in-pod server** is a loopback service inside each environment,
+point a client at: a service in the cluster, reached with a bearer token or an OAuth sign-in,
+twenty-five tools for driving environments *from outside*. The **in-pod server** is a loopback service inside each environment,
 wired into that environment's own Claude automatically, carrying exactly one tool. You never
 configure the second, and neither one carries the other's tools — so keep them apart when reading
 anything about "KubeCoder's MCP tools".
@@ -33,21 +33,31 @@ an environment read reports the state of each, so a client can tell whether eith
 
 ### Pointing a client at it
 
-The adapter is **in-cluster only**. It is not reachable at `kubecoder.home` — its Service
-(`kubecoder-mcp`) is a ClusterIP with no external ingress, so the client is expected to be another
-pod in the cluster:
+The adapter speaks MCP **Streamable HTTP** at the path `/mcp`. The server is stateless and answers
+each tool call with a buffered JSON response: no session affinity to arrange, and no server-side
+notifications to consume — results come from calling tools, never from a push.
 
-- **URL** — `http://kubecoder-mcp:8080/mcp` from KubeCoder's own namespace (`kubecoder-prd` in
-  this homelab), or `http://kubecoder-mcp.kubecoder-prd.svc.cluster.local:8080/mcp` from another.
-- **Transport** — MCP **Streamable HTTP**. The server is stateless and answers each tool call with
-  a buffered JSON response: no session affinity to arrange, and no server-side notifications to
-  consume — results come from calling tools, never from a push.
-- **Authorization** — every request carries `Authorization: Bearer <token>`. The deployed adapter
-  enforces this on every request (a missing or wrong token is a `401`); the token lives in the
-  `kubecoder-mcp-auth-token` Secret alongside the adapter.
+**Where it is reachable:**
 
-As a client configuration that is, in the common `mcpServers` JSON shape (Claude Code's `.mcp.json`
-among others):
+- **From inside the cluster** — `http://kubecoder-mcp:8080/mcp` from KubeCoder's own namespace
+  (`kubecoder-prd` in this homelab), or `http://kubecoder-mcp.kubecoder-prd.svc.cluster.local:8080/mcp`
+  from another.
+- **From outside** — at `https://<hostname>/mcp`, if your deployment publishes a public hostname for
+  the adapter. Without one it is in-cluster only, and it is never reachable at `kubecoder.home`.
+
+**How you authorize.** A deployment can offer either of these, or both:
+
+- **A bearer token.** Every request carries `Authorization: Bearer <token>`, and a missing or wrong
+  token is a `401`. The token lives in the `kubecoder-mcp-auth-token` Secret alongside the adapter.
+  This is the path for a client that cannot sign in interactively — a script, or an agent running
+  unattended in the cluster.
+- **An OAuth sign-in**, where your deployment has been given an authorization server to trust. A
+  client that speaks OAuth — a hosted MCP connector, say — asks the adapter where to sign in, and
+  then sends you through that sign-in. Your account has to be one the adapter admits: until it is
+  listed, a perfectly good sign-in still comes back `401`, and nothing is listed to begin with.
+
+As a client configuration, the token path is, in the common `mcpServers` JSON shape (Claude Code's
+`.mcp.json` among others):
 
 ```json
 {
@@ -61,10 +71,14 @@ among others):
 }
 ```
 
-Treat the token with respect: behind it, the adapter holds a controller credential of its own that
+A connector that signs you in has no header to fill in: give it the adapter's public URL and
+complete the sign-in it prompts for.
+
+Treat both doors with respect: behind them, the adapter holds a controller credential of its own that
 is every bit as unrestricted as the Telegram bot's. A client of the adapter can create and delete
-**any** environment and, through sessions, push code — the inbound bearer is what bounds who gets
-to.
+**any** environment and, through sessions, push code. Whoever gets past the north side gets all of
+that — the token holder and every admitted account alike — so publishing a hostname for the adapter
+puts it one credential away from the internet.
 
 ### The tools
 

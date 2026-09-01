@@ -40,7 +40,7 @@ patch code or a chart template rather than set a value — the concrete list a p
 | What | Where |
 | --- | --- |
 | The `.home` DNS suffix, minted rather than configured | `naming.py:81,91`; the unconditional fallback at `store.py:746`; `ssh_identity.py:297` |
-| The homelab annotation literals on env Services | `podcomposer.py:1127` (`dns.webathome.org/hostname`), `1163-1165` (`nginx.webathome.org/{server-name,enable-ssl,target-port}`); chart `controller-service.yaml:7,10-13` |
+| The homelab annotation literals on env Services | `podcomposer.py:1127` (`dns.webathome.org/hostname`), `1163-1165` (`nginx.webathome.org/{server-name,enable-ssl,target-port}`); chart `controller-service.yaml:7,10-13` and `mcp-public-service.yaml:11,13-14` |
 | `type: LoadBalancer` with `externalTrafficPolicy: Local`, with no Service-type key | `podcomposer.py:1133,1136` |
 | Control-plane image bases pulled from the internal registry, plus the homelab root CA | `controller/Dockerfile:5,16`, `bot/Dockerfile:2`, `mcp-server/Dockerfile:2`, `manual/Dockerfile:12` |
 | The registry host as a template literal rather than a value | chart `controller-deployment.yaml:44`, `bot-deployment.yaml:28`, `mcp-deployment.yaml:24` |

@@ -2,8 +2,10 @@
 
 The adapter serves the Python `mcp` SDK's **Streamable-HTTP** transport —
 `FastMCP.streamable_http_app()` under uvicorn — at the path **`/mcp`** on the configured bind
-host and port. That is the whole surface: there is no REST API, no metrics endpoint and no health
-path. It is the north-facing mirror of the worker's Go Streamable-HTTP transport.
+host and port. That is very nearly the whole surface: no REST API, no metrics endpoint and no health
+path, and the one other route — the protected-resource metadata — exists only under the
+resource-server gate below. It is the north-facing mirror of the worker's Go Streamable-HTTP
+transport.
 
 ## Two switches, both deliberate
 
@@ -19,21 +21,52 @@ loses nothing.
 
 DNS-rebinding protection is turned **off** (`TransportSecuritySettings`). That guard exists to
 protect an MCP server bound to localhost on a developer's machine from a browser that has been
-tricked into calling it. This adapter's client is another pod in the cluster, not a browser, and its
-boundary is a bearer token — a `Host`-header check would add nothing and would reject legitimate
-in-cluster names.
+tricked into calling it. Nothing reaches this adapter that way — a client dials it by its in-cluster
+Service name, or by the public hostname a stage puts in front of it — and a `Host`-header check would
+reject legitimate in-cluster names. The boundary is the gate below.
 
-## The inbound gate
+## The inbound gate — one of three, never two stacked
 
-`build_app` installs `BearerAuthMiddleware` **if and only if** `KUBECODER_MCP_AUTH_TOKEN` is
-configured (`server.py:61-63`, asserted in `tests/test_transport.py:83-95`). The token itself and the
-trust model are [authorization](authorization.md); the mechanics are:
+`select_north_gate(settings)` names the gate; `build_app` installs that one and no other. Startup
+logs the same value, so the log cannot drift from the shape actually serving.
+
+| Settings | Gate |
+| --- | --- |
+| the four OIDC values set | the SDK's resource-server gate, deciding through `InboundTokenVerifier` |
+| those unset, `KUBECODER_MCP_AUTH_TOKEN` set | `BearerAuthMiddleware` |
+| neither | none |
+
+Which credentials each gate admits is [authorization](authorization.md); the
+[configuration](configuration.md) names the variables. The mechanics are here.
+
+### The resource-server gate
+
+`FastMCP` is handed `AuthSettings` plus the verifier, and wires the SDK's own pieces: an
+`AuthenticationMiddleware` over a `BearerAuthBackend` resolves every presented bearer through the
+verifier, and a `RequireAuthMiddleware` guards the **`/mcp` route alone**.
+
+- The protected-resource metadata (RFC 9728) is a route of its own and answers **unauthenticated** —
+  which is what lets a client discover where to get a token. The SDK inserts
+  `/.well-known/oauth-protected-resource` ahead of `KUBECODER_MCP_PUBLIC_URL`'s path, so a public URL
+  ending in `/mcp` publishes it at `/.well-known/oauth-protected-resource/mcp`. The body names that
+  public URL as the `resource` and the issuer as the one authorization server — as `AuthSettings`'
+  URL type normalises it, so a bare-host issuer is advertised with a trailing slash it does not carry
+  in a token's `iss`. With no required scopes the body has no `scopes_supported`.
+- A refused request is **401** with `{"error":"invalid_token"}` and a `WWW-Authenticate` whose
+  `resource_metadata=` points at that metadata URL.
+- A configured static bearer is admitted by the verifier's short-circuit, not by a second
+  middleware — a request meets exactly one decision either way.
+
+### The static-bearer middleware
 
 - It is **ASGI middleware**, wrapping the whole app. It runs before any MCP framing, so an
   unauthorized request is rejected without a protocol handshake.
-- It gates **every HTTP request**, not just `/mcp`. There is no exempt path — which is why the
-  pod's probes cannot be HTTP ([deployment](deployment.md)).
+- It gates **every HTTP request**, not just `/mcp`: no exempt path, and no metadata route to serve
+  either — which is why the pod's probes cannot be HTTP ([deployment](deployment.md)).
 - A missing or malformed header, or a wrong token, gets **401** with
   `WWW-Authenticate: Bearer` and a small JSON body.
-- The comparison is `hmac.compare_digest`, so it does not leak the token through timing.
 - Non-HTTP scopes (lifespan) pass straight through.
+
+Whichever gate holds the request, the static token is compared in one place — `auth.token_matches`,
+`hmac.compare_digest` over **utf-8 bytes**, so it leaks nothing through timing and an `Authorization`
+header carrying non-ASCII or invalid UTF-8 is a 401 rather than a 500.

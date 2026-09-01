@@ -62,9 +62,10 @@ validation against them; registering a connector's client, and binding `aud` to 
 audience on the tokens issued for it, are the deployment's business ([deployment](deployment.md)).
 The audience is a **resource identifier — the adapter's own public URL — never a client id**,
 because an ID token's `aud` *is* the client id and an adapter configured with one would accept ID
-tokens as access tokens. The whole authorization contract is those two facts: the audience matches
-and the subject is allow-listed. No scope is required of the client, so nothing depends on it
-asking for one.
+tokens as access tokens. The whole authorization contract is three facts: the audience matches, the
+subject is allow-listed, and the token names the client it was issued to — `client_id`, or the `azp`
+an issuer that predates RFC 9068 emits instead. No scope is required of the client, so nothing
+depends on it asking for one.
 
 The reason to take the dependency is a client that cannot be handed a bearer at all: a hosted MCP
 connector offers an OAuth client id and secret and no header field. Serving one puts the north leg

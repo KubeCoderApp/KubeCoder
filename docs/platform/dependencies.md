@@ -54,7 +54,7 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | HTTP front end + TLS termination via `nginx.webathome.org/*` annotations on per-port ClusterIP front Services | Pluggable, seam: aspirational — homelab-bound | manifest port `sslOffload` selects a port into it | `podcomposer.py:1144-1184`; target: a standard `Ingress` with a configurable class, this becoming one optional exposure provider |
 | DNS resolving `<env-id>.<suffix>` to the env | Required | suffix hard-coded `.home` | `naming.py:81,91`, `store.py:746`, `ssh_identity.py:297` — *gap*, and the provider is **undecided** (below) |
 | The `dns.webathome.org/hostname` annotation — the only thing that mints a DNS name today | Pluggable, seam: aspirational — homelab-bound | none | `podcomposer.py:1127`, consumed back at `live.py:573-577` |
-| Controller REST API exposure | Optional | chart `service.controller.{type,serverName,dnsName,isPublic}`, default `ClusterIP` | chart `values.yaml:528-537` |
+| Controller REST API exposure | Optional | chart `service.controller.{type,serverName,dnsName,isPublic}`, default `ClusterIP` | chart `values.yaml:549-553` |
 | MCP adapter exposure | Optional | chart `service.mcpPublic.{type,serverName,dnsName,isPublic}`, unset by default; the intranet Service stands alone without it | chart `values.yaml:560-564`, `templates/mcp-public-service.yaml` |
 
 **The DNS provider is undecided.** Four options, each viable:
@@ -74,7 +74,7 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 | A Secret holding all of `github-rw`, `kubeconfig`, `kubeconfig-dev-write`, `kubeconfig-prd-write` — missing any is `CatalogUnavailable` | Required | name from `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog` | `podcomposer.py:559-566`, `config.py:995` — the two-cluster key set is a *gap* |
 | The named Secrets the deployment supplies — bot token, the surface-① client tokens, the MCP auth token, the GitHub token, the step-ca provisioner password, the samba credential | Required (each with its feature) | by name | [secrets.md](../conventions/secrets.md) |
 | Per-client tokens `KUBECODER_CLIENT_TOKEN_<NAME>` | Optional | the only `optional: true` ref in the chart | `config.py:75,953` |
-| **ESO + OpenBao** | Pluggable, **seam: yes** — homelab-bound | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml:565-570` |
+| **ESO + OpenBao** | Pluggable, **seam: yes** — homelab-bound | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml:591-596` |
 
 ## External services
 
@@ -82,7 +82,8 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 | --- | --- | --- | --- |
 | An OCI registry the node can pull from | Required | all refs come from chart values | `config.py:347-359` |
 | **Telegram** — the bot is the only enrollment-approval UI | Required today | no `bot.enabled` key exists; a token-less boot and `replicas: 0` both work | `bot/src/kubecoder_bot/app.py:78` — *gap*: it should become optional |
-| MCP consumers of the adapter | Optional | bearer `KUBECODER_MCP_AUTH_TOKEN`; the adapter refuses to start without `KUBECODER_CLIENT_TOKEN` | `mcp-server/src/kubecoder_mcp/auth.py:22`, `main.py:32-34` |
+| MCP consumers of the adapter | Optional | the static bearer `KUBECODER_MCP_AUTH_TOKEN`, a JWT from the row below, or neither; the adapter refuses to start without `KUBECODER_CLIENT_TOKEN` | `mcp-server/src/kubecoder_mcp/server.py:64`, `main.py:32-34` |
+| **An OAuth 2.1 authorization server** for the adapter's north leg — any product issuing JWT access tokens | Optional | chart `mcp.oidc.*` (issuer, key set, audience, the adapter's public URL), unset by default; unset keeps the static-bearer gate | chart `values.yaml:41-51`, `mcp-server/src/kubecoder_mcp/token_verifier.py` |
 | **Microsoft dev-tunnel relay** — `code tunnel`, shared device login (D110) | Optional | `codeTunnel.enabled`, default **off** (D219) | `config.py:471`, `worker/internal/capability/codetunnel.go:558` |
 | **VS Code Remote-SSH** server download from Microsoft | Optional | `sshd.enabled` | `config.py:455` |
 | **step-ca** — signs each env's SSH host certificate; absent means clients fall back to TOFU | Optional, smallstep-specific | `sshd.stepCa` | `config.py:460`, `ssh_identity.py:155-159` |

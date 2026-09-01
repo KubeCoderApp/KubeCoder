@@ -14,7 +14,8 @@ Everything below is provided by the chart's deployment tail (the same shape the 
   host/port (the north surface the MCP client dials). Default ``0.0.0.0:8080``.
 - ``KUBECODER_MCP_AUTH_TOKEN`` — an **optional** static inbound bearer for the north hop (MCP
   client → adapter): the permanent credential of unattended in-cluster consumers, which cannot
-  drive an interactive browser flow. Unset ⇒ no static bearer is accepted.
+  drive an interactive browser flow. Unset ⇒ no static bearer is accepted — and with no OIDC
+  configured either, the adapter installs no gate at all and admits every request.
 - ``KUBECODER_MCP_OIDC_ISSUER_URL`` / ``KUBECODER_MCP_OIDC_JWKS_URL`` /
   ``KUBECODER_MCP_OIDC_AUDIENCE`` / ``KUBECODER_MCP_PUBLIC_URL`` — the north leg's OAuth 2.1
   resource-server inputs: the issuer whose tokens are accepted, the signing keys to validate them

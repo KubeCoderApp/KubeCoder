@@ -24,8 +24,8 @@ no pytest fixtures. Read it first.
   and `list_tool_names` conveniences.
 - **`http_mcp_session`** runs `build_app` under an `httpx` ASGI transport with the real lifespan, so
   the actual Streamable-HTTP transport is exercised in-process with no port binding. Only
-  `test_transport.py` needs it; the bearer-gate tests go one level lower still and drive raw ASGI
-  scopes.
+  `test_transport.py` needs it; the gate tests go lower still — the static-bearer ones drive raw
+  ASGI scopes, the resource-server ones one raw HTTP request against the built app.
 - **SSE responses** are faked as a plain `text/event-stream` body built by a small `sse(*frames)`
   helper, which always leads with a `: keepalive` comment the consumer is required to ignore.
 
@@ -43,9 +43,17 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
 - `test_controller_client.py` — the ① client's request shaping and error mapping directly against
   `MockTransport`: problem+json → `ControllerError`, a non-problem body → a synthesised `internal`,
   a transport failure → the synthesised `503`, 404-on-delete → `None`.
-- `test_transport.py` — the tools reachable over the real Streamable-HTTP transport, and the
-  north-leg gate (401 on missing and wrong, 200 on correct, installed only when a token is set).
-- `test_config.py` — `load_settings` parsing and defaults, and the startup fail-fast.
+- `test_transport.py` — the tools reachable over the real Streamable-HTTP transport, and the north
+  gate: which of the three shapes a given `Settings` selects, a valid JWT and the static bearer each
+  reaching a tool through the resource-server gate, an unlisted subject and a missing credential
+  refused, the metadata route answered without a credential, and the two gates' differing refusals.
+- `test_token_verifier.py` — the north leg's whole authorization decision in isolation, against
+  JWTs signed with a real key whose public half a stubbed key-set endpoint publishes: the claim
+  rules and the mapping onto an `AccessToken`, every refusal (algorithm, `kid`, signature, issuer,
+  audience, expiry, subject), the static bearer's short-circuit, the key-set cache and its refetch
+  throttle, and the log lines — which name the subject and never the token.
+- `test_config.py` — `load_settings` parsing and defaults, and the two startup refusals: a missing
+  client token, and an OIDC set that is partial or blank.
 
 ## What "covered" means
 
@@ -54,13 +62,16 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
 - **A new or changed ① call** — a contract test in `test_controller_client.py`.
 - **A tool that rides a non-default client** — a test with a distinct handler per client, asserting
   the others saw nothing. This is the assertion that catches a real build dying at 15 seconds.
-- **Transport or inbound-auth changes** — `test_transport.py`. **Config or startup** —
-  `test_config.py`.
+- **Transport or gate-wiring changes** — `test_transport.py`; **a change to what a credential must
+  carry to be admitted** — `test_token_verifier.py`. **Config or startup** — `test_config.py`.
 
 Some assertions exist to pin design rather than behaviour, and are meant to fail when the design
 moves: the tool set is compared by **equality** so an added tool is deliberate; no tool name may
 look like a push, which pins [polling-only](adapter-shape.md); the start verbs' argument schema is
-pinned so the two verbs never collapse into a boolean; and the three clients' timeouts are asserted
-against the constants they must clear.
+pinned so the two verbs never collapse into a boolean; the three clients' timeouts are asserted
+against the constants they must clear; and the resource-server wiring is pinned where it is easy to
+get subtly wrong — the verifier receives the issuer string as configured rather than a URL type's
+normalisation of it, no scope is required, the key-set client is registered for teardown, and the
+middleware is not stacked on top of the SDK's gate.
 
 Run this app's tests with `uv run pytest mcp-server`, the whole workspace with `uv run pytest`.

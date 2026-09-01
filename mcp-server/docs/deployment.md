@@ -24,22 +24,46 @@ CI builds the image in its own stage and the prd pipeline retags it, alongside t
 
 ## In the cluster
 
-The chart lives in `/work/HelmCharts/charts/kubecoder/` (`mcp-deployment.yaml`, `mcp-service.yaml`).
-Its adapter-specific shape:
+The chart lives in `/work/HelmCharts/charts/kubecoder/` (`mcp-deployment.yaml`, `mcp-service.yaml`,
+`mcp-public-service.yaml`). Its adapter-specific shape:
 
-- **A Deployment plus a ClusterIP Service.** The Service is in-cluster only — no nginx front door,
-  no external ingress — because the client is another pod in the namespace. External exposure is not
-  the boundary; the [inbound bearer](authorization.md) is.
+- **A Deployment, an intranet Service, and optionally a second one that is internet-reachable.**
+  `kubecoder-mcp` is the ClusterIP the in-cluster consumer dials, and it stays unannotated whatever a
+  stage configures. A stage that sets `service.mcpPublic.serverName` gets `kubecoder-mcp-public`
+  beside it — the same pod, port 80 onto the container's 8080, carrying the `nginx.webathome.org`
+  `server-name` and `is-public` annotations and an optional `dns.webathome.org/hostname`. It has to
+  be a second Service rather than annotations on the first, because `is-public` is one flag per
+  Service; and none of those annotations is path-scoped, so the hostname fronts everything the
+  adapter serves. Exposure is not the boundary either way — the [north gate](authorization.md) is.
 - **RollingUpdate, unlike the controller and the bot.** Those two roll under `Recreate` because they
   are single writers (D141, [deploy-operations.md](../../docs/operations/deploy-operations.md)); the
   adapter serves inbound only and holds no exclusive lock, so a momentary second replica races
   nothing and it keeps the default.
 - **Unpinned.** No taint toleration and no storage anchor, so it schedules anywhere (D039). It talks
   to the controller over in-namespace Service DNS with `enableServiceLinks: false` (D105).
-- **TCP-socket probes, not HTTP.** The adapter serves only `/mcp`, and the bearer gate covers every
-  path, so there is no unauthenticated URL to probe — an `httpGet` probe would get a 401 and the pod
-  would never become ready. A TCP probe proves uvicorn is bound, which is what readiness here
-  actually means. Adding an exempt health path would be a change to the
-  [transport's](transport.md) "no unauthenticated path" property, not just a convenience.
+- **TCP-socket probes, not HTTP.** The adapter is an MCP surface, not a REST ①②③ service: it has no
+  `/healthz` or `/readyz` for an `httpGet` probe to reach, and `/mcp` itself is gated, so a probe
+  aimed there would get a 401 and the pod would never become ready. The metadata route is no basis
+  for one either: it exists only where an authorization server is configured. A TCP probe proves
+  uvicorn is bound, which is what readiness here actually means. Adding a health path would be a change to the
+  [transport](transport.md) surface, not just a convenience.
 
 Chart and image roll together with the rest of KubeCoder; the adapter has no independent release.
+
+## What an authorization server owes the north leg
+
+The four OIDC values ([configuration](configuration.md)) point the adapter at an authorization
+server it otherwise knows nothing about, so what makes the pairing work is set on that side.
+Whichever product serves it, the deployment owes the adapter:
+
+- **JWT access tokens signed with an asymmetric algorithm** (an `RS*`, `PS*` or `ES*`) whose header
+  carries the `kid` of a key published in the JWK set at the configured key-set URL.
+- **`aud` bound to the configured audience on every token issued for the client**, server-side. The
+  adapter requires no scope, so nothing depends on the client asking for one — and an authorization
+  server that ignores the RFC 8707 `resource` parameter gives the client no way to ask.
+- **A registered client the MCP client can complete a flow against**, carrying that client's own
+  redirect URI. Registering it is the deployment's business; the adapter never sees it.
+- **The `sub` of each principal to admit**, listed in `KUBECODER_MCP_ALLOWED_SUBJECTS`.
+
+The audience and `KUBECODER_MCP_PUBLIC_URL` are conventionally the same string — the with-path URL
+the client dials, which is also the resource that audience identifies.
