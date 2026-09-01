@@ -14,7 +14,8 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | Jenkins (`jenkins.webathome.org`) — `KubeCoder/Build-Main`, `KubeCoder/Deploy-PRD`, `IaC/HelmCharts`, `DockerImages`, `AaC/*` | Pluggable, seam: aspirational — homelab-bound | `Jenkinsfile`, `Jenkinsfile.deploy-prd` |
 | `JenkinsPipelineUtils` — a shared Groovy library defined outside every repo, so the pipeline is not readable from any checkout | Required by the Jenkins path — homelab-bound | `Jenkinsfile:1` |
 | Agent pod templates `jenkins-agent kaniko`, plus the `k8s` and `modern-app-dev` container templates the library supplies | Required by the Jenkins path — homelab-bound | `Jenkinsfile:3-5` |
-| kaniko — all seven image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile:217,226,238,247,256,271,286` |
+| `registry:5000/kube-coder-go-toolchain:latest` — the image the Go stage runs, the one the local `go` sidecar runs; it must carry tmux and a C compiler, and a `DockerImages` build of it reaches CI ungated | Required by the Jenkins path — built in `/work/DockerImages` | `Jenkinsfile:19` |
+| kaniko — all seven image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile:218,227,239,248,257,272,287` |
 | `crane` on the promotion agent — `Deploy-PRD` retags dev digests and rebuilds nothing | Required by the promotion path | `Jenkinsfile.deploy-prd:35` |
 | A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
 | The HelmCharts deploy CLI — `poetry run deploy`: Terraform → `helm upgrade --install` → Terraform | Required by the chart-side path — homelab-bound | `/work/HelmCharts/tools/deploy/` |
@@ -32,11 +33,10 @@ re-checked against the new version.
 
 | Tool | Pin | Where |
 | --- | --- | --- |
-| Go | `1.26.0`, built in `golang:1.26-bookworm` | `worker/go.mod:3`, `Jenkinsfile:13` |
+| Go | `1.26.0` — the module's language version. The Go stage's toolchain is not pinned here: it floats with the shared image above | `worker/go.mod:3` |
 | Python | `>=3.13`, driven by uv | every `pyproject.toml` `requires-python` |
-| Node | `node:24-bookworm`, plus the library's `modern-app-dev` container | `Jenkinsfile:16` |
-| `go-jsonschema` | `v0.22.0` — the contracts drift gate's generator | `Jenkinsfile:77` |
-| tmux | `tmux=3.3a-3` — a *test* dependency of the Go stage, not a convenience | `Jenkinsfile:181` |
+| Node | `node:24-bookworm`, plus the library's `modern-app-dev` container | `Jenkinsfile:23` |
+| `go-jsonschema` | `v0.22.0` — the contracts drift gate's generator | `Jenkinsfile:85` |
 
 ## What each test suite needs
 

@@ -33,8 +33,7 @@ deployment composes a tunnel — see [tunnel.md](tunnel.md).
 So the non-back controls run **five to seven**, and rule 2 below reads off that count: with both
 entries the pair takes the top row and Sessions moves down beside `« Back`; with one, that entry
 pairs with Sessions and the back control takes its lone row; with neither, Sessions rides the bottom
-row beside `« Back` again. The plain `ssh ubuntu@<host>` target rides the card **body** rather than a
-second button, because a Telegram URL button takes only `http(s)`/`tg`.
+row beside `« Back` again.
 
 **Kill** (force-remove the pod) is the recovery control, offered on two kinds of env. A *stuck* one:
 every transitional state keeps an escape hatch so a stuck env stays recoverable from the bot. And an

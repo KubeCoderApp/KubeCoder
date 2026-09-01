@@ -129,5 +129,6 @@ restore — no workspace-folder scoping, no ordering — leaving the well-formed
 check and the headless exclusion. It takes focus, unlike the signal-driven open, because the press
 that reaches it is in this window.
 
-**A session that already has a panel is the in-pod side's own existing guard**: it skips, and
-focusing that panel is out of scope. An attach that opens nothing is silent on both sides.
+**A session that already has a panel is answered with that panel**: the in-pod side reveals the
+terminal panel and focuses that tab rather than opening a second onto the same tmux session. An
+attach that opens nothing — a name the worker's list does not carry — is silent on both sides.

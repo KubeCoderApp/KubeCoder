@@ -10,6 +10,7 @@ The pipeline around them is [deploy-operations.md](deploy-operations.md).
 ```
 uv sync --all-packages --frozen
 uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
 uv run --no-sync pytest
 ```
 
@@ -116,33 +117,31 @@ is why the ordering is stated at the stage and not left to the stage list.
 
 ## Build and test the whole Go worker module
 
-`apt-get install -y --no-install-recommends tmux=3.3a-3` followed by `tmux -V`, then `gofmt -l .`
-empty, then `go build ./... && go vet ./... && go test -race ./...` under `GOFLAGS=-buildvcs=false`.
+`tmux -V`, then `gofmt -l .` empty, then `go build ./... && go vet ./... && go test -race ./...`
+under `GOFLAGS=-buildvcs=false`.
 
 tmux is a **test dependency** of this stage, not a convenience: several of the worker's packages
-drive a real tmux binary and carry no skip guard, so a stage that cannot install it fails the
+drive a real tmux binary and carry no skip guard, so a stage whose container cannot run one fails the
 build instead of going green having skipped exactly that coverage
-([real-implementation-testing.md](../conventions/real-implementation-testing.md)).
-`golang:1.26-bookworm` ships no tmux and runs the stage as root, so apt works; git needs nothing,
-because that image derives from `buildpack-deps:bookworm-scm`. The install rides this stage alone —
-the two other stages sharing the `golang` container scope their suites to `./internal/contracts/...`
-and `-run TestCLIReference`, neither of which can reach a tmux test.
+([real-implementation-testing.md](../conventions/real-implementation-testing.md)). The stage installs
+nothing — the requirement rides on the container, which must carry tmux, and a C compiler for the
+cgo that `-race` builds against.
 
-**The version is pinned, and the pin fails the build rather than drifting.** `3.3a-3` is bookworm's
-own tmux — what the unpinned install already resolved to — so the pin changes which tmux runs not at
-all, only whether a different one can arrive unannounced. That is worth a red build because the
-worker's real-tmux helper carries timing guards added for exactly this tmux under this agent's load
-([../../worker/docs/testing.md](../../worker/docs/testing.md)), and an unannounced bump would surface
-as a flake rather than as a change. Debian's main archive holds one version per suite, so a point
-release makes `tmux=3.3a-3` uninstallable and the stage fails at the install; the pin is then moved
-by hand with those guards re-checked against the new tmux. There is deliberately no unpinned
-fallback — it would restore exactly the drift the pin exists to stop. The `tmux -V` after it is not a
-gate: it records in the build log which tmux the real-tmux suite ran against.
+**The `golang` container runs the image the local `go` toolchain sidecar runs**, named in this repo's
+`Jenkinsfile` as `registry:5000/kube-coder-go-toolchain:latest` and pulled `alwaysPullImage: true`.
+One image across both homes is what makes a CI-only failure in the Go suite reproducible on a
+workstation rather than only arguable: the suite drives one tmux, not two whose versions can diverge,
+and the worker's real-tmux helper carries timing guards written against the tmux it actually meets
+([../../worker/docs/testing.md](../../worker/docs/testing.md)). The image floats on `:latest`, as the
+sidecar's does, which is what makes the pull policy load-bearing — without it the Kubernetes plugin
+falls back to `IfNotPresent` and a node's cached layer reopens the gap silently. `tmux -V` is not a
+gate: it records in the build log which tmux the real-tmux suite ran against, so a version move in
+the shared image reads as itself rather than as a flake.
 
 **The `golang` container declares its own share** — 2 CPU / 2Gi requested, 4 CPU / 4Gi limit — in
 this repo's `Jenkinsfile` rather than inheriting from the `jenkins-agent kaniko` pod template, which
 lives outside this repository. The CPU *limit* is the load-bearing half: `go test`'s default `-p`,
-which bounds how many test binaries run at once, is the go command's own `GOMAXPROCS`, and a Go 1.26
+which bounds how many test binaries run at once, is the go command's own `GOMAXPROCS`, and the go
 command folds the container's cgroup CPU quota into that default. So the declared limit rather than
 the agent node's core count is what decides how many of the worker's packages contend — and several
 of them drive real tmux servers while they do.

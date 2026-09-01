@@ -34,7 +34,9 @@ The desktop VS Code extension picks its stage twice too, and neither choice is d
 other: `kubecoderDesktop.controllerUrl` says which fleet a window drives, and
 `kubecoderDesktop.updateManifestUrl` says which stage's build it self-updates to. Both default to
 prd, so pointing a window at dev means moving both
-([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)).
+([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). The manual its help
+button opens needs no third setting: it is composed off `controllerUrl`, so it follows the fleet the
+window drives ([row-actions.md](../../vscode-desktop/docs/row-actions.md)).
 
 ## The stage-derived ZFS dataset (D180)
 

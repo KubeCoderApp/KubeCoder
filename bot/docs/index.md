@@ -78,8 +78,7 @@ How messages and buttons read to the operator.
   drop it entirely).
 - [ux/env-card.md](ux/env-card.md) — what `env_detail` composes: the generic issues channel, the
   three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its
-  three gates, the SSH target line and why its first gate is a url rather than a capability bit —
-  plus the bodies of the two bot-rendered standalone broadcasts, the issues
+  three gates — plus the bodies of the two bot-rendered standalone broadcasts, the issues
   notification and the restart broadcast.
 - [ux/length-budgets.md](ux/length-budgets.md) — how the ~4096-char limit is held: `_clamp_escaped`
   and its three cuts — including the two-ended one that keeps a producer's remedy on an over-long

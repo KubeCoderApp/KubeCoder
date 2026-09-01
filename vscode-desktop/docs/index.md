@@ -37,7 +37,8 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
   button order, D232's rule that status decides what the row offers, the lifecycle slot per status
   with its two-button `error` state, the context menu gated verb for verb as the bot's is, the
   stale-press re-check, the confirmations and what each names, the Samba open's three gates and its
-  two platform routes, and the create picker.
+  two platform routes, the create picker, and the view title's three actions with the help verb's
+  controller-derived URL.
 - [open-transports.md](open-transports.md) — one open pair per configured transport, on a `running`
   row and none other, the two settings that gate them and the whole pair the attached row drops,
   reading the `307` rather than following it and why the URI is never composed locally, the tunnel
@@ -47,7 +48,7 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
   cached, the twistie drawn on content alone, the two muted rows — headless below the interactive
   block, and every row under a non-running environment, which carries no verb at all — the row, the
   verbs and the two halves of the launch-folder picker, and the cross-extension command the attach
-  invokes.
+  invokes, which focuses the panel a session already has.
 - [capacity-view.md](capacity-view.md) — the second view: the four things that ask for a read and
   the one timer that serves them, the tick under a quiet fleet and the floor under a busy one, the
   four rows and the two figures that may exceed their apparent ceiling, and the count row's two

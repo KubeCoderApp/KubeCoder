@@ -36,6 +36,7 @@ faking-vs-live-verification policy: [`docs/testing.md`](docs/testing.md).
 
 ```bash
 uv run ruff check .        # lint — must be clean before committing
+uv run ruff format --check .   # layout — ruff format owns it; `ruff format .` fixes
 uv run pytest controller   # this app's tests
 uv run pytest              # the full workspace suite
 ```

@@ -41,6 +41,7 @@ Two languages, two gates. Run both.
 ```bash
 # from the repo root — the Python half
 uv run ruff check .
+uv run ruff format --check .
 uv run pytest
 
 # from worker/ — the Go half

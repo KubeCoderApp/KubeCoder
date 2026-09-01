@@ -34,6 +34,12 @@ The re-run exercises the read-back on its own, so it does not depend on the tab 
 retitled — but it should be run against a **retitled** tab anyway, since that is simply the normal
 state once Claude sets a title.
 
+**A third leg, for the attach.** With a session's panel open, hide the terminal panel entirely, then
+press the desktop extension's attach arrow on that session. The terminal panel must come back with
+that session's tab focused, and no second panel may appear. What the harness pins is the `show(false)`
+call ([panel-lifecycle.md](panel-lifecycle.md)); that the host answers it by revealing a hidden
+terminal panel rather than only raising a tab within a visible one is observation-only.
+
 ## The panel launch model
 
 Everything downstream of `createTerminal` belongs to the host. Five things are observation-only:

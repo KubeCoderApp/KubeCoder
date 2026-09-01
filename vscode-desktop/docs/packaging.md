@@ -45,7 +45,9 @@ build's artifacts rather than failing.
 `test/publish.test.ts` holds the four files to one layout, deriving every name from the packaging
 script's own constants block rather than writing them out twice: the ingress upstream from
 `/help/`'s, the nginx root from the site copy, and the update setting's default from the controller
-URL's default plus that prefix.
+URL's default plus that prefix. The same file holds `HELP_PATH` — the prefix the help verb composes
+onto the controller origin ([row-actions.md](row-actions.md)) — against the ingress, so moving the
+manual off that prefix reds here rather than shipping a button onto a 404.
 
 ## Self-update
 

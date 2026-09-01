@@ -35,9 +35,10 @@ that panel is on.
    well-formed frame carries a launch id this window minted *and still has a panel open for*. When it
    does, `extension.ts` records the frame's session name against that launch id and opens **nothing**:
    the session already has its panel.
-6. **The guard reads both.** `openSessionNames` walks the live terminals and takes each one's injected
-   session name, or the name recorded against its launch id — one list, fed to `planRestore`,
-   `planOpen` and `openPanel`'s per-create re-read alike.
+6. **The guard reads both.** `openSessionName` takes a terminal's injected session name, or the name
+   recorded against its launch id — the one identity `openSessionNames` maps over the live terminals
+   for `planRestore`, `planOpen` and `openPanel`'s per-create re-read, and `openSessionPanel` finds
+   on for the attach.
 
 ## Why the recording cannot outlive its panel
 

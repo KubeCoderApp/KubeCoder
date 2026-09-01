@@ -25,7 +25,8 @@ with no publish step.
 
 Because the root is `package = false`, a bare `uv sync` installs only the root `dev` group and **none
 of the members**. Install the real environment with **`uv sync --all-packages --frozen`** — what CI's
-validate stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync pytest`.
+validate stage runs before `uv run --no-sync ruff check .`, `uv run --no-sync ruff format --check .`
+and `uv run --no-sync pytest`.
 
 ## What is outside the workspace
 
@@ -61,18 +62,25 @@ validate stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync
 There is no per-member ruff or pytest section to keep in sync:
 
 - **ruff** — `target-version = "py313"`, `line-length = 100`,
-  `select = ["E","W","F","I","B","C4","UP"]`, and an isort `known-first-party` naming all four import
-  packages. Run it from the root: `uv run ruff check .`.
+  `select = ["E","W","F","I","B","C4","UP"]`, an isort `known-first-party` naming all four import
+  packages, and a `[tool.ruff.format]` section carrying no keys of its own. Run both from the root:
+  `uv run ruff check .` and `uv run ruff format --check .`.
 - **pytest** — `--import-mode=importlib`, so identically-named test modules (`test_health.py`) coexist
   across the per-app test dirs without `__init__.py` shims; plus `-q --tb=short` as the token-lean
   default for agent sessions — pass `-v` / `--tb=long` explicitly when more is wanted.
 
-**No formatter runs over the Python tree (D193).** `ruff check` is lint-only; neither `ruff format`
-nor black is configured or invoked, in the gates or anywhere else, so wrapping and layout are
-hand-kept. Two grounds. The one layout rule that carries weight — the 100-column limit — is already
-enforced by `ruff check`'s `E501`, so a formatter's reflow buys nothing on top of it while churning
-every file that is deliberately hand-wrapped for readability. And machine-reflowed source diverges
-from what an agent holds in context: the file it reasons about stops being the file on disk.
+**`ruff format` owns wrapping and layout (D240).** It runs over the whole Python tree at ruff's own
+defaults under the `line-length` above, and `ruff format --check .` is a gate everywhere
+`ruff check .` is — the root project's `lint:` and CI's validate stage
+([ci-gates.md](../operations/ci-gates.md)) — so layout drift reds a build instead of accumulating.
+Neither gate rewrites anything; `ruff format .` is the fix. The empty `[tool.ruff.format]` section is
+stated rather than left absent, so the config records that the tree is machine-formatted rather than
+leaving that to be inferred from silence.
+
+A layout worth keeping is pinned **in the source**, not defended by hand-wrapping the formatter
+around: `# fmt: off` / `# fmt: on` bracket a block, `# fmt: skip` holds one line. The repo's single
+use is the PEM literal in `tools/contracts_codegen/__main__.py`, whose three strings are laid out to
+read as the key they stand in for.
 
 ## One image per deployable
 

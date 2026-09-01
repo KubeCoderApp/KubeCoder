@@ -100,7 +100,12 @@ the transport's whole pair); a typed query in the create picker keeps the contro
 window and the new-window half in a new one; the session attach crosses the two extension hosts and
 attaches the tmux session; and HTTPS to `kubecoder.home` needs no certificate work.
 
-**Still unattested**: the twistie drawn on content alone and the muted session rows — the headless
+**Still unattested**: that the help icon renders to the right of the `+` in the environment view's
+title, which is the host's reading of the `navigation@` ordinals
+([row-actions.md](row-actions.md)), and that `openExternal` reaches the operator's own browser on the
+manual's URL; the attach pressed on a session whose panel is hidden, which the in-pod extension's
+own [live check](../../vscode-extension/docs/live-verification.md) covers from the other side; the
+twistie drawn on content alone and the muted session rows — the headless
 block and a stopped environment's lingering ones — which are host-rendering facts the harness cannot
 see; the tunnel start flow and its device-login prompt; that an install self-updates and prompts to
 reload; that the attached row drops the **whole** pair for the transport this window is attached

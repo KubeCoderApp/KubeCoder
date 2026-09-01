@@ -15,8 +15,7 @@ environment, or it runs one in none. There is no per-repository switch, and noth
 ## Is it on?
 
 - **On the environment's Telegram card.** A running environment you can reach carries an **Open**
-  button and an `SSH:` line with the exact command on it, ready to copy. Neither appears while the
-  environment's SSH server is not up.
+  button. It is absent while the environment's SSH server is not up.
 - **From inside the environment**, [`kc env describe`](../reference/cli/kc-env-describe.md) lists
   `sshd` under `capabilities:`, with the state it is in.
 
@@ -28,8 +27,8 @@ ssh ubuntu@<env-id>.home
 
 That is the environment's own hostname — the same one its [file share](../using/files.md) and its
 [port links](../using/telegram.md#the-environment-list-and-the-card) use — on the standard port 22.
-The user is always `ubuntu`: the environment's own user, the one the agent runs as. Copy the line
-off the card rather than typing it, since an environment id ends in a short random suffix.
+The user is always `ubuntu`: the environment's own user, the one the agent runs as. An environment
+id ends in a short random suffix, so copy it off the card rather than typing it out.
 
 ## Setting your workstation up, once
 

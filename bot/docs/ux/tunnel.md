@@ -23,8 +23,6 @@ button's identity depends on the live tunnel state in the env snapshot:
 A Telegram inline URL button accepts only `http(s)` and `tg` schemes, so `Open tunnel` is possible only
 because the surfaced URL is an https link: the controller offloads a tokenless redirect to the
 `vscode://` deep link. The bot is a pure renderer of the URL it is handed — it constructs nothing.
-That scheme restriction is why the SSH transport's plain `ssh ubuntu@<host>` target rides the card
-**body** rather than a second button ([env-card.md](env-card.md)).
 
 ## Starting one
 

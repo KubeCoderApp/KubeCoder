@@ -159,7 +159,9 @@ become whatever it then actually has.
 
 - **Attach** (the arrow) opens the session as a terminal panel in this window. It is offered only
   for a running interactive session **of the environment this window is attached to** — attaching a
-  session means opening a terminal in its pod, and only an attached window has one.
+  session means opening a terminal in its pod, and only an attached window has one. Pressing it on a
+  session that already has a panel brings that panel up and puts the cursor in it, rather than
+  opening a second one — so it also works as a way back to a terminal you have hidden.
 - **Stop** ends the session, after asking.
 - The **Create Session** button on the environment row above starts one. It asks which folder to
   launch in, listing the environment's project folders and — first, when it is not already one of
@@ -191,6 +193,20 @@ Type to search across the ones you can reach; picking one asks to confirm, then 
 environment appears in the list and follows its own build from there.
 
 **KubeCoder: Create Environment** on the command palette does the same thing.
+
+## Opening this manual
+
+The question-mark icon beside the **+** in the Environments title bar opens this manual in your
+browser. It is always there: it needs no credential and no environment, so it works on a machine
+that cannot enroll.
+
+It opens the manual belonging to the KubeCoder the window is pointed at, so a window on
+[the dev instance](instances.md) opens that instance's copy. Nothing to configure — the address
+comes from the controller setting below. When nothing opens, a message says which of the two
+reasons it was: the controller setting is empty or not a usable address, or your desktop turned the
+address down.
+
+**KubeCoder: Open Help** on the command palette does the same thing.
 
 ## Settings
 
@@ -226,7 +242,8 @@ started with.
 
 The controller URL and the update URL are two separate settings, and both default to the production
 instance. Pointing a window at [the dev instance](instances.md) means changing both — otherwise it
-drives one KubeCoder and updates itself from the other.
+drives one KubeCoder and updates itself from the other. The help button needs no setting of its own:
+it follows the controller URL, so it always opens the manual of the KubeCoder you are driving.
 
 One window drives one fleet: there is no way to hold two KubeCoders in one panel, and none is
 planned. Use a second VS Code window with a different setting scope if you need both at once.

@@ -109,11 +109,9 @@ The card is the environment's home screen:
   Each line is led by its own mark — ❌ for an error, ⚠️ for a warning — and a **running** environment
   carrying a warning swaps the green tick at the top of the card for that same ⚠️, so the header
   cannot read healthy while the body says otherwise;
-- on a running environment, the exposed **port links** (tap to open); where this KubeCoder
+- on a running environment, the exposed **port links** (tap to open); and, where this KubeCoder
   serves the file share at all, a `Files (SMB):` line carrying `\\<env-id>.home\work`, for
-  [mounting its `/work` from your desktop](files.md); and, while the environment is reachable
-  [over SSH](../behavior/ssh.md), an `SSH:` line carrying the exact `ssh ubuntu@<env-id>.home`
-  command, ready to copy;
+  [mounting its `/work` from your desktop](files.md);
 - when a build failed, which setup step failed and the tail of its output, and (where the
   controller offers one) an **Open in Headlamp** link to the pod's logs.
 
@@ -234,7 +232,7 @@ The full story of sessions — the two kinds, what survives a restart, what VS C
 [SSH](../behavior/ssh.md) — one tap, a new window. It has no start and no stop, because the SSH
 server is not something you turn on: it is either part of how this KubeCoder builds environments or
 it is not. The button appears while the environment is reachable that way and is simply absent
-otherwise, alongside the `SSH:` line in the card body.
+otherwise.
 
 ### The tunnel button
 

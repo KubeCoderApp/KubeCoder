@@ -11,7 +11,8 @@ and applies here unchanged.
 - isort treats `kubecoder_contracts`, `kubecoder_controller`, `kubecoder_bot` and `kubecoder_mcp` as
   first-party, so this app, its siblings and the contracts package form a third import group below
   third-party (`httpx`, `telegram`, `fastapi`, `pydantic`).
-- `uv run ruff check .` must be clean before committing.
+- A `[tool.ruff.format]` section at defaults: `ruff format` owns wrapping and layout (D240).
+- `uv run ruff check .` and `uv run ruff format --check .` must both be clean before committing.
 
 ## Typing
 

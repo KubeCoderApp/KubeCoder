@@ -80,8 +80,9 @@ the window-local restart-in-flight state), the palette commands' host halves (`r
 `runRestartCommand`, which show their modal and POST, `runLaunchedCommand`, which creates the panel
 the session command *is*, `runProjectTask`, which builds the `vscode.Task` + `ShellExecution` and executes
 it, and `offerProjectManifest`, which shows the offer and opens the written file in an editor), the
-terminal half of the launch-id correlation (`openSessionNames` and `launchedPanelIds` over
-`vscode.window.terminals`, and the map the recorded names live in), the viewer reporter's wiring
+terminal half of the launch-id correlation (`openSessionName` and the `openSessionNames` /
+`openSessionPanel` readers over it, `launchedPanelIds` over `vscode.window.terminals`, and the map
+the recorded names live in), the viewer reporter's wiring
 (`collectViewerPanels` over that same terminal set, and the two `onDid*Terminal` subscriptions that
 fire an off-heartbeat report), and the title-variable registrations.
 

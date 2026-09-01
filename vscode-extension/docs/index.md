@@ -23,7 +23,8 @@ one line per doc — read the entry for the area you are changing.
 - [panel-lifecycle.md](panel-lifecycle.md) — the shared `openPanel` create path (D169): the attach
   as the pane's own process with no shell, the injected identity the double-open guard keys on, the
   two options members that are load-bearing by their absence, transience, and the third caller —
-  the command the desktop extension invokes across the window's two extension hosts.
+  the command the desktop extension invokes across the window's two extension hosts, which answers
+  a session that already has a panel by revealing and focusing it.
 - [open-session-events.md](open-session-events.md) — the live localhost SSE consumer (D103): the
   shared reconnecting stream reader and the dial seam that lets it serve an authenticated stream too,
   frame parsing and keepalives, `planOpen`'s two deliberate divergences from the boot path, and the

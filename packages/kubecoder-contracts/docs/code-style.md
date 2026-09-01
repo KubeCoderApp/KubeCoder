@@ -8,10 +8,12 @@ lint config and the Python/Pydantic idioms.
 
 Lint is configured **once at the workspace root** and applies to every member, this package
 included: ruff `target-version = "py313"`, `line-length = 100`, lint rules `E / W / F / I / B / C4 /
-UP`, with `kubecoder_contracts` in isort's `known-first-party`. Verify from the repo root:
+UP`, with `kubecoder_contracts` in isort's `known-first-party`, and a `[tool.ruff.format]` section at
+defaults — `ruff format` owns wrapping and layout (D240). Verify from the repo root:
 
 ```bash
 uv run ruff check .
+uv run ruff format --check .
 ```
 
 The package requires Python `>= 3.13`, and every module opens with

@@ -1,7 +1,7 @@
 # How a panel opens, and how it is identified (D169)
 
 The [boot restore](restore-flow.md), the [live SSE path](open-session-events.md) and the desktop
-extension's session attach (below) all open a **session panel** through a single helper,
+extension's session attach (below) all *create* a **session panel** through a single helper,
 `openPanel(panel)` in `extension.ts`. There is one create path for that kind of panel, and it does
 three things: the identity-keyed dedup re-read, the transient `createTerminal`, and the reveal.
 
@@ -66,8 +66,10 @@ string, so no word-splitting or quoting layer sits between the planner and tmux.
 Every guard — the per-create re-read and the two dedup steps inside `planRestore` / `planOpen` —
 keys on an **injected identity**, never on the terminal's displayed name. Each panel is created
 carrying `KUBECODER_VSCODE_SESSION_NAME=<session>` in its `env` block (`buildTerminalOptions`), and
-the guards read it straight back off `Terminal.creationOptions` (`sessionNameOfTerminal`). All three
-read one list, `openSessionNames`, so no two of them can disagree about what is already open.
+the guards read it straight back off `Terminal.creationOptions` (`sessionNameOfTerminal`). One
+function is that identity, `openSessionName(terminal)`: `openSessionNames` maps it over the live
+terminals for the guards and `openSessionPanel` finds on it for the attach below, so nothing can
+disagree about what is already open, or about which panel a session has.
 
 The typings describe `creationOptions` as "The object used to initialize the terminal", useful "for
 example to detecting … when the terminal was not launched by this extension" — the options **as
@@ -110,9 +112,10 @@ sessions, freshly attached, by construction.
 (and logs) a session already open — a cheap complement to the restore loop's serialization that also
 catches a terminal the host opened between snapshot and create.
 
-Focus follows the descriptor: `show(false)` focuses, `show(true)` reveals without stealing focus. On
-the restore path only index 0 sets `takeFocus`; on the SSE path it is always false; on the attach
-below it is always true.
+`show(false)` focuses; `show(true)` reveals without stealing focus. On a create the descriptor
+decides: the restore path sets `takeFocus` on index 0 alone, the SSE path never, and the attach
+below always. The attach's already-open branch calls `show(false)` on the standing panel itself,
+with no descriptor in between.
 
 ## The third caller — the desktop extension's attach
 
@@ -132,11 +135,23 @@ well-formed check, the running check and the headless exclusion: a headless sess
 attach, ever, so attaching its name would poll for a session that cannot appear and leave a dead
 panel.
 
+**A session that already has a panel is answered with that panel.** The attach finds it by the
+same identity the guards key on and calls `show(false)` on it — one host call that reveals the
+terminal panel the operator may have hidden and focuses that tab within it. Nothing is created and
+`openPanel` is never reached: the press names one session in this window, so the panel that session
+already has is what it asked for.
+
+Revealing on an already-open panel is this path's alone. `openPanel`'s other two callers keep the
+skip, so neither the restore loop nor the SSE path pulls a hidden terminal panel back open behind an
+async event for a session the window already has. A **create** still reveals on every path, since
+`openPanel` ends in `show(!takeFocus)` — an SSE-driven open of a new panel appears immediately, as
+[open-session-events.md](open-session-events.md) intends.
+
 Two deliberate choices:
 
-- **No name dedup in the plan.** `openPanel`'s own live re-read stays the single guard, which is
-  what leaves the already-open case behaving exactly as it does on every other path. Focusing that
-  existing panel is out of scope.
+- **No name dedup in the plan.** `planAttach` carries none: the standing-panel lookup answers the
+  already-open case before a create is considered, and `openPanel`'s own live re-read stays the
+  guard behind it.
 - **`takeFocus` is true**, unlike `planOpen`'s. The press that reaches here is in this window and
   names this panel, so there is no other work for it to yank focus from.
 

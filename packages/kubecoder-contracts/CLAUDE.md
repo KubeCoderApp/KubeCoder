@@ -50,6 +50,7 @@ passes the Python suite green.
 ```bash
 # from the repo root
 uv run ruff check .
+uv run ruff format --check .
 uv run pytest packages/kubecoder-contracts   # this package only
 uv run pytest                                # every Python consumer
 

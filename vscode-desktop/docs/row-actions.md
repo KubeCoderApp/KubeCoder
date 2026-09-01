@@ -166,6 +166,22 @@ list, refining through the repo search as the operator types, confirmed with a m
 - **An empty answer and a refusal are rows, not popups** — the operator is looking at the picker. A
   notice row carries no repository, which is what makes accepting one leave the picker open.
 
-The title carries exactly two actions: the `+`, and the collapse-all the host draws for a tree view
-that asked for it. The `+` and its palette entry are both gated on a ready credential — a verb that
-cannot work is not offered.
+## The environment view's title
+
+The title carries three actions: the `+`, the help icon beside it, and the collapse-all the host
+draws for a tree view that asked for it. Only the first two are contributed; each carries an explicit
+`@` ordinal on the `navigation` group, which is what fixes help to the right of `+` — the host sorts
+on that ordinal and falls back to comparing titles where one carries none, so an unordinalled pair
+would land in whatever order their titles happen to sort.
+
+The `+` and its palette entry are both gated on a ready credential — a verb that cannot work is not
+offered. **Help is gated by neither**, and deliberately: it needs no credential and no fleet, and the
+operator who cannot enroll is exactly the one reaching for the manual.
+
+Help opens the manual on the **controller's own origin** — the `kubecoderDesktop.controllerUrl`
+setting plus `/help/`, read through the same origin reader every controller call uses. There is no
+help-URL setting: one pod serves the manual and the REST API behind one ingress
+([controller-ingress.md](../../docs/platform/controller-ingress.md)), so a window pointed at another
+controller gets that controller's manual rather than a stale address. A controller setting that is
+empty or unreadable reports that rather than opening anything, and a desktop that refuses the URL is
+reported too — this button is the only place the manual's address is on screen.

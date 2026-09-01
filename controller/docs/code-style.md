@@ -8,20 +8,21 @@ code reads in. The error *taxonomy* — which slug means what, and its status ma
 
 ## Ruff is the only gate on style
 
-One config governs the whole workspace, at `/work/KubeCoder/pyproject.toml`. There is no per-app
-ruff config, so a rule change here reaches the controller, the bot, the contracts package and the
-tooling in the same edit.
+One config governs the whole workspace, at `/work/KubeCoder/pyproject.toml`, for the linter and the
+formatter alike. There is no per-app ruff config, so a rule change here reaches the controller, the
+bot, the contracts package and the tooling in the same edit.
 
-- `target-version = "py313"`, `line-length = 100`.
+- `target-version = "py313"`, `line-length = 100`, and a `[tool.ruff.format]` section at defaults.
 - Selected rule families: `E`, `W` (pycodestyle), `F` (pyflakes), `I` (isort), `B` (bugbear), `C4`
   (comprehensions), `UP` (pyupgrade).
 - isort treats the workspace packages as first-party — `kubecoder_contracts`,
   `kubecoder_controller`, `kubecoder_bot`, `kubecoder_mcp` — so import order is stdlib →
   third-party → first-party → local (`from .module import …`).
 
-There is **no formatter step** — that is D193, and its grounds live with the workspace-wide ruff
-config in [uv-workspace.md](../../docs/conventions/uv-workspace.md). Here it means wrapping and
-layout are hand-kept to the 100-column limit `E501` enforces.
+Wrapping and layout are **not** hand-kept: `ruff format` owns them and `ruff format --check .` gates
+them beside `ruff check .`, so a module's shape is whatever the formatter makes of it. The rule, and
+the `# fmt:` escape hatch for a layout worth pinning, live with the workspace-wide ruff config in
+[uv-workspace.md](../../docs/conventions/uv-workspace.md) (D240).
 
 A `# noqa` is always specific (`# noqa: BLE001`) and always carries an inline reason. Note that the
 codes most often seen on one — `BLE001`, `FBT001/2` — are outside the selected families, so those
@@ -32,9 +33,10 @@ against it. Deleting one silently is deleting an argument.
 
 Nothing in the workspace declares mypy or pyright: not the root `dev` dependency group, not
 `controller/pyproject.toml`, not `uv.lock`, and no tool section anywhere. CI's validate stage runs
-`ruff check` and `pytest`, nothing else. An ad-hoc `mypy` run is possible and leaves a gitignored
-`controller/.mypy_cache/` behind, but nothing pins its version, settings or ignore list — its output
-is a private signal to whoever ran it, never a gate, and a session is not expected to make it clean.
+`ruff check`, `ruff format --check` and `pytest`, nothing else. An ad-hoc `mypy` run is possible and
+leaves a gitignored `controller/.mypy_cache/` behind, but nothing pins its version, settings or
+ignore list — its output is a private signal to whoever ran it, never a gate, and a session is not
+expected to make it clean.
 
 Annotations are therefore exhaustive **by convention**, held up by review rather than by a checker,
 which is why the rules below are obligations rather than things the tooling will catch.

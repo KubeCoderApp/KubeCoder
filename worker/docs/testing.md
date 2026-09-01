@@ -32,8 +32,8 @@ full module, so there is no reason to run the plain form.
 Prefer extending these factories over hand-constructing config inline. Pass real `t.TempDir()`
 directories whenever a test touches the filesystem, and **assume no host path exists beyond the one
 `t.TempDir()` hands back**: a fixture that defaulted its working directory to `/work` passed in the
-sandbox, where the checkout makes that path real, and failed on CI's plain `golang:1.26-bookworm`
-agent, where nothing does. Two fixed paths need explicit redirection:
+sandbox, where the checkout makes that path real, and failed on the CI agent, whose workspace is its
+own and where nothing does. Two fixed paths need explicit redirection:
 
 - the **private state dir**, via `UseStateDir(t, dir)` (or `SeedRegistry`, which calls it), so a test
   never touches the real `/var/lib/kubecoder-worker`;
@@ -220,8 +220,9 @@ fence expects.
 
 Fake only what we do not control
 ([real-implementation-testing.md](../../docs/conventions/real-implementation-testing.md)). Both test
-homes carry what that demands: CI's Go stage installs tmux at the top of the worker stage and derives
-git from `buildpack-deps`, and the home the sandbox suite runs in must have both present. Only tmux
+homes carry what that demands, and they are the **same image**: CI's Go stage runs the container the
+local `go` toolchain sidecar runs, so tmux and git are present in both and the suite drives one tmux
+version rather than two ([ci-gates.md](../../docs/operations/ci-gates.md)). Only tmux
 is guarded: a missing tmux fails the run rather than skipping it (`internal/tmuxtest`), while the
 real-git tests skip themselves when the binary is absent (`internal/cwds`), so a home without git
 goes green having covered less. Where a fake of a controlled tool survives — the

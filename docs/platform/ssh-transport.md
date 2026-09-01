@@ -25,8 +25,8 @@ The switch is surfaced on the wire as `capabilities.sshd.enabled` for [samba's
 reason](samba-work-share.md), but the block does not stop there: `state` and `url` ride beside it,
 worker-derived and gated on worker-status-cache presence, so a consumer can tell "composed" from
 "up" without its own reachability gate. `url` is present exactly while the transport is running,
-which is what the bot's **Open** button and its `SSH:` body line both key on
-([env-card.md](../../bot/docs/ux/env-card.md)).
+which is what the bot's **Open** button keys on
+([button-rows.md](../../bot/docs/ux/button-rows.md)).
 
 ## Port 22 on the env's own Service
 

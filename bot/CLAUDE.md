@@ -58,6 +58,7 @@ one; the bot only ever reaches the controller over HTTP.
 
 ```bash
 uv run ruff check .   # must be clean before committing
+uv run ruff format --check .   # layout — `ruff format .` fixes
 uv run pytest bot     # this app's tests
 uv run pytest         # the full workspace suite
 ```
