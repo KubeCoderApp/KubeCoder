@@ -80,9 +80,11 @@ def test_a_gone_frame_renders_the_deleted_line_from_the_seed(controller) -> None
         d.state.track_message("e-1", CHAT_ID, 55)
         await _consume(d, FakeStream(gone_frame_lines("e-1")))
         edits = d.rec.of("editMessageText")
-        assert [p["message_id"] for p in edits] == [55]
-        assert "Deleted" in edits[0]["text"]
-        assert "My Env" in edits[0]["text"]
+        # The connect's own seed re-renders the tracked card first (190/R4); the frame's deleted
+        # line is what lands on it last.
+        assert {p["message_id"] for p in edits} == {55}
+        assert "Deleted" in edits[-1]["text"]
+        assert "My Env" in edits[-1]["text"]
 
     drive(controller, body)
 

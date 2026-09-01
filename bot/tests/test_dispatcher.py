@@ -2579,6 +2579,132 @@ def test_event_during_the_render_that_claims_the_list_still_refreshes_it(control
     drive(_FleetController(fleets, yields=10), body)
 
 
+# --- slice 190 R4: a reconnect's reseed reaches the screen -------------------------------
+
+# Every test here reseeds through the production entry point (``Driver.seed`` → ``events.seed``),
+# which is what the subscription runs on EVERY connect — so the second call in a test is a
+# reconnect, and the changes it adopts are exactly the ones whose frames no subscriber was there
+# to read.
+
+
+def test_a_reconnect_seed_re_renders_the_list_a_chat_is_showing(controller) -> None:  # V11
+    # The complaint: the seed replaced the held fleet correctly and rendered none of it, so the
+    # list kept its old count, its departed row and its stale status until an unrelated env
+    # produced a frame — on a quiet fleet, indefinitely.
+    async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.running), make_env("e-2"))
+        await d.message("/ls")
+        assert f"{_LIST_HEADER} (2)" in d.rec.last_text()
+
+        # the stream drops; e-2 is deleted and e-1 stops while the bot is away
+        await d.seed(make_env("e-1", status=EnvStatus.stopped))
+
+        last = _edits_on(d, SENT_MESSAGE_ID)[-1]  # no /ls, no frame for an unrelated env
+        assert f"{_LIST_HEADER} (1)" in last["text"]
+        rows = d.rec.buttons_of(last)
+        assert any("stopped" in b["text"] for b in rows)
+        assert cb(render.CB_ENV, "e-2") not in [b["callback_data"] for b in rows]
+
+    drive(controller, body)
+
+
+def test_a_reconnect_seed_releases_an_env_that_vanished_while_disconnected(controller) -> None:
+    # V12: the departure the env is owed is the one the stream renders — the deleted line on its
+    # card and its screens, then the tracking released. Without the release, ``_env_messages`` and
+    # the session screens keep the departed env forever: nothing else on this path clears them.
+    controller.by_id = {"e-2": make_env("e-2", name="Gone Env")}
+
+    async def body(d) -> None:
+        await d.seed(make_env("e-1"), make_env("e-2", name="Gone Env"))
+        await d.sessions_frame("e-2", [make_session("claude")])
+        await d.tap(cb(render.CB_ENV, "e-2"), message_id=80)  # e-2's card
+        await d.tap(cb(render.CB_SESSIONS, "e-2"), message_id=80)  # …now its Sessions screen
+
+        await d.seed(make_env("e-1"))
+
+        assert "Deleted" in _edits_on(d, 80)[-1]["text"]  # no chat left showing it as live
+        assert "Gone Env" in _edits_on(d, 80)[-1]["text"]  # labelled from the fleet still held
+        assert d.state.messages_for("e-2") == []
+        assert d.state.session_screens("e-2") == []
+        assert d.session_sets.sessions("e-2") == []
+
+    drive(controller, body)
+
+
+def test_a_reconnect_seed_re_renders_a_tracked_card_and_announces_nothing(controller) -> None:
+    # V13. The env moved while the bot was away: it came back up, restarted involuntarily and has
+    # a repo cleanup pending — every trigger the observed path fires on. The seed observes
+    # nothing, so the card takes the word it synthesizes from the status and neither standalone
+    # message goes out.
+    moved = restarted_env("e-1").model_copy(update={"cleanup_pending": True})
+
+    async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.stopped))
+        d.state.track_message("e-1", CHAT_ID, 55)
+
+        await d.seed(moved)
+
+        card = _edits_on(d, 55)[-1]["text"]
+        assert "Running" in card  # the synthesized status word…
+        assert "Ready" not in card  # …never the word an observed arrival would have earned
+        assert "Restarted" not in card
+        # nothing broadcast: no cleanup notice, no restart message
+        assert d.rec.of("sendMessage") == []
+
+    drive(controller, body)
+
+
+def test_a_reconnect_seed_leaves_a_session_screen_on_screen(controller) -> None:  # V13
+    # The card re-render goes through the same hold-off every frame does: the message showing a
+    # session screen is the view the operator is on, and replacing it under them is the hazard.
+    controller.by_id = {"e-1": make_env("e-1")}
+
+    async def body(d) -> None:
+        await d.seed(make_env("e-1"))
+        await d.sessions_frame("e-1", [make_session("claude")])
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        seen = len(_edits_on(d, 80))
+        broadcasts = list(d.rec.of("sendMessage"))
+
+        await d.seed(make_env("e-1", status=EnvStatus.stopped))
+
+        assert len(_edits_on(d, 80)) == seen  # the screen stands, and the card did not land there
+        assert d.rec.of("sendMessage") == broadcasts  # nor a second card broadcast instead
+
+    drive(controller, body)
+
+
+def test_the_first_connect_of_the_process_renders_nothing(controller) -> None:  # V14
+    # At lifespan start nothing is tracked and no chat is showing a list, so the seed that adopts
+    # the whole fleet must stay exactly as quiet as it always was — never broadcasting the fleet
+    # into every allow-listed chat.
+    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+
+    async def body(d) -> None:
+        await d.seed(ready_env("e-1"), make_env("e-2", status=EnvStatus.error))
+        assert d.rec.sends == []  # neither an edit nor a send, in either allow-listed chat
+
+    drive(controller, body, settings=settings)
+
+
+def test_a_quiet_reconnect_re_renders_anyway(controller) -> None:  # V14
+    # No diffing seed: a reconnect that adopts an UNCHANGED fleet re-issues the identical card and
+    # list edits, which Telegram answers "message is not modified" and ``send_or_edit`` swallows.
+    # That swallow is what pays for the unconditional re-render, and it is why nothing here has to
+    # compare the adopted fleet against the held one.
+    async def body(d) -> None:
+        await d.seed(make_env("e-1"))
+        d.state.track_message("e-1", CHAT_ID, 55)
+        d.state.track_list_message(CHAT_ID, 56)
+
+        await d.seed(make_env("e-1"))
+
+        assert [p["message_id"] for p in d.rec.of("editMessageText")] == [55, 56]
+
+    drive(controller, body)
+
+
 # --- R2: malformed agent.notification arrives degraded, not lost ------------------------
 
 

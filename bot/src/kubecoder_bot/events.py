@@ -22,6 +22,10 @@ every connect and advanced by every change the bot observes — says which word 
 which standalone messages fire. Nothing on the wire carries a display word, a name for a departed
 env or a name for a notification's env: the fleet the bot holds is where all three come from.
 
+The seed is the one entry point no frame drives, and on a reconnect it renders too: the changes it
+adopts happened while no subscriber was reading, so it converges the screen onto them — silently
+and by edit alone — rather than leaving the fleet before the drop on display.
+
 Every rendered change also re-renders the fleet-wide env list a chat is showing, from the fleet
 the bot holds, which is what makes that list live rather than a snapshot of the moment it was
 asked for.
@@ -84,14 +88,41 @@ class EventRenderer:
         self._fleet = FleetView()
 
     async def seed(self) -> None:
-        """Adopt the fleet as it stands, before any frame on this connection is read.
+        """Adopt the fleet as it stands, before any frame on this connection is read, and converge
+        what the bot is showing onto what was adopted.
 
         This is the baseline every later decision is taken against, and it is a *fetch*: the bot
         keeps no durable last-rendered store, so a restart — and every reconnect — re-reads the
         fleet rather than remembering it. The subscriber runs it on each connect, with the stream
         already open, and renders nothing until it has returned: announcing against an empty
-        baseline would call the whole fleet new."""
-        self._fleet.seed(await self.controller.list_environments())
+        baseline would call the whole fleet new.
+
+        The changes a reconnect adopts rode frames no subscriber was there to read, so adopting
+        them is not enough — every one of them has a screen owed to it. An env that vanished while
+        the bot was away takes the departure the stream would have delivered, through
+        :meth:`handle_gone` itself; every env the seed kept re-renders its tracked card; and every
+        chat's env list re-renders from the adopted fleet. Without that, a chat keeps a departed
+        env's row, a status that moved while the bot was away, and a tracked card for an env the
+        fleet no longer holds, until an unrelated env produces a frame.
+
+        All of it is silent and EDIT-ONLY, which is what keeps the seed's own silence
+        (:meth:`~kubecoder_bot.fleet.FleetView.seed`) intact: nothing here is observed, so no card
+        takes an arrival word and no path broadcasts. The process's first connect therefore renders
+        nothing at all — nothing is tracked and no chat is showing a list. The re-render is
+        unconditional rather than change-aware: Telegram answers an identical edit "message is not
+        modified", which :func:`~kubecoder_bot.messaging.send_or_edit` swallows."""
+        envs = await self.controller.list_environments()
+        # Departures BEFORE the fleet is replaced: the deleted line's label and repo are read from
+        # the env the bot still holds.
+        departed = {held.env_id for held in self._fleet.environments()} - {
+            env.env_id for env in envs
+        }
+        for env_id in departed:
+            await self.handle_gone(env_id)
+        self._fleet.seed(envs)
+        for env in envs:
+            await self._render_frame(env.env_id, render.env_detail(env), broadcast=False)
+        await self._refresh_env_list()
 
     async def handle_state(self, env: Environment) -> None:
         """Render one ``state`` frame: fold the projection into the fleet the bot holds, render the
