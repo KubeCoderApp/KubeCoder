@@ -87,7 +87,8 @@ behaviour is operator-owed, and what is settled is settled by a hand install, no
 renders and capacity stays pinned under the tree, and its collapsed state survives a restart; the
 status icons, the connecting spinner and the attached-environment badge read right, and the badge
 lands on the row of the environment the window is attached to; that row drops the attached
-transport's in-window arrow; a typed query in the create picker keeps the controller's ranking, so
+transport's in-window arrow (all the rule dropped when this was attested — slice 188 widened it to
+the transport's whole pair); a typed query in the create picker keeps the controller's ranking, so
 `alwaysShow` really bypasses the QuickPick filter; the in-window half of an open pair lands in this
 window and the new-window half in a new one; the session attach crosses the two extension hosts and
 attaches the tmux session; and HTTPS to `kubecoder.home` needs no certificate work.
@@ -95,7 +96,9 @@ attaches the tmux session; and HTTPS to `kubecoder.home` needs no certificate wo
 **Still unattested**: the twistie drawn on content alone and the muted session rows — the headless
 block and a stopped environment's lingering ones — which are host-rendering facts the harness cannot
 see; the tunnel start flow and its device-login prompt; that an install self-updates and prompts to
-reload; that the Windows Samba open reaches Explorer's *Enter network
+reload; that the attached row drops the **whole** pair for the transport this window is attached
+over — the rule [open-transports.md](open-transports.md) states, which slice 188 widened out of the
+arrow-only drop the 2026-08-30 pass saw; that the Windows Samba open reaches Explorer's *Enter network
 credentials* prompt against a share the machine has not authenticated to, and Linux — every
 platform branch has run on Windows only. The suite does reach both Samba branches on a Linux host
 — the platform read and the process launch both cross the harness — which settles which launcher
