@@ -163,10 +163,12 @@ ETC_CLAUDE_CODE_MOUNT_PATH = "/etc/claude-code"
 # unix socket / runtime path (VS Code IPC, a /tmp build artefact, an X/wayland socket) made in one
 # is reachable from the other — a tool sidecar shares the dev container's /tmp + /run/user/<uid>
 # namespace, differing only by which binaries the image ships. Plain emptyDirs (A5): every container
-# runs as uid ``storage.home_uid`` under ``fsGroup``, so no mode/chmod is needed, and no TMPDIR/
-# XDG_RUNTIME_DIR env var is set (mounts only). Service sidecars + init containers get neither. The
-# fixed names are disjoint from every other pod volume (worker/env-config/work/state/run-kubecoder/
-# etc-claude-code/home/home-*/svc-*/kubeconfig/shm-*).
+# runs as uid ``storage.home_uid`` under ``fsGroup``, and no TMPDIR/XDG_RUNTIME_DIR env var is set
+# (mounts only). ``emptyDir`` carries no mode field, so the shared /tmp's sticky bit comes from a
+# root init ``chmod`` instead (``_home_seed_init``); /run/user/<uid> keeps the kubelet's mode. No
+# service sidecar mounts either volume, and the only init container that mounts one is that same
+# moding init. The fixed names are disjoint from every other pod volume (worker/env-config/work/
+# state/run-kubecoder/etc-claude-code/home/home-*/svc-*/kubeconfig/shm-*).
 SHARED_TMP_VOLUME = "shared-tmp"
 RUN_USER_VOLUME = "run-user"
 
@@ -270,6 +272,8 @@ VSCODE_DATA_DIRNAME = ".vscode-cli-data"
 HOME_DOTFILES = (".bash_logout", ".bashrc", ".profile")
 # Where the home-seed init container sees the shared home (mounted aside, not over /home/<user>).
 _SHARED_HOME_STAGE = "/shared-home"
+# Where that same init sees the shared /tmp emptyDir — aside, so its own /tmp is not shadowed.
+_SHARED_TMP_STAGE = "/shared-tmp"
 
 # The init-container name the composer emits, factored so the reserved-name collision check
 # (a tool name must not shadow it) and the emitting code share one source.
@@ -1584,8 +1588,9 @@ class PodComposer:
         """The shared ``/tmp`` + ``/run/user/<home_uid>`` emptyDir mounts the dev container and each
         tool sidecar carry (D117/A5), so a runtime socket / scratch file made in one is reachable
         from the other. Mounts only — no ``TMPDIR``/``XDG_RUNTIME_DIR`` env var (env propagation
-        into a ``cexec`` session is the worker's mirror). Service sidecars + init containers get
-        neither."""
+        into a ``cexec`` session is the worker's mirror). No service sidecar gets either, and the
+        only init container that does is the home-seed init, which mounts the shared ``/tmp`` aside
+        to set its sticky bit."""
         uid = self._config.storage.home_uid
         return [
             {"name": SHARED_TMP_VOLUME, "mountPath": "/tmp"},
@@ -1638,7 +1643,8 @@ class PodComposer:
             {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "emptyDir": {}},
             # Shared per-pod /tmp + /run/user/<uid> scratch (D117/A5), mounted into the dev
             # container AND every tool sidecar (see _shared_runtime_mounts). Plain emptyDirs — no
-            # medium, sizeLimit, or mode (every container runs as uid home_uid under fsGroup).
+            # medium and no sizeLimit; ``emptyDir`` has no mode field either, so the shared /tmp's
+            # sticky bit comes from the home-seed init's chmod (_home_seed_init), not from here.
             {"name": SHARED_TMP_VOLUME, "emptyDir": {}},
             {"name": RUN_USER_VOLUME, "emptyDir": {}},
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
@@ -1762,8 +1768,8 @@ class PodComposer:
         ]
 
     def _home_seed_init(self, profile: ProfileConfig) -> dict[str, Any]:
-        """Seed the three shell dotfiles from the **image's** home into the shared home, once
-        (D116).
+        """Seed the three shell dotfiles from the **image's** home into the shared home once
+        (D116), and set the sticky bit on the shared ``/tmp``.
 
         Runs the dev image but does **not** mount the shared home over ``/home/<user>`` — it is
         mounted aside at ``/shared-home`` — so the image's originals aren't shadowed. Copies each of
@@ -1771,13 +1777,22 @@ class PodComposer:
         does not already have that file**, so a user-edited dotfile is never clobbered (the old
         ``cp -a`` overwrote every start; that is what makes slice 052's prompt snippet durable). No
         overlay-copy step: no home overlay is image-seeded — the per-pod ``HOME_OVERLAY_DIRS``
-        emptyDirs start empty by design and ``.local`` arrives as an ImageVolume. Runs as root so
-        ``cp -a`` can preserve times/ownership onto the shared-home mountpoint; the copied files
-        keep the image's ownership (uid 1000)."""
+        emptyDirs start empty by design and ``.local`` arrives as an ImageVolume.
+
+        The shared ``/tmp`` emptyDir is mounted aside at ``/shared-tmp`` for the ``chmod a+t``:
+        Claude Code refuses to bind its uds-messaging socket directory under a world-writable
+        parent that lacks the sticky bit. ``a+t`` adds that one bit and leaves the rest of the mode
+        alone, so ``fsGroup``'s setgid survives (2777 -> 3777). ``emptyDir`` has no mode field and
+        the env uid cannot chmod the root-owned mount root, so a root init container is the only
+        place this can be done.
+
+        Runs as root so ``cp -a`` can preserve times/ownership onto the shared-home mountpoint; the
+        copied files keep the image's ownership (uid 1000)."""
         home = self._config.storage.home_path
         dotfiles = " ".join(HOME_DOTFILES)
         script = (
             "set -eu\n"
+            f'chmod a+t "{_SHARED_TMP_STAGE}"\n'
             f"for f in {dotfiles}; do\n"
             f'  if [ -f "{home}/$f" ] && [ ! -f "{_SHARED_HOME_STAGE}/$f" ]; then\n'
             f'    cp -a "{home}/$f" "{_SHARED_HOME_STAGE}/$f"\n'
@@ -1795,7 +1810,10 @@ class PodComposer:
             # image's ownership (uid 1000), so the main container still owns them.
             "securityContext": {"runAsUser": 0},
             "command": ["sh", "-c", script],
-            "volumeMounts": [{"name": HOME_VOLUME_NAME, "mountPath": _SHARED_HOME_STAGE}],
+            "volumeMounts": [
+                {"name": HOME_VOLUME_NAME, "mountPath": _SHARED_HOME_STAGE},
+                {"name": SHARED_TMP_VOLUME, "mountPath": _SHARED_TMP_STAGE},
+            ],
         }
 
     def _service_sidecar(self, name: str) -> dict[str, Any]:

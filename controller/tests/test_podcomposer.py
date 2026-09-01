@@ -26,6 +26,7 @@ from kubecoder_controller.podcomposer import (
     CATALOG_UNAVAILABLE_TITLE,
     CONTROL_PORT,
     EXEC_DAEMON_BINARY,
+    HOME_SEED_NAME,
     IMAGE_BUILDER_CONTAINER_NAME,
     IMAGE_BUILDER_SOCKET_ENV_VAR,
     REQUIRED_CATALOG_KEYS,
@@ -623,7 +624,7 @@ def test_home_seed_is_three_dotfiles_seed_once_if_absent() -> None:
     # TS-POD-15 (F7, CT-08): the home-seed init collapses to a 3-file seed-once-if-absent dotfile
     # copy. It seeds exactly .bash_logout/.bashrc/.profile, each guarded by '[ ! -f /shared-home/$f
     # ]' (copy-only-if-absent, never clobber a user edit), drops .npmrc, runs no overlay-copy loop,
-    # and mounts only home->/shared-home (no _SEED_STAGE mounts). .npm-global is never seeded — it
+    # and mounts home->/shared-home aside (no _SEED_STAGE mounts). .npm-global is never seeded — it
     # left the system list entirely (slice 116).
     pod = _compose().pod
     seed = {c["name"]: c for c in pod["spec"]["initContainers"]}["home-seed"]
@@ -642,13 +643,41 @@ def test_home_seed_is_three_dotfiles_seed_once_if_absent() -> None:
     assert "/seed/" not in script
     assert ".cache" not in script and ".local" not in script
     seed_mounts = {m["name"]: m["mountPath"] for m in seed["volumeMounts"]}
-    # the shared home is mounted ASIDE (not over /home/ubuntu) so the image originals show
-    assert seed_mounts == {"home": "/shared-home"}
+    # the shared home is mounted ASIDE (not over /home/ubuntu) so the image originals show; the
+    # shared /tmp rides along for the sticky-bit chmod (asserted in its own test below)
+    assert seed_mounts == {"home": "/shared-home", SHARED_TMP_VOLUME: "/shared-tmp"}
     # no overlay (_SEED_STAGE) seed mounts survive
     assert "home-npm-global" not in seed_mounts
     assert "home-local" not in seed_mounts
     # it must NOT mount the shared home over /home/ubuntu, or the image's home is shadowed
     assert "/home/ubuntu" not in set(seed_mounts.values())
+
+
+def test_home_seed_sets_the_sticky_bit_on_shared_tmp() -> None:
+    # Slice 191 (R1): the shared /tmp emptyDir gets the sticky bit from the pod's ONE existing root
+    # init — no container is added to the pod. The chmod is `a+t`, which adds that bit and leaves
+    # the rest of the mode alone, so fsGroup's setgid survives (2777 -> 3777); a literal `1777`
+    # would drop it. The volume is mounted ASIDE at /shared-tmp, so the init's own /tmp is not
+    # shadowed, and the chmod targets that staging path.
+    seed = _sidecar(_compose(), "home-seed")
+    assert seed["securityContext"]["runAsUser"] == 0  # only root can chmod the mount root
+    script = seed["command"][-1]
+    assert 'chmod a+t "/shared-tmp"' in script
+    assert "1777" not in script and "chmod 0" not in script
+    seed_mounts = _mounts_map(seed)
+    assert seed_mounts[SHARED_TMP_VOLUME] == "/shared-tmp"
+    # /run/user keeps today's mode: this init neither mounts nor chmods it (slice 191 ruling)
+    assert RUN_USER_VOLUME not in seed_mounts
+    assert "/run/user" not in script
+
+
+def test_home_seed_stays_the_only_init_the_composer_adds() -> None:
+    # Slice 191 (R1): the sticky bit costs no extra init container and does not rename the one that
+    # sets it — the reserved name a manifest tool must not shadow is still exactly `home-seed`.
+    init_names = [c["name"] for c in _compose().pod["spec"]["initContainers"]]
+    assert set(init_names) == {"minio", "postgres", "home-seed"}
+    assert init_names[-1] == "home-seed"
+    assert HOME_SEED_NAME == "home-seed"
 
 
 def test_dev_container_env_and_mounts() -> None:
@@ -2074,15 +2103,26 @@ def test_shared_runtime_mounts_on_dev_and_every_tool_sidecar() -> None:
         assert mounts[RUN_USER_VOLUME] == "/run/user/1000"
 
 
-def test_shared_runtime_not_on_service_or_init_containers() -> None:
-    # TS-03-03: the service sidecars (minio/postgres) and the home-seed init do NOT mount /tmp or
-    # /run/user — the share is scoped to the dev container + tool sidecars only.
+def test_shared_runtime_scope_is_dev_and_tools_plus_the_moding_init() -> None:
+    # TS-03-03, narrowed by slice 191 (R1): the share is scoped to the dev container + tool
+    # sidecars, with ONE exception — the home-seed init mounts shared-tmp, and nothing but
+    # shared-tmp, because setting the sticky bit requires the volume in a root container. Service
+    # sidecars still get neither volume, and nobody outside this set gets either. Asserted as an
+    # exact per-container intersection rather than a skip-list, so a second name silently joining
+    # the exception fails here.
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
+    seen = set()
     for init in pod["spec"]["initContainers"]:
         if init["name"] == "esp-idf":
             continue  # the tool sidecar DOES get them (asserted elsewhere)
         names = {m["name"] for m in init.get("volumeMounts", [])}
-        assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS), init["name"]
+        seen.add(init["name"])
+        expected = {SHARED_TMP_VOLUME} if init["name"] == HOME_SEED_NAME else set()
+        assert names & _SHARED_RUNTIME_MOUNTS == expected, init["name"]
+    assert seen == {"minio", "postgres", HOME_SEED_NAME}  # not vacuous
+    for container in pod["spec"]["containers"][1:]:
+        names = {m["name"] for m in container.get("volumeMounts", [])}
+        assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS), container["name"]
 
 
 def test_no_tmpdir_or_xdg_runtime_env_vars_set() -> None:
@@ -2350,8 +2390,9 @@ def test_only_daemon_bearing_containers_are_on_the_activation_channel() -> None:
 
 def test_parity_scope_excludes_service_init_and_worker() -> None:
     # TS-07-01: with services + an inline tool + a toolchain, none of the service sidecars / the
-    # home-seed init gains the parity stack (no home overlays, no HOME, no /tmp or /run/user, no
-    # .local, no /dev/shm); the worker ImageVolume + home-seed stay byte-unchanged.
+    # home-seed init gains the parity stack (no home overlays, no HOME, no /run/user, no parity
+    # /tmp, no .local, no /dev/shm); the worker ImageVolume stays byte-unchanged. The home-seed
+    # init's aside mount of shared-tmp at /shared-tmp (slice 191) is not a parity mount.
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
     )
@@ -2361,11 +2402,14 @@ def test_parity_scope_excludes_service_init_and_worker() -> None:
             continue
         names = {m["name"] for m in init.get("volumeMounts", [])}
         # no parity mounts leaked into a service / home-seed container. (home-seed legitimately
-        # mounts the `home` base volume aside at /shared-home — pre-055, not a parity mount — so the
-        # `home` base itself is not asserted absent; the parity home OVERLAYS and shared-runtime
-        # mounts are.)
+        # mounts the `home` base volume aside at /shared-home — pre-055, not a parity mount — and
+        # since slice 191 the shared-tmp volume aside at /shared-tmp for its sticky-bit chmod; both
+        # are asides, not parity mounts, so neither is asserted absent for it. The parity home
+        # OVERLAYS and /run/user are, for every one of these containers.)
         assert not any(n.startswith("home-") for n in names), init["name"]
-        assert names.isdisjoint({SHARED_TMP_VOLUME, RUN_USER_VOLUME}), init["name"]
+        assert RUN_USER_VOLUME not in names, init["name"]
+        if init["name"] != HOME_SEED_NAME:
+            assert SHARED_TMP_VOLUME not in names, init["name"]
         assert not any(n.startswith("shm-") for n in names), init["name"]
         env_names = {e["name"] for e in init.get("env", [])}
         assert "HOME" not in env_names, init["name"]
