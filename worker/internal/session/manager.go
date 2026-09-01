@@ -520,9 +520,43 @@ func (m *Manager) openReaperGate() {
 	m.gateOnce.Do(func() { close(m.restoreGate) })
 }
 
-// restoreAll is RestoreAll's body under the manager lock; RestoreAll gates the reaper on its nil
-// return (so the gate opens strictly on restore SUCCESS, never mid-restore).
+// restoreAll is RestoreAll's body; RestoreAll gates the reaper on its nil return (so the gate opens
+// strictly on restore SUCCESS, never mid-restore).
+//
+// It takes m.mu ONE ROW AT A TIME rather than across the whole loop, so a Manager.List caller waits
+// on the launches around it rather than on the session count: the row holding the lock, plus at most
+// one more, because Go's mutex lets the loop's next iteration barge past a waiter that has not yet
+// lost a round and hands the lock off directly only on the round after — which is why
+// TestListAnswersWhileTheRestoreIsStillRunning asserts the list answers before the LAST row rather
+// than after the first. Two resume-fallback rows at ~6 s each is the worst case, still inside the
+// controller's 15 s worker read timeout; a hold across the whole loop blows that budget at roughly
+// six rows, and a timed-out pull is indistinguishable to the controller from an unreachable worker.
+//
+// Nothing depends on the restore being atomic: the reaper gate is opened by RestoreAll on its nil
+// return rather than by the lock, the name authority allocates over the durable registry file (whose
+// rows are all present throughout), and restoreOne's skip-if-alive plus reapDead's in-lock re-checks
+// were built for interleaving. A /status landing mid-restore reports a not-yet-restored row as
+// stopped, derived from tmux liveness like every other row, and each restored row's write pokes the
+// controller to re-read.
 func (m *Manager) restoreAll() error {
+	names, nudges, err := m.beginRestore()
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := m.restoreRow(name, nudges[name]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// beginRestore opens the restore under ONE acquisition of m.mu: it captures every row's
+// restore-nudge verdict by name (which must happen before the first relaunch, see
+// captureRestoreNudges) and returns the names to restore in registry order. The EMPTY-registry
+// branch is done entirely here, under the lock it already holds, and returns no names: it either
+// seeds the single default session or seeds nothing at all. Caller must NOT hold the mutex.
+func (m *Manager) beginRestore() ([]string, map[string]bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -533,61 +567,84 @@ func (m *Manager) restoreAll() error {
 		// default is false).
 		if !(m.cfg.Env.ClaudeCode != nil && m.cfg.Env.ClaudeCode.AutoStart) {
 			slog.Info("empty registry; default-session autostart disabled, seeding nothing", "mode", "empty-registry")
-			return nil
+			return nil, nil, nil
 		}
 		slog.Info("restoring sessions", "count", 1, "mode", "empty-registry")
 		// Seed the boot session with the resolved DEFAULT absolute cwd (/work/<env.cwd>) so a
 		// default-seeded row records its absolute path and matches the TUI's absolute pwd in that
-		// directory (RE-03).
-		_, err := m.restoreOne(&state, m.freshEntry(TmuxSession, m.resolveCwd("")))
-		return err
+		// directory (RE-03). A fresh seed has no transcript to carry on from, so no nudge.
+		_, err := m.restoreOne(&state, m.freshEntry(TmuxSession, m.resolveCwd("")), false)
+		return nil, nil, err
 	}
 
 	slog.Info("restoring sessions", "count", len(state.Sessions))
-	m.captureCrashWasWorking(&state)
-	for i := range state.Sessions {
-		if _, err := m.restoreOne(&state, state.Sessions[i]); err != nil {
-			return err
-		}
+	names := make([]string, 0, len(state.Sessions))
+	for _, s := range state.Sessions {
+		names = append(names, s.Name)
 	}
-	return nil
+	return names, m.captureRestoreNudges(state), nil
 }
 
-// captureCrashWasWorking records, for every row still persisted RUNNING, whether Claude Code's own
-// status file says the session was still working when the pod went down. Those rows are exactly the
-// crash path — SIGKILL / OOM / node loss, where no SIGTERM flip ran; a was-running row already
-// carries the flip's authoritative verdict (taken while `claude` was alive and its file current) and
-// is deliberately left alone.
+// restoreRow restores the named row under its OWN acquisition of m.mu, re-reading the registry
+// INSIDE that lock so every iteration is a whole read-modify-write cycle (registry-and-tmux.md): an
+// operation that landed in the gap between two iterations is carried forward instead of being
+// clobbered by a snapshot read before it, and a row a mid-boot Stop removed is skipped instead of
+// being resurrected. nudge is the verdict captured before the first relaunch, handed over by name.
+// Caller must NOT hold the mutex.
+func (m *Manager) restoreRow(name string, nudge bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	idx := findIndex(state, name)
+	if idx < 0 {
+		slog.Info("session no longer tracked; skipping restore", "name", name)
+		return nil
+	}
+	_, err := m.restoreOne(&state, state.Sessions[idx], nudge)
+	return err
+}
+
+// captureRestoreNudges records every row's restore-nudge verdict BY NAME, from the two capture
+// points: a row still persisted RUNNING is the crash path — SIGKILL / OOM / node loss, where no
+// SIGTERM flip ran — so its verdict is inferred here from Claude Code's own status file, while a
+// was-running row already carries the flip's authoritative verdict (taken while `claude` was alive
+// and its file current) and is read back rather than re-inferred.
 //
 // It must run BEFORE the first session is relaunched: every `claude` start sweeps the status
 // directory, so restoring the first row would destroy the evidence for every row behind it in the
-// loop. That is why it takes one snapshot here rather than reading per row. Caller must hold the
-// mutex.
-func (m *Manager) captureCrashWasWorking(state *contracts.RuntimeState) {
+// loop. That is why it takes one snapshot here rather than reading per row. The verdicts travel by
+// NAME rather than stamped on a snapshot the loop threads through, because each row is re-read fresh
+// under its own lock — a stamped snapshot would be exactly the stale write that re-read exists to
+// avoid. Caller must hold the mutex.
+func (m *Manager) captureRestoreNudges(state contracts.RuntimeState) map[string]bool {
 	activity := readClaudeActivity(m.cfg.Home)
-	for i := range state.Sessions {
-		if state.Sessions[i].Status != contracts.SessionRegistryStatusRunning {
+	nudges := make(map[string]bool, len(state.Sessions))
+	for _, s := range state.Sessions {
+		if s.Status == contracts.SessionRegistryStatusRunning {
+			nudges[s.Name] = activity.wasWorking(s.Name, s.SessionId)
 			continue
 		}
-		working := activity.wasWorking(state.Sessions[i].Name, state.Sessions[i].SessionId)
-		state.Sessions[i].WasWorking = &working
+		nudges[s.Name] = s.WasWorking != nil && *s.WasWorking
 	}
+	return nudges
 }
 
 // restoreOne restores a single entry into state (skip-if-alive, resume->fresh-fallback keeping
 // the slot, force running, fold any waiting hook report), persisting after each so a crash
 // mid-restore leaves a consistent file. Caller must hold the mutex.
 //
-// It is also where the was-working evidence is CONSUMED: a row that says its session was still
-// working when the pod went down is resumed with the nudge, and the row this restore persists no
+// It is also where the was-working evidence is CONSUMED: a verdict that says the session was still
+// working when the pod went down resumes it with the nudge, and the row this restore persists no
 // longer claims it. Nothing records that a nudge was delivered — the next shutdown or boot recomputes
 // the evidence from scratch, so a session cut off a second time is nudged again. The clear is
 // owed on every path, the skip-if-alive one (which launches nothing) included.
-func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.SessionEntry) (contracts.SessionEntry, error) {
+func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.SessionEntry, wasWorking bool) (contracts.SessionEntry, error) {
 	name := entry.Name
-	// The verdict is whatever the capture points stamped BEFORE this loop ran; never re-read the
-	// status directory here — the first relaunch sweeps it.
-	nudge := entry.SessionId != "" && entry.WasWorking != nil && *entry.WasWorking
+	// The verdict is the one captured BEFORE the first relaunch and handed over by name; never
+	// re-read the status directory here — the first relaunch sweeps it. The row's own claim is
+	// dropped whatever the verdict was.
+	nudge := entry.SessionId != "" && wasWorking
 	entry.WasWorking = nil
 
 	if m.launcher.TmuxAlive(name) {
