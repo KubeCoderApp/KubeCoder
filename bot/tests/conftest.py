@@ -422,8 +422,8 @@ def make_env(
     samba_enabled: bool = True,
     # The env's ssh transport (slice 170). Defaults to the shape a deployment without the
     # transport projects — `enabled=False`, `disabled`, no url — so an existing render test means
-    # what it always did; a test that wants the Open button and the plain-ssh line passes the
-    # surfaced `ssh/open` url, which the controller projects only while the in-pod sshd is up.
+    # what it always did; a test that wants the Open button passes the surfaced `ssh/open` url,
+    # which the controller projects only while the in-pod sshd is up.
     sshd_enabled: bool = False,
     sshd_state: str = "disabled",
     sshd_url: str | None = None,
