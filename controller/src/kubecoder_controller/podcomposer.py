@@ -166,9 +166,10 @@ ETC_CLAUDE_CODE_MOUNT_PATH = "/etc/claude-code"
 # runs as uid ``storage.home_uid`` under ``fsGroup``, and no TMPDIR/XDG_RUNTIME_DIR env var is set
 # (mounts only). ``emptyDir`` carries no mode field, so the shared /tmp's sticky bit comes from a
 # root init ``chmod`` instead (``_home_seed_init``); /run/user/<uid> keeps the kubelet's mode. No
-# service sidecar mounts either volume, and the only init container that mounts one is that same
-# moding init. The fixed names are disjoint from every other pod volume (worker/env-config/work/
-# state/run-kubecoder/etc-claude-code/home/home-*/svc-*/kubeconfig/shm-*).
+# service sidecar mounts either volume, and past the tool sidecars above (native sidecars, so
+# ``initContainers`` entries themselves) the only init container that mounts one is that same moding
+# init — shared /tmp alone. The fixed names are disjoint from every other pod volume (worker/
+# env-config/work/state/run-kubecoder/etc-claude-code/home/home-*/svc-*/kubeconfig/shm-*).
 SHARED_TMP_VOLUME = "shared-tmp"
 RUN_USER_VOLUME = "run-user"
 
@@ -1588,9 +1589,10 @@ class PodComposer:
         """The shared ``/tmp`` + ``/run/user/<home_uid>`` emptyDir mounts the dev container and each
         tool sidecar carry (D117/A5), so a runtime socket / scratch file made in one is reachable
         from the other. Mounts only — no ``TMPDIR``/``XDG_RUNTIME_DIR`` env var (env propagation
-        into a ``cexec`` session is the worker's mirror). No service sidecar gets either, and the
-        only init container that does is the home-seed init, which mounts the shared ``/tmp`` aside
-        to set its sticky bit."""
+        into a ``cexec`` session is the worker's mirror). No service sidecar gets either, and past
+        those tool sidecars — ``initContainers`` entries themselves — the only init container to
+        get one is the home-seed init, which mounts the shared ``/tmp`` aside to set its sticky
+        bit."""
         uid = self._config.storage.home_uid
         return [
             {"name": SHARED_TMP_VOLUME, "mountPath": "/tmp"},

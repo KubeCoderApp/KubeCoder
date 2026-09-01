@@ -436,9 +436,9 @@ func TestHookScriptReportsWithSessionName(t *testing.T) {
 // beside the reporter — and the managed settings end up claiming EXACTLY three hook events:
 // SessionStart on the reporter, UserPromptSubmit + Stop on the turn-boundary script. This is what
 // makes a title / lastActivityAt move reach the worker within one turn boundary instead of waiting
-// for a consumer to ask. The events are spelled out here rather than read off turnBoundaryHooks: the choice of event is
-// what this phase decides, and a test that ranges over the production slice passes just as green with
-// the per-tool events that would poke many times per turn.
+// for a consumer to ask. The events are spelled out here rather than read off turnBoundaryHooks:
+// the choice of event is what this phase decides, and a test that ranges over the production slice
+// passes just as green with the per-tool events that would poke many times per turn.
 func TestRenderInstallsTurnBoundaryHook(t *testing.T) {
 	home := t.TempDir()
 	managedDir := t.TempDir()

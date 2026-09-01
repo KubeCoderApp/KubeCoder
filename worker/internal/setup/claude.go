@@ -44,9 +44,9 @@ func mergeMCPServer(data map[string]any) {
 // so Claude's SessionStart is never blocked. It is also a no-op (exit 0 before reading stdin) when
 // $KUBECODER_SESSION_NAME is unset or empty: the hook is registered for every Claude run in the dev
 // container, so a run the worker did not launch — an operator's own terminal session — inherits it
-// without a session name and has nothing to report. curl carries NO tight per-attempt --max-time — the
-// handler can block on the manager mutex for up to the ~3s survival window during a launch, so a
-// sub-3s timeout would abort mid-block and pile up redundant handler goroutines; only the TOTAL
+// without a session name and has nothing to report. curl carries NO tight per-attempt --max-time —
+// the handler can block on the manager mutex for up to the ~3s survival window during a launch, so
+// a sub-3s timeout would abort mid-block and pile up redundant handler goroutines; only the TOTAL
 // retry is bounded. This script is reproduced byte-for-byte (D-C).
 func hookScript(reportURL string) string {
 	return fmt.Sprintf(`#!/bin/sh
@@ -93,10 +93,10 @@ var turnBoundaryHooks = []string{"UserPromptSubmit", "Stop"}
 // nothing it needs.
 //
 // It shares the SessionStart hook's discipline: a no-op (exit 0) when $KUBECODER_SESSION_NAME is
-// unset or empty — every Claude run in the dev container inherits the managed hooks, so an operator's
-// own `claude` runs it without a session name and has nothing to signal — and best-effort with the
-// same bounded ~5s retry, exiting 0 on exhaustion so a turn is never blocked. The script is pinned byte-for-byte by
-// testdata/signal_activity.sh.golden.
+// unset or empty — every Claude run in the dev container inherits the managed hooks, so an
+// operator's own `claude` runs it without a session name and has nothing to signal — and
+// best-effort with the same bounded ~5s retry, exiting 0 on exhaustion so a turn is never blocked.
+// The script is pinned byte-for-byte by testdata/signal_activity.sh.golden.
 func activityHookScript(activityURL string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -153,10 +153,9 @@ func writeManagedSettings(path, hookPath, activityPath string) error {
 // (workerScripts) that earlier workers wrote here. The shared home outlives the pod and carries
 // them in every environment, so leaving them would double-fire every hook beside the managed copy.
 // It routes through the shared UNLOCKED atomicWriteJSON primitive at 0644 and keeps a PERMISSIVE
-// read: settings.json is
-// worker-owned idempotent content and, unlike ~/.claude.json, Claude Code holds NO lock on it (D138
-// scope — the interop lock is ~/.claude.json-only), so a parse error simply regenerates from scratch
-// and the write never acquires the Claude lock.
+// read: settings.json is worker-owned idempotent content and, unlike ~/.claude.json, Claude Code
+// holds NO lock on it (D138 scope — the interop lock is ~/.claude.json-only), so a parse error
+// simply regenerates from scratch and the write never acquires the Claude lock.
 func writeClaudeSettings(settingsPath string, workerScripts ...string) error {
 	data := map[string]any{}
 	if b, err := os.ReadFile(settingsPath); err == nil {
@@ -294,8 +293,8 @@ func SeedProjectTrust(cfg *config.Config, cwd string) {
 // RenderAndInstallClaude seeds the launcher config (best-effort — D138), renders the per-env preamble
 // to the container-local Managed-memory path /etc/claude-code/CLAUDE.md (D137), writes both hook
 // scripts (0755) under ~/.claude — the SessionStart reporter and the turn-boundary signaller —
-// registers all three hooks in the container-local managed settings beside that preamble, and merges
-// ~/.claude/settings.json. The seed is best-effort and never gates readiness; the
+// registers all three hooks in the container-local managed settings beside that preamble, and
+// merges ~/.claude/settings.json. The seed is best-effort and never gates readiness; the
 // render/hook/settings writes still gate /readyz (worker-owned pod-local writes).
 func RenderAndInstallClaude(cfg *config.Config) error {
 	SeedLauncherConfig(cfg)
