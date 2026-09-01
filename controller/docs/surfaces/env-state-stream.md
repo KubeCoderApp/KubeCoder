@@ -21,7 +21,9 @@ controller's single answer to "did this env change?", and is handed **every** pr
 reconciler derives. `baseline()` publishes too: that pass is what gives a subscriber attached before
 the watch's first sync its snapshot. Both branches that find an env gone — `reconcile`'s vanished
 projection and the delete path's `forget` — make the hub forget it, so nothing can serve a departed
-env's last state to a later connect.
+env's last state to a later connect. A projection that vanished because the record could not be
+*read* is not one of them: that arm confirms the record is off the share before it forgets anything
+([change-reconciler.md](change-reconciler.md)).
 
 A poller, a timer or a diff of the hub's own over the store would be a **second** answer to that
 question, which is the thing the chokepoint exists to prevent. What the hub does keep is its own

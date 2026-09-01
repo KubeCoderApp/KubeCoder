@@ -77,6 +77,13 @@ approval of the same id find the request no longer pending rather than race to m
 credential is held for the asking machine and never returned to the answering client, so nothing the
 approve route returns or logs could carry a credential into Telegram.
 
+**A mint the store refuses leaves the request pending, not spent.** `issue` raises under that same
+lock and before `state` is set, so an [unreadable store](client-credentials.md) answers the approve
+`409` with the request still parked and still answerable — a retry, a denial and the poll's `pending`
+all continue to apply to it. No retry mints before the restart that refusal names, and a restart
+drops the pending set with the rest of this in-memory registry, so the asking machine enrols again
+once the file is readable.
+
 `collect()` — the poll — answers one of four states, and an enrolling client is expected to tell all
 four apart so that a denial, an expiry and a lost poll each have their own recovery. The read that
 answers `approved` returns the credential and **burns** the request in the same breath, so every later read

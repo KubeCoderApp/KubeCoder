@@ -36,7 +36,11 @@ What the pass then does is **the marker's call**, and the two branches are oppos
 **Marker present** ⇒ the controller observed this env's pod alive under the op it is *still* under,
 the pod is gone now, and the live detector never saw it go. That is the departure the detector
 structurally cannot see — a pod that vanished while the controller was down, for which no `DELETED`
-is ever delivered and whose startup warm-up fires no change hook, baselining instead. (A departure
+is ever delivered. The boot does drive the change hook for such an env, off the synthetic `ADDED`
+re-delivering a port-ful one's surviving Service, but the detector takes no verdict off that burst at
+all ([departure.md](departure.md), gate 0) — which is what leaves this pass the sole decider on boot,
+and is why the lifespan arms the detector only once this pass has returned
+([startup-and-daemons.md](../architecture/startup-and-daemons.md)). (A departure
 missed through a *stream gap* is not in that class: the reconnect replay drives every durably-known
 env and not only the cached ones, so a port-less env — no Service, absent from `LiveCache.env_ids()`
 — is revisited there too, [watch.md](../state/watch.md).)

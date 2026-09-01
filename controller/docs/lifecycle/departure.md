@@ -31,6 +31,25 @@ detector cannot tell a pod that went away from one that never existed, and says 
 guess. (Where that same absence reaches the stuck-env pass, its text asserts no cause for the same
 reason.) The gates, cheapest and most decisive first:
 
+0. **the boot window (D236)** — until the lifespan arms this detector it takes **no** verdict of either
+   kind, ahead of the cache read and of any confirming read. The watch's per-kind stream opens as a
+   `list → watch` carrying no `resourceVersion`, so a boot re-delivers every surviving pod and
+   Service as a synthetic `ADDED` ([watch.md](../state/watch.md)) — a *"here is what exists"*
+   signal, not a report that anything left. Deciding off it races the boot
+   [stuck-env pass](stuck-env.md), whose stuck predicate *is* gate 2, and whichever lands first
+   wins: a departure recorded on the burst latches an error, and the latch makes that pass decline
+   the bring-back for good. `close_boot_window()` is called from one place, the lifespan, on the
+   line after that pass **returns**
+   ([startup-and-daemons.md](../architecture/startup-and-daemons.md)) — never before it or during
+   it, because the bring-back is what disarms this detector honestly: the start it issues clears the
+   marker gate 2 rests on. The window shuts on that **call**, not on cluster traffic, so a fleet
+   that goes quiet the instant boot ends still leaves the detector armed, and the next genuine
+   departure is recorded on the ordinary path. Two alternatives were weighed
+   and refused — un-latching gate 2 so a departure-only error no longer disqualifies an env from the
+   bring-back, and serialising both decisions under the per-env metadata lock. Suppression corrects a
+   category error instead of arbitrating a race, and it is the narrower change; the general lock-free
+   race between gate 2's read and that same predicate in the pass stays knowingly open **outside**
+   the boot window, never having been witnessed there.
 1. **the cache** — no alive pod in `LiveCache`. A healthy env stops here on every event at zero IO
    cost; this is the mirror of the marker observer's own first gate.
 2. **the record** (one lock-free read: op, error and marker together) — a bring-up op, no
@@ -62,6 +81,11 @@ replay for every env the controller knows about on each reconnect
 produces no further pod events at all, so the env's own Service churn or the next replay carries the
 detection instead — and gate 2 plus the error latch bound its read cost.
 
+The **boot** entries are the one class that carries no such evidence, which is what gate 0 is for. A
+list-and-watch re-delivers every object that already exists, so the hook fires for an env whose pod
+is gone off that env's surviving Service alone — a re-delivery of what the controller *found*, and
+indistinguishable at this hook from a departure it watched happen.
+
 ## The corpse: the eviction that leaves the pod behind
 
 A node-pressure eviction does **not** remove the pod. It leaves the object in phase `Failed` with
@@ -73,6 +97,14 @@ read and serialised write half as the departure branch, differing only in the wo
 verdict is exactly as racy as an `absent` one (a Retry landing mid-read replaces the corpse), so a
 second, unguarded write path would have to re-derive every suppression this one already has, and
 would get one of them wrong.
+
+Being the same procedure, the corpse arm rides **gate 0** with the departure arm: a corpse already in
+place at boot is not explained off the burst. Such an env still reads `error` from its own failed
+phase, and gains the recorded explanation on the first event that touches it once the window is shut
+— at the latest on the first clean stream end, which replays `on_change` over every env within one
+`WATCH_TIMEOUT_SECONDS` window ([watch.md](../state/watch.md)). Explaining it a window earlier would
+cost a second, ungated path into the write half, which is the trade this module refuses everywhere
+else too.
 
 **The message is curated, never dumped** — the detail becomes the env's `status_reason` and the body
 of the bot's error card ([issues-channel.md](../state/issues-channel.md)), so it says what happened

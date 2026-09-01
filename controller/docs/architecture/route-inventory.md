@@ -102,12 +102,17 @@ bootstrap a machine holding no credential uses to obtain one
 | Route | What it does | Auth | Answer |
 | --- | --- | --- | --- |
 | `GET /clients` | list every named client, each carrying the `source` that says whether it is chart-provisioned or store-minted | operator | `200` |
-| `POST /clients` | mint a credential for a named client and return it — the one time anything sees it | operator | `200` `MintedClientCredential` |
-| `DELETE /clients/{name}` | revoke a minted record, effective on the next resolve | operator | `204`, `404` with no record, `409` on a static name |
+| `POST /clients` | mint a credential for a named client and return it — the one time anything sees it | operator | `200` `MintedClientCredential`, `409` on a static name or an unreadable store |
+| `DELETE /clients/{name}` | revoke a minted record, effective on the next resolve | operator | `204`, `404` with no record, `409` on a static name or an unreadable store — the store refusal lands ahead of the `404` |
 | `POST /clients/enrollments` | park a request from a machine holding no credential; returns its id and verification code | open | `200` `ClientEnrollmentTicket` |
 | `GET /clients/enrollments/{requestId}` | the poll: `pending` / `approved` (carrying the credential, once) / `denied` / `gone` | open | `200`, always |
-| `POST /clients/enrollments/{requestId}/approve` | mint against a parked request | operator | `204`, `404` when it is no longer pending |
+| `POST /clients/enrollments/{requestId}/approve` | mint against a parked request | operator | `204`, `404` when it is no longer pending, `409` on an unreadable store — which leaves the request pending |
 | `POST /clients/enrollments/{requestId}/deny` | refuse it; nothing is minted | operator | `204`, `404` when it is no longer pending |
+
+The `409` the three write routes share is the minted store's file being present and unreadable, which
+refuses every write for the life of the process ([client-credentials.md](client-credentials.md)).
+`GET /clients` is unaffected and still answers, listing the minted half as empty for as long as the
+fault stands.
 
 Minting is route-only: no `kc` command and no bot control mints, so a credential is never written
 into Telegram history. The bot offers list and revoke

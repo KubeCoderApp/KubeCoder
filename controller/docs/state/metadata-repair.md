@@ -26,6 +26,11 @@ bytes and validating them are two steps precisely so that they can be told apart
   projection: the existence check is not atomic with the read, so a deleted env surfaces here just
   as an unreadable one does. Reseeding on it would resurrect that env.
 
+Exactly one consumer may not live with that conflation, and it discriminates for itself rather than
+asking the read to: the [change reconciler](../surfaces/change-reconciler.md)'s vanish arm, which is
+what turns a `None` into a departure a subscriber acts on. It confirms the record is off the share
+before announcing one. Every other caller of `read` keeps this answer exactly as it stands.
+
 ## Quarantine and reseed
 
 The repair runs under the env's own lock (re-entrant, so a mutator already holding it writes

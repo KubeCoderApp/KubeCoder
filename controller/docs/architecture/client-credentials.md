@@ -38,6 +38,31 @@ degrades to "nothing"** — absent file, unreadable file, garbage bytes, a malfo
 of the wrong width — because degrading here means the credential does not resolve: a corrupt store
 closes the surface rather than opening it, and never crashes the controller.
 
+**D237 — a store that never read its file refuses to write over it.** Degrading to nothing is
+right for the resolver and wrong for the writer, because this process is the file's only writer and a
+write persists *memory* rather than reading the share back (below) — so a set that never came off
+disk would be written over the records still on it. An **absent** file is a legitimately empty store
+and mints as normal. A file that is *there* and produced no set — it could not be opened or decoded,
+or it holds no `clients` list — is a fault: `issue()` and `revoke()` raise
+`ClientCredentialStoreUnreadable`, which the routes answer as a `409` ([errors.md](errors.md),
+[route-inventory.md](route-inventory.md)). Both fault branches log at `error`, naming the path and
+what the fault costs, where the read degrade above is silent.
+
+An entry `_record_of` refuses is **not** that: the set was read and is simply smaller, so it still
+mints. The line is drawn at a read that produced no set, not at a record that fell out of one.
+
+The file is read **once, at construction**, so the refusal lasts the process. Recovery is a
+permissions fix **and** a controller restart, in that order: making the file readable changes nothing
+by itself, and until both have happened no minted credential resolves and neither write is taken.
+Re-attempting the read while the store holds a never-read set, and refusing the client routes
+outright until the file is readable, were both weighed and refused.
+
+The two share-backed stores beside this one — the [notification cursors](../surfaces/fleet-stream.md)
+and the [repo MRU](../state/storage-and-metadata.md) — tell the same absent-from-unreadable apart and
+log the same way, but keep their read-modify-writes. What separates them is what a lost record costs:
+a lost cursor costs a client the notifications published while it was away and a lost MRU refills on
+the next create, where a destroyed credential record de-enrols a machine for good.
+
 ## Minted credentials resolve without a restart
 
 The registry is a build-once snapshot hanging off the frozen `Settings`; the store deliberately is

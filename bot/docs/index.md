@@ -48,8 +48,8 @@ controller.
   dimensions and the session screen a `state` frame leaves alone, the pushed session set that
   re-renders those screens and re-stashes in the same act, notification loudness (D107) splitting by
   path, the four untracked standalone broadcasts — including the enrollment prompt, the one that names
-  no env — and the fleet-wide env-list refresh off the held fleet with the one lock that orders every
-  writer of it.
+  no env — the fleet-wide env-list refresh off the held fleet with the one lock that orders every
+  writer of it, and the connect-time seed that converges the screen silently and by edit alone.
 - [runtime/typing-indicator.md](runtime/typing-indicator.md) — the `sendChatAction` indicator (D174):
   why it waits 0.75 s before its first send, why the seam is the handler entry point, and why
   `_ACTIVE` is a process-lifetime flag whose release has to be structural.

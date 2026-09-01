@@ -2,7 +2,8 @@
 
 `EventRenderer` (`events.py`) turns one frame off the [fleet subscription](fleet-subscription.md) into
 a Telegram message. It is **not** a PTB handler — it has five entry points, one per frame kind:
-`handle_state`, `handle_gone`, `handle_sessions`, `handle_notification` and `handle_enrollment`.
+`handle_state`, `handle_gone`, `handle_sessions`, `handle_notification` and `handle_enrollment` —
+plus `seed`, the one entry point no frame drives (below).
 `handle_state`, `handle_gone` and `handle_notification` are the card path, and everything below about
 tracking and the list refresh is theirs. `handle_sessions` is env-keyed too but reaches none of it —
 it edits the messages holding one of that env's session screens and touches neither the fleet nor the
@@ -43,7 +44,8 @@ separate task — which is what `BotState.list_lock` covers.
 
 ## The env list refreshes itself, under its own lock
 
-Every rendered change also re-renders the fleet-wide env list each chat is showing, which is what
+Every rendered change also re-renders the fleet-wide env list each chat is showing — and so does the
+connect-time seed (below) — which is what
 makes that list follow statuses and membership rather than freezing at the moment it was asked for.
 It reads the fleet the bot already holds, so there is no controller round-trip on the change path and
 no failure arm — the read cannot fail.
@@ -75,6 +77,29 @@ tapping an env row (`_show_env` → `track_message`), the list's Create control,
 explicitly before the picker edit lands, and every screen backing out to the card. All three maps are
 as disposable as the rest of `BotState`: a restart drops them and the next **Envs** re-establishes the
 list, which nothing re-broadcasts on its own.
+
+## The seed converges the screen onto the fleet it adopts
+
+`seed` runs on every connect ([fleet-subscription.md](fleet-subscription.md)) and is the one entry
+point no frame drives. Adopting the fetched fleet is not enough on a *re*connect: the changes it
+adopts rode frames no subscriber was there to read, so each of them has a screen owed to it. So the
+seed renders too, in this order — an env the fetch no longer holds goes through `handle_gone`,
+**before** the fleet is replaced, because the deleted line's label and repo come from the env still
+held; then every env the fetch does hold re-renders its card; then every chat's list refreshes off
+the adopted fleet. Without that a chat would keep a departed env's row, a status that moved while the
+bot was away, and a tracked card for an env the fleet no longer holds, until an unrelated env
+produced a frame.
+
+All of it is **silent and edit-only**, which is what keeps the seed's own silence intact
+([fleet-view.md](fleet-view.md)): nothing here is observed, so no card takes an arrival word and no
+standalone message fires, and the card re-render passes `broadcast=False`, so an env with nothing
+tracked renders nothing rather than attaching itself. The process's **first** connect therefore
+renders nothing at all — nothing is tracked and no chat is showing a list.
+
+The re-render is unconditional over the whole adopted fleet rather than change-aware: no diffing, and
+no "is this env tracked?" test in front of it. `_render_frame` already no-ops when nothing is tracked
+and already skips a message holding a session screen, and Telegram answers an identical edit `message
+is not modified`, which `send_or_edit` swallows ([message-path.md](message-path.md)).
 
 ## The pushed session set re-renders the screens showing it
 

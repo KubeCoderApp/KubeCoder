@@ -47,7 +47,7 @@ All fifteen slugs the controller raises, with the status each is raised at:
 | `forbidden` | 403 | a recognized env principal on a non-whitelisted self-action, or on another env's route |
 | `namespace-not-whitelisted` | 403 | a create whose repo owner is not a whitelisted namespace |
 | `not-found` | 404 | unknown env id; unknown session; an unknown project verb or component; a client name the credential store holds no record for; an enrollment request that is no longer pending |
-| `conflict` | 409 | the env is in the wrong state for the operation — not running, deleting, a `reset` outside `stopped` — a repo cleanup that could not remove every copy; a chart-provisioned client name offered to mint, revoke or enrollment; a full pending-enrollment set |
+| `conflict` | 409 | the env is in the wrong state for the operation — not running, deleting, a `reset` outside `stopped` — a repo cleanup that could not remove every copy; a chart-provisioned client name offered to mint, revoke or enrollment; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it ([client-credentials.md](client-credentials.md)); a full pending-enrollment set |
 | `admission-blocked` | 409 | the target node already holds `maxEnvironments` — carrying `node`, `runningEnvironments` and `maxEnvironments` extensions — or it carries no cap entry at all, which is refused too (D140) and carries `node` alone |
 | `name-conflict` | 409 | a rename whose casefolded display name matches another environment's |
 | `session-busy` | 409 | a headless send while that session has an in-flight turn |
@@ -61,6 +61,13 @@ All fifteen slugs the controller raises, with the status each is raised at:
 `name-conflict` is a canonical member of the shared enum like any other, raised by the rename path.
 It is deliberately **distinct** from `conflict` so a consumer can tell "that name is taken" — which
 the operator fixes by choosing another — from "the environment is busy", which it cannot.
+
+The clients routes carry the opposite trade: their two refusals — a chart-provisioned **name**, and
+an **unreadable store file** — share `conflict` and are told apart by `title` alone. The remedies
+differ (choose another name, versus fix the permissions and restart the controller), so the
+distinction is real; it is carried in operator-facing copy rather than a slug because the operator
+reads the title in the bot, and an ① driver that wanted to branch on the pair would have to match on
+`title` — copy, not contract.
 `capability-unavailable` originates on surface ③ — it is what the worker answers a tunnel route on
 an env with no tunnel capability — and the tunnel proxy keeps that slug rather than inventing one,
 so the same meaning reads the same on both surfaces.

@@ -41,7 +41,12 @@ to `make_context`.
   seam without opting out of the real composition. `enrollments` is how a test narrows the pending
   enrollment set — a fake clock to age a request past its TTL, a capacity of one to reach the cap —
   and it is assigned onto the fleet hub here exactly as the production root does, so a recording hub
-  sees the same connect seed a real subscriber gets.
+  sees the same connect seed a real subscriber gets. **`booting=`** is not one of those seams: it
+  picks which *moment* of the lifespan is composed. The default composes a **booted** controller,
+  closing the [departure detector](../lifecycle/departure.md)'s boot window exactly where the
+  lifespan closes it, because a test driving the composed hook has no lifespan to close it and a
+  disarmed detector answers every departure test with silence; `booting=True` composes the context as
+  the process has it *during* boot, window still open, which is what the boot-race tests drive.
 - **`make_store(...)`** builds just an `EnvironmentStore` and its `DeadWeightDetector` against the
   same aligned config, for a projection test that needs no app; **`storage_aligned_config`** is that
   alignment on its own.

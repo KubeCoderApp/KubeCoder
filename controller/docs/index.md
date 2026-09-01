@@ -36,12 +36,14 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [architecture/client-credentials.md](architecture/client-credentials.md) — the named-client
   credential lifecycle (D227): the chart-provisioned half beside the durable hashed store on the
   share, why a minted credential resolves and a revoked one stops without a restart, one record per
-  name and what replacing it costs, the two refusals a static name earns, and the wire-level name
+  name and what replacing it costs, the two refusals a static name earns, the write path a file that
+  is present and unreadable closes for the life of the process, and the wire-level name
   rule the routes apply before the store sees it.
 - [architecture/client-enrollment.md](architecture/client-enrollment.md) — how a machine holding no
   credential gets one (D228): the two open routes and why they are acceptable, the request id as the
   handoff's only secret and the verification code as the operator's check, the static-name refusal at
-  request time, the pending set's TTL and cap, and the mint-once / collect-once pair.
+  request time, the pending set's TTL and cap, the mint-once / collect-once pair, and the refused
+  mint that leaves its request pending rather than spent.
 - [architecture/redirect-routes.md](architecture/redirect-routes.md) — the three open 307s a browser
   follows from Telegram with no bearer: `tunnel/open` and `ssh/open` (D089) and the root-level
   `/logs/{envId}` (D171), why none may emit problem+json, why `ssh/open` reads the worker-status
@@ -54,8 +56,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   only place collaborators are constructed, the request → service → infrastructure layering with the
   current module inventory, and the five `httpx` clients across three timeout regimes.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
-  startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env,
-  notifications, the SSH host-identity loop, the session-linger flush, then the upgrade roll spawned
+  startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env then the
+  departure detector's arming, notifications, the SSH host-identity loop, the session-linger flush,
+  then the upgrade roll spawned
   behind the socket bind), the three kinds of concurrency, the bring-up executor and
   `BRINGUP_WORKERS`, and the shutdown order.
 
@@ -120,9 +123,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   error never goes sticky; interrupted deletes resumed, durable teardown and the orphan-folder sweep
   (D131); and the loop.
 - [lifecycle/departure.md](lifecycle/departure.md) — an env whose pod goes away **uncommanded**
-  (D154): driven to `error` within seconds, loudly, never re-driven; the corpse an eviction leaves
-  behind; the rule any controller-initiated pod delete must obey; and writing a verdict back under
-  the lock against the op instance it was decided from.
+  (D154): driven to `error` within seconds, loudly, never re-driven; the boot window that keeps
+  every verdict off the watch's opening re-delivery of what already exists; the corpse an eviction
+  leaves behind; the rule any controller-initiated pod delete must obey; and writing a verdict back
+  under the lock against the op instance it was decided from.
 - [lifecycle/upgrade-roll.md](lifecycle/upgrade-roll.md) — a new KubeCoder version restarts every
   running env (D156): the deployment-id stamp and the boot compare (missing = stale) run as a
   background pass behind the socket bind, the five-gate predicate that picks exactly which envs roll
@@ -146,7 +150,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   manifest-less env's `github` grant comes from, and `env-id` as the join key.
 - [state/watch.md](state/watch.md) — the Kubernetes watch (D002): list → watch → relist into the
   cache, the both-kinds warm-up against the per-kind reconnect relist and its replay over the
-  caches ∪ the durably-known env-ids (D132), the crash-only watchdog, and what `stop()` leaves
+  caches ∪ the durably-known env-ids (D132), the boot burst of synthetic `ADDED`s the opening
+  list-and-watch drives the change hook with, the crash-only watchdog, and what `stop()` leaves
   running.
 - [state/status-derivation.md](state/status-derivation.md) — the pure truth table (D012), the rules
   that a wedged-Pending pod and a crash-looping one both derive `error`, the two crash loops one
@@ -182,7 +187,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   mutex over the dirty map and its writes, and the read that prefers the live set.
 - [state/metadata-repair.md](state/metadata-repair.md) — a record that does not validate is
   quarantined and reseeded rather than raised (D129): why the seam is the read, corruption vs an IO
-  failure, what the reseed salvages and what it refuses to invent, why the repair publishes for
+  failure, what the reseed salvages and what it refuses to invent, the one consumer that may not
+  read an unreadable record as an absent one, why the repair publishes for
   itself, and the `quarantinedAt` marker that keeps the boot roll off it.
 - [state/pod-alive-marker.md](state/pod-alive-marker.md) — `podAliveAt`: what counts as alive, who
   stamps it and from what evidence, why both exclusions are load-bearing, that `set_op` clears it
@@ -252,13 +258,15 @@ changing. Plan-writers assemble a slice's required reading from here.
   call it, why the controller publishes state and no display decision (D225), the one
   whole-`Environment` change gate each hub holds instead of per-field triggers (D166),
   derive-and-publish as one unit under the single global lock and the one-way lock-ordering
-  invariant it rests on (D130), and the departure plus the two publishes reached from outside the
+  invariant it rests on (D130), and the two vanish paths — the reconcile one confirming the record is
+  off the share before it announces a departure — plus the two publishes reached from outside the
   transition machinery.
 - [surfaces/fleet-stream.md](surfaces/fleet-stream.md) — surface ①'s fleet-wide client stream,
   `GET /stream`: how it differs from the per-env one, no environment on connect and the client's own
   fetch as the reconcile (D024), per-env coalescing latest-wins and the departure that rides once
   (D025), the bounded in-memory notification log, the controller-held per-client cursor on the share
-  with the three cases it degrades through rather than refusing a connect, the enrollment channel
+  with the three cases it degrades through rather than refusing a connect (and the one of them that
+  is a fault and says so), the enrollment channel
   that is env-less, coalesced by request id and seeded on connect so no parked request is stranded,
   and the session channel that carries an env's whole session set on a frame of its own rather than on
   the projection (D233).

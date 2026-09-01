@@ -81,7 +81,8 @@ reconcile publishes the corrected projection.
 
 The reconciler's lock sits **above** whatever `EnvironmentStore.get` takes: the live cache's lock,
 and — on the [poison-record repair](../state/metadata-repair.md) branch — the per-env
-`MetadataStore` lock. So the reconciler holds its lock across a metadata *write*. That repair is the
+`MetadataStore` lock. The vanish arm's `has_record` confirmation below takes **no** lock — it is a
+bare `stat` — so it adds no edge to this ordering. So the reconciler holds its lock across a metadata *write*. That repair is the
 one exempt write, and `metadata.py` keeps its reads lock-free precisely to keep the edge that narrow.
 
 What makes it acyclic is that the edge runs **one way**: no caller may hold a metadata env lock
@@ -91,6 +92,27 @@ its `with` block before reconciling. The one call a lock holder does make into t
 quarantine's `publish_repaired`, which takes no lock here.
 
 ## Departure, and the two publishes that run outside the transition machinery
+
+**D238 — a record still on the share is never announced as departed.** There are two vanish paths,
+and the reconcile one confirms before it announces.
+`EnvironmentStore.get` answers `None` both for a record that is absent and for one whose read
+faulted — deliberately one answer ([metadata-repair.md](../state/metadata-repair.md)) — and this arm
+is the single consumer that turns that `None` into something a user sees. So it asks
+`EnvironmentStore.has_record(env_id)` first: a bare, lock-free `stat` of the record path in which
+only a plain not-found is absence, because **a path it cannot stat is present** — answering absent on
+a filesystem fault is exactly the false departure being ruled out. A record still on the share ⇒
+neither hub forgets, nothing publishes, and the arm logs at `error` that the env is being kept on
+both streams rather than announced as departed. A record genuinely gone still rides *this* reconcile
+to both hubs: the confirmation adds no delay, no absence counter and no retry.
+
+It covers every way `get` can answer `None` over a record that is on disk, not the read fault alone —
+a poison record whose repair write itself failed is held on both streams the same way, rather than
+announced as departed.
+
+The fault is caught here rather than at the producer because here is the single place it becomes
+something a user sees. A producer-side *unreadable* outcome on `MetadataStore.read`, plumbed through
+its two dozen callers, and hardening `forget` itself with an absence counter, were both weighed and
+refused; every other caller of `read` gets the single answer and nothing beside it.
 
 `forget(env_id)` is the delete path's own vanish — the env folder is gone, so nothing can re-derive
 it. It runs under the lock, so a concurrent reconcile holding a pre-delete projection cannot publish

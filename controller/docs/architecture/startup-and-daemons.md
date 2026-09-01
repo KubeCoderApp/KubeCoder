@@ -18,9 +18,18 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
    remnant past its grace, and a reservation file inside such a remnant must be reclaimed before
    that removal deletes the only copy of its tunnel identity. The pass is disk-only, so it needs
    nothing warmed ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)).
-3. **The stuck-env kick** runs a one-shot pass, then its loop starts. It *must* run after the watch
-   warms: a pre-warm pass reads every environment as pod-less and would mass-error healthy running
-   ones ([stuck-env.md](../lifecycle/stuck-env.md)).
+3. **The stuck-env kick** runs a one-shot pass, the **departure detector is armed**, and then the
+   kick's loop starts. The pass *must* run after the watch warms: a pre-warm pass reads every
+   environment as pod-less and would mass-error healthy running ones
+   ([stuck-env.md](../lifecycle/stuck-env.md)). The arming — `departure.close_boot_window()`, whose
+   only caller this is — sits between the pass and the loop and nowhere else. Until it lands the
+   detector takes no verdict at all, because the watch threads from step 1 open with a list-and-watch
+   that re-delivers every surviving object as a synthetic `ADDED`, and a departure recorded off that
+   burst latches an error that makes this same pass decline the bring-back for good
+   ([departure.md](../lifecycle/departure.md)). It lands after the pass **returns** rather than
+   before or during it: the bring-back is what disarms the detector honestly, since the start it
+   issues clears the [pod-alive marker](../state/pod-alive-marker.md) the detector's second gate
+   rests on — so arming any earlier re-opens the race for every env the pass has not yet reached.
 4. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
    running set is derivable, and this call actively dials every already-running env's worker SSE
    stream ([notifications.md](../surfaces/notifications.md)).

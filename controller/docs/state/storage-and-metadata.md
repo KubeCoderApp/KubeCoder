@@ -122,5 +122,8 @@ env-id through `layout.env_id_from_env_path`: the leaf name alone is just `<hash
 `<zfs>/system/recents.json` holds the repos the operator has created envs from, newest first, deduped
 and capped at `RECENTS_LIMIT = 10`, pushed on each create. `MetadataStore` maintains it under its own
 single lock rather than an env lock, because the file belongs to no env. An unreadable or malformed
-file reads as an empty list — a suggestion list is not worth failing a request over. It feeds
+file reads as an empty list — a suggestion list is not worth failing a request over — but an
+**absent** file, which is just a share nobody has created on yet, is the only one that degrades
+*silently*: a file that is there and yields no list logs at `error`, because the empty answer is
+fleet-wide and the next `record_recent` writes it back over the file. It feeds
 [repo-discovery.md](../config/repo-discovery.md).

@@ -21,6 +21,11 @@ Replacing rather than merging is what the reconnect needs: an env deleted while 
 rides no departure frame it can see, so a seed that only added would leave that env standing in the
 list a chat is showing forever.
 
+Silent is not inert. `EventRenderer.seed`, which drives this one, re-renders what it adopted into the
+messages already on screen — a departure line, the cards, each chat's list — by edit and with no
+announcement ([event-rendering.md](event-rendering.md)). What this section rules out is a *word* and
+a standalone message, not a pixel.
+
 Everything after the seed is an **observation**, and only observations announce. A change the bot did
 not observe is therefore never announced — one that landed while it was restarting, or a status that
 flipped and reversed between two frames, since the stream coalesces per env

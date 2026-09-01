@@ -69,7 +69,9 @@ env card.
 
 `forget` drops **both** entries and publishes the departure, so the second of the two vanish paths to
 run for one teardown — the reconcile whose projection is gone, and the delete path — finds nothing
-left to forget and the departure rides the wire once. A departure for an env this hub never carried
+left to forget and the departure rides the wire once. Neither path reaches this hub on a read fault:
+the reconcile arm confirms the record is off the share before forgetting anything
+([change-reconciler.md](change-reconciler.md)). A departure for an env this hub never carried
 is a silent no-op. It also drops any session set still parked in a subscriber's slot: a set drained
 after the `gone` frame would describe an env the client has already dropped.
 
@@ -172,7 +174,13 @@ cursor = last_id if persisted is None else min(persisted, last_id)
 
 No usable position (absent file, garbage, a non-integer entry) and a position ahead of the log — the
 normal state after a controller restart, since the log resets and the share does not — both land on
-the head, where nothing already logged is owed. A cursor that has fallen off the bounded log's back
+the head, where nothing already logged is owed.
+
+The read tells an **absent** file from one it could not read into a cursor map, even though both
+degrade the same way: absent is a share nobody has been delivered from yet and stays silent, while a
+file that is there and yields no map logs at `error`. The fault is fleet-wide — one file holds every
+client — so each reconnecting client replays from the head, and the next `record` writes the map it
+read as empty, plus its own position, over whatever the file held. A cursor that has fallen off the bounded log's back
 stays where it is, so the drain hands over whatever the bound left.
 
 **The position advances before the frames go out.** A client that dies mid-flight loses that entry

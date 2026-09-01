@@ -78,9 +78,12 @@ Three things make the window survivable instead.
 - **Every failure on that subscription is a reconnect.** A new bot dialling a controller that does
   not yet serve the route takes a `4xx` and re-dials at the bounded backoff; an old bot with no
   subscriber simply hears nothing. Both halves close themselves the moment the second Deployment
-  lands, and the reconnect's own `GET /environments` is what reconciles whatever moved meanwhile. In
-  between, per D024, the operator's `Envs` or `/ls` still fetches current truth, so a frame lost in
-  the window leaves a stale card and nothing worse.
+  lands, and the reconnect's own `GET /environments` is what reconciles whatever moved meanwhile — the
+  seed then edits the cards and lists on screen onto it
+  ([event-rendering.md](../../bot/docs/runtime/event-rendering.md)). In
+  between, per D024, the operator's `Envs` or `/ls` still fetches current truth. So a frame lost in
+  the window costs its **announcement**, which nothing replays, and not the card, which the next
+  connect brings back up to date.
 
 ## The two repos deploy independently — a half-deploy takes the stage down
 

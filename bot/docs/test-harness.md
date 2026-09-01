@@ -27,7 +27,10 @@ orderings this bot depends on.
   the production entry point (`EventRenderer.seed`). It makes the same envs the `FakeController`'s
   answer to `list_environments`, so a handler rendering the list afterwards sees the fleet the bot
   adopted. Seeding is silent, so a test that wants an *announcement* seeds the before-state and then
-  delivers a frame carrying the after-state.
+  delivers a frame carrying the after-state. Silent is not inert, though: the seed edits every
+  tracked card and any list on screen ([runtime/event-rendering.md](runtime/event-rendering.md)), so
+  a test that tracks a card *before* seeding sees those edits, while one that seeds first sees
+  nothing at all.
 - **`bot_app(controller, …)`** is the async context manager that builds and initialises all of that;
   **`drive(controller, body, …)`** is the synchronous entry point that runs an `async def body(d)`
   inside `asyncio.run` against a fresh app. Almost every dispatcher test is a nested `async def body`

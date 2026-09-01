@@ -15,6 +15,14 @@ and before either thread starts; after that the streams keep them current, and a
 publishes every env's projection, which is what seeds the state streams' change gates
 ([change-reconciler.md](../surfaces/change-reconciler.md)).
 
+That warm-up itself fires no `on_change`, but each thread's own opening `list → watch` does. It is
+issued with no `resourceVersion`, so the apiserver replays every object that already exists as a
+synthetic `ADDED` before the first real event — a **boot burst** of one hook entry per surviving pod
+and Service, saying what exists rather than that anything changed. Two consumers below have to know
+the difference: the [departure detector](../lifecycle/departure.md) takes no verdict at all until the
+lifespan arms it after the boot stuck-env pass, and that pass is what decides for the envs whose pods
+went while the controller was down.
+
 After each cache change the loop calls `on_change` with the env-id. Five consumers are composed onto
 it, in this order: the [pod-alive observation](pod-alive-marker.md), the
 [last-Ready restart watermark](ready-watermark.md), the
@@ -24,8 +32,9 @@ reconciler**, so the reconcile that follows derives status from the state *this*
 is what makes a departure go `running → error` in one step, with no `starting` flicker.
 
 Note what the hook is **not**: it is not a pod-delete hook. It fires for every pod **and** Service
-event, and the replay below fires it for every env the controller knows about on each reconnect —
-which is exactly why a departure whose pod events were lost in a stream gap is still caught.
+event, the boot burst above fires it for every object that already exists, and the replay below fires
+it for every env the controller knows about on each reconnect — which is exactly why a departure
+whose pod events were lost in a stream gap is still caught.
 
 ## Self-healing and the crash-only watchdog
 

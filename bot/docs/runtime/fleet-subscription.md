@@ -10,14 +10,16 @@ with them.
 ## The connect sequence is subscribe, then fetch
 
 `_consume` opens the stream, resets the backoff, runs the seed
-([`EventRenderer.seed`](fleet-view.md)), and only then reads frames. The order is the point: a change
-landing between the two queues on the already-open socket and is applied against the baseline the
-seed established, rather than being lost. **Nothing renders before the seed returns** — a bot
+([`EventRenderer.seed`](event-rendering.md)), and only then reads frames. The order is the point: a
+change landing between the two queues on the already-open socket and is applied against the baseline
+the seed established, rather than being lost. **No frame renders before the seed returns** — a bot
 announcing against an empty baseline would call the whole fleet new.
 
 A dropped stream repeats the whole sequence, so the same fetch is what reconciles whatever moved
 while the bot was away. That fetch **replaces** the held fleet rather than merging into it
-([fleet-view.md](fleet-view.md)).
+([fleet-view.md](fleet-view.md)), and the seed renders what it reconciled — silently and by edit
+alone, so the cards and lists already on screen follow it without anything being announced
+([event-rendering.md](event-rendering.md)).
 
 ## Every failure is a reconnect (D142)
 

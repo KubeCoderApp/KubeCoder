@@ -356,6 +356,16 @@ changes.
 once, at the moment it is created, and a chat keeps its history for ever. New credentials arrive the
 other way round — the machine asks, and you approve.
 
+**If KubeCoder cannot read its own record of the minted credentials**, it refuses to write over it
+rather than carrying on. That record is a file on the share, and a permissions change or a disk fault
+can leave it sitting there unreadable; while that lasts, **Revoke** and **Approve** are both refused
+with *the minted client store is unreadable*, every machine you have enrolled is turned away, and
+`/clients` lists the static half only — those came with the deployment, the bot included, and keep
+working throughout. Nothing has been destroyed — the records are still on the
+share, which is exactly what the refusal is protecting. Getting them back takes making the file
+readable **and** restarting KubeCoder: it is read once at startup, so the fix on its own changes
+nothing until the restart.
+
 ### Enrolling a machine
 
 A machine that holds no credential cannot ask for one the normal way, so it asks in the open and you
@@ -415,9 +425,11 @@ Five kinds of message arrive without you asking:
 
 **What you are told is what the bot watched happen.** The bot reads each environment's state as the
 controller pushes it, and announces the changes it *sees*. While it is restarting, or unreachable for
-a stretch, nothing queues up for it: when it comes back it re-reads every environment and adopts them
-silently, so a change that landed in the gap is never announced. Nothing is hidden by that — the
-environment's own state still says it, so tapping **Envs** shows an environment as it is now. An
+a stretch, nothing queues up for it: when it comes back it re-reads every environment, so a change
+that landed in the gap is never announced. It does bring the screen up to date as it re-reads — the
+cards it still has track of and any live environment list are edited onto what it found, and anything
+deleted while it was away gets its closing line — so what the gap costs you is the message, not the
+picture. Tapping **Envs** shows an environment as it is now, either way. An
 **agent notification** is the one exception: while the bot alone is away, one is held for it and
 delivered when it comes back.
 
