@@ -6,7 +6,7 @@ register onto one :class:`~mcp.server.fastmcp.FastMCP` via ``register_*_tools(mc
 04 wires the environment family, Task 05 adds the project family, and Task 06 the session family
 (shared lifecycle + headless drive), all with no transport rework.
 
-Transport shape (deliberate, documented in ``docs/conventions.md``):
+Transport shape (deliberate, documented in ``docs/transport.md``):
 
 - ``stateless_http`` + ``json_response`` — the surface is request/response and **polling only**
   (no server→client notifications, CT-18), so a buffered JSON reply per tool call suffices and a

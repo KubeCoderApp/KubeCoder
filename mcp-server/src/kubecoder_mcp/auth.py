@@ -1,9 +1,10 @@
 """The north leg's static inbound bearer (see ``docs/authorization.md``).
 
 Unlike the in-pod worker MCP server — which is protected by a **loopback bind** (127.0.0.1) because
-its client is the same pod — this adapter's client is a *different* pod, so a loopback boundary does
-not apply. ``KUBECODER_MCP_AUTH_TOKEN`` set ⇒ a presented ``Authorization: Bearer <token>`` that
-matches is admitted; unset ⇒ no static bearer is accepted and this middleware is not installed.
+its client is the same pod — this adapter's clients reach it over the network, so a loopback
+boundary does not apply. ``KUBECODER_MCP_AUTH_TOKEN`` set ⇒ a presented
+``Authorization: Bearer <token>`` that matches is admitted; unset ⇒ no static bearer is accepted
+and this middleware is not installed.
 
 :func:`token_matches` is the one place the static credential is compared, whichever gate holds the
 request.
