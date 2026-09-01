@@ -1,7 +1,7 @@
 # Module → surface map
 
 One module per contract. The two HTTP surfaces are specified in
-`../../KubeCoderSpecs/api/*.md`; this page says which module realizes which, and names the several
+`../../../docs/api/*.md`; this page says which module realizes which, and names the several
 non-HTTP contracts the package also owns. A model that spans more than one surface gets its own
 module rather than being filed under whichever surface came first.
 

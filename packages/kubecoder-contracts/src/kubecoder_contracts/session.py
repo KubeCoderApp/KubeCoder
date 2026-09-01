@@ -1,6 +1,6 @@
 """Session shapes — the per-env runtime-state registry plus the live session
 list/op types served on surface ③ (worker) and proxied on surface ① (controller).
-See KubeCoderSpecs/api/worker-api.md and KubeCoderSpecs/api/controller-api.md.
+See docs/api/worker-api.md and docs/api/controller-api.md.
 
 KubeCoder tracks **many** Claude sessions per env, all restored on the next boot.
 The persisted ``runtime-state.json`` registry (``RuntimeState`` / ``SessionEntry``)
@@ -28,7 +28,7 @@ terminal ``ResultEvent`` carrying the monotonic ``turn``. ``StatusSnapshot`` is 
 cross-kind status shape returned by create-headless and the unified get-status;
 ``SessionLogResponse`` is the condensed-lines-only head/tail read. The two input bodies
 (``HeadlessCreateRequest`` / ``HeadlessSendRequest``) are parsed, never emitted. See
-KubeCoderSpecs/api/worker-api.md + controller-api.md (surfaces ③ and ①).
+docs/api/worker-api.md + controller-api.md (surfaces ③ and ①).
 """
 
 from __future__ import annotations

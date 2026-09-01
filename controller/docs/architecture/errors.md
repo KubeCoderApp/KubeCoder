@@ -2,7 +2,7 @@
 
 A failure the controller **raises** is an RFC 9457 `application/problem+json` body with a stable
 `type` slug, matching the other KubeCoder surfaces (the cross-surface contract is
-[`api/README.md`](../../../../KubeCoderSpecs/api/README.md)) — and so is an exception no handler
+[`api/README.md`](../../../docs/api/README.md)) — and so is an exception no handler
 maps, which the backstop below renders identically. What is outside the model is the answer no
 handler ever sees: Starlette's router refuses a path or a method no route matches before any of
 this runs, and that leaves as `application/json` `{"detail": …}` with no slug. This doc is the

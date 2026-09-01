@@ -8,7 +8,7 @@ controller writes itself, `ClientCredentialStore` (`client_credentials.py`): a c
 generated, because an operator called the mint route or because a machine
 [enrolled](client-enrollment.md). Neither half subsumes the other. What a credential *is* — opaque,
 resolved to a record carrying a stable name, stored as a one-way digest — is [auth.md](auth.md);
-the routes, payloads and status codes are the contract's (`../KubeCoderSpecs/api/controller-api.md`,
+the routes, payloads and status codes are the contract's (`../../../docs/api/controller-api.md`,
 §Clients). This doc is the mechanism behind them.
 
 The difference that matters is **revocation**. Dropping a minted record takes effect on the next

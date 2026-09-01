@@ -1,0 +1,1302 @@
+# Surface ① — Controller REST API (north, inbound)
+
+**Producer:** controller. **Consumer:** the Telegram bot and the MCP adapter
+([D151](../../../KubeCoderSpecs/decisions.md#d151)), plus the in-pod clients that call for their own environment under
+the per-env self-action principal below ([D101](../../../KubeCoderSpecs/decisions.md#d101)). Everything the operator can
+do is a call here ([D043](../../../KubeCoderSpecs/decisions.md#d043)). Cross-cutting conventions (no versioning,
+problem+json, idempotency, async-with-events) are in [`README.md`](README.md); base URL is the
+controller Service, e.g. `http://kubecoder-controller-prd:8080`.
+
+### Authentication — named client principals + per-env self-action principal ([D102](../../../KubeCoderSpecs/decisions.md#d102), [D224](../../../KubeCoderSpecs/decisions.md#d224))
+
+Every route requires `Authorization: Bearer <token>` **except** the **eight open routes** — the two
+health probes, the three browser-followed redirects (`GET .../tunnel/open`, `GET .../ssh/open`,
+`GET /logs/{envId}`), the unauthenticated `GET /catalog`, and the two client-enrollment routes a
+machine holding no credential has no bearer to call anything else with (`POST /clients/enrollments`,
+`GET /clients/enrollments/{requestId}`), each stated at its own section below — and resolves the
+bearer to a **principal**:
+
+- a **named client's credential** — one credential per client, each holding its own → a **client
+  principal** carrying that client's stable **name**, and
+  **unrestricted**: every named client authorizes every route. The model is flat — naming the
+  clients buys identity, not per-client scoping;
+- a **per-env self-action token** `"<env-id>.<secret>"` (delivered into the env pod, see
+  [worker-api.md](worker-api.md)) → an **env-scoped** principal authorized **only** on a whitelisted
+  self-action route **and only** when the route's `{envId}` is the token's own env. The whitelist is
+  **default-deny** and holds **`restart`**, **`stop`**, **`rename`** and **`read`** (the env's own
+  state, both ways it is served: `GET /environments/{envId}` and the pushed
+  `GET /environments/{envId}/state` stream) — each callable by an env principal only for its own
+  env. Everything else, `reset` included, is operator-only: callable by any named client, never by
+  an env principal.
+
+A client credential is **fully opaque** — it carries no structure, nothing parses one, and no client
+name is readable out of the string. The name lives in the controller's record of the client, not in
+the credential, so replacing a client's credential swaps the secret and leaves the name: durable
+per-client state the controller keys by that name survives the replacement. A controller holding
+**no** client credential denies every client bearer rather than opening the surface.
+
+Named clients come in **two halves**, disjoint and both resolved on every request
+([Clients](#clients--the-named-client-credential-lifecycle) is the routes). A **static** client is
+chart-provisioned — one ESO leaf per client, arriving as `KUBECODER_CLIENT_TOKEN_<NAME>` — and is
+revoked by dropping that entry from the stage values and redeploying, after which the controller no
+longer holds it. A **minted** client is a record in the controller's durable store, created by
+`POST /clients` or by an approved enrollment and revoked by `DELETE /clients/{name}`; that
+revocation takes effect on the **next request**, with no controller restart. A store record whose
+name a static client also holds is dropped at startup, the static client winning, so a name resolves
+to exactly one client.
+
+The store holds a **name and a one-way digest** per minted client and never the credential, so a
+minted credential is displayable **exactly once** — on the response that mints it, or on the one
+enrollment poll that collects it — and no later read of any surface returns it again. A name holds
+at most one record: minting for a name that already holds one **replaces** it, and the displaced
+credential stops working at that moment.
+
+A recognized env principal on a non-whitelisted route or a different env's route → `403 forbidden`,
+no action; an absent / unparseable / unknown / non-matching bearer → `401 unauthenticated`. The
+self-action token is **distinct** from the per-env control token (surface ③); the per-hop-token rule
+in [`README.md`](README.md) holds.
+
+---
+
+## Resource: `Environment`
+
+The central object. One per running/stopped dev environment. The controller
+reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no database
+([D019](../../../KubeCoderSpecs/decisions.md#d019)).
+
+```jsonc
+{
+  "envId": "pvginkel-designassistant-a3efb1",  // <slug>-<6 hex>; slug = lower(namespace-project) (D027)
+  "name": null,                                // optional display name (D112); null when unset → callers fall back to envId. Set/cleared via POST .../rename
+  "repo": "pvginkel/DesignAssistant",          // the repo the manifest came from (the create reference)
+  "ref": "develop",                            // branch from the manifest (D027) — NOT a create input
+  "profile": "claude-dev",                     // the profile the env is COMPOSED on, re-derived from the on-disk manifest: its `profile` when the catalog holds that name, else the deployment default. That fallback is the projection's alone — composition never substitutes a profile, it refuses one the catalog does not hold
+  "status": "running",                         // see state machine
+  "mode": "normal",                            // normal | recovery — which shape the pod was composed from (D205). `normal`: the env's own .kubecoder/config.yaml. `recovery`: the constant floor, because the controller refused that file (or could not read the secret catalog); the refusal itself rides `issues` as the one error entry, and such an env projects no `services`, no `ports`, `ref: null` and `capabilities.github: none` whatever the file on disk says. DURABLE state, written only by bring-up: it survives a stop and every op transition, and is left only by a bring-up that composes the env's own manifest. Consumers branch on THIS, never on issue prose
+  "statusReason": null,                        // human string: the newest recorded error's `detail`, else a curated lifecycle phrase while coming up ("Downloading <image>", "Image pull failed: <image>", "Starting pod") — never the raw k8s reason token; an error whose detail is null (a title-only entry) rides no reason at all, so an `error` env may carry none
+
+  "pod": {                                     // null iff no live pod — a stopped env; a deleting one keeps it until the pod is gone
+    "phase": "Running",                        // mirrors k8s pod phase
+    "ready": true,                             // k8s pod Ready = AND of all containers (worker + sidecars)
+    "nodeName": "srvk8s4",
+    "startedAt": "2026-06-16T18:25:10Z",
+    "restartCount": 0,                         // a plain count of involuntary restarts
+    "restartReason": null,                     // the WHY of the last involuntary restart — the raw k8s token (OOMKilled/Error/CrashLoopBackOff/Evicted); null on a clean pod. A pod FACT beside the count, not an advisory: D165 binds the advisory surface to `issues`
+    "restartExitCode": null                    // the exit code of the instance that died, where one was surfaced; null on a clean pod, on an involuntary termination that reports no code, AND on a container mid-backoff (a `CrashLoopBackOff` reason comes from the waiting state, which carries no code) — so a null here does not mean none was reported, and it is never assumed present alongside a reason
+  },
+
+  "setup": {                                   // advisory per-step setup status, forwarded from the worker; PRESENCE-derived, not status-suppressed — the controller emits whatever its worker-status cache holds and `null` when it holds nothing, so a stopped or unreachable env (cache entry evicted) shows no stale prior-run blob
+    "overall": "succeeded",                    // running | succeeded | failed — never skipped at the overall level
+    "steps": [                                 // status ∈ running | succeeded | failed | skipped; advisory only, does NOT gate readiness
+      { "name": "apt-install", "command": "apt-get install -y openjdk-8-jdk",
+        "status": "succeeded", "outputTail": "Setting up openjdk-8-jdk ..." },
+      { "name": "setup-1", "command": "uv sync",   // names are derived: apt-update, apt-install, setup-<n>
+        "status": "succeeded", "outputTail": "Resolved 42 packages" }
+    ]
+  },
+  "setupRunning": false,                       // is that advisory sequence still RUNNING? The controller's projection of the worker's `setupFinal` claim (surface ③ `GET /status`), gated on worker-status-cache presence exactly like the blob above — an env the controller holds no status for answers `false`, never a stale `true`. ALWAYS PRESENT, never null: absence is how the blob answers "nothing to report", and a boolean cannot borrow that. NOT derivable from `setup.overall`, which reads `succeeded` in every gap between one step's outcome and the next step being appended; that gap is why the worker carries finality as a field of its own, and why a consumer showing setup progress reads THIS rather than the blob
+
+  "issues": [                                  // the env's ONE error/warning channel (D165); ALWAYS PRESENT — [] when there are none, never null, never absent
+    { "severity": "error",                     // error | warning — error ONLY when the environment can't start; everything else is a warning. There is no info level
+      "title": "Bring-up failed",              // required one-line prose; producers own their own wording
+      "detail": "image pull backoff",          // optional longer prose, operator-facing; null on a title-only entry, which a producer with nothing actionable to add files deliberately — as the bring-up/teardown catch-alls do, leaving their exception text in the controller's log
+      "time": "2026-07-18T10:00:00Z" },        // when it happened, for an entry recorded at the time; null for one re-derived on every read
+    { "severity": "warning", "title": "The environment runs an outdated worker",
+      "detail": "The environment is still running a worker from a previous KubeCoder deployment. Stop it and then start it again to move it onto the current one.", "time": null }
+  ],                                           // entries are PURE PROSE — no kind, no id, no discriminator to branch on, and no action payload
+  "cleanupPending": false,                     // the actionability an entry does not carry: true when the env has dead weight POST .../repos/cleanup would remove
+
+  "capabilities": {
+    "codeTunnel": { "enabled": true,           // is a code tunnel composed into env pods? DEPLOYMENT-WIDE like samba,
+                                               // mirroring `controllerConfig.codeTunnel.enabled` — see the note below
+                    "autoStart": false,        // that same block's `autoStart`, not a per-repo or per-profile setting
+                    "state": "active",
+                    "url": "https://kubecoder.home/environments/pvginkel-designassistant-a3efb1/tunnel/open" },
+    "github":     { "level": "rw" },           // none | rw
+    "samba":      { "enabled": true },         // is the Samba /work sidecar composed into env pods? (D170; switch is D139)
+                                               // DEPLOYMENT-WIDE: mirrors the presence of the controller's `samba`
+                                               // config block, so identical on every env in a list. "Composed", not
+                                               // "up" — not gated on status or sidecar readiness. The share is fixed
+                                               // at /work on endpoints.dnsName, so no host/share/port rides along.
+    "sshd":       { "enabled": true,           // is an unprivileged sshd composed into env pods? DEPLOYMENT-WIDE like
+                                               // samba, mirroring `controllerConfig.sshd.enabled` — see the note below
+                    "state": "running",        // disabled | awaiting-identity | starting | running | failed
+                    "url": "https://kubecoder.home/environments/pvginkel-designassistant-a3efb1/ssh/open" }
+  },
+
+  "services": [                                // native sidecars composed from controller-owned YAML (D029); re-derived from the on-disk manifest, then filtered to what the live POD holds — an entry the pod does not hold, or one naming no catalog service (pod or not), is absent here, not listed as failed
+    { "name": "postgres", "state": "ready",
+      "exposedPorts": [] },                    // ports opted into the LB Service, if any
+    { "name": "minio", "state": "ready",
+      "exposedPorts": [ { "port": 9000, "type": "http",
+                          "url": "http://pvginkel-designassistant-a3efb1.home:9000" } ] }
+  ],
+
+  "ports": [                                   // application ports the repo exposes
+    { "name": "web", "port": 5000, "type": "http",   // type ∈ http | https | tcp | udp | tcp/udp (D084); only http/https carry a url, the L4 types are addressed as host:port
+      "url": "http://pvginkel-designassistant-a3efb1.home:5000" }
+  ],
+
+  "endpoints": {
+    "dnsName": "pvginkel-designassistant-a3efb1.home",
+    "loadBalancerIP": "10.2.1.37"              // held for the env's lifetime, even stopped
+  },
+
+  "logsUrl": "https://kubecoder.home/logs/pvginkel-designassistant-a3efb1",
+                                               // the controller's OWN short redirect to the env pod's Headlamp
+                                               // container logs (D171); DERIVED (externalBaseUrl + our route),
+                                               // never configured on a consumer. null iff controllerConfig
+                                               // .headlampLogsUrl is unset. NOT gated on status — see below.
+
+  "memoryLimit": "8Gi",                        // read from the composed profile's main-container YAML (D030), so it follows the `profile` field above, its fallback included
+  "storage": { "envFolder": "/zpool-dev/pvginkel-designassistant/envs/a3efb1" },  // <zfsHostPath>/<slug>/envs/<hash>
+
+  "createdAt": "2026-06-16T18:24:55Z",
+  "updatedAt": "2026-06-16T18:25:40Z"
+}
+```
+
+The env **is** its manifest repo, so there is no `project` object — the other repos come from the
+manifest ([D027](../../../KubeCoderSpecs/decisions.md#d027)) — and no `capabilities.secrets`, because secrets are env
+vars the manifest names ([D031](../../../KubeCoderSpecs/decisions.md#d031)).
+
+**Environment `mode` ([D205](../../../KubeCoderSpecs/decisions.md#d205)):** every environment declares one of two
+modes, and the pair is closed — a third is a decision, not an omission. `recovery` is what a config
+fault costs: the pod is a **constant** floor (the dev container from deployment values, the env's
+own dataset, its tokens and the worker daemon — no services, tools, ports, overlays or shared
+repos, and `github: none`), so a broken `.kubecoder/config.yaml` never costs a working pod
+and never leaves an env without one. The mode is **durable state written only by bring-up**, from
+that attempt's own outcome, so it survives a stop and every op transition and a stopped env in
+`recovery` is still in `recovery`; a bring-up that composes the env's own manifest successfully is
+the only way out. Consumers key their banners off this field and never off issue prose. *Live
+migration:* none is performed and none is owed — an environment whose `metadata.json` predates the
+field reads as `normal`, which is what it was, and the first metadata write after the deploy
+rewrites the record with the field present.
+
+**Port `type` ([D084](../../../KubeCoderSpecs/decisions.md#d084)):** the enum on `ports[].type` and
+`services[].exposedPorts[].type` is `http | https | tcp | udp | tcp/udp`. `http`/`https` carry an
+application `url` (`http(s)://dns:port`); `tcp`, `udp` and `tcp/udp` carry `url: null` and are
+addressed as a bare `host:port`. The composed env LoadBalancer Service derives its k8s ports from
+the type: `http`/`https`/`tcp` → one port, protocol `TCP`; `udp` → one port, protocol `UDP`;
+`tcp/udp` → **two** entries on the same port number (`TCP` then `UDP`). That Service also sets
+`externalTrafficPolicy: Local`, which preserves the client source IP.
+
+**Offloaded-port `url` ([D086](../../../KubeCoderSpecs/decisions.md#d086)):** an `http` port that opts into HTTPS edge
+offload (`sslOffload: true` in the manifest) has `url = https://<port-name>.<dns-name>` (e.g.
+`https://web.pvginkel-designassistant-a3efb1.home`) — **forced `https`, no `:port`** — instead of
+`http://<dns-name>:<port>`, which keeps working (the home nginx terminates TLS for that hostname and
+proxies to the plain-HTTP upstream). Derivation only — the `Port` field set is unchanged.
+
+**Dead-weight repo copies:** the controller detects repo copies on disk that are no longer wired
+into the env — a **shadowed** per-env checkout left behind after the repo became shared, or an
+**orphaned** shared clone left behind after the repo became non-shared. They are **not** enumerated
+on the wire: what a consumer sees is a warning `issues` entry whose prose names the copies, plus
+`cleanupPending: true`, the actionability an entry deliberately does not carry. Both are
+**re-derived on every read**, so a copy the operator has just removed stops being reported on the
+next read rather than at the next bring-up. Removal is the bulk `POST .../repos/cleanup`, which
+takes no body and deletes every copy the env currently reports; there is no per-copy selector.
+
+**Headlamp logs link (`logsUrl`, [D171](../../../KubeCoderSpecs/decisions.md#d171)):** the **controller's own** short
+route `<externalBaseUrl>/logs/<envId>` — the same shape and trailing-slash rule as the surfaced
+tunnel `url` — which `307`-redirects to the operator's real Headlamp container-logs deep link. That
+deep link is **never** surfaced. The value is **derived**, never configured on a consumer: the
+controller builds it from config it already requires plus a route it owns. It is `null` **iff**
+`controllerConfig.headlampLogsUrl` is unset — exactly when the route would `404` — so a consumer
+renders the link iff it is present. Unlike the tunnel link it is **not** gated on env status or on a
+live worker: a stopped, failed or provisioning env still carries it. It rides the shared projection
+seam, so a read and a state frame carry it identically.
+
+**Code tunnel (`capabilities.codeTunnel`):** `enabled` is **deployment-wide** — it mirrors
+`controllerConfig.codeTunnel.enabled`, so it is identical on every env in a snapshot and says a
+tunnel is *composed*, not that one is up. `autoStart` mirrors the same block's; neither a repository
+nor a profile can ask for a tunnel. `state` and `url` are worker-derived, gated on
+worker-status-cache presence: an env the controller holds no status for (stopped, unreachable) reads
+`inactive` with no `url`, and so does every env once `enabled` is false — from the pod's next roll,
+since an env keeps the input it was composed with until then.
+
+**SSH transport (`capabilities.sshd`):** `enabled` is **deployment-wide** — it mirrors
+`controllerConfig.sshd.enabled`, so it is identical on every env in a snapshot and says the sshd is
+*composed*, not that it is up. `state` and `url` are worker-derived, gated on worker-status-cache
+presence exactly like `codeTunnel`'s: an env the controller holds no status for (stopped,
+unreachable) reads `disabled`. `url` is the controller's own
+`<externalBaseUrl>/environments/{envId}/ssh/open` redirect, present **iff** `state` is `running`,
+never the raw `vscode://vscode-remote/ssh-remote+…` deep link that route targets
+([D089](../../../KubeCoderSpecs/decisions.md#d089)). A `failed` sshd, one stuck `awaiting-identity`, and one running
+without a certificate while `stepCa` is configured ride `issues` as warnings like any other
+advisory — they touch neither pod readiness nor lifecycle, and carry no discriminator to branch on.
+
+### `status` state machine ([D012](../../../KubeCoderSpecs/decisions.md#d012))
+
+```
+            create                          ┌── stop ──▶ stopping ──▶ stopped
+(none) ─▶ provisioning ─▶ running ──────────┤                           │
+            │   │            ▲              └◀── start ◀── starting ◀───┘
+            │   │            └── (pod ready after start)
+            │   └─▶ error (provision failed; env retained for inspection)
+            │
+            └─▶ (create refused synchronously: namespace not whitelisted → 403,
+                 admission gate → 409; no env created. A missing config is defaulted in
+                 (D060) and a refused one brings the env up in recovery mode —
+                 neither refuses create.)
+
+any state ─▶ deleting ─▶ (gone)
+
+involuntary pod restart (eviction/OOMKilled/drain/container crash): no restart-specific status —
+                 the controller fires an `environment.restarted` event and reports the reason on
+                 `pod.restartReason`/`pod.restartExitCode`. A restart an env comes back from files
+                 NO `issues` entry: it is transient, and an entry would sit on the card until the
+                 env was restarted. Restarts that pile up with NO READY IN BETWEEN are the crash
+                 loop below — on a pod that has never been Ready and on one that served and is now
+                 looping down alike — and that one does derive `error` and explain itself
+```
+
+`status` is a **pure function** of the recorded desired op, the recorded last-Ready restart
+position and the live pod — never stored, so a controller restart or a duplicate watch event
+re-derives the same value. Under `create`/`start` it is `error` iff a bring-up failure is recorded,
+the pod phase is `Failed`, the pod is `Pending` and blocked on a reason that does not self-resolve
+(unschedulable, or a terminal container-waiting reason), or the pod is `Running` with one container
+restarting repeatedly and no Ready in between (a crash loop — the sidecars count, and the entry on
+`issues` that explains it is re-derived per read and gone once the pod is Ready); `running` iff the
+pod is Ready; else the pending status. The crash loop reaches a pod that has never been Ready,
+whose own restart counter is that count, and equally one that WAS Ready and is now looping down,
+whose count is the delta against the position the controller records each time it observes the pod
+Ready — so an env that serves between crashes is never a loop, and a recovery clears the diagnosis
+by moving that position. Sticky-running is not modelled: a pod not yet Ready again after an
+involuntary restart reads `provisioning`/`starting` until it is.
+
+A bring-up interrupted **before the pod is created** is not left stuck in `provisioning`/`starting`:
+a periodic recovery backstop — plus a startup pass — records an error, so the env derives `error`
+and is retained for the operator to Retry rather than orphaned. It fires for an env whose op is
+`create`/`start` with no recorded error, no live pod, no bring-up in flight, and its op set more
+than the grace window ago.
+
+A pod wedged in a **transitional** state that a graceful Stop cannot clear (a stuck `stopping`, or a
+never-ready `starting`/`provisioning`) is cleared by the operator-triggered **Kill**
+(`POST …/kill`, [D111](../../../KubeCoderSpecs/decisions.md#d111)): a zero-grace pod deletion that sets `op=stop`, so the
+env converges to `stopped`. Unlike the recovery backstop, it is never automatic.
+
+An environment counts against the admission gate when its status is `provisioning`, `starting` or
+`running` **or** it holds a pod object — **either** term, not both. The pod term takes **any** pod,
+whatever its phase: Running, Pending, Terminating, and a Failed corpse alike. A pod is what holds
+memory on the node and its lifecycle is independent of the status, so an `error`/`stopping`/
+`deleting` env whose pod is still scheduled keeps its slot until that pod is gone — anything on the
+node costs a slot, full stop ([D140](../../../KubeCoderSpecs/decisions.md#d140), the gate's fail-closed posture). The
+status term is what keeps a `provisioning` env that has no pod yet counted against the node it is
+heading for, so concurrent creates still serialise. Only an env that is **both** pod-less and in a
+non-counting status — a `stopped` env, or an `error` one whose pod is gone — counts zero
+([D066](../../../KubeCoderSpecs/decisions.md#d066)).
+
+---
+
+## Environments
+
+### `POST /environments` — create an environment
+The **only input is a GitHub reference**; everything else (profile, branch, services, ports,
+secrets, memory) comes from the repo's `.kubecoder/config.yaml` manifest, which the controller reads
+from the on-disk checkout and which is never sent over this surface ([D027](../../../KubeCoderSpecs/decisions.md#d027),
+[D038](../../../KubeCoderSpecs/decisions.md#d038)). Validated synchronously, executed asynchronously.
+
+Request:
+```jsonc
+{ "repo": "pvginkel/DesignAssistant" }   // "owner/Name" — the ONLY field
+```
+
+Synchronous validation, in order; each refuses with **no env created**:
+1. **`422 validation-error`** iff `repo` is not `owner/Name` — empty owner, empty name, or a second
+   `/`. This is the *request* check, not a manifest check.
+2. **`403 namespace-not-whitelisted`** iff the repo's owner is not a whitelisted namespace.
+3. **`409 admission-blocked`** ([D023](../../../KubeCoderSpecs/decisions.md#d023)), on either of two triggers. The target
+   node's counted environments have reached its configured `maxEnvironments` — a per-node **count**
+   cap, not a memory sum (env pods are composed with a 0 memory request, so the count is the only
+   capacity governor — [D124](../../../KubeCoderSpecs/decisions.md#d124)); extensions `node`, `runningEnvironments`,
+   `maxEnvironments`. Or the target node has **no** `maxEnvironments` entry at all: the gate fails
+   closed ([D140](../../../KubeCoderSpecs/decisions.md#d140)) rather than admitting past a cap that is not configured,
+   and that refusal carries the `node` extension alone.
+
+There is **no** synchronous *config* check, and none to make: the controller builds the env off a
+**full working clone** taken during async bring-up ([D045](../../../KubeCoderSpecs/decisions.md#d045)). A **missing**
+`.kubecoder/config.yaml` is written with a default rather than rejected
+([D060](../../../KubeCoderSpecs/decisions.md#d060)); a **refused** one — unparseable, failing validation, rejected by an
+admission guard or by composition — does not stop the environment either, and neither does a secret
+catalog the controller cannot read. Bring-up composes the **constant recovery floor** instead
+([D205](../../../KubeCoderSpecs/decisions.md#d205)): the pod runs with the checkout mounted and nothing else, `mode` is
+`recovery`, and the env carries one `error`-severity entry on `issues` whose `detail` is the refusal
+itself — so the dev can fix the file from inside the environment and apply it with a restart.
+Nothing refused is realized (the floor declares no overlays, repos, services, tools or ports) and
+the file on disk is left exactly as written. Such an env projects the same flattened shape a
+manifest-less one does — no `services`, no `ports`, `ref: null` — because that is what its pod was
+built from, and `capabilities.github` is `none` for the same reason: the floor is composed with no
+grant at all, whatever the deployment default or the file says.
+
+Every **catalog-backed name** the manifest uses must resolve, and one that does not **refuses the
+transition** instead of being composed around. Five names are checked: `profile`, each `services`
+entry, each `tools[].use`, each `secrets` **value**, and the catalog keys a selected service's *own*
+catalog entry declares (the operator's file names none of those last, but a sidecar started without
+one is healthy-looking and broken on every request, so it refuses alike). A single refusal names
+**every** miss, so a config with three dangling names is fixed in one edit rather than one restart
+per name. Nothing is substituted, nothing is dropped, and no `warning` is filed for an unresolved
+name: an environment in `normal` mode is composed from exactly its config.
+
+Where the refusal lands depends on the path, and both destinations already exist. A **running** env's
+`POST …/restart` gets `422 validation-error` before it stops, pod untouched (below). Every **cold**
+path — create, `start`, reset's re-bring-up, the boot upgrade roll, and restart's own start half —
+brings the env up on the **recovery floor** with the refusal as its one `error` entry, exactly as
+the paragraph above. A missing catalog **key** is one of these names, not an upstream failure: it
+refuses as `422`/recovery like the rest and never as `503 secret-catalog-unavailable`, which stays
+reserved for a catalog Secret the controller cannot read at all — a Secret that reads fine without
+the key is the missing-key case, not the unreadable one.
+
+`Environment` re-derives `profile`, the `memoryLimit` that follows it and `services` from the
+manifest **as read at that moment** ([D045](../../../KubeCoderSpecs/decisions.md#d045)), not from what the pod was
+composed with, so what it reads can disagree with what the pod runs — the file edited since
+bring-up, the catalog entry withdrawn under it, or both. The projection resolves that disagreement
+in the pod's favour and never claims what the environment is not running: a `profile` the catalog
+does not hold reads as the deployment default, a `services` entry it does not hold is absent, and
+`Environment.services` lists a service only when the environment's **pod** declares the container
+composition builds for it. An environment with **no pod** — stopped, or not yet created — is not
+filtered that way. A `recovery` env is not this case at all: it projects no `services` and no
+`ports` whatever its file says, because the floor declares none.
+
+*Live migration:* this rule re-classifies the **running** fleet immediately. The deploy that ships
+it boot-rolls every environment with a live pod through `stop` → `start`, and `start` is a cold
+path — so a running environment whose on-disk `.kubecoder/config.yaml` names a dangling profile,
+service, toolchain or secret key comes back on the recovery floor **at that deploy**. A stopped one
+is not rolled and re-classifies at its next `start`. Those environments stay up, carry the refusal on
+`issues`, and are fixed from inside the IDE and applied with a restart. No audit precedes the deploy
+and there is nothing to version.
+
+**Manifest keys are not this surface**; where one is named above, it is the input to a field this
+doc derives. Their two authorities are the code repo's
+`packages/kubecoder-contracts/src/kubecoder_contracts/manifest.py` (the models, defaults and
+validators — the arbiter) and `manual/docs/reference/config-yaml.md` (the authoring reference for
+every key).
+
+On success: **`202 Accepted`**, body = `Environment` (`status: "provisioning"`),
+`Location: /environments/{envId}`. The repo is appended to the recents MRU
+([D028](../../../KubeCoderSpecs/decisions.md#d028)). Terminal outcome via `environment.ready` /
+`environment.error`. Multiple envs per repo are allowed (the hex suffix
+distinguishes them).
+
+### `GET /environments` — list
+Query (optional): `status=<EnvStatus>`, `repo=<owner/name>`. `200` → `EnvironmentListResponse` —
+`{ "items": [ Environment, … ], "unprojectable": [ "<envId>", … ] }`. The one list route that does
+**not** answer the shared `ListResponse[T]` envelope: the fleet is the one list that must also
+name what it could not project. Also how the bot reconciles after downtime
+([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+- `unprojectable` holds the env-ids whose record is still on the share and whose projection
+  faulted — the `metadata.json` could not be read or decoded. Those are **present** environments
+  the controller could not describe on this call, **not** departed ones, and the condition is
+  retryable: a later list may carry the same env under `items`. An env with **no** record on the
+  share is in neither key — that one is genuinely gone.
+- A client deriving departures by diffing what it holds against `items` — the bot's reconnect
+  seed — **subtracts this set**. `gone` frames never replay, so a departure taken from a one-shot
+  read fault is a deletion nothing afterwards corrects. An `unprojectable` env the client does not
+  already hold is skipped rather than adopted: there is no projection to adopt.
+- Neither `status` nor `repo` narrows the set — an env that did not project carries no field either
+  filter could read — so a filtered list can name an env that filter would have excluded had it
+  projected.
+
+### `GET /environments/{envId}` — get one
+`200` → `Environment`. Also reachable in-pod by the env's own self-action principal (`read` is on
+the self-action whitelist — see Authentication): a token for a **different** env →
+`403 forbidden`, an absent/garbage bearer → `401`.
+- `404 not-found` iff the share holds **no record** under that env-id. That is its whole meaning
+  here — "no such env" — and a caller may treat it as terminal.
+- `503 environment-unreadable` iff the record **is** on the share and the controller could not read
+  it: the same fault that puts an env-id in the list's `unprojectable`. The env is still there, so
+  this is a retryable server fault rather than a departure — the read error is in the controller's
+  log, and the caller's move is to retry.
+
+### `GET /environments/{envId}/state` — the pushed environment state (SSE)
+One connection that carries the env's **whole `Environment`**: a snapshot frame the moment the
+stream opens, and the whole state again on every change the controller detects. `text/event-stream`;
+each frame is one `data:` line holding the same JSON `GET /environments/{envId}` returns, and a
+`: keepalive` comment line every 20s keeps an idle stream inside the ingress's read timeout. This is
+the in-pod client's **only** state path — it replaces polling and re-reading, and the snapshot on
+connect is the whole recovery path, since there is **no event store and no replay**
+([D024](../../../KubeCoderSpecs/decisions.md#d024)): a reconnect re-reads the truth.
+- Reachable in-pod by the env's own self-action principal (`read` — see Authentication): a token for
+  a **different** env → `403 forbidden`, an absent/garbage bearer → `401`. Several clients in one
+  pod may hold their own streams at once.
+- Frames are **coalescing, not a log**: a client that stops draining is caught up to the latest state
+  rather than backed up, which loses nothing because every frame is complete. Nothing is replayed
+  and no frame is identified — there is no resume cursor and no `Last-Event-ID`.
+- `404 not-found` before any byte is written, as problem+json, for an env the controller cannot
+  project; only a stream that will carry a snapshot answers `200`.
+
+### `POST /environments/{envId}/stop`
+Tears the pod down, keeping the env folder, Service, LB IP, Secret and ConfigMap; the env's slot at
+the admission gate frees when its pod is **gone**, not when the op is recorded — a `stopping` env
+whose pod is still terminating still counts. `~/.claude` lives in the shared ZFS home, so there is
+nothing to archive ([D061](../../../KubeCoderSpecs/decisions.md#d061)). No request body. Also reachable in-pod by the
+env's own self-action principal (`stop` is on the self-action whitelist — see Authentication), so a
+dev can shut their environment down without leaving it; the answer is written before the teardown
+reaps the caller.
+- **Drops the `error`-severity `issues`** (warnings survive), so an env the operator deliberately
+  stopped carries neither the failure that preceded it nor its `statusReason` rider — the response
+  itself already reads clean.
+- `202` → `Environment` (`stopping`), or `200` unchanged once the env is already `stopped`
+  (idempotent). Event `environment.stopped` when done.
+- `409 conflict` iff the recorded op is `delete` (status `deleting`). `404 not-found` → unknown env.
+
+### `POST /environments/{envId}/kill`
+The recovery **escape hatch** for a pod wedged in a transitional state that a graceful Stop cannot
+clear — a stuck `stopping`, or a never-ready `starting`/`provisioning`. Identical to Stop — same
+`op=stop` (so the env converges to `stopped` and is **not** re-created), same kept objects
+([D111](../../../KubeCoderSpecs/decisions.md#d111)), same drop of the `error`-severity `issues`, same responses and same
+`409`/`404` — **except** that the pod is deleted **immediately, at zero grace**, from any state.
+
+### `POST /environments/{envId}/start`
+Recreates the pod against the existing folder, reusing the env's tokens; capabilities re-apply
+(Claude `--resume` — [D041](../../../KubeCoderSpecs/decisions.md#d041)). No request body.
+- `202` → `Environment` (`starting`), or `200` unchanged when already `running` (idempotent).
+  Event `environment.started` when ready again.
+- `409 admission-blocked` at the per-node count cap, or on a target node with no cap entry;
+  `409 conflict` iff `deleting`. `404 not-found`.
+
+### `POST /environments/{envId}/restart` — apply the on-disk manifest by recreating the pod
+The one verb that applies a `.kubecoder/config.yaml` edit: it **validates before it stops**, then
+runs the existing `stop` → `start` composite (delete the pod → recompose against the freshly-read
+manifest → recreate). No request body — there is no mode to choose, and no repo pass: bring-up
+clones every missing repo itself. Also reachable in-pod by the env's own self-action principal
+(`restart` is on the self-action whitelist — see Authentication), which is how a dev applies a
+config fix from inside their own environment; the answer is written before the teardown reaps the
+caller.
+
+The step order **is** the contract: steps 1-3 refuse **before any mutation**, leaving the pod, its
+repos, its Services and its `issues` exactly as they were. Only step 4 can refuse after the pod is
+gone:
+1. the env's status is `running`, else `409 conflict`;
+2. `.kubecoder/config.yaml` is re-read **fresh off disk** and a candidate composed from it —
+   `422 validation-error` or `503 secret-catalog-unavailable`;
+3. the per-node admission gate `start` applies, minus the restarting env's own slot
+   (`409 admission-blocked`, on either [D023](../../../KubeCoderSpecs/decisions.md#d023) trigger), run **ahead of** the
+   stop rather than inside the start, so a refusal here leaves the env up;
+4. `stop` → `start`.
+
+- `202` → `Environment` — **always**; a restart always schedules a bring-up, so it has no
+  idempotent `200`. The body is `start`'s **pre-bring-up snapshot**, whose `status` still reads
+  `running`: the old pod is only *being* deleted, and a terminating pod is a present one. The
+  transition is reported by the usual lifecycle events (②), not by this body.
+- `422 validation-error` → the on-disk manifest cannot be composed: **present but invalid** (a
+  mid-flight edit, a catalog-backed name the catalog does not hold, or a fault only composition
+  sees — a tool name shadowing a reserved container, a Service port-name collision), or **absent**,
+  deleted from the checkout under the running env. The invalid arm carries the composition message
+  as its `detail` — that full message reaching the dev beside a still-running pod is what refusing
+  before the stop is *for*; the absent arm carries authored prose naming `.kubecoder/config.yaml`,
+  never the controller's on-disk path. Absent **refuses** rather than falling back to
+  [D060](../../../KubeCoderSpecs/decisions.md#d060)'s default: that default onboards a repo that never had a manifest,
+  and composing a *running* env from it would strip the repos, services and tools it is running
+  with.
+- `503 secret-catalog-unavailable` → the **secret catalog** the controller admits manifest secret
+  names against is unusable: the ESO-materialised catalog Secret could not be read at all (absent,
+  or the API read failed), or it read fine but omits one of the controller's own required keys
+  (`github-rw`, `kubeconfig`, `kubeconfig-dev-write`, `kubeconfig-prd-write`). An **upstream
+  dependency** failure, not unprocessable input — neither the request nor the operator's
+  `.kubecoder/config.yaml` is at fault. Fleet-wide when it happens. A key the *manifest* names and
+  the catalog does not hold is **not** this: the operator's file is at fault there, and it refuses
+  as `422` with the other dangling names.
+- `409 conflict` → the env's status is not `running`. `404 not-found` → unknown env.
+  `403 forbidden` → a recognized self-action principal for a **different** env (cross-env);
+  `401 unauthenticated` → absent / unparseable / unknown / non-matching bearer.
+- **The residual race is recorded, never swallowed.** If `start`'s own re-check refuses after the
+  pod is gone, the caller gets that refusal — `409 admission-blocked`, or `409 conflict` / `404` if
+  a delete landed in between — and here it means the env is **down**, not untouched: it is left
+  carrying an `error`-severity `issues` entry naming the cause and reads `error`, never a silent
+  `stopped` indistinguishable from an operator Stop.
+
+*Live migration:* this route **replaces `POST …/sync`**, which is gone with no alias. Every client
+moves in the same change, but two of them lag the controller roll, and both windows close on their
+own: `kc` and the VS Code extension ship **inside the env pod image**, so an environment already
+running when the controller rolls keeps calling `/sync` until its pod is recreated (an unrouted
+`404`, not a problem document); the bot and the MCP adapter are their own Deployments and roll
+independently of the controller's.
+
+### `DELETE /environments/{envId}`
+Removes everything: pod, env-tier Service (LB IP + `.home` DNS), per-env
+Secret/ConfigMap, and the env's storage folder (`rm -rf`). The shared ZFS home
+(`/home/<user>`) is **untouched** — it is shared across all envs ([D061](../../../KubeCoderSpecs/decisions.md#d061)).
+- `202` → `Environment` (`deleting`). Event `environment.deleted` when gone.
+- Already-gone → `404` (the bot treats 404-on-delete as success).
+
+### `POST /environments/{envId}/reset`
+Re-provisions the env under the **same env-id**: clears its storage folder down to `metadata.json` —
+the checkout, the worker-private state, the per-env persistent home overlays and the service-data
+subfolders all go — then re-runs the bring-up `/start` uses (same `start` op, no new status, ending
+in a **running** pod through the existing `environment.starting`/`.started` events), re-cloning the
+checkout from the on-disk manifest and re-provisioning, **empty**, only what that freshly-read
+manifest declares. The env-id, Service, LB IP, `.home` DNS, `metadata.json` and the shared ZFS home
+(`/home/<user>`, a different tree) survive
+([D061](../../../KubeCoderSpecs/decisions.md#d061)/[D090](../../../KubeCoderSpecs/decisions.md#d090)), as does the project's shared-clone pool
+— a **sibling** of the env folder, never in reach. The env's code-tunnel reservation is unregistered
+*before* the wipe removes the on-disk identity that names it, so a reset never leaks the old slot:
+where the deployment enabled the tunnel the re-provision takes a fresh registration, and where it
+did not it takes none. No request body.
+- `409 conflict` iff the env is not `stopped` — **every** other status, `error` included (an errored
+  env is not resettable; recover it with `/start`).
+- `409 admission-blocked` on either trigger (reset adds a running slot, so it applies the same gate
+  `/start` does).
+- `202` → `Environment` (`starting`) — the pre-bring-up snapshot; the async bring-up runs against the
+  cleared folder. `404 not-found`.
+
+### `POST /environments/{envId}/rename` — set or clear the display name ([D112](../../../KubeCoderSpecs/decisions.md#d112))
+Metadata only — never touches `envId`. Permitted in **any** state except `deleting`. Also reachable
+in-pod by the env's own self-action principal (`rename` is on the self-action whitelist — see
+Authentication). Request body:
+```jsonc
+{ "name": "my dev box" }   // the new name; "" or whitespace-only = clear
+```
+- The stored name is the input **trimmed**; a result that is empty/whitespace-only is a **clear**
+  (the env reverts to `envId`), never stored as a name.
+- **Uniqueness:** a set name must not casefold-match any **other** env's display label (its `name`
+  if set, else its `envId`), so no two envs ever render the same label. A self-rename to the env's
+  own current name is a no-op; a clear is always allowed.
+- The persist is the source of truth. When the env is **running** the controller additionally pushes
+  the name to that env's worker (surface ③ `POST /env-name`) so the live shell prompt updates without
+  a restart; that push is best-effort — any failure is logged and swallowed, and the rename still
+  succeeds.
+- `200` → the updated `Environment` (its `name` is the trimmed value, or `null` when cleared).
+- `422 validation-error` iff the trimmed name exceeds **64 characters** or is not
+  `str.isprintable()` (a newline, tab or other control character; interior spaces are fine).
+- `409 conflict` while `deleting`. `409 name-conflict` → the trimmed name collides with another
+  env's display label; a **distinct problem type** from the generic `conflict` so the bot can show a
+  specific "name already in use" message.
+- `404 not-found` → unknown env.
+
+### `POST /environments/{envId}/repos/cleanup` — remove the env's dead-weight repo copies
+Re-detects the env's dead-weight repo copies (the same detection behind the dead-weight `issues`
+entry and `cleanupPending`) and deletes **every** copy it currently reports. Operator-driven only.
+**No request body** — there is nothing to select, and a body sent by an older client is ignored
+rather than rejected. Event `environment.updated` whenever a copy was actually removed — on the
+`409` arm too, which does not roll back — and none when the pass detected nothing to remove.
+- `200` → the updated `Environment` (the cleaned copies no longer reported, so `cleanupPending` is
+  back to `false`). Nothing detected is also a `200` with the env unchanged — the action is
+  idempotent, and "nothing to remove" is a success, not a refusal.
+- `409 conflict` iff at least one reported copy was left in place: its on-disk location escapes the
+  env's own tree (a symlink out of `work/`/`repos/`), or is one the controller refuses to address at
+  all (empty, absolute, or `..`-traversing). The refusal is **per copy, not a rollback**: any copy
+  that was not refused is already removed, and the problem's `detail` carries **both** counts, so a
+  call in which every reported copy was refused says that nothing was removed rather than implying a
+  partial success.
+- `404 not-found` → unknown env.
+
+A clone another env still marks shared, a live work tree, and (while a project's shared-repo union
+is incomplete) any of that project's would-be-orphaned clones are **never reported** as dead weight,
+so this action never reaches them.
+
+---
+
+## `GET /stream` — the fleet state stream (SSE)
+
+One connection carrying the controller's projection of **every** environment: the whole
+`Environment` as a frame whenever that env's projection changes, a frame saying so when an env is
+gone, and — each on its own policy — the agent notifications no fetch of that state could hand a
+client back, the client-enrollment requests waiting for an operator's answer, and each env's whole
+Claude Code session set whenever it changes. `text/event-stream`; a `: keepalive` comment line every
+20s keeps an idle stream inside the ingress's read timeout. This is how a fleet-wide client — the bot, a dashboard — holds the fleet
+without polling: it keeps the state it was last pushed and re-reads nothing.
+
+Fleet-wide, so it is the **client principal's**: a named client's credential authorizes it, an
+env-scoped self-action principal does not (`403 forbidden`, before any byte). The per-env
+`GET /environments/{envId}/state` above is the in-pod shape of the same idea, carries the `read`
+self-action, and is untouched by this route — an env-scoped principal has no business reading the
+whole fleet, and a fleet client needs no per-env connection.
+
+Each frame's kind is its SSE `event:` field; its `data:` is one line of compact JSON.
+
+| `event:` | `data:` | Means |
+|---|---|---|
+| `state` | `Environment` — the same JSON `GET /environments/{envId}` returns | this env's projection, whole |
+| `gone`  | `{ "envId": "…" }` | the env no longer exists |
+| `notification` | `{ "envId": "…", "message": "…" }` | the agent in that env addressed a message to a human |
+| `enrollment` | `PendingClientEnrollment` — `{ "requestId": "…", "name": "…", "verificationCode": "…", "replacesExisting": false }` | a machine holding no credential asked to be enrolled under `name`, and the request is parked for an operator's answer |
+| `sessions` | `EnvironmentSessions` — `{ "envId": "…", "sessions": [ <session view>, … ] }` | this env's whole Claude Code session set, both kinds |
+
+`state` and `gone` are the **state channel**, under the policy below. `notification` is the
+**notification channel**, under the opposite one — [The notification channel](#the-notification-channel).
+`enrollment` is the **enrollment channel**, under a third — [The enrollment channel](#the-enrollment-channel).
+`sessions` is the **session channel**, under a fourth — [The session channel](#the-session-channel).
+
+- **Nothing on connect.** The **state channel** opens carrying no snapshot (the enrollment and
+  session channels do not share this — both are seeded); the client's own `GET /environments` is its
+  reconcile.
+  **Subscribe first, then fetch** — a change landing between the two is not lost, because a `state`
+  frame carries full state and is idempotent, so that frame and the fetch converge in either order.
+  A `gone` frame does **not** have that symmetry: it carries no state to re-apply, so a fetch
+  returning after it re-adds an env that no longer exists, and no second frame is coming. The order
+  a client owes is therefore: apply the fetch first, then the frames that arrived while it was in
+  flight.
+- **Coalescing per env, latest-wins.** A client that stops draining holds one pending value per env,
+  not a queue: it is caught up rather than backed up, which loses nothing because every frame is
+  complete. A projection the controller re-derives unchanged rides no frame at all.
+- **Unidentified and never replayed.** No `id:` field on a state-channel frame, no cursor, no
+  resume. A client that missed frames recovers from the last state it holds plus its own fetch —
+  there is no event store ([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+- **A `gone` frame carries the env-id and nothing else** — no name, no repo, no last state, because a
+  client holding last-known state already has them. It is what keeps a departed env from standing as
+  a tombstone in that client forever, and it rides the wire **once** per departure.
+- **The controller ships state, not display decisions.** No header words, no severity, no
+  alert-worthiness: what a human is told is the client's call, derived from the state it watched the
+  env arrive at.
+- `200` always — nothing is looked up, so this route has no `404` arm. `401`/`403` per
+  Authentication above.
+
+### The notification channel
+
+The one fact no later fetch recovers: an agent's message to a human, forwarded from the env's worker.
+It rides the same subscription as the state frames and nothing else rides it — an **involuntary
+restart does not**, because `pod.restartCount`, `pod.restartReason` and `pod.restartExitCode` are
+`Environment` fields, so every `state` frame and every fetch already carries the restart and a client
+holding the env derives it for itself. A `gone` frame needs no name for the same reason.
+
+- **Identified and ordered.** A `notification` frame is the only kind carrying an `id:` — its
+  position in the controller's log, monotonic within the controller's process. A client applies them
+  in the order given.
+- **Held in a bounded in-memory log**, so a client that reconnects can be handed what it missed while
+  it was away. The bound is the controller's; the log is not an event store and is not durable — a
+  **controller** restart loses entries no client had been sent yet, and its ids restart with it.
+- **The cursor is the controller's, keyed by the client principal.** The position each named client
+  has been delivered to is held by the controller and persisted on its ZFS share, not by the client:
+  a request carries nothing that claims a position, and `Last-Event-ID` is **ignored**. A
+  notification emitted while a client is restarting is delivered when it comes back, once.
+- **The position advances as the frames go out**, so a client that dies mid-flight loses that entry
+  rather than being handed it twice.
+- **A connect is never refused over the cursor**, whatever the share holds. A client with no cursor
+  (a first-ever connect), a cursor ahead of the log (the normal state after a controller restart) and
+  a cursor that has fallen off the bounded log's back all connect and are handed what is still
+  there — nothing already logged in the first two cases, whatever the bound left in the third.
+- **The payload carries the fact and nothing else** — no `Environment` and no display name: the
+  client holds the env, so it renders the message against state it already has.
+
+### The enrollment channel
+
+A parked client-enrollment request ([Enrollment](#enrollment--a-machine-holding-no-credential-asks-for-one)),
+announced to whoever can put it in front of an operator. It names no environment, so it holds no
+slot in the state channel's per-env map.
+
+- **Every subscriber sees every announcement**, and only a client that renders the operator's prompt
+  acts on one. No per-client filtering is built, and flat authorization is what makes that
+  acceptable: a subscriber is already an unrestricted named client, so nothing on the frame grants
+  it authority it lacks. It is not nothing, though — the frame carries `requestId`, the one secret
+  guarding the enrolling machine's unauthenticated handoff, so a subscriber that does not render the
+  prompt **ignores the frame and never logs it**.
+- **Unidentified, and coalesced per request id.** No `id:` field and no cursor — this channel has no
+  log to resume from — and a subscriber holds one slot per request id rather than a queue.
+- **Seeded on connect, not replayed.** A subscriber attaching is sent every request **still parked**:
+  pending only, the expired pruned off and the answered omitted, so nothing already settled raises a
+  second prompt. That is what keeps a client's reconnect inside a request's TTL from stranding it.
+  The seed and a concurrent announcement of the same request are **one** frame, not two.
+- **The payload carries everything the prompt renders**, so answering needs no follow-up fetch: the
+  id the answer is addressed by, the name asked for, the code to compare against the asking
+  machine's screen, and `replacesExisting` — true iff that name already holds a record, which
+  approving drops.
+- **No credential rides this frame.** The mint happens on approval and its result reaches the asking
+  machine's own poll, once.
+
+### The session channel
+
+An environment's **whole** Claude Code session set, both kinds, carrying the same session views
+`GET /environments/{envId}/sessions` serves and no field beyond them. It is pushed whenever the set
+changes — which includes a Claude **turn boundary**, since a session's `title` and `lastActivityAt`
+move with one. The set is **not** a field on `Environment` ([D233](../../../KubeCoderSpecs/decisions.md#d233)), and no
+field on `Environment` reports a session's liveness — the boot `claude` session's own state rides
+this channel like every other session's — so a turn boundary moves no `state` frame.
+
+- **Whole-set, never a delta, coalescing per env, latest-wins.** A frame replaces what a subscriber
+  holds for that env, and a client that stops draining holds one pending set per env rather than a
+  queue.
+- **Unidentified and never replayed.** No `id:` field, no cursor, no resume — the state channel's
+  rule, for the same reason ([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+- **Seeded on connect.** A subscriber attaching is sent one frame per environment the controller
+  holds a set for, before any further change. There is no fleet-wide session fetch to reconcile
+  against, so the seed is what lets a subscriber tell "no sessions" from "not told yet". The seed
+  and a set published concurrently are **one** frame, not two.
+- **An empty set rides the wire.** `{"sessions": []}` is what an env with none carries — the key is
+  always present here ([D083](../../../KubeCoderSpecs/decisions.md#d083)) — so "no sessions" is stated rather than left
+  to silence.
+- **A stopped environment reports its LAST KNOWN set** ([D234](../../../KubeCoderSpecs/decisions.md#d234)). Nothing clears
+  the list on shutdown: it is persisted on the environment's own record, so it outlives the pod and a
+  controller restart, and a
+  **running** env whose worker is unreachable reports it too. While the worker answers, the live set
+  is what rides, so starting the env is what replaces a lingering list; nothing clears it while the
+  env is down.
+- **The `gone` frame is that env's last word on this channel too.** A departure drops the env's set,
+  and no session frame follows it.
+
+---
+
+## Worker-proxied families — the shared gate
+
+The code-tunnel, sessions (incl. headless) and projects sections are **stateless** proxies to
+surface ③: the pod IP and the per-env control token are re-resolved per call and the controller keeps
+no state of its own. Every route in them runs the same env gate, in this order — `404 not-found` if
+the env is unknown, then `409 conflict` if its status is not `running`, then `502 worker-unreachable`
+if the pod has no IP yet, the control token is unreadable, or the proxied call fails at the
+transport. Past the gate a route answers on its own terms, stated at the route or at its family. The
+one route outside the gate is `GET …/tunnel/open`, which is unauthenticated and collapses every
+non-redirect outcome to a bare `404`.
+
+---
+
+## Code-tunnel (per environment)
+The editor attach, offered **iff the deployment enabled it**
+(`controllerConfig.codeTunnel.enabled`, default off, surfaced as
+`capabilities.codeTunnel.enabled`): where it did not, no env is composed with a `codeTunnel` block,
+so every route below answers `409 capability-unavailable` and `tunnel/open` its bare `404` — from
+each env's next roll, since a pod keeps the input it was composed with (`worker-api.md`'s rule for
+every value in that file). There is **one shared tunnel identity** across all envs — the operator
+does a device login at most once, ever ([D042](../../../KubeCoderSpecs/decisions.md#d042)); a per-env login is never
+required. The surfaced `url` is always the controller-built https redirect link
+`https://<externalBaseUrl>/environments/{envId}/tunnel/open`, never the worker's raw
+`vscode://vscode-remote/tunnel+<name>/<path>?windowId=_blank` deep link, which stays **internal**
+as that redirect's target: custom-scheme links are not tappable in clients like Telegram
+([D089](../../../KubeCoderSpecs/decisions.md#d089); the deep link itself is [D088](../../../KubeCoderSpecs/decisions.md#d088)). Tapping the
+link opens the project in the operator's **local** VS Code over the tunnel — not a web/browser
+editor.
+
+Past the gate every route in this family maps a worker-origin failure the same way: `409` →
+`409 capability-unavailable` — the one error the worker's three tunnel routes raise (the env's input
+contract carries no `codeTunnel` block, `worker-api.md`), kept as a slug **distinct** from the
+gate's env-not-`running` `409 conflict` since both are `409`s here and only the slug tells "this env
+has no tunnel" from "start the env first"; everything else, a worker `404` or `500` included, →
+`500 internal`. The mapping is also what keeps `tunnel/open`'s collapse total: that route answers a
+bare `404` on every non-redirect outcome (below), so a worker-origin failure has to reach it as this
+surface's own problem+json rather than as a raw `500`.
+
+### `POST /environments/{envId}/tunnel` — start
+No request body. `200` → a **tunnel status**, one of:
+```jsonc
+{ "state": "active", "url": "https://kubecoder.home/environments/pvginkel-designassistant-a3efb1/tunnel/open" }
+{ "state": "starting" }
+{ "state": "login_required",                       // only on the FIRST login across all envs, ever
+  "verificationUri": "https://github.com/login/device", "userCode": "ABCD-1234",
+  "expiresAt": "2026-06-16T18:40:00Z" }
+```
+
+### `GET /environments/{envId}/tunnel` — status
+`200` → the same shape, `state` ∈ `{ inactive, starting, login_required, active }`. `url` is present
+(as the https redirect link) iff the worker reports a deep link.
+
+### `GET /environments/{envId}/tunnel/open` — redirect to the deep link
+**Unauthenticated** — one of the eight open routes this surface declares (Authentication above
+holds the set); every other route here stays bearer-token-protected. This is the path the surfaced
+tunnel `url` points to.
+No request body and no response body — the target is in the `Location` header. **307** to the worker's raw
+`vscode://vscode-remote/tunnel+<name>/<path>?windowId=_blank` deep link iff the env has an
+**active** tunnel ([D089](../../../KubeCoderSpecs/decisions.md#d089)); every other outcome — inactive /
+`login_required` / unknown / stopped / unreachable env — is a bare **404** with no body, so an
+unauthenticated caller cannot tell them apart.
+
+The surfaced `url` and this redirect's origin come from the controller-owned config field, authoring
+key `externalBaseUrl` (python `external_base_url`), **REQUIRED** (no default), an http(s) origin
+([D058](../../../KubeCoderSpecs/decisions.md#d058)).
+
+### `DELETE /environments/{envId}/tunnel` — stop
+No request body. `204`. Idempotent. The operator's tmux/Claude session is unaffected.
+
+---
+
+## SSH transport (per environment)
+The env's second way in: an unprivileged `sshd` in the dev container, exposed on the env's own
+LoadBalancer at `<endpoints.dnsName>:22`. **Deployment-wide** (`controllerConfig.sshd`) — no start,
+no stop, no per-env toggle — so the family holds exactly one route: the redirect the surfaced
+`capabilities.sshd.url` points at. It is **not** worker-proxied and runs no part of the shared gate;
+it reads the worker-status entry that field is derived from, which holds the raw deep link the
+projection itself never carries.
+
+### `GET /environments/{envId}/ssh/open` — redirect to the Remote-SSH deep link
+**Unauthenticated** — one of the eight open routes this surface declares (Authentication above
+holds the set); every other route here stays bearer-token-protected. No request body and no response
+body — the target is in the
+`Location` header. **307** to the worker's raw
+`vscode://vscode-remote/ssh-remote+ubuntu@<dnsName>/<path>?windowId=_blank` deep link **iff** the
+env's `capabilities.sshd.state` is `running` ([D089](../../../KubeCoderSpecs/decisions.md#d089)'s shape); every other
+outcome — unknown / stopped / unreachable env, sshd disabled, or any other state — is a bare **404**
+with no body, so an unauthenticated caller cannot tell them apart. The `ubuntu@` authority is the
+worker's, so the link needs no client-side `Host` stanza.
+
+---
+
+## Sessions (per environment)
+The controller proxies the per-env Claude **session** operations to the worker (surface ③) —
+proxy-gated as above. KubeCoder tracks **many** sessions per env, of two kinds; the list and the
+status snapshot are unified across both. Every shape here is the surface-③ shape and carries the
+same fields `worker-api.md` states — but not byte-for-byte: a proxied read the controller
+re-serializes through its own models carries an unset optional present-but-`null` and an empty list
+with its key present, where the worker omits both ([D083](../../../KubeCoderSpecs/decisions.md#d083)). That two-surface
+rule lives in [`worker-api.md`](worker-api.md#status-snapshot-shape-both-kinds); the two list routes
+below state their own empty-case shape on **this** surface.
+
+Past the gate every route in this family (headless included) maps a worker-origin
+failure the same way: `404` → `404 not-found`; `409` → `409 session-busy` (the no-queue busy signal
+— only the headless send yields one, never conflated with the env-not-running `409 conflict`);
+everything else → `500 internal`.
+
+### `GET /environments/{envId}/sessions` — list sessions
+`200` → a list of session views. The list is **unified across both session kinds**; each view
+carries its `mode` ∈ `{ interactive, headless }` discriminator and its worker-derived `title`
+display label, forwarded verbatim:
+```jsonc
+{ "sessions": [
+    { "name": "claude",   "title": "Reviewing the deploy chart",  "state": "running",
+      "mode": "interactive", "cwd": "/work/DesignAssistant",
+      "lastActivityAt": "2026-06-16T18:40:11Z" },
+    { "name": "claude-2", "title": "Porting the title algorithm", "state": "stopped",
+      "mode": "headless",    "cwd": "/work/DesignAssistant",
+      "lastActivityAt": "2026-06-16T18:10:02Z" }
+  ] }
+```
+`state` ∈ `{ running, stopped }` — the worker's derived liveness. An env with no sessions answers
+`{"sessions": []}`: the key is **always present** here, where the worker's own surface drops it from
+the empty body altogether.
+
+### `GET /environments/{envId}/sessions/cwds` — list launch-cwd candidates
+`200` → the ordered set of candidate launch directories (each a **`/work`-relative** display path,
+the D087 form; config-ordered), plus `configuredCwd` — the folder a cwd-less start launches in, in
+that same display form, forwarded from the worker unchanged:
+```jsonc
+{ "cwds": ["DesignAssistant", "DesignAssistant/docs"], "configuredCwd": "DesignAssistant" }
+```
+`configuredCwd` is **required** and need not be among the candidates. An empty discovery answers
+`{"cwds": [], "configuredCwd": "…"}` — the `cwds` key is present here too, where the worker's own
+surface drops it.
+
+### `POST /environments/{envId}/sessions` — start a session
+**Optional** request body carrying the operator's chosen launch `cwd`
+([D104](../../../KubeCoderSpecs/decisions.md#d104)); absent ⇒ the cwd-less behaviour (the worker auto-assigns the name
+and launches in the env's configured cwd). `cwd` is a **`/work`-relative or absolute** path the
+controller forwards verbatim for the worker to resolve through its single rule (D091) and record as
+the session's cwd (D081).
+```jsonc
+// request body (optional) — absent ⇒ launch in the env's configured cwd
+{ "cwd": "DesignAssistant/docs" }
+```
+`200` → a **session op result**, proxied verbatim from the worker. The worker's create path is
+**optimistic** (D157) — it answers as soon as tmux has spawned Claude, before Claude's `SessionStart`
+hook has reported its id — so `sessionId` is **typically empty** here and converges to the real id
+moments later (the next `GET …/sessions` carries it). The usable handle is `name`. A session that
+spawns and then dies still answers `200` and drops out of the list once the worker reaps it.
+```jsonc
+{ "name": "claude-2", "state": "running", "sessionId": "" }
+```
+
+### `GET /environments/{envId}/sessions/{name}` — status snapshot
+Kind-agnostic (both kinds); proxies `GET /sessions/{name}`. Query (optional) `waitMs=N`, a
+wake-on-idle the worker caps at 10 s. `200` → a **status snapshot**, `mode` forwarded.
+
+### `DELETE /environments/{envId}/sessions/{name}` — end a session
+Kind-agnostic (both kinds); proxies `DELETE /sessions/{name}`. Targets the session by path name; no
+request body. `204`. Idempotent.
+
+### Headless sessions (per environment)
+The controller proxies the worker's **headless** drive surface (surface ③), one delegate per op —
+stateless, proxy-gated and worker-origin-mapped as above. Headless-only ops live under
+`/environments/{envId}/sessions/headless/…`; the kind-agnostic **status/end/list** are the unified
+`/environments/{envId}/sessions/…` routes above.
+
+- **`POST /environments/{envId}/sessions/headless`** — create; proxies `POST /sessions/headless`.
+  Optional `HeadlessCreateRequest` body (`cwd`, `resume`, `agent`, `model`, `reasoningEffort`,
+  `env` — an ordered list of `NAME=VALUE` pass-through vars — plus the four `claude` flag knobs
+  the worker carries into the spawned argv: `disableSlashCommands` and `strictMcpConfig`, both
+  `false`-defaulted; `mcpConfig`, an ordered list of path-or-inline-JSON values; and
+  `enableCrossSessionMessaging`, `false`-defaulted with the polarity **inverted** — absent leaves
+  the protection on, and the worker refuses inbound peer messages and denies peer discovery on
+  every turn of the session); `200` → a **status snapshot** (`mode: "headless"`, `status`
+  `starting` → `idle`, `sessionId` empty until the first turn).
+- **`POST /environments/{envId}/sessions/headless/{name}/messages`** — send a turn; proxies
+  `POST /sessions/headless/{name}/messages`. `{ "message": "…" }`; `202` passthrough, **no body**.
+  `409 session-busy` iff a turn is already in flight (never enqueued).
+- **`GET /environments/{envId}/sessions/headless/{name}/response?waitMs=N&offset=M`** — the response
+  stream; proxies `GET /sessions/headless/{name}/response`, **streaming the worker SSE through** (a
+  FastAPI `StreamingResponse` over the upstream `text/event-stream`, forwarding `waitMs` + `offset`,
+  on a dedicated streaming client whose read timeout exceeds the worker heartbeat interval). The
+  upstream status is read at stream-open: a non-200 is mapped as above and returned as problem+json
+  with **no** SSE body; only a `200` upstream starts the stream.
+- **`GET /environments/{envId}/sessions/headless/{name}/log?head=N&tail=N`** — read the condensed
+  log; proxies `GET /sessions/headless/{name}/log`. `200` → a **session log response**
+  `{ "lines": [ … ] }`.
+- **`POST /environments/{envId}/sessions/headless/{name}/interrupt`** — interrupt the in-flight
+  turn; proxies `POST /sessions/headless/{name}/interrupt`. `204` passthrough.
+
+---
+
+## Projects (per environment)
+
+The controller proxies the worker's **project-command** surface (surface ③) — list an env's projects
+and run its curated `kc project` build/test/lint/setup automation — proxy-gated as above. This is the
+surface the north **MCP adapter** (a controller ① client, the bot's twin) drives for its project
+tools. `kc project` is single-repo and cwd-bound, so the **worker owns the multi-repo fan-out**; the
+controller forwards one-for-one. Shapes are the surface-③ shapes stated identically in
+`worker-api.md`. A worker-origin failure maps `404` → `404 not-found` and everything else →
+`500 internal`.
+
+### `GET /environments/{envId}/projects` — list the env's projects
+Proxies the worker's `GET /projects`. `200` → the env-wide **project list**, one row per component
+per repo (in `repoDirs` order then `projects:` file order):
+```jsonc
+{ "projects": [
+    { "project": "root",   "description": "the KubeCoder monorepo", "cwd": "KubeCoder",        "repo": "KubeCoder" },
+    { "project": "worker", "description": "in-pod Go agent",        "cwd": "KubeCoder/worker", "repo": "KubeCoder" },
+    { "project": "root",   "cwd": "shared-lib",                     "repo": "shared-lib" }
+  ] }
+```
+`project` is the component name (the `projects:` map key: `root` = the repo itself, else a folder
+name); `description` is the component's summary (absent when the manifest omits it); `cwd` is the
+effective **`/work`-relative** working dir the verbs run in; `repo` is the originating repo dir,
+disambiguating same-named components across the env's repos. A repo with no
+`.kubecoder/project.yaml` contributes no rows — not an error.
+
+### `POST /environments/{envId}/projects/{verb}` — run a project command
+Proxies the worker's `POST /projects/{verb}` with `{verb}` ∈ `setup | build | test | lint`.
+**Optional** request body carrying the component selector; **absent ⇒ all** components in all of the
+env's repos. A body-less POST is accepted (no `422`); a **present** body is validated strictly by the
+usual wire-model rules (an unknown field is a `422 validation-error`) and forwarded verbatim to the
+worker's own forgiving `POST /projects/{verb}` decode:
+```jsonc
+// request body (optional) — absent ⇒ every component in every repo
+{ "project": "worker" }
+```
+`200` → a **project-command result**:
+```jsonc
+{ "ok": false, "exitCode": 1, "output": "worker: go test ./...    [FAILED]\n<failed command output>\n" }
+```
+- `ok` = `exitCode == 0`; `output` is the terse init.d-style status text (plus the failed command's
+  combined output on failure). A command that **runs but fails** (e.g. a failing test) is a normal
+  **`200` `ok=false`** result — **not** an HTTP error; the controller does not translate a nonzero
+  `exitCode` into a 4xx/5xx.
+- The `{verb}` is proxied one-for-one and is **not** validated here: an **unknown `{verb}`** (∉ the
+  four literals) or a `project` selector naming **no** component is the worker's `404`, surfacing as
+  `404 not-found`. A **malformed** `.kubecoder/project.yaml` is the worker's `500`, surfacing as
+  `500 internal`.
+
+---
+
+## Repos (discovery — replaces the old `/projects`)
+
+### `GET /repos` — repos in the whitelisted namespaces
+Every repo whose owner is a whitelisted namespace, read live from the GitHub API per request and
+**never cached** ([D047](../../../KubeCoderSpecs/decisions.md#d047)). Query: `sort` ∈ `name` (default) | `last-activity`;
+`page` ≥ 1 (default 1); `perPage` 1–200 (default 50). An out-of-range or unknown value is a
+`422 validation-error`.
+```jsonc
+{ "items": [ { "repo": "pvginkel/DesignAssistant", "namespace": "pvginkel",
+               "name": "DesignAssistant", "description": "…",
+               "lastActivityAt": "2026-06-16T18:40:00Z" } ] }   // pushed_at; the last-activity sort key
+```
+`502 github-unreachable` iff enumeration fails for **every** whitelisted namespace — a distinct slug
+from the tunnel/session `worker-unreachable` 502, so the bot can tell a GitHub outage from a worker
+outage. A partial failure (some namespaces unreachable) is logged and skipped, and the reachable
+repos are still returned.
+
+### `GET /repos?q=<text>` — fuzzy search
+Token-based, prefix-anchored, typo-tolerant matches over each repo's **namespace + name only**
+([D076](../../../KubeCoderSpecs/decisions.md#d076)): query and data are normalized (NFD, diacritics stripped, lowercased)
+and the query is tokenized on whitespace; a repo matches iff **every** query token prefix-matches the
+namespace **or** the name by Damerau-Levenshtein within a length-scaled budget
+`min(floor(len/4), 3)`. A blank query → empty. `200` →
+`{ "items": [ { …repo…, "distance": 2 } ] }`, `distance` being the sum of each query token's best
+distance, ranked best-first.
+
+### `GET /repos/recent` — recently used
+The last 10 repos an env was created for (controller-owned MRU). `200` → the same `RepoItem` shape,
+carrying `repo`/`namespace`/`name` only (`description` and `lastActivityAt` are `null`).
+
+There is **no** `hasConfig` field — discovering it needs a clone, so the controller
+doesn't pretend to know. A repo without a `.kubecoder/config.yaml` is **not** rejected:
+`POST /environments` clones it and drops in a default manifest ([D060](../../../KubeCoderSpecs/decisions.md#d060)).
+
+---
+
+## Profiles & capacity (read-only)
+
+### `GET /profiles`
+```jsonc
+{ "items": [ { "name": "claude-dev",
+               "defaultMemoryLimit": "8Gi" } ] }    // from the profile's main-container YAML (D030)
+```
+
+### `GET /capacity` — node capacity view
+```jsonc
+{ "node": "srvk8s4", "allocatableMemory": "60Gi",
+  "usedMemory": "21Gi",          // whole-node usage (NodeMetrics); null when metrics are unavailable
+  "committedMemory": "9Gi",      // summed container limits of every env's live pod (a pod = a slot)
+  "runningEnvironments": 1,      // the admission gate's slot count on this node — NOT environments.length
+  "maxEnvironments": 5,          // the node's configured cap; null when the node carries no entry (D140)
+  "environments": [
+    { "envId": "pvginkel-designassistant-a3efb1", "status": "running",
+      "committedMemory": "9Gi",  // every container's limit in the live pod spec (dev + sidecars)
+      "usedMemory": "1200Mi" },  // the pod's usage (PodMetrics); null with no pod or no sample
+    { "envId": "pvginkel-electronicsinventory-77c0aa", "status": "stopped",
+      "committedMemory": "8Gi",  // no pod → the profile's memory limit (prospective size)
+      "usedMemory": null }
+  ] }
+```
+
+**The memory figures gate nothing.** Admission is a per-node _count_ cap
+([D066](../../../KubeCoderSpecs/decisions.md#d066)), not a memory sum: env pods are composed with a **0 memory request**
+([D124](../../../KubeCoderSpecs/decisions.md#d124)), so the scheduler does not bound them by memory and the gate is
+`runningEnvironments` vs the node's `maxEnvironments` — the pair the `409 admission-blocked`
+extensions carry on a refusal (above), reported here before one. `runningEnvironments` is the gate's
+own slot count on `node` (a status that counts against admission **or** a live pod), so it is not
+`environments.length`: a stopped, pod-less env is a row that holds no slot. `maxEnvironments` is
+`null` when that node carries no entry in the controller config's `nodes` map — not "no limit" but
+the misconfiguration the gate refuses everything in ([D140](../../../KubeCoderSpecs/decisions.md#d140)); the count still
+answers. The usage figures are **measured**, via the aggregated `metrics.k8s.io` API
+([D190](../../../KubeCoderSpecs/decisions.md#d190)): the header `usedMemory` is the **whole node's** — system pods
+included — so it may exceed the sum of the env rows. `committedMemory` sums **every** container's
+memory limit (dev container plus sidecars) in the live pod spec of every env that counts against the
+admission gate — one predicate for the slot and for the memory, so an env holding a pod contributes
+its committed memory whatever its status says; an env with no pod contributes nothing to the header
+total and its row falls back to the profile's memory limit. The count cap deliberately overcommits,
+so `committedMemory` may exceed `allocatableMemory`. A metrics read failure is non-fatal: `200` with
+the allocatable and committed figures and `null` usage fields — "no reading", never a measured zero.
+
+---
+
+## Clients — the named-client credential lifecycle
+
+Surface ①'s named clients, both halves as Authentication above states them: the chart-provisioned
+`static` ones and the `minted` records in the controller's durable store. Every route here is
+**operator-only** — callable by any named client, never by an env principal — except the two
+enrollment routes marked open. No route on this surface ever returns a credential the store already
+holds: minting and the enrollment poll are the two moments one is on the wire, each of them once.
+
+### `GET /clients` — list the named clients
+```jsonc
+{ "items": [
+    { "name": "bot", "source": "static" },        // chart-provisioned; revoked through the chart
+    { "name": "macbook", "source": "minted" }     // a store record; DELETE below revokes it
+  ] }
+```
+`200`. Both halves in one list, sorted by `name`; no credential and no digest. While the minted
+store's file is present and unreadable — the fault the three write routes below answer `409` on — the
+minted half lists as empty for the life of the process, and nothing in this answer says so: the
+records are still on the share, and only a write attempt reports it. `source` ∈
+`{ static, minted }` is what says whether `DELETE /clients/{name}` applies — a caller never infers
+it from the name. A name appears at most once (Authentication above).
+
+### `POST /clients` — mint a credential
+```jsonc
+{ "name": "macbook" }
+```
+`200` → `{ "name": "macbook", "credential": "…", "replaced": false }`. The credential is on the wire
+**here and nowhere else, ever**: the store keeps its digest, so no later read returns it and nothing
+logs it. The controller normalises the name (trimmed, lowercased) and stores the record under that
+spelling, which the response echoes — it may differ from the request. `replaced` is true iff the
+name already held a record, which this call dropped; that credential stopped working as this one was
+minted.
+
+- `422 validation-error` iff the normalised name is blank, over 40 characters, or does not match
+  `[a-z0-9][a-z0-9._-]*`.
+- `409 conflict` iff the name is a static client's: a chart-provisioned credential is not minted
+  here. The comparison is the normalised name, so `Bot` collides with the static `bot`.
+- `409 conflict` iff the store's file is **present and produced no record set** — it could not be
+  opened or decoded, or it holds no `clients` list. The set in memory is then not the set on disk,
+  so minting is refused rather than written over records still there. It is told apart from the
+  chart-provisioned refusal above — same status, same slug — by its title, `the minted client store
+  is unreadable`: that one is about the name and is answered by choosing another, this one is about
+  the file and no name gets past it. The file is read **once, at startup**, so the refusal stands —
+  and no minted credential resolves — until it is readable *and* the controller has been restarted.
+  An **absent** file is a legitimately empty store and mints as normal.
+
+### `DELETE /clients/{name}` — revoke a minted credential
+No request body. `204`. The record leaves the set the guard resolves against before this returns, so
+the revoked credential fails the very next request — no controller restart.
+
+- `404 not-found` iff the store holds no record under that name.
+- `409 conflict` iff the name is a static client's: revoked by dropping the chart entry and
+  redeploying, never here.
+- `409 conflict` iff the store is unreadable, on the condition and with the title `POST /clients`
+  states — and **ahead of** the `404` above, which would deny a record out of a set this process
+  never read.
+- `422 validation-error` on a name the rule above refuses.
+
+### Enrollment — a machine holding no credential asks for one
+
+A client with no bearer cannot call `POST /clients`. It posts an **open** request naming itself, the
+controller parks it and announces it on the fleet stream, and an operator answers in Telegram —
+comparing a verification code the asking machine displays against the one the prompt carries, so
+approving binds the credential to the machine actually in front of them. The two open routes mint
+nothing: the mint is on the operator-guarded approval, and a human stands between every request and
+every credential. The controller Service is published LAN-only (`isPublic: false`,
+[D171](../../../KubeCoderSpecs/decisions.md#d171)).
+
+Parked requests are **process state**, bounded both ways: a **300s TTL**, after which a request is
+no longer answerable however it is reached, and a cap of **16** parked at once, which refuses the
+**newest arrival** rather than evicting one the operator may be mid-approval on. A controller
+restart loses them; a client polling across one is told `gone` and asks again.
+
+#### `POST /clients/enrollments` — park a request
+**Unauthenticated** — one of the eight open routes this surface declares (Authentication above holds
+the set).
+```jsonc
+{ "name": "macbook" }
+```
+`200` → `{ "requestId": "…", "verificationCode": "418306", "name": "macbook" }`. `requestId` is
+opaque and unguessable — 128 bits of randomness, rendered as 22 url-safe characters — because it is
+the **only** secret protecting the one-time handoff below, and it is short enough to ride a Telegram
+`callback_data` alongside a verb (64 bytes for the whole string). `verificationCode` is six digits,
+displayed by the asking machine and compared by the operator; it is not a secret and guards nothing
+on its own — the approval it rides is already operator-guarded. `name` is the normalised spelling the
+request is parked under.
+
+The response says **nothing** about the client set: whether the name already holds a record rides
+the operator's prompt only, because answering it here would publish to an unauthenticated caller
+what `GET /clients` keeps behind the guard.
+
+- `422 validation-error` iff the name fails the rule `POST /clients` states.
+- `409 conflict` iff the name is a static client's — refused at **request** time, not at approval,
+  so a name that keys durable per-client state never reaches the operator's prompt at all.
+- `409 conflict` iff the parked set is full — sixteen requests still inside their TTL, the
+  answered-but-uncollected ones counted too, since an answer holds its slot until the poll collects
+  it or the TTL prunes it. Nothing parked is displaced.
+
+#### `GET /clients/enrollments/{requestId}` — the poll
+**Unauthenticated** — the other of the eight. `200` always: no request id is looked up as a
+resource, so this route has no `404` arm and cannot be used to probe which ids exist.
+```jsonc
+{ "state": "pending",  "name": "macbook", "credential": null }
+{ "state": "approved", "name": "macbook", "credential": "…" }   // this response only, once
+{ "state": "denied",   "name": "macbook", "credential": null }
+{ "state": "gone",     "name": null,      "credential": null }
+```
+`state` ∈ `{ pending, approved, denied, gone }` — the four a client tells apart, so a denial, an
+expiry and a lost poll each have their own recovery. The read that answers `approved` carries the
+credential and **burns** the request in the same breath, so the next poll answers `gone`. `gone` is
+one answer for three histories — expired, already collected, never held — so an id that never
+existed is indistinguishable from one that has been spent. All three keys are always present
+([D083](../../../KubeCoderSpecs/decisions.md#d083)): `credential` carries a value on that one `approved` response and is
+`null` on every other, and `name` is `null` only on `gone`.
+
+#### `POST /clients/enrollments/{requestId}/approve` — mint against a parked request, and `…/deny` — refuse it
+No request body. `204`. Operator-only, and the answer carries no body in either direction: the
+credential an approval mints goes to the asking machine's own poll and never back to the answering
+client, so nothing this pair returns or logs could carry it into Telegram. Approving **replaces**
+any record the name already held, per Authentication above, so a re-enrolment kills the old
+credential as it lands — which is why `replacesExisting` rides the announcement the prompt is
+rendered from. A denial keeps the request until its TTL, so the poll is told `denied` rather than
+`gone`.
+
+- `404 not-found`, both routes, iff the request is not pending — expired, already answered, or never
+  held. That is a terminal outcome of the flow rather than a refusal: the request is settled and no
+  further answer applies.
+- `409 conflict`, **approve only** — it is the route that mints — iff the store is unreadable, on
+  the condition and with the title `POST /clients` states. The refusal lands before the request is
+  marked answered, so it is left **pending** and answerable rather than settled: a retry, a denial
+  and the poll's `pending` all still apply to it. No retry mints before the restart the refusal
+  names, and that restart loses the parked set (above), so the asking machine enrols again once the
+  controller is back.
+
+---
+
+## Catalog (read-only)
+
+### `GET /catalog` — the deploy-time catalog (services / toolchains / secret names / profiles)
+The names an operator needs to author `.kubecoder/config.yaml`, which live only in the deployment's
+chart values and in no repo. "Catalog" is overloaded here: this is the **services/toolchains**
+catalog the controller config declares, distinct from the ESO **secret catalog** whose *key names*
+this route also lists.
+
+```jsonc
+{
+  "services": [
+    { "name": "postgres",                                  // config `services:` map key (D029)
+      "description": "Postgres 16 relational database.",   // operator-facing blurb (D183); "" until the chart sets it
+      "ports": [ { "port": 5432, "type": "tcp/udp" } ] }   // L4 type ∈ http|https|tcp|udp|tcp/udp (D084)
+  ],
+  "toolchains": [
+    { "name": "esp-idf",                                   // config `toolchains:` map key (D115)
+      "description": "ESP-IDF firmware toolchain.",        // same three fields as a service
+      "ports": [ { "port": 8080, "type": "tcp" } ] }
+  ],
+  "secrets": [ "github-rw", "openai-api-key" ],            // LIVE ESO catalog Secret keys — names only (D031)
+  "profiles": [ "claude-dev" ]                             // profile names, config order
+}
+```
+
+**Unauthenticated** — one of the eight open routes this surface declares (Authentication above
+holds the set); it carries **no** auth dependency, so it answers `200` with no bearer and with an
+invalid one. The in-pod
+`kc catalog` reads it token-less to author `config.yaml`. Nothing in the payload is a credential — names, one-line descriptions, and
+ports only ([D182](../../../KubeCoderSpecs/decisions.md#d182)); the controller Service is published LAN-only
+(`isPublic: false`).
+
+- **Services / toolchains / profiles** are a **pure read of the mounted controller config**
+  ([D058](../../../KubeCoderSpecs/decisions.md#d058)), emitted in config-file order. Per service/toolchain: `name`,
+  `description`, `ports` — **nothing else** (no image, container env / dev credentials, persistence
+  subfolder, or memory limit). `description` is the one-line catalog blurb
+  ([D183](../../../KubeCoderSpecs/decisions.md#d183)), **distinct** from the `instructions` blurb `kc env describe`
+  surfaces ([D147](../../../KubeCoderSpecs/decisions.md#d147)).
+- **Secrets are names only, read live** — the sorted **keys** of the ESO-materialised catalog
+  Secret at request time (keys-only per [D031](../../../KubeCoderSpecs/decisions.md#d031)), **not** a config field.
+  Unreadable or incomplete ⇒ the list is **empty and the response is still `200`**: `/catalog` never
+  returns an error status. So the pure-infallible-config-read property holds for
+  services/toolchains/profiles but **not** for the secrets section.
+- **`/catalog`'s `profiles` are a names-only subset of `GET /profiles` under different auth** —
+  `GET /profiles` is operator-only and carries each profile's default memory limit. Neither
+  subsumes the other.
+
+---
+
+## Health
+Both are **unauthenticated** — kubelet probes, two of the eight open routes.
+- `GET /healthz` → `200 { "status": "ok" }`.
+- `GET /readyz` → `{ "status": "ok" | "not-ready", "checks": { … } }`; `200` iff every check passes,
+  `503` otherwise, and the `503` body is this same document, **not** problem+json. The checks are
+  `config` (loaded — the process would not have started otherwise, incl. the
+  [D030](../../../KubeCoderSpecs/decisions.md#d030) memory-limit assertion), `k8s` (the API answers a ping), `cacheSynced`
+  (the watch's initial list completed) and `watchAlive`. There is **no** repo-cache check — `/repos`
+  is fetched per request and never cached ([D047](../../../KubeCoderSpecs/decisions.md#d047)).
+
+---
+
+## `GET /logs/{envId}` — redirect to the env's Headlamp container logs
+**Unauthenticated** — one of the eight open routes this surface declares (Authentication above
+holds the set); every other route here stays bearer-token-protected. The operator follows this link
+from a Telegram message, in a browser,
+which carries no token; the controller Service is published LAN-only (`isPublic: false`) and the target is
+the operator's own Headlamp ([D171](../../../KubeCoderSpecs/decisions.md#d171)). No request body and no response body —
+the target is in the `Location` header. The path sits at the root, deliberately **not** under
+`/environments/{envId}/…`: it is a redirect *utility*, like the health probes, not a REST operation
+on the `Environment` resource.
+
+- `307` → the resolved Headlamp deep link, iff the controller-side template is configured.
+- Bare **404**, no problem+json body, iff it is not — the route's **only** failure mode; the
+  bodyless form keeps the controller's problem vocabulary out of an open route.
+
+**The route performs no env lookup** — a design property, not an omission; a future reader must not
+"fix" it. The target is a substitution into a fixed, operator-owned template, so an **unknown**
+`envId` still `307`s (Headlamp renders an empty view for a bogus pod name), and so does a
+**stopped / failed / provisioning** env — the link exists *precisely* for an env that is not healthy
+(the bot renders it on the setup-failed block), so it is never gated on status. A lookup would also
+turn an open route into an env-existence oracle (`307` = exists, `404` = does not).
+
+**This route is the target of the env snapshot's `logsUrl`.** Consumers do not construct that URL:
+the controller derives it on every `Environment` (see the field note above) and nulls it in exactly
+the case this route `404`s, so the link a consumer renders and the route it hits cannot drift apart.
+
+The target resolves from a controller-owned config field, authoring key `headlampLogsUrl` (python
+`headlamp_logs_url`), **OPTIONAL** (default unset): an opaque operator-owned deep-link template
+carrying a literal `{env_id}` token, which the controller substitutes with the env id and never
+validates — a template carrying no token is redirected to verbatim. Unset ⇒ this route `404`s. It is
+optional where the sibling `externalBaseUrl` is required because the controller config is
+`extra=forbid` and chart-delivered ([D085](../../../KubeCoderSpecs/decisions.md#d085)), so a required key would refuse
+startup until the chart delivered the value.
+
+---
+
+## Status-code summary
+
+| Code | When |
+|---|---|
+| `200` | read; idempotent no-op; tunnel state; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
+| `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a headless turn send, passed through with no body |
+| `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied |
+| `307` | the three open redirects: `tunnel/open` and `ssh/open` → the worker's raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |
+| `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, or a manifest on restart that is present-but-invalid **or absent from the checkout** (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value or catalog-declared service key the catalog does not hold). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |
+| `401`/`403` | bad/wrong-surface token; a self-action token for another env; `namespace-not-whitelisted` |
+| `404` | unknown env (`not-found`) — the worker-proxied gate's first term, and restart's. On `GET /environments/{envId}` that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. Also: a revoke naming no store record, and an approve/deny of an enrollment request that is no longer pending |
+| `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename to a name already in use is the distinct `name-conflict` slug; a headless turn sent while one is in flight is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full |
+| `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, sessions incl. headless, projects): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
+| `503` | an upstream dependency the controller needs is not usable: on `restart`, the ESO-materialised secret catalog cannot be read (or omits a controller-required key) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}` answers the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
+| `500` | `internal` — including any worker-origin failure the session, project and code-tunnel families do not map to a code above |

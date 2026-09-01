@@ -7,7 +7,7 @@ discriminator ('notification' | 'status-changed') and per-kind optional fields. 
 modelled flat
 (single struct, optional per-kind fields) rather than as a discriminated union, because it
 must project cleanly to generated Go and keep the slice-001 drift gate green. See
-KubeCoderSpecs/api/worker-api.md (worker subproject mirrors the endpoint).
+docs/api/worker-api.md (worker subproject mirrors the endpoint).
 """
 
 from __future__ import annotations

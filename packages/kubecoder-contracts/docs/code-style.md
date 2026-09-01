@@ -46,7 +46,7 @@ The full parse-time rule set the manifest enforces, and the fail-at-parse princi
 ## Module docstring
 
 Every module opens with a docstring that states what the module is *for* and cites what it answers
-to: the markdown contract it mirrors (`KubeCoderSpecs/api/*.md`) when it has one, and the decision
+to: the markdown contract it mirrors (`docs/api/*.md`) when it has one, and the decision
 ids it realizes. Not every module has both — the manifests and the MCP tooldefs mirror no wire
 contract, and `_base.py` answers to neither. Cite what is real, and keep the citation accurate when
 you edit the module.

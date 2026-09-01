@@ -36,7 +36,7 @@ the sibling-container exec client (`cexec`), and the image-builder client (`kani
 
 ## Specs + docs
 
-Wire contracts live in `../KubeCoderSpecs/api/`. This subproject's design lives in `docs/`, indexed by
+Wire contracts live in `../docs/api/`. This subproject's design lives in `docs/`, indexed by
 [`docs/index.md`](docs/index.md) — a change that alters a design or convention is not done until its
 doc (and, for a decision, the thin `DNNN` index) reflects it.
 

@@ -4,7 +4,7 @@
 `GET /stream`, started from the [lifespan](http-service.md) and cancelled by it. Nothing is pushed at
 the bot: it dials, and it holds the connection for as long as the controller keeps it. The wire's
 frame kinds and delivery policies are the contract's
-(`../../../KubeCoderSpecs/api/controller-api.md`, §`GET /stream`); what follows is what the bot does
+(`../../../docs/api/controller-api.md`, §`GET /stream`); what follows is what the bot does
 with them.
 
 ## The connect sequence is subscribe, then fetch

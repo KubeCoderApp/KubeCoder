@@ -32,7 +32,7 @@ loopback inside an env pod.
 
 This subproject's design lives in `docs/`, indexed by [`docs/index.md`](docs/index.md) — a change
 that alters a design or convention is not done until its doc reflects it. The consumed contract is
-`../KubeCoderSpecs/api/controller-api.md` (①). The MCP tool surface is **not** one of the `api/*.md`
+`../docs/api/controller-api.md` (①). The MCP tool surface is **not** one of the `docs/api/*.md`
 wire contracts: it is defined by the code and documented in `docs/`.
 
 The adapter is user-visible automation, so a change to the tool surface, its arguments or its auth

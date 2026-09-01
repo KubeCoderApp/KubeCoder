@@ -12,7 +12,7 @@ fed from :class:`~kubecoder_controller.change_reconciler.ChangeReconciler` — t
 single "did this env change?" chokepoint — and neither observes anything itself.
 
 The policies this stream runs under, which are the wire contract's
-(``KubeCoderSpecs/api/controller-api.md``):
+(``docs/api/controller-api.md``):
 
 - **Nothing on connect.** A subscriber that has just attached is sent no *environment* snapshot;
   the client's own ``GET /environments`` is its reconcile. Subscribing before fetching loses no

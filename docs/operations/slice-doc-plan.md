@@ -52,7 +52,7 @@ are the coordinator's own, after the units. The surfaces:
 5. **Generated reference surfaces** (contracts projection, CLI reference) are already current —
    the phase gates enforced them. Do not regenerate by hand; a stale one here is a finding for
    your verdict, not silent repair work.
-6. **The spec repo's wire contracts** (`api/*.md`) are verified, never owned here: the
+6. **The wire contracts** (`docs/api/*.md`) are verified, never owned here: the
    implementing phase carries a contract correction in the same change as the code
    ([change-discipline.md](../conventions/change-discipline.md)). Where the diff touched a wire
    surface — a route, a payload, a status code, a deciding condition — read the contract section

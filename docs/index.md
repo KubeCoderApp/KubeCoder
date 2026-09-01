@@ -24,6 +24,26 @@ working in.
 (component identities, wire surfaces, dependency edges) that `Jenkinsfile.architecture` validates and
 archives for the homelab federation. Its `kubecoder-{controller,bot,mcp}` id hints are load-bearing.
 
+## Wire contracts (`api/`)
+
+The two wire contracts are reference docs, not topic docs — each is the complete, authoritative
+statement of one surface — and they live beside the code they bind so a contract correction rides
+the implementing phase's own branch
+([conventions/change-discipline.md](conventions/change-discipline.md)).
+
+- [api/README.md](api/README.md) — the two surfaces and their stable numbering (② is a gap), and
+  the REST conventions both share: no versioning, one bearer per hop, RFC 9457 problem+json with the
+  known non-problem answers, idempotency, 202-then-event, the listing envelope, health probes.
+- [api/controller-api.md](api/controller-api.md) — surface ①, the controller REST API: the
+  `Environment` resource, the environment routes, the fleet state stream, the worker-proxied
+  families behind one gate (code-tunnel, SSH transport, sessions, projects), repo discovery,
+  profiles and capacity, the named-client credential lifecycle, the catalog, the logs redirect, and
+  the status-code summary.
+- [api/worker-api.md](api/worker-api.md) — surface ③, the worker REST API: reachability and
+  auth, health and status, the code-tunnel and sshd capabilities, sessions and headless sessions,
+  the unauthenticated localhost sub-path, projects, the notifications stream, the in-pod MCP
+  server, env name, the status-code summary, and the mounted worker input contract.
+
 ## Cross-cutting conventions (`conventions/`)
 
 The development workflow is **not in this repo**. It is the `dev` plugin, installed from the

@@ -6,8 +6,8 @@ The north-facing MCP adapter's project tools (`list_projects`, plus
 controller→worker path: `GET /projects` returns the env-wide project list, `POST
 /projects/{verb}` runs a `kc project` verb. These are the flat wire shapes those endpoints
 exchange, defined once here and projected to Go via codegen (D067) — the worker (surface ③)
-and controller (surface ①) mirror them identically. See KubeCoderSpecs/api/worker-api.md and
-KubeCoderSpecs/api/controller-api.md.
+and controller (surface ①) mirror them identically. See docs/api/worker-api.md and
+docs/api/controller-api.md.
 
 Unlike `ProjectManifest` (D148, `project.py`) — the author-facing `.kubecoder/project.yaml`
 schema of record, deliberately kept OUTSIDE the Go-codegen closure because its `str | list[str]`

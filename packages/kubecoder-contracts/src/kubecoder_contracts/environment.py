@@ -1,6 +1,6 @@
 """The `Environment` resource — the central object of surface ① (controller REST API), and the
 payload of the state frames its streams push. One schema for reads *and* the pushed state, so a
-field change moves both at once; the contract is KubeCoderSpecs/api/controller-api.md (the
+field change moves both at once; the contract is docs/api/controller-api.md (the
 `Environment` resource block).
 """
 

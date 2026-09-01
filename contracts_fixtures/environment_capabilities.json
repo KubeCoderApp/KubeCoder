@@ -2,7 +2,7 @@
   "model": "kubecoder_contracts.environment.Capabilities",
   "notes": [
     "Every leaf of the Environment contract's capabilities block, in the wire form the worker sees, each with what `kc env describe` does with it. The gate behind it: a capability added on the Python side cannot silently vanish from the worker's hand-written mirror.",
-    "NOT a wire contract — ../KubeCoderSpecs/api/controller-api.md is, and it alone says what the block carries. This file records dispositions on top of it.",
+    "NOT a wire contract — docs/api/controller-api.md is, and it alone says what the block carries. This file records dispositions on top of it.",
     "`wirePath` is the dotted camelCase path inside the `capabilities` object. The set of them equals the pydantic model's leaf set exactly; a leaf added, renamed or removed there reds until this file states the new leaf's disposition.",
     "`sample` is a wire-valid value for every leaf, omitted ones included, so the whole array assembles into one complete capabilities document.",
     "`disposition` is `rendered` (the leaf reaches `kc env describe`) or `omitted` (deliberately dropped, `reason` saying why). An omission recorded here is not closed by recording it — rendering one is a decision that updates this file.",

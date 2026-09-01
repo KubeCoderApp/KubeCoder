@@ -73,10 +73,11 @@ that carry it are in the chart in [`../HelmCharts`](../HelmCharts).
 
 - [`CLAUDE.md`](CLAUDE.md) — orchestrator role + the slice workflow (read this first).
 - [`docs/`](docs/) — cross-cutting design + conventions; each subproject has its own `docs/`.
+- [`docs/api/`](docs/api/) — the two wire contracts (controller REST ①, worker REST ③) and the
+  REST conventions they share.
 - [`manual/`](manual/) — the user-facing operator manual (served at `/help/`).
 - [`../KubeCoderSpecs/README.md`](../KubeCoderSpecs/README.md) — the slice index + folder layout.
 - [`../KubeCoderSpecs/slices/`](../KubeCoderSpecs/slices/) — per-slice requirements + acceptance.
-- [`../KubeCoderSpecs/api/`](../KubeCoderSpecs/api/) — the three API contracts.
 - [`../KubeCoderSpecs/decisions.md`](../KubeCoderSpecs/decisions.md) — the decision index.
 
 ## Workflow

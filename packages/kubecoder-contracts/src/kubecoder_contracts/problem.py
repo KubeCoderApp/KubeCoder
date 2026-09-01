@@ -1,7 +1,7 @@
 """RFC 9457 problem+json — the error body for every non-2xx on every REST surface.
 
 `type` is a stable slug. Extension members (e.g. the admission gate's three memory
-quantities) are carried via `extra="allow"`. See KubeCoderSpecs/api/README.md.
+quantities) are carried via `extra="allow"`. See docs/api/README.md.
 """
 
 from __future__ import annotations

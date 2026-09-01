@@ -1,6 +1,6 @@
 """Surface ① request/response models that are not the `Environment` itself:
 create request, repo discovery, profiles, capacity, catalog, and the generic list envelope.
-See KubeCoderSpecs/api/controller-api.md.
+See docs/api/controller-api.md.
 """
 
 from __future__ import annotations
@@ -251,7 +251,7 @@ class CatalogToolchainView(CamelModel):
 
 
 class CatalogView(CamelModel):
-    """`GET /catalog` response — see KubeCoderSpecs/api/controller-api.md `## Catalog` (D029
+    """`GET /catalog` response — see docs/api/controller-api.md `## Catalog` (D029
     services, D115 toolchains, D031 secret names).
     """
 

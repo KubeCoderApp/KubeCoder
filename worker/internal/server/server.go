@@ -2,7 +2,7 @@
 //
 // /healthz and /readyz are unauthenticated (k8s probes); /readyz is the load-bearing
 // env-ready signal and is 503 until setup completes. /status and the capability endpoints
-// require the per-env bearer token. See KubeCoderSpecs/api/worker-api.md.
+// require the per-env bearer token. See docs/api/worker-api.md.
 package server
 
 import (

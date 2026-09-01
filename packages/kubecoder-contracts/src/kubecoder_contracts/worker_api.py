@@ -1,5 +1,5 @@
 """Surface ③ — the worker REST API responses (served by the worker, parsed by the
-controller). See KubeCoderSpecs/api/worker-api.md.
+controller). See docs/api/worker-api.md.
 """
 
 from __future__ import annotations

@@ -1,13 +1,13 @@
 # The two wire surfaces
 
 KubeCoder has exactly two wire contracts, separated by **direction × trust boundary** (D007). The
-contracts in `../KubeCoderSpecs/api/` are the authoritative, complete description of each; this doc
+contracts in [`api/`](../api/) are the authoritative, complete description of each; this doc
 is the map that says what a surface is, who is on each end, and what credential it carries.
 
 | # | Surface | Direction | Producer → Consumer | Contract |
 | --- | --- | --- | --- | --- |
-| ① | Controller REST API | inbound (north) | bot, mcp-server, the desktop VS Code extension, in-pod clients → controller | [`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md) |
-| ③ | Worker REST API | inbound (south) | controller → worker daemon | [`api/worker-api.md`](../../../KubeCoderSpecs/api/worker-api.md) |
+| ① | Controller REST API | inbound (north) | bot, mcp-server, the desktop VS Code extension, in-pod clients → controller | [`api/controller-api.md`](../api/controller-api.md) |
+| ③ | Worker REST API | inbound (south) | controller → worker daemon | [`api/worker-api.md`](../api/worker-api.md) |
 
 The numbers are stable anchors, so **② is a gap rather than a renumbering**: it named a
 controller→bot callback surface, and there is no outbound northward surface any more. Both of the
@@ -57,7 +57,7 @@ producer's mechanics (D165); the rule and the worked example that produced it ar
 ## Shared REST conventions
 
 Both surfaces share one set of conventions, specified once in
-[`api/README.md`](../../../KubeCoderSpecs/api/README.md): **no API versioning** anywhere — bare paths,
+[`api/README.md`](../api/README.md): **no API versioning** anywhere — bare paths,
 a controller/worker skew fixed by restarting on the new image (D026, see
 [change-discipline.md](../conventions/change-discipline.md)); **RFC 9457 problem+json** on every
 non-2xx a surface *raises*, with a stable `type` slug (D011) — that contract also lists the known
@@ -92,6 +92,6 @@ the one that is deliberately *not* loopback-bound: the env Service publishes it 
 operator reaches it from their workstation, authenticated by key
 ([ssh-transport.md](../platform/ssh-transport.md)).
 
-The MCP adapter's own north-facing tool surface is **not** one of the `api/*.md` contracts. It is
-defined by the code — the tool signatures' type hints *are* its schema — and documented in
+The MCP adapter's own north-facing tool surface is **not** one of the `docs/api/*.md` contracts. It
+is defined by the code — the tool signatures' type hints *are* its schema — and documented in
 [tool-surface.md](../../mcp-server/docs/tool-surface.md).

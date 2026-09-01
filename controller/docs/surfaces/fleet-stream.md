@@ -4,7 +4,7 @@
 fleet-wide client holds one connection however many envs exist and re-reads nothing. `FleetStreamHub`
 (`fleet_stream.py`) is the fan-out; its frames come from the reconciler's chokepoint
 ([change-reconciler.md](change-reconciler.md)), so this surface observes nothing itself. The routes, payloads and status
-codes are the contract's (`../KubeCoderSpecs/api/controller-api.md`, §`GET /stream`); this doc is the
+codes are the contract's (`../../../docs/api/controller-api.md`, §`GET /stream`); this doc is the
 mechanism behind them.
 
 It sits **beside** the per-env [pushed environment state](env-state-stream.md) rather than replacing

@@ -1,7 +1,7 @@
 """problem+json errors for the controller REST API (surface ①).
 
 Every non-2xx is an RFC 9457 ``application/problem+json`` body with a stable ``type``
-slug, matching the other KubeCoder surfaces (KubeCoderSpecs/api/README.md). Extension
+slug, matching the other KubeCoder surfaces (docs/api/README.md). Extension
 members (e.g. the admission gate's three memory quantities) ride along via the
 ``extensions`` mapping — ``Problem`` allows extras (``extra="allow"``).
 """

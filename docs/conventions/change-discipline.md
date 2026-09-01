@@ -49,15 +49,16 @@ including the two gates that catch a half-done ripple, are
 together — break freely.
 
 **External surfaces** are anything a live cluster or already-written data depends on *across* a
-deploy: the `api/*.md` wire contracts between separately-restarting pods, storage layouts on the ZFS
-share, and the Kubernetes object shapes the reconciler reads back. These still change **cleanly**
-rather than compatibly — the rules above are unchanged — but the change must account for what already
-exists live, with a migration note, an explicit recreate step, or a read path that tolerates the old
-shape *until it is re-written*.
+deploy: the `docs/api/*.md` wire contracts between separately-restarting pods, storage layouts on
+the ZFS share, and the Kubernetes object shapes the reconciler reads back. These still change
+**cleanly** rather than compatibly — the rules above are unchanged — but the change must account
+for what already exists live, with a migration note, an explicit recreate step, or a read path that
+tolerates the old shape *until it is re-written*.
 
-In slice terms that discipline has an owner: **the implementing phase carries the `api/*.md`
-correction, in the same change as the code, and a verification criterion covers it.** The doc
-phase does not own the wire contracts — its pass only verifies them against the slice's diff
+In slice terms that discipline has an owner: **the implementing phase carries the `docs/api/*.md`
+correction, in the same change as the code, and a verification criterion covers it.** The contracts
+live in this repo so that correction rides the phase's own branch. The doc phase does not own the
+wire contracts — its pass only verifies them against the slice's diff
 ([slice-doc-plan.md](../operations/slice-doc-plan.md)) — so a plan that leaves the contract edit
 implicit ships a contract stating the opposite of what was built.
 
@@ -73,7 +74,7 @@ D026. The surfaces are internal to the pod network and ship as a set, so a contr
 resolved by restarting the pod onto the new image, never by negotiating a version. Versioning would
 buy exactly the compatibility guarantee this project refuses to pay for. The rule's detail for the
 REST surfaces lives with the contracts in
-[`api/README.md`](../../../KubeCoderSpecs/api/README.md); the surfaces themselves are
+[`api/README.md`](../api/README.md); the surfaces themselves are
 [wire-surfaces.md](../architecture/wire-surfaces.md).
 
 ## No tombstones

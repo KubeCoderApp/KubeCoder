@@ -10,7 +10,7 @@ The number of files touched is not a cost; an incomplete migration is.
 
 A field added, renamed, retyped, or removed lands in the same commit as:
 
-1. **The matching markdown contract** — `../../KubeCoderSpecs/api/*.md`. The code and the contract
+1. **The matching markdown contract** — `../../../docs/api/*.md`. The code and the contract
    are one unit of change; [module-map.md](module-map.md) says which file mirrors which module.
 2. **The re-export lists** — the module, `__init__.py`, and `__all__`. Add to all three, delete from
    all three.

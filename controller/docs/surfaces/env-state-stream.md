@@ -11,7 +11,7 @@ It is authorized by the `read` self-action, the same one `GET /environments/{env
 stream serves the same resource, and a second verb would be a second name for one capability
 ([auth.md](../architecture/auth.md), [route-inventory.md](../architecture/route-inventory.md)). The
 frame shape, the keepalive and the coalescing contract are the wire's
-([`api/controller-api.md`](../../../../KubeCoderSpecs/api/controller-api.md)); what follows is the
+([`api/controller-api.md`](../../../docs/api/controller-api.md)); what follows is the
 machinery that satisfies them.
 
 ## The state is pushed from the one change chokepoint, never observed (D216)

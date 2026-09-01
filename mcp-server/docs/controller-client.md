@@ -3,7 +3,7 @@
 `controller_client.py` is the **only** place that knows how to talk HTTP to the controller. Every
 tool action is one method call on it; nothing else in the adapter constructs a URL, sets a header or
 reads a status code. The surface it speaks is specified in
-[`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md).
+[`api/controller-api.md`](../../docs/api/controller-api.md).
 
 `ControllerClient` wraps one `httpx.AsyncClient`, prefixes the configured base URL, and sends
 `Authorization: Bearer <client_token>` on every request. Three instances exist, differing only in the

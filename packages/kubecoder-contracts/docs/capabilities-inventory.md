@@ -26,7 +26,7 @@ Omitted leaves carry a sample too, so the entries assemble into one **complete**
 document — which is what makes an omission check a statement about the render rather than about the
 payload.
 
-The fixture is **not** a wire contract. `../../KubeCoderSpecs/api/controller-api.md` is, and it
+The fixture is **not** a wire contract. `../../../docs/api/controller-api.md` is, and it
 alone says what the block carries; the fixture records dispositions on top of it.
 
 ## What each side asserts

@@ -13,7 +13,7 @@ the readiness `failed` is fatal (keeps `ready=false`), whereas this advisory `fa
 `SetupStep.output_tail` carries whatever string the producer writes — the worker owns any
 byte cap; **no cap is baked into the contract** (D-3).
 
-See KubeCoderSpecs/api/worker-api.md and KubeCoderSpecs/api/controller-api.md.
+See docs/api/worker-api.md and docs/api/controller-api.md.
 """
 
 from __future__ import annotations

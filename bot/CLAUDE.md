@@ -15,7 +15,7 @@ own inbound HTTP is its health probes. It never talks to the worker.
 
 ## Specs + docs
 
-Consumed contract: `../KubeCoderSpecs/api/controller-api.md` (①).
+Consumed contract: `../docs/api/controller-api.md` (①).
 This subproject's design lives in `docs/`, indexed by [`docs/index.md`](docs/index.md) — a change that
 alters a design or convention is not done until its doc (and, for a decision, the thin `DNNN` index)
 reflects it.

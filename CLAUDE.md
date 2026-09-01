@@ -25,17 +25,18 @@ editing the driver would be editing the process executing it.
 The **source of truth** is the sibling specs repo `../KubeCoderSpecs`: `slices/NNN_slug/`
 (per-change slices — new ones land in `slices/backlog/`, finished ones move under
 `slices/{completed,deferred,cancelled}/`, the MVP component docs under `slices/archive/`),
-`api/*.md` (the two wire contracts), `decisions.md` (the thin `DNNN` decision index — read
-before overruling anything). **Transient docs** (handovers, scratch plans) live in
-`../KubeCoderSpecs/handovers/`, never in this repo.
+`decisions.md` (the thin `DNNN` decision index — read before overruling anything). **Transient
+docs** (handovers, scratch plans) live in `../KubeCoderSpecs/handovers/`, never in this repo. The
+two wire contracts are **this** repo's — `docs/api/*.md`, indexed from `docs/index.md` — so a
+contract edit lands on the same phase branch as the code it binds.
 
 **Commit straight to `main`, as you go — don't ask.** One-person homelab shop: no PRs, no "shall
 I commit?" checkpoints. Commit each coherent piece yourself, small and often, in whichever repo it
 lives. **`../KubeCoderSpecs` is one working tree shared by several parallel sessions** — never
 `git add -A` there; stage files by name and check the `add`'s exit code (one stale pathspec aborts
-the whole add, and the commit that follows is empty), and re-read shared files (`decisions.md`,
-`api/*.md`) right before appending. A parallel session's commit that sweeps up your specs files is
-an accident of the shared tree, not another agent working your change. **Check the branch before
+the whole add, and the commit that follows is empty), and re-read `decisions.md` right before
+appending. A parallel session's commit that sweeps up your specs files is an accident of the shared
+tree, not another agent working your change. **Check the branch before
 every commit there** (`git -C ../KubeCoderSpecs rev-parse --abbrev-ref HEAD`), including after a
 background loop returns: a run loop whose phase targets the spec repo checks the shared tree out
 onto its `phase/NNN-PN` branch and leaves it there when it bails. If the tree is not on `main`, do
@@ -69,8 +70,8 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
 
 - **Clean breaking changes** on internal interfaces. Everything here deploys together and has no
   external consumers below the wire contracts: fix the callers; no shims, adapters, or
-  optional-param compatibility layers. Changes to the **external surfaces** (the `api/*.md` wire
-  contracts, storage layouts) follow
+  optional-param compatibility layers. Changes to the **external surfaces** (the `docs/api/*.md`
+  wire contracts, storage layouts) follow
   [`docs/conventions/change-discipline.md`](docs/conventions/change-discipline.md).
 - **No tombstones.** Delete replaced code completely — no commented-out blocks, no "moved to X"
   stubs, no deprecated re-exports.

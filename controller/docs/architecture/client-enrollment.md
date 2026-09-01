@@ -4,7 +4,7 @@ A machine holding no surface-① credential cannot call `POST /clients` to mint 
 to present. Enrollment is the bootstrap: it posts an **unauthenticated** request naming itself, the
 controller parks it and announces it, and **an operator approves it in Telegram**. Only that approval
 mints. The routes and their status codes are the contract's
-(`../KubeCoderSpecs/api/controller-api.md`, §Clients → Enrollment); the store the approval writes to
+(`../../../docs/api/controller-api.md`, §Clients → Enrollment); the store the approval writes to
 is [client-credentials.md](client-credentials.md); the operator's side of it is the bot's
 ([event-rendering.md](../../../bot/docs/runtime/event-rendering.md)).
 

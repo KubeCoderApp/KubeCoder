@@ -15,10 +15,11 @@ and it reconciles per-project dev environments as Kubernetes objects labelled `h
 ## Specs + docs
 
 Slice artifacts and prior design live in `../KubeCoderSpecs` (requirements + acceptance:
-`slices/archive/controller.md`; the wire contract it serves: `api/controller-api.md`, and the one it
-calls: `api/worker-api.md`; cross-cutting conventions: `api/README.md`). This subproject's design
-lives in `docs/`, indexed by [`docs/index.md`](docs/index.md) — a change that alters a design or
-convention is not done until its doc (and, for a decision, the thin `DNNN` index) reflects it.
+`slices/archive/controller.md`). The wire contract it serves is `../docs/api/controller-api.md`, the
+one it calls `../docs/api/worker-api.md`, and the cross-cutting REST conventions
+`../docs/api/README.md`. This subproject's design lives in `docs/`, indexed by
+[`docs/index.md`](docs/index.md) — a change that alters a design or convention is not done until
+its doc (and, for a decision, the thin `DNNN` index) reflects it.
 
 ## Testing
 
