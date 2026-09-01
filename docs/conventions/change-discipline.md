@@ -18,12 +18,12 @@ Three windows exist while it closes, and none of them buys a shim.
 - **Controller↔desktop extension**: the desktop VS Code extension is installed on the operator's own
   machine, so no deploy restarts it. It closes its own window instead — it reads the version
   manifest published beside the manual on activation and every four hours, and installs a newer
-  build once the operator agrees
+  build as it finds one, asking nobody
   ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). The window is
-  therefore longer and less predictable than the other two: a window left open, or an update
-  declined, runs the previous build against the new controller until it is reloaded. Nothing
-  negotiates a version across it; a surface-① change that the older build cannot read simply reaches
-  the operator as a failed call until the update lands.
+  therefore longer and less predictable than the other two: the install is installation-wide but
+  each VS Code window runs the build it came up on until it reloads, and the reload is only ever
+  offered. Nothing negotiates a version across it; a surface-① change that the older build cannot
+  read simply reaches the operator as a failed call until that window is reloaded.
 
 All three are **deploy-sequencing** concerns. Adding or removing a required field on the controller↔bot
 contract is sequenced, never softened into optional-with-default (D170); what bounds the window and

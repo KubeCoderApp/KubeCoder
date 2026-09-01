@@ -4,20 +4,36 @@ The second view in the container, pinned to the bottom by being second in the ma
 
 ## When it reads
 
-Capacity is not on the state stream, so it is read — and the read is bounded by two facts rather
-than by a button:
+Capacity is not on the state stream, so it is read — and there is no refresh button
+([conventions.md](conventions.md)), so the reads are **paced rather than pressed**. Four things ask
+for one, and the view holds a single timer for whichever the state as it stands calls for:
 
-- **only while the view is visible.** A view collapsed to its header, or one whose container is not
-  open, costs the controller nothing — which is also what makes remembering the collapsed state
-  worth something.
-- **while it is visible, every move of the fleet re-reads it**, since the figures are a function of
-  which environments hold a pod — with one exception, a `sessions` change, which moves no pod
-  ([fleet-state.md](fleet-state.md)). A burst of frames collapses into one further read: a change
-  arriving under a read in flight marks the figures stale and the loop goes round once more when
-  that read lands.
+- **nothing is read while the view is not visible.** A view collapsed to its header, or one whose
+  container is not open, costs the controller nothing — which is also what makes remembering the
+  collapsed state worth something. Neither that view nor one in a window with no usable credential
+  holds a timer.
+- **a view that becomes visible reads at once**, activation's own visibility snapshot included, and
+  so does **a credential that lands**. Both are the operator's own move, so neither waits out a
+  gap: what they just opened shows the fleet as it stands.
+- **while it is visible the figures are re-read every five minutes** (`CAPACITY_TICK_MS`). The
+  memory row is a node-wide `metrics.k8s.io` sample that moves with no relation to the fleet's
+  projections, so an idle fleet pushes no frame and the panel would otherwise go on presenting the
+  reading taken when it was opened.
+- **a move of the fleet re-reads it too**, since the figures are a function of which environments
+  hold a pod — with one exception, a `sessions` change, which moves no pod
+  ([fleet-state.md](fleet-state.md)). This is the one read with a floor under it: no fleet-change
+  read starts within ten seconds (`CAPACITY_MIN_READ_GAP_MS`) of the last one, which is what bounds
+  a provisioning burst.
+
+Both cadences are measured from when the last read **started**, not from when it landed, so a slow
+answer does not push the next read out by its own duration. A burst of frames arriving under a read
+in flight still collapses into exactly one further read, and that read waits the floor out rather
+than going the instant the read in flight lands.
 
 A generation guard drops an answer read with a credential that has since been dropped, so figures
-never repaint into a window that has just lost its credential.
+never repaint into a window that has just lost its credential. Every read ends by scheduling again,
+that one included — a discarded answer leaves the view asking the state as it now stands rather
+than waiting on a read nothing will issue.
 
 Neither view declares a manifest `visibility` and nothing collapses a view from code: the collapsed
 state is the host's alone, and it survives a restart because VS Code remembers it.

@@ -22,9 +22,10 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
   frame does to the store, the SSE parser and the two fields that cross its boundary, the reconnect
   ladder and the halt on a refused credential, and the connection indicator.
 - [credential.md](credential.md) — one opaque credential in `SecretStorage` read once at
-  activation as a gate, the four call outcomes and which of them judge the credential, the context
-  key the first-run welcome is gated on, and the enrollment flow's client half with the four poll
-  states and their recoveries.
+  activation as a gate that never rejects, the four call outcomes and which of them judge the
+  credential, the context key the first-run welcome is gated on — published before anything is
+  registered, and carrying a fourth state for a keychain that would not answer — and the enrollment
+  flow's client half with the four poll states and their recoveries.
 
 ## The environment view
 
@@ -47,18 +48,20 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
   block, and every row under a non-running environment, which carries no verb at all — the row, the
   verbs and the two halves of the launch-folder picker, and the cross-extension command the attach
   invokes.
-- [capacity-view.md](capacity-view.md) — the second view: when it reads, the four rows and the two
-  figures that may exceed their apparent ceiling, and the count row's two warning states.
+- [capacity-view.md](capacity-view.md) — the second view: the four things that ask for a read and
+  the one timer that serves them, the tick under a quiet fleet and the floor under a busy one, the
+  four rows and the two figures that may exceed their apparent ceiling, and the count row's two
+  warning states.
 
 ## Build and delivery
 
 - [packaging.md](packaging.md) — what CI packages and the version manifest beside it (D230), how
   the manual sidecar and the pod ingress publish both from `kubecoder.home`, and the self-update
-  loop:
-  what is quiet, what reports, and the one field that is its whole memory.
+  loop: quiet end to end and asking nothing (D239), one uncoordinated window at a time, the one
+  field that is its whole memory, and the per-version VSIX no window can hand over half-written.
 - [testing.md](testing.md) — the compiled-suite layout and the two-step component gate, the
-  pure-module and wiring-harness fixture patterns, injected timers, why the manifest is matched
-  rather than compared, and what only a live VS Code can prove.
+  pure-module and wiring-harness fixture patterns, injected timers and the stepped clock, why the
+  manifest is matched rather than compared, and what only a live VS Code can prove.
 
 ## Maintaining this index
 

@@ -31,7 +31,8 @@ between them — each has its own lockfile, its own `node_modules` and its own c
   of several, each opened for one task — and delivering the fleet's notifications into it puts noise
   in a place it does not belong, multiplied by every window open. Feedback for an action they
   themselves pressed — a refused rename, a failed start, a destructive confirmation, an
-  enrollment's verification code — is not notification delivery and stays. Away-time delivery is
+  enrollment's verification code, a credential verb's wait on a locked keychain — is not
+  notification delivery and stays. Away-time delivery is
   not this extension's job at all.
 - **No refresh affordance**, anywhere, in any view. The fleet is pushed, environments and their
   session sets alike ([fleet-state.md](fleet-state.md), [sessions.md](sessions.md)), and the one
@@ -108,5 +109,7 @@ of four named outcomes ([credential.md](credential.md)), and every fetch behind 
 resolves to a body or a named cause ([packaging.md](packaging.md)). What reaches the operator is
 decided at the call site in `extension.ts`, by one rule: **a failure behind a press is reported; a
 failure behind something the extension did on its own is not.** So a refused verb raises an error
-message, a capacity read that fails becomes a row inside the panel rather than a popup, and an
-update check that cannot reach `kubecoder.home` reaches nobody.
+message, a capacity read that fails becomes a row inside the panel rather than a popup, a keychain
+that refuses the write behind a press says so while one that refuses activation's own read becomes
+a state the panel renders ([credential.md](credential.md)), and nothing in the self-update — check,
+download or install — reaches anybody at all.

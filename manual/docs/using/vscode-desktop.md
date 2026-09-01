@@ -57,6 +57,9 @@ A few things worth knowing about that wait:
   minted elsewhere.
 - **Each VS Code window enrols on its own.** A window that was already open when you enrolled keeps
   showing the first-run panel until you reload it.
+- **A slow keychain shows *KubeCoder: waiting for the keychain*.** Enrolling and entering a
+  credential both wait for your machine's secret storage to answer before they store anything, so
+  if it asks you to unlock it, that prompt is what they are waiting on.
 
 **KubeCoder: Clear Credential** on the command palette forgets the credential on this machine. It
 does not revoke it — revoking is Telegram's
@@ -177,7 +180,9 @@ The count turns yellow at the cap — the next create or start will be refused u
 — and also where the node has no configured limit at all, which is not the same as no limit: a node
 KubeCoder cannot size refuses every create and start on it.
 
-Capacity is read only while the section is open, so collapsing it costs nothing.
+Capacity is read only while the section is open, so collapsing it costs nothing. While it is open
+the figures keep themselves current: they are re-read every five minutes, and again whenever an
+environment changes state — which is when the numbers actually move.
 
 ## Creating an environment
 
@@ -206,15 +211,16 @@ want the rows narrower.
 ## Keeping it up to date
 
 When the window opens, and every few hours after, the extension compares itself against the version
-your KubeCoder publishes. When there is a newer one it asks, and installs it only if you say yes,
-then offers to reload the window.
+your KubeCoder publishes. When there is a newer one it downloads and installs it without asking,
+and then offers to reload the window. Until you reload, that window goes on running the version it
+started with.
 
-- **A check that cannot reach your KubeCoder says nothing.** A laptop off the home network is not
-  worth a popup; the next check tries again.
-- **Declining is remembered for that window only.** You are not asked again until you restart VS
-  Code, and a version newer still does get offered.
-- **Each open window asks separately**, and each installs in turn.
-- **Emptying `kubecoderDesktop.updateManifestUrl` turns the check off** entirely.
+- **Nothing is reported when an update fails.** A laptop off the home network, a download that did
+  not finish, an install VS Code turned down — none of them is worth a popup, and the next check
+  tries again.
+- **Each open window updates itself**, so with several windows open the reload offers arrive at
+  different times rather than together. Reload each one when it suits you.
+- **Emptying `kubecoderDesktop.updateManifestUrl` turns updating off** entirely.
 
 ## Which KubeCoder it talks to
 
@@ -229,6 +235,11 @@ planned. Use a second VS Code window with a different setting scope if you need 
 
 - **The panel shows the first-run buttons again.** The controller has refused this machine's
   credential — it was revoked, or replaced by a later enrolment under the same name. Enrol again.
+- **The panel says your secret storage could not be read.** VS Code could not read the credential
+  off your machine's keychain, so KubeCoder does not know which one this machine holds. Unlock the
+  keychain and reload the window. If it stays that way, **Enroll This Machine** or **Enter a
+  Credential** writes a fresh credential over whatever is stored, and **KubeCoder: Clear
+  Credential** throws away what is there.
 - **The status bar sits on *Connecting to KubeCoder…***. The controller is not answering at the URL
   in `kubecoderDesktop.controllerUrl`. Check you are on the network that can reach it, and that the
   URL is right for [the instance](instances.md) you meant.

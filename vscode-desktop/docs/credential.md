@@ -15,6 +15,18 @@ every path that needs the credential — the first call, the stream dial, enteri
 clearing one — waits on it. Without that, a command completing inside the read's window would be
 undone when the read landed.
 
+**The gate never rejects.** A keychain that refuses the read is caught and becomes a state the
+panel renders, so no path waiting on it turns into an unhandled rejection and the window says what
+happened rather than staying blank for as long as it is open. Nothing re-reads storage afterwards:
+what a refused read left unknown stays unknown for the window, until a write, which is known
+whatever the read would not say.
+
+A keychain that is locked rather than merely slow holds that read open for as long as its unlock
+prompt sits, so **entering and clearing a credential show progress while they wait on it** —
+`KubeCoder: waiting for the keychain` — and only while it has not answered. A wait that is already
+over is nothing to report, and progress for an action the operator pressed is not the notification
+delivery this extension leaves out ([conventions.md](conventions.md)).
+
 Authorization is flat: a named client is unrestricted on every operator-guarded controller route,
 so a credential on a laptop is an unrestricted one.
 
@@ -44,25 +56,50 @@ unlike the in-pod client's verbatim origin, because this one is operator-typed.
 
 ## The state the panel renders off
 
-`kubecoderDesktop.credentialState` is a context key published with `setContext` from activation and
-on every change. Its three values are `none`, `refused` and `ready`.
+`kubecoderDesktop.credentialState` is a context key published with `setContext`, from one helper
+that is the only writer of it. Its four values are:
+
+| | |
+| --- | --- |
+| `none` | no credential is held — the first-run state |
+| `refused` | a credential is held and the controller answered `401` to it |
+| `ready` | a credential is held and nothing has refused it |
+| `unreadable` | `SecretStorage` refused the read, so what this machine holds is unknown |
+
+**`unreadable` outranks the other three**, because the read that failed is what would have said: a
+window in that state knows of no credential to be ready or refused with.
+
+**`none` is published synchronously at activation** — before any view or command is registered, and
+before anything waits on the keychain. A view whose context key was never published renders no
+welcome contents at all, so a window sitting on a slow keychain would otherwise show a blank panel
+with no way in. `none` is what a window that has not read storage yet knows; activation's read
+publishes what it finds on top of it, so a slow keychain shows the first-run surface and then flips
+to what is really held. That first publication deliberately does not route through the callback
+every later one does: the callback stops the fleet session, which does not exist yet.
 
 The first-run surface is `viewsWelcome` on the environment view, gated on that key. VS Code renders
 welcome contents only for a view with **no children**, which binds the tree: while the state is not
 `ready` the fleet is dropped and the view holds no rows, or the welcome contents would never
 appear.
 
-Both non-`ready` states offer the same two buttons — **Enroll This Machine** above **Enter a
-Credential** — over copy that differs: one says this machine holds no credential yet, the other
-says the controller refused the one it holds and that enrolling again replaces the record.
+All three non-`ready` states offer the same two buttons — **Enroll This Machine** above **Enter a
+Credential** — over copy that differs: the first says this machine holds no credential yet, the
+second says the controller refused the one it holds and that enrolling again replaces the record,
+and the third says storage could not be read and to reload the window once the keychain is
+unlocked, or enroll again to replace whatever is stored.
 
 ## The two palette commands
 
 - **`kubecoderDesktop.enterCredential`** — a masked input box that survives a focus change and
   trims what is pasted. Entering probes once with `GET /environments`: a problem or a transport
   failure is reported to the operator who pressed it; a refusal is reported only by the panel's
-  state, which is already the answer.
-- **`kubecoderDesktop.clearCredential`** — hidden from the palette while nothing is held.
+  state, which is already the answer. A keychain that refuses the **write** is reported instead and
+  the probe never runs — a paste that reached nothing is not a credential to announce.
+- **`kubecoderDesktop.clearCredential`** — offered wherever a credential may be held, which is
+  every state but `none`, `unreadable` included: a failed read can be transient, and clearing is
+  the only way out of a bad stored credential short of a reload. A delete the keychain refuses is
+  reported. Clearing out of `unreadable` says in words that the stored credential was cleared,
+  because there the move to first-run reports nothing; a clear from any other state stays silent.
 
 Enrolling, by contrast, carries no palette gate: both routes behind it are unauthenticated, so it
 works whether this machine holds nothing, holds a refused credential, or is replacing a working
@@ -85,7 +122,9 @@ credential to the machine in front of them.
    normalises it.
 3. Poll `GET /clients/enrollments/{requestId}` — first read issued at once rather than after a
    gap, then every 2 s, up to 180 times.
-4. Store the credential the approval carries.
+4. Store the credential the approval carries. A keychain that refuses that write is reported and
+   the enrollment is not announced — the panel would otherwise name a machine as enrolled on a
+   credential that reached nothing.
 
 **These two calls are the only ones this client makes with no bearer.** The request builder sets
 the header off the credential's presence and both routes are addressed by the base URL alone, so a

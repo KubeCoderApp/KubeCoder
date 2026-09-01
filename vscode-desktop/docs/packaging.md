@@ -50,33 +50,52 @@ URL's default plus that prefix.
 ## Self-update
 
 First install is a one-time manual *Install from VSIX…*. From then on `lib/update.ts` keeps the
-window current: on activation and every 4 h after, read the manifest, compare, and — with the
-operator's consent — download, install with `workbench.extensions.installExtension`, and offer a
-reload.
+window current: on activation and every 4 h after, read the manifest, compare, and where the
+published version is newer, download the VSIX, install it with
+`workbench.extensions.installExtension`, and offer a reload.
 
 The manifest URL is the `kubecoderDesktop.updateManifestUrl` setting, defaulting to the published
 one. **Emptying it is what turns the check off**; there is no second flag.
 
-- **A failed check reaches nobody** — not a message, not a log. A laptop off the home network
-  cannot reach `kubecoder.home`, and that is not something to interrupt the operator about; the
-  next check tries again.
-- **Past the consent, every failure says so.** The operator pressed a button and is owed the
-  answer, and a failed install is retried by the next check.
-- **One field, `acted`, is the whole memory**: the newest version this window has installed **or**
-  declined. Installing a VSIX does not change the version the *running* extension reports, so
-  without it the next check would re-download the same file; and a decline is not re-asked every
-  gap. It is per window and in memory, so a restart re-offers a decline.
+**Nothing asks and nothing reports (D239).** What the workbench does once per installation runs in
+here instead, once per extension host, and it does what the workbench would: it installs what it
+finds. A check, a download or an install that fails is quiet and the next check has another go —
+nobody pressed anything to be owed an answer, and a laptop off the home network would otherwise
+meet a popup every few hours. The reload offer is the one thing a window raises unbidden.
+
+**Every window updates itself, and each offers its own reload.** The install is
+installation-wide, the reload is local to the window that runs it, and a window goes on reporting
+and running the version it came up on until it reloads. Each window reaches that point through its
+own check, so the offers arrive staggered — nothing coordinates them, and there is no lock, no
+`globalState` marker and no cross-window signal of any kind.
+
+- **One field, `acted`, is the whole memory**: the newest version this window has installed.
+  Installing a VSIX does not change the version the *running* extension reports, so without it the
+  next check would download and install the same file again. It is per window and in memory.
 - **Version ordering is component-wise numeric** over the dotted form the packaging script stamps.
-  A pair this cannot order is not an update — a check that cannot tell does nothing.
+  A pair this cannot order is not an update — a check that cannot tell does nothing. That gate is
+  also what keeps a published manifest from steering a write out of the storage directory, since a
+  version reaches the file name only past it.
 - **A `3xx` is a named failure, not a hop.** Both files are static files under one nginx location,
   so something else answering is not something to follow blind.
-- The VSIX lands in the extension's own global storage under one name, so a window that updates
-  twice leaves one file behind rather than one per version.
+- **A reload offer that cannot be raised is as quiet as the rest**, and `acted` is already set when
+  it goes up: the version is installed either way and the next window start runs it.
 
-Failure reporting is split three ways deliberately: a consent prompt that itself fails is a
-**quiet** check — nobody was asked, so nobody is owed an answer, and the next check re-offers. A
-failed **install** says it could not install. A failed **reload prompt** says the opposite of that:
-the install landed, `acted` is already set, and the new version runs at the next window start.
+### The directory every window downloads into
+
+The VSIX lands in the extension's own global storage, which VS Code gives per **installation**
+rather than per window. With nothing asked and nothing coordinated, several windows downloading
+into it at once is the steady state rather than a race, so three things hold there:
+
+- **one file per version** — `kubecoder-desktop-<version>.vsix` — so two windows on different
+  versions do not write one path;
+- **the bytes land under a temporary name and are renamed into place.** That name is unique per
+  call as well as per process, and `rename(2)` is atomic, so the path the install command is given
+  is at every moment either absent or a whole VSIX. A download that failed leaves nothing behind;
+- **a landed download prunes the directory**, sweeping every other `kubecoder-desktop*.vsix` in
+  it — whatever wrote it, under whatever name — so it holds one file rather than one per version.
+  Per entry and best effort: another window may be installing the file it holds open, and a removal
+  that fails costs a stale file.
 
 **No certificate handling of any kind is shipped.** The extension host trusts the OS certificate
 store, which already holds the root the machine's browsers trust. That assumption is carried, not

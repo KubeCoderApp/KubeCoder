@@ -50,9 +50,10 @@ Two things make it work:
 - **The controller is a real HTTP server** on an ephemeral loopback port, with the controller-URL
   setting pointed at it, so every call goes over the wire the client actually builds — bearer header
   and all — rather than past a stubbed client. Routes are keyed by `<METHOD> <path>` before the bare
-  path, which is what tells a tunnel's start from its status. `close()` closes all connections: a
-  finished call otherwise leaves its socket in Node's keep-alive pool and `server.close()` alone
-  waits it out.
+  path, which is what tells a tunnel's start from its status. A path can be parked instead of
+  answered, which is how a call is held **in flight** for as long as a test needs one there.
+  `close()` closes all connections: a finished call otherwise leaves its socket in Node's
+  keep-alive pool and `server.close()` alone waits it out.
 
 ## Time and timers are injected, never raced
 
@@ -60,6 +61,12 @@ Every loop in the extension takes an injectable `sleep`, so its **shape** is ass
 its timing: the stream's backoff ladder, the repo search's debounce, the tunnel poll and the update
 check all record the delay they asked for and return. Bounded waits
 are counted in **polls**, not clocks, for the same reason.
+
+The capacity panel's cadence is the one thing measured against a real clock, so the clock is a
+module of its own — `lib/clock.ts`, a `now()` and one cancellable `after()` — and the harness
+overrides it on **every** run with one that starts at zero and moves only when a test calls
+`advance()`. A five-minute tick and the ten-second floor under it are therefore stepped in
+milliseconds, and a timer the extension left behind is a `pending()` count that never reaches zero.
 
 ## The manifest is matched, not compared
 

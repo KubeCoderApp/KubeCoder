@@ -90,8 +90,8 @@ leave the window holding two connections.
 One status-bar item, `kubecoderDesktop.connection`, on the left: `$(sync~spin) Connecting to
 KubeCoder…`, shown **only** while connecting. `connecting` covers the first dial and every
 reconnect, and holds until the seed fetch has landed — a panel with no rows in it yet is still
-connecting as far as the operator is concerned. `idle` is a session that is not running: no
-credential, or one the controller refused.
+connecting as far as the operator is concerned. `idle` is a session that is not running, which is
+every credential state but `ready` ([credential.md](credential.md)).
 
 Nothing else is put in the status bar. Capacity has a view of its own
 ([capacity-view.md](capacity-view.md)) and deliberately does not appear here.
