@@ -233,21 +233,40 @@ func TestCommitAndNotificationNote(t *testing.T) {
 // Both halves are asserted, because the second is what makes the first safe. A ban on polling with
 // no legitimate wait named leaves the agent to improvise one — which is how the pgrep spin got
 // written in the first place.
+//
+// The hang clause is asserted on its own. The rule holds headless exactly as it holds
+// interactively — 71 background commands completed inside headless sessions across the
+// KubeCoder slice corpus and every one re-invoked the model — but it presumes the command
+// exits. AIWorkflow slice 192's reviewer backgrounded a mutation run that never did (its output
+// file was still empty three minutes in), ended its turn on this section's word, and the run
+// loop waited out its 3600 s cap: the hang was the defect, and an outer `timeout(1)` is what
+// turns a hang into the exit the notification needs.
 func TestWaitingOnWork(t *testing.T) {
 	for _, ctx := range matrixCases() {
 		out := render(t, ctx)
 		if !strings.Contains(out, "## Waiting on work") {
 			t.Errorf("waiting-on-work header missing (ctx %+v)", ctx)
 		}
-		// The rule, over BOTH kinds of work that report back: the notification is the wait.
+		// The rule, over BOTH kinds of work that report back: the notification is the wait,
+		// headless as much as interactive.
 		for _, want := range []string{
 			"run_in_background: true",
 			"dispatched sub-agent",
 			"that notification *is* the wait",
+			"in a headless session\nexactly as in an interactive one",
 			"Never tail its log",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("anti-polling rule missing %q (ctx %+v)", want, ctx)
+			}
+		}
+		// The one way the notification never comes: the command never exits.
+		for _, want := range []string{
+			"never exits never reports back",
+			"`timeout(1)`",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("hang clause missing %q (ctx %+v)", want, ctx)
 			}
 		}
 		// The hand-waited case: without it the ban stands alone and the agent invents a waiter.

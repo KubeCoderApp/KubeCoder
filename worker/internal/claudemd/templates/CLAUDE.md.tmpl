@@ -81,9 +81,16 @@ be reviewed, and the turns you saved are what pays for reading the result proper
 ## Waiting on work
 
 **Work that reports back is waited on by ending your turn.** A backgrounded command
-(`run_in_background: true`) and a dispatched sub-agent both re-invoke you when they finish —
-that notification *is* the wait. Launch it, then either get on with work that does not depend
+(`run_in_background: true`, or one that outran the tool's timeout) and a dispatched sub-agent
+both re-invoke you when they finish — that notification *is* the wait, in a headless session
+exactly as in an interactive one. Launch it, then either get on with work that does not depend
 on it or stop. Never tail its log, sleep and re-check, or re-run it to see how far it got.
+
+**A backgrounded command that never exits never reports back.** Backgrounding removes the
+tool's deadline, so a hung run — a suite under a mutation, a watcher, anything waiting on a
+condition that may never come — parks the session until whoever is waiting on *it* gives up;
+headless, that is the dispatching script's cap, an hour or more later. Run anything that can
+hang under `timeout(1)` sized for it, so a hang becomes an exit and the notification still comes.
 
 Only work the harness cannot notify you about is waited on by hand: a purpose-built waiter
 (`track_build.py` below), or `kill -0 <pid>` on a pid you captured at launch. Never poll
