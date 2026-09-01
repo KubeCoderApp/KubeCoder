@@ -80,6 +80,7 @@ PROBLEM_TYPE_SLUGS = [
     "unauthenticated",
     "forbidden",
     "not-found",
+    "environment-unreadable",
     "validation-error",
     "namespace-not-whitelisted",
     "admission-blocked",

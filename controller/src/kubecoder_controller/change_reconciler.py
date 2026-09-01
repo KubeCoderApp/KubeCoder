@@ -53,7 +53,7 @@ class ChangeReconciler:
         connect snapshot, and that seeds the fleet stream's change gate — so the first post-startup
         reconcile of an env that has not moved pushes nothing to a client attached since."""
         with self._lock:
-            for env in self._store.list():
+            for env in self._store.list().items:
                 self._state_hub.publish(env.env_id, env)
                 self._fleet_hub.publish(env.env_id, env)
                 self._fleet_hub.publish_sessions(env.env_id, self._store.sessions(env.env_id))

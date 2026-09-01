@@ -196,6 +196,7 @@ type ProblemType string
 const ProblemTypeAdmissionBlocked ProblemType = "admission-blocked"
 const ProblemTypeCapabilityUnavailable ProblemType = "capability-unavailable"
 const ProblemTypeConflict ProblemType = "conflict"
+const ProblemTypeEnvironmentUnreadable ProblemType = "environment-unreadable"
 const ProblemTypeForbidden ProblemType = "forbidden"
 const ProblemTypeGithubUnreachable ProblemType = "github-unreachable"
 const ProblemTypeInternal ProblemType = "internal"

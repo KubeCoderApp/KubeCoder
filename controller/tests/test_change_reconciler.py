@@ -562,6 +562,30 @@ def test_the_repair_publishes_once_per_corruption_not_once_per_read(
     assert [e.env_id for e in fleet.published] == ["e-poison"]
 
 
+def test_the_startup_baseline_skips_an_unreadable_record_without_forgetting_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The baseline gains `list`'s discrimination for free and needs no guard of its own: it only
+    # ever publishes present envs. A record that faults is under-published for this pass — the env
+    # keeps both gates, nothing forgets it, and its next reconcile publishes it.
+    rec, _cache, _wsc, hub, fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "e-ok", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    write_env(metadata_store, "e-eio", "pvginkel/B", manifest=SAMPLE_MANIFEST)
+
+    path = metadata_store.metadata_path("e-eio")
+    path.chmod(0o000)
+    try:
+        rec.baseline()
+    finally:
+        path.chmod(0o600)
+
+    assert [e.env_id for e in fleet.published] == ["e-ok"]
+    assert fleet.forgotten == [] and hub.forgotten == []
+
+    rec.baseline()
+    assert sorted(e.env_id for e in fleet.published) == ["e-eio", "e-ok"]
+
+
 def test_the_startup_baseline_publishes_a_record_it_repaired(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

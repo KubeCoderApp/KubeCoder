@@ -32,6 +32,7 @@ from kubecoder_contracts import (
     Endpoints,
     Environment,
     EnvironmentGone,
+    EnvironmentListResponse,
     EnvironmentSessions,
     EnvIssue,
     EnvMode,
@@ -45,6 +46,7 @@ from kubecoder_contracts import (
     HeadlessStatus,
     InstructionSection,
     IssueSeverity,
+    ListResponse,
     LogEvent,
     Manifest,
     ManifestEnv,
@@ -66,6 +68,7 @@ from kubecoder_contracts import (
     ProjectManifest,
     ProjectView,
     RenameEnvironmentRequest,
+    RepoItem,
     ResultEvent,
     RuntimeState,
     SambaCapability,
@@ -2822,6 +2825,34 @@ def test_agent_notification_rejects_extra_key() -> None:
         AgentNotification.model_validate(payload)
 
 
+def test_environment_list_response_names_what_it_could_not_project() -> None:
+    # The fleet envelope carries a second class beside `items`: env-ids whose record is still on
+    # the share but whose projection faulted. A client diffing what it holds against `items` alone
+    # would read a one-shot read fault as a departure, so the class has to be on the wire.
+    listing = EnvironmentListResponse(
+        items=[_sample_environment()], unprojectable=["pvginkel-other-b41c07"]
+    )
+    wire = listing.model_dump(by_alias=True)
+    assert wire["unprojectable"] == ["pvginkel-other-b41c07"]
+    assert [item["envId"] for item in wire["items"]] == ["pvginkel-designassistant-a3efb1"]
+    assert EnvironmentListResponse.model_validate(wire) == listing
+
+
+def test_environment_list_response_defaults_both_lists_empty() -> None:
+    # A fleet with nothing in it and a fleet the controller projected whole both read as `[]`,
+    # never as an absent key: the second class is a list a client subtracts, not a flag.
+    empty = EnvironmentListResponse()
+    assert empty.model_dump(by_alias=True) == {"items": [], "unprojectable": []}
+    assert EnvironmentListResponse.model_validate({"items": []}).unprojectable == []
+
+
+def test_environment_list_response_is_not_the_shared_generic_envelope() -> None:
+    # `/repos`, `/repos/recent`, `/profiles` and `/clients` answer `ListResponse[T]`, which must
+    # not grow an environments-only class; the fleet is the one list with an envelope of its own.
+    assert set(EnvironmentListResponse.model_fields) == {"items", "unprojectable"}
+    assert set(ListResponse[RepoItem].model_fields) == {"items"}
+
+
 def test_environment_gone_round_trips_and_is_the_whole_payload() -> None:
     # The departure frame carries the env-id alone. A client holding last-known state already knows
     # the name and repo of the env that just vanished, so restating them would be a second source.
@@ -3038,6 +3069,7 @@ def test_problem_type_closure_is_additive() -> None:
         "unauthenticated",
         "forbidden",
         "not-found",
+        "environment-unreadable",
         "validation-error",
         "namespace-not-whitelisted",
         "admission-blocked",
@@ -3050,6 +3082,17 @@ def test_problem_type_closure_is_additive() -> None:
         "session-busy",
         "internal",
     ]
+
+
+def test_go_projection_carries_the_environment_unreadable_problem_type() -> None:
+    # Same drift-gate argument as the secret-catalog member below: a slug added to `ProblemType`
+    # changes the generated Go, and this assertion is what fails inside
+    # `pytest packages/kubecoder-contracts` when the regen is skipped.
+    repo_root = Path(__file__).resolve().parents[3]
+    generated = (repo_root / "worker/internal/contracts/contracts_gen.go").read_text()
+    assert (
+        'const ProblemTypeEnvironmentUnreadable ProblemType = "environment-unreadable"' in generated
+    )
 
 
 def test_go_projection_carries_the_secret_catalog_problem_type() -> None:

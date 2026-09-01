@@ -48,13 +48,13 @@ EXPECTED_TS_DEFS = {
     "EnvStatus",
     "Environment",
     "EnvironmentGone",
+    "EnvironmentListResponse",
     "EnvironmentSessions",
     "ExposedPort",
     "GithubCapability",
     "GithubLevel",
     "InstructionSection",
     "IssueSeverity",
-    "ListResponse_Environment_",
     "ListResponse_RepoItem_",
     "ListResponse_ScoredRepoItem_",
     "PodInfo",
@@ -118,9 +118,10 @@ def test_roots_are_the_shared_consumer_set_and_not_the_worker_subset() -> None:
     # The projection carries its OWN roots tuple, and ONE of them for both consumers: the in-pod
     # extension's session/env-config shapes and the desktop extension's surface-① shapes are roots
     # of the same closure. The generic list envelope is rooted per element type — pydantic names
-    # each parameterization on its own, which is where `ListResponse_Environment_` comes from.
+    # each parameterization on its own, which is where `ListResponse_RepoItem_` comes from; the
+    # fleet answers its own envelope instead, so `ListResponse[Environment]` is not a root.
     assert [model.__name__ for model in TS_ROOT_MODELS] == [
-        "ListResponse[Environment]",
+        "EnvironmentListResponse",
         "ListResponse[RepoItem]",
         "ListResponse[ScoredRepoItem]",
         "Environment",
@@ -151,8 +152,8 @@ def test_roots_are_the_shared_consumer_set_and_not_the_worker_subset() -> None:
         "EnrollClientRequest",
         "Environment",
         "EnvironmentGone",
+        "EnvironmentListResponse",
         "EnvironmentSessions",
-        "ListResponse[Environment]",
         "ListResponse[RepoItem]",
         "ListResponse[ScoredRepoItem]",
         "RenameEnvironmentRequest",
@@ -164,14 +165,26 @@ def test_projection_declares_the_full_closure_exactly_once(blocks: dict[str, str
 
 
 def test_the_generic_list_envelope_projects_once_per_element_type(blocks: dict[str, str]) -> None:
-    # `ListResponse[T]` is the one generic in the closure, and surface ① returns it for three
-    # element types. Pydantic names each parameterization on its own, so each lands as its own def
-    # carrying a typed `items` — nothing here is a hand-written `{ items: T[] }` at a call site.
-    assert blocks["ListResponse_Environment_"].endswith(
-        "export interface ListResponse_Environment_ {\n  items?: Environment[];\n}"
+    # `ListResponse[T]` is the one generic in the closure, and surface ① returns it for two element
+    # types. Pydantic names each parameterization on its own, so each lands as its own def carrying
+    # a typed `items` — nothing here is a hand-written `{ items: T[] }` at a call site.
+    assert blocks["ListResponse_RepoItem_"].endswith(
+        "export interface ListResponse_RepoItem_ {\n  items?: RepoItem[];\n}"
     )
-    assert "  items?: RepoItem[];" in blocks["ListResponse_RepoItem_"]
     assert "  items?: ScoredRepoItem[];" in blocks["ListResponse_ScoredRepoItem_"]
+
+
+def test_the_fleet_envelope_carries_the_class_the_generic_one_cannot(
+    blocks: dict[str, str],
+) -> None:
+    # The fleet list is the one route whose envelope also names what the controller could not
+    # project, so the desktop reads `unprojectable` beside `items` off a declaration of its own —
+    # putting that env-only class on the shared generic would land it on the repo routes too.
+    assert blocks["EnvironmentListResponse"].endswith(
+        "export interface EnvironmentListResponse {\n  items?: Environment[];\n"
+        "  unprojectable?: string[];\n}"
+    )
+    assert "ListResponse_Environment_" not in blocks
 
 
 def test_projection_excludes_the_worker_only_and_go_only_defs(

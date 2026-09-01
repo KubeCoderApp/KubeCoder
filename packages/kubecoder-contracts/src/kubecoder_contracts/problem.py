@@ -17,6 +17,9 @@ class ProblemType(StrEnum):
     unauthenticated = "unauthenticated"
     forbidden = "forbidden"
     not_found = "not-found"
+    # `not-found` is an env with no record; this is a record still on the share that the
+    # controller could not read. Retryable, and never a departure.
+    environment_unreadable = "environment-unreadable"
     validation_error = "validation-error"
     namespace_not_whitelisted = "namespace-not-whitelisted"
     admission_blocked = "admission-blocked"

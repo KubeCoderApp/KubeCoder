@@ -46,6 +46,7 @@ from kubecoder_contracts import (
     CreateEnvironmentRequest,
     EnrollClientRequest,
     Environment,
+    EnvironmentListResponse,
     EnvStatus,
     HeadlessCreateRequest,
     HeadlessSendRequest,
@@ -239,12 +240,15 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     # --- environments ------------------------------------------------------------------
 
-    @app.get("/environments", response_model=ListResponse[Environment], dependencies=operator_only)
+    @app.get("/environments", response_model=EnvironmentListResponse, dependencies=operator_only)
     async def list_environments(
         status: EnvStatus | None = None, repo: str | None = None
-    ) -> ListResponse[Environment]:
-        items = await anyio.to_thread.run_sync(lambda: context.store.list(status, repo))
-        return ListResponse[Environment](items=items)
+    ) -> EnvironmentListResponse:
+        # Not the shared `ListResponse` envelope: this route also names the envs it could not
+        # project, so a client diffing what it holds against `items` does not read a read fault as
+        # a departure. The other four list routes carry no such class.
+        listing = await anyio.to_thread.run_sync(lambda: context.store.list(status, repo))
+        return EnvironmentListResponse(items=listing.items, unprojectable=listing.unprojectable)
 
     @app.get("/environments/{env_id}", response_model=Environment, dependencies=read_auth)
     async def get_environment(env_id: str) -> Environment:
@@ -253,6 +257,19 @@ def create_app(context: ControllerContext) -> FastAPI:
         # guard before this runs.
         env = await anyio.to_thread.run_sync(context.store.get, env_id)
         if env is None:
+            # The same discrimination the fleet list makes: `404` is an env with no record, and a
+            # record still on the share whose read faulted is a retryable server fault instead —
+            # answering "no such env" to it invites a client to bury a live env.
+            if await anyio.to_thread.run_sync(context.store.has_record, env_id):
+                raise ProblemException(
+                    503,
+                    ProblemType.environment_unreadable,
+                    f"environment {env_id!r} could not be read",
+                    detail=(
+                        "the environment is still there but the controller could not read its "
+                        "record; try again — the controller log holds the fault"
+                    ),
+                )
             raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
         return env
 

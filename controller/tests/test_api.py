@@ -119,6 +119,8 @@ def test_list_and_get_environments(client: TestClient) -> None:
     assert env["capabilities"]["github"]["level"] == "rw"
     assert env["endpoints"]["loadBalancerIP"] is None  # no Service in cache yet
 
+    assert resp.json()["unprojectable"] == []  # a fleet the controller projected whole
+
     one = client.get("/environments/pvginkel-da-abc", headers=AUTH)
     assert one.status_code == 200 and one.json()["repo"] == "pvginkel/DesignAssistant"
 
@@ -128,6 +130,45 @@ def test_get_unknown_environment_404(client: TestClient) -> None:
     assert resp.status_code == 404
     assert resp.json()["type"] == "not-found"
     assert resp.headers["content-type"].startswith("application/problem+json")
+
+
+def test_list_environments_names_the_env_it_could_not_project(
+    client: TestClient, metadata_store: MetadataStore
+) -> None:
+    # #778: the fleet route answers its own envelope so a one-shot read fault leaves `items`
+    # NAMED. A client's departure diff subtracts this class; dropping the env silently is what
+    # turned a read fault into a terminal "Deleted".
+    path = metadata_store.metadata_path("pvginkel-da-abc")
+    path.chmod(0o000)
+    try:
+        resp = client.get("/environments", headers=AUTH)
+    finally:
+        path.chmod(0o600)
+
+    assert resp.status_code == 200
+    assert resp.json() == {"items": [], "unprojectable": ["pvginkel-da-abc"]}
+    # One-shot: the next fetch carries the env again and names nothing.
+    assert client.get("/environments", headers=AUTH).json()["unprojectable"] == []
+
+
+def test_get_unreadable_environment_is_a_retryable_fault_not_a_404(
+    client: TestClient, metadata_store: MetadataStore
+) -> None:
+    # The single-env route made the same collapse: a record still on the share answered "no such
+    # env". `404` keeps that meaning alone, and the read fault names itself as retryable.
+    path = metadata_store.metadata_path("pvginkel-da-abc")
+    path.chmod(0o000)
+    try:
+        resp = client.get("/environments/pvginkel-da-abc", headers=AUTH)
+    finally:
+        path.chmod(0o600)
+
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["type"] == "environment-unreadable"
+    assert "pvginkel-da-abc" in body["title"]
+    assert resp.headers["content-type"].startswith("application/problem+json")
+    assert client.get("/environments/pvginkel-da-abc", headers=AUTH).status_code == 200
 
 
 def test_filter_environments_by_status(client: TestClient) -> None:

@@ -48,6 +48,7 @@ from kubecoder_contracts import (
     EnrollClientRequest,
     Environment,
     EnvironmentGone,
+    EnvironmentListResponse,
     EnvironmentSessions,
     GithubLevel,
     HeadlessCreateRequest,
@@ -142,10 +143,11 @@ SCHEMA_ROOT_REF = "#/$defs/WorkerStatus"
 # `Environment` and the rest of surface ① are controller-side and outside the worker subset — and
 # the closure is the full transitive one, unpruned: the members either extension happens to read
 # today are not what scopes it. The desktop extension is what carries the controller-side half
-# here — the `items` envelopes it fetches through, the fleet stream's departure frame, capacity,
+# here — the envelopes it fetches through (the fleet's own, which also names what the controller
+# could not project, and the generic `items` one), the fleet stream's departure frame, capacity,
 # repo discovery, the tunnel status, the session bodies and the enrollment handshake.
 TS_ROOT_MODELS: tuple[type[BaseModel], ...] = (
-    ListResponse[Environment],
+    EnvironmentListResponse,
     ListResponse[RepoItem],
     ListResponse[ScoredRepoItem],
     Environment,

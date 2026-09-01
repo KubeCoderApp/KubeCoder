@@ -443,7 +443,7 @@ class NotificationSubscriptionManager:
     # --- blocking resolution (always run off-thread; touches k8s/disk) -----------------
 
     def _running_env_ids(self) -> list[str]:
-        return [env.env_id for env in self._store.list(status=EnvStatus.running)]
+        return [env.env_id for env in self._store.list(status=EnvStatus.running).items]
 
     def _is_running(self, env_id: str) -> bool:
         env = self._store.get(env_id)

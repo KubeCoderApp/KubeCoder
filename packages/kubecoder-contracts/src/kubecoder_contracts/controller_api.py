@@ -11,12 +11,29 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
-from .environment import EnvStatus, PortType
+from .environment import Environment, EnvStatus, PortType
 from .session import SessionView
 
 
 class ListResponse[T](CamelModel):
     items: list[T] = Field(default_factory=list)
+
+
+class EnvironmentListResponse(CamelModel):
+    """The fleet list — the answer to `GET /environments`.
+
+    Not a `ListResponse[Environment]`: the fleet is the one list whose envelope must also name what
+    it could **not** project. `unprojectable` carries the env-ids whose `metadata.json` is still on
+    the share but whose projection faulted — present environments, not departed ones. A client that
+    derives departures by diffing what it holds against `items` (the bot's reconnect seed)
+    subtracts this set, or a one-shot read fault reads to it as a deletion nothing corrects.
+
+    The set is never narrowed by the route's `status`/`repo` query: an env that did not project
+    carries no field either filter could read.
+    """
+
+    items: list[Environment] = Field(default_factory=list)
+    unprojectable: list[str] = Field(default_factory=list)
 
 
 class CreateEnvironmentRequest(CamelModel):

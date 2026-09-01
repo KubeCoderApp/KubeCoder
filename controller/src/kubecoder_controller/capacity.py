@@ -115,7 +115,7 @@ class CapacityService:
         a pod is attributed by that pod's nodeName; one without (still provisioning) is attributed
         to the placement target node it is heading for."""
         count = 0
-        for env in self._store.list():
+        for env in self._store.list().items:
             if env.env_id == exclude_env_id or not _occupies_a_slot(env):
                 continue
             effective = env.pod.node_name if env.pod and env.pod.node_name else node_name
@@ -193,7 +193,7 @@ class CapacityService:
 
         committed_total = 0
         environments: list[CapacityEnvironment] = []
-        for env in self._store.list():
+        for env in self._store.list().items:
             pod = pods.get(pod_name(env.env_id))
             if pod is None:
                 # No pod → the profile limit is the env's prospective size, and it never counts

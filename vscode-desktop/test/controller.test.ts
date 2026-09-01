@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import * as assert from 'node:assert';
 import type { RequestListener, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { Environment, ListResponse_Environment_, Problem } from '../contracts/contracts';
+import type { Environment, EnvironmentListResponse, Problem } from '../contracts/contracts';
 import type { ControllerConfig, ControllerOutcome } from '../lib/controller';
 import {
   connectFleetStream,
@@ -581,7 +581,7 @@ test('an envelope with no items rides through as it arrived', async () => {
   const seen: SeenRequest = {};
   const server = await scriptedServer(200, {}, seen);
   try {
-    const outcome: ControllerOutcome<ListResponse_Environment_> = await listEnvironments(
+    const outcome: ControllerOutcome<EnvironmentListResponse> = await listEnvironments(
       configFor(server.port)
     );
     assert.strictEqual(outcome.outcome, 'ok');

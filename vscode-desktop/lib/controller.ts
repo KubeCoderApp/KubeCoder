@@ -41,7 +41,7 @@ import type {
   CreateEnvironmentRequest,
   EnrollClientRequest,
   Environment,
-  ListResponse_Environment_,
+  EnvironmentListResponse,
   ListResponse_RepoItem_,
   ListResponse_ScoredRepoItem_,
   Problem,
@@ -380,13 +380,15 @@ function send<T>(
 }
 
 // The fleet, as an operator-guarded route: a named client's credential authorizes it and an
-// env-scoped one does not. The envelope's `items` is optional on the wire, so a caller reads it
-// as such — the declaration is not a parse check.
+// env-scoped one does not. Its envelope is the fleet's own, not the generic one the repo routes
+// answer: `unprojectable` names the environments the controller could not project this time, and
+// they are present, not gone. Both fields are optional on the wire, so a caller reads them as
+// such — the declaration is not a parse check.
 export function listEnvironments(
   config: ControllerConfig,
   options?: ControllerCallOptions
-): Promise<ControllerOutcome<ListResponse_Environment_>> {
-  return sendRequest<ListResponse_Environment_>(config, 'GET', '/environments', null, options);
+): Promise<ControllerOutcome<EnvironmentListResponse>> {
+  return sendRequest<EnvironmentListResponse>(config, 'GET', '/environments', null, options);
 }
 
 // The controller's own MRU: the last repos an environment was created for. It seeds the create

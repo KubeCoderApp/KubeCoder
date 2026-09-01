@@ -24,6 +24,7 @@ store just gathers them.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from kubecoder_contracts import (
@@ -975,6 +976,17 @@ class EnvironmentBuilder:
         ]
 
 
+@dataclass(frozen=True, slots=True)
+class EnvironmentListing:
+    """What :meth:`EnvironmentStore.list` projected, beside what it could not.
+
+    ``unprojectable`` holds the env-ids whose record is still on the share and whose projection
+    faulted — present, not gone. It is the store-side half of ``EnvironmentListResponse``."""
+
+    items: list[Environment]
+    unprojectable: list[str]
+
+
 class EnvironmentStore:
     """Gathers the durable + live sources and projects ``Environment`` objects."""
 
@@ -1081,11 +1093,12 @@ class EnvironmentStore:
         :meth:`get`'s ``None`` does not carry.
 
         ``get`` answers ``None`` for a record that is absent AND for one whose read faulted
-        (``MetadataStore._read_bytes`` conflates the two by design). Only one caller may not confuse
+        (``MetadataStore._read_bytes`` conflates the two by design). Two callers may not confuse
         them: ``ChangeReconciler``'s vanish arm, which turns that ``None`` into a departure its
-        subscribers act on. **A record it cannot stat is present, not absent** — answering ``False``
-        on an EIO or a permission fault is exactly the fault this rules out, so only a plain
-        not-found is genuine absence.
+        subscribers act on, and :meth:`list`, whose caller derives departures from what it did not
+        answer. **A record it cannot stat is present, not absent** — answering ``False`` on an EIO
+        or a permission fault is exactly the fault this rules out, so only a plain not-found is
+        genuine absence.
 
         Takes no lock — a bare ``stat``, like ``MetadataStore.list_env_ids`` — so the vanish arm
         calls it under ``ChangeReconciler._lock`` without adding an edge to the per-env metadata
@@ -1101,15 +1114,42 @@ class EnvironmentStore:
             pass  # unstattable, not absent
         return True
 
-    def list(self, status: EnvStatus | None = None, repo: str | None = None) -> list[Environment]:
+    def list(self, status: EnvStatus | None = None, repo: str | None = None) -> EnvironmentListing:
+        """Every env this store can project, and — separately — every env it could not.
+
+        A ``get`` that answers ``None`` is two different facts: the record is gone, or the record is
+        there and its read faulted (``MetadataStore._read_bytes`` conflates them by design). Both
+        classes leave ``items``, so a caller that only counts sees no change; the class is what a
+        caller deriving departures from ``items`` needs, since a read fault must not read as one.
+        :meth:`has_record` is the discriminator, and it is only consulted on the ``None`` path.
+
+        ``unprojectable`` ignores ``status`` and ``repo``: an env that did not project carries no
+        field either filter could read.
+
+        Every withheld env is named in the log with the class it was assigned — this is the
+        decision point, and nothing downstream of it can still tell the two apart."""
         # Build the per-project shared-union ONCE across every env (Q5: the list stays O(envs), not
         # O(envs²)); each get reuses it for its own project's slug.
         env_ids = self._meta.list_env_ids()
         index = self._detector.build_index(env_ids)
         envs: list[Environment] = []
+        unprojectable: list[str] = []
         for env_id in env_ids:
             env = self.get(env_id, index=index)
             if env is None:
+                if self.has_record(env_id):
+                    unprojectable.append(env_id)
+                    logger.warning(
+                        "env %s is still on the share but did not project; withholding it from "
+                        "the list as unprojectable, NOT as gone",
+                        env_id,
+                    )
+                else:
+                    logger.info(
+                        "env %s has no record on the share; withholding it from the list as "
+                        "absent",
+                        env_id,
+                    )
                 continue
             if status is not None and env.status != status:
                 continue
@@ -1117,4 +1157,4 @@ class EnvironmentStore:
                 continue
             envs.append(env)
         envs.sort(key=lambda e: e.created_at)
-        return envs
+        return EnvironmentListing(items=envs, unprojectable=unprojectable)

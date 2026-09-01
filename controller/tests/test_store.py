@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -569,13 +570,101 @@ def test_list_filters_and_sorts(
     store, _cache, _wsc = _store(config, settings, metadata_store)
 
     all_envs = store.list()
-    assert [e.env_id for e in all_envs] == ["e-old", "e-new"]  # sorted by created_at
+    assert [e.env_id for e in all_envs.items] == ["e-old", "e-new"]  # sorted by created_at
+    assert all_envs.unprojectable == []
 
     stopped = store.list(status=EnvStatus.stopped)
-    assert [e.env_id for e in stopped] == ["e-new"]
+    assert [e.env_id for e in stopped.items] == ["e-new"]
 
     by_repo = store.list(repo="pvginkel/A")
-    assert [e.env_id for e in by_repo] == ["e-old"]
+    assert [e.env_id for e in by_repo.items] == ["e-old"]
+
+
+def test_list_names_an_unreadable_record_rather_than_dropping_it(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # #778: `get` answers None for a read fault exactly as it does for a deleted env, and the
+    # fleet list used to drop both without a word. A client diffing what it holds against `items`
+    # then reads a one-shot EIO as a departure — so the faulted env leaves `items` NAMED, and the
+    # decision is in the log at the point it is taken.
+    write_env(metadata_store, "eio-1", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    write_env(metadata_store, "ok-1", "pvginkel/B", manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    path = metadata_store.metadata_path("eio-1")
+    path.chmod(0o000)
+    try:
+        with caplog.at_level(logging.INFO, logger="kubecoder_controller.store"):
+            listing = store.list()
+    finally:
+        path.chmod(0o600)
+
+    assert [e.env_id for e in listing.items] == ["ok-1"]
+    assert listing.unprojectable == ["eio-1"]
+    # The line the DECISION is taken at, and the store's own: `MetadataStore._read_bytes` already
+    # names the env on the fault, but nothing there knows the env was withheld or under which
+    # class, so that line cannot be what closes this.
+    withheld = [
+        r
+        for r in caplog.records
+        if r.name == "kubecoder_controller.store" and "eio-1" in r.getMessage()
+    ]
+    assert [r.levelno for r in withheld] == [logging.WARNING]
+    assert "unprojectable" in withheld[0].getMessage()
+
+    # The fault is one-shot: the very next list projects the env again, with nothing held over.
+    again = store.list()
+    assert [e.env_id for e in again.items] == ["eio-1", "ok-1"]
+    assert again.unprojectable == []
+
+
+def test_list_calls_absent_only_what_it_confirmed_gone(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The other class: a teardown that removes the record between the enumeration and the read.
+    # That env is genuinely gone, so it must NOT reach `unprojectable` — a client subtracting the
+    # class would then hold a deleted env's card forever — but it is still named in the log.
+    write_env(metadata_store, "ok-1", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    monkeypatch.setattr(store._meta, "list_env_ids", lambda: ["ok-1", "torn-down-a1b2c3"])
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.store"):
+        listing = store.list()
+
+    assert [e.env_id for e in listing.items] == ["ok-1"]
+    assert listing.unprojectable == []
+    withheld = [
+        r
+        for r in caplog.records
+        if r.name == "kubecoder_controller.store" and "torn-down-a1b2c3" in r.getMessage()
+    ]
+    assert [r.levelno for r in withheld] == [logging.INFO]
+    assert "absent" in withheld[0].getMessage()
+
+
+def test_list_leaves_the_unprojectable_class_out_of_the_filters(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `status` and `repo` narrow `items` only: an env that did not project carries no field either
+    # filter could read, so withholding it from the class would turn a filtered fetch into a
+    # departure the unfiltered one does not report.
+    write_env(metadata_store, "eio-1", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    path = metadata_store.metadata_path("eio-1")
+    path.chmod(0o000)
+    try:
+        assert store.list(status=EnvStatus.running).unprojectable == ["eio-1"]
+        assert store.list(repo="pvginkel/Z").unprojectable == ["eio-1"]
+    finally:
+        path.chmod(0o600)
 
 
 # --- restart surfacing on the pod block -------------------------------------------------
@@ -1398,7 +1487,7 @@ def test_list_reports_orphaned_on_every_project_env(
     )
     store, _c, _w = _store(config, settings, metadata_store)
 
-    envs = {e.env_id: e for e in store.list()}
+    envs = {e.env_id: e for e in store.list().items}
 
     # the orphaned clone is reported on EVERY env of the project — the per-env attribution the
     # field carried is now carried by each env's own channel entry + flag. An orphaned copy's
@@ -1447,7 +1536,7 @@ def test_list_fault_isolated_per_env(
     bad.write_text("this: is: not valid: [", encoding="utf-8")
     store, _c, _w = _store(config, settings, metadata_store)
 
-    envs = {e.env_id: e for e in store.list()}
+    envs = {e.env_id: e for e in store.list().items}
 
     assert len(envs) == 2  # the list is intact
     # the corrupt env degrades to reporting nothing — no entry, and no action offered for a
@@ -3124,7 +3213,7 @@ def test_one_corrupt_record_does_not_break_the_list(
     store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod("e-good1", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
 
-    envs = {env.env_id: env for env in store.list()}
+    envs = {env.env_id: env for env in store.list().items}
 
     assert sorted(envs) == ["e-good1", "e-good2", "e-poison"]
     # The healthy envs project exactly as they would with no poison record on the share.

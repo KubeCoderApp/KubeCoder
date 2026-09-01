@@ -185,6 +185,23 @@ export interface EnvironmentGone {
 }
 
 /**
+ * The fleet list — the answer to `GET /environments`.
+ *
+ * Not a `ListResponse[Environment]`: the fleet is the one list whose envelope must also name what
+ * it could **not** project. `unprojectable` carries the env-ids whose `metadata.json` is still on
+ * the share but whose projection faulted — present environments, not departed ones. A client that
+ * derives departures by diffing what it holds against `items` (the bot's reconnect seed)
+ * subtracts this set, or a one-shot read fault reads to it as a deletion nothing corrects.
+ *
+ * The set is never narrowed by the route's `status`/`repo` query: an env that did not project
+ * carries no field either filter could read.
+ */
+export interface EnvironmentListResponse {
+  items?: Environment[];
+  unprojectable?: string[];
+}
+
+/**
  * The fleet stream's session frame (`event: sessions`): the whole Claude Code session set of
  * the env behind `envId`, both kinds, as the same `SessionView` both session surfaces serve.
  *
@@ -234,10 +251,6 @@ export interface InstructionSection {
  * decision, not an omission for an implementer to correct.
  */
 export type IssueSeverity = "error" | "warning";
-
-export interface ListResponse_Environment_ {
-  items?: Environment[];
-}
 
 export interface ListResponse_RepoItem_ {
   items?: RepoItem[];
