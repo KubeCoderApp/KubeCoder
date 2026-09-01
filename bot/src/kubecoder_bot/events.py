@@ -100,10 +100,11 @@ class EventRenderer:
         The changes a reconnect adopts rode frames no subscriber was there to read, so adopting
         them is not enough — every one of them has a screen owed to it. An env that vanished while
         the bot was away takes the departure the stream would have delivered, through
-        :meth:`handle_gone` itself; every env the seed kept re-renders its tracked card; and every
-        chat's env list re-renders from the adopted fleet. Without that, a chat keeps a departed
-        env's row, a status that moved while the bot was away, and a tracked card for an env the
-        fleet no longer holds, until an unrelated env produces a frame.
+        :meth:`handle_gone` itself; every env the fetch projected re-renders its tracked card,
+        while a degraded env the seed retained stands untouched (the fetch carries no newer state
+        to render it from); and every chat's env list re-renders from the adopted fleet. Without
+        that, a chat keeps a departed env's row, a status that moved while the bot was away, and a
+        tracked card for an env the fleet no longer holds, until an unrelated env produces a frame.
 
         All of it is silent and EDIT-ONLY, which is what keeps the seed's own silence
         (:meth:`~kubecoder_bot.fleet.FleetView.seed`) intact: nothing here is observed, so no card
