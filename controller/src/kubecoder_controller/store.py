@@ -29,7 +29,6 @@ from datetime import UTC, datetime, timedelta
 
 from kubecoder_contracts import (
     Capabilities,
-    ClaudeCodeCapability,
     CodeTunnelCapability,
     DeadWeightCopy,
     Endpoints,
@@ -780,12 +779,9 @@ class EnvironmentBuilder:
         github_level = manifest.capabilities.github if manifest else GithubLevel.none
 
         # Worker-derived detail is gated on cache-entry *presence* (no status gate): a stopped /
-        # unreachable env has no entry (``ws is None``) and projects no session/tunnel/setup; a
+        # unreachable env has no entry (``ws is None``) and projects no tunnel/setup detail; a
         # present entry projects them straight from the pulled ``WorkerStatus`` (slice 044).
         capabilities = Capabilities(
-            claude_code=ClaudeCodeCapability(
-                session_state=ws.claude_code.session_state if ws else None,
-            ),
             # Deployment-wide like samba and sshd, and on sshd's shape: the block's own `enabled`
             # is the switch (`config.code_tunnel` is never None), so the flag is identical on every
             # env and says a tunnel is composed rather than that one is up.

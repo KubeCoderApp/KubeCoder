@@ -37,7 +37,6 @@ from .controller_api import (
 )
 from .environment import (
     Capabilities,
-    ClaudeCodeCapability,
     CodeTunnelCapability,
     DeadWeightCopy,
     DeadWeightKind,
@@ -162,7 +161,6 @@ __all__ = [
     "ScoredRepoItem",
     # environment
     "Capabilities",
-    "ClaudeCodeCapability",
     "CodeTunnelCapability",
     "DeadWeightCopy",
     "DeadWeightKind",

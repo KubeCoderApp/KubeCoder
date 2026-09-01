@@ -11,12 +11,6 @@
   ],
   "leaves": [
     {
-      "wirePath": "claudeCode.sessionState",
-      "sample": "running",
-      "disposition": "omitted",
-      "reason": "Not in the `kc env describe` field set: the tolerant decode carries no `claudeCode` struct at all (worker/internal/controllerclient/client.go:259-263)."
-    },
-    {
       "wirePath": "codeTunnel.enabled",
       "sample": true,
       "disposition": "omitted",

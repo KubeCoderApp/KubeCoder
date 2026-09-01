@@ -24,7 +24,6 @@ from kubecoder_contracts import (
     CatalogServiceView,
     CatalogToolchainView,
     CatalogView,
-    ClaudeCodeCapability,
     ClaudeCodeStatus,
     CodeTunnelCapability,
     DeadWeightCopy,
@@ -116,7 +115,6 @@ def _sample_environment() -> Environment:
         status=EnvStatus.running,
         mode=EnvMode.normal,
         capabilities=Capabilities(
-            claude_code=ClaudeCodeCapability(session_state="running"),
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=True),
@@ -140,7 +138,6 @@ def test_environment_serialises_camel_case() -> None:
     assert data["envId"] == "pvginkel-designassistant-a3efb1"
     assert data["memoryLimit"] == "8Gi"
     assert data["endpoints"]["loadBalancerIP"] == "10.2.1.37"
-    assert data["capabilities"]["claudeCode"]["sessionState"] == "running"
 
 
 def test_environment_round_trips_from_camel_case() -> None:
@@ -167,19 +164,21 @@ def test_environment_mode_is_required_and_closed() -> None:
         Environment.model_validate({**env.model_dump(by_alias=True), "mode": "degraded"})
 
 
-def test_capabilities_wire_shape_drops_the_value_free_enabled_flag() -> None:
-    # CT-10 / CT-11 (slice 090): `claudeCode.enabled` was a constant true and is gone from the
-    # *wire*, while every value-bearing member of the `capabilities` object is retained and
-    # populated. `codeTunnel.enabled` is NOT that flag — slice 171 made the tunnel a
-    # deployment-wide opt-in, so the boolean carries information again and rides the wire.
-    # Asserted on the serialized dict, not the model, so the wire shape itself is what is pinned.
+def test_capabilities_wire_shape_carries_no_claude_code_block() -> None:
+    # Slice 194 (R3): `claudeCode.sessionState` answered only "is the boot `claude` session
+    # alive", which the session set now answers for every session (D233), so the leaf is retired —
+    # and it was the block's only field, so the block went with it rather than staying behind as
+    # an empty object. Every value-bearing member of the `capabilities` object is retained and
+    # populated. `codeTunnel.enabled` is not the value-free flag slice 090 retired (CT-10/CT-11):
+    # slice 171 made the tunnel a deployment-wide opt-in, so that boolean carries information and
+    # rides the wire. Asserted on the serialized dict, not the model, so the wire shape itself is
+    # what is pinned.
     env = _sample_environment()
     env.capabilities.code_tunnel.url = "https://kubecoder.home/environments/env-1/tunnel/open"
     caps = env.model_dump(by_alias=True)["capabilities"]
 
-    assert "enabled" not in caps["claudeCode"]
+    assert set(caps) == {"codeTunnel", "github", "samba", "sshd"}
 
-    assert caps["claudeCode"] == {"sessionState": "running"}
     assert caps["codeTunnel"] == {
         "enabled": True,
         "autoStart": False,
@@ -189,17 +188,17 @@ def test_capabilities_wire_shape_drops_the_value_free_enabled_flag() -> None:
     assert caps["github"] == {"level": "rw"}
 
 
-def test_claude_code_capability_rejects_the_removed_enabled_field() -> None:
-    # CT-10 / CT-19 (slice 090): the proof the clean break happened rather than the field being
-    # silently ignored — `CamelModel` is extra="forbid", so a payload still carrying
-    # `claudeCode.enabled` is REJECTED.
-    with pytest.raises(ValidationError) as exc:
-        ClaudeCodeCapability.model_validate({"enabled": True})
-    assert [e["type"] for e in exc.value.errors()] == ["extra_forbidden"]
-
-    # ClaudeCodeCapability is left with a single optional field, so the empty object is valid —
-    # the member is the extension point and must not be collapsed into its parent (CT-11).
-    assert ClaudeCodeCapability.model_validate({}).session_state is None
+def test_capabilities_rejects_a_payload_still_carrying_claude_code() -> None:
+    # CT-19 (slice 090), re-aimed at the whole block: the proof the clean break happened rather
+    # than the retired member being silently ignored — `CamelModel` is extra="forbid", so a
+    # payload still carrying `claudeCode` is REJECTED, in either of the two shapes an old sender
+    # could put on the wire.
+    for stale in ({}, {"sessionState": "running"}):
+        wire = _sample_environment().model_dump(by_alias=True)
+        wire["capabilities"]["claudeCode"] = stale
+        with pytest.raises(ValidationError) as exc:
+            Environment.model_validate(wire)
+        assert [e["type"] for e in exc.value.errors()] == ["extra_forbidden"]
 
 
 def test_code_tunnel_capability_enabled_is_required() -> None:
@@ -3195,17 +3194,6 @@ def test_code_tunnel_capability_state_rejects_out_of_set_value() -> None:
     assert CodeTunnelCapability(enabled=True, state=TunnelState.active).state is TunnelState.active
 
 
-def test_claude_code_capability_session_state_rejects_out_of_set_value() -> None:
-    # TS-04-02: ClaudeCodeCapability.session_state is now typed SessionState | None — an
-    # out-of-set string raises; `running` coerces and None stays valid (absent by default).
-    # Slice 090 pins the *reason* — see the note on TS-04-01 above.
-    with pytest.raises(ValidationError) as exc:
-        ClaudeCodeCapability(session_state="bogus")
-    assert [(e["type"], e["loc"]) for e in exc.value.errors()] == [("enum", ("session_state",))]
-    assert ClaudeCodeCapability(session_state="running").session_state is SessionState.running
-    assert ClaudeCodeCapability().session_state is None
-
-
 def test_claude_code_status_session_state_rejects_out_of_set_value() -> None:
     # TS-04-03: ClaudeCodeStatus.session_state is now typed SessionState — an out-of-set
     # string raises; `running` coerces and still dumps to the wire slug `running` (StrEnum
@@ -3220,11 +3208,9 @@ def test_claude_code_status_session_state_rejects_out_of_set_value() -> None:
 def test_capability_state_sample_helpers_still_construct_with_raw_slugs() -> None:
     # TS-04-04: the existing _sample_* builders pass raw slugs ("running" / "inactive") and
     # must keep constructing after the retype — StrEnum coercion holds, and the by_alias dump
-    # still asserts sessionState == "running".
+    # still asserts sessionState == "running" on the worker's own status block.
     env = _sample_environment()
-    assert env.capabilities.claude_code.session_state is SessionState.running
     assert env.capabilities.code_tunnel.state is TunnelState.inactive
-    assert env.model_dump(by_alias=True)["capabilities"]["claudeCode"]["sessionState"] == "running"
 
     status = _sample_worker_status()
     assert status.claude_code.session_state is SessionState.running

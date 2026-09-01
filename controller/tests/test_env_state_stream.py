@@ -14,7 +14,6 @@ from typing import Any
 
 from kubecoder_contracts import (
     Capabilities,
-    ClaudeCodeCapability,
     CodeTunnelCapability,
     Endpoints,
     Environment,
@@ -41,7 +40,6 @@ def _env(*, name: str | None = None, status: EnvStatus = EnvStatus.running) -> E
         mode=EnvMode.normal,
         setup_running=False,
         capabilities=Capabilities(
-            claude_code=ClaudeCodeCapability(session_state=None),
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=False),

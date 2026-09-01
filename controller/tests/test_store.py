@@ -103,7 +103,6 @@ def test_reconstructs_running_environment(
 
     assert env.pod is not None and env.pod.ready and env.pod.node_name == "srvk8s4"
 
-    assert env.capabilities.claude_code.session_state == "running"
     assert env.capabilities.code_tunnel.auto_start is False
     assert env.capabilities.code_tunnel.state == "active"
     # slice 027: the surfaced url is the https redirect link, NOT the raw worker vscode:// value.
@@ -801,7 +800,6 @@ def test_projection_uses_cache_entry_for_session_tunnel_setup(
     )
     env = store.get(env_id)
     assert env is not None
-    assert env.capabilities.claude_code.session_state == "running"
     assert env.capabilities.code_tunnel.state == "active"
     assert (
         env.capabilities.code_tunnel.url
@@ -925,15 +923,14 @@ def test_projection_absent_cache_entry_yields_no_worker_detail(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-02-02 (CT-05): a stopped env with NO worker-status cache entry projects no worker
-    # detail at all — session None, tunnel state the 'inactive' default, tunnel url None, setup
-    # None. The stray "Setup succeeded" on a stopped env is now structurally impossible.
+    # detail at all — tunnel state the 'inactive' default, tunnel url None, setup None. The stray
+    # "Setup succeeded" on a stopped env is now structurally impossible.
     env_id = "e-no-entry"
     write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
     store, _cache, _wsc = _store(config, settings, metadata_store)
     env = store.get(env_id)
     assert env is not None
     assert env.status == EnvStatus.stopped
-    assert env.capabilities.claude_code.session_state is None
     assert env.capabilities.code_tunnel.state == "inactive"
     assert env.capabilities.code_tunnel.url is None
     assert env.setup is None
@@ -3248,8 +3245,7 @@ def test_the_session_set_comes_off_the_cache_entry_and_stays_off_the_projection(
 ) -> None:
     # Slice 189: the set is read from the same worker-status cache entry the projection reads, and
     # is deliberately NOT a field on ``Environment`` — it moves on every Claude turn, and the
-    # projection must not. ``claude_code.session_state`` beside it is unmoved: it reports the boot
-    # `claude` session's own liveness and nothing about the rest (V15).
+    # projection must not.
     env_id = "e-sessions"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     store, cache, wsc = _store(config, settings, metadata_store)
@@ -3267,7 +3263,6 @@ def test_the_session_set_comes_off_the_cache_entry_and_stays_off_the_projection(
     assert [s.name for s in store.sessions(env_id)] == ["claude", "batch-1"]
     env = store.get(env_id)
     assert env is not None
-    assert env.capabilities.claude_code.session_state == "running"
     assert "sessions" not in env.model_dump(by_alias=True)
 
 

@@ -756,7 +756,6 @@ function snapshot(envId: string, overrides: Partial<Environment> = {}): Environm
     mode: 'normal',
     setupRunning: false,
     capabilities: {
-      claudeCode: {},
       codeTunnel: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: false },

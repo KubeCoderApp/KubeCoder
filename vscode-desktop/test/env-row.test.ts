@@ -15,7 +15,6 @@ function environment(overrides: Partial<Environment> = {}): Environment {
     mode: 'normal',
     setupRunning: false,
     capabilities: {
-      claudeCode: {},
       codeTunnel: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: false },

@@ -35,7 +35,6 @@ EXPECTED_TS_DEFS = {
     "Capabilities",
     "CapacityEnvironment",
     "CapacityView",
-    "ClaudeCodeCapability",
     "ClientEnrollmentStatus",
     "ClientEnrollmentTicket",
     "CodeTunnelCapability",
@@ -243,7 +242,6 @@ def test_nullable_fields_keep_the_null_branch(blocks: dict[str, str]) -> None:
     assert "  name?: string | null;" in blocks["Environment"]
     assert "  pod?: PodInfo | null;" in blocks["Environment"]
     assert "  statusReason?: string | null;" in blocks["Environment"]
-    assert "  sessionState?: SessionState | null;" in blocks["ClaudeCodeCapability"]
 
 
 def test_presence_and_nullability_are_independent(blocks: dict[str, str]) -> None:

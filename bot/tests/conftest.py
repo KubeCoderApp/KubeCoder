@@ -47,7 +47,6 @@ from kubecoder_bot.stream import FleetSubscriber
 from kubecoder_contracts import (
     AgentNotification,
     Capabilities,
-    ClaudeCodeCapability,
     ClientItem,
     ClientSource,
     CodeTunnelCapability,
@@ -452,7 +451,6 @@ def make_env(
         status=status,
         mode=mode,
         capabilities=Capabilities(
-            claude_code=ClaudeCodeCapability(session_state="running"),
             code_tunnel=CodeTunnelCapability(
                 enabled=tunnel_enabled, state=tunnel_state, url=tunnel_url
             ),

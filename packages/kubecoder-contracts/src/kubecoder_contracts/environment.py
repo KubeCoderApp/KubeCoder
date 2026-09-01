@@ -12,7 +12,6 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
-from .session import SessionState
 from .setup_status import SetupStatus
 from .worker_api import SshdState, TunnelState
 
@@ -119,10 +118,6 @@ class PodInfo(CamelModel):
     restart_exit_code: int | None = None
 
 
-class ClaudeCodeCapability(CamelModel):
-    session_state: SessionState | None = None  # running | stopped | None
-
-
 class CodeTunnelCapability(CamelModel):
     """The env's VS Code tunnel, as surfaces ① and ② report it (slice 171).
 
@@ -177,7 +172,6 @@ class SshdCapability(CamelModel):
 
 
 class Capabilities(CamelModel):
-    claude_code: ClaudeCodeCapability
     code_tunnel: CodeTunnelCapability
     github: GithubCapability
     samba: SambaCapability

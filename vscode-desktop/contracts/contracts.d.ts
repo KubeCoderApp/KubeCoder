@@ -10,7 +10,6 @@
 // and read off the schema's own null branches. `date-time` values are ISO-8601 strings.
 
 export interface Capabilities {
-  claudeCode: ClaudeCodeCapability;
   codeTunnel: CodeTunnelCapability;
   github: GithubCapability;
   samba: SambaCapability;
@@ -32,10 +31,6 @@ export interface CapacityView {
   runningEnvironments: number;
   maxEnvironments?: number | null;
   environments?: CapacityEnvironment[];
-}
-
-export interface ClaudeCodeCapability {
-  sessionState?: SessionState | null;
 }
 
 /**
