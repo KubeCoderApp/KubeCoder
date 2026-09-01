@@ -1,22 +1,24 @@
 // The extension's own updater (R37). First install is a one-time manual "Install from VSIX…";
 // from then on this keeps the window current: it reads the version manifest CI publishes beside
-// the VSIX on kubecoder.home, compares it against the version this window is running and — with
-// the operator's consent — downloads the VSIX, installs it and offers a reload. VS Code's Private
-// Marketplace is GitHub-Enterprise-only and stock VS Code honours no user-configured gallery, so
-// there is no gallery behind any of this: two static files and a built-in install command.
+// the VSIX on kubecoder.home, compares it against the version this window is running and, finding
+// a newer one, downloads the VSIX, installs it and offers a reload. VS Code's Private Marketplace
+// is GitHub-Enterprise-only and stock VS Code honours no user-configured gallery, so there is no
+// gallery behind any of this: two static files and a built-in install command — the job the
+// workbench does once per installation, moved in here, where it runs once per extension host.
 //
-// A failed CHECK is quiet. A laptop off the home network cannot reach kubecoder.home, and an
-// unreachable manifest is not something to interrupt the operator about — it is reported to
-// nobody and the next check tries again. Past the operator's consent, every failure says so: they
-// pressed a button and are owed the answer.
+// Nothing here asks and nothing here reports. A check, a download or an install that fails is
+// quiet and the next check tries again: nobody pressed anything to be owed an answer, and every
+// open window runs this loop on its own clock, waiting on no other. Emptying the manifest URL
+// setting is the off switch. The reload offer is the one thing a window raises, because the
+// install is installation-wide while the reload is local to the window that runs it.
 //
 // Node's built-in http/https only, like lib/controller.ts, and no certificate handling of any
 // kind: the extension host trusts the OS certificate store, which already holds the step-ca root
 // the machine's browsers trust (R38). That assumption is unexercised here — nothing in this
 // project has been run against the deployed https origin.
 //
-// `vscode`-free: the consent, the install and the reload are the caller's, injected. What is here
-// is the decision, the two fetches and the loop.
+// `vscode`-free: the install and the reload are the caller's, injected. What is here is the
+// decision, the two fetches and the loop.
 
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -45,37 +47,26 @@ const DOWNLOAD_TIMEOUT_MS = 120000;
 // week, not a poll anything waits on.
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
-// The file the download is written to, inside the directory the caller hands over. One name, so a
-// window that updates twice leaves one file behind rather than one per version.
-export const VSIX_FILE_NAME = 'kubecoder-desktop.vsix';
+// What the download is written as, inside the directory the caller hands over: one file per
+// version, so two windows downloading different versions into the shared directory write
+// different files. The pattern is what a later download prunes the directory down by — it matches
+// the fixed name earlier builds wrote as well — so the two are declared together.
+export function vsixFileName(version: string): string {
+  return 'kubecoder-desktop-' + version + '.vsix';
+}
+
+const VSIX_FILE_PATTERN = /^kubecoder-desktop.*\.vsix$/;
 
 // The operator-facing copy, here rather than at the call site so the wiring tests name the same
 // strings the window shows.
-export const UPDATE_ACTION = 'Update';
 export const RELOAD_ACTION = 'Reload Window';
-
-export function updateAvailableMessage(version: string, installed: string): string {
-  return 'KubeCoder ' + version + ' is available — this window is running ' + installed + '.';
-}
 
 export function updateInstalledMessage(version: string): string {
   return 'KubeCoder ' + version + ' is installed. Reload the window to use it.';
 }
 
-export function updateFailureMessage(version: string, reason: string): string {
-  return 'KubeCoder: could not install ' + version + ' — ' + reason;
-}
-
-// The install landed and only the reload prompt failed, so this names what is true: the new
-// version is on disk and the next window start runs it.
-export function reloadFailureMessage(version: string, reason: string): string {
-  return (
-    'KubeCoder ' + version + ' is installed, but this window could not offer a reload — ' + reason
-  );
-}
-
-// What a rejection is called when it is reported. Anything can be thrown; a message is what the
-// operator can act on.
+// What a rejection is called when a failed outcome names its cause. Anything can be thrown; a
+// message is what a reason can carry.
 function causeOf(err: unknown): string {
   return String(err instanceof Error && err.message ? err.message : err);
 }
@@ -154,8 +145,16 @@ export async function readUpdateManifest(
     : { outcome: 'ok', body: manifest };
 }
 
-// The VSIX, onto disk. The directory is the caller's — this extension's own global storage — and
-// is created if the window has never written there.
+// Counted so a download's temporary name is unique per call as well as per process: no two
+// downloads, in this window or in another, write the same one.
+let downloads = 0;
+
+// The VSIX, onto disk. The directory is the caller's — this extension's own global storage, shared
+// by every window of the installation — and is created if nothing has written there yet.
+//
+// The bytes land under that temporary name and are renamed into place. rename(2) is atomic, so
+// `filePath` is at every moment either absent or a whole VSIX, whatever the other windows are
+// downloading at the time (B12).
 export async function downloadVsix(
   vsixUrl: string,
   filePath: string,
@@ -168,15 +167,44 @@ export async function downloadVsix(
   if (fetched.body.length === 0) {
     return { outcome: 'failed', reason: vsixUrl + ' served an empty file' };
   }
+  const partial = filePath + '.' + process.pid + '.' + (downloads += 1) + '.part';
   try {
     await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.promises.writeFile(filePath, fetched.body);
+    await fs.promises.writeFile(partial, fetched.body);
+    await fs.promises.rename(partial, filePath);
   } catch (err) {
     // A full disk, a read-only path, a scanner holding the file: the download failed the same way
-    // an unreachable origin does, and the caller reports it rather than meeting a rejection.
+    // an unreachable origin does, and the caller meets an outcome rather than a rejection. What
+    // was written of it does not stay behind.
+    await removeQuietly(partial);
     return { outcome: 'failed', reason: 'could not write ' + filePath + ': ' + causeOf(err) };
   }
   return { outcome: 'ok', body: filePath };
+}
+
+// One VSIX in the directory: what earlier downloads left there goes when a newer one lands, so the
+// shared storage does not grow a file per version. Per entry and best-effort — another window may
+// be installing the file it holds open, and a removal that fails costs a stale file.
+export async function pruneVsixFiles(dir: string, keep: string): Promise<void> {
+  let entries: string[];
+  try {
+    entries = await fs.promises.readdir(dir);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry !== keep && VSIX_FILE_PATTERN.test(entry)) {
+      await removeQuietly(path.join(dir, entry));
+    }
+  }
+}
+
+async function removeQuietly(filePath: string): Promise<void> {
+  try {
+    await fs.promises.rm(filePath, { force: true });
+  } catch {
+    // This directory is the extension's own scratch space and nothing reads what is left in it.
+  }
 }
 
 // One GET, whole body in memory. Settles exactly once: a single-settle guard makes the late
@@ -256,16 +284,12 @@ export interface SelfUpdateOptions {
   manifestUrl: () => string | undefined;
   // The version this window is RUNNING, off the extension's own manifest.
   installedVersion: string;
-  // Where the VSIX is written. This extension's own global storage directory, so the file the
-  // install command is pointed at is one nothing else writes.
+  // Where the VSIX is written. This extension's own global storage directory, which every window
+  // of the installation shares.
   storageDir: string;
-  // The operator's consent, and the three host moves behind it. `install` rejects the way the
-  // command it runs does.
-  confirm: (version: string, installed: string) => Promise<boolean>;
+  // The two host moves. `install` rejects the way the command it runs does.
   install: (filePath: string) => Promise<void>;
   offerReload: (version: string) => Promise<void>;
-  // A failure PAST the consent. A failed check reaches nobody, so nothing else calls this.
-  report: (message: string) => void;
   intervalMs?: number;
   // The gap itself. The default is a cancellable timer; a test injects one it steps by hand, so
   // the loop's shape is asserted rather than raced.
@@ -273,10 +297,9 @@ export interface SelfUpdateOptions {
 }
 
 export class SelfUpdate {
-  // The newest version this window has already put to the operator — installed, or offered and
-  // turned down. Installing a VSIX does not change the version the RUNNING extension reports
-  // until the window reloads, so without this the next check would download and install the same
-  // file again; a decline is remembered for the same window rather than re-asked every gap.
+  // The newest version this window has already installed. Installing a VSIX does not change the
+  // version the RUNNING extension reports until the window reloads, so without this the next
+  // check would download and install the same file again.
   private acted: string | undefined;
   private readonly intervalMs: number;
   private stopped = false;
@@ -329,41 +352,28 @@ export class SelfUpdate {
     if (vsixUrl === undefined) {
       return;
     }
-    let consented: boolean;
-    try {
-      consented = await this.options.confirm(version, this.options.installedVersion);
-    } catch {
-      // The prompt itself failed, so nobody was asked and nobody is owed an answer: this is a
-      // failed check, which is quiet, and the next one puts the same version up again.
-      return;
-    }
-    if (!consented) {
-      this.acted = version;
-      return;
-    }
-
-    // Past the consent. Everything below reports what it meets.
-    const filePath = path.join(this.options.storageDir, VSIX_FILE_NAME);
-    const downloaded = await downloadVsix(vsixUrl, filePath);
+    // A version reaches a path only past isNewerVersion(), which orders nothing but the dotted
+    // numeric form — so no published manifest can name a file outside the storage directory.
+    const fileName = vsixFileName(version);
+    const downloaded = await downloadVsix(vsixUrl, path.join(this.options.storageDir, fileName));
     if (downloaded.outcome !== 'ok') {
-      this.options.report(updateFailureMessage(version, downloaded.reason));
       return;
     }
+    await pruneVsixFiles(this.options.storageDir, fileName);
     try {
       await this.options.install(downloaded.body);
-    } catch (err) {
-      this.options.report(updateFailureMessage(version, causeOf(err)));
+    } catch {
+      // Quiet, like a failed check: the next one downloads and installs the same version again.
       return;
     }
-    // Recorded before the reload is offered: declining one leaves this window running the old
-    // version with the new one installed, and re-installing it on the next check would put the
-    // same prompt up again. A reload prompt that fails is past that point too — the version is
-    // installed either way, so it is named as such rather than re-offered.
+    // Recorded before the reload is offered: a window that does not reload goes on reporting the
+    // version it came up on, so without this the next check would install the same file again.
     this.acted = version;
     try {
       await this.options.offerReload(version);
-    } catch (err) {
-      this.options.report(reloadFailureMessage(version, causeOf(err)));
+    } catch {
+      // check() may not reject — a throw here would end this window's checking for good. The
+      // version is installed either way and the next window start runs it.
     }
   }
 

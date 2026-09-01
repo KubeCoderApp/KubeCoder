@@ -53,10 +53,8 @@ import {
 import { ENV_ROW_SCHEME } from '../lib/env-row';
 import {
   RELOAD_ACTION,
-  UPDATE_ACTION,
-  VSIX_FILE_NAME,
-  updateAvailableMessage,
   updateInstalledMessage,
+  vsixFileName,
 } from '../lib/update';
 import type { Environment } from '../contracts/contracts';
 
@@ -3580,13 +3578,16 @@ test('every session verb carries the credential and never echoes it', async () =
   }
 });
 
-// R37's self-update, as the window runs it. The published files are served by the fake controller
-// here — they are static files on the same origin in the deployment too (P13) — and the two
-// prompts are answered by the scripted message answers, in order.
+// The self-update, as the window runs it. The published files are served by the fake controller
+// here — they are static files on the same origin in the deployment too (P13) — and the one prompt
+// the window raises is answered by the scripted message answers.
 const INSTALL_EXTENSION_COMMAND = 'workbench.extensions.installExtension';
 const RELOAD_WINDOW_COMMAND = 'workbench.action.reloadWindow';
 const PUBLISHED_MANIFEST_PATH = '/desktop/latest.json';
-const PUBLISHED_VSIX_PATH = '/desktop/' + VSIX_FILE_NAME;
+// What the packaging script publishes the VSIX as, which is not what a window downloads it to:
+// test/publish.test.ts holds this end to the script's own constant.
+const PUBLISHED_VSIX_NAME = 'kubecoder-desktop.vsix';
+const PUBLISHED_VSIX_PATH = '/desktop/' + PUBLISHED_VSIX_NAME;
 const PUBLISHED_VSIX_BYTES = 'PK the packaged desktop extension';
 
 function updateHarness(options: {
@@ -3606,17 +3607,17 @@ function updateHarness(options: {
       [PUBLISHED_MANIFEST_PATH]: {
         status: 200,
         // The manifest the packaging script writes: the version packaged, and the VSIX beside it.
-        body: { version: options.published || '0.0.9', url: VSIX_FILE_NAME },
+        body: { version: options.published || '0.0.9', url: PUBLISHED_VSIX_NAME },
       },
       [PUBLISHED_VSIX_PATH]: { status: 200, body: PUBLISHED_VSIX_BYTES },
     },
   });
 }
 
-test('the window checks the published manifest and installs what the operator agrees to', async () => {
+test('the window installs what the published manifest carries without asking first', async () => {
   const harness = await updateHarness({
     installedVersion: '0.0.7',
-    messageAnswers: [UPDATE_ACTION, RELOAD_ACTION],
+    messageAnswers: [RELOAD_ACTION],
   });
   try {
     await waitFor(
@@ -3626,21 +3627,18 @@ test('the window checks the published manifest and installs what the operator ag
     const install = harness.host.executions.find(
       (entry) => entry.command === INSTALL_EXTENSION_COMMAND
     );
-    const file = path.join(harness.storageDir, VSIX_FILE_NAME);
+    const file = path.join(harness.storageDir, vsixFileName('0.0.9'));
 
     // The install command is pointed at the file this window downloaded, by its own URI.
     assert.ok(install !== undefined, 'nothing was installed');
     assert.strictEqual((install.args[0] as FakeUri).fsPath, file);
     assert.strictEqual(fs.readFileSync(file, 'utf8'), PUBLISHED_VSIX_BYTES);
 
-    // Both prompts, in order, and neither of them modal: an update offer that blocks the window
-    // is not what an operator gets on every activation.
+    // One prompt, raised after the install rather than before it, and not modal: a window that
+    // asked before installing is what three open windows would raise three of.
     assert.deepStrictEqual(
       harness.host.messages.map((entry) => [entry.message, entry.modal, entry.items]),
-      [
-        [updateAvailableMessage('0.0.9', '0.0.7'), false, [UPDATE_ACTION]],
-        [updateInstalledMessage('0.0.9'), false, [RELOAD_ACTION]],
-      ]
+      [[updateInstalledMessage('0.0.9'), false, [RELOAD_ACTION]]]
     );
     assert.deepStrictEqual(harness.host.errors, []);
 
@@ -3666,12 +3664,12 @@ test('the window checks the published manifest and installs what the operator ag
 test('a declined reload leaves the window running the version it came up on', async () => {
   const harness = await updateHarness({
     installedVersion: '0.0.7',
-    messageAnswers: [UPDATE_ACTION, undefined],
+    messageAnswers: [undefined],
     credential: true,
   });
   try {
     await waitFor(
-      () => harness.host.messages.length === 2,
+      () => harness.host.messages.length === 1,
       'the window to install the update and offer a reload'
     );
     await settle();
@@ -3689,8 +3687,8 @@ test('a declined reload leaves the window running the version it came up on', as
   }
 });
 
-// The version the manifest publishes is the one this window is running: there is nothing to offer
-// and nothing to download.
+// The version the manifest publishes is the one this window is running: there is nothing to
+// install and nothing to download.
 test('a published version this window already runs prompts nothing', async () => {
   const harness = await updateHarness({ installedVersion: '0.0.9' });
   try {

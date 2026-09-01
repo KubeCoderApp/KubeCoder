@@ -32,13 +32,7 @@ import {
   STOP_SESSION_COMMAND_ID,
   UPDATE_MANIFEST_URL_SETTING,
 } from './lib/views';
-import {
-  RELOAD_ACTION,
-  SelfUpdate,
-  UPDATE_ACTION,
-  updateAvailableMessage,
-  updateInstalledMessage,
-} from './lib/update';
+import { RELOAD_ACTION, SelfUpdate, updateInstalledMessage } from './lib/update';
 import {
   credentialState,
   deleteCredential,
@@ -1458,28 +1452,23 @@ class SessionVerbs {
 const INSTALL_EXTENSION_COMMAND = 'workbench.extensions.installExtension';
 const RELOAD_WINDOW_COMMAND = 'workbench.action.reloadWindow';
 
-// R37's self-update, wired to the window. It is independent of the credential and of the panel:
-// the manifest and the VSIX are static files served beside `/help/` and carry no authentication,
-// so a machine whose credential the controller refused still keeps its extension current.
+// The self-update, wired to the window. It is independent of the credential and of the panel: the
+// manifest and the VSIX are static files served beside `/help/` and carry no authentication, so a
+// machine whose credential the controller refused still keeps its extension current.
 //
-// A check that fails reaches nobody (lib/update.ts). Everything past the operator's consent — the
-// download, the install, and the reload they may decline — is theirs, so it is reported and
-// prompted here.
+// Nothing is asked and nothing is reported (lib/update.ts): every window installs what it finds,
+// on its own clock. The reload offer below is the one thing this raises, and every open window
+// raises its own — the install is installation-wide, the reload is not — so the offers arrive
+// staggered and nothing here synchronises them.
 function startSelfUpdate(context: vscode.ExtensionContext): SelfUpdate {
   const update = new SelfUpdate({
     manifestUrl: () =>
       vscode.workspace.getConfiguration(CONFIG_SECTION).get<string>(UPDATE_MANIFEST_URL_SETTING),
     installedVersion: installedVersion(context.extension),
     // The extension's own global storage: a directory VS Code gives this extension and no other.
-    // It is per-INSTALLATION, not per-window, and the VSIX lands under one fixed name — so two
-    // windows that accept the same update at once write the same path (close-out B12/S40).
+    // It is per-INSTALLATION, not per-window, so every window of this installation downloads into
+    // it at once; keeping that safe is lib/update.ts's job.
     storageDir: context.globalStorageUri.fsPath,
-    confirm: async (published, installed) =>
-      (await vscode.window.showInformationMessage(
-        updateAvailableMessage(published, installed),
-        { modal: false },
-        UPDATE_ACTION
-      )) === UPDATE_ACTION,
     install: async (filePath) => {
       await vscode.commands.executeCommand(INSTALL_EXTENSION_COMMAND, vscode.Uri.file(filePath));
     },
@@ -1494,9 +1483,6 @@ function startSelfUpdate(context: vscode.ExtensionContext): SelfUpdate {
       if (answer === RELOAD_ACTION) {
         await vscode.commands.executeCommand(RELOAD_WINDOW_COMMAND);
       }
-    },
-    report: (message) => {
-      vscode.window.showErrorMessage(message);
     },
   });
   update.start();
