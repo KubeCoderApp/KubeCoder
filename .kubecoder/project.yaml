@@ -38,7 +38,9 @@ projects:
     # --all-packages: the workspace root is package = false, so a plain `uv sync`
     # installs only the root dev group and none of the members.
     setup: cexec python uv sync --all-packages --frozen
-    lint: cexec python uv run --all-packages ruff check .
+    lint:
+      - cexec python uv run --all-packages ruff check .
+      - cexec python uv run --all-packages ruff format --check .
     test: cexec python uv run --all-packages pytest
 
   worker:

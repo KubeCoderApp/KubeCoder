@@ -62,3 +62,7 @@ known-first-party = [
     "kubecoder_mcp",
 ]
 
+# Stated at defaults: `ruff format` runs the whole Python tree at ruff's own
+# defaults under the line-length above, gated by `kc project lint` and the
+# Jenkinsfile's lint step. `# fmt: off` / `# fmt: skip` is the escape hatch.
+[tool.ruff.format]

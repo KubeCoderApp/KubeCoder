@@ -28,6 +28,7 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                 // (a re-sync would prune back to the root env).
                 sh 'uv sync --all-packages --frozen'
                 sh 'uv run --no-sync ruff check .'
+                sh 'uv run --no-sync ruff format --check .'
                 sh 'uv run --no-sync pytest'
             }
         }
