@@ -414,8 +414,9 @@ class NotificationSubscriptionManager:
         Resolve-None (pod IP / Secret not yet available) or any pull failure — transport
         (``WorkerUnreachable``/``httpx.HTTPError``), a wrong-shape body (``ValidationError``),
         or a non-JSON 2xx body (``json.JSONDecodeError`` ⊂ ``ValueError`` from ``resp.json()``) —
-        evicts the entry, so no stale data survives a failed pull. Never raises (the subscriber
-        must keep running)."""
+        evicts the entry, so no stale data survives a failed pull. A failed session-list write
+        (``OSError`` off the share) is logged and keeps the entry: the pull succeeded, only its
+        durable copy did not. Never raises (the subscriber must keep running)."""
         target = await anyio.to_thread.run_sync(self._resolve, env_id)
         if target is None:
             self._worker_status_cache.pop(env_id)
@@ -433,8 +434,13 @@ class NotificationSubscriptionManager:
         logger.debug("seeded worker status env=%s", env_id)
         await anyio.to_thread.run_sync(self._reconcile, env_id)
         # The frame is out; the durable copy follows (slice 189). Its own hop, so the write never
-        # runs under the reconciler's lock.
-        await anyio.to_thread.run_sync(self._record_sessions, env_id, status.sessions)
+        # runs under the reconciler's lock — and its own guard: it is the one disk WRITE on this
+        # path, and a full or read-only share must cost the env its persisted list, not the
+        # worker-status entry the pull just seeded (189 close-out B3).
+        try:
+            await anyio.to_thread.run_sync(self._record_sessions, env_id, status.sessions)
+        except OSError as exc:
+            logger.warning("session-list record failed env=%s: %s; entry kept", env_id, exc)
         # The pod-start half of the host-identity push (slice 170, §4.2 step 3): the poke that
         # brought us here is the worker's own ``awaiting-identity`` report, so the identity goes
         # out now. Reads the entry this refresh just seeded.

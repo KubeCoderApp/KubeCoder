@@ -1043,6 +1043,40 @@ def test_pull_failure_evicts_for_transport_and_malformed_body(
     asyncio.run(scenario())
 
 
+def test_a_failed_session_record_write_keeps_the_worker_status_entry(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # 189 close-out B3: the record hop is the one disk WRITE on `_refresh`, and a full or
+    # read-only share must not raise out of it — that would let `_dial_once` evict the entry the
+    # pull just seeded and flap the card for as long as the fault lasts. The later hops still run.
+    async def scenario() -> None:
+        status = _worker_status("e-rofs", sessions=[session_view("claude")])
+        worker_client = FakeWorkerClient(status=status)
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-rofs")
+
+        def record(env_id: str, sessions: Any) -> None:
+            raise OSError(30, "Read-only file system")
+
+        manager._record_sessions = record
+        pushed: list[str] = []
+
+        async def push(env_id: str) -> None:
+            pushed.append(env_id)
+
+        manager._push_ssh_identity = push
+
+        await manager._refresh("e-rofs")  # must not raise
+
+        assert manager._worker_status_cache.get("e-rofs") is status
+        assert reconcile.calls == ["e-rofs"]
+        assert pushed == ["e-rofs"]
+
+    asyncio.run(scenario())
+
+
 def test_resolve_none_evicts_without_pull(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
