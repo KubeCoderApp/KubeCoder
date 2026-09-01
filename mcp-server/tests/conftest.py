@@ -44,6 +44,8 @@ def make_settings(**overrides: Any) -> Settings:
         "mcp_host": "0.0.0.0",
         "mcp_port": 8080,
         "mcp_auth_token": None,
+        "oidc": None,
+        "allowed_subjects": frozenset(),
     }
     base.update(overrides)
     return Settings(**base)

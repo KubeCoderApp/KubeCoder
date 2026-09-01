@@ -1,13 +1,12 @@
-"""The optional north-leg inbound-auth gate (the flagged authorization boundary — see
-``docs/authorization.md``).
+"""The north leg's static inbound bearer (see ``docs/authorization.md``).
 
 Unlike the in-pod worker MCP server — which is protected by a **loopback bind** (127.0.0.1) because
-its client is the same pod — this adapter's client is a *different* pod (the out-of-scope
-scheduler's Claude session), so a loopback boundary does not apply. The full scheme (an ESO leaf,
-rotation, a NetworkPolicy) is an operator deploy decision; this module is only the **config knob**:
-when ``KUBECODER_MCP_AUTH_TOKEN`` is set, every inbound request must carry
-``Authorization: Bearer <token>`` or gets a ``401``. When it is unset the gate is a no-op (the
-operator is relying on a NetworkPolicy instead) and this middleware is not installed.
+its client is the same pod — this adapter's client is a *different* pod, so a loopback boundary does
+not apply. ``KUBECODER_MCP_AUTH_TOKEN`` set ⇒ a presented ``Authorization: Bearer <token>`` that
+matches is admitted; unset ⇒ no static bearer is accepted and this middleware is not installed.
+
+:func:`token_matches` is the one place the static credential is compared, whichever gate holds the
+request.
 """
 
 from __future__ import annotations
@@ -17,10 +16,20 @@ import hmac
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 _UNAUTHORIZED = b'{"error":"unauthorized"}'
+_BEARER_PREFIX = "Bearer "
+
+
+def token_matches(presented: str, configured: str) -> bool:
+    """Constant-time compare of a presented bearer against the configured static token.
+
+    Compares **bytes**: ``hmac.compare_digest`` raises ``TypeError`` for ``str`` arguments outside
+    ASCII, and an internet-facing listener is sent arbitrary header bytes.
+    """
+    return hmac.compare_digest(presented.encode("utf-8"), configured.encode("utf-8"))
 
 
 class BearerAuthMiddleware:
-    """ASGI middleware enforcing a static inbound bearer on every HTTP request."""
+    """ASGI middleware enforcing the static inbound bearer on every HTTP request."""
 
     def __init__(self, app: ASGIApp, token: str) -> None:
         self._app = app
@@ -45,9 +54,8 @@ class BearerAuthMiddleware:
     def _authorized(self, scope: Scope) -> bool:
         for name, value in scope.get("headers", []):
             if name == b"authorization":
-                header = value.decode("latin-1")
-                prefix = "Bearer "
-                if header.startswith(prefix):
-                    return hmac.compare_digest(header[len(prefix) :], self._token)
+                header = value.decode("latin-1")  # lossless: any header byte decodes
+                if header.startswith(_BEARER_PREFIX):
+                    return token_matches(header[len(_BEARER_PREFIX) :], self._token)
                 return False
         return False

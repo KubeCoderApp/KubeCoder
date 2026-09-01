@@ -80,6 +80,18 @@ def test_bearer_gate_admits_correct_token() -> None:
     assert _request(app, headers=[(b"authorization", b"Bearer s3cret")]) == 200
 
 
+def test_bearer_gate_rejects_non_ascii_header() -> None:
+    """An internet-facing listener is sent arbitrary header bytes; a comparison on ``str`` would
+    raise ``TypeError`` here (a 500) instead of refusing."""
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret")
+    assert _request(app, headers=[(b"authorization", "Bearer s3crét".encode())]) == 401
+
+
+def test_bearer_gate_rejects_invalid_utf8_header() -> None:
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret")
+    assert _request(app, headers=[(b"authorization", b"Bearer \xff\xfe")]) == 401
+
+
 def test_build_app_installs_gate_when_token_set() -> None:
     context = make_context(
         lambda request: httpx.Response(200, json=env_json()),
