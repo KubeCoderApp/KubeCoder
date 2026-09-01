@@ -4,13 +4,20 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
     containerTemplates.k8s('k8s'),
     containerTemplates.modern_app_dev('modern-app-dev'),
     // The golang container runs `go test -race ./...` over the whole worker module, four of
-    // whose packages spawn real tmux servers concurrently (slice 175, #683). Its share is
-    // declared here rather than inherited from the `jenkins-agent kaniko` pod template, which
-    // lives outside this repo. `go test`'s default -p is the go command's OWN GOMAXPROCS, and the
-    // go command shipped in golang:1.26-bookworm derives that from this container's cgroup CPU
+    // whose packages spawn real tmux servers concurrently (slice 175, #683). It runs the same
+    // image the local `go` sidecar runs (.kubecoder/config.yaml, `- use: go`), so the suite
+    // drives the same tmux in both places and a CI-only failure is reproducible locally rather
+    // than only arguable. The image floats on `:latest`, as the sidecar's does, so
+    // alwaysPullImage is load-bearing: without it the Kubernetes plugin uses IfNotPresent and a
+    // node's cached layer silently reopens that gap.
+    //
+    // Its share is declared here rather than inherited from the `jenkins-agent kaniko` pod
+    // template, which lives outside this repo. `go test`'s default -p is the go command's OWN
+    // GOMAXPROCS, and this image's go command derives that from this container's cgroup CPU
     // limit — so the limit, not the node's core count, is what bounds how many test binaries run
     // at once. worker/go.mod's `go 1.26` does the same for each test binary's own P count.
-    containerTemplate(name: 'golang', image: 'golang:1.26-bookworm', command: 'cat', ttyEnabled: true,
+    containerTemplate(name: 'golang', image: 'registry:5000/kube-coder-go-toolchain:latest',
+        command: 'cat', ttyEnabled: true, alwaysPullImage: true,
         resourceRequestCpu: '2', resourceLimitCpu: '4',
         resourceRequestMemory: '2Gi', resourceLimitMemory: '4Gi'),
     containerTemplate(name: 'node', image: 'node:24-bookworm', command: 'cat', ttyEnabled: true),
@@ -159,28 +166,21 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         // be run that way — the setup state machine, the notify/opensession hubs, the session
         // manager's TestStateMachineRaceFree, the cwds cache — and without the flag their race
         // assertions are compiled but never actually checked. Measured cost is ~3s on the full
-        // module, so this buys real coverage for noise. -race needs cgo, which the golang image
-        // supplies; it applies to the TEST build only and does not touch the shipped binary,
-        // which the worker image still builds CGO_ENABLED=0 (D121).
+        // module, so this buys real coverage for noise. -race needs cgo, whose C compiler the
+        // toolchain image supplies (build-essential + pkg-config); it applies to the TEST build
+        // only and does not touch the shipped binary, which the worker image still builds
+        // CGO_ENABLED=0 (D121).
         stage('Build + test kubecoder-worker (Go)') {
             withEnv(['GOFLAGS=-buildvcs=false']) {
                 container('golang') {
                     // tmux is a TEST dependency of this stage (slice 093): the session and setup
-                    // packages drive a real tmux binary and carry no skip guard, so a stage that
-                    // cannot install it must fail the build rather than go green having silently
-                    // skipped the very tests that need it. golang:1.26-bookworm ships no tmux and
-                    // runs as root, so apt works. git needs nothing here — the image derives from
-                    // buildpack-deps:bookworm-scm.
-                    //
-                    // Pinned to bookworm's own tmux (slice 175, #683): 3.3a-3 is what this stage
-                    // already resolved to unpinned, and it is the version the real-tmux suite's
-                    // timing guards in worker/internal/tmuxtest are written against. An exact
-                    // pin means an archive bump cannot arrive unannounced and be read as a flake:
-                    // if 3.3a-3 ever leaves the bookworm index this install fails, and the pin is
-                    // moved deliberately with those guards re-checked against the new tmux. No
-                    // unpinned fallback — that restores the drift the pin exists to stop.
-                    sh 'apt-get update && apt-get install -y --no-install-recommends tmux=3.3a-3'
-                    // Records in the build log which tmux the real-tmux suite ran against.
+                    // packages drive a real tmux binary and carry no skip guard. The toolchain
+                    // image carries it, so this stage installs nothing — and because that is the
+                    // image the local `go` sidecar runs too, the version the real-tmux suite's
+                    // timing guards in worker/internal/tmuxtest are written against is the one it
+                    // gets here (slice 175, #683). This line records that version in the build
+                    // log, where a version bump in the shared image shows up as itself rather
+                    // than as a flake.
                     sh 'tmux -V'
                     dir('worker') {
                         sh 'test -z "$(gofmt -l .)"'
