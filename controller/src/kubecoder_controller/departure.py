@@ -47,6 +47,22 @@ cache is therefore only the **trigger**; one ``get_pod`` — normalised through 
 
 **Gate order is load-bearing**, cheapest and most decisive first (:meth:`DepartureDetector.check`):
 
+0. **the boot window** (slice 190) — until the lifespan closes it, this detector takes **no**
+   verdict at all. The watch's initial list-and-watch is issued with no ``resource_version``
+   (``watch.py``), so a boot delivers a synthetic ``ADDED`` for every object that already exists: a
+   *"here is what exists"* signal, not a departure signal. Deciding off it races the boot stuck-env
+   pass, which reads the same predicate as gate 2 (``stuck_env._is_stuck``) and re-drives rather
+   than records — and whichever lands first wins: a departure recorded there latches an error, and
+   the latch makes that pass decline the bring-back **forever**, which is how the 2026-08-30 node
+   roll left two envs terminally errored. :meth:`DepartureDetector.close_boot_window` shuts the
+   window immediately after that pass RETURNS (``app.py``) and never earlier, because the pass is
+   what disarms this detector honestly: its bring-back issues a start, whose ``set_op`` clears the
+   pod-alive marker, so gate 2 declines for good on every env it re-drove. The corpse arm rides the
+   same suppression, deliberately — it is one decision procedure (above), and a second, unguarded
+   path for the corpse is exactly what this module refuses to have. Such a corpse still reads
+   ``error`` off its own phase and gains its recorded explanation on the first event that touches
+   it — at the latest on the first clean stream end, which replays ``on_change`` over every env
+   within one ``WATCH_TIMEOUT_SECONDS`` window (``watch.py``).
 1. **the cache** (free) — a healthy running env stops here, on every event, at zero IO cost. The
    mirror image of ``PodAliveObserver.observe``'s gate 1, so at most one of the two proceeds past
    its first gate on any one hook entry.
@@ -147,6 +163,7 @@ env** (no Service) is inside that reach too, through the durably-known half: it 
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
@@ -392,6 +409,20 @@ class DepartureDetector:
         self._k8s = k8s
         # The read-only in-flight query only (gate 3) — the detector never drives a lifecycle op.
         self._env_service = env_service
+        # Gate 0 — the boot window (slice 190), open from construction. An ``Event`` because the
+        # closer runs on the lifespan's thread and every reader is a watch thread.
+        self._armed = threading.Event()
+
+    def close_boot_window(self) -> None:
+        """Arm the detector — the boot stuck-env pass has returned, so every env it could bring
+        back has had its start issued and the verdicts from here on are about events rather than
+        about the boot re-delivery (gate 0, slice 190). Called once, from the lifespan (``app.py``),
+        and idempotent.
+
+        It closes the window on a **call**, not on cluster traffic: a fleet that goes quiet the
+        instant boot ends still leaves the detector armed, and the next event carrying a genuine
+        departure records it exactly as it did before this gate existed."""
+        self._armed.set()
 
     def check(self, env_id: str) -> None:
         """Record the honest error if ``env_id``'s pod is gone, dying, or dead under a bring-up that
@@ -400,6 +431,11 @@ class DepartureDetector:
         Never raises: it runs on the watch thread, where one env's failure — a store error, an
         apiserver blip on the confirming read — must not take the caller down. A failed
         confirmation records nothing; the next hook entry retries."""
+        # Gate 0 — the boot window: no verdict of either kind off the watch's initial
+        # list-and-watch, which re-delivers what the controller FOUND rather than reporting that
+        # anything left. Ahead of the cache read because it decides more, for less.
+        if not self._armed.is_set():
+            return
         # Gate 1 — the cache (free). A healthy running env stops here on every event.
         if pod_liveness(self._cache.get_pod(env_id)) is PodLiveness.alive:
             return

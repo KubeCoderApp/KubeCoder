@@ -295,6 +295,9 @@ def build_context(
     # KubeCoder did not ask for it. Gated on the marker above (that is what makes every commanded
     # removal structurally quiet) and confirmed against the apiserver. It records an honest error;
     # it never re-drives. The job slot (via the service's read-only in-flight query) is its gate 3.
+    # It is composed DISARMED (gate 0, slice 190): the lifespan closes its boot window once the
+    # boot stuck-env pass has returned, so the watch's initial list-and-watch cannot record a
+    # departure off a re-delivery of what the controller found (app.py).
     departure = DepartureDetector(metadata_store, cache, k8s, env_service)
 
     # The watch exposes a single on_change hook; compose it so the two observations, the

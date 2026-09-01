@@ -125,6 +125,14 @@ def create_app(context: ControllerContext) -> FastAPI:
         # the periodic loop takes over (slice 023, D3). It MUST run after watch.start() so a
         # pre-warm pass can't mass-error healthy running envs.
         await anyio.to_thread.run_sync(context.stuck_env.run_pass)
+        # 190 — arm the departure detector, and only HERE. Until this call it takes no verdict at
+        # all: the watch threads started above open with a list-and-watch that re-delivers every
+        # surviving object as a synthetic ADDED, and a departure recorded off that burst latches an
+        # error that makes the pass above decline the bring-back forever (departure.py, gate 0).
+        # After the pass RETURNS, not before it or during it: the bring-back is what disarms the
+        # detector honestly (its start's ``set_op`` clears the pod-alive marker), so closing the
+        # window any earlier would re-open the race for the envs the pass had not yet reached.
+        context.departure.close_boot_window()
         context.stuck_env_loop.start()
         # The cache is now warm, so the running set is derivable: dial every already-running env.
         if context.notifications is not None:

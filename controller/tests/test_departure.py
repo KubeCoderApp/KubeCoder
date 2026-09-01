@@ -1901,3 +1901,114 @@ def test_a_warning_only_env_is_still_a_departure_suspect(
     assert meta.has_error  # the departure WAS recorded…
     assert meta.latest_error == departure_error(meta.latest_error.time)
     assert meta.issues[0].severity is IssueSeverity.warning  # …appended beneath the warning
+
+
+# --- slice 190: the boot list-and-watch is not evidence that anything departed -----------
+
+
+def test_the_boot_burst_takes_no_verdict_off_a_re_delivered_survivor(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # #735, the incident's own shape: a node roll takes the env pods AND the controller, and the
+    # replacement controller's watch opens with a list-and-watch that hands back every object that
+    # SURVIVED — here the env's Service — as a synthetic ADDED. That burst says "this exists", not
+    # "your pod left", and a departure recorded off it latches an error that makes the boot
+    # stuck-env pass decline the bring-back forever. So: no verdict, and the marker the bring-back
+    # selects on is still there for it to select with.
+    core = CountingCoreV1()
+    pre_roll, pre_roll_hook = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, pre_roll, pre_roll_hook, metadata_store)  # the marker, as the roll found it
+    _evict(core, pre_roll)  # the drain: the pod is gone from the cluster
+    core.services = [_service_obj()]  # the Service is not, and the boot LIST returns it
+    core.pod_reads = 0
+
+    fleet = RecordingFleetHub(metadata_store.root)
+    boot, _boot_hook = _hook(
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet, booting=True
+    )
+    boot.watch.on_event("services", {"type": "ADDED", "object": _service_obj()})
+
+    meta = metadata_store.read(ENV)
+    assert meta.issues == []
+    assert meta.pod_alive_at is not None  # the bring-back's evidence, intact
+    assert not _errored(fleet)
+    assert core.pod_reads == 0  # suppressed AHEAD of the apiserver, not after it
+
+
+def test_the_boot_window_closes_on_a_call_and_the_next_departure_records(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The window must close on its own — the lifespan closes it once the boot stuck-env pass has
+    # returned (app.py) — and not on the next event, or a fleet that goes quiet the instant boot
+    # ends would leave the detector disarmed for as long as it stayed quiet. Here nothing arrives
+    # from the cluster between the two hook entries: the close is the only thing that happens.
+    core = FakeCoreV1()
+    fleet = RecordingFleetHub(metadata_store.root)
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet, booting=True
+    )
+    _running(core, context, on_change, metadata_store)
+    _evict(core, context)
+
+    on_change(ENV)  # inside the window: nothing recorded, whatever the cluster says
+    assert metadata_store.read(ENV).issues == []
+    assert not _errored(fleet)
+
+    context.departure.close_boot_window()  # what the lifespan does after the stuck-env pass
+
+    on_change(ENV)  # the first event that carries a genuine departure, on a quiet fleet
+    meta = metadata_store.read(ENV)
+    assert meta.has_error
+    assert meta.latest_error == departure_error(meta.latest_error.time)
+    assert _errored(fleet)
+
+
+def test_the_boot_burst_takes_no_eviction_verdict_off_a_corpse_either(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The corpse arm rides the same suppression, deliberately: the departure and the eviction are
+    # ONE decision procedure (departure.py), and a second, unguarded path for the corpse would have
+    # to re-derive every suppression this one has. The env is not hidden meanwhile — it reads
+    # `error` off the failed phase exactly as it did before this module existed — it is only mute,
+    # and it gains its explanation on the first hook entry after the window closes.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, booting=True)
+    _running(core, context, on_change, metadata_store)
+    _corpse(core, context)
+
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).issues == []  # mute…
+    assert context.store.get(ENV).status is EnvStatus.error  # …but not hidden
+
+    context.departure.close_boot_window()
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).has_error  # the explanation, one event late
+
+
+def test_the_boot_burst_still_runs_everything_else_on_the_hook(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The suppression is the departure check's alone. Every other thing the composed hook does on
+    # that burst — stamp the pod-alive marker, stamp the last-Ready watermark, reconcile the env's
+    # projection, poke the notification manager — happens exactly as it does on any other event;
+    # the boot backfills those observations depend on are what makes the stuck-env pass judge from
+    # a warm world in the first place.
+    core = FakeCoreV1()
+    fleet = RecordingFleetHub(metadata_store.root)
+    context, _on_change = _hook(
+        config, settings, metadata_store, core_v1=core, fleet_hub=fleet, booting=True
+    )
+    poked: list[str] = []
+    context.notifications.on_env_changed = poked.append  # type: ignore[method-assign]
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start, manifest=MANIFEST)
+    pod = _live(core, context)
+
+    context.watch.on_event("pods", {"type": "ADDED", "object": pod})
+
+    meta = metadata_store.read(ENV)
+    assert meta.pod_alive_at is not None  # the pod-alive marker
+    assert meta.restarts_at_last_ready is not None  # the last-Ready watermark
+    assert fleet.transitions(ENV) == [EnvStatus.running]  # the reconcile published
+    assert poked == [ENV]  # the notification poke

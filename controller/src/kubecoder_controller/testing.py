@@ -868,7 +868,11 @@ def make_context(
     fleet_hub: Any | None = None,
     reclaim_client: Any | None = None,
     enrollments: Any | None = None,
+    booting: bool = False,
 ) -> ControllerContext:
+    """A wired controller context over the fakes. ``booting=True`` composes it as the process has
+    it DURING boot — the departure detector's boot window still open (slice 190); the default
+    composes a booted one, which is the state every steady-state test drives."""
     from kubecoder_controller.capacity import CapacityService
     from kubecoder_controller.change_reconciler import ChangeReconciler
     from kubecoder_controller.client_credentials import ClientCredentialStore
@@ -1039,6 +1043,11 @@ def make_context(
     pod_alive = PodAliveObserver(metadata_store, cache, k8s)
     ready_watermark = ReadyWatermarkObserver(metadata_store, cache, k8s)
     departure = DepartureDetector(metadata_store, cache, k8s, env_service)
+    if not booting:
+        # The lifespan's own close of the boot window (app.py, right after the boot stuck-env
+        # pass), inlined: a test that drives the composed hook directly has no lifespan to close
+        # it, and a detector left disarmed would answer every departure test with silence.
+        departure.close_boot_window()
 
     def on_change(env_id: str) -> None:
         pod_alive.observe(env_id)

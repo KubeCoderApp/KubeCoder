@@ -19,6 +19,8 @@ reference for the daemon-loop SHAPE only.
 from __future__ import annotations
 
 import os
+import threading
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -668,6 +670,97 @@ def test_lifespan_startup_kick_brings_the_fleet_back_after_a_node_roll(
         assert "env-stopped" not in core.pods_named  # a stopped env stays stopped…
         assert context.store.get("env-stopped").status == EnvStatus.stopped
         assert metadata_store.read("env-stopped").issues == []  # …untouched, not errored
+
+
+class _ListAndWatch:
+    """A ``kubernetes.watch.Watch`` stand-in that opens the way the real one does at boot: the
+    stream is issued with no ``resource_version`` (``watch.py``), so the apiserver LISTS first and
+    delivers a synthetic ``ADDED`` for every object that already exists, and only then streams.
+    After the burst it parks on the loop's stop event, exactly as ``conftest.ParkedWatch`` does.
+
+    ``delivered`` is released once per kind, and only once the burst has been *processed*: the
+    generator is resumed only after ``on_event`` — and with it the whole composed hook — has
+    returned for the object before it."""
+
+    def __init__(self, stop: threading.Event, delivered: threading.Semaphore) -> None:
+        self._stop = stop
+        self._delivered = delivered
+
+    def stream(
+        self, list_fn: Callable[..., Any], namespace: str, **kwargs: Any
+    ) -> Iterator[dict[str, Any]]:
+        for obj in list_fn(namespace, label_selector=kwargs.get("label_selector")).items:
+            yield {"type": "ADDED", "object": obj}
+        self._delivered.release()
+        self._stop.wait()
+
+    def stop(self) -> None:
+        return
+
+
+class _BurstFirstClock(FakeClock):
+    """The stuck-env pass's clock, doubling as the interleaving #735 was lost to: it does not
+    answer until the watch's boot burst has been delivered through the hook for BOTH kinds, so the
+    pass runs strictly AFTER the burst rather than racing it. The losing order, made deterministic
+    — with the departure detector deciding off that burst, the bring-back below never happens."""
+
+    def __init__(self, delivered: threading.Semaphore) -> None:
+        super().__init__()
+        self._delivered = delivered
+        self.bursts = 0
+
+    def __call__(self) -> datetime:
+        while self.bursts < 2:
+            assert self._delivered.acquire(timeout=5.0), "the boot burst never reached the hook"
+            self.bursts += 1
+        return super().__call__()
+
+
+def _cluster_service(env_id: str) -> dict:
+    """The env's Service as it survives a node roll — the pods go with the node, the Service does
+    not — and as the boot LIST hands it back."""
+    return {
+        "metadata": {
+            "name": f"kubecoder-{env_id}",
+            "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id},
+        },
+        "status": {"load_balancer": {"ingress": [{"ip": "10.2.1.9"}]}},
+    }
+
+
+def test_the_boot_burst_does_not_beat_the_bring_back_to_the_verdict(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # #735, the whole incident through the WIRED lifespan: the 2026-08-30 roll left two of four
+    # envs terminally errored, and the difference between the two that came back and the two that
+    # did not was an ordering. The watch's opening list-and-watch re-delivers each surviving
+    # Service as a synthetic ADDED, firing the composed hook — and the departure detector's gate 2
+    # and this pass's ``_is_stuck`` are the SAME predicate (bring-up op, no error, marker), so
+    # whichever landed first won: departure first latched an error, and the latch made the
+    # bring-back decline for good. This test pins the losing order and requires recovery anyway.
+    from fastapi.testclient import TestClient
+
+    from kubecoder_controller.app import create_app
+
+    write_env(metadata_store, "env-rolled", REPO, op=EnvOp.start,
+              manifest={"cwd": "DesignAssistant"},
+              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    _stamp_marker(metadata_store, "env-rolled", BASE - timedelta(seconds=GRACE + 300))
+    core = FakeCoreV1()  # the roll left no pod object behind…
+    core.services = [_cluster_service("env-rolled")]  # …and the Service the burst re-delivers
+    delivered = threading.Semaphore(0)
+    clock = _BurstFirstClock(delivered)
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, stuck_env_clock=clock, booting=True
+    )
+
+    with parked_watch(context.watch) as watch:
+        watch._watch_factory = lambda: _ListAndWatch(watch._stop, delivered)
+        with TestClient(create_app(context)):  # warm + the burst + the stuck-env kick
+            assert clock.bursts == 2  # the pass really did run after the burst, not beside it
+            assert "env-rolled" in core.pods_named  # it is running again, with no operator action
+            assert metadata_store.read("env-rolled").issues == []  # and no error on its card
+            assert context.store.get("env-rolled").status != EnvStatus.error
 
 
 def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
