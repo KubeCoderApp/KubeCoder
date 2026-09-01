@@ -368,8 +368,8 @@ func TestWriteClaudeSettingsRegeneratesOnCorrupt(t *testing.T) {
 	if data["skipDangerousModePermissionPrompt"] != true {
 		t.Errorf("flag missing after regenerate: %v", data)
 	}
-	if _, ok := data["hooks"].(map[string]any)["SessionStart"]; !ok {
-		t.Errorf("SessionStart hook missing after regenerate: %v", data)
+	if _, ok := data["hooks"]; ok {
+		t.Errorf("no hook belongs in shared-home settings: %v", data)
 	}
 	info, err := os.Stat(settingsPath)
 	if err != nil {

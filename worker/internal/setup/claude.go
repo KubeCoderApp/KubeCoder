@@ -42,9 +42,9 @@ func mergeMCPServer(data map[string]any) {
 // only when Claude actually resumed. The POST is best-effort with a bounded ~5s total retry (to
 // absorb a not-yet-bound listener or a transient blip): on exhaustion it logs to stderr and exits 0
 // so Claude's SessionStart is never blocked. It is also a no-op (exit 0 before reading stdin) when
-// $KUBECODER_SESSION_NAME is unset or empty: ~/.claude is shared home, so a Claude run the worker did
-// not launch — an operator's own terminal session — inherits the hook without a session name and has
-// nothing to report. curl carries NO tight per-attempt --max-time — the
+// $KUBECODER_SESSION_NAME is unset or empty: the hook is registered for every Claude run in the dev
+// container, so a run the worker did not launch — an operator's own terminal session — inherits it
+// without a session name and has nothing to report. curl carries NO tight per-attempt --max-time — the
 // handler can block on the manager mutex for up to the ~3s survival window during a launch, so a
 // sub-3s timeout would abort mid-block and pile up redundant handler goroutines; only the TOTAL
 // retry is bounded. This script is reproduced byte-for-byte (D-C).
@@ -80,7 +80,7 @@ exit 0
 // complete). Both run activityHookScript, so a title or lastActivityAt move is pushed within one turn
 // boundary rather than waiting for a consumer to ask. The per-tool events (PreToolUse/PostToolUse)
 // are deliberately absent: they fire many times inside a single turn and would poke per tool call.
-// A HEADLESS session's claude inherits settings.json but not $KUBECODER_SESSION_NAME — the worker
+// A HEADLESS session's claude inherits the managed hooks but not $KUBECODER_SESSION_NAME — the worker
 // injects that into the tmux session environment alone (BuildClaudeCommand below) — so these hooks
 // no-op there and the engine's own in-process turn signal stays the headless kind's only path.
 var turnBoundaryHooks = []string{"UserPromptSubmit", "Stop"}
@@ -93,9 +93,9 @@ var turnBoundaryHooks = []string{"UserPromptSubmit", "Stop"}
 // nothing it needs.
 //
 // It shares the SessionStart hook's discipline: a no-op (exit 0) when $KUBECODER_SESSION_NAME is
-// unset or empty — ~/.claude is shared home, so an operator's own `claude` inherits settings.json
-// without a session name and has nothing to signal — and best-effort with the same bounded ~5s retry,
-// exiting 0 on exhaustion so a turn is never blocked. The script is pinned byte-for-byte by
+// unset or empty — every Claude run in the dev container inherits the managed hooks, so an operator's
+// own `claude` runs it without a session name and has nothing to signal — and best-effort with the
+// same bounded ~5s retry, exiting 0 on exhaustion so a turn is never blocked. The script is pinned byte-for-byte by
 // testdata/signal_activity.sh.golden.
 func activityHookScript(activityURL string) string {
 	return fmt.Sprintf(`#!/bin/sh
@@ -127,14 +127,37 @@ func claudeMdContext(cfg *config.Config) claudemd.Context {
 	}
 }
 
-// writeClaudeSettings writes ~/.claude/settings.json: the SessionStart hook (D041), the
-// turn-boundary hooks on activityPath, and the skipDangerousModePermissionPrompt flag, merging into
-// any existing settings. It routes through the
-// shared UNLOCKED atomicWriteJSON primitive at 0644 and keeps a PERMISSIVE read: settings.json is
+// managedSettingsFile is the file name of Claude Code's Linux managed-settings scope, written into
+// the container-local ManagedClaudeMdDir beside the per-env CLAUDE.md (D137). `hooks` is a
+// list-type settings key: entries from every scope merge additively instead of the highest scope
+// winning, so the worker's registrations ADD to an operator's own hooks in shared-home
+// settings.json rather than replacing them. Verified on Claude Code 2.1.250: a managed hook and a
+// user hook on one event both fire, neither blocking the other.
+const managedSettingsFile = "managed-settings.json"
+
+// writeManagedSettings writes the worker's three hook registrations — the SessionStart reporter
+// (D041) and the turn-boundary signaller on both turn events — into the container-local managed
+// settings file. That directory is a per-pod emptyDir the worker is the only writer of, so the file
+// is written whole on every start rather than merged, and no hook registration reaches the
+// fleet-shared home at all.
+func writeManagedSettings(path, hookPath, activityPath string) error {
+	hooks := map[string]any{"SessionStart": hookRegistration(hookPath)}
+	for _, event := range turnBoundaryHooks {
+		hooks[event] = hookRegistration(activityPath)
+	}
+	return atomicWriteJSON(path, map[string]any{"hooks": hooks}, 0o644)
+}
+
+// writeClaudeSettings writes ~/.claude/settings.json: the skipDangerousModePermissionPrompt flag,
+// merged into any existing settings, and prunes the registrations of the worker's own hook scripts
+// (workerScripts) that earlier workers wrote here. The shared home outlives the pod and carries
+// them in every environment, so leaving them would double-fire every hook beside the managed copy.
+// It routes through the shared UNLOCKED atomicWriteJSON primitive at 0644 and keeps a PERMISSIVE
+// read: settings.json is
 // worker-owned idempotent content and, unlike ~/.claude.json, Claude Code holds NO lock on it (D138
 // scope — the interop lock is ~/.claude.json-only), so a parse error simply regenerates from scratch
 // and the write never acquires the Claude lock.
-func writeClaudeSettings(settingsPath, hookPath, activityPath string) error {
+func writeClaudeSettings(settingsPath string, workerScripts ...string) error {
 	data := map[string]any{}
 	if b, err := os.ReadFile(settingsPath); err == nil {
 		// Permissive: a parse error (or a `null` body) regenerates from an empty object.
@@ -142,21 +165,69 @@ func writeClaudeSettings(settingsPath, hookPath, activityPath string) error {
 			data = map[string]any{}
 		}
 	}
-	hooks, ok := data["hooks"].(map[string]any)
-	if !ok {
-		hooks = map[string]any{}
-		data["hooks"] = hooks
-	}
-	hooks["SessionStart"] = hookRegistration(hookPath)
-	for _, event := range turnBoundaryHooks {
-		hooks[event] = hookRegistration(activityPath)
-	}
+	pruneWorkerHooks(data, workerScripts)
 	data["skipDangerousModePermissionPrompt"] = true
 	return atomicWriteJSON(settingsPath, data, 0o644)
 }
 
-// hookRegistration builds one settings.json hook-event value: a single matcher-less group running
-// the script at path. Byte-identical per pod, so the settings merge stays idempotent.
+// pruneWorkerHooks drops every hook entry whose command is one of the worker's own hook scripts from
+// a decoded settings object, dropping a group and then an event key that empties out, and the hooks
+// map itself when nothing survives. Every entry the worker did not write — an operator's own, on the
+// same event or another — keeps its place.
+func pruneWorkerHooks(data map[string]any, workerScripts []string) {
+	hooks, ok := data["hooks"].(map[string]any)
+	if !ok {
+		return
+	}
+	owned := map[string]bool{}
+	for _, script := range workerScripts {
+		owned[script] = true
+	}
+	for event, value := range hooks {
+		groups, ok := value.([]any)
+		if !ok {
+			continue
+		}
+		keptGroups := make([]any, 0, len(groups))
+		for _, g := range groups {
+			group, ok := g.(map[string]any)
+			if !ok {
+				keptGroups = append(keptGroups, g)
+				continue
+			}
+			entries, ok := group["hooks"].([]any)
+			if !ok {
+				keptGroups = append(keptGroups, g)
+				continue
+			}
+			keptEntries := make([]any, 0, len(entries))
+			for _, e := range entries {
+				if entry, ok := e.(map[string]any); ok {
+					if command, _ := entry["command"].(string); owned[command] {
+						continue
+					}
+				}
+				keptEntries = append(keptEntries, e)
+			}
+			if len(keptEntries) == 0 {
+				continue
+			}
+			group["hooks"] = keptEntries
+			keptGroups = append(keptGroups, group)
+		}
+		if len(keptGroups) == 0 {
+			delete(hooks, event)
+			continue
+		}
+		hooks[event] = keptGroups
+	}
+	if len(hooks) == 0 {
+		delete(data, "hooks")
+	}
+}
+
+// hookRegistration builds one hook-event value: a single matcher-less group running the script at
+// path. Byte-identical per pod, so both settings writes stay idempotent.
 func hookRegistration(path string) []any {
 	return []any{
 		map[string]any{
@@ -222,8 +293,9 @@ func SeedProjectTrust(cfg *config.Config, cwd string) {
 
 // RenderAndInstallClaude seeds the launcher config (best-effort — D138), renders the per-env preamble
 // to the container-local Managed-memory path /etc/claude-code/CLAUDE.md (D137), writes both hook
-// scripts (0755) under ~/.claude — the SessionStart reporter and the turn-boundary signaller — and
-// merges ~/.claude/settings.json. The seed is best-effort and never gates readiness; the
+// scripts (0755) under ~/.claude — the SessionStart reporter and the turn-boundary signaller —
+// registers all three hooks in the container-local managed settings beside that preamble, and merges
+// ~/.claude/settings.json. The seed is best-effort and never gates readiness; the
 // render/hook/settings writes still gate /readyz (worker-owned pod-local writes).
 func RenderAndInstallClaude(cfg *config.Config) error {
 	SeedLauncherConfig(cfg)
@@ -259,6 +331,11 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 		return err
 	}
 	if err := os.Chmod(activityPath, 0o755); err != nil {
+		return err
+	}
+
+	managedSettings := filepath.Join(cfg.ManagedClaudeMdDir, managedSettingsFile)
+	if err := writeManagedSettings(managedSettings, hookPath, activityPath); err != nil {
 		return err
 	}
 

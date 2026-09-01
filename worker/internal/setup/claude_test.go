@@ -21,7 +21,9 @@ import (
 
 // TS-01: the per-env CLAUDE.md renders to the injected Managed-memory dir (D137), NOT into the shared
 // home — the defensive MkdirAll creates a not-yet-existing managed dir, and nothing lands at
-// Home/.claude/CLAUDE.md. The env-agnostic hook (0755) + settings.json still land under Home/.claude.
+// Home/.claude/CLAUDE.md. The env-agnostic hook SCRIPT (0755) + settings.json still land under
+// Home/.claude, but the hook REGISTRATION lands in managed-settings.json beside the preamble and
+// shared-home settings.json claims no hook at all — only the skipDangerousModePermissionPrompt flag.
 func TestRenderWritesClaudeMdHookAndSettings(t *testing.T) {
 	home := t.TempDir()
 	// A not-yet-existing subpath so the assertion also proves the defensive MkdirAll (M1: every
@@ -54,15 +56,28 @@ func TestRenderWritesClaudeMdHookAndSettings(t *testing.T) {
 	}
 
 	settings := readJSON(t, filepath.Join(home, ".claude", "settings.json"))
-	entry := settings["hooks"].(map[string]any)["SessionStart"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if _, ok := settings["hooks"]; ok {
+		t.Errorf("shared-home settings.json must claim no hook: %v", settings["hooks"])
+	}
+	if settings["skipDangerousModePermissionPrompt"] != true {
+		t.Errorf("skipDangerousModePermissionPrompt = %v, want true", settings["skipDangerousModePermissionPrompt"])
+	}
+
+	managedSettings := filepath.Join(managedDir, "managed-settings.json")
+	managedInfo, err := os.Stat(managedSettings)
+	if err != nil {
+		t.Fatalf("managed settings missing: %v", err)
+	}
+	if managedInfo.Mode().Perm() != 0o644 {
+		t.Errorf("managed settings mode = %v, want 0644", managedInfo.Mode().Perm())
+	}
+	managed := readJSON(t, managedSettings)
+	entry := managed["hooks"].(map[string]any)["SessionStart"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
 	if entry["type"] != "command" {
 		t.Errorf("hook type = %v, want command", entry["type"])
 	}
 	if entry["command"] != hookPath {
 		t.Errorf("hook command = %v, want %q", entry["command"], hookPath)
-	}
-	if settings["skipDangerousModePermissionPrompt"] != true {
-		t.Errorf("skipDangerousModePermissionPrompt = %v, want true", settings["skipDangerousModePermissionPrompt"])
 	}
 }
 
@@ -87,8 +102,69 @@ func TestRenderMergesExistingSettings(t *testing.T) {
 	if merged["theme"] != "dark" {
 		t.Errorf("theme not preserved: %v", merged["theme"])
 	}
-	if _, ok := merged["hooks"].(map[string]any)["SessionStart"]; !ok {
-		t.Errorf("SessionStart not added")
+	if merged["skipDangerousModePermissionPrompt"] != true {
+		t.Errorf("flag not merged in: %v", merged)
+	}
+	if _, ok := merged["hooks"]; ok {
+		t.Errorf("no hook may be added to shared-home settings: %v", merged["hooks"])
+	}
+}
+
+// A shared home carrying the hook registrations an OLDER worker wrote into settings.json comes out of
+// a render with the worker's own entries gone — they would double-fire beside the managed copy — while
+// every entry the worker did not write survives, including an operator's own on one of the same three
+// events. This is the fleet-shared home's upgrade path: it outlives the pod and every environment has
+// one.
+func TestRenderPrunesTheWorkerOwnHooksFromSharedHomeSettings(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookPath := filepath.Join(claudeDir, "kubecoder", "record_session.sh")
+	activityPath := filepath.Join(claudeDir, "kubecoder", "signal_activity.sh")
+	operatorHook := map[string]any{
+		"hooks": []any{map[string]any{"type": "command", "command": "/opt/mine/on_stop.sh"}},
+	}
+	seed := map[string]any{"hooks": map[string]any{
+		"SessionStart":     hookRegistration(hookPath),
+		"UserPromptSubmit": hookRegistration(activityPath),
+		// The operator's own Stop hook sits beside the worker's, on the event the worker used to
+		// overwrite outright.
+		"Stop":       []any{hookRegistration(activityPath)[0], operatorHook},
+		"PreToolUse": []any{operatorHook},
+	}}
+	b, err := json.Marshal(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: t.TempDir()})
+	if err := RenderAndInstallClaude(cfg); err != nil {
+		t.Fatalf("RenderAndInstallClaude: %v", err)
+	}
+
+	hooks, ok := readJSON(t, filepath.Join(claudeDir, "settings.json"))["hooks"].(map[string]any)
+	if !ok {
+		t.Fatalf("the operator's own hooks were dropped with the worker's")
+	}
+	for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+		if _, ok := hooks[event]; ok {
+			t.Errorf("worker-only event %q survived in shared home: %v", event, hooks[event])
+		}
+	}
+	for _, event := range []string{"Stop", "PreToolUse"} {
+		groups, ok := hooks[event].([]any)
+		if !ok || len(groups) != 1 {
+			t.Fatalf("%s = %v, want the operator's single group", event, hooks[event])
+		}
+		cmd := groups[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"]
+		if cmd != "/opt/mine/on_stop.sh" {
+			t.Errorf("%s command = %v, want the operator's script", event, cmd)
+		}
 	}
 }
 
@@ -357,15 +433,16 @@ func TestHookScriptReportsWithSessionName(t *testing.T) {
 }
 
 // CT-P3-01: RenderAndInstallClaude also installs the turn-boundary hook — its own executable script
-// beside the reporter — and settings.json ends up claiming EXACTLY three hook events: SessionStart on
-// the reporter, UserPromptSubmit + Stop on the turn-boundary script. This is what makes a title /
-// lastActivityAt move reach the worker within one turn boundary instead of waiting for a consumer to
-// ask. The events are spelled out here rather than read off turnBoundaryHooks: the choice of event is
+// beside the reporter — and the managed settings end up claiming EXACTLY three hook events:
+// SessionStart on the reporter, UserPromptSubmit + Stop on the turn-boundary script. This is what
+// makes a title / lastActivityAt move reach the worker within one turn boundary instead of waiting
+// for a consumer to ask. The events are spelled out here rather than read off turnBoundaryHooks: the choice of event is
 // what this phase decides, and a test that ranges over the production slice passes just as green with
 // the per-tool events that would poke many times per turn.
 func TestRenderInstallsTurnBoundaryHook(t *testing.T) {
 	home := t.TempDir()
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: t.TempDir()})
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: managedDir})
 	if err := RenderAndInstallClaude(cfg); err != nil {
 		t.Fatalf("RenderAndInstallClaude: %v", err)
 	}
@@ -384,7 +461,7 @@ func TestRenderInstallsTurnBoundaryHook(t *testing.T) {
 		"UserPromptSubmit": activityPath,
 		"Stop":             activityPath,
 	}
-	hooks := readJSON(t, filepath.Join(home, ".claude", "settings.json"))["hooks"].(map[string]any)
+	hooks := readJSON(t, filepath.Join(managedDir, "managed-settings.json"))["hooks"].(map[string]any)
 	for event, script := range want {
 		entry, ok := hooks[event].([]any)
 		if !ok {
@@ -399,7 +476,7 @@ func TestRenderInstallsTurnBoundaryHook(t *testing.T) {
 	// poke once per tool call instead of once per turn.
 	for event := range hooks {
 		if _, ok := want[event]; !ok {
-			t.Errorf("settings.json claims an unexpected hook event %q: %v", event, hooks[event])
+			t.Errorf("managed settings claim an unexpected hook event %q: %v", event, hooks[event])
 		}
 	}
 }
