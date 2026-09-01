@@ -646,7 +646,9 @@ def test_a_concurrent_observation_that_stamped_first_declines_with_its_own_line(
 
 
 def test_a_stamped_env_says_nothing_further(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore,
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # The steady state stays QUIET: an already-stamped env stops at gate 2, ahead of the read — so

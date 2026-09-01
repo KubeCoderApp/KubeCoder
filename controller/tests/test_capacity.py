@@ -200,9 +200,7 @@ def test_target_node_unmatched_raises(
     service = CapacityService(
         config,
         settings,
-        make_store(
-            config, settings, metadata_store, LiveCache(), WorkerStatusCache()
-        ),
+        make_store(config, settings, metadata_store, LiveCache(), WorkerStatusCache()),
         k8s,
     )
     with pytest.raises(ProblemException) as exc:
@@ -299,9 +297,7 @@ def test_header_usage_is_whole_node_and_may_exceed_the_env_rows(
     assert view.used_memory == "21Gi"
     assert view.environments[0].used_memory == "1Gi"
     rows_total = sum(
-        parse_quantity(row.used_memory)
-        for row in view.environments
-        if row.used_memory is not None
+        parse_quantity(row.used_memory) for row in view.environments if row.used_memory is not None
     )
     assert parse_quantity(view.used_memory) > rows_total
 

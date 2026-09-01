@@ -52,7 +52,7 @@ def test_an_unusable_file_reads_as_no_cursor(tmp_path: Path) -> None:
     # "no position" — which lands the client at the head of the log rather than in an error.
     store = NotificationCursorStore(tmp_path)
     store.path.parent.mkdir(parents=True, exist_ok=True)
-    for content in ('not json at all', '[]', '{"cursors": []}', '{"cursors": {"bot": "seven"}}'):
+    for content in ("not json at all", "[]", '{"cursors": []}', '{"cursors": {"bot": "seven"}}'):
         store.path.write_text(content, encoding="utf-8")
         assert store.read("bot") is None
 

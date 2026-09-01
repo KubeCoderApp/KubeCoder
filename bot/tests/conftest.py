@@ -345,8 +345,15 @@ async def bot_app(
     events = EventRenderer(app, state, settings, controller, session_sets)  # type: ignore[arg-type]
     await app.initialize()
     try:
-        yield Driver(app=app, rec=rec, controller=controller, state=state, settings=settings,
-                     events=events, session_sets=session_sets)
+        yield Driver(
+            app=app,
+            rec=rec,
+            controller=controller,
+            state=state,
+            settings=settings,
+            events=events,
+            session_sets=session_sets,
+        )
     finally:
         await app.shutdown()
 
@@ -383,9 +390,7 @@ def _callback_update(
     user = User(id=chat_id, is_bot=False, first_name="op")
     message = Message(message_id=message_id, date=_DATE, chat=chat)
     message.set_bot(bot)
-    query = CallbackQuery(
-        id="q-1", from_user=user, chat_instance="ci", data=data, message=message
-    )
+    query = CallbackQuery(id="q-1", from_user=user, chat_instance="ci", data=data, message=message)
     query.set_bot(bot)
     return Update(update_id=next(_UPDATE_IDS), callback_query=query)
 

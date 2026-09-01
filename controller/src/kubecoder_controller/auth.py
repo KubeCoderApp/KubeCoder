@@ -288,9 +288,7 @@ def make_self_action_guard(
     (``"restart"``) or ``None`` (operator-only) to get that route's FastAPI dependency."""
 
     def guard(self_action: str | None) -> Callable[..., None]:
-        def dependency(
-            request: Request, authorization: str | None = Header(default=None)
-        ) -> None:
+        def dependency(request: Request, authorization: str | None = Header(default=None)) -> None:
             token = _bearer(authorization)
             if token is None:
                 raise ProblemException(

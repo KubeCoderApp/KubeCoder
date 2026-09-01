@@ -206,9 +206,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     # Override FastAPI's default RequestValidationError handler so a pydantic body/query/path
     # failure returns problem+json (type=validation-error) with a top-level `errors` extension,
     # matching surface ①'s error contract instead of the default `{"detail": [...]}` shape.
-    app.add_exception_handler(
-        RequestValidationError, request_validation_exception_handler
-    )
+    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
     # The backstop: anything the two handlers above do not map would otherwise reach Starlette's
     # default and leave as plain-text `Internal Server Error`, breaking every client's problem+json
     # decode. It renders through the same handler as the other two, so an unmapped failure is
@@ -295,9 +293,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         status_code=202,
         dependencies=operator_only,
     )
-    async def create_environment(
-        body: CreateEnvironmentRequest, response: Response
-    ) -> Environment:
+    async def create_environment(body: CreateEnvironmentRequest, response: Response) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.create, body.repo)
         response.headers["Location"] = f"/environments/{env.env_id}"
         return env
@@ -365,9 +361,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         # select. Blocking (disk stat + rmtree), so it runs off the event loop.
         return await anyio.to_thread.run_sync(context.repo_cleanup_service.cleanup, env_id)
 
-    @app.post(
-        "/environments/{env_id}/rename", response_model=Environment, dependencies=rename_auth
-    )
+    @app.post("/environments/{env_id}/rename", response_model=Environment, dependencies=rename_auth)
     async def rename_environment(env_id: str, body: RenameEnvironmentRequest) -> Environment:
         # Validate + persist are blocking (disk + k8s), so they run off the loop; the best-effort
         # live push to a running env's worker is async and awaited here. A push failure does NOT
@@ -553,9 +547,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         status_code=202,
         dependencies=operator_only,
     )
-    async def send_headless_message(
-        env_id: str, name: str, body: HeadlessSendRequest
-    ) -> Response:
+    async def send_headless_message(env_id: str, name: str, body: HeadlessSendRequest) -> Response:
         # 202 passthrough, no body (CT-25). A worker 409 session-busy surfaces as a distinct ①
         # 409 (session-busy type), not conflated with the env-not-running 409 conflict.
         await context.session_service.send(env_id, name, body.message)
@@ -638,9 +630,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         # The body is fully optional (a body-less POST must not 422 — absent ⇒ all components);
         # the chosen `project` selector forwards verbatim. The `{verb}` is proxied one-for-one, so
         # an unknown verb is the worker's 404 (mapped to a controller 404), not validated here.
-        return await context.project_service.run(
-            env_id, verb, body.project if body else None
-        )
+        return await context.project_service.run(env_id, verb, body.project if body else None)
 
     # --- repos -------------------------------------------------------------------------
 

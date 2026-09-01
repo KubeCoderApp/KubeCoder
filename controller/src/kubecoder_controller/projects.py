@@ -69,14 +69,10 @@ class ProjectService:
     async def list(self, env_id: str) -> ProjectListResponse:
         return await self._proxy(env_id, self._worker.list_projects)
 
-    async def run(
-        self, env_id: str, verb: str, project: str | None
-    ) -> ProjectCommandResult:
+    async def run(self, env_id: str, verb: str, project: str | None) -> ProjectCommandResult:
         return await self._proxy(
             env_id,
-            lambda pod_ip, token: self._worker.run_project_command(
-                pod_ip, token, verb, project
-            ),
+            lambda pod_ip, token: self._worker.run_project_command(pod_ip, token, verb, project),
         )
 
     # --- helpers -----------------------------------------------------------------------
@@ -103,13 +99,9 @@ class ProjectService:
         the log."""
         env = self._store.get(env_id)
         if env is None:
-            raise ProblemException(
-                404, ProblemType.not_found, f"environment {env_id!r} not found"
-            )
+            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
         if env.status != EnvStatus.running:
-            raise ProblemException(
-                409, ProblemType.conflict, "environment is not running"
-            )
+            raise ProblemException(409, ProblemType.conflict, "environment is not running")
         pod = self._cache.get_pod(env_id)
         if pod is None or not pod.pod_ip:
             logger.debug("project op refused env=%s: no pod IP yet", env_id)

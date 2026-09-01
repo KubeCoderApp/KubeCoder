@@ -102,7 +102,12 @@ def test_clone_injects_token_then_resets_remote(tmp_path: Path) -> None:
     assert clone_cmd[-1] == str(dest)
     # the remote is reset to the clean, token-less URL so no credential lands on ZFS
     assert remote_cmd == [
-        "git", "-C", str(dest), "remote", "set-url", "origin",
+        "git",
+        "-C",
+        str(dest),
+        "remote",
+        "set-url",
+        "origin",
         "https://github.com/pvginkel/DesignAssistant.git",
     ]
 
@@ -124,7 +129,12 @@ def test_clone_non_github_https_url_is_token_less(tmp_path: Path) -> None:
     assert "@" not in clone_cmd[-2]
     # the reset is unconditional today and stays unconditional — a token-less clone still runs it
     assert remote_cmd == [
-        "git", "-C", str(dest), "remote", "set-url", "origin",
+        "git",
+        "-C",
+        str(dest),
+        "remote",
+        "set-url",
+        "origin",
         "https://gitlab.com/pvginkel/Extra.git",
     ]
 

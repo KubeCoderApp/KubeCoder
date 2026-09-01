@@ -190,9 +190,7 @@ def test_restart_is_a_single_arg_bodyless_tool_returning_the_environment() -> No
     # Slice 152: the tool has `env` and nothing else — there is no mode left to choose — and it
     # posts the bodyless route, returning the Environment like every other lifecycle tool.
     seen: dict = {}
-    context = make_context(
-        _recorder(httpx.Response(202, json=env_json("e-1", "running")), seen)
-    )
+    context = make_context(_recorder(httpx.Response(202, json=env_json("e-1", "running")), seen))
 
     result = call_tool(context, "restart_environment", {"env": "e-1"})
 
@@ -240,8 +238,12 @@ def test_problem_json_becomes_tool_error_with_type_slug() -> None:  # CT: ① re
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             409,
-            json={"type": "admission-blocked", "title": "Node at capacity", "status": 409,
-                  "detail": "5/5 environments running"},
+            json={
+                "type": "admission-blocked",
+                "title": "Node at capacity",
+                "status": 409,
+                "detail": "5/5 environments running",
+            },
             headers={"content-type": "application/problem+json"},
         )
 

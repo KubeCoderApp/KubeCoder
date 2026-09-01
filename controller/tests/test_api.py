@@ -68,9 +68,7 @@ def _client_ctx(
 ) -> tuple[TestClient, ControllerContext]:
     # CN-08: route the existing client builder through build_controller_app's Mode-A
     # (metadata_store=) branch, so the ~19 _client_ctx-routed tests exercise the shipped helper.
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
     return TestClient(built.app), built.context
 
 
@@ -228,9 +226,7 @@ def _catalog_client(
     return TestClient(create_app(context)), context
 
 
-def test_catalog_is_open_with_no_bearer(
-    settings: Settings, metadata_store: MetadataStore
-) -> None:
+def test_catalog_is_open_with_no_bearer(settings: Settings, metadata_store: MetadataStore) -> None:
     # The route carries NO auth dependency: 200 with no Authorization header (mirrors tunnel/open).
     client, _ = _catalog_client(_catalog_config(), settings, metadata_store)
     assert client.get("/catalog").status_code == 200
@@ -784,9 +780,7 @@ def test_headless_response_route_streams_worker_sse_through(
     # frames verbatim (surface ①'s one passthrough stream, CT-30).
     env_id = "pvginkel-da-abc"
     write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
     built.context.cache.set_pod(
         env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
     )
@@ -828,9 +822,7 @@ def test_state_stream_pushes_the_snapshot_then_the_next_projection(
     # is a full Environment, not a poke and not a delta.
     env_id = "pvginkel-da-abc"
     write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
 
     def bring_the_env_up(_index: int) -> None:
         # Exactly what the reconciler hands the hub when the pod lands: the re-derived projection.
@@ -866,9 +858,7 @@ def test_state_stream_unknown_env_404(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # An env the controller cannot project is a problem+json 404, never a 200 with an empty stream.
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
     status, headers, frames = asyncio.run(
         drive_sse(built.app, "/environments/ghost-000000/state", headers=AUTH)
     )
@@ -887,9 +877,7 @@ def test_the_fleet_stream_carries_every_env_and_says_when_one_is_gone(
         metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
     )
     write_env(metadata_store, "netide-thing-def", "netide/Thing", manifest=SAMPLE_MANIFEST)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
 
     def publish_both(_index: int | None = None) -> None:
         for env_id in ("pvginkel-da-abc", "netide-thing-def"):
@@ -933,17 +921,13 @@ def test_the_fleet_stream_seeds_a_connecting_client_with_every_envs_session_set(
         metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
     )
     write_env(metadata_store, "netide-thing-def", "netide/Thing", manifest=SAMPLE_MANIFEST)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
     built.context.fleet_stream_hub.publish_sessions(
         "pvginkel-da-abc", [session_view("claude", title="Reviewing the chart")]
     )
     built.context.fleet_stream_hub.publish_sessions("netide-thing-def", [])
 
-    status, _headers, frames = asyncio.run(
-        drive_sse(built.app, "/stream", headers=AUTH, want=2)
-    )
+    status, _headers, frames = asyncio.run(drive_sse(built.app, "/stream", headers=AUTH, want=2))
 
     assert status == 200
     seeded = {}
@@ -962,9 +946,7 @@ def test_the_fleet_stream_resumes_notifications_at_the_clients_own_position(
     # claims it. What was emitted while that client was away is delivered when it comes back.
     env_id = "pvginkel-da-abc"
     write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
 
     def notify() -> None:
         built.context.fleet_stream_hub.publish_notification(env_id, "hello <b>op</b>")
@@ -999,9 +981,7 @@ def test_a_rename_reaches_the_state_stream_as_it_lands(
     # off-thread phase), which is where the reconcile is hung.
     env_id = "pvginkel-da-abc"
     write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
 
     def rename_the_env(_index: int) -> None:
         built.context.rename_service.validate_and_persist(env_id, "the new name")
@@ -1033,13 +1013,14 @@ def test_a_repo_cleanup_reaches_the_state_stream_as_it_lands(
         metadata_store,
         env_id,
         "pvginkel/DesignAssistant",
-        manifest={"repos": [{"url": "https://github.com/netide/Thing.git",
-                             "path": "libs/thing", "shared": True}]},
+        manifest={
+            "repos": [
+                {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
+            ]
+        },
     )
     (metadata_store.env_dir(env_id) / "work" / "libs" / "thing" / ".git").mkdir(parents=True)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
 
     def clean_up(_index: int) -> None:
         built.context.repo_cleanup_service.cleanup(env_id)
@@ -1082,9 +1063,7 @@ def test_start_session_body_is_optional(
 
     # TS-CT-02-02: an extra body field (extra="forbid") → problem+json validation-error, not the
     # default {"detail": [...]} shape.
-    junk = client.post(
-        "/environments/pvginkel-da-abc/sessions", headers=AUTH, json={"bogus": "x"}
-    )
+    junk = client.post("/environments/pvginkel-da-abc/sessions", headers=AUTH, json={"bogus": "x"})
     _assert_validation_problem(junk)
 
     cwds = client.get("/environments/pvginkel-da-abc/sessions/cwds", headers=AUTH)
@@ -1144,9 +1123,7 @@ def test_project_run_failing_command_is_200_ok_false(
     # exitCode), NOT an HTTP error. Resolve runs first (running env + control secret present).
     env_id = "pvginkel-da-abc"
     write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
     built.context.cache.set_pod(
         env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
     )
@@ -1179,9 +1156,7 @@ def test_project_list_route_returns_200_body(
     # repo), the shape the MCP adapter's list_projects tool reads.
     env_id = "pvginkel-da-abc"
     write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
     built.context.cache.set_pod(
         env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
     )
@@ -1436,9 +1411,7 @@ def _tunnel_ctx(
 ) -> tuple[TestClient, ControllerContext]:
     # A running env so the (overridden) tunnel service has a real env to act on, plus a client that
     # does NOT auto-follow redirects so the 307 Location can be asserted.
-    write_env(
-        metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
-    )
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
     context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
     context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
     return TestClient(create_app(context), follow_redirects=False), context
@@ -1489,9 +1462,7 @@ def test_tunnel_open_404_when_no_url(
 ) -> None:
     # TS-01-02: status returns but url is None (inactive / login_required) → bare 404, no body.
     client, context = _tunnel_ctx(config, settings, metadata_store)
-    context.tunnel_service.status = _stub_status(
-        TunnelStatus(state=TunnelState.inactive, url=None)
-    )
+    context.tunnel_service.status = _stub_status(TunnelStatus(state=TunnelState.inactive, url=None))
     _assert_bare_404(client.get(f"/environments/{ENV_ID}/tunnel/open"))
 
 
@@ -1536,9 +1507,7 @@ def _tunnel_worker_409(
     # manifest leaves the capability off). Driven through the REAL TunnelService — the point is
     # that the service's mapping is what the routes see, so the worker call itself is the only stub.
     write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
-    built = build_controller_app(
-        metadata_store=metadata_store, config=config, settings=settings
-    )
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
     built.context.cache.set_pod(
         ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
     )
@@ -1616,9 +1585,7 @@ def test_tunnel_get_keeps_null_url_when_inactive(
 ) -> None:
     # TS-02-02: GET .../tunnel leaves url null when there is no raw url (no link minted).
     client, context = _tunnel_ctx(config, settings, metadata_store)
-    context.tunnel_service.status = _stub_status(
-        TunnelStatus(state=TunnelState.inactive, url=None)
-    )
+    context.tunnel_service.status = _stub_status(TunnelStatus(state=TunnelState.inactive, url=None))
     resp = client.get(f"/environments/{ENV_ID}/tunnel", headers=AUTH)
     assert resp.status_code == 200
     assert resp.json()["url"] is None
@@ -1791,9 +1758,7 @@ def test_logs_redirects_307_even_with_invalid_token(
     # entirely. This is the assertion that stops a later refactor from quietly wrapping the route
     # in operator_only.
     client = _logs_client(config, settings, metadata_store)
-    resp = client.get(
-        f"/logs/{ENV_ID}", headers={"Authorization": "Bearer not-the-real-token"}
-    )
+    resp = client.get(f"/logs/{ENV_ID}", headers={"Authorization": "Bearer not-the-real-token"})
     assert resp.status_code == 307
 
 
@@ -2047,7 +2012,9 @@ def test_rename_running_push_failure_still_200(
 # --- EP-01 repo cleanup route (slice 058, TS-09, D122) ----------------------------------
 
 _EP01_SHARED = {
-    "url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True,
+    "url": "https://github.com/netide/Thing.git",
+    "path": "libs/thing",
+    "shared": True,
 }
 
 

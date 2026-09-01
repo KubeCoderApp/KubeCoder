@@ -61,9 +61,7 @@ def _drive(built, body, *, statuses: list[int] | None = None):
 
             hooks["response"] = [_record]
         transport = httpx.ASGITransport(app=built.app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url=BASE, event_hooks=hooks
-        ) as http:
+        async with httpx.AsyncClient(transport=transport, base_url=BASE, event_hooks=hooks) as http:
             client = ControllerClient(http, BASE, TOKEN)
             return await body(client)
 

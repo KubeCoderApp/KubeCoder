@@ -180,9 +180,7 @@ def test_cleanup_never_reaches_a_recovery_envs_work_tree(
     # used to delete with nothing ever reporting it now survives.
     svc = _svc(config, settings, metadata_store)
     copy = _seed_shadowed(metadata_store)
-    metadata_store.set_mode(
-        "proj-a1b2c3", EnvMode.recovery, "tools[0].name: 'dev' is reserved"
-    )
+    metadata_store.set_mode("proj-a1b2c3", EnvMode.recovery, "tools[0].name: 'dev' is reserved")
 
     env = svc.cleanup("proj-a1b2c3")
 

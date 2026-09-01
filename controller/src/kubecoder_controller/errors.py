@@ -159,18 +159,14 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     ``raise_server_exceptions=False`` to read the body. The re-raise is also why the traceback is
     logged here rather than left to the server — uvicorn's own record does not carry the request
     that produced it."""
-    logger.exception(
-        "unhandled exception on %s %s", request.method, request.url.path, exc_info=exc
-    )
+    logger.exception("unhandled exception on %s %s", request.method, request.url.path, exc_info=exc)
     return await problem_exception_handler(
         request,
         ProblemException(500, ProblemType.internal, INTERNAL_TITLE, detail=INTERNAL_DETAIL),
     )
 
 
-async def request_validation_exception_handler(
-    request: Request, exc: Exception
-) -> JSONResponse:
+async def request_validation_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Render a pydantic ``RequestValidationError`` (body OR query/path) as problem+json instead of
     FastAPI's default ``{"detail": [...]}`` / ``application/json``. The pydantic error list is
     projected to ``[{loc, msg, type}]`` (mirroring ``manifest_reader``) and carried as a top-level

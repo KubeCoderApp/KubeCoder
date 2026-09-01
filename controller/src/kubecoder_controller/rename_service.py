@@ -83,15 +83,11 @@ class RenameService:
 
         meta = self._meta.read(env_id)
         if meta is None:
-            raise ProblemException(
-                404, ProblemType.not_found, f"environment {env_id!r} not found"
-            )
+            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
 
         env = self._store.get(env_id)
         if env is not None and env.status == EnvStatus.deleting:
-            raise ProblemException(
-                409, ProblemType.conflict, "environment is deleting"
-            )
+            raise ProblemException(409, ProblemType.conflict, "environment is deleting")
 
         if not clear:
             self._reject_collision(env_id, trimmed)
@@ -111,9 +107,7 @@ class RenameService:
 
         renamed = self._store.get(env_id)
         if renamed is None:  # vanished after the persist — treat as gone
-            raise ProblemException(
-                404, ProblemType.not_found, f"environment {env_id!r} not found"
-            )
+            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
 
         # The persisted name is what a subscriber must be shown, so the reconcile runs HERE and not
         # after :meth:`push`: that push is best-effort and swallows every failure (CT-07), which is

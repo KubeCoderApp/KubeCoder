@@ -160,9 +160,12 @@ def test_restart_refusal_carries_the_composition_error_to_the_caller() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             422,
-            json={"type": "validation-error", "status": 422,
-                  "title": ".kubecoder/config.yaml is invalid",
-                  "detail": "ports.0.port: input should be a valid integer"},
+            json={
+                "type": "validation-error",
+                "status": 422,
+                "title": ".kubecoder/config.yaml is invalid",
+                "detail": "ports.0.port: input should be a valid integer",
+            },
             headers={"content-type": "application/problem+json"},
         )
 
@@ -270,8 +273,12 @@ def test_problem_json_maps_to_controller_error() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             409,
-            json={"type": "admission-blocked", "title": "Node at capacity", "status": 409,
-                  "maxEnvironments": 5},
+            json={
+                "type": "admission-blocked",
+                "title": "Node at capacity",
+                "status": 409,
+                "maxEnvironments": 5,
+            },
             headers={"content-type": "application/problem+json"},
         )
 

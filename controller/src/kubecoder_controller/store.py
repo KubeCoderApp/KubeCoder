@@ -148,9 +148,7 @@ def _composed_profile_name(manifest: Manifest | None, config: ControllerConfig) 
     return config.default_profile
 
 
-def _curated_status_reason(
-    meta: EnvMetadata, pod: LivePod | None, status: EnvStatus
-) -> str | None:
+def _curated_status_reason(meta: EnvMetadata, pod: LivePod | None, status: EnvStatus) -> str | None:
     """The ``status_reason`` rider (slice 031, Concern C, #78).
 
     A recorded **error**'s detail always wins — the most recently appended one
@@ -683,11 +681,7 @@ def _assemble_issues(
     # composed before the deployment-id stamp existed — differs too and is stale by the same rule:
     # it is not this controller's id. Re-derived every read, so it clears the instant the pod is
     # recreated under the current id.
-    if (
-        status is EnvStatus.running
-        and pod is not None
-        and pod.deployment_id != deployment_id
-    ):
+    if status is EnvStatus.running and pod is not None and pod.deployment_id != deployment_id:
         live.append(
             EnvIssue(
                 severity=IssueSeverity.warning,
@@ -848,9 +842,7 @@ class EnvironmentBuilder:
             else None
         )
 
-        updated_at = (
-            _max_dt(meta.created_at, pod.started_at if pod else None) or meta.created_at
-        )
+        updated_at = _max_dt(meta.created_at, pod.started_at if pod else None) or meta.created_at
 
         # Setup is presence-derived (slice 044): a cache entry → its setup blob, no entry → None. A
         # stopped/unreachable env (entry evicted) can no longer show a stale "Setup succeeded" line
@@ -961,9 +953,7 @@ class EnvironmentBuilder:
             result.append(ServiceStatus(name=name, state=state, exposed_ports=exposed))
         return result
 
-    def _build_ports(
-        self, manifest: Manifest | None, dns_name: str, env_id: str
-    ) -> list[Port]:
+    def _build_ports(self, manifest: Manifest | None, dns_name: str, env_id: str) -> list[Port]:
         if manifest is None:
             return []
         return [
@@ -1062,13 +1052,9 @@ class EnvironmentStore:
         """Every env-id of ``env_id``'s project (same ``<slug>``) — the scope of the shared-repo
         union a single ``get`` builds. O(envs); negligible at homelab scale (Q5)."""
         slug, _hash = naming.split_env_id(env_id)
-        return [
-            eid for eid in self._meta.list_env_ids() if naming.split_env_id(eid)[0] == slug
-        ]
+        return [eid for eid in self._meta.list_env_ids() if naming.split_env_id(eid)[0] == slug]
 
-    def get(
-        self, env_id: str, index: dict[str, ProjectShare] | None = None
-    ) -> Environment | None:
+    def get(self, env_id: str, index: dict[str, ProjectShare] | None = None) -> Environment | None:
         """Project one ``Environment``. ``index`` is the pre-built project shared-union (passed by
         :meth:`list` so it is computed ONCE across all envs, Q5); when ``None`` (a single get) it is
         built over this env's project. The detected dead-weight copies are gathered here (impure)
@@ -1115,9 +1101,7 @@ class EnvironmentStore:
             pass  # unstattable, not absent
         return True
 
-    def list(
-        self, status: EnvStatus | None = None, repo: str | None = None
-    ) -> list[Environment]:
+    def list(self, status: EnvStatus | None = None, repo: str | None = None) -> list[Environment]:
         # Build the per-project shared-union ONCE across every env (Q5: the list stays O(envs), not
         # O(envs²)); each get reuses it for its own project's slug.
         env_ids = self._meta.list_env_ids()

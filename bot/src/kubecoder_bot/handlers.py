@@ -127,9 +127,7 @@ _RENAME_MSG = "rename_msg"
 _GENTOKEN_BYTES = 4
 
 
-def _stash_candidates(
-    context: ContextTypes.DEFAULT_TYPE, candidates, title: str
-) -> str:
+def _stash_candidates(context: ContextTypes.DEFAULT_TYPE, candidates, title: str) -> str:
     """Stash ``candidates`` + ``title`` under a FRESH generation token, REPLACING any prior /create
     picker generation, and return the token the render addresses its buttons with. Wholesale
     replacement (not the LRU append the env stashes use) is what makes a superseded picker's token
@@ -957,9 +955,7 @@ async def _session_start(
         (env_id, cwds),
     )
     _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.frozen)
-    await send_or_edit(
-        context.bot, chat_id, render.launch_cwd_picker(env_id, cwds), message_id
-    )
+    await send_or_edit(context.bot, chat_id, render.launch_cwd_picker(env_id, cwds), message_id)
 
 
 async def _session_start_cwd(

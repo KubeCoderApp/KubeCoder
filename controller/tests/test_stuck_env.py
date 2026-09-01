@@ -336,8 +336,13 @@ def test_marked_env_whose_pod_vanished_while_down_is_started_again(
     service, cache, store, fleet, _clock, env_service = _build(
         config, settings, metadata_store, core
     )
-    write_env(metadata_store, "env-gone", REPO, op=EnvOp.start,
-              op_set_at=BASE - timedelta(seconds=GRACE + 600))  # up for a while: past grace already
+    write_env(
+        metadata_store,
+        "env-gone",
+        REPO,
+        op=EnvOp.start,
+        op_set_at=BASE - timedelta(seconds=GRACE + 600),
+    )  # up for a while: past grace already
     seed_pod(core, "env-gone")  # the pod the controller saw alive under this very op
     cache.set_pod("env-gone", _ready_pod())
 
@@ -371,8 +376,13 @@ def test_a_marked_env_the_pass_may_not_touch_is_not_started(
     # re-drive from thrashing), and one whose pod is alive right now (nothing departed).
     service, cache, store, fleet, _clock, env_service = _build(config, settings, metadata_store)
     for env_id in ("env-errored", "env-alive"):
-        write_env(metadata_store, env_id, REPO, op=EnvOp.start,
-                  op_set_at=BASE - timedelta(seconds=GRACE + 600))
+        write_env(
+            metadata_store,
+            env_id,
+            REPO,
+            op=EnvOp.start,
+            op_set_at=BASE - timedelta(seconds=GRACE + 600),
+        )
         _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
     metadata_store.append_issue(
         "env-errored", EnvIssue(severity=IssueSeverity.error, title="the environment has no pod")
@@ -409,8 +419,14 @@ def test_the_bring_back_is_one_attempt_and_the_next_pass_errors_it(
         executor=executor,
         stuck_env_clock=clock,
     )
-    write_env(metadata_store, env_id, REPO, op=EnvOp.start, manifest={"cwd": "DesignAssistant"},
-              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    write_env(
+        metadata_store,
+        env_id,
+        REPO,
+        op=EnvOp.start,
+        manifest={"cwd": "DesignAssistant"},
+        op_set_at=BASE - timedelta(seconds=GRACE + 600),
+    )
     _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
 
     context.stuck_env.run_pass()
@@ -465,8 +481,14 @@ def test_a_bring_back_refused_at_the_cap_is_recorded_on_the_environment(
         other = f"pvginkel-other{i}-aaaaaa"
         write_env(metadata_store, other, REPO, op=EnvOp.create)
         context.cache.set_pod(other, _ready_pod())
-    write_env(metadata_store, env_id, REPO, op=EnvOp.start, manifest={"cwd": "DesignAssistant"},
-              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    write_env(
+        metadata_store,
+        env_id,
+        REPO,
+        op=EnvOp.start,
+        manifest={"cwd": "DesignAssistant"},
+        op_set_at=BASE - timedelta(seconds=GRACE + 600),
+    )
     _stamp_marker(metadata_store, env_id, BASE - timedelta(seconds=GRACE + 300))
     fleet.published.clear()
 
@@ -524,25 +546,55 @@ def test_representative_mix_only_stuck_env_flagged(
     service, cache, store, fleet, _clock, env_service = _build(config, settings, metadata_store)
 
     # running env (op=start/create with a ready pod)
-    write_env(metadata_store, "env-running", REPO, op=EnvOp.create,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
+    write_env(
+        metadata_store,
+        "env-running",
+        REPO,
+        op=EnvOp.create,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
     cache.set_pod("env-running", _ready_pod())
     # stopped env (op=stop, no pod) — derives stopped, not a bring-up op
-    write_env(metadata_store, "env-stopped", REPO, op=EnvOp.stop,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
+    write_env(
+        metadata_store,
+        "env-stopped",
+        REPO,
+        op=EnvOp.stop,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
     # create env WITH a pod present (still provisioning, not stuck)
-    write_env(metadata_store, "env-create-pod", REPO, op=EnvOp.create,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
+    write_env(
+        metadata_store,
+        "env-create-pod",
+        REPO,
+        op=EnvOp.create,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
     cache.set_pod("env-create-pod", LivePod(phase="Pending", ready=False))
     # start env within grace (in-flight, not stuck)
-    write_env(metadata_store, "env-young", REPO, op=EnvOp.start,
-              op_set_at=BASE - timedelta(seconds=GRACE - 30))
+    write_env(
+        metadata_store,
+        "env-young",
+        REPO,
+        op=EnvOp.start,
+        op_set_at=BASE - timedelta(seconds=GRACE - 30),
+    )
     # delete env (op=delete) — never stuck
-    write_env(metadata_store, "env-deleting", REPO, op=EnvOp.delete,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
+    write_env(
+        metadata_store,
+        "env-deleting",
+        REPO,
+        op=EnvOp.delete,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
     # the one genuinely stuck env
-    write_env(metadata_store, "env-stuck", REPO, op=EnvOp.start,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
+    write_env(
+        metadata_store,
+        "env-stuck",
+        REPO,
+        op=EnvOp.start,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
 
     service.run_pass()
 
@@ -561,11 +613,21 @@ def test_iterates_uncached_env_folders(
     # TS-01-06: an env never seen by the watch (no cache entry at all — the #60 create-before-
     # Service case) is iterated via list_env_ids() and flagged.
     service, cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
-    write_env(metadata_store, "env-uncached", REPO, op=EnvOp.create,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
+    write_env(
+        metadata_store,
+        "env-uncached",
+        REPO,
+        op=EnvOp.create,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
     # a cached, healthy env coexists so the pass is not trivially single-env
-    write_env(metadata_store, "env-cached", REPO, op=EnvOp.create,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
+    write_env(
+        metadata_store,
+        "env-cached",
+        REPO,
+        op=EnvOp.create,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
     cache.set_pod("env-cached", _ready_pod())
 
     assert cache.get_pod("env-uncached") is None  # never seen by the watch
@@ -583,8 +645,13 @@ def test_loop_tick_reaches_run_pass(
 ) -> None:
     # TS-02-01: the directly-callable _tick_once reaches run_pass and flags a stuck env.
     service, _cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
-    write_env(metadata_store, "env-loop", REPO, op=EnvOp.create,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
+    write_env(
+        metadata_store,
+        "env-loop",
+        REPO,
+        op=EnvOp.create,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
     loop = StuckEnvLoop(service)
 
     loop._tick_once()
@@ -617,10 +684,20 @@ def test_lifespan_startup_kick_flags_stuck_env(
 
     from kubecoder_controller.app import create_app
 
-    write_env(metadata_store, "env-startup", REPO, op=EnvOp.start,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
-    write_env(metadata_store, "env-healthy", REPO, op=EnvOp.create,
-              op_set_at=BASE - timedelta(seconds=GRACE + 10))
+    write_env(
+        metadata_store,
+        "env-startup",
+        REPO,
+        op=EnvOp.start,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
+    write_env(
+        metadata_store,
+        "env-healthy",
+        REPO,
+        op=EnvOp.create,
+        op_set_at=BASE - timedelta(seconds=GRACE + 10),
+    )
     core = FakeCoreV1(pods=[_cluster_pod("env-healthy")])
     context = make_context(
         config, settings, metadata_store, core_v1=core, stuck_env_clock=FakeClock()
@@ -652,13 +729,23 @@ def test_lifespan_startup_kick_brings_the_fleet_back_after_a_node_roll(
 
     from kubecoder_controller.app import create_app
 
-    write_env(metadata_store, "env-rolled", REPO, op=EnvOp.start,
-              manifest={"cwd": "DesignAssistant"},
-              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    write_env(
+        metadata_store,
+        "env-rolled",
+        REPO,
+        op=EnvOp.start,
+        manifest={"cwd": "DesignAssistant"},
+        op_set_at=BASE - timedelta(seconds=GRACE + 600),
+    )
     _stamp_marker(metadata_store, "env-rolled", BASE - timedelta(seconds=GRACE + 300))
-    write_env(metadata_store, "env-stopped", REPO, op=EnvOp.stop,
-              manifest={"cwd": "DesignAssistant"},
-              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    write_env(
+        metadata_store,
+        "env-stopped",
+        REPO,
+        op=EnvOp.stop,
+        manifest={"cwd": "DesignAssistant"},
+        op_set_at=BASE - timedelta(seconds=GRACE + 600),
+    )
     core = FakeCoreV1()  # the --force eviction left no pod object behind for either env
     context = make_context(
         config, settings, metadata_store, core_v1=core, stuck_env_clock=FakeClock()
@@ -755,9 +842,14 @@ def test_the_boot_burst_does_not_beat_the_bring_back_to_the_verdict(
 
     from kubecoder_controller.app import create_app
 
-    write_env(metadata_store, "env-rolled", REPO, op=EnvOp.start,
-              manifest={"cwd": "DesignAssistant"},
-              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    write_env(
+        metadata_store,
+        "env-rolled",
+        REPO,
+        op=EnvOp.start,
+        manifest={"cwd": "DesignAssistant"},
+        op_set_at=BASE - timedelta(seconds=GRACE + 600),
+    )
     _stamp_marker(metadata_store, "env-rolled", BASE - timedelta(seconds=GRACE + 300))
     core = FakeCoreV1()  # the roll left no pod object behind…
     core.services = [_cluster_service("env-rolled")]  # …and the Service the burst re-delivers
@@ -789,8 +881,14 @@ def test_the_lifespan_closes_the_boot_window_so_a_later_departure_records(
 
     from kubecoder_controller.app import create_app
 
-    write_env(metadata_store, "env-live", REPO, op=EnvOp.start,
-              manifest={"cwd": "DesignAssistant"}, op_set_at=BASE)
+    write_env(
+        metadata_store,
+        "env-live",
+        REPO,
+        op=EnvOp.start,
+        manifest={"cwd": "DesignAssistant"},
+        op_set_at=BASE,
+    )
     core = FakeCoreV1()
     # Healthy and this deployment's (slice 083), so the boot pass only backfills the marker on it.
     pod = seed_pod(core, "env-live", deployment_id=SAMPLE_DEPLOYMENT_ID)
@@ -842,9 +940,14 @@ def test_the_lifespan_holds_the_boot_window_open_until_the_pass_returns(
 
     from kubecoder_controller.app import create_app
 
-    write_env(metadata_store, "env-rolled", REPO, op=EnvOp.start,
-              manifest={"cwd": "DesignAssistant"},
-              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    write_env(
+        metadata_store,
+        "env-rolled",
+        REPO,
+        op=EnvOp.start,
+        manifest={"cwd": "DesignAssistant"},
+        op_set_at=BASE - timedelta(seconds=GRACE + 600),
+    )
     _stamp_marker(metadata_store, "env-rolled", BASE - timedelta(seconds=GRACE + 300))
     core = FakeCoreV1()  # no pod survived the roll…
     core.services = [_cluster_service("env-rolled")]  # …and the Service the burst re-delivers
@@ -962,8 +1065,13 @@ def test_the_pass_skips_env_with_bringup_in_flight(
     # with no pod is NOT flagged error while the test holds the env's bring-up job slot (seam 3);
     # once the slot is released, a second pass DOES record the error — proving the skip was the
     # in-flight guard, additional to the 300s grace (RD-2).
-    write_env(metadata_store, "env-inflight", REPO, op=EnvOp.create,
-              op_set_at=BASE - timedelta(seconds=GRACE + 60))
+    write_env(
+        metadata_store,
+        "env-inflight",
+        REPO,
+        op=EnvOp.create,
+        op_set_at=BASE - timedelta(seconds=GRACE + 60),
+    )
     context = make_context(config, settings, metadata_store, stuck_env_clock=FakeClock())
 
     with context.env_service.gate.job("env-inflight", JobKind.bringup):
@@ -983,8 +1091,7 @@ def test_delete_resume_completes_interrupted_teardown(
     # present in the fake, no teardown in flight → run_pass resumes the teardown: the objects
     # + LB Service are deleted, the folder removed, and the departure published. Idempotent.
     env_id = "env-resume"
-    write_env(metadata_store, env_id, REPO, op=EnvOp.delete,
-              op_set_at=BASE - timedelta(seconds=10))
+    write_env(metadata_store, env_id, REPO, op=EnvOp.delete, op_set_at=BASE - timedelta(seconds=10))
     core = FakeCoreV1()
     # Seed the per-env objects a real teardown must reap.
     core.pods_named[env_id] = {"metadata": {"name": env_id}}

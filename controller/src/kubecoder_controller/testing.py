@@ -564,9 +564,7 @@ class FakeCoreV1:
     def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
         name = body["metadata"]["name"]
         if name in self._terminating:
-            raise _api_exception(
-                409, body=f'object is being deleted: pods "{name}" already exists'
-            )
+            raise _api_exception(409, body=f'object is being deleted: pods "{name}" already exists')
         if name in self.pods_named:
             # A same-named, non-terminating pod already exists: k8s rejects the create with a
             # plain AlreadyExists 409 (slice 023, D7). The K8sClient treats this as a success
@@ -845,9 +843,7 @@ def make_store(
     ``StorageManager`` stats the same tree the store projects, matching :func:`make_context`."""
     aligned = storage_aligned_config(config, metadata_store.root)
     detector = DeadWeightDetector(metadata_store, StorageManager(aligned))
-    return EnvironmentStore(
-        aligned, settings, metadata_store, cache, worker_status_cache, detector
-    )
+    return EnvironmentStore(aligned, settings, metadata_store, cache, worker_status_cache, detector)
 
 
 def make_context(
@@ -927,9 +923,7 @@ def make_context(
     pending_enrollments = enrollments or PendingEnrollments()
     storage = StorageManager(config)
     detector = DeadWeightDetector(metadata_store, storage)
-    store = EnvironmentStore(
-        config, settings, metadata_store, cache, worker_status_cache, detector
-    )
+    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache, detector)
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)
     capacity = CapacityService(config, settings, store, k8s)
 
@@ -996,9 +990,7 @@ def make_context(
     # 076 — the project proxy rides a DEDICATED long-read-timeout worker client (a build/test/setup
     # blocks for minutes, past the shared 15 s client), mirroring the production composition root.
     project_worker_http_client = httpx.AsyncClient(timeout=PROJECT_COMMAND_TIMEOUT)
-    project_service = ProjectService(
-        store, cache, k8s, WorkerClient(project_worker_http_client)
-    )
+    project_service = ProjectService(store, cache, k8s, WorkerClient(project_worker_http_client))
     rename_service = RenameService(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
     )
@@ -1182,9 +1174,7 @@ def build_controller_app(
     ``config``/``settings``/``core_v1`` are independent optional overrides in either mode;
     ``context_kwargs`` forward to :func:`make_context` (``repo_items``, ``git``, …)."""
     if (metadata_store is None) == (root is None):
-        raise ValueError(
-            "build_controller_app requires exactly one of metadata_store= or root="
-        )
+        raise ValueError("build_controller_app requires exactly one of metadata_store= or root=")
     if metadata_store is None:
         assert root is not None
         metadata_store = MetadataStore(root / "zfs")
@@ -1193,9 +1183,7 @@ def build_controller_app(
     if settings is None:
         settings = sample_settings(metadata_store.root)
     core = core_v1 or FakeCoreV1()
-    context = make_context(
-        config, settings, metadata_store, core_v1=core, **context_kwargs
-    )
+    context = make_context(config, settings, metadata_store, core_v1=core, **context_kwargs)
     app = create_app(context)
     return ControllerApp(
         app=app,

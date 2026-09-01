@@ -1020,9 +1020,7 @@ class PodComposer:
     def _env_config_map(
         self, env_id: str, repo: str, manifest: Manifest, profile: ProfileConfig
     ) -> dict[str, Any]:
-        env_json = self._worker_env(env_id, repo, manifest, profile).model_dump_json(
-            by_alias=True
-        )
+        env_json = self._worker_env(env_id, repo, manifest, profile).model_dump_json(by_alias=True)
         # The per-tool activation map rides alongside env.json as a sibling raw-JSON data key
         # (D117/D144/A2), NOT a WorkerEnvConfig field, so it stays off the Go-codegen closure.
         # Always present ({} only when the manifest declares no tools).
@@ -1227,9 +1225,7 @@ class PodComposer:
                     )
                 )
             else:
-                init_containers.append(
-                    self._tool_sidecar(env_id, manifest, entry, kubeconfigs)
-                )
+                init_containers.append(self._tool_sidecar(env_id, manifest, entry, kubeconfigs))
         # The Samba /work sidecar (D139), gated on the config block: appended AFTER the service/tool
         # sidecars and BEFORE home-seed so home-seed stays the always-last init container.
         if self._config.samba is not None:
@@ -1284,9 +1280,7 @@ class PodComposer:
             },
         }
 
-    def _reject_reserved_tool_names(
-        self, manifest: Manifest, profile: ProfileConfig
-    ) -> None:
+    def _reject_reserved_tool_names(self, manifest: Manifest, profile: ProfileConfig) -> None:
         """A tool name must not collide with a controller-emitted container name (CT-04/CT-08).
 
         The reserved set is *derived* from the names the composer actually emits: the profile's
@@ -1295,11 +1289,7 @@ class PodComposer:
         simply contributes no dev-name entry rather than raising ``KeyError``) plus the home-seed
         init name. Tool-vs-tool / tool-vs-service collisions are already rejected at the slice-016
         contract layer, so service-sidecar names are deliberately NOT in this set."""
-        reserved = {
-            name
-            for name in (profile.main_container.get("name"), HOME_SEED_NAME)
-            if name
-        }
+        reserved = {name for name in (profile.main_container.get("name"), HOME_SEED_NAME) if name}
         # ``samba`` is a controller-emitted init-container name too (D139), but ONLY when the
         # config block is present (every other samba path is gated the same way — _pod/_service/
         # _volumes). Reserved conditionally so a tool named ``samba`` still composes on deployments
@@ -1316,9 +1306,7 @@ class PodComposer:
             reserved.add(IMAGE_BUILDER_CONTAINER_NAME)
         for name, _expose, _is_selector in _normalized_tools(manifest):
             if name in reserved:
-                raise ManifestInvalid(
-                    f"tool name {name!r} collides with a reserved container name"
-                )
+                raise ManifestInvalid(f"tool name {name!r} collides with a reserved container name")
 
     def _dev_container(
         self,
@@ -1719,9 +1707,7 @@ class PodComposer:
         # emptyDir, not the shared home), so caches/server trees survive a pod restart (D096).
         # Same list ``storage.ensure_env`` provisions + chowns, so the dirs match (single source).
         for dirname in persistent_overlay_dirs(manifest, self._config):
-            volumes.append(
-                _host_path(_overlay_volume(dirname), f"{env_root}/home/{dirname}")
-            )
+            volumes.append(_host_path(_overlay_volume(dirname), f"{env_root}/home/{dirname}"))
         # Per-file kubeconfig Secret volumes, each selecting exactly its catalog key from the
         # ESO catalog Secret (NOT optional → a missing key fails the pod loud, D-A2/D031 — which is
         # why the list is empty for a pod composed against no catalog at all). The SAME list object
@@ -1835,9 +1821,7 @@ class PodComposer:
         # environment in ``validate_catalog_names`` before composition reached here.
         if service.secrets:
             env = list(container.get("env", []))
-            env.extend(
-                self._catalog_ref(env_var, key) for env_var, key in service.secrets.items()
-            )
+            env.extend(self._catalog_ref(env_var, key) for env_var, key in service.secrets.items())
             container["env"] = env
         return container
 
@@ -2075,9 +2059,9 @@ class PodComposer:
             "image": tool.image,
             "command": _exec_daemon_command(
                 EXEC_DAEMON_BINARY,
-                _exec_socket_paths(
-                    tool.name, self._config.storage.home_uid, image_builder=False
-                )[0],
+                _exec_socket_paths(tool.name, self._config.storage.home_uid, image_builder=False)[
+                    0
+                ],
             ),
             "resources": tool.resources,
             "restartPolicy": "Always",  # native sidecar
@@ -2122,9 +2106,7 @@ class PodComposer:
         container["volumeMounts"] = list(container.get("volumeMounts", [])) + (
             self._sidecar_parity_mounts(manifest, name, toolchain.shm_size, kubeconfigs)
         )
-        container["env"] = self._tool_sidecar_env(
-            env_id, name, list(container.get("env", []))
-        )
+        container["env"] = self._tool_sidecar_env(env_id, name, list(container.get("env", [])))
         return container
 
     # --- placement ---------------------------------------------------------------------
@@ -2223,9 +2205,7 @@ class PodComposer:
         }
 
 
-def _service_port_entries(
-    base_name: str, port: int, port_type: PortType
-) -> list[dict[str, Any]]:
+def _service_port_entries(base_name: str, port: int, port_type: PortType) -> list[dict[str, Any]]:
     """Map one logical port to its k8s Service ``spec.ports`` entries, taking the PortType → L4
     expansion from the contracts export :func:`port_type_l4_protocols` (D134, export-not-copy): a
     single-protocol port keeps its plain ``base_name``; a ``tcp/udp`` port yields two entries on the
@@ -2327,9 +2307,7 @@ class _ToolParityEntry:
     skip_parity_checks: bool
 
 
-def _tool_parity_entries(
-    manifest: Manifest, config: ControllerConfig
-) -> list[_ToolParityEntry]:
+def _tool_parity_entries(manifest: Manifest, config: ControllerConfig) -> list[_ToolParityEntry]:
     """Resolve every ``tools`` entry once against the catalog to a :class:`_ToolParityEntry`
     (D117). An inline ``ManifestTool`` contributes its ``.name``/``.activation_wrapper``/
     ``.shm_size`` with the DEFAULT run property (``skip=False`` — an inline tool has no catalog run
@@ -2427,7 +2405,6 @@ def _exec_daemon_command(binary: str, socket: str) -> list[str]:
     daemons take the socket path as ``argv[1]``: every tool sidecar's ``cexecd``, and the image
     builder's ``kanikod``, which appends the chart's executor flags after it."""
     return [binary, socket]
-
 
 
 def _host_path(name: str, path: str) -> dict[str, Any]:

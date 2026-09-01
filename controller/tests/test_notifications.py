@@ -70,6 +70,7 @@ def _worker_status(
         sessions=sessions or [],
     )
 
+
 # --- fakes -----------------------------------------------------------------------------
 
 
@@ -730,9 +731,7 @@ def test_stop_join_timeout_is_logged_and_returns_within_bound(
     async def scenario() -> None:
         from kubecoder_controller import notifications as notifications_module
 
-        monkeypatch.setattr(
-            notifications_module, "STOP_JOIN_TIMEOUT_SECONDS", 0.05
-        )
+        monkeypatch.setattr(notifications_module, "STOP_JOIN_TIMEOUT_SECONDS", 0.05)
 
         stream = FakeStream([httpx.ConnectError("hold")] * 10)
         ctx = make_context(config, settings, metadata_store, notifications_stream=stream)
@@ -825,6 +824,7 @@ def test_sse_stream_down_evicts_cache_entry() -> None:
     # subscriber evicts the env's worker-status entry before its backoff sleep (chokepoint B),
     # even though the pod may still exist; a successful reconnect re-seeds via the connect hook.
     for drop in ([_EOF], [httpx.ReadTimeout("stalled")], [httpx.ConnectError("refused")]):
+
         async def scenario(drop=drop) -> None:
             # dial 1 establishes then drops per `drop`; dial 2 hangs so the test can observe the
             # eviction recorded by dial 1's failure path.

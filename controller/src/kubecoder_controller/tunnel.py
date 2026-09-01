@@ -97,13 +97,9 @@ class TunnelService:
         the log."""
         env = self._store.get(env_id)
         if env is None:
-            raise ProblemException(
-                404, ProblemType.not_found, f"environment {env_id!r} not found"
-            )
+            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
         if env.status != EnvStatus.running:
-            raise ProblemException(
-                409, ProblemType.conflict, "environment is not running"
-            )
+            raise ProblemException(409, ProblemType.conflict, "environment is not running")
         pod = self._cache.get_pod(env_id)
         if pod is None or not pod.pod_ip:
             logger.debug("tunnel op refused env=%s: no pod IP yet", env_id)

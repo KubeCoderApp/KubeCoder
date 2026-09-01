@@ -62,9 +62,7 @@ def parse_github_repo(url: str) -> str:
         rest = rest[: -len(".git")]
     parts = rest.split("/")
     if len(parts) != 2 or not parts[0] or not parts[1]:
-        raise ValueError(
-            f"shared repo url {url!r} does not parse to a clean owner/Name"
-        )
+        raise ValueError(f"shared repo url {url!r} does not parse to a clean owner/Name")
     return f"{parts[0]}/{parts[1]}"
 
 
@@ -90,9 +88,7 @@ def _label(cmd: list[str]) -> str:
 def _default_run(cmd: list[str]) -> str:
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        raise GitError(
-            f"`{_label(cmd)}` failed ({result.returncode}): {result.stderr.strip()}"
-        )
+        raise GitError(f"`{_label(cmd)}` failed ({result.returncode}): {result.stderr.strip()}")
     return result.stdout
 
 

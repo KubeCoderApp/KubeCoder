@@ -254,9 +254,7 @@ def test_a_present_unreadable_file_is_logged_and_an_absent_one_is_not(
         caplog.clear()
         path.write_text(content, encoding="utf-8")
         _store(tmp_path)
-        logged = "\n".join(
-            r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR
-        )
+        logged = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR)
         assert "client-credentials.json" in logged
         assert "no minted client credential resolves" in logged
 

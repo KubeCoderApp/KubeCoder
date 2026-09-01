@@ -314,6 +314,7 @@ BRINGUP_ERROR = EnvIssue(
     time=datetime(2026, 7, 1, tzinfo=UTC),
 )
 
+
 class SlowRecentsStore(MetadataStore):
     """A store whose ``recents()`` pauses unconditionally — widens ``record_recent``'s
     read-modify-write window on the one shared MRU file the same way."""

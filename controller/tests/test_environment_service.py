@@ -158,9 +158,7 @@ class Harness:
         self.cache = LiveCache()
         self.worker_status_cache = WorkerStatusCache()
         self.meta = MetadataStore(tmp_path)
-        self.store = make_store(
-            config, settings, self.meta, self.cache, self.worker_status_cache
-        )
+        self.store = make_store(config, settings, self.meta, self.cache, self.worker_status_cache)
         self.fleet = RecordingFleetHub(self.meta.root)
         self.reconciler = ChangeReconciler(self.store, EnvStateHub(self.store.get), self.fleet)
         # InlineExecutor (synchronous) for the plain path + the seam-1 hook tests; a real
@@ -1035,9 +1033,7 @@ def test_a_refused_manifest_is_left_on_disk_exactly_as_written(tmp_path: Path) -
 
     env = h.service.create(REPO)
 
-    on_disk = (
-        h.meta.env_dir(env.env_id) / "work" / "DesignAssistant" / ".kubecoder" / "config.yaml"
-    )
+    on_disk = h.meta.env_dir(env.env_id) / "work" / "DesignAssistant" / ".kubecoder" / "config.yaml"
     assert on_disk.read_text(encoding="utf-8") == corrupt
 
 
@@ -1390,8 +1386,9 @@ def _refuse_admission(h: Harness, *, after: int) -> None:
         n = calls["n"]
         calls["n"] += 1
         if n >= after:
-            raise ProblemException(409, ProblemType.admission_blocked, "node srvk8s4 is at its "
-                                                                      "environment limit")
+            raise ProblemException(
+                409, ProblemType.admission_blocked, "node srvk8s4 is at its environment limit"
+            )
         real(**kwargs)
 
     h.service._capacity.check_admission = gated  # type: ignore[method-assign]
@@ -1431,8 +1428,11 @@ def test_restart_applies_an_edited_config(tmp_path: Path) -> None:
     # The whole point of the verb: the pod that comes back is composed from the file as it is on
     # disk NOW, not from whatever the running pod was composed from.
     h, env_id = _running_env(tmp_path)
-    _on_disk(h, env_id, {"cwd": "DesignAssistant", "ports": [{"name": "web", "port": 5000,
-                                                              "type": "http"}]})
+    _on_disk(
+        h,
+        env_id,
+        {"cwd": "DesignAssistant", "ports": [{"name": "web", "port": 5000, "type": "http"}]},
+    )
 
     h.service.restart(env_id)
 
@@ -1877,9 +1877,7 @@ def test_create_and_restart_preserve_state_dir(tmp_path: Path) -> None:
         ("unknown", 404),
     ],
 )
-def test_reset_refused_unless_stopped(
-    tmp_path: Path, setup: str, expected_status: int
-) -> None:
+def test_reset_refused_unless_stopped(tmp_path: Path, setup: str, expected_status: int) -> None:
     # TS-04-03 (CT-09): STRICT allowlist — every non-stopped status → 409 (incl. error, running,
     # deleting; reset does NOT carry over /start's running->200 / deleting-special-case
     # early-returns), an unknown env → 404. The stopped case succeeds (covered separately).
@@ -2133,9 +2131,7 @@ def test_create_with_offloaded_port_creates_front_service(tmp_path: Path) -> Non
     assert front in h.core.services_named  # the per-port front Service
     assert h.core.services_named[front]["spec"]["type"] == "ClusterIP"
     assert (
-        h.core.services_named[front]["metadata"]["annotations"][
-            "nginx.webathome.org/server-name"
-        ]
+        h.core.services_named[front]["metadata"]["annotations"]["nginx.webathome.org/server-name"]
         == f"web.{env_id}.home"
     )
 
@@ -2257,8 +2253,12 @@ def test_bringup_clears_a_stuck_env_error_on_success(tmp_path: Path) -> None:
         if safe_point == SafePoint.after_pod:  # still current — no supersede
             h.meta.append_issue(
                 env_id,
-                EnvIssue(severity=IssueSeverity.error, title="stuck-env boom", detail="x",
-                          time=datetime.now(UTC)),
+                EnvIssue(
+                    severity=IssueSeverity.error,
+                    title="stuck-env boom",
+                    detail="x",
+                    time=datetime.now(UTC),
+                ),
             )
 
     h.service.gate.on_safe_point = hook
@@ -2721,9 +2721,7 @@ class AppendingGit(WritingGit):
     warning the attempt records about itself lands in — so this exercises rule 3 without depending
     on which producer filed the warning."""
 
-    def __init__(
-        self, manifest: Any, store: MetadataStore, env_id: str, *issues: EnvIssue
-    ) -> None:
+    def __init__(self, manifest: Any, store: MetadataStore, env_id: str, *issues: EnvIssue) -> None:
         super().__init__(manifest)
         self._store = store
         self._env_id = env_id

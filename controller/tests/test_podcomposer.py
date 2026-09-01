@@ -87,9 +87,7 @@ _TOOL_RENAMED = {**_TOOL, "name": "esp-idf-tool"}
 def _compose():
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     return composer.compose(
         ENV_ID,
         "pvginkel/DesignAssistant",
@@ -179,9 +177,7 @@ def test_env_config_map_claude_auto_start_from_profile() -> None:
     config_dict["profiles"]["claude-dev"]["claudeCode"] = {"autoStart": True}
     config = ControllerConfig.model_validate(config_dict)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     composed = composer.compose(
         ENV_ID,
         "pvginkel/DesignAssistant",
@@ -227,9 +223,7 @@ def test_env_config_map_carries_packages() -> None:
     # so the worker has the names to install (slice 005 LV-01).
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "packages": ["cowsay"]})
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     composed = composer.compose(
         ENV_ID,
         "pvginkel/DesignAssistant",
@@ -372,9 +366,7 @@ def test_instruction_sections_same_catalog_blurb_across_envs() -> None:
     config_dict["services"]["postgres"]["instructions"] = "Postgres on :5432."
     config = ControllerConfig.model_validate(config_dict)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
 
     def _postgres_blurb(env_id: str) -> str:
         env = json.loads(
@@ -447,9 +439,7 @@ def test_service_app_port_protocol_mapping() -> None:
             ],
         }
     )
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     svc = composer.compose(
         ENV_ID,
         "pvginkel/DA",
@@ -504,9 +494,7 @@ def test_service_port_protocol_mapping_for_service_ports() -> None:
             ],
         }
     )
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     svc = composer.compose(
         ENV_ID,
         "pvginkel/DA",
@@ -535,9 +523,9 @@ def test_pod_placement_and_security() -> None:
     # CT-01 (#30): the env pod disables kubelet service-link env injection (pod-level, covering the
     # dev container and every service/tool sidecar) so no Docker-link-style vars leak in.
     assert spec["enableServiceLinks"] is False
-    terms = spec["affinity"]["nodeAffinity"][
-        "requiredDuringSchedulingIgnoredDuringExecution"
-    ]["nodeSelectorTerms"][0]["matchExpressions"]
+    terms = spec["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"][
+        "nodeSelectorTerms"
+    ][0]["matchExpressions"]
     keys = {t["key"]: t["values"][0] for t in terms}
     assert keys == {"homelab.local/storage": "zpool5", "homelab.local/performance": "high"}
     assert spec["tolerations"][0]["key"] == "homelab.local/performance"
@@ -861,9 +849,7 @@ def test_kubecoder_status_file_env_var_removed() -> None:
     env = {e["name"]: e for e in dev["env"]}
     assert "KUBECODER_STATUS_FILE" not in env
     # No env var carries the state mount path either.
-    assert not any(
-        e.get("value") == "/var/lib/kubecoder-worker" for e in dev["env"]
-    )
+    assert not any(e.get("value") == "/var/lib/kubecoder-worker" for e in dev["env"])
 
 
 def test_kubecoder_work_root_env_var_retained() -> None:
@@ -899,9 +885,7 @@ def test_dev_env_has_self_action_token_and_controller_url() -> None:
 def _compose_with_name(name):
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     return composer.compose(
         ENV_ID,
         "pvginkel/DesignAssistant",
@@ -1018,8 +1002,7 @@ def test_pod_volumes_hostpaths() -> None:
     assert vols["home"]["hostPath"]["path"] == "/zpool-dev/system/home"
     # .local is a k8s ImageVolume mounting the local-home image's root (no subPath)
     assert (
-        vols["home-local"]["image"]["reference"]
-        == "registry:5000/kube-coder-dev-local-home:latest"
+        vols["home-local"]["image"]["reference"] == "registry:5000/kube-coder-dev-local-home:latest"
     )
     # .vscode-cli-data is a per-env persistent hostPath (D088), not an emptyDir; .npm/.npm-global
     # left the system list (slice 116), so a default pod carries no volume for either.
@@ -1548,9 +1531,7 @@ def test_no_ports_yields_no_service() -> None:
 def test_github_none_omits_gh_token() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": {"github": "none"}})
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     pod = composer.compose(
         ENV_ID,
         "pvginkel/DA",
@@ -1710,9 +1691,7 @@ def test_tool_sidecar_mounts_full_parity_stack() -> None:
 def test_tool_sidecar_home_stack_equals_dev_container() -> None:
     # TS-01-02: every tool sidecar (inline AND toolchain) mounts the IDENTICAL home stack at the
     # IDENTICAL paths/subPaths as the dev container — parity by construction (one shared helper).
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     dev = composed.pod["spec"]["containers"][0]
     dev_stack = _home_stack(dev)
     inline = _home_stack(_sidecar(composed, "esp-idf-tool"))
@@ -1728,9 +1707,7 @@ def test_run_kubecoder_read_only_on_inline_and_toolchain_sidecars() -> None:
     # (D115) — mount the worker-written run-kubecoder emptyDir read-only at /run/kubecoder with
     # no subPath, so /run/kubecoder/env-name is readable in-tool while the dev container's
     # worker stays the sole writer.
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     for name in ("esp-idf-tool", "esp-idf"):
         mount = next(
             m for m in _sidecar(composed, name)["volumeMounts"] if m["name"] == "run-kubecoder"
@@ -1748,16 +1725,12 @@ def test_env_config_on_inline_and_toolchain_sidecars() -> None:
     # tool-activation.json and env.json resolve at the /etc/kubecoder paths the worker falls back
     # to when the pointer vars are unset. Without the activation map a cexec issued inside a
     # sidecar cannot resolve a target at all.
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     dev = composed.pod["spec"]["containers"][0]
     expected = next(m for m in dev["volumeMounts"] if m["name"] == "env-config")
     assert expected == {"name": "env-config", "mountPath": "/etc/kubecoder"}
     for name in ("esp-idf-tool", "esp-idf"):
-        mounts = [
-            m for m in _sidecar(composed, name)["volumeMounts"] if m["name"] == "env-config"
-        ]
+        mounts = [m for m in _sidecar(composed, name)["volumeMounts"] if m["name"] == "env-config"]
         assert mounts == [expected], name
 
 
@@ -1831,9 +1804,7 @@ def test_toolchain_sidecar_native_and_named() -> None:
 def test_toolchain_and_inline_converge_on_parity_stack() -> None:
     # TS-POD-17 (CT-03/RE-01): the inline-tool sidecar and the toolchain sidecar converge on the
     # SAME mount set (the shared parity helper) — work + the home stack + shared /tmp + /run/user.
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     inits = _toolchain_inits(composed)
     inline = _mounts_map(inits["esp-idf-tool"])
     toolchain = _mounts_map(inits["esp-idf"])
@@ -1889,9 +1860,7 @@ def test_tool_sidecar_platform_block_matches_dev_container() -> None:
     # CT-01/CT-03/CT-04: BOTH tool forms carry the full block; the four plain vars carry the SAME
     # values as the dev container's, and the two token refs are structurally EQUAL to the dev
     # container's control-Secret refs (the kubelet resolves them — no value is copied anywhere).
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     dev_env = _dev_env_map(composed)
     for name in ("esp-idf-tool", "esp-idf"):
         env = {e["name"]: e for e in _sidecar(composed, name)["env"]}
@@ -1909,9 +1878,7 @@ def test_tool_sidecar_platform_block_matches_dev_container() -> None:
 def test_tool_sidecar_tool_name_is_own_container_name() -> None:
     # CT-05: KUBECODER_TOOL_NAME = the sidecar's OWN container name — two tool sidecars in one pod
     # carry distinct values (the dev container has no such var at all).
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     for name in ("esp-idf-tool", "esp-idf"):
         env = {e["name"]: e for e in _sidecar(composed, name)["env"]}
         assert env["KUBECODER_TOOL_NAME"] == {"name": "KUBECODER_TOOL_NAME", "value": name}
@@ -1958,9 +1925,7 @@ def test_toolchain_author_declared_block_name_loses_including_valuefrom() -> Non
     assert tokens == [
         {
             "name": "KUBECODER_ENV_TOKEN",
-            "valueFrom": {
-                "secretKeyRef": {"name": f"{ENV_ID}-control", "key": "selfActionToken"}
-            },
+            "valueFrom": {"secretKeyRef": {"name": f"{ENV_ID}-control", "key": "selfActionToken"}},
         }
     ]
     assert {
@@ -2093,9 +2058,7 @@ def test_shared_runtime_volumes_are_plain_emptydirs() -> None:
 def test_shared_runtime_mounts_on_dev_and_every_tool_sidecar() -> None:
     # TS-03-02: the dev container and every tool sidecar carry the shared /tmp mount and the
     # /run/user/<home_uid> mount at identical paths (uid = storage.home_uid = 1000).
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     dev = composed.pod["spec"]["containers"][0]
     for container in (dev, _sidecar(composed, "esp-idf-tool"), _sidecar(composed, "esp-idf")):
         mounts = _mounts_map(container)
@@ -2321,9 +2284,7 @@ def test_parity_sidecar_daemon_binds_the_socket_the_channel_advertises() -> None
     # Slice 125 (R3/R4): one derivation feeds both sides — the socket the composer tells the daemon
     # to bind IS the path cexec reads off the activation channel, so the two cannot drift. For a
     # parity sidecar both ends see the same shared /run/user/<uid> emptyDir, so it is one string.
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     activation = _activation_map(composed)
     for name in ("esp-idf-tool", "esp-idf"):
         sidecar = _sidecar(composed, name)
@@ -2345,9 +2306,7 @@ def test_parity_sidecar_mounts_the_ship_image_where_its_daemon_argv_resolves() -
     # resolves under; a mount path that drifts from the argv ships a sidecar that CrashLoopBackOffs
     # before the dev container can start. Both ends are pinned as literals, not as the constants
     # agreeing with themselves.
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     for name in ("esp-idf-tool", "esp-idf"):
         sidecar = _sidecar(composed, name)
         mount = {m["name"]: m for m in sidecar["volumeMounts"]}[WORKER_VOLUME_NAME]
@@ -2393,9 +2352,7 @@ def test_parity_scope_excludes_service_init_and_worker() -> None:
     # home-seed init gains the parity stack (no home overlays, no HOME, no /run/user, no parity
     # /tmp, no .local, no /dev/shm); the worker ImageVolume stays byte-unchanged. The home-seed
     # init's aside mount of shared-tmp at /shared-tmp (slice 191) is not a parity mount.
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]})
     tool_names = {"esp-idf", "esp-idf-tool"}
     for init in composed.pod["spec"]["initContainers"]:
         if init["name"] in tool_names:
@@ -2729,9 +2686,7 @@ def test_worker_app_tool_name_now_accepted() -> None:
     # CT-05/TS-04-02: a tool literally named 'worker-app' composes cleanly now that the
     # worker-staging init is retired (D121) — it collides with no emitted container — and yields a
     # sidecar named 'worker-app'.
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "worker-app"}]}
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "worker-app"}]})
     init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
     assert "worker-app" in init_names
 
@@ -2751,9 +2706,7 @@ def test_tool_name_collision_nameless_profile_does_not_crash() -> None:
         )
 
     # a non-colliding tool composes cleanly (no KeyError, no 500)
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL]}, config_dict=config_dict
-    )
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}, config_dict=config_dict)
     assert "esp-idf" in {c["name"] for c in composed.pod["spec"]["initContainers"]}
 
 
@@ -2837,9 +2790,7 @@ def _compose_with_grants(
     if manifest_prd is not None:
         caps["kubePrdWrite"] = manifest_prd
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": caps})
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     return composer.compose(
         ENV_ID,
         "pvginkel/DA",
@@ -3042,10 +2993,9 @@ def test_front_service_composition_for_offloaded_port() -> None:
         "nginx.webathome.org/target-port": "5000",  # the port number AS A STRING
     }
     # server-name == the shared offload host helper (cert/routing can't drift from the URL).
-    assert (
-        front["metadata"]["annotations"]["nginx.webathome.org/server-name"]
-        == naming.offload_host(ENV_ID, "web")
-    )
+    assert front["metadata"]["annotations"][
+        "nginx.webathome.org/server-name"
+    ] == naming.offload_host(ENV_ID, "web")
 
     # Labels: both D046 labels PLUS the marker carrying the port name.
     assert front["metadata"]["labels"] == {
@@ -3141,9 +3091,7 @@ def _compose_samba(manifest_dict=None):
     manifest = Manifest.model_validate(
         manifest_dict if manifest_dict is not None else SAMPLE_MANIFEST
     )
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     return composer.compose(
         ENV_ID,
         "pvginkel/DesignAssistant",
@@ -3209,9 +3157,7 @@ def test_samba_sidecar_envfrom_only_credential_no_env() -> None:
     # samba Secret (that entry ONLY), and the sidecar carries NO explicit env list (no HOME/TZ/
     # catalog secretKeyRef).
     sidecar = _sidecar(_compose_samba(), "samba")
-    assert sidecar["envFrom"] == [
-        {"secretRef": {"name": SAMBA_CONFIG_BLOCK["credentialSecret"]}}
-    ]
+    assert sidecar["envFrom"] == [{"secretRef": {"name": SAMBA_CONFIG_BLOCK["credentialSecret"]}}]
     assert "env" not in sidecar
 
 
@@ -3880,9 +3826,7 @@ def test_compose_never_mutates_the_config() -> None:
     manifest = Manifest.model_validate(
         {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}, _TOOL_RENAMED]}
     )
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     first = composer.compose(
         ENV_ID,
         "pvginkel/DesignAssistant",
@@ -4104,9 +4048,7 @@ def test_compose_never_resolves_the_catalog_itself() -> None:
     # same set the create path already provisioned the service data directories from. Driven with a
     # catalog whose every read raises: composition succeeds, so it made none.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(None), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(None), SAMPLE_DEPLOYMENT_ID)
 
     composed = composer.compose(
         ENV_ID,
@@ -4658,9 +4600,7 @@ def test_every_emitted_env_name_is_reserved_or_declared_coexistence_case() -> No
 def _compose_with_name_and_manifest(manifest_dict, *, name, config_dict=None):
     config = ControllerConfig.model_validate(config_dict or SAMPLE_CONFIG)
     manifest = Manifest.model_validate(manifest_dict)
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     return composer.compose(
         ENV_ID,
         "pvginkel/DesignAssistant",
@@ -4844,9 +4784,9 @@ def test_sshd_authorized_keys_pass_through_verbatim() -> None:
         "ssh-rsa AAAAB3NzaC1yc2Esecond  pvginkel@laptop",
     ]
     env = json.loads(
-        _compose_sshd(
-            config_block={**SSHD_CONFIG_BLOCK, "authorizedKeys": keys}
-        ).config_map["data"]["env.json"]
+        _compose_sshd(config_block={**SSHD_CONFIG_BLOCK, "authorizedKeys": keys}).config_map[
+            "data"
+        ]["env.json"]
     )
     assert env["sshd"]["authorizedKeys"] == keys
 

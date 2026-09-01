@@ -23,8 +23,7 @@ def main() -> int:
     failed = []
 
     print("=== gofmt: gofmt -l .", flush=True)
-    fmt = subprocess.run(["gofmt", "-l", "."], cwd=WORKER_DIR,
-                         capture_output=True, text=True)
+    fmt = subprocess.run(["gofmt", "-l", "."], cwd=WORKER_DIR, capture_output=True, text=True)
     if fmt.returncode != 0 or fmt.stdout.strip():
         print(fmt.stdout + fmt.stderr, flush=True)
         failed.append("gofmt")

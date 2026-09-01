@@ -668,9 +668,7 @@ class EnvironmentService:
                         if self._git.clone_if_absent(extra.url, dest, ref=extra.ref):
                             self._storage.chown_shared_repo(env_id, slug)
                     else:
-                        self._git.clone_if_absent(
-                            extra.url, work_root / extra.path, ref=extra.ref
-                        )
+                        self._git.clone_if_absent(extra.url, work_root / extra.path, ref=extra.ref)
 
                 # The controller (root) created /work + cloned as root; the env pod runs as the
                 # home uid and must write under /work, so hand the work tree to it (D056/D061).

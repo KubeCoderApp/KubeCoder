@@ -146,9 +146,7 @@ class FleetSubscriber:
         except httpx.ReadTimeout:
             logger.info("fleet stream stalled; reconnecting")
         except httpx.HTTPStatusError as exc:
-            logger.warning(
-                "fleet stream returned %s; reconnecting", exc.response.status_code
-            )
+            logger.warning("fleet stream returned %s; reconnecting", exc.response.status_code)
         except httpx.HTTPError as exc:
             logger.warning("fleet stream transport error: %s; reconnecting", exc)
         except Exception:  # noqa: BLE001 — a failed seed / a bad frame must not end the loop

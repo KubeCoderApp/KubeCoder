@@ -151,9 +151,7 @@ def test_create_pod_reraises_original_409_on_timeout() -> None:
 
     class Core:
         def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
-            raise _api_exception(
-                409, body='object is being deleted: pods "env-pod" already exists'
-            )
+            raise _api_exception(409, body='object is being deleted: pods "env-pod" already exists')
 
         def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             return POD  # always present (stuck Terminating)
@@ -711,8 +709,10 @@ def test_list_front_services_scoped_to_env_and_marker() -> None:
     k8s = K8sClient("ns", core, None)
     # main Service for ENV_A: env-id label but NO marker.
     core.services_named[ENV_A] = {
-        "metadata": {"name": ENV_A, "labels": {"homelab.local/env-id": ENV_A,
-                                               "app.kubernetes.io/managed-by": "kubecoder"}},
+        "metadata": {
+            "name": ENV_A,
+            "labels": {"homelab.local/env-id": ENV_A, "app.kubernetes.io/managed-by": "kubecoder"},
+        },
         "spec": {"type": "LoadBalancer"},
     }
     front_a = _front_body(ENV_A, "web", 5000)
@@ -728,8 +728,9 @@ def test_delete_front_services_removes_all_by_marker() -> None:
     # Teardown deletes every front Service of an env by marker (CT-06), 404-tolerant.
     core = FakeCoreV1()
     k8s = K8sClient("ns", core, None)
-    k8s.reconcile_front_services(ENV_A, [_front_body(ENV_A, "web", 5000),
-                                         _front_body(ENV_A, "api", 8080)])
+    k8s.reconcile_front_services(
+        ENV_A, [_front_body(ENV_A, "web", 5000), _front_body(ENV_A, "api", 8080)]
+    )
     k8s.delete_front_services(ENV_A)
     assert k8s.list_front_services(ENV_A) == []
 
@@ -770,8 +771,7 @@ def test_imperative_read_carries_request_timeout() -> None:
     core = _CapturingCore()
     K8sClient("ns", core, None).list_pods()
     assert (
-        core.kwargs["list_namespaced_pod"]["_request_timeout"]
-        == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
+        core.kwargs["list_namespaced_pod"]["_request_timeout"] == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
     )
 
 
@@ -791,8 +791,7 @@ def test_single_seam_times_both_read_and_write_paths() -> None:
     client.create_service(SVC_NEW)
 
     assert (
-        core.kwargs["list_namespaced_pod"]["_request_timeout"]
-        == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
+        core.kwargs["list_namespaced_pod"]["_request_timeout"] == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
     )
     # the read-modify-write's read (get_service → _get) and the create both carry the timeout
     assert (
@@ -1161,9 +1160,7 @@ def test_a_terminating_same_named_pod_logs_the_wait_then_the_create(
     with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
         client.create_pod({"metadata": {"name": "env-pod"}, "marker": "recreated"})
 
-    assert _ops(caplog) == [
-        ("pod", "env-pod", "already-exists-terminating → waited, then created")
-    ]
+    assert _ops(caplog) == [("pod", "env-pod", "already-exists-terminating → waited, then created")]
     assert len(caplog.records) == 2  # the wait (it polled) + the create
     assert "poll" in caplog.records[0].getMessage()
 
@@ -1307,9 +1304,7 @@ def test_the_being_deleted_409_give_up_logs_the_terminating_not_gone_outcome(
 
     class Core:
         def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
-            raise _api_exception(
-                409, body='object is being deleted: pods "env-pod" already exists'
-            )
+            raise _api_exception(409, body='object is being deleted: pods "env-pod" already exists')
 
         def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             return POD  # always present (stuck Terminating)

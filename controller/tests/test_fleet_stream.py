@@ -229,8 +229,10 @@ def test_a_subscriber_that_stops_draining_cannot_stall_the_publisher(tmp_path: P
         # not a queue, and each is the whole state — so the skipped frames carried nothing it now
         # lacks. Two envs moved, so two frames come out.
         first, second = await anext(stream), await anext(stream)
-        assert {_payload(first)["envId"]: _payload(first)["name"],
-                _payload(second)["envId"]: _payload(second)["name"]} == {
+        assert {
+            _payload(first)["envId"]: _payload(first)["name"],
+            _payload(second)["envId"]: _payload(second)["name"],
+        } == {
             ENV_A: "a49",
             ENV_B: "b49",
         }

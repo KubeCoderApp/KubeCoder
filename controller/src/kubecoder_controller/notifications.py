@@ -170,9 +170,7 @@ class NotificationSubscriber:
         except asyncio.CancelledError:
             raise
         except httpx.ReadTimeout:
-            logger.info(
-                "notification stream stalled env=%s; reconnecting", self._env_id
-            )
+            logger.info("notification stream stalled env=%s; reconnecting", self._env_id)
         except httpx.HTTPStatusError as exc:
             logger.warning(
                 "notification stream env=%s returned %s; reconnecting",
@@ -236,9 +234,7 @@ class NotificationSubscriber:
     async def _dispatch(self, forward: AgentNotificationForward) -> None:
         if forward.kind == NotificationKind.notification:
             if forward.message is None:
-                logger.warning(
-                    "notification forward without message env=%s", forward.env_id
-                )
+                logger.warning("notification forward without message env=%s", forward.env_id)
                 return
             self._emit(forward.env_id, forward.message)
             return
@@ -251,9 +247,7 @@ class NotificationSubscriber:
             return
 
 
-def open_worker_stream(
-    client: httpx.AsyncClient, control_port: int = CONTROL_PORT
-) -> StreamSource:
+def open_worker_stream(client: httpx.AsyncClient, control_port: int = CONTROL_PORT) -> StreamSource:
     """Build the production stream source: an httpx streaming GET of the worker's SSE endpoint
     on the pod IP + control port, yielding text lines."""
 

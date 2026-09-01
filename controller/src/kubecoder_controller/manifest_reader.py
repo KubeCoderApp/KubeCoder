@@ -109,9 +109,7 @@ def read_manifest(path: Path) -> Manifest:
         raise ManifestInvalid(
             "manifest failed validation: "
             + "; ".join(f"{_format_loc(e['loc'])}: {e['msg']}" for e in errors),
-            errors=[
-                {"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in errors
-            ],
+            errors=[{"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in errors],
         ) from exc
 
 

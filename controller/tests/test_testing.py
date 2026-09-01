@@ -40,9 +40,7 @@ def test_root_mode_app_drives_in_process(tmp_path: Path) -> None:
 
     async def drive() -> httpx.Response:
         transport = httpx.ASGITransport(app=built.app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             return await client.get("/environments", headers=AUTH)
 
     resp = asyncio.run(drive())
@@ -58,9 +56,7 @@ def test_root_mode_requires_auth(tmp_path: Path) -> None:
 
     async def drive() -> httpx.Response:
         transport = httpx.ASGITransport(app=built.app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             return await client.get("/environments")
 
     assert asyncio.run(drive()).status_code == 401

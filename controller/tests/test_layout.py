@@ -20,9 +20,7 @@ def test_multi_dash_slug_splits_on_last_dash() -> None:
     # TS-01-02: the slug is everything before the LAST '-'; the hash is the final token.
     env_id = "pvginkel-design-assistant-9f8e7d"
     assert layout.project_rel_path(env_id) == PurePosixPath("pvginkel-design-assistant")
-    assert layout.env_rel_path(env_id) == PurePosixPath(
-        "pvginkel-design-assistant/envs/9f8e7d"
-    )
+    assert layout.env_rel_path(env_id) == PurePosixPath("pvginkel-design-assistant/envs/9f8e7d")
     assert layout.repos_rel_path(env_id) == PurePosixPath("pvginkel-design-assistant/repos")
 
 

@@ -48,9 +48,7 @@ def _default_watch_factory() -> Any:
 
 def _labels_of(obj: Any) -> dict[str, str]:
     meta = obj.get("metadata") if isinstance(obj, dict) else getattr(obj, "metadata", None)
-    return (
-        (meta.get("labels") if isinstance(meta, dict) else getattr(meta, "labels", None)) or {}
-    )
+    return (meta.get("labels") if isinstance(meta, dict) else getattr(meta, "labels", None)) or {}
 
 
 def env_id_of(obj: Any) -> str | None:
@@ -196,8 +194,7 @@ class WatchLoop:
             return False
         now = self._clock()
         return all(
-            t.is_alive() and self._is_fresh(self._kind_for_thread(t), now)
-            for t in self._threads
+            t.is_alive() and self._is_fresh(self._kind_for_thread(t), now) for t in self._threads
         )
 
     # --- event handling ----------------------------------------------------------------

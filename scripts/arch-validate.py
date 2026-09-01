@@ -33,19 +33,24 @@ def parse_args():
         description="Submit architecture artifact(s) to the validation service.",
         add_help=True,
     )
-    p.add_argument("--json", dest="json_mode", action="store_true",
-                   help="emit the raw endpoint response to stdout")
-    p.add_argument("--quiet", action="store_true",
-                   help='suppress per-file "OK" lines; only print on failure')
-    p.add_argument("paths", nargs="+",
-                   help="artifact paths, or '-' to read one artifact from stdin")
+    p.add_argument(
+        "--json",
+        dest="json_mode",
+        action="store_true",
+        help="emit the raw endpoint response to stdout",
+    )
+    p.add_argument(
+        "--quiet", action="store_true", help='suppress per-file "OK" lines; only print on failure'
+    )
+    p.add_argument(
+        "paths", nargs="+", help="artifact paths, or '-' to read one artifact from stdin"
+    )
     return p.parse_args()
 
 
 def colors():
     if sys.stderr.isatty():
-        return {"red": "\033[31m", "green": "\033[32m",
-                "dim": "\033[2m", "reset": "\033[0m"}
+        return {"red": "\033[31m", "green": "\033[32m", "dim": "\033[2m", "reset": "\033[0m"}
     return {"red": "", "green": "", "dim": "", "reset": ""}
 
 

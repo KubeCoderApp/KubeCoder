@@ -115,9 +115,7 @@ class FakeWorker:
             status=HeadlessStatus.idle,
         )
 
-    async def send_headless(
-        self, pod_ip: str, token: str, name: str, message: str
-    ) -> None:
+    async def send_headless(self, pod_ip: str, token: str, name: str, message: str) -> None:
         self.messages.append(message)
         self._do("send", pod_ip, token, name)
 
@@ -484,9 +482,7 @@ def _sse_response(body: bytes) -> httpx.Response:
     async def stream() -> object:
         yield body
 
-    return httpx.Response(
-        200, headers={"content-type": "text/event-stream"}, content=stream()
-    )
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream())
 
 
 def _sse_source(handler: object) -> ResponseStreamSource:

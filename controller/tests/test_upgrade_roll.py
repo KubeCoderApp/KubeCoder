@@ -1292,9 +1292,7 @@ def test_a_k8s_error_dump_never_reaches_the_operators_error_card(
     assert "\n" not in detail  # …one line…
     # …and bounded: the message's own text plus at most one capped cause (plus the ellipsis that
     # says the cause was cut), never a wall of HTTP.
-    assert (
-        len(detail) <= len(_undeletable_pod_error("", datetime.now(UTC)).detail) + CAUSE_CAP + 1
-    )
+    assert len(detail) <= len(_undeletable_pod_error("", datetime.now(UTC)).detail) + CAUSE_CAP + 1
 
 
 def test_cause_words_the_two_classes_it_can_and_stays_silent_about_the_third() -> None:

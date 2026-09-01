@@ -70,9 +70,7 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
     from kubecoder_controller.podcomposer import PodComposer
 
     config = ControllerConfig.model_validate(_sample_config())
-    composer = PodComposer(
-        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
-    )
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     composed = composer.compose(
         ENV_ID,
         "pvginkel/DesignAssistant",
@@ -200,9 +198,7 @@ def test_env_token_cross_env_restart_403(
     from fastapi.testclient import TestClient
 
     client = TestClient(create_app(context))
-    resp = client.post(
-        f"/environments/{ENV_ID}/restart", headers=_bearer(_env_token(OTHER_ENV_ID))
-    )
+    resp = client.post(f"/environments/{ENV_ID}/restart", headers=_bearer(_env_token(OTHER_ENV_ID)))
     assert resp.status_code == 403
     assert resp.json()["type"] == "forbidden"
 
@@ -552,9 +548,7 @@ def test_client_token_rename_unrestricted(
     from fastapi.testclient import TestClient
 
     client = TestClient(create_app(context))
-    resp = client.post(
-        f"/environments/{ENV_ID}/rename", headers=BOT, json={"name": "by-operator"}
-    )
+    resp = client.post(f"/environments/{ENV_ID}/rename", headers=BOT, json={"name": "by-operator"})
     assert resp.status_code == 200
     assert metadata_store.read(ENV_ID).name == "by-operator"
 
@@ -668,9 +662,7 @@ def test_env_token_cross_env_state_stream_403(
     from fastapi.testclient import TestClient
 
     client = TestClient(create_app(context))
-    resp = client.get(
-        f"/environments/{ENV_ID}/state", headers=_bearer(_env_token(OTHER_ENV_ID))
-    )
+    resp = client.get(f"/environments/{ENV_ID}/state", headers=_bearer(_env_token(OTHER_ENV_ID)))
     assert resp.status_code == 403
     assert resp.json()["type"] == "forbidden"
 
@@ -710,9 +702,7 @@ def test_client_opens_the_fleet_stream_and_an_env_principal_cannot(
         context.fleet_stream_hub.forget(ENV_ID)
 
     context.fleet_stream_hub.publish(ENV_ID, context.store.get(ENV_ID))
-    status, headers, frames = asyncio.run(
-        drive_sse(app, "/stream", headers=BOT, on_open=depart)
-    )
+    status, headers, frames = asyncio.run(drive_sse(app, "/stream", headers=BOT, on_open=depart))
     assert status == 200
     assert headers["content-type"].startswith("text/event-stream")
     assert frames[0] == b'event: gone\ndata: {"envId":"%s"}\n\n' % ENV_ID.encode()

@@ -216,9 +216,7 @@ def test_emission_is_deterministic_and_idempotent(tmp_path: Path) -> None:
     files_b = sorted(p.name for p in (dir_b / "testdata").iterdir() if p.is_file())
     assert files_a == files_b
     for name in files_a:
-        assert (dir_a / "testdata" / name).read_bytes() == (
-            dir_b / "testdata" / name
-        ).read_bytes()
+        assert (dir_a / "testdata" / name).read_bytes() == (dir_b / "testdata" / name).read_bytes()
 
     minimal_a = sorted(p.name for p in (dir_a / "testdata" / "minimal").iterdir() if p.is_file())
     minimal_b = sorted(p.name for p in (dir_b / "testdata" / "minimal").iterdir() if p.is_file())

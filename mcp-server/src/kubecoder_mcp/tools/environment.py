@@ -21,8 +21,13 @@ from ..context import AdapterContext
 from .errors import call_controller
 
 # Reusable arg annotation for the env identifier every tool binds to (CT-20).
-Env = Annotated[str, Field(description="The environment id the operation targets (e.g. the "
-                                       "controller-minted `pvginkel-designassistant-a3efb1`).")]
+Env = Annotated[
+    str,
+    Field(
+        description="The environment id the operation targets (e.g. the "
+        "controller-minted `pvginkel-designassistant-a3efb1`)."
+    ),
+]
 
 
 def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
@@ -31,12 +36,8 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
 
     @mcp.tool()
     async def list_environments(
-        status: Annotated[
-            EnvStatus | None, Field(description="Optional status filter.")
-        ] = None,
-        repo: Annotated[
-            str | None, Field(description="Optional `owner/name` repo filter.")
-        ] = None,
+        status: Annotated[EnvStatus | None, Field(description="Optional status filter.")] = None,
+        repo: Annotated[str | None, Field(description="Optional `owner/name` repo filter.")] = None,
     ) -> list[Environment]:
         """List the dev environments, optionally filtered by status and/or repo."""
         return await call_controller(controller.list_environments(status=status, repo=repo))

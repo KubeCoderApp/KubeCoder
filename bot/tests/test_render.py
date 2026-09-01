@@ -492,9 +492,7 @@ def test_port_links_capped_with_summary_and_under_budget() -> None:  # R5
 def test_port_links_under_cap_show_all_without_summary() -> None:  # R5
     # An env with fewer ports than the cap lists every port and no summary line — no behavior
     # change for the common case.
-    env = make_env(
-        "e-1", status=EnvStatus.running, ports=_http_ports(render._PORT_LINKS_CAP - 1)
-    )
+    env = make_env("e-1", status=EnvStatus.running, ports=_http_ports(render._PORT_LINKS_CAP - 1))
     msg = render.env_detail(env)
     assert msg.text.count("<a href") == render._PORT_LINKS_CAP - 1
     assert "… and" not in msg.text
@@ -680,9 +678,7 @@ def test_env_detail_worst_case_with_realistically_minted_logs_link() -> None:  #
     # plus `/logs/` plus a max-length (57-char) env id. This is the shape prod will carry, and it
     # is far shorter than the rendered ceiling above, so both branches keep headroom.
     for status in (EnvStatus.error, EnvStatus.running):
-        text = render.env_detail(
-            _maxed_env(status, nports=40, logs_url=_MINTED_LOGS_URL)
-        ).text
+        text = render.env_detail(_maxed_env(status, nports=40, logs_url=_MINTED_LOGS_URL)).text
         assert f'<a href="{_MINTED_LOGS_URL}">Open in Headlamp</a>' in text  # non-vacuous
         assert "more failed" in text  # setup IS packed to its cap
         assert 0 < len(_issue_lines(text)) < _MAXED_ISSUE_COUNT
@@ -1457,15 +1453,18 @@ def test_env_detail_header_icon_keeps_the_status_where_no_warning_rides_it() -> 
         return render.env_detail(env).text.split(" ", 1)[0]
 
     warned = [dead_weight_issue("Lib")]
-    assert icon(make_env("e-1", status=EnvStatus.stopped, issues=warned)) == (
-        render._STATUS_EMOJI[EnvStatus.stopped]
+    assert (
+        icon(make_env("e-1", status=EnvStatus.stopped, issues=warned))
+        == (render._STATUS_EMOJI[EnvStatus.stopped])
     )
-    assert icon(make_env("e-2", status=EnvStatus.error, issues=warned)) == (
-        render._STATUS_EMOJI[EnvStatus.error]
+    assert (
+        icon(make_env("e-2", status=EnvStatus.error, issues=warned))
+        == (render._STATUS_EMOJI[EnvStatus.error])
     )
     error_only = [env_issue(IssueSeverity.error, "Bring-up failed")]
-    assert icon(make_env("e-3", status=EnvStatus.running, issues=error_only)) == (
-        render._STATUS_EMOJI[EnvStatus.running]
+    assert (
+        icon(make_env("e-3", status=EnvStatus.running, issues=error_only))
+        == (render._STATUS_EMOJI[EnvStatus.running])
     )
 
 
@@ -1487,20 +1486,23 @@ def test_env_list_row_icon_keeps_the_status_where_no_warning_rides_it() -> None:
         return _flat_text(render.env_list([env]))[0].split(" ", 1)[0]
 
     warned = [dead_weight_issue("Lib")]
-    assert icon(make_env("e-1", status=EnvStatus.stopped, issues=warned)) == (
-        render._STATUS_EMOJI[EnvStatus.stopped]
+    assert (
+        icon(make_env("e-1", status=EnvStatus.stopped, issues=warned))
+        == (render._STATUS_EMOJI[EnvStatus.stopped])
     )
-    assert icon(make_env("e-2", status=EnvStatus.error, issues=warned)) == (
-        render._STATUS_EMOJI[EnvStatus.error]
+    assert (
+        icon(make_env("e-2", status=EnvStatus.error, issues=warned))
+        == (render._STATUS_EMOJI[EnvStatus.error])
     )
     # An error-only channel on a running env carries no warning to raise: the row heads ✅, as its
     # card does, and the ❌ stays on the line that explains it.
     error_only = [env_issue(IssueSeverity.error, "Bring-up failed")]
-    assert icon(make_env("e-3", status=EnvStatus.running, issues=error_only)) == (
-        render._STATUS_EMOJI[EnvStatus.running]
+    assert (
+        icon(make_env("e-3", status=EnvStatus.running, issues=error_only))
+        == (render._STATUS_EMOJI[EnvStatus.running])
     )
-    assert icon(make_env("e-4", status=EnvStatus.running)) == (
-        render._STATUS_EMOJI[EnvStatus.running]
+    assert (
+        icon(make_env("e-4", status=EnvStatus.running)) == (render._STATUS_EMOJI[EnvStatus.running])
     )
 
 
@@ -1555,9 +1557,13 @@ def test_env_detail_error_entry_adds_no_further_duplicate_of_the_rider() -> None
     # error entry's title AND detail on separate lines would put the same text on screen again.
     # It prints them on one line, so the count stays at today's two.
     detail = "clone of pvginkel/Lib failed: exit 128"
-    env = make_env("e-1", status=EnvStatus.error, issues=[
-        env_issue(IssueSeverity.error, "environment bring-up failed", detail),
-    ]).model_copy(update={"status_reason": detail})  # what _curated_status_reason returns
+    env = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        issues=[
+            env_issue(IssueSeverity.error, "environment bring-up failed", detail),
+        ],
+    ).model_copy(update={"status_reason": detail})  # what _curated_status_reason returns
     text = render.env_detail(env).text
     assert text.count(detail) == 2
     assert text.splitlines()[0].endswith(f"— {detail}")  # the rider, untouched by this slice
@@ -1740,9 +1746,7 @@ def test_issues_notification_says_recovery_mode_under_the_label() -> None:  # V1
     text = render.issues_notification(env).text
     assert text.splitlines()[:2] == ["<b>My Env</b>", "<b>Recovery mode</b>"]
     # and the refusal still arrives through the ONE generic channel below it, not a bespoke block
-    assert _issue_lines(text) == [
-        f"{_ERROR_LEAD} The environment is in recovery mode — refused: x"
-    ]
+    assert _issue_lines(text) == [f"{_ERROR_LEAD} The environment is in recovery mode — refused: x"]
 
 
 def test_issues_notification_normal_env_carries_no_mode_line() -> None:  # V12
@@ -1782,9 +1786,10 @@ def test_restart_notification_without_a_reason_still_renders() -> None:  # #349
 def test_restart_notification_escapes_and_clamps_the_reason() -> None:  # #349
     # The reason is producer-authored prose off the wire like any other: escaped, and bounded so a
     # pathological value cannot produce an unsendable message.
-    assert "Restarted: &lt;b&gt;boom" in render.restart_notification(
-        restarted_env("e-1", reason="<b>boom", exit_code=None)
-    ).text
+    assert (
+        "Restarted: &lt;b&gt;boom"
+        in render.restart_notification(restarted_env("e-1", reason="<b>boom", exit_code=None)).text
+    )
     long = render.restart_notification(restarted_env("e-1", reason="R" * 5000, exit_code=137))
     assert len(long.text) < 4096
     assert long.text.endswith("… (exit 137)")
@@ -1985,9 +1990,7 @@ def test_env_detail_all_long_contributors_stay_under_4096() -> None:  # BT-03 / 
 
 
 def test_env_detail_clamps_status_reason_with_marker() -> None:  # BT-04
-    env = make_env("e-1", status=EnvStatus.running).model_copy(
-        update={"status_reason": "r" * 5000}
-    )
+    env = make_env("e-1", status=EnvStatus.running).model_copy(update={"status_reason": "r" * 5000})
     msg = render.env_detail(env)
     header = msg.text.splitlines()[0]
     assert "…" in header  # the status_reason rider is clamped with the visible marker
@@ -2025,9 +2028,7 @@ def test_env_detail_carries_no_restart_line() -> None:  # BT-02 / CT-05 / #349
 
 
 def _with_setup(env_id: str, overall: SetupStepStatus, steps: list[SetupStep]):
-    return ready_env(env_id).model_copy(
-        update={"setup": SetupStatus(overall=overall, steps=steps)}
-    )
+    return ready_env(env_id).model_copy(update={"setup": SetupStatus(overall=overall, steps=steps)})
 
 
 def _step(name: str, command: str, status: SetupStepStatus, tail: str = "") -> SetupStep:
@@ -2128,9 +2129,7 @@ def test_env_detail_setup_failed_truncates_large_tail_keeping_the_end() -> None:
 def test_env_detail_setup_failed_few_steps_show_every_step_and_tail() -> None:  # BT-01
     # The realistic case: a small handful of failed steps with modest tails fits under the
     # section ceiling, so every step's command AND tail render in full, with NO summary line.
-    steps = [
-        _step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, f"err-{i}") for i in range(3)
-    ]
+    steps = [_step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, f"err-{i}") for i in range(3)]
     env = _with_setup("e-1", SetupStepStatus.failed, steps)
     msg = render.env_detail(env)
     assert len(msg.text) < 4096
@@ -2144,9 +2143,7 @@ def test_env_detail_setup_failed_multi_step_stays_within_budget() -> None:  # BT
     # Fat tails push the section past its ceiling, so the budget-driven cap kicks in: the FIRST
     # failed steps render in full and the remainder collapses to a `… and N more failed`
     # summary line, keeping the whole message under Telegram's hard limit.
-    steps = [
-        _step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, "y" * 5000) for i in range(8)
-    ]
+    steps = [_step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, "y" * 5000) for i in range(8)]
     env = _with_setup("e-1", SetupStepStatus.failed, steps)
     msg = render.env_detail(env)
     assert len(msg.text) < 4096  # the whole section is bounded even with many fat tails
@@ -2174,9 +2171,7 @@ def test_env_detail_setup_failed_multi_step_html_heavy_stays_within_budget() -> 
     # Many failed steps, each with an HTML-heavy tail that expands ~5x under html.escape: the
     # per-step tail budget bounds each on its RENDERED length, and the section ceiling caps the
     # count — the first commands appear, the remainder is summarized, all under the hard limit.
-    steps = [
-        _step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, "<" * 5000) for i in range(8)
-    ]
+    steps = [_step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, "<" * 5000) for i in range(8)]
     env = _with_setup("e-1", SetupStepStatus.failed, steps)
     msg = render.env_detail(env)
     assert len(msg.text) < 4096  # bounded on the escaped length, not the raw length

@@ -524,4 +524,3 @@ def test_an_env_folder_that_raced_away_is_a_no_op(tmp_path: Path) -> None:
 
     assert store.read(ENV) is None
     assert not store.metadata_path(ENV).exists()
-

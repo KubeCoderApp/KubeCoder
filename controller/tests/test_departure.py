@@ -233,9 +233,7 @@ def test_no_marker_no_branch_for_any_cache_shape_from_any_entry_point(
     # point the composed hook has.
     core = CountingCoreV1()
     fleet = RecordingFleetHub(metadata_store.root)
-    context, _on_change = _hook(
-        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
-    )
+    context, _on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     write_env(metadata_store, ENV, REPO, op=EnvOp.start)  # unmarked: no pod ever seen alive
     core.services = [_service_obj()]  # so the env survives a relist (it is replayed)
     if cache_shape == "terminating":
@@ -297,9 +295,7 @@ def test_the_real_eviction_sequence_produces_no_starting_flicker(
     # (status.py), so even the still-present terminating pod cannot derive `starting`.
     core = FakeCoreV1()
     fleet = RecordingFleetHub(metadata_store.root)
-    context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
-    )
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     _running(core, context, on_change, metadata_store)
 
     terminating = seed_pod(core, ENV, deleting=True, ready=False)
@@ -441,9 +437,7 @@ def test_an_evicted_corpse_records_the_eviction_error_not_the_departure_one(
     # looking at — the two incidents stay distinguishable, which is the whole point of the split.
     core = FakeCoreV1()
     fleet = RecordingFleetHub(metadata_store.root)
-    context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
-    )
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     _running(core, context, on_change, metadata_store)
 
     _corpse(core, context)
@@ -475,9 +469,7 @@ def test_a_corpse_records_once_pages_once_and_reads_the_apiserver_once(
     # recorder delivers, so it is asserted rather than deleted.
     core = CountingCoreV1()
     fleet = RecordingFleetHub(metadata_store.root)
-    context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
-    )
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     _running(core, context, on_change, metadata_store)
     corpse = _corpse(core, context)
 
@@ -802,9 +794,7 @@ def test_an_eviction_during_the_retry_of_a_live_pod_fires_and_then_self_heals(
     # re-open the quiet-Retry re-fire above, which is strictly worse.
     core = FakeCoreV1()
     executor = DeferredExecutor()
-    context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, executor=executor
-    )
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, executor=executor)
     _running(core, context, on_change, metadata_store)
     # the bring-up failed AFTER its pod was up (reconcile_front_services, the event reconcile)
     metadata_store.append_issue(
@@ -850,9 +840,7 @@ def test_the_reap_of_a_recorded_corpse_records_no_second_error(
     # idempotent.
     core = FakeCoreV1()
     fleet = RecordingFleetHub(metadata_store.root)
-    context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
-    )
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     _running(core, context, on_change, metadata_store)
     corpse = _corpse(core, context)
     on_change(ENV)
@@ -903,9 +891,7 @@ def test_a_corpse_with_no_marker_records_nothing_and_is_still_loud_exactly_once(
     # to let a failed pod stamp the marker: that re-opens CT-31's quiet Retry.
     core = CountingCoreV1()
     fleet = RecordingFleetHub(metadata_store.root)
-    context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
-    )
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     write_env(metadata_store, ENV, REPO, op=EnvOp.start, manifest=MANIFEST)  # never seen alive
     _corpse(core, context)
 
@@ -1014,9 +1000,7 @@ def test_exactly_one_error_event_per_departure(
     # departure must page the operator ONCE, however many events the eviction produces.
     core = FakeCoreV1()
     fleet = RecordingFleetHub(metadata_store.root)
-    context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
-    )
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     _running(core, context, on_change, metadata_store)
 
     terminating = seed_pod(core, ENV, deleting=True, ready=False)
@@ -1105,9 +1089,7 @@ def test_the_compensating_delete_after_a_supersede_records_nothing(
     # the superseding stop wrote its op first, so the marker was already gone.
     core = FakeCoreV1()
     fleet = RecordingFleetHub(metadata_store.root)
-    context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
-    )
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     write_env(metadata_store, ENV, REPO, op=EnvOp.stop, manifest=MANIFEST)
 
     def hook(safe_point: SafePoint, env_id: str) -> None:
@@ -1287,9 +1269,7 @@ def test_a_healthy_env_stays_quiet_from_every_entry_point(
     # stops on the cached live pod, with no read and no disk touched.
     core = CountingCoreV1()
     fleet = RecordingFleetHub(metadata_store.root)
-    context, on_change = _hook(
-        config, settings, metadata_store, core_v1=core, fleet_hub=fleet
-    )
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
     _running(core, context, on_change, metadata_store)
     core.services = [_service_obj()]
     reads_after_stamp = core.pod_reads
@@ -1374,9 +1354,7 @@ def test_a_retry_landing_during_the_confirming_read_records_nothing(
     store = MetadataStore(tmp_path / "zfs")
     core = BlockingReadCore()
     fleet = RecordingFleetHub(store.root)
-    context, on_change = _hook(
-        config, settings, store, core_v1=core, fleet_hub=fleet
-    )
+    context, on_change = _hook(config, settings, store, core_v1=core, fleet_hub=fleet)
     _running(core, context, on_change, store)
     observed_under = store.read(ENV).op_instance
 

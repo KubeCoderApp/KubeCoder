@@ -475,9 +475,7 @@ def test_step_client_maps_a_failed_run_to_step_ca_error(settings: Settings) -> N
         client.sign_host_key("e.home", "ssh-ed25519 AAAA", ["e.home"])
 
 
-def test_step_client_reports_a_missing_certificate_file(
-    settings: Settings, tmp_path: Path
-) -> None:
+def test_step_client_reports_a_missing_certificate_file(settings: Settings, tmp_path: Path) -> None:
     # A `step` that exits 0 without writing the certificate is a signing failure, not an empty
     # certificate pushed to the worker.
     config = _config()
@@ -648,9 +646,7 @@ def test_pass_skips_an_env_with_no_pod_ip(
     # An env whose pod has no IP yet is skipped rather than failed — the next tick retries.
     harness = _harness(metadata_store, settings, step=FakeStep())
     _seed_reachable(harness, metadata_store)
-    harness.cache.set_pod(
-        ENV_ID, LivePod(phase="Running", ready=True, node_name="n", pod_ip=None)
-    )
+    harness.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="n", pod_ip=None))
     seed_worker_status(harness.statuses, ENV_ID, sshd_state="awaiting-identity")
 
     asyncio.run(harness.service.run_pass())

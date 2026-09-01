@@ -105,9 +105,7 @@ class StorageManager:
             for path in clone.rglob("*"):
                 os.chown(path, uid, uid, follow_symlinks=False)
         except OSError as exc:
-            logger.warning(
-                "chown of shared clone %s to uid %d failed: %s", clone, uid, exc
-            )
+            logger.warning("chown of shared clone %s to uid %d failed: %s", clone, uid, exc)
 
     def remove_shadowed_copy(self, env_id: str, location: str) -> None:
         """Delete a shadowed checkout at ``<slug>/envs/<hash>/work/<location>`` (EP-01).

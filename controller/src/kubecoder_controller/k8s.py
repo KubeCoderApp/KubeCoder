@@ -389,8 +389,7 @@ class K8sClient:
             )
             return {
                 item["metadata"]["name"]: sum(
-                    parse_quantity(container["usage"]["memory"])
-                    for container in item["containers"]
+                    parse_quantity(container["usage"]["memory"]) for container in item["containers"]
                 )
                 for item in payload["items"]
             }

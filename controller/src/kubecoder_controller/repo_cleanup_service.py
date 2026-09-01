@@ -65,9 +65,7 @@ class RepoCleanupService:
     def cleanup(self, env_id: str) -> Environment:
         meta = self._meta.read(env_id)
         if meta is None:
-            raise ProblemException(
-                404, ProblemType.not_found, f"environment {env_id!r} not found"
-            )
+            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
 
         # Re-detect current copies with the M1 fail-safe project shared-union: the removal set is
         # whatever the detector reports NOW. An incomplete-union project reports no orphaned copy,
@@ -140,16 +138,12 @@ class RepoCleanupService:
 
         env = self._store.get(env_id)
         if env is None:  # the env raced away between the read above and here
-            raise ProblemException(
-                404, ProblemType.not_found, f"environment {env_id!r} not found"
-            )
+            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
         return env
 
     def _project_env_ids(self, env_id: str) -> list[str]:
         slug, _hash = naming.split_env_id(env_id)
-        return [
-            eid for eid in self._meta.list_env_ids() if naming.split_env_id(eid)[0] == slug
-        ]
+        return [eid for eid in self._meta.list_env_ids() if naming.split_env_id(eid)[0] == slug]
 
     @staticmethod
     def _is_addressable(location: str) -> bool:

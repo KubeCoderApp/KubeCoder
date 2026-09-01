@@ -136,9 +136,7 @@ def test_samba_capability_projects_from_config_block_presence(
     env_id = "e-samba"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
 
-    samba_config = ControllerConfig.model_validate(
-        {**SAMPLE_CONFIG, "samba": SAMBA_CONFIG_BLOCK}
-    )
+    samba_config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "samba": SAMBA_CONFIG_BLOCK})
     with_samba, cache, _wsc = _store(samba_config, settings, metadata_store)
     cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
 
@@ -243,13 +241,15 @@ def test_sshd_capability_projects_the_worker_state_and_this_controllers_redirect
     # the raw vscode:// deep link the route redirects to (D089, no-loop).
     raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
     running = _sshd_env(
-        settings, metadata_store, sshd_state="running", sshd_url=raw,
+        settings,
+        metadata_store,
+        sshd_state="running",
+        sshd_url=raw,
         sshd_certificate_not_after=datetime.now(UTC) + timedelta(hours=168),
     )
     assert running.capabilities.sshd.state is SshdState.running
     assert (
-        running.capabilities.sshd.url
-        == "https://kubecoder.home/environments/e-sshd-warn/ssh/open"
+        running.capabilities.sshd.url == "https://kubecoder.home/environments/e-sshd-warn/ssh/open"
     )
     assert running.capabilities.sshd.url != raw
 
@@ -320,14 +320,15 @@ def test_a_running_sshd_without_a_certificate_warns_only_where_one_was_asked_for
     assert _sshd_warnings(bare) == [store_module._SSHD_NO_CERT_TITLE]
 
     certified = _sshd_env(
-        settings, metadata_store, sshd_state="running", sshd_url=raw,
+        settings,
+        metadata_store,
+        sshd_state="running",
+        sshd_url=raw,
         sshd_certificate_not_after=datetime.now(UTC) + timedelta(hours=168),
     )
     assert _sshd_warnings(certified) == []
 
-    no_ca = _sshd_env(
-        settings, metadata_store, step_ca=False, sshd_state="running", sshd_url=raw
-    )
+    no_ca = _sshd_env(settings, metadata_store, step_ca=False, sshd_state="running", sshd_url=raw)
     assert _sshd_warnings(no_ca) == []
 
 
@@ -341,7 +342,10 @@ def test_a_host_certificate_running_out_carries_its_own_warning(
     # uncertified one, whose "Connections still work" is exactly what stops being true here.
     raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
     env = _sshd_env(
-        settings, metadata_store, sshd_state="running", sshd_url=raw,
+        settings,
+        metadata_store,
+        sshd_state="running",
+        sshd_url=raw,
         sshd_certificate_not_after=datetime.now(UTC) + remaining,
     )
     assert _sshd_warnings(env) == [store_module._SSHD_STALE_CERT_TITLE]
@@ -361,7 +365,10 @@ def test_a_certificate_with_more_than_a_day_left_is_quiet(
     raw = "vscode://vscode-remote/ssh-remote+ubuntu@e-sshd-warn.home/work/DA"
     for remaining in (timedelta(hours=25), timedelta(hours=47)):
         env = _sshd_env(
-            settings, metadata_store, sshd_state="running", sshd_url=raw,
+            settings,
+            metadata_store,
+            sshd_state="running",
+            sshd_url=raw,
             sshd_certificate_not_after=datetime.now(UTC) + remaining,
         )
         assert _sshd_warnings(env) == []
@@ -615,9 +622,7 @@ def test_clean_pod_names_no_restart_reason(
     store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
-        LivePod(
-            phase="Running", ready=True, restart_count=0, deployment_id=SAMPLE_DEPLOYMENT_ID
-        ),
+        LivePod(phase="Running", ready=True, restart_count=0, deployment_id=SAMPLE_DEPLOYMENT_ID),
     )
     env = store.get(env_id)
     assert env is not None and env.pod is not None
@@ -852,9 +857,7 @@ def test_setup_not_suppressed_by_status_when_entry_present(
     # present) but which STILL holds a cache entry projects the setup from the entry — there is
     # no _SETUP_SUPPRESSED_STATUSES gate any more. Absence is presence-driven only.
     env_id = "e-stopping-entry"
-    write_env(
-        metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST
-    )
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
     store, cache, wsc = _store(config, settings, metadata_store)
     seed_worker_status(wsc, env_id, setup=_SETUP_BLOB)
     cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
@@ -873,9 +876,7 @@ def test_updated_at_is_max_created_and_started_no_worker_term(
     env_id = "e-updated"
     created = datetime(2026, 6, 18, 9, 0, tzinfo=UTC)
     started = created + timedelta(hours=1)
-    write_env(
-        metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST, created_at=created
-    )
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST, created_at=created)
     store, cache, wsc = _store(config, settings, metadata_store)
     seed_worker_status(wsc, env_id, session_state="running")
     cache.set_pod(
@@ -1157,9 +1158,7 @@ def test_tunnel_url_present_only_when_cache_entry_has_raw_url(
 
 
 def _pulling_pod(image: str | None = "registry:5000/foo:latest") -> LivePod:
-    return LivePod(
-        phase="Pending", ready=False, waiting_reason="Pulling", waiting_image=image
-    )
+    return LivePod(phase="Pending", ready=False, waiting_reason="Pulling", waiting_image=image)
 
 
 def test_curated_status_reason_downloading(
@@ -1501,9 +1500,7 @@ def test_a_warning_only_env_does_not_derive_error(
     # warning must not flip the env into `error`.
     env_id = "e-warning-only"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    metadata_store.append_issue(
-        env_id, EnvIssue(severity=IssueSeverity.warning, title="degraded")
-    )
+    metadata_store.append_issue(env_id, EnvIssue(severity=IssueSeverity.warning, title="degraded"))
     store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(env_id, LivePod(phase="Running", ready=True))
 
@@ -1546,9 +1543,7 @@ def test_a_warning_beneath_an_error_does_not_displace_the_status_reason(
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     metadata_store.append_issue(
         env_id,
-        EnvIssue(
-            severity=IssueSeverity.error, title="bring-up failed", detail="the real failure"
-        ),
+        EnvIssue(severity=IssueSeverity.error, title="bring-up failed", detail="the real failure"),
     )
     metadata_store.append_issue(
         env_id,
@@ -1657,9 +1652,7 @@ def test_a_stored_warning_reaches_the_wire_as_a_warning(
         ),
     )
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(
-        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
-    )
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID))
 
     env = store.get(env_id)
     assert env.status == EnvStatus.running  # a warning does NOT make the env errored
@@ -1706,9 +1699,7 @@ def test_dead_weight_projects_a_warning_and_sets_cleanup_pending(
     write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
     _leave_shadowed_copy(metadata_store, env_id)
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(
-        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
-    )
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID))
 
     env = store.get(env_id)
     assert env.cleanup_pending is True
@@ -2122,9 +2113,7 @@ def test_a_pod_that_served_and_is_now_looping_down_explains_itself(
     assert errors[0].detail == store_module._CRASH_LOOP_DETAILS[live_module.CrashLoop.was_ready]
     assert "start the environment again" in errors[0].detail  # the remedy is named
     # NOT the never-Ready half's prose: "never becomes ready" is false of a pod that served.
-    assert (
-        errors[0].detail != store_module._CRASH_LOOP_DETAILS[live_module.CrashLoop.never_ready]
-    )
+    assert errors[0].detail != store_module._CRASH_LOOP_DETAILS[live_module.CrashLoop.never_ready]
     # Nothing about the diagnosis is stored — the watermark is the only durable half.
     assert metadata_store.read(env_id).issues == []
 
@@ -2283,9 +2272,7 @@ _INVALID_MANIFEST: dict[str, Any] = {"bogus": 1}
 
 
 def _manifest_warning(env: Any) -> EnvIssue | None:
-    return next(
-        (i for i in env.issues if i.title == store_module._BROKEN_MANIFEST_TITLE), None
-    )
+    return next((i for i in env.issues if i.title == store_module._BROKEN_MANIFEST_TITLE), None)
 
 
 def test_a_running_env_with_an_invalid_manifest_warns(
@@ -2629,9 +2616,7 @@ def test_a_recovery_env_projects_no_github_grant(
         {**SAMPLE_CONFIG, "defaultManifest": {"github": default_level.value}}
     )
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(
-        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
-    )
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID))
 
     env = store.get(env_id)
 
@@ -2673,9 +2658,7 @@ def test_a_recovery_env_reports_no_shadowed_dead_weight(
     _leave_shadowed_copy(metadata_store, env_id)
     metadata_store.set_mode(env_id, EnvMode.recovery, _REFUSAL)
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(
-        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
-    )
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID))
 
     env = store.get(env_id)
 

@@ -158,9 +158,7 @@ class SessionService:
     ) -> SessionLogResponse:
         return await self._proxy(
             env_id,
-            lambda pod_ip, token: self._worker.get_session_log(
-                pod_ip, token, name, head, tail
-            ),
+            lambda pod_ip, token: self._worker.get_session_log(pod_ip, token, name, head, tail),
         )
 
     async def interrupt(self, env_id: str, name: str) -> None:
@@ -172,9 +170,7 @@ class SessionService:
     async def status(self, env_id: str, name: str, wait_ms: int | None) -> StatusSnapshot:
         return await self._proxy(
             env_id,
-            lambda pod_ip, token: self._worker.get_session_status(
-                pod_ip, token, name, wait_ms
-            ),
+            lambda pod_ip, token: self._worker.get_session_status(pod_ip, token, name, wait_ms),
         )
 
     async def response(
@@ -207,9 +203,7 @@ class SessionService:
                 body = await upstream.aread()
             finally:
                 await cm.__aexit__(None, None, None)
-            raise self._worker_origin(
-                env_id, upstream.status_code, body.decode("utf-8", "replace")
-            )
+            raise self._worker_origin(env_id, upstream.status_code, body.decode("utf-8", "replace"))
         return self._passthrough(cm, upstream)
 
     # --- helpers -----------------------------------------------------------------------
@@ -248,13 +242,9 @@ class SessionService:
         the log."""
         env = self._store.get(env_id)
         if env is None:
-            raise ProblemException(
-                404, ProblemType.not_found, f"environment {env_id!r} not found"
-            )
+            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
         if env.status != EnvStatus.running:
-            raise ProblemException(
-                409, ProblemType.conflict, "environment is not running"
-            )
+            raise ProblemException(409, ProblemType.conflict, "environment is not running")
         pod = self._cache.get_pod(env_id)
         if pod is None or not pod.pod_ip:
             logger.debug("session op refused env=%s: no pod IP yet", env_id)

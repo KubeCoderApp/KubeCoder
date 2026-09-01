@@ -84,9 +84,7 @@ def _service(
     cache = cache or LiveCache()
     store = make_store(config, settings, meta, cache, WorkerStatusCache())
     k8s = K8sClient("kubecoder-prd", core, None)
-    return RenameService(
-        meta, store, cache, k8s, worker or FakeWorker(), reconcile=reconcile
-    )
+    return RenameService(meta, store, cache, k8s, worker or FakeWorker(), reconcile=reconcile)
 
 
 def _running(cache: LiveCache, env_id: str = ENV_ID, pod_ip: str = "10.0.0.5") -> None:

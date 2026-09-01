@@ -192,7 +192,6 @@ class ControllerClient:
             raise
         return Environment.model_validate(resp.json())
 
-
     async def cleanup_repo(self, env_id: str) -> Environment:
         """Remove **all** of the env's dead-weight repo copies (EP-01). The action is env-level and
         takes **no request body** — the controller re-detects the copies and deletes every one it

@@ -155,13 +155,18 @@ def test_env_not_running_becomes_tool_error() -> None:  # ① 409 → MCP tool e
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             409,
-            json={"type": "env-not-running", "title": "Environment not running", "status": 409,
-                  "detail": "e-1 is stopped"},
+            json={
+                "type": "env-not-running",
+                "title": "Environment not running",
+                "status": 409,
+                "detail": "e-1 is stopped",
+            },
             headers={"content-type": "application/problem+json"},
         )
 
-    context = make_context(lambda request: httpx.Response(200, json=env_json()),
-                           project_handler=handler)
+    context = make_context(
+        lambda request: httpx.Response(200, json=env_json()), project_handler=handler
+    )
 
     result = call_tool(context, "build_project", {"env": "e-1"})
 

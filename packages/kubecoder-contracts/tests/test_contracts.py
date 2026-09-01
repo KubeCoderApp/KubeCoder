@@ -778,9 +778,7 @@ def test_manifest_tool_minimal_entry_parses() -> None:
     assert tool.working_dir is None
 
 
-@pytest.mark.parametrize(
-    "key,value", [("command", ["cat"]), ("args", ["-l"]), ("tty", True)]
-)
+@pytest.mark.parametrize("key,value", [("command", ["cat"]), ("args", ["-l"]), ("tty", True)])
 def test_manifest_tool_rejects_the_retired_keep_alive_keys(key: str, value: object) -> None:
     # Slice 125: the container command is the controller's (the exec daemon), so an author who
     # still declares a keep-alive gets a manifest validation error — never a silently ignored key.
@@ -845,9 +843,7 @@ def test_manifest_tool_rejects_blank_memory_limit() -> None:
 
 def test_manifest_tool_missing_memory_names_tool_through_manifest() -> None:
     # CN-04/C2: validated as part of a full Manifest, the per-tool name survives in the error.
-    raw = {
-        "tools": [{"name": "esp-idf", "image": "esp-idf:5.2", "resources": {"requests": {}}}]
-    }
+    raw = {"tools": [{"name": "esp-idf", "image": "esp-idf:5.2", "resources": {"requests": {}}}]}
     with pytest.raises(ValidationError) as exc:
         Manifest.model_validate(raw)
     assert "esp-idf" in str(exc.value)
@@ -1162,9 +1158,7 @@ def test_manifest_service_selector_rejects_instructions_key() -> None:
     with pytest.raises(ValidationError):
         ServiceSelector.model_validate({"use": "postgres", "instructions": "nope"})
     with pytest.raises(ValidationError):
-        Manifest.model_validate(
-            {"services": [{"use": "postgres", "instructions": "nope"}]}
-        )
+        Manifest.model_validate({"services": [{"use": "postgres", "instructions": "nope"}]})
 
 
 def test_manifest_toolchain_selector_rejects_instructions_key() -> None:
@@ -1222,9 +1216,7 @@ def test_manifest_toolchain_selector_dict_parses_as_selector() -> None:
 def test_manifest_inline_dict_parses_as_tool() -> None:
     # Task 1/Task 3: discrimination is decisive — an inline {name, image, resources} dict parses
     # as a ManifestTool, never as a ToolchainSelector.
-    raw = {
-        "tools": [{"name": "esp-idf", "image": "a", "resources": {"limits": {"memory": "1Gi"}}}]
-    }
+    raw = {"tools": [{"name": "esp-idf", "image": "a", "resources": {"limits": {"memory": "1Gi"}}}]}
     manifest = Manifest.model_validate(raw)
     assert isinstance(manifest.tools[0], ManifestTool)
     assert not isinstance(manifest.tools[0], ToolchainSelector)
@@ -1985,9 +1977,7 @@ def test_instruction_section_requires_both_fields(missing: dict[str, str]) -> No
 def test_instruction_section_rejects_unknown_key() -> None:
     # SC-07: extra="forbid" — an unknown key on the entry is rejected.
     with pytest.raises(ValidationError):
-        InstructionSection.model_validate(
-            {"name": "postgres", "instructions": "x", "nope": 1}
-        )
+        InstructionSection.model_validate({"name": "postgres", "instructions": "x", "nope": 1})
 
 
 def test_worker_env_config_instruction_sections_round_trip() -> None:
@@ -2305,7 +2295,6 @@ def test_environment_setup_absent_by_default() -> None:
     assert env.setup is None
     assert wire["setup"] is None
     assert Environment.model_validate(wire) == env
-
 
 
 def _sample_runtime_state() -> RuntimeState:
@@ -3925,9 +3914,7 @@ def test_project_autopatch_cycle_validates_and_round_trips() -> None:
     assert Autopatch.model_validate({"cycle": "12w"}).cycle == "12w"
 
 
-@pytest.mark.parametrize(
-    "bad_cycle", ["", "  ", "2x", "w", "0w", "2 w", "2weeks", "-2w", "2.5w"]
-)
+@pytest.mark.parametrize("bad_cycle", ["", "  ", "2x", "w", "0w", "2 w", "2weeks", "-2w", "2.5w"])
 def test_project_autopatch_rejects_malformed_cycle(bad_cycle: str) -> None:
     # PM-04: a malformed/empty cadence raises at parse, naming the offending value.
     with pytest.raises(ValidationError) as exc:

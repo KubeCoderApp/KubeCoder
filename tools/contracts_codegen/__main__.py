@@ -173,11 +173,13 @@ TS_ROOT_MODELS: tuple[type[BaseModel], ...] = (
 # fixtures use the non-trivial slugs (`in-progress`, `login_required`, a ProblemType kebab
 # slug, a GithubLevel slug) so enum-identifier synthesis is proven on the wire.
 _DT = "2026-06-19T12:34:56Z"
+# fmt: off
 _HOST_KEY_PEM = (
     "-----BEGIN OPENSSH PRIVATE KEY-----\n"
     "b3BlbnNzaC1rZXktdjEA\n"
     "-----END OPENSSH PRIVATE KEY-----\n"
 )
+# fmt: on
 
 FIXTURE_MODELS: dict[str, BaseModel] = {
     "ReadyStep": ReadyStep(

@@ -138,9 +138,7 @@ def test_ensure_env_idempotent_preserves_checkout(tmp_path: Path) -> None:
     assert marker.is_dir()
 
 
-def test_ensure_env_idempotent_preserves_overlays_and_sidecars(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_ensure_env_idempotent_preserves_overlays_and_sidecars(tmp_path: Path, monkeypatch) -> None:
     # TS-04-02 (CT-07): a re-bring-up (restart) re-creates only the missing dirs and explicitly
     # does NOT re-chown an already-present home/<dir> or sidecars/<subfolder> — preserving the
     # 'chown only freshly-created' invariant a sidecar that re-owned its data dir relies on.

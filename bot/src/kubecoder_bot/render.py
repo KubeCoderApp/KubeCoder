@@ -1131,13 +1131,8 @@ def stop_confirm(env_id: str, label: str) -> RenderedMessage:
     """Confirm a stop before tearing the env's pod down. Stop is graceful — it removes the pod
     but keeps the env, which can be started again — so the copy names that consequence. The cancel
     routes back to the env detail (``cb(CB_ENV, env_id)``), mirroring the other confirm dialogs."""
-    text = (
-        f"Stop <b>{esc(label)}</b>?\n"
-        "This tears the pod down; the env can be started again."
-    )
-    buttons = [
-        [button("Yes, stop", cb(CB_STOP_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]
-    ]
+    text = f"Stop <b>{esc(label)}</b>?\nThis tears the pod down; the env can be started again."
+    buttons = [[button("Yes, stop", cb(CB_STOP_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]]
     return RenderedMessage(text, buttons)
 
 
@@ -1152,9 +1147,7 @@ def kill_confirm(env_id: str, label: str) -> RenderedMessage:
         f"Kill <b>{esc(label)}</b>?\n"
         "This force-removes the pod to recover a stuck env; the env can be started again."
     )
-    buttons = [
-        [button("Yes, kill", cb(CB_KILL_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]
-    ]
+    buttons = [[button("Yes, kill", cb(CB_KILL_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]]
     return RenderedMessage(text, buttons)
 
 
@@ -1340,7 +1333,7 @@ def tunnel_login_message(status: TunnelStatus) -> RenderedMessage:
     tunnel" again. Operator-facing data is HTML-escaped."""
     text = (
         "<b>Device login required</b> (one-time, shared across all envs)\n"
-        f"Open <a href=\"{esc(status.verification_uri)}\">{esc(status.verification_uri)}</a>\n"
+        f'Open <a href="{esc(status.verification_uri)}">{esc(status.verification_uri)}</a>\n'
         f"Enter code: <code>{esc(status.user_code)}</code>"
     )
     if status.expires_at:

@@ -13,19 +13,34 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 GATES = [
     ("ruff", ["uv", "run", "ruff", "check", "."], REPO_ROOT),
-    ("pytest (workspace)",
-     ["uv", "run", "--all-packages", "pytest"], REPO_ROOT),
-    ("mkdocs --strict",
-     ["uv", "run", "--all-packages", "--group", "manual",
-      "mkdocs", "build", "--strict", "-f", "manual/mkdocs.yml"], REPO_ROOT),
-    ("worker", [sys.executable, str(REPO_ROOT / "worker/tools/run_tests.py")],
-     REPO_ROOT),
-    ("vscode-extension",
-     [sys.executable, str(REPO_ROOT / "vscode-extension/tools/run_tests.py")],
-     REPO_ROOT),
-    ("vscode-desktop",
-     [sys.executable, str(REPO_ROOT / "vscode-desktop/tools/run_tests.py")],
-     REPO_ROOT),
+    ("pytest (workspace)", ["uv", "run", "--all-packages", "pytest"], REPO_ROOT),
+    (
+        "mkdocs --strict",
+        [
+            "uv",
+            "run",
+            "--all-packages",
+            "--group",
+            "manual",
+            "mkdocs",
+            "build",
+            "--strict",
+            "-f",
+            "manual/mkdocs.yml",
+        ],
+        REPO_ROOT,
+    ),
+    ("worker", [sys.executable, str(REPO_ROOT / "worker/tools/run_tests.py")], REPO_ROOT),
+    (
+        "vscode-extension",
+        [sys.executable, str(REPO_ROOT / "vscode-extension/tools/run_tests.py")],
+        REPO_ROOT,
+    ),
+    (
+        "vscode-desktop",
+        [sys.executable, str(REPO_ROOT / "vscode-desktop/tools/run_tests.py")],
+        REPO_ROOT,
+    ),
 ]
 
 

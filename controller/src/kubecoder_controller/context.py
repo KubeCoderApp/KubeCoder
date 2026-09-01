@@ -152,16 +152,12 @@ def build_context(
     # projection derives its dead-weight warning and `cleanup_pending` from a fresh detection, and
     # reused by the cleanup service (fail-safe union).
     detector = DeadWeightDetector(metadata_store, storage)
-    store = EnvironmentStore(
-        config, settings, metadata_store, cache, worker_status_cache, detector
-    )
+    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache, detector)
 
     http_client = httpx.AsyncClient(
         base_url=config.github.api_base_url, timeout=GITHUB_TIMEOUT_SECONDS
     )
-    repo_service = RepoService(
-        GithubRepoFetcher(config, settings, http_client), metadata_store
-    )
+    repo_service = RepoService(GithubRepoFetcher(config, settings, http_client), metadata_store)
     capacity = CapacityService(config, settings, store, k8s)
 
     # 164 — surface ①'s pushed env state, fed from the reconciler (the one change-detection point)
@@ -236,9 +232,7 @@ def build_context(
     # long read timeout (PROJECT_COMMAND_TIMEOUT) outlives a minutes-long build/test/setup — the
     # shared 15 s worker client would abort a still-running command as a spurious 502.
     project_worker_http_client = httpx.AsyncClient(timeout=PROJECT_COMMAND_TIMEOUT)
-    project_service = ProjectService(
-        store, cache, k8s, WorkerClient(project_worker_http_client)
-    )
+    project_service = ProjectService(store, cache, k8s, WorkerClient(project_worker_http_client))
     # 052 — the display-name rename flow: validate+persist off-thread, best-effort live push async.
     rename_service = RenameService(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile

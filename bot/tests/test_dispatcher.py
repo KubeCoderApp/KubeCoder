@@ -1142,8 +1142,9 @@ def test_open_sessions_lists(controller) -> None:  # TD-01 / CT-14
             "e-1",
             [
                 make_session("claude", title="Port the resume algorithm"),
-                make_session("claude-2", title="Rework the Sessions UX",
-                             state=SessionState.stopped),
+                make_session(
+                    "claude-2", title="Rework the Sessions UX", state=SessionState.stopped
+                ),
             ],
         )
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
@@ -2171,9 +2172,7 @@ _TRANSIENT_STATES = [
 
 
 @pytest.mark.parametrize(("status", "word"), _TRANSIENT_STATES)
-def test_transient_frame_edits_tracked_message_in_place(
-    controller, status, word
-) -> None:  # BT-01
+def test_transient_frame_edits_tracked_message_in_place(controller, status, word) -> None:  # BT-01
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 55)
         await d.state_frame(make_env("e-1", status=status))
@@ -2187,9 +2186,7 @@ def test_transient_frame_edits_tracked_message_in_place(
 
 
 @pytest.mark.parametrize(("status", "word"), _TRANSIENT_STATES)
-def test_transient_frame_for_untracked_env_broadcasts(
-    controller, status, word
-) -> None:  # BT-01
+def test_transient_frame_for_untracked_env_broadcasts(controller, status, word) -> None:  # BT-01
     settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, 7000}))
 
     async def body(d) -> None:
@@ -2376,7 +2373,6 @@ def test_a_redelivered_state_frame_renders_the_same_card(controller) -> None:
         assert edits[0]["text"] == edits[1]["text"]  # the redelivery changed nothing
         assert d.rec.of("sendMessage") == []  # and announced nothing
 
-
     drive(controller, body)
 
 
@@ -2539,9 +2535,7 @@ def test_operator_render_and_event_refresh_cannot_interleave(controller) -> None
 
         def spawn_event(call: tuple) -> None:
             if call[0] == "list_environments" and not spawned:
-                spawned.append(
-                    asyncio.create_task(d.gone_frame("e-b"))
-                )
+                spawned.append(asyncio.create_task(d.gone_frame("e-b")))
 
         d.controller.on_call = spawn_event
         await d.tap(cb(render.CB_MENU, "ls"), message_id=55)  # « Back re-renders the list in place
@@ -2565,9 +2559,7 @@ def test_event_during_the_render_that_claims_the_list_still_refreshes_it(control
         def spawn_event(call: tuple) -> None:
             if call[0] == "list_environments" and not spawned:
                 spawned.append(
-                    asyncio.create_task(
-                        d.state_frame(make_env("e-1", status=EnvStatus.stopped))
-                    )
+                    asyncio.create_task(d.state_frame(make_env("e-1", status=EnvStatus.stopped)))
                 )
 
         d.controller.on_call = spawn_event
@@ -2925,9 +2917,7 @@ def test_headlamp_link_rendered_from_snapshot_through_show_env_handler(controlle
 def test_headlamp_link_rendered_from_snapshot_through_events(controller) -> None:  # TS-07-02
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 70)
-        await d.state_frame(
-            failed_setup_env("e-1", status=EnvStatus.error, logs_url=_LOGS_URL)
-        )
+        await d.state_frame(failed_setup_env("e-1", status=EnvStatus.error, logs_url=_LOGS_URL))
         edit = d.rec.of("editMessageText")[-1]
         assert f'<a href="{_LOGS_URL}">Open in Headlamp</a>' in edit["text"]
 
@@ -3623,7 +3613,8 @@ def test_first_build_reaching_ready_gets_the_cleanup_notice(controller) -> None:
         )
         await d.state_frame(env)
         notices = [
-            p for p in d.rec.of("sendMessage")
+            p
+            for p in d.rec.of("sendMessage")
             if cb(render.CB_CLEANUP, "e-1") in str(p.get("reply_markup", ""))
         ]
         assert len(notices) == 1
@@ -3770,8 +3761,13 @@ def test_the_bespoke_deadweight_tree_is_gone() -> None:  # CT-16
     # runtime, but a leftover *comment* or dead helper would sail past an attribute check.
     for name in ("deadweight_notification", "deadweight_confirm", "deadweight_gone"):
         assert not hasattr(render, name)
-    for name in ("_DEADWEIGHT_STASH", "_deadweight_ref", "_deadweight_confirm",
-                 "_deadweight_cleanup", "_deadweight_back"):
+    for name in (
+        "_DEADWEIGHT_STASH",
+        "_deadweight_ref",
+        "_deadweight_confirm",
+        "_deadweight_cleanup",
+        "_deadweight_back",
+    ):
         assert not hasattr(handlers, name)
     assert "DEADWEIGHT" not in inspect.getsource(handlers)
     assert "DEADWEIGHT" not in inspect.getsource(render)
@@ -3916,9 +3912,7 @@ def test_sessions_shrunk_list_index_degrades_within_env(controller) -> None:  # 
     # recovering or acting on the wrong item.
     async def body(d) -> None:
         tok = render.envtok("e-1")
-        await d.sessions_frame(
-            "e-1", [make_session("a"), make_session("b"), make_session("c")]
-        )
+        await d.sessions_frame("e-1", [make_session("a"), make_session("b"), make_session("c")])
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render + stash 3 sessions
         await d.sessions_frame("e-1", [make_session("a")])  # the set shrank → re-stash [a] only
         await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "2"), message_id=80)  # stale row-2 tap

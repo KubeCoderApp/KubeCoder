@@ -267,9 +267,7 @@ def test_watchdog_exits_on_stale_thread() -> None:
     clock = FakeClock()
     codes: list[int] = []
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
-    loop = WatchLoop(
-        K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append
-    )
+    loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append)
     with parked_watch(loop):
         loop.start()
         clock.advance(STALENESS_DEADLINE_SECONDS + 1)
@@ -299,9 +297,7 @@ def test_watchdog_does_not_exit_on_fresh_thread() -> None:
     clock = FakeClock()
     codes: list[int] = []
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
-    loop = WatchLoop(
-        K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append
-    )
+    loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append)
     with parked_watch(loop):
         loop.start()
         loop._check_watchdog()
@@ -313,9 +309,7 @@ def test_watchdog_does_not_exit_during_shutdown() -> None:
     clock = FakeClock()
     codes: list[int] = []
     core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
-    loop = WatchLoop(
-        K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append
-    )
+    loop = WatchLoop(K8sClient("ns", core, None), LiveCache(), clock=clock, exit_fn=codes.append)
     with parked_watch(loop):
         loop.start()
         loop.stop()  # _stop set → graceful shutdown, not a wedge

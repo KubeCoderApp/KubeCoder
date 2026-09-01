@@ -159,9 +159,7 @@ def test_clean_pod_carries_no_reason() -> None:
 def test_error_reason_is_involuntary_even_without_exit_code() -> None:
     # A present, non-Completed reason is involuntary even when no exit_code is reported.
     pod = _pod(
-        container_statuses=[
-            {"restart_count": 2, "last_state": {"terminated": {"reason": "Error"}}}
-        ]
+        container_statuses=[{"restart_count": 2, "last_state": {"terminated": {"reason": "Error"}}}]
     )
     live = live_pod_from_obj(pod)
     assert live.restart_reason == "Error"
@@ -476,9 +474,7 @@ def test_clean_completed_terminated_is_not_a_death_cause() -> None:
     pod = _pod(
         phase="Failed",
         ready=False,
-        container_statuses=[
-            {"state": {"terminated": {"reason": "Completed", "exit_code": 0}}}
-        ],
+        container_statuses=[{"state": {"terminated": {"reason": "Completed", "exit_code": 0}}}],
     )
     live = live_pod_from_obj(pod)
     assert live.death_reason is None
@@ -554,9 +550,7 @@ def test_unschedulable_pod_carries_unschedulable_signal() -> None:
     pod = _pod(
         phase="Pending",
         ready=False,
-        extra_conditions=[
-            {"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}
-        ],
+        extra_conditions=[{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}],
     )
     assert live_pod_from_obj(pod).unschedulable is True
 
@@ -565,9 +559,7 @@ def test_scheduled_pod_is_not_unschedulable() -> None:
     # No PodScheduled condition at all (a normally-scheduling pod) → falsy.
     assert live_pod_from_obj(_pod()).unschedulable is False
     # An already-scheduled pod (PodScheduled=True) → falsy.
-    scheduled = _pod(
-        extra_conditions=[{"type": "PodScheduled", "status": "True", "reason": ""}]
-    )
+    scheduled = _pod(extra_conditions=[{"type": "PodScheduled", "status": "True", "reason": ""}])
     assert live_pod_from_obj(scheduled).unschedulable is False
 
 
@@ -577,9 +569,7 @@ def test_pod_scheduled_false_with_other_reason_is_not_unschedulable() -> None:
     gated = _pod(
         phase="Pending",
         ready=False,
-        extra_conditions=[
-            {"type": "PodScheduled", "status": "False", "reason": "SchedulingGated"}
-        ],
+        extra_conditions=[{"type": "PodScheduled", "status": "False", "reason": "SchedulingGated"}],
     )
     assert live_pod_from_obj(gated).unschedulable is False
 
@@ -634,9 +624,7 @@ def test_unschedulable_lift_does_not_disturb_other_fields() -> None:
     pod = _pod(
         phase="Pending",
         ready=False,
-        extra_conditions=[
-            {"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}
-        ],
+        extra_conditions=[{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}],
     )
     live = live_pod_from_obj(pod)
     assert live.unschedulable is True

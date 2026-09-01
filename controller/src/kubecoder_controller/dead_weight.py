@@ -143,9 +143,7 @@ class DeadWeightDetector:
         # created before that guard shipped) reaches here past no admission seam at all.
         work_root = self._storage.work_dir(env_id)
         manifest = (
-            load_manifest_or_none(work_root, meta.repo)
-            if meta.mode is EnvMode.normal
-            else None
+            load_manifest_or_none(work_root, meta.repo) if meta.mode is EnvMode.normal else None
         )
         if manifest is not None:
             for extra in manifest.repos:

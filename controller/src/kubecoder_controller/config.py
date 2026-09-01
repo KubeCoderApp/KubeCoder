@@ -897,9 +897,7 @@ def load_config(
     except ValidationError as exc:
         raise ConfigError(f"controller config at {config_path} is invalid:\n{exc}") from exc
     if config.default_profile not in config.profiles:
-        raise ConfigError(
-            f"defaultProfile {config.default_profile!r} is not defined in profiles"
-        )
+        raise ConfigError(f"defaultProfile {config.default_profile!r} is not defined in profiles")
     assert_memory_limits(config)
     assert_profile_env_names(config)
     assert_service_secret_env_names(config)
