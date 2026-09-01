@@ -4,7 +4,7 @@ import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { settle, startHarness, waitFor } from './support/harness';
-import type { FakeAnswer, FakeRoute, Harness } from './support/harness';
+import type { FakeAnswer, FakeRoute, Harness, HarnessOptions } from './support/harness';
 import { decorationFor, markdownTooltip, publishedContext } from './support/fake-vscode';
 import type { FakeTreeItem, FakeUri, RecordedQuickPick } from './support/fake-vscode';
 import {
@@ -274,6 +274,9 @@ test('clearing the credential returns the panel to its first-run state', async (
 
     assert.deepStrictEqual([...harness.host.secrets.keys()], []);
     assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
+    // The move to first run IS the report here, so nothing pops up over it. The words belong to
+    // the window whose read failed, which never said what it held.
+    assert.deepStrictEqual(harness.host.messages, []);
   } finally {
     await harness.close();
   }
@@ -524,6 +527,30 @@ test('an approved enrollment stores the credential and brings the panel up live'
     // needs, and the controller may have normalised what they typed.
     assert.strictEqual(harness.host.messages.length, 1);
     assert.ok(harness.host.messages[0].message.includes('macbook'), harness.host.messages[0].message);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The other end of that same approval: a keychain that refuses the write. A minted credential is
+// displayable once, so what the write did not take is gone — and an announcement over it would
+// leave the operator holding a machine told it is enrolled, with nothing stored and the flow the
+// only way back.
+test('an approved enrollment the keychain refuses to store announces nothing', async () => {
+  const harness = await startHarness({
+    inputBoxAnswers: ['macbook'],
+    secretErrors: { store: 'the keychain is locked' },
+    routes: { [PARK_ROUTE]: TICKET, [POLL_ROUTE]: enrollmentPoll('approved', CREDENTIAL) },
+  });
+  try {
+    await harness.invoke(ENROLL_MACHINE_COMMAND_ID);
+
+    assert.deepStrictEqual(harness.host.messages, []);
+    // What the press is answered with instead is the store's own report, naming the cause.
+    assert.strictEqual(harness.host.errors.length, 1);
+    assert.match(harness.host.errors[0], /the keychain is locked/);
+    assert.deepStrictEqual([...harness.host.secrets.keys()], []);
+    assert.strictEqual(publishedContext(harness.host, CREDENTIAL_STATE_CONTEXT_KEY), 'none');
   } finally {
     await harness.close();
   }
@@ -1605,11 +1632,12 @@ test('capacity is read when the panel becomes visible, and not before', async ()
 // A window holding a credential, on a running fleet, with the capacity panel open: the read that
 // opening it causes has landed and the tick behind it is scheduled, so what each test below drives
 // from here is the cadence and nothing else.
-async function capacityHarness(): Promise<Harness> {
+async function capacityHarness(options: HarnessOptions = {}): Promise<Harness> {
   const harness = await startHarness({
     secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
     controller: { status: 200, body: RUNNING },
     routes: { '/capacity': { status: 200, body: CAPACITY } },
+    ...options,
   });
   await rowsSettle(harness, 1);
   harness.host.treeViews[1].setVisible(true);
@@ -1625,12 +1653,18 @@ async function capacityHarness(): Promise<Harness> {
 test('a visible panel is re-read when the fleet moves, no sooner than the gap', async () => {
   const harness = await capacityHarness();
   try {
-    // Inside the gap, so this frame's read waits it out rather than going with the frame.
+    // Inside the gap, so this frame's read waits it out rather than going with the frame. What
+    // witnesses that is the TIMER: a read the panel held back is one due when the gap is, and a
+    // read that went holds none while it is in flight — so the suppression is read off the panel
+    // rather than off a request count that a loopback still in flight has yet to move.
     harness.controller.stream.push('state', snapshot('env-b', { name: 'bravo' }));
     await rowsSettle(harness, 2);
+    assert.strictEqual(harness.clock.nextDueIn(), CAPACITY_MIN_READ_GAP_MS);
     assert.strictEqual(asked(harness, '/capacity'), 1);
 
     await harness.clock.advance(CAPACITY_MIN_READ_GAP_MS - 1);
+    // A millisecond short of the gap: the read is still the timer's to fire.
+    assert.strictEqual(harness.clock.nextDueIn(), 1);
     assert.strictEqual(asked(harness, '/capacity'), 1);
     await harness.clock.advance(1);
     await waitFor(() => asked(harness, '/capacity') === 2, 'capacity to be re-read');
@@ -1644,6 +1678,8 @@ test('a visible panel is re-read when the fleet moves, no sooner than the gap', 
     // and not when the gap it would have waited out has passed.
     await waitFor(() => harness.clock.pending() === 1, 'the tick to be scheduled');
     await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
+    // The timer the panel holds is still the tick it was holding: the frame scheduled no read.
+    assert.strictEqual(harness.clock.nextDueIn(), CAPACITY_TICK_MS);
     await harness.clock.advance(CAPACITY_MIN_READ_GAP_MS * 2);
     assert.strictEqual(asked(harness, '/capacity'), 3);
   } finally {
@@ -1701,6 +1737,26 @@ test('the panel becoming visible is read at once, gap or no gap', async () => {
     await waitFor(() => asked(harness, '/capacity') === 2, 'the reopened panel to be read');
 
     // Not one millisecond passed between the two reads, so nothing but the visibility released it.
+    assert.strictEqual(harness.clock.now(), 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The other move the gap does not govern: a credential landing. The panel it takes live holds
+// nothing until a read fills it, so pacing that read would leave the figures blank for whatever
+// is left of the gap since the last one, behind a press the operator has just made.
+test('a credential landing is read at once, gap or no gap', async () => {
+  const harness = await capacityHarness({ inputBoxAnswers: [CREDENTIAL] });
+  try {
+    await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+    assert.deepStrictEqual(await capacityItems(harness), []);
+
+    await harness.invoke(ENTER_CREDENTIAL_COMMAND_ID);
+    await waitFor(() => asked(harness, '/capacity') === 2, 'the credential landing to be read');
+
+    // Not one millisecond passed since the read the panel opened with, so nothing but the
+    // credential released this one.
     assert.strictEqual(harness.clock.now(), 0);
   } finally {
     await harness.close();

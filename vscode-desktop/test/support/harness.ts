@@ -178,6 +178,11 @@ export interface HarnessClock {
   now(): number;
   // Timers the extension is holding right now.
   pending(): number;
+  // How long until the soonest timer comes due, Infinity where none is held. What a PACED read is
+  // witnessed by: one the panel held back is a timer due when its gap is, where one that went is a
+  // request crossing the loopback and leaves no timer behind while it is in flight — so this
+  // answers now what a request count only answers once the request has landed.
+  nextDueIn(): number;
   // Moves the clock on, firing each timer that comes due AT the time it comes due — so a callback
   // that schedules another timer sees the clock the real one would have seen. Yields after each,
   // which is what lets the read a fired timer started reach the controller.
@@ -209,6 +214,13 @@ function createClock(): { module: unknown; handle: HarnessClock } {
   const handle: HarnessClock = {
     now: (): number => current,
     pending: (): number => timers.size,
+    nextDueIn(): number {
+      let soonest = Infinity;
+      for (const timer of timers.values()) {
+        soonest = Math.min(soonest, timer.at - current);
+      }
+      return soonest;
+    },
     async advance(deltaMs: number): Promise<void> {
       const target = current + deltaMs;
       for (;;) {
