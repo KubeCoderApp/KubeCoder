@@ -285,8 +285,10 @@ function sessionItem(child: SessionRow, attachable: boolean): vscode.TreeItem {
 //     operator just opened shows the fleet as it stands rather than a gap-delayed answer;
 //   * while it is visible the figures are re-read every CAPACITY_TICK_MS, because the node-wide
 //     memory sample moves with nothing on the stream to announce it;
-//   * a fleet that moved is figures that moved and reads at once too — but no two reads start
-//     closer together than CAPACITY_MIN_READ_GAP_MS, which is what bounds a provisioning burst.
+//   * a fleet that moved is figures that moved and reads at once too — but no fleet-change read
+//     starts within CAPACITY_MIN_READ_GAP_MS of the last one, which is what bounds a provisioning
+//     burst. That floor is under fleet-change reads alone: the two moves above are the operator's
+//     own and read at once whatever the gap says.
 //
 // A burst of frames arriving under a read in flight collapses into one further read: the figures
 // are marked stale and one more read goes when that gap has passed, rather than the instant the

@@ -37,8 +37,10 @@ export interface CapacityRow {
 export const CAPACITY_TICK_MS = 5 * 60 * 1000;
 
 // The floor under a fleet-change read. A move of the fleet is figures that moved and still reads
-// at once, but a provisioning burst is many frames within seconds — so no two reads start closer
-// together than this, the further read a coalesced burst issues included.
+// at once, but a provisioning burst is many frames within seconds — so no fleet-change read starts
+// within this of the last read, the further read a coalesced burst issues included. Nothing else
+// is floored: a panel becoming visible and a credential landing are the operator's own moves and
+// read at once whatever the gap says.
 export const CAPACITY_MIN_READ_GAP_MS = 10 * 1000;
 
 // k8s memory quantities arrive in mixed units — every memory figure on the contract is a free-form

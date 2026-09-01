@@ -370,10 +370,11 @@ test('the environment view title carries the create action and nothing else', ()
   assert.strictEqual(create && create.icon, '$(add)');
 });
 
-// A verb that cannot work is not offered: creating needs a credential the controller has not
-// refused, and clearing needs one that MAY be held — every state but the one that knows nothing
-// is stored, the window whose read failed included. Both read the same key the welcome contents
-// are gated on.
+// A verb that cannot work is not offered: creating needs a credential this window knows is held
+// and unrefused — `ready` alone, so the window whose read failed is out too, nothing having
+// refused anything there — while clearing needs one that MAY be held, which is every state but
+// the one that knows nothing is stored, the window whose read failed included. Both read the same
+// key the welcome contents are gated on.
 test('the palette offers each verb only where it can work', () => {
   assert.deepStrictEqual(manifest.contributes.menus.commandPalette, [
     {
