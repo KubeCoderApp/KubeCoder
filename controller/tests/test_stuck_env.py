@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from kubecoder_contracts import EnvIssue, EnvStatus, IssueSeverity
+from kubecoder_controller import naming
 from kubecoder_controller.change_reconciler import ChangeReconciler
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import (
@@ -680,15 +681,27 @@ class _ListAndWatch:
 
     ``delivered`` is released once per kind, and only once the burst has been *processed*: the
     generator is resumed only after ``on_event`` — and with it the whole composed hook — has
-    returned for the object before it."""
+    returned for the object before it.
 
-    def __init__(self, stop: threading.Event, delivered: threading.Semaphore) -> None:
+    ``release``, when given, holds the burst until the test sets it — the seam that puts the
+    re-delivery at a chosen point in the lifespan instead of wherever the thread happens to land."""
+
+    def __init__(
+        self,
+        stop: threading.Event,
+        delivered: threading.Semaphore,
+        *,
+        release: threading.Event | None = None,
+    ) -> None:
         self._stop = stop
         self._delivered = delivered
+        self._release = release
 
     def stream(
         self, list_fn: Callable[..., Any], namespace: str, **kwargs: Any
     ) -> Iterator[dict[str, Any]]:
+        if self._release is not None:
+            assert self._release.wait(timeout=5.0), "the boot burst was never released"
         for obj in list_fn(namespace, label_selector=kwargs.get("label_selector")).items:
             yield {"type": "ADDED", "object": obj}
         self._delivered.release()
@@ -760,6 +773,94 @@ def test_the_boot_burst_does_not_beat_the_bring_back_to_the_verdict(
             assert clock.bursts == 2  # the pass really did run after the burst, not beside it
             assert "env-rolled" in core.pods_named  # it is running again, with no operator action
             assert metadata_store.read("env-rolled").issues == []  # and no error on its card
+            assert context.store.get("env-rolled").status != EnvStatus.error
+
+
+def test_the_lifespan_closes_the_boot_window_so_a_later_departure_records(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The suppression is a WINDOW because the lifespan closes it (app.py), and nothing else ever
+    # does. A boot that skipped that call would leave the detector mute for the life of the
+    # process: a departed env keeps its marker and stays error-free — ``_is_stuck``'s own predicate
+    # — so this pass would silently START IT AGAIN a tick later, the shape ``_bring_back``
+    # delegates to the live detector instead (D154). So: the wired lifespan as the process runs
+    # it, then a real eviction the watch delivers afterwards.
+    from fastapi.testclient import TestClient
+
+    from kubecoder_controller.app import create_app
+
+    write_env(metadata_store, "env-live", REPO, op=EnvOp.start,
+              manifest={"cwd": "DesignAssistant"}, op_set_at=BASE)
+    core = FakeCoreV1()
+    # Healthy and this deployment's (slice 083), so the boot pass only backfills the marker on it.
+    pod = seed_pod(core, "env-live", deployment_id=SAMPLE_DEPLOYMENT_ID)
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, stuck_env_clock=FakeClock(), booting=True
+    )
+
+    with parked_watch(context.watch), TestClient(create_app(context)):
+        assert metadata_store.read("env-live").pod_alive_at is not None  # the boot backfill
+
+        core.delete_namespaced_pod(naming.pod_name("env-live"), context.k8s.namespace)
+        context.watch.on_event("pods", {"type": "DELETED", "object": pod})
+
+        meta = metadata_store.read("env-live")
+        assert meta.has_error
+        assert meta.latest_error == departure_error(meta.latest_error.time)
+
+
+class _MidPassClock(FakeClock):
+    """The pass's clock, doubling as the seam that lands the boot burst INSIDE the pass:
+    ``run_pass`` takes ``now`` once, before it walks any env, so releasing the burst here and not
+    answering until both kinds have been processed through the hook places the whole re-delivery
+    after the pass has started and before it judges anything."""
+
+    def __init__(self, release: threading.Event, delivered: threading.Semaphore) -> None:
+        super().__init__()
+        self._release = release
+        self._delivered = delivered
+        self.bursts = 0
+
+    def __call__(self) -> datetime:
+        if self.bursts == 0:
+            self._release.set()
+            while self.bursts < 2:
+                assert self._delivered.acquire(timeout=5.0), "the boot burst never reached the hook"
+                self.bursts += 1
+        return super().__call__()
+
+
+def test_the_lifespan_holds_the_boot_window_open_until_the_pass_returns(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The close is placed after the AWAITED pass, and that position is the fix: the pass is what
+    # disarms the detector honestly (its bring-back's ``start`` clears the pod-alive marker), so a
+    # close that landed any earlier would re-open #735 for every env the pass had not yet reached.
+    # Here the burst is held until the pass is running and delivered before it walks a single env —
+    # the interleaving a close ahead of the pass produces, made deterministic.
+    from fastapi.testclient import TestClient
+
+    from kubecoder_controller.app import create_app
+
+    write_env(metadata_store, "env-rolled", REPO, op=EnvOp.start,
+              manifest={"cwd": "DesignAssistant"},
+              op_set_at=BASE - timedelta(seconds=GRACE + 600))
+    _stamp_marker(metadata_store, "env-rolled", BASE - timedelta(seconds=GRACE + 300))
+    core = FakeCoreV1()  # no pod survived the roll…
+    core.services = [_cluster_service("env-rolled")]  # …and the Service the burst re-delivers
+    delivered = threading.Semaphore(0)
+    release = threading.Event()
+    clock = _MidPassClock(release, delivered)
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, stuck_env_clock=clock, booting=True
+    )
+
+    with parked_watch(context.watch) as watch:
+        watch._watch_factory = lambda: _ListAndWatch(watch._stop, delivered, release=release)
+        with TestClient(create_app(context)):
+            assert clock.bursts == 2  # the burst landed inside the pass, not before it
+            assert "env-rolled" in core.pods_named  # brought back, so no verdict was taken off it
+            assert metadata_store.read("env-rolled").issues == []
             assert context.store.get("env-rolled").status != EnvStatus.error
 
 
