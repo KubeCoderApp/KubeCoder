@@ -28,10 +28,12 @@ from mcp.server.auth.provider import AccessToken
 from kubecoder_mcp.config import OidcSettings
 from kubecoder_mcp.token_verifier import (
     ALLOWED_ALGORITHMS,
+    JWKS_CACHE_TTL_SECONDS,
     JWKS_MIN_REFETCH_INTERVAL_SECONDS,
     LEEWAY_SECONDS,
     STATIC_BEARER_CLIENT_ID,
     InboundTokenVerifier,
+    build_jwks_http_client,
 )
 
 ISSUER = "https://issuer.test/tokens"
@@ -400,6 +402,53 @@ def test_a_key_set_document_that_is_not_an_object_refuses_jwts() -> None:
     endpoint = JwksEndpoint(document=["not", "a", "key set"])
     verifier, _ = make_verifier(endpoint=endpoint)
     assert verify(verifier, sign(claims())) is None
+
+
+def test_a_cached_key_set_is_refetched_once_its_ttl_expires() -> None:
+    """Without the TTL the process would serve its first key set forever, so a key the issuer
+    retired would stay accepted for the process's lifetime."""
+    clock = Clock()
+    verifier, endpoint = make_verifier(clock=clock)
+    assert verify(verifier, sign(claims())) is not None
+    assert endpoint.fetches == 1
+
+    clock.advance(JWKS_CACHE_TTL_SECONDS + 1)
+
+    assert verify(verifier, sign(claims())) is not None
+    assert endpoint.fetches == 2
+
+
+def test_a_stale_key_set_is_never_served() -> None:
+    """Past the TTL the cached set is gone whatever the throttle then decides: a miss the throttle
+    forbids refetching is a refusal, not a fall back to the keys already held."""
+    clock = Clock()
+    endpoint = JwksEndpoint()
+    verifier, _ = make_verifier(endpoint=endpoint, clock=clock)
+    assert verify(verifier, sign(claims())) is not None
+
+    endpoint.error = httpx.ConnectError("issuer down")
+    clock.advance(JWKS_CACHE_TTL_SECONDS + 1)
+    assert verify(verifier, sign(claims())) is None  # the refetch the expiry forced failed
+    assert endpoint.fetches == 2
+
+    clock.advance(1)
+    assert verify(verifier, sign(claims())) is None  # throttled, and the stale set stays unserved
+    assert endpoint.fetches == 2
+
+
+def test_the_outbound_key_set_client_fails_fast() -> None:
+    """The `async` verifier serves nothing while a key-set fetch is outstanding, so every phase of
+    it is bounded far below the 30 s a default client would wait."""
+    client = build_jwks_http_client()
+    phases = (
+        client.timeout.connect,
+        client.timeout.read,
+        client.timeout.write,
+        client.timeout.pool,
+    )
+    asyncio.run(client.aclose())
+
+    assert all(phase is not None and phase <= 5.0 for phase in phases)
 
 
 def test_the_key_set_is_not_fetched_until_a_jwt_arrives() -> None:
