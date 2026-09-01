@@ -362,9 +362,9 @@ function establishWindowTitle(): Promise<unknown> {
   );
 }
 
-// The session names the panels this extension opened are attached to — the input to
-// the double-open guard at every snapshot site. A panel's identity comes from one of
-// two places, never both:
+// The session a panel this extension opened is attached to, and '' for every other
+// terminal — the identity behind the double-open guard at every snapshot site. It comes
+// from one of two places, never both:
 //
 //   - the name injected at create time and read back off the terminal's own env, which
 //     survives the tab being retitled (lib/terminal.ts sessionNameOfTerminal). That is
@@ -376,20 +376,26 @@ function establishWindowTitle(): Promise<unknown> {
 // Terminals this extension did not create carry neither and drop out here, so the
 // operator's own shells can never be mistaken for session panels. Reading the recorded
 // names off the LIVE terminal set is what retires a recording with its panel.
-function openSessionNames(): string[] {
-  const names: string[] = [];
-  for (const terminal of vscode.window.terminals) {
-    const injected = sessionNameOfTerminal(terminal);
-    if (injected !== '') {
-      names.push(injected);
-      continue;
-    }
-    const recorded = launchedSessionNames.get(launchIdOfTerminal(terminal));
-    if (recorded) {
-      names.push(recorded);
-    }
+function openSessionName(terminal: vscode.Terminal): string {
+  const injected = sessionNameOfTerminal(terminal);
+  if (injected !== '') {
+    return injected;
   }
-  return names;
+  return launchedSessionNames.get(launchIdOfTerminal(terminal)) ?? '';
+}
+
+function openSessionNames(): string[] {
+  return vscode.window.terminals
+    .map((terminal) => openSessionName(terminal))
+    .filter((name) => name !== '');
+}
+
+// The live panel a session is attached to, found on the SAME identity the double-open
+// guard keys on, so the guard and a caller that wants the standing panel can never
+// disagree about what is already open. The guard is what keeps at most one live panel
+// per session name, so the first match is the only one.
+function openSessionPanel(name: string): vscode.Terminal | undefined {
+  return vscode.window.terminals.find((terminal) => openSessionName(terminal) === name);
 }
 
 // The launch ids of the panels Start Claude Session opened that are still open — the
@@ -481,8 +487,14 @@ function openPanel(panel: PanelDescriptor): void {
 // so in this extension's output channel — the read behind it settles [] on every failure mode
 // (lib/sessions.ts) and neither it nor this rejects.
 //
-// A session that already has a panel is openPanel's own guard, unchanged: it skips, and
-// focusing that panel is out of scope (slice 181, R28).
+// A session that already has a panel is answered with that panel: the press names one
+// session in this window, so the standing panel is what it asked for. `show(false)` is
+// the same host call the create path makes for a focusing descriptor — it reveals the
+// terminal panel the operator may have hidden and focuses this panel within it.
+//
+// openPanel's other two callers keep the skip: neither the restore loop nor the SSE path
+// may pull a hidden terminal panel back open behind an async event (EX-05 / C1), so the
+// reveal lives on this path alone.
 async function runOpenSessionPanel(name: unknown): Promise<void> {
   const sessions = await fetchSessions({
     host: SESSIONS_HOST,
@@ -493,6 +505,12 @@ async function runOpenSessionPanel(name: unknown): Promise<void> {
   const panel = planAttach(name, sessions);
   if (panel === null) {
     log('no running interactive session named ' + String(name) + ' to attach');
+    return;
+  }
+  const standing = openSessionPanel(panel.name);
+  if (standing) {
+    log('focusing already-open session panel ' + panel.name);
+    standing.show(false);
     return;
   }
   openPanel(panel);

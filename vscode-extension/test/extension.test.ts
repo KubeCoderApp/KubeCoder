@@ -571,19 +571,71 @@ test('the attach command opens the named session in its own folder', async () =>
   });
 });
 
-// A session that already has a panel is openPanel's own guard, unchanged — one path opens a
-// session panel and one guard skips it. Focusing the standing panel is out of scope (R28).
-test('the attach command opens no second panel for a session that has one', async () => {
-  const sessions = { status: 200, body: { sessions: [runningSession('claude', '/work/repo')] } };
+// A session that already has a panel is answered with that panel: no second panel, and the
+// standing one is shown with preserveFocus false — the call that reveals a terminal panel the
+// operator hid and focuses this panel inside it. The restore that opened it left the second
+// session revealed WITHOUT focus (only index 0 takes focus), so the show the attach adds is
+// visible against it rather than restating what restore already did.
+test('the attach command focuses the panel a session already has', async () => {
+  const sessions = {
+    status: 200,
+    body: {
+      sessions: [runningSession('claude', '/work/repo'), runningSession('claude-2', '/work/repo')],
+    },
+  };
   await withHarness({ sessions }, async (harness) => {
     await harness.activate();
-    await waitFor(() => harness.host.liveTerminals.length === 1);
+    await waitFor(() => harness.host.liveTerminals.length === 2);
+    const standing = harness.host.liveTerminals[1];
+    assert.strictEqual(panelEnv(standing).KUBECODER_VSCODE_SESSION_NAME, 'claude-2');
+    assert.deepStrictEqual(standing.shown, [true]);
 
-    await harness.host.runCommand(ATTACH_COMMAND, 'claude');
+    await harness.host.runCommand(ATTACH_COMMAND, 'claude-2');
+
+    assert.strictEqual(harness.host.liveTerminals.length, 2);
+    assert.deepStrictEqual(standing.shown, [true, false]);
+    assert.strictEqual(
+      harness.host.logMatching('focusing already-open session panel claude-2').length,
+      1
+    );
+    // The panel the press did not name is left where it was.
+    assert.deepStrictEqual(harness.host.liveTerminals[0].shown, [false]);
+  });
+});
+
+// The standing panel is found on the double-open guard's own identity, so the panel a Start
+// Claude Session launch was recorded against — which carries a launch id and no session name —
+// is the one the attach focuses. Were the two identities to disagree, this press would open a
+// second panel on a session that already has one.
+test('the attach command focuses a panel identified by its launch id', async () => {
+  await withHarness({}, async (harness) => {
+    await harness.activate();
+    await harness.settle();
+    await waitFor(() => harness.worker.eventRequests.length >= 1);
+
+    await harness.host.runCommand('kubecoder.startSession');
+    const launched = harness.host.liveTerminals[0];
+    const launchId = panelEnv(launched).KUBECODER_VSCODE_LAUNCH_ID;
+    assert.ok(launchId);
+    harness.pushSignal({
+      name: 'claude-7',
+      cwd: '/work/repo',
+      windowId: harness.windowId,
+      launchId,
+    });
+    await waitFor(() => harness.host.logMatching('recorded against launched panel').length === 1);
+
+    harness.worker.sessions = {
+      status: 200,
+      body: { sessions: [runningSession('claude-7', '/work/repo')] },
+    };
+    await harness.host.runCommand(ATTACH_COMMAND, 'claude-7');
 
     assert.strictEqual(harness.host.liveTerminals.length, 1);
+    // The launch's own show() passes no argument; the attach's is the focusing one.
+    assert.deepStrictEqual(launched.shown, [undefined, false]);
     assert.strictEqual(
-      harness.host.logMatching('skipping already-open session panel claude').length,
+      harness.host.logMatching('focusing already-open session panel claude-7').length,
       1
     );
   });
