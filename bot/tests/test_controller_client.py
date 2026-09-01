@@ -276,16 +276,32 @@ def test_cleanup_repo_409_undeletable_location_raises() -> None:  # EP-01 (per-c
         assert exc.problem.type == "conflict"
 
 
-def test_list_environments_passes_filters_and_parses_items() -> None:
+def test_list_environments_passes_filters_and_parses_the_envelope() -> None:
+    # Both halves of the fleet envelope reach the caller: the projected items, and the env-ids the
+    # controller could not project — which the seed's departure diff subtracts.
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
+        return httpx.Response(
+            200,
+            json={"items": [_env_json("e-1", "running")], "unprojectable": ["e-2"]},
+        )
+
+    fleet = asyncio.run(_client(handler).list_environments(status=EnvStatus.running))
+    assert seen["url"].endswith("/environments?status=running")
+    assert fleet.items[0].status == EnvStatus.running
+    assert fleet.unprojectable == ["e-2"]
+
+
+def test_list_environments_reads_an_envelope_without_the_second_class() -> None:
+    # ``unprojectable`` defaults to empty, so a fleet that projected whole carries no set.
+    def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"items": [_env_json("e-1", "running")]})
 
-    envs = asyncio.run(_client(handler).list_environments(status=EnvStatus.running))
-    assert seen["url"].endswith("/environments?status=running")
-    assert envs[0].status == EnvStatus.running
+    fleet = asyncio.run(_client(handler).list_environments())
+    assert [e.env_id for e in fleet.items] == ["e-1"]
+    assert fleet.unprojectable == []
 
 
 def test_search_repos_query_and_scored_items() -> None:

@@ -15,7 +15,7 @@ announced. That is the accepted consequence of deciding this at the client, not 
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
 from kubecoder_contracts import Environment, EnvStatus
@@ -71,16 +71,26 @@ class FleetView:
         # snapshot in between — from announcing twice.
         self._restarts: dict[str, _RestartFacts] = {}
 
-    def seed(self, envs: Iterable[Environment]) -> None:
+    def seed(self, envs: Iterable[Environment], retain: Collection[str] = ()) -> None:
         """Adopt the fleet as it stands, REPLACING what was held. Silent by construction: nothing
         here is observed, so an env already failed, or already restarted, at startup announces
         nothing.
 
         Replacing rather than merging is what the reconnect needs: an env deleted while the bot was
         away rides no departure frame it can see, so a seed that only added would leave it standing
-        in the list a chat is showing forever."""
-        self._envs = {env.env_id: env for env in envs}
-        self._restarts = {env_id: _restart_facts(env) for env_id, env in self._envs.items()}
+        in the list a chat is showing forever.
+
+        ``retain`` is the fetch's ``unprojectable`` set — envs that are present but did not
+        project, so the fetch carries no state for them. Each one the bot already holds survives the
+        replacement exactly as it stands, restart facts included, so the read fault costs it neither
+        its row nor an arrival word on its next frame; one the bot does not hold is nothing to
+        retain, and is skipped rather than adopted."""
+        held = {env_id: self._envs[env_id] for env_id in retain if env_id in self._envs}
+        self._envs = {env.env_id: env for env in envs} | held
+        self._restarts = {
+            env_id: self._restarts[env_id] if env_id in held else _restart_facts(env)
+            for env_id, env in self._envs.items()
+        }
 
     def observe(self, env: Environment) -> Observation:
         """Fold one pushed projection into what the bot holds and say what it means.

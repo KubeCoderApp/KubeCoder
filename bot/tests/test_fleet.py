@@ -208,6 +208,40 @@ def test_a_second_seed_replaces_the_held_fleet() -> None:
     assert fleet.observe(_env("e-2", count=9, reason="OOMKilled")).restarted is False
 
 
+def test_a_seed_retains_an_env_the_fetch_could_not_project() -> None:
+    # An unprojectable env is present with its projection faulted, so the fetch carries no state
+    # for it: it survives the replacement exactly as the bot holds it. Dropping it would take its
+    # row out of every chat's list and make its next frame read as an arrival.
+    fleet = FleetView()
+    fleet.seed([_env("e-1"), _env("e-2", status=EnvStatus.error)])
+    fleet.seed([_env("e-1")], retain={"e-2"})
+    assert fleet.environment("e-2").status == EnvStatus.error
+    assert {e.env_id for e in fleet.environments()} == {"e-1", "e-2"}
+    # held, not first-sighted: the next frame at that status carries no arrival word
+    assert fleet.observe(_env("e-2", status=EnvStatus.error)).header_word is None
+
+
+def test_a_retained_env_keeps_the_restart_it_already_announced() -> None:
+    # The restart baseline rides with the env: it advances only when a restart is announced, so a
+    # seed that recomputed it from the held env would re-announce a restart the operator was told
+    # about before the fault.
+    fleet = FleetView()
+    fleet.seed([_env(count=2, reason="OOMKilled", exit_code=137)])
+    assert fleet.observe(_env(count=3, reason="OOMKilled", exit_code=137)).restarted is True
+    fleet.observe(_env(status=EnvStatus.stopped, pod=False))  # the pod facts leave the held env
+    fleet.seed([], retain={"e-1"})
+    assert fleet.observe(_env(count=3, reason="OOMKilled", exit_code=137)).restarted is False
+
+
+def test_a_seed_does_not_adopt_a_retained_env_it_was_not_holding() -> None:
+    # There is nothing to retain: an unprojectable env the bot never held is skipped, not conjured
+    # into the fleet from its id alone.
+    fleet = FleetView()
+    fleet.seed([_env("e-1")], retain={"e-9"})
+    assert [e.env_id for e in fleet.environments()] == ["e-1"]
+    assert fleet.environment("e-9") is None
+
+
 def test_the_held_fleet_is_the_latest_state_of_every_env() -> None:
     fleet = FleetView()
     fleet.seed([_env("e-1", status=EnvStatus.running)])

@@ -54,6 +54,7 @@ from kubecoder_contracts import (
     Endpoints,
     Environment,
     EnvironmentGone,
+    EnvironmentListResponse,
     EnvironmentSessions,
     EnvIssue,
     EnvMode,
@@ -301,12 +302,16 @@ class Driver:
         """Deliver one ``notification`` frame — an agent's message to a human."""
         await self.events.handle_notification(AgentNotification(env_id=env_id, message=message))
 
-    async def seed(self, *envs: Environment) -> None:
+    async def seed(self, *envs: Environment, unprojectable: list[str] | None = None) -> None:
         """Seed the fleet the bot holds through its production entry point — the startup fetch.
         The envs become the controller's answer to ``list_environments`` too, so a handler that
         renders the list afterwards sees the same fleet the bot adopted. Seeding is silent: what
-        it establishes is the baseline the announcements later in the test are observed against."""
+        it establishes is the baseline the announcements later in the test are observed against.
+
+        ``unprojectable`` is the fetch's second class — env-ids present on the share whose
+        projection faulted, which the fetch carries no state for."""
         self.controller.list_result = list(envs)
+        self.controller.unprojectable = list(unprojectable or [])
         await self.events.seed()
 
 
@@ -690,6 +695,8 @@ class FakeController:
         self.recents: list[RepoItem] = []
         self.matches: list[ScoredRepoItem] = []
         self.list_result: list[Environment] = []
+        # The fleet route's second class: env-ids present on the share whose projection faulted.
+        self.unprojectable: list[str] = []
         self.by_id: dict[str, Environment] = {}
         self.create_result: Environment | None = None
         self.tunnel: TunnelStatus | None = None
@@ -745,9 +752,11 @@ class FakeController:
 
     async def list_environments(
         self, status: Any = None, repo: str | None = None
-    ) -> list[Environment]:
+    ) -> EnvironmentListResponse:
         self._guard("list_environments")
-        return list(self.list_result)
+        return EnvironmentListResponse(
+            items=list(self.list_result), unprojectable=list(self.unprojectable)
+        )
 
     async def get_environment(self, env_id: str) -> Environment:
         self._record(("get_environment", env_id))

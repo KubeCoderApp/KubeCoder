@@ -781,8 +781,8 @@ async def _show_env_list(
     on top of one that resolved a newer one."""
     state = _state(context)
     async with state.list_lock:
-        envs = await _controller(context).list_environments()
-        sent = await send_or_edit(context.bot, chat_id, render.env_list(envs), message_id)
+        fleet = await _controller(context).list_environments()
+        sent = await send_or_edit(context.bot, chat_id, render.env_list(fleet.items), message_id)
         state.track_list_message(chat_id, sent)
 
 
@@ -1138,8 +1138,8 @@ async def _show_capacity(
     # to its env_id inside capacity_view (A1).
     controller = _controller(context)
     cap = await controller.capacity()
-    envs = await controller.list_environments()
-    labels = {e.env_id: render.display_label(e) for e in envs}
+    fleet = await controller.list_environments()
+    labels = {e.env_id: render.display_label(e) for e in fleet.items}
     await send_or_edit(context.bot, chat_id, render.capacity_view(cap, labels), message_id)
 
 

@@ -111,15 +111,23 @@ class EventRenderer:
         nothing at all — nothing is tracked and no chat is showing a list. The re-render is
         unconditional rather than change-aware: Telegram answers an identical edit "message is not
         modified", which :func:`~kubecoder_bot.messaging.send_or_edit` swallows."""
-        envs = await self.controller.list_environments()
+        fleet = await self.controller.list_environments()
+        envs, degraded = fleet.items, set(fleet.unprojectable)
         # Departures BEFORE the fleet is replaced: the deleted line's label and repo are read from
-        # the env the bot still holds.
-        departed = {held.env_id for held in self._fleet.environments()} - {
-            env.env_id for env in envs
-        }
+        # the env the bot still holds. A degraded env — present on the share, projection faulted —
+        # is subtracted: it is absent from ``items`` without having departed, and a departure it
+        # takes here is terminal, since nothing later corrects a deleted line.
+        departed = (
+            {held.env_id for held in self._fleet.environments()}
+            - {env.env_id for env in envs}
+            - degraded
+        )
         for env_id in departed:
             await self.handle_gone(env_id)
-        self._fleet.seed(envs)
+        # A degraded env the bot holds survives the adopt untouched and re-renders nothing: its
+        # card, its screens and its row stay exactly as they stand, because the fetch carries no
+        # newer state to render them from.
+        self._fleet.seed(envs, retain=degraded)
         for env in envs:
             await self._render_frame(env.env_id, render.env_detail(env), broadcast=False)
         await self._refresh_env_list()

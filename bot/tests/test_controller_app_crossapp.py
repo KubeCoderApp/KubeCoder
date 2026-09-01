@@ -83,11 +83,29 @@ def _live_pod(built) -> None:
 def test_list_environments_round_trip(tmp_path: Path) -> None:
     built = build_controller_app(root=tmp_path)
     write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
-    envs = _drive(built, lambda c: c.list_environments())
-    assert [e.repo for e in envs] == [REPO]
+    fleet = _drive(built, lambda c: c.list_environments())
+    assert [e.repo for e in fleet.items] == [REPO]
+    # nothing faulted, so the second class is empty — the shape the bot's seed subtracts
+    assert fleet.unprojectable == []
     # the status filter is a real query param the handler honours (a stopped filter excludes it)
     stopped = _drive(built, lambda c: c.list_environments(status=EnvStatus.stopped))
-    assert stopped == []
+    assert stopped.items == []
+
+
+def test_list_environments_carries_the_unprojectable_class(tmp_path: Path) -> None:
+    # #778: a one-shot read fault leaves the env named beside `items` rather than dropped, and the
+    # bot's seed subtracts that class from its departure diff — so the field has to survive the
+    # real handler and the real client both, which is what this file exists to pin.
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    path = built.metadata_store.metadata_path(ENV_ID)
+    path.chmod(0o000)
+    try:
+        fleet = _drive(built, lambda c: c.list_environments())
+    finally:
+        path.chmod(0o600)
+    assert fleet.items == []
+    assert fleet.unprojectable == [ENV_ID]
 
 
 def test_get_environment_round_trip(tmp_path: Path) -> None:

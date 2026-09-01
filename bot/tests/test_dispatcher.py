@@ -20,6 +20,7 @@ from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     ClientSource,
     Environment,
+    EnvironmentListResponse,
     EnvStatus,
     PodInfo,
     SessionMode,
@@ -2408,11 +2409,12 @@ class _FleetController(FakeController):
         # blocking on the list lock — raises it so the read is not what cuts that coroutine short.
         self._yields = yields
 
-    async def list_environments(self, status=None, repo=None) -> list[Environment]:
+    async def list_environments(self, status=None, repo=None) -> EnvironmentListResponse:
         self._guard("list_environments")
         for _ in range(self._yields):
             await asyncio.sleep(0)
-        return self._fleets.pop(0) if len(self._fleets) > 1 else self._fleets[0]
+        fleet = self._fleets.pop(0) if len(self._fleets) > 1 else self._fleets[0]
+        return EnvironmentListResponse(items=fleet)
 
 
 def test_shown_env_list_re_renders_on_an_event(controller) -> None:  # V07
@@ -2693,6 +2695,60 @@ def test_a_quiet_reconnect_re_renders_anyway(controller) -> None:  # V14
         await d.seed(make_env("e-1"))
 
         assert [p["message_id"] for p in d.rec.of("editMessageText")] == [55, 56]
+
+    drive(controller, body)
+
+
+# --- slice 194 R1: a read fault is a degradation, not a departure -----------------------
+
+
+def test_a_reconnect_seed_holds_an_env_the_controller_could_not_project(controller) -> None:
+    # #778: the fetch is not proof of absence. An env whose metadata read faulted is absent from
+    # ``items`` while still being there, and the diff used to hand it to ``handle_gone`` — a
+    # terminal "Deleted" on a live env's card that nothing corrects. It is now subtracted, so the
+    # card, its screens and its row stand exactly as they were, while the env genuinely deleted in
+    # the same fetch still takes its departure.
+    controller.by_id = {"e-2": make_env("e-2", name="Degraded Env")}
+
+    async def body(d) -> None:
+        await d.seed(make_env("e-1"), make_env("e-2", name="Degraded Env"), make_env("e-3"))
+        await d.sessions_frame("e-2", [make_session("claude")])
+        await d.tap(cb(render.CB_ENV, "e-2"), message_id=80)  # e-2's card
+        await d.tap(cb(render.CB_SESSIONS, "e-2"), message_id=80)  # …now its Sessions screen
+        d.state.track_message("e-3", CHAT_ID, 81)
+        await d.message("/ls")  # the first fresh send of this test, so SENT_MESSAGE_ID
+        seen = len(_edits_on(d, 80))
+        broadcasts = list(d.rec.of("sendMessage"))
+
+        await d.seed(make_env("e-1"), unprojectable=["e-2"])
+
+        assert len(_edits_on(d, 80)) == seen  # nothing was rendered onto e-2 at all…
+        assert d.state.messages_for("e-2") != []  # …and it kept its card, its screens and its set
+        assert d.state.session_screens("e-2") != []
+        assert d.session_sets.sessions("e-2") != []
+        assert d.rec.of("sendMessage") == broadcasts  # the seed stayed silent
+        rows = d.rec.buttons_of(_edits_on(d, SENT_MESSAGE_ID)[-1])
+        assert cb(render.CB_ENV, "e-2") in [b["callback_data"] for b in rows]  # its row stands
+        # and the departure diff still departs what genuinely went (gone frames never replay)
+        assert "Deleted" in _edits_on(d, 81)[-1]["text"]
+        assert cb(render.CB_ENV, "e-3") not in [b["callback_data"] for b in rows]
+
+    drive(controller, body)
+
+
+def test_a_reconnect_seed_skips_a_degraded_env_it_was_not_holding(controller) -> None:
+    # The fetch carries no state for an unprojectable env, so there is nothing to adopt: an env the
+    # bot was not already holding is skipped, not conjured into the list from its id alone.
+    async def body(d) -> None:
+        await d.seed(make_env("e-1"))
+        d.state.track_list_message(CHAT_ID, 56)
+
+        await d.seed(make_env("e-1"), unprojectable=["e-9"])
+
+        last = _edits_on(d, 56)[-1]
+        assert f"{_LIST_HEADER} (1)" in last["text"]
+        assert cb(render.CB_ENV, "e-9") not in [b["callback_data"] for b in d.rec.buttons_of(last)]
+        assert d.rec.of("sendMessage") == []  # and the seed observes nothing, as ever
 
     drive(controller, body)
 
