@@ -515,6 +515,32 @@ def test_get_unknown_returns_none(
     assert store.get("ghost") is None
 
 
+def test_has_record_calls_absent_only_what_it_confirmed_gone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The discriminator `get`'s None does not carry (slice 190): its one caller is the change
+    # reconciler's vanish arm, which turns "no projection" into a departure every subscriber acts
+    # on. A record it cannot STAT is present too — answering absent on a filesystem fault is the
+    # false departure this exists to rule out.
+    write_env(metadata_store, "hr-1", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    assert store.has_record("hr-1") is True
+    assert store.has_record("hr-2") is False  # never existed
+    assert store.has_record("nodash") is False  # can never name a real env (MetadataStore.read)
+
+    env_dir = metadata_store.env_dir("hr-1")
+    env_dir.chmod(0o000)
+    try:
+        assert store.get("hr-1") is None  # the projection faults...
+        assert store.has_record("hr-1") is True  # ...and the record is still there
+    finally:
+        env_dir.chmod(0o755)
+
+    metadata_store.metadata_path("hr-1").unlink()
+    assert store.has_record("hr-1") is False
+
+
 def test_list_filters_and_sorts(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

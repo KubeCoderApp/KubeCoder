@@ -20,17 +20,20 @@ holds.
 
 from __future__ import annotations
 
+import logging
 import threading
 
 from .env_state_stream import EnvStateHub
 from .fleet_stream import FleetStreamHub
 from .store import EnvironmentStore
 
+logger = logging.getLogger(__name__)
+
 
 class ChangeReconciler:
     """Turns a change to an env into the projection its subscribers see — and, being the single
     change chokepoint, the single feed of both surface ① state streams. Every projection it derives
-    is handed to both hubs, and every env it finds gone is forgotten by both."""
+    is handed to both hubs, and every env it confirms gone is forgotten by both."""
 
     def __init__(
         self,
@@ -68,6 +71,14 @@ class ChangeReconciler:
         self-correcting: the pod update that caused it fires its own ``on_change``, and the next
         reconcile publishes the corrected projection.
 
+        **The vanish arm confirms before it announces.** ``EnvironmentStore.get`` answers ``None``
+        for a record that is absent and for one whose read faulted — one answer, deliberately
+        (``MetadataStore._read_bytes``) — and this is the one consumer that turns it into something
+        a user sees. A record still on the share is a read fault, not a departure: neither hub
+        forgets it and nothing is published, so the env keeps both gates and its subscribers keep
+        it. A record genuinely gone still rides THIS reconcile to both hubs — the confirmation adds
+        no delay, no absence counter and no retry.
+
         **Lock ordering — the invariant this rests on.** ``_lock`` sits ABOVE whatever
         :meth:`EnvironmentStore.get` takes: the live cache's lock, and — on the poison-record repair
         branch — the per-env ``MetadataStore`` lock. So this method holds ``_lock`` across a store
@@ -84,6 +95,13 @@ class ChangeReconciler:
         with self._lock:
             env = self._store.get(env_id)
             if env is None:
+                if self._store.has_record(env_id):
+                    logger.error(
+                        "env %s: the record is still on the share but did not project; keeping the "
+                        "env on both streams rather than announcing a departure",
+                        env_id,
+                    )
+                    return
                 self._state_hub.forget(env_id)
                 self._fleet_hub.forget(env_id)
                 return

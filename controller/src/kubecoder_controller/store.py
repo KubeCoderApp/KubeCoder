@@ -1090,6 +1090,31 @@ class EnvironmentStore:
             dead_weight_copies,
         )
 
+    def has_record(self, env_id: str) -> bool:
+        """Whether ``env_id``'s ``metadata.json`` is still on the share — the discriminator
+        :meth:`get`'s ``None`` does not carry.
+
+        ``get`` answers ``None`` for a record that is absent AND for one whose read faulted
+        (``MetadataStore._read_bytes`` conflates the two by design). Only one caller may not confuse
+        them: ``ChangeReconciler``'s vanish arm, which turns that ``None`` into a departure its
+        subscribers act on. **A record it cannot stat is present, not absent** — answering ``False``
+        on an EIO or a permission fault is exactly the fault this rules out, so only a plain
+        not-found is genuine absence.
+
+        Takes no lock — a bare ``stat``, like ``MetadataStore.list_env_ids`` — so the vanish arm
+        calls it under ``ChangeReconciler._lock`` without adding an edge to the per-env metadata
+        lock (that class's ordering invariant).
+        """
+        if not naming.is_valid_env_id(env_id):
+            return False  # can never name a real env, as in MetadataStore.read
+        try:
+            self._meta.metadata_path(env_id).stat()
+        except FileNotFoundError:
+            return False  # the one answer that is genuine absence
+        except OSError:
+            pass  # unstattable, not absent
+        return True
+
     def list(
         self, status: EnvStatus | None = None, repo: str | None = None
     ) -> list[Environment]:

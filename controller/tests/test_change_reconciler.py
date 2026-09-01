@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import shutil
 import threading
 from collections.abc import Iterator
@@ -295,6 +297,68 @@ def test_both_vanish_paths_reach_the_fleet_stream(
     rec.forget("v-2")
 
     assert fleet.forgotten == ["v-1", "v-2"]
+
+
+# --- the vanish arm confirms the record is gone before announcing it (slice 190) ----------
+
+
+def test_a_record_that_is_there_but_unreadable_announces_no_departure(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The card's reproduction (#740): one env's metadata.json faults for the duration of a single
+    # reconcile while the record is on disk. `get` answers None for that exactly as it does for a
+    # deleted env, and this arm used to trust it — putting `gone` on every subscriber of a live env
+    # and dropping the fleet gate with it, so nothing republished the env until the watch's 300s
+    # replay. The confirmation is what tells the two apart.
+    caplog.set_level(logging.ERROR)
+
+    async def scenario() -> None:
+        rec, cache, _wsc, hub, fleet = _reconciler(config, settings, metadata_store)
+        write_env(metadata_store, "eio-1", "pvginkel/DA", op=EnvOp.create)
+        rec.reconcile("eio-1")
+        stream = await fleet.open("bot")
+
+        path = metadata_store.metadata_path("eio-1")
+        path.chmod(0o000)
+        rec.reconcile("eio-1")
+        path.chmod(0o644)
+
+        assert (hub.forgotten, fleet.forgotten) == ([], [])
+        assert metadata_store.read("eio-1") is not None
+        logged = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR)
+        assert "eio-1" in logged and "announcing a departure" in logged
+
+        # The env is still the subscriber's and still gated: the next real change rides one `state`
+        # frame, and it is the FIRST frame after the fault — so no departure preceded it.
+        cache.set_pod("eio-1", _ready_pod())
+        rec.reconcile("eio-1")
+        assert (await anext(stream)).startswith(b"event: state")
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_an_unreadable_record_still_departs_once_it_is_really_gone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The confirmation is not a grace period: no absence counter and no retry, so the reconcile that
+    # first sees the folder gone is the one that forgets it on both hubs — even for an env whose
+    # previous reconcile was held back by a read fault.
+    rec, _cache, _wsc, hub, fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "eio-2", "pvginkel/DA", op=EnvOp.create)
+    rec.reconcile("eio-2")
+
+    path = metadata_store.metadata_path("eio-2")
+    path.chmod(0o000)
+    rec.reconcile("eio-2")
+    path.chmod(0o644)
+    shutil.rmtree(metadata_store.env_dir("eio-2"))
+    rec.reconcile("eio-2")
+
+    assert (hub.forgotten, fleet.forgotten) == (["eio-2"], ["eio-2"])
 
 
 # --- the session channel this chokepoint feeds beside the projection (slice 189) ---------
