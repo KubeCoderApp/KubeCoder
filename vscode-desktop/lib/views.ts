@@ -32,8 +32,8 @@ export const CLEAR_CREDENTIAL_COMMAND_ID = COMMAND_PREFIX + 'clearCredential';
 // falls back to comparing titles where one carries none. The third action that title shows is
 // the collapse-all the host draws for a tree view that asked for it, contributed nowhere.
 //
-// Creating is a palette entry the credential gates; help is one nothing gates, because an
-// operator whose window cannot reach the controller is exactly who reaches for it.
+// Creating is a palette entry the credential gates; help is one nothing gates, because it needs
+// no credential and no fleet and the operator who cannot enroll is exactly who reaches for it.
 export const CREATE_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'createEnvironment';
 export const OPEN_HELP_COMMAND_ID = COMMAND_PREFIX + 'openHelp';
 

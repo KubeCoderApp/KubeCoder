@@ -568,7 +568,7 @@ _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta 
 # per-mechanism lines were affordable because the two branches were MUTUALLY EXCLUSIVE: the error
 # line rendered only under `error`, the port section only under `running`, so neither ever paid for
 # the other. The channel is not gated on status at all — that is the point of it — so it renders
-# alongside the port links, and adding it on top would take the running branch to 4188 rendered
+# alongside the port links, and adding it on top would take the running branch to 4451 rendered
 # chars (measured), an unrenderable message. Charging it against the setup ceiling is the same move
 # slice 085 made for the Headlamp link, for the same reason and with the same guarantee: the setup
 # section is the ELASTIC contributor (a flood of failed steps), the issues are the operator's
@@ -608,7 +608,7 @@ _NOTIFICATION_BUDGET = 3900
 # running-only, so neither paid for the other). D165 ended that — the issue channel is not gated on
 # status at all, which is the point of it — so the running branch now carries ports, samba AND the
 # issues. That is exactly why the channel is charged against the setup ceiling: added on top it
-# takes the running branch to 4188 (measured). Both branches therefore still close under 4096 with
+# takes the running branch to 4451 (measured). Both branches therefore still close under 4096 with
 # real headroom — measured by sweeping every setup-step shape (tiny steps pack the newline overhead
 # hardest) and every issue-list shape against every per-field cap maxed simultaneously, across
 # every link shape the renderer can produce: one sized exactly at _HEADLAMP_LINK_BUDGET (the

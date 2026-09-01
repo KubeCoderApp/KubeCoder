@@ -492,9 +492,13 @@ function openPanel(panel: PanelDescriptor): void {
 // the same host call the create path makes for a focusing descriptor — it reveals the
 // terminal panel the operator may have hidden and focuses this panel within it.
 //
-// openPanel's other two callers keep the skip: neither the restore loop nor the SSE path
-// may pull a hidden terminal panel back open behind an async event (EX-05 / C1), so the
-// reveal lives on this path alone.
+// openPanel's other two callers keep the skip: an already-open panel is left where it is on
+// those paths, so neither the restore loop nor the SSE path pulls a hidden terminal panel back
+// open behind an async event for a session it already has. That is the skip branch alone —
+// openPanel's CREATE still calls show(!takeFocus), so an SSE-driven open of a NEW panel does
+// reveal the terminal panel, which is what open-session-events.md intends; EX-05 / C1 rule on
+// the focus that create takes, not on revealing. So this reveal-on-attach lives on this path
+// alone.
 async function runOpenSessionPanel(name: unknown): Promise<void> {
   const sessions = await fetchSessions({
     host: SESSIONS_HOST,
