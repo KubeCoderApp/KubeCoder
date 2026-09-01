@@ -259,8 +259,7 @@ type Endpoints struct {
 // TunnelCapability, GithubCapability, SambaCapability, SshdCapability, and Capabilities are the
 // TOLERANT subset of the env capability block `kc env describe` renders: the GitHub grant level, the
 // code-tunnel state/url, whether the Samba /work sidecar is composed, and the SSH transport's
-// state/url. `capabilities.claudeCode` is deliberately not decoded — it is not in the describe field
-// set (slice.md §3 #2).
+// state/url.
 type TunnelCapability struct {
 	State string `json:"state"`
 	URL   string `json:"url"`

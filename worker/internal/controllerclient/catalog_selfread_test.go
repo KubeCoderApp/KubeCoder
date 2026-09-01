@@ -187,7 +187,6 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 			"mode": "normal",
 			"issues": [],
 			"capabilities": {
-				"claudeCode": { "sessionState": "running" },
 				"codeTunnel": { "autoStart": false, "state": "active", "url": "https://kubecoder.home/tunnel" },
 				"github": { "level": "rw" },
 				"samba": { "enabled": true },

@@ -60,7 +60,7 @@
       "wirePath": "sshd.enabled",
       "sample": true,
       "disposition": "omitted",
-      "reason": "Deployment-wide switch, like the tunnel's: a pod carrying no sshd reports `state: disabled`, which is what the rundown renders (worker/internal/controllerclient/client.go:277-280)."
+      "reason": "Deployment-wide switch, like the tunnel's: a pod carrying no sshd reports `state: disabled`, which is what the rundown renders (worker/internal/controllerclient/client.go:276-279)."
     },
     {
       "wirePath": "sshd.state",

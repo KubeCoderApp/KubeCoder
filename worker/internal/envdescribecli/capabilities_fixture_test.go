@@ -115,19 +115,24 @@ func assembleCapabilities(t *testing.T, leaves []capabilityLeaf) map[string]any 
 		if err := json.Unmarshal(leaf.Sample, &sample); err != nil {
 			t.Fatalf("decode sample for %q: %v", leaf.WirePath, err)
 		}
-		segments := strings.Split(leaf.WirePath, ".")
-		cur := caps
-		for _, seg := range segments[:len(segments)-1] {
-			next, ok := cur[seg].(map[string]any)
-			if !ok {
-				next = map[string]any{}
-				cur[seg] = next
-			}
-			cur = next
-		}
-		cur[segments[len(segments)-1]] = sample
+		setWirePath(caps, leaf.WirePath, sample)
 	}
 	return caps
+}
+
+// setWirePath nests value into dst at a dotted wire path, creating the intermediate objects.
+func setWirePath(dst map[string]any, path string, value any) {
+	segments := strings.Split(path, ".")
+	cur := dst
+	for _, seg := range segments[:len(segments)-1] {
+		next, ok := cur[seg].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			cur[seg] = next
+		}
+		cur = next
+	}
+	cur[segments[len(segments)-1]] = value
 }
 
 // describeFixtureCapabilities runs `kc env describe` in both forms over the assembled document,
@@ -370,15 +375,37 @@ func TestCapabilityCoverageRedsOnDrift(t *testing.T) {
 		t.Errorf("a rendered capability no fixture leaf claims must red")
 	}
 
-	// A deliberate omission that started rendering.
-	leaked := map[string]any{}
-	for key, value := range caps {
-		leaked[key] = value
+	// A deliberate omission that started rendering — every omitted leaf in turn, taken from the
+	// fixture rather than named here so the check outlives any one omission.
+	for _, leaf := range leaves {
+		if leaf.Disposition != dispositionOmitted {
+			continue
+		}
+		if problems := omissionProblems(leakOmission(t, caps, leaf), leaves); len(problems) == 0 {
+			t.Errorf("omitted capability %s must red once it starts rendering", leaf.WirePath)
+		}
 	}
-	leaked["claudeCode"] = map[string]any{"sessionState": "running"}
-	if problems := omissionProblems(leaked, leaves); len(problems) == 0 {
-		t.Errorf("an omitted capability that started rendering must red")
+}
+
+// leakOmission returns the projected capabilities with leaf's own sample grafted in at its wire path
+// — the render leaking an omission. The copy round-trips through JSON so grafting into a nested
+// object cannot reach back into caps.
+func leakOmission(t *testing.T, caps map[string]any, leaf capabilityLeaf) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(caps)
+	if err != nil {
+		t.Fatalf("re-encode projected capabilities: %v", err)
 	}
+	var leaked map[string]any
+	if err := json.Unmarshal(raw, &leaked); err != nil {
+		t.Fatalf("re-decode projected capabilities: %v", err)
+	}
+	var sample any
+	if err := json.Unmarshal(leaf.Sample, &sample); err != nil {
+		t.Fatalf("decode sample for %q: %v", leaf.WirePath, err)
+	}
+	setWirePath(leaked, leaf.WirePath, sample)
+	return leaked
 }
 
 // A value change is not drift: the gate compares each leaf against the fixture's own sample, so an env
