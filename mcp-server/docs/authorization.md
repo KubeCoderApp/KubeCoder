@@ -18,26 +18,63 @@ an oversight: the alternative is per-client scoping in the controller, which is 
 than the adapter itself.
 
 Because the south credential is not narrowed, **the north leg is the whole boundary.** Anything that
-can reach the adapter's `/mcp` path with the right bearer wields it.
+can reach the adapter's `/mcp` path with a credential the north gate admits wields it.
 
 ## North — MCP client → adapter
 
-The client is a *different pod*. The in-pod worker MCP server can rely on a **loopback bind**,
-because its client is the Claude process in the same pod; nothing equivalent is available here, so
-the adapter enforces an inbound bearer of its own.
+The client runs outside this pod — elsewhere in the cluster, or off it entirely. The in-pod worker
+MCP server can rely on a **loopback bind**, because its client is the Claude process in the same pod;
+nothing equivalent is available here, so the adapter checks an inbound credential of its own.
+Whichever shape it runs, **one** gate makes that decision — never two stacked
+([transport](transport.md)).
 
-It is a static shared token read from `KUBECODER_MCP_AUTH_TOKEN`
-([configuration](configuration.md)), compared on every request by the gate described in
-[transport](transport.md). The deployed chart always provides it, from an ESO-backed Secret carrying
-its own leaf — so on a running KubeCoder the gate is always on, and there is no NetworkPolicy doing
-the job instead. The chart is in `/work/HelmCharts/charts/kubecoder/`; the general secret rule is
-[secrets.md](../../docs/conventions/secrets.md).
+Two principals are admitted, and neither is a phase of the other:
 
-The code still tolerates the token being **unset**, in which case the gate is simply not installed.
-That path exists for running the adapter locally against a throwaway controller. It is not a
-deployment posture: unset in a cluster means the adapter's south credential is reachable by anything
-that can resolve the Service.
+- **The static shared token** read from `KUBECODER_MCP_AUTH_TOKEN`
+  ([configuration](configuration.md)) — a single string with no rotation, no per-client identity and
+  no audit trail. It is permanent rather than interim: an unattended in-cluster consumer cannot drive
+  an interactive browser flow, so no OAuth shape serves it. The deployed chart always provides it,
+  from an ESO-backed Secret carrying its own leaf — so on a running KubeCoder the gate is always on,
+  and there is no NetworkPolicy doing the job instead. The chart is in
+  `/work/HelmCharts/charts/kubecoder/`; the general secret rule is
+  [secrets.md](../../docs/conventions/secrets.md).
+- **A JWT the configured authorization server issued** (D242), admitted only when its `sub` is listed
+  in `KUBECODER_MCP_ALLOWED_SUBJECTS` — the adapter's mirror of the bot's chat-id allow-list (D040).
+  An empty list admits no JWT at all. This principal carries what the static token lacks: an admitted
+  request is logged with its subject and its client.
 
-The north token is a single static string with no rotation, no per-client identity and no audit
-trail. Do not grow one inside the adapter — a principal model belongs behind ①, in the controller,
-where the credential's authority is actually defined.
+The code still tolerates the static token being **unset** with no authorization server configured, in
+which case the gate is simply not installed. That path exists for running the adapter locally against
+a throwaway controller. It is not a deployment posture: unset in a cluster means the adapter's south
+credential is reachable by anything that can resolve the Service.
+
+## The north leg takes an optional authorization server (D242)
+
+Give the adapter an issuer, a key-set URL, an audience and its own public URL and it is an **OAuth
+2.1 resource server**: it validates the issuer's JWTs itself — signature, an asymmetric algorithm,
+`iss`, `aud` and expiry — against that issuer's published signing keys. Give it none of them and it
+runs the static-token shape alone, which is what a deployment without an authorization server keeps
+doing. An external authorization server is therefore an **optional** dependency of KubeCoder
+([dependencies.md](../../docs/platform/dependencies.md)).
+
+Nothing about it is tied to a product. The adapter reads those four values and does standard JWT
+validation against them; a realm layout, the client a connector registers, and the mapper that binds
+`aud` to the configured audience are the deployment's business ([deployment](deployment.md)). The
+audience is a **resource identifier — the adapter's own public URL — never a client id**, because an
+ID token's `aud` *is* the client id and an adapter configured with one would accept ID tokens as
+access tokens. The whole authorization contract is those two facts: the audience matches and the
+subject is allow-listed. No scope is required of the client, so nothing depends on it asking for one.
+
+The reason to take the dependency is a client that cannot be handed a bearer at all: a hosted MCP
+connector offers an OAuth client id and secret and no header field. Serving one puts the north leg
+**on the internet**, in front of the same listener the in-cluster consumer dials. Two risks follow,
+and both are **accepted rather than mitigated**:
+
+- **Every principal the gate admits wields the unrestricted south credential.** The allow-list is
+  admission, not scoping: an allow-listed subject can do everything the adapter can do, which is
+  everything ① can do. Narrowing that authority is the controller change described above, and
+  per-client identity on the north leg does not stand in for it.
+- **The static token is reachable from the internet too.** No `Host`-based split holds it to the
+  intranet, because that split would have to happen where the SDK's `TokenVerifier` protocol cannot
+  see the request. What holds the line instead is that the token is a high-entropy secret the
+  operator seeds and can revoke on its own.
