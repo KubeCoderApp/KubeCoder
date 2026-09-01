@@ -36,12 +36,7 @@ lives. **`../KubeCoderSpecs` is one working tree shared by several parallel sess
 `git add -A` there; stage files by name and check the `add`'s exit code (one stale pathspec aborts
 the whole add, and the commit that follows is empty), and re-read `decisions.md` right before
 appending. A parallel session's commit that sweeps up your specs files is an accident of the shared
-tree, not another agent working your change. **Check the branch before
-every commit there** (`git -C ../KubeCoderSpecs rev-parse --abbrev-ref HEAD`), including after a
-background loop returns: a run loop whose phase targets the spec repo checks the shared tree out
-onto its `phase/NNN-PN` branch and leaves it there when it bails. If the tree is not on `main`, do
-not switch it or reset their branch — commit as normal, then move `main` forward from a throwaway
-worktree (`git worktree add /tmp/specs-main main`, cherry-pick your commits there).
+tree, not another agent working your change.
 
 **Pushing `main` rolls `kubecoder@dev`, and the run loop arranges that itself** — `run_loop.py`
 takes the spec repo's devlock across its test and doc phases and pushes under that hold. **Never
