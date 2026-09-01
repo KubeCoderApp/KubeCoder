@@ -801,7 +801,7 @@ class MetadataStore:
             return []
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             logger.error(
                 "%s is present and could not be read: %s",
                 path,

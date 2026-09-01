@@ -250,9 +250,9 @@ def test_a_present_unreadable_recents_file_is_logged_and_an_absent_one_is_not(
 
     path = tmp_path / "system" / "recents.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    for content in ("not json at all", '{"repos": {}}'):
+    for content in (b"not json at all", b'{"repos": {}}', b'{"repos": ["\xff\xfe"]}'):
         caplog.clear()
-        path.write_text(content, encoding="utf-8")
+        path.write_bytes(content)
         assert store.recents() == []
         logged = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR)
         assert "recents.json" in logged
