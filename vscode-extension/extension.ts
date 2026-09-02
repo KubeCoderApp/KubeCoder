@@ -535,7 +535,7 @@ function runLaunchedCommand(spec: LaunchedCommandSpec): void {
   const terminal = vscode.window.createTerminal(
     buildLaunchedCommandOptions(spec, new vscode.ThemeIcon('sparkle'))
   );
-  // The operator picked this entry out of the palette, so the panel takes focus.
+  // The operator invoked the command, so the panel takes focus.
   terminal.show();
 }
 
