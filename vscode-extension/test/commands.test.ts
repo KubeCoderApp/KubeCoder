@@ -279,18 +279,18 @@ test('contributes the session command to the terminal panel title menu', () => {
   ]);
 });
 
-// The two presentation members behind the button. `icon` is what VS Code shows for a
+// The one presentation member behind the button. `icon` is what VS Code shows for a
 // title-menu item represented as a button, and it is the sparkle the command's own panel
-// already carries (extension.ts). `shortTitle` is deliberately unprefixed: the
-// `KubeCoder: ` prefix every contributed `title` carries belongs to the palette, and the
-// palette entry beside the button keeps it.
-test('presents the session command as a sparkle button titled New Claude Session', () => {
+// already carries (extension.ts). There is deliberately no `shortTitle`: the terminal
+// panel's toolbar does not render one, so the button hovers as the full `title` either way
+// and a short title would name a label that never appears.
+test('presents the session command as a sparkle button under its full title', () => {
   const entry = manifest.contributes.commands.find(
     (command) => command.command === START_SESSION_COMMAND
   );
   assert.ok(entry, 'package.json contributes no ' + START_SESSION_COMMAND + ' command');
   assert.strictEqual(entry.icon, '$(sparkle)');
-  assert.strictEqual(entry.shortTitle, 'New Claude Session');
+  assert.strictEqual(entry.shortTitle, undefined);
   assert.strictEqual(entry.title, 'KubeCoder: Start Claude Session');
 });
 

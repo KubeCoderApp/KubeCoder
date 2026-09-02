@@ -145,8 +145,8 @@ The same extension puts the environment's own verbs on the **command palette** �
 | **KubeCoder: Restart** | asks for confirmation, then [restarts the environment](restart.md) — this window loses its connection while the pod is recreated |
 
 **Start Claude Session also has a button.** It sits in the terminal panel's own title bar as a
-sparkle icon that hovers as *New Claude Session*, and pressing it does what the palette entry does —
-the same panel, the same picker.
+sparkle icon that hovers as *KubeCoder: Start Claude Session*, the same name the palette gives it,
+and pressing it does what the palette entry does — the same panel, the same picker.
 
 There is nothing to set up and nothing to copy from one repository to the next — attach the window
 and they are there. Nothing is written into your repository's `.vscode/` to provide them, and nothing

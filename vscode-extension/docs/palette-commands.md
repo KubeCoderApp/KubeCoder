@@ -52,17 +52,18 @@ the button is absent outside an environment structurally rather than by that gat
 the workspace kind exists only in a window attached to a pod
 ([conventions.md](conventions.md#workspace-extension-kind)).
 
-Two members on the command entry carry the button's presentation, and no other contributed command
-here has either: `"icon": "$(sparkle)"` — the glyph the command's own panel already gets — and
-`"shortTitle": "New Claude Session"`. VS Code shows the icon when a menu item is drawn as a button,
-and renders `shortTitle` in menus and toolbars in place of the full `title`, so the button carries
-*New Claude Session* while F1 keeps the `KubeCoder: ` prefix every contributed title here wears. The
-order number ranks the entry inside `navigation`, and `@0` asks for the lead — ahead of the
-workbench's own new-terminal `+`.
+One member on the command entry carries the button's presentation, and no other contributed command
+here has it: `"icon": "$(sparkle)"`, the glyph the command's own panel already gets. VS Code shows
+the icon when a menu item is drawn as a button, and the button's hover is the command's label — the
+full `KubeCoder: Start Claude Session` that F1 shows, because the prefix lives in each `title` here
+rather than in a `category`, and nothing strips it for a toolbar. There is deliberately no
+`shortTitle`: the terminal panel's toolbar does not render one, so it would name a label that never
+appears. The order number ranks the entry inside `navigation`, and `@0` asks for the lead — ahead of
+the workbench's own new-terminal `+`.
 
 Nothing past the manifest is assertable without a host: the suite compares the `view/title` array
-whole against the registered id and pins the icon/short-title pair, while whether the workbench
-renders the entry at all, how it labels it, and where `@0` lands it are the operator's checks
+whole against the registered id and pins the icon and the absent short title, while whether the
+workbench renders the entry at all and where `@0` lands it are the operator's checks
 ([live-verification.md](live-verification.md#the-terminal-panel-toolbar-button)).
 
 ## The two lifecycle entries ask first

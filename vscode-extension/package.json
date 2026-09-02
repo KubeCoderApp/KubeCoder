@@ -37,7 +37,6 @@
       {
         "command": "kubecoder.startSession",
         "title": "KubeCoder: Start Claude Session",
-        "shortTitle": "New Claude Session",
         "icon": "$(sparkle)"
       },
       {
