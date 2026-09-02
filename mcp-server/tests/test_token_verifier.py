@@ -16,6 +16,7 @@ import hmac
 import json
 import logging
 import time
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -146,10 +147,11 @@ def make_verifier(
     allowed_subjects: tuple[str, ...] = (SUBJECT,),
     static_token: str | None = None,
     clock: Clock | None = None,
+    oidc: OidcSettings = OIDC,
 ) -> tuple[InboundTokenVerifier, JwksEndpoint]:
     endpoint = endpoint or JwksEndpoint()
     verifier = InboundTokenVerifier(
-        oidc=OIDC,
+        oidc=oidc,
         allowed_subjects=allowed_subjects,
         http=httpx.AsyncClient(transport=httpx.MockTransport(endpoint)),
         static_token=static_token,
@@ -319,6 +321,17 @@ def test_admits_the_static_bearer_without_touching_the_key_set() -> None:
     assert admitted.scopes == []
     assert admitted.subject is None
     assert endpoint.fetches == 0
+
+
+def test_the_static_bearer_carries_the_configured_scope() -> None:
+    """The SDK's gate requires the configured scope of every principal; nobody issues the static
+    bearer, so the verifier stamps the scope on it by construction."""
+    verifier, _ = make_verifier(oidc=replace(OIDC, scope="kubecoder-mcp"), static_token="s3cret")
+
+    admitted = verify(verifier, "s3cret")
+
+    assert admitted is not None
+    assert admitted.scopes == ["kubecoder-mcp"]
 
 
 def test_the_static_bearer_survives_an_unreachable_issuer() -> None:

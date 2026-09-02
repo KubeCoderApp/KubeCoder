@@ -15,6 +15,7 @@ business configuration of any kind — the adapter has no behaviour to tune, onl
 | `KUBECODER_MCP_OIDC_JWKS_URL` | Where that issuer publishes the signing keys a JWT is validated against | — |
 | `KUBECODER_MCP_OIDC_AUDIENCE` | The `aud` every accepted JWT must carry — a resource identifier, never a client id | — |
 | `KUBECODER_MCP_PUBLIC_URL` | The adapter's own URL a client dials, path included; the protected-resource metadata is derived from it | — |
+| `KUBECODER_MCP_OIDC_SCOPE` | Optional beside the four: one scope advertised as the metadata's `scopes_supported` and required on every JWT. A hosted connector requests what the resource advertises; told none, it asks the authorization server for every scope it lists. Blank ⇒ unset | — |
 | `KUBECODER_MCP_ALLOWED_SUBJECTS` | CSV of the `sub` values admitted on a validated JWT | empty — which admits none |
 
 The credentials are the [authorization](authorization.md) legs — the client token southbound, the
@@ -33,7 +34,8 @@ Three behaviours are worth knowing:
   between is a startup failure: `load_settings` raises `PartialOidcConfigError` naming every one of
   the four that is unset *or* present with an empty value. An authorization boundary a chart
   misrendered therefore fails loud rather than silently downgrading to the static-bearer shape behind
-  a public listener.
+  a public listener. The scope is the exception: optional, and blank is unset, because a missing
+  scope breaks a connector's sign-in rather than the boundary.
 - **A blank `KUBECODER_MCP_PORT` falls back to the default** rather than raising — deliberately laxer
   than the rule above. An empty string from a chart value that resolved to nothing is treated as
   absent; a non-numeric one still raises.

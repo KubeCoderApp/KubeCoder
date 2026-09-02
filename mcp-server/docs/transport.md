@@ -51,9 +51,12 @@ verifier, and a `RequireAuthMiddleware` guards the **`/mcp` route alone**.
   ending in `/mcp` publishes it at `/.well-known/oauth-protected-resource/mcp`. The body names that
   public URL as the `resource` and the issuer as the one authorization server — as `AuthSettings`'
   URL type normalises it, so a bare-host issuer is advertised with a trailing slash it does not carry
-  in a token's `iss`. With no required scopes the body has no `scopes_supported`.
+  in a token's `iss`. `scopes_supported` is the one scope `KUBECODER_MCP_OIDC_SCOPE` names, and
+  absent when none is configured — in which case a hosted connector falls back to every scope the
+  authorization server lists.
 - A refused request is **401** with `{"error":"invalid_token"}` and a `WWW-Authenticate` whose
-  `resource_metadata=` points at that metadata URL.
+  `resource_metadata=` points at that metadata URL. A JWT the verifier admits but which lacks the
+  configured scope is **403** `insufficient_scope`, the SDK's own answer.
 - A configured static bearer is admitted by the verifier's short-circuit, not by a second
   middleware — a request meets exactly one decision either way.
 

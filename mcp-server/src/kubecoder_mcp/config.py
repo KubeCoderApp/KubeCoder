@@ -23,6 +23,12 @@ Everything below is provided by the chart's deployment tail (the same shape the 
   with-path form the client dials, which is also the resource the audience identifies — never a
   client id). Which authorization server sits behind those URLs, and how a client is registered in
   it, is operator configuration the adapter does not own.
+- ``KUBECODER_MCP_OIDC_SCOPE`` — **optional** beside the four: one scope the adapter advertises as
+  its protected-resource metadata's ``scopes_supported`` and requires on every JWT. A hosted MCP
+  connector requests the scopes the resource advertises, and one told none falls back to every
+  scope the authorization server lists — a request most servers refuse before any login. Blank
+  counts as unset here, unlike the four: a missing scope breaks a connector's sign-in, never the
+  boundary. The static bearer carries the scope by construction.
 - ``KUBECODER_MCP_ALLOWED_SUBJECTS`` — CSV of ``sub`` claims admitted on a validated JWT, the
   adapter's mirror of the bot's ``KUBECODER_ALLOWED_CHAT_IDS`` (D040). Empty — absent or blank —
   is a valid configuration that refuses every JWT (fail closed). The static bearer is a different
@@ -54,6 +60,7 @@ OIDC_ENV_VARS = (
     "KUBECODER_MCP_OIDC_AUDIENCE",
     "KUBECODER_MCP_PUBLIC_URL",
 )
+OIDC_SCOPE_ENV_VAR = "KUBECODER_MCP_OIDC_SCOPE"
 
 
 class PartialOidcConfigError(RuntimeError):
@@ -77,6 +84,7 @@ class OidcSettings:
     jwks_url: str  # where the issuer publishes its signing keys
     audience: str  # the ``aud`` every accepted token must carry (a resource, not a client id)
     public_url: str  # the adapter's own URL the client dials — the with-path form
+    scope: str | None = None  # advertised as ``scopes_supported`` and required on every JWT
 
 
 @dataclass(frozen=True)
@@ -112,6 +120,7 @@ def _parse_oidc(environ: Mapping[str, str]) -> OidcSettings | None:
         jwks_url=values["KUBECODER_MCP_OIDC_JWKS_URL"],
         audience=values["KUBECODER_MCP_OIDC_AUDIENCE"],
         public_url=values["KUBECODER_MCP_PUBLIC_URL"],
+        scope=(environ.get(OIDC_SCOPE_ENV_VAR) or "").strip() or None,
     )
 
 

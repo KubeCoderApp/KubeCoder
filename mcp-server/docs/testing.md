@@ -71,7 +71,8 @@ look like a push, which pins [polling-only](adapter-shape.md); the start verbs' 
 pinned so the two verbs never collapse into a boolean; the three clients' timeouts are asserted
 against the constants they must clear; and the resource-server wiring is pinned where it is easy to
 get subtly wrong — the verifier receives the issuer string as configured rather than a URL type's
-normalisation of it, no scope is required, the key-set client is registered for teardown, and the
-middleware is not stacked on top of the SDK's gate.
+normalisation of it, the configured scope is both advertised and required and the static bearer
+satisfies it, the key-set client is registered for teardown, and the middleware is not stacked on
+top of the SDK's gate.
 
 Run this app's tests with `uv run pytest mcp-server`, the whole workspace with `uv run pytest`.

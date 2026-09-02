@@ -169,7 +169,10 @@ class InboundTokenVerifier:
             logger.info(
                 "north leg: admitted the static bearer (client %s)", STATIC_BEARER_CLIENT_ID
             )
-            return AccessToken(token=token, client_id=STATIC_BEARER_CLIENT_ID, scopes=[])
+            # The SDK's gate requires the configured scope of every principal. Nobody issues the
+            # static bearer, so it carries the scope by construction rather than by grant.
+            scopes = [self._oidc.scope] if self._oidc.scope else []
+            return AccessToken(token=token, client_id=STATIC_BEARER_CLIENT_ID, scopes=scopes)
         return await self._verify_jwt(token)
 
     async def _verify_jwt(self, token: str) -> AccessToken | None:

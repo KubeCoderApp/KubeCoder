@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import replace
 
 import httpx
 import jwt
@@ -149,6 +150,8 @@ OIDC = OidcSettings(
     audience="https://kubecoder-mcp.test/mcp",
     public_url="https://kubecoder-mcp.test/mcp",
 )
+# The same resource with the one scope a hosted connector is told to request.
+SCOPED = replace(OIDC, scope="kubecoder-mcp")
 SUBJECT = "operator-subject"
 METADATA_PATH = "/.well-known/oauth-protected-resource/mcp"
 
@@ -171,7 +174,7 @@ class _Jwks:
         return httpx.Response(200, json=self.document)
 
 
-def _jwt() -> str:
+def _jwt(scope: str | None = None) -> str:
     """A valid access token, signed by the key the stubbed key-set endpoint publishes."""
     body = {
         "iss": OIDC.issuer_url,
@@ -180,6 +183,8 @@ def _jwt() -> str:
         "exp": int(time.time()) + 300,
         "client_id": "connector-client",
     }
+    if scope is not None:
+        body["scope"] = scope
     pem = _KEY.private_bytes(
         serialization.Encoding.PEM,
         serialization.PrivateFormat.PKCS8,
@@ -194,6 +199,7 @@ def _oidc_context(
     *,
     static_token: str | None = None,
     allowed_subjects: tuple[str, ...] = (SUBJECT,),
+    oidc: OidcSettings = OIDC,
 ) -> tuple[AdapterContext, _Jwks]:
     """A context in the OIDC shape, with the verifier's key-set fetch on a mock transport."""
     jwks = _Jwks()
@@ -205,7 +211,7 @@ def _oidc_context(
     context = make_context(
         handler or (lambda request: httpx.Response(200, json=env_json("e-7"))),
         settings=make_settings(
-            oidc=OIDC,
+            oidc=oidc,
             allowed_subjects=frozenset(allowed_subjects),
             mcp_auth_token=static_token,
         ),
@@ -289,7 +295,7 @@ def test_the_oidc_gate_refuses_an_unlisted_subject(monkeypatch) -> None:
 
 
 def test_the_metadata_route_answers_without_a_credential(monkeypatch) -> None:
-    """RFC 9728: the metadata is public while ``/mcp`` is not, and with no required scopes it
+    """RFC 9728: the metadata is public while ``/mcp`` is not, and with no scope configured it
     advertises no ``scopes_supported``."""
     context, _ = _oidc_context(monkeypatch)
     app = build_app(context)
@@ -302,6 +308,50 @@ def test_the_metadata_route_answers_without_a_credential(monkeypatch) -> None:
     assert body["authorization_servers"] == ["https://issuer.test/"]
     assert "scopes_supported" not in body
     assert _http(app, "POST", "/mcp").status_code == 401
+
+
+def test_the_metadata_route_advertises_the_configured_scope(monkeypatch) -> None:
+    """A hosted connector requests the scopes the resource advertises — and, told none, every
+    scope the authorization server lists — so the one scope must reach ``scopes_supported``."""
+    context, _ = _oidc_context(monkeypatch, oidc=SCOPED)
+
+    body = _http(build_app(context), "GET", METADATA_PATH).json()
+
+    assert body["scopes_supported"] == ["kubecoder-mcp"]
+
+
+def test_the_oidc_gate_refuses_a_jwt_without_the_configured_scope(monkeypatch) -> None:
+    context, _ = _oidc_context(monkeypatch, oidc=SCOPED)
+
+    response = _http(build_app(context), "POST", "/mcp", {"Authorization": f"Bearer {_jwt()}"})
+
+    assert response.status_code == 403
+    assert response.json()["error"] == "insufficient_scope"
+
+
+def test_a_jwt_carrying_the_configured_scope_reaches_a_tool(monkeypatch) -> None:
+    context, _ = _oidc_context(monkeypatch, oidc=SCOPED)
+
+    async def _run() -> None:
+        headers = {"Authorization": f"Bearer {_jwt(scope='openid kubecoder-mcp')}"}
+        async with http_mcp_session(context, headers=headers) as session:
+            result = await session.call_tool("get_environment", {"env": "e-7"})
+            assert result.isError is False
+
+    asyncio.run(_run())
+
+
+def test_the_static_bearer_satisfies_the_configured_scope(monkeypatch) -> None:
+    """Nobody issues the static bearer a scope; the verifier stamps the configured one on it, so
+    a scope meant for connectors never locks the in-cluster consumer out."""
+    context, _ = _oidc_context(monkeypatch, oidc=SCOPED, static_token="s3cret")
+
+    async def _run() -> None:
+        async with http_mcp_session(context, headers={"Authorization": "Bearer s3cret"}) as session:
+            result = await session.call_tool("get_environment", {"env": "e-7"})
+            assert result.isError is False
+
+    asyncio.run(_run())
 
 
 def test_the_two_gates_answer_a_missing_credential_differently(monkeypatch) -> None:

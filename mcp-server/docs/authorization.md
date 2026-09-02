@@ -64,8 +64,12 @@ The audience is a **resource identifier — the adapter's own public URL — nev
 because an ID token's `aud` *is* the client id and an adapter configured with one would accept ID
 tokens as access tokens. The whole authorization contract is three facts: the audience matches, the
 subject is allow-listed, and the token names the client it was issued to — `client_id`, or the `azp`
-an issuer that predates RFC 9068 emits instead. No scope is required of the client, so nothing
-depends on it asking for one.
+an issuer that predates RFC 9068 emits instead. The scope `KUBECODER_MCP_OIDC_SCOPE` names is not a
+fourth fact about the principal but the handle a client needs to ask for a token: a hosted connector
+requests the scopes the resource advertises, and one advertised none asks the authorization server
+for every scope it lists, which the server refuses before any login. So the adapter advertises that
+one scope and the SDK's gate requires it on every token; the static bearer carries it by
+construction, since nobody issues it one.
 
 The reason to take the dependency is a client that cannot be handed a bearer at all: a hosted MCP
 connector offers an OAuth client id and secret and no header field. Serving one puts the north leg

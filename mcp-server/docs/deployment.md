@@ -58,9 +58,14 @@ Whichever product serves it, the deployment owes the adapter:
 
 - **JWT access tokens signed with an asymmetric algorithm** (an `RS*`, `PS*` or `ES*`) whose header
   carries the `kid` of a key published in the JWK set at the configured key-set URL.
-- **`aud` bound to the configured audience on every token issued for the client**, server-side. The
-  adapter requires no scope, so nothing depends on the client asking for one — and an authorization
-  server that ignores the RFC 8707 `resource` parameter gives the client no way to ask.
+- **`aud` bound to the configured audience on every token issued for the client**, server-side. An
+  authorization server that ignores the RFC 8707 `resource` parameter gives the client no way to ask
+  for it, so bind it to the client itself or to the scope below.
+- **The scope `KUBECODER_MCP_OIDC_SCOPE` names, assigned to that client and echoed in the token's
+  `scope` claim.** The adapter advertises it as the resource's one supported scope, which is what a
+  hosted connector requests; a resource that advertises none sends the connector to the
+  authorization server for every scope it lists, and the server refuses that request before any
+  login.
 - **A registered client the MCP client can complete a flow against**, carrying that client's own
   redirect URI. Registering it is the deployment's business; the adapter never sees it.
 - **The `sub` of each principal to admit**, listed in `KUBECODER_MCP_ALLOWED_SUBJECTS`.

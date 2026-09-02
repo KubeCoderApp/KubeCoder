@@ -42,9 +42,10 @@ def main() -> None:
     app = build_app(context)
     logger.info(
         "mcp adapter config loaded: controller=%s, client-token=set, north-gate=%s, "
-        "static-bearer=%s, bind=%s:%d",
+        "oidc-scope=%s, static-bearer=%s, bind=%s:%d",
         settings.controller_url,
         select_north_gate(settings).value,
+        (settings.oidc.scope if settings.oidc else None) or "unset",
         "set" if settings.mcp_auth_token else "unset",
         settings.mcp_host,
         settings.mcp_port,

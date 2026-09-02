@@ -111,3 +111,28 @@ def test_one_blank_oidc_value_alone_refused(blanked: str) -> None:
 @pytest.mark.parametrize("value", ["", "  ", ",, ,"])
 def test_blank_allowlist_parses_to_an_empty_fail_closed_set(value: str) -> None:
     assert load_settings({"KUBECODER_MCP_ALLOWED_SUBJECTS": value}).allowed_subjects == frozenset()
+
+
+# --- the optional scope beside the four ---------------------------------------------------
+
+
+def test_reads_the_optional_oidc_scope() -> None:
+    settings = load_settings({**OIDC_ENV, "KUBECODER_MCP_OIDC_SCOPE": " kubecoder-mcp "})
+    assert settings.oidc is not None
+    assert settings.oidc.scope == "kubecoder-mcp"
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_an_absent_or_blank_scope_is_unset_not_partial(value: str | None) -> None:
+    """Unlike the four, blank is unset here: a missing scope breaks a connector's sign-in, not the
+    boundary, so it never fails startup."""
+    environ = dict(OIDC_ENV)
+    if value is not None:
+        environ["KUBECODER_MCP_OIDC_SCOPE"] = value
+    settings = load_settings(environ)
+    assert settings.oidc is not None
+    assert settings.oidc.scope is None
+
+
+def test_a_scope_without_the_four_configures_no_oidc() -> None:
+    assert load_settings({"KUBECODER_MCP_OIDC_SCOPE": "kubecoder-mcp"}).oidc is None

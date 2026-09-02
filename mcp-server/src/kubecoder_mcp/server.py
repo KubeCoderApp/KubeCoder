@@ -132,7 +132,10 @@ def _build_resource_server_app(context: AdapterContext, oidc: OidcSettings) -> S
         # The with-path URL the client dials. The SDK inserts /.well-known/oauth-protected-resource
         # ahead of its path, serves the metadata there and names that URL in the 401.
         resource_server_url=oidc.public_url,
-        # No `required_scopes`: the authorization contract is the audience plus the subject
-        # allow-list (docs/authorization.md), so the metadata advertises no `scopes_supported`.
+        # The one scope the metadata advertises as `scopes_supported` and the SDK's gate requires
+        # on every token. A hosted connector requests what the resource advertises; told nothing,
+        # it asks the authorization server for every scope it lists, which most servers refuse.
+        # None keeps the metadata scopeless (docs/authorization.md).
+        required_scopes=[oidc.scope] if oidc.scope else None,
     )
     return build_server(context, auth=auth, token_verifier=verifier).streamable_http_app()
