@@ -288,7 +288,8 @@ does not depend on the directory it was invoked from; `--attach` then puts the r
 that ran it. One global entry does the job of all of them.
 
 **In VS Code you do not have to wire it at all.** The extension already ships it as *KubeCoder: Start
-Claude Session* on the command palette — [the KubeCoder commands](tunnel.md#the-kubecoder-commands).
+Claude Session* on the command palette, and as a button in the terminal panel's title bar —
+[the KubeCoder commands](tunnel.md#the-kubecoder-commands).
 
 From Telegram, the **Sessions** view on a running environment lists the interactive ones, one row
 each, labelled with its [title](#titles), plus **Start new**. It updates itself as sessions come and
@@ -437,7 +438,7 @@ restore are:
 - **It reopens panels. It does not create sessions.** If the pod restarted, the sessions it attaches
   are the ones the environment itself brought back. If there are none, you get no panels; nothing on
   this path revives a headless session or invents an interactive one. (Starting one *is* something
-  the extension offers — but as a palette command you press, never as part of a restore.)
+  the extension offers — but as a command you press, never as part of a restore.)
 - **Interactive sessions only.** A headless session never gets a panel: it has no terminal to attach
   to, so there is nothing to reopen. Only the sessions you could have attached yourself come back.
 - **The panels it opens at startup are scoped to your open folders.** A session gets a panel when its

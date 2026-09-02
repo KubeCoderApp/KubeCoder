@@ -1,7 +1,8 @@
-# The command palette surface
+# The contributed command surface
 
-Everything the extension puts on F1. Ten entries, each declared in `package.json` under
-`contributes.commands` and registered in `activate`, unconditionally:
+Everything the extension puts on F1, and the one button beside it. Ten palette entries, each
+declared in `package.json` under `contributes.commands` and registered in `activate`,
+unconditionally:
 
 | Palette entry | Command id | What it does |
 | --- | --- | --- |
@@ -39,6 +40,30 @@ no context key and no `FileSystemWatcher`: a repository that becomes runnable af
 needs no detection. The handlers are also deliberately **unguarded** — the project ones return their
 promise uncaught — because they run long after activation, so a failure is the command's own error to
 report rather than something the never-throw activation posture should swallow.
+
+## The button in the terminal panel
+
+`kubecoder.startSession` is contributed a second time, as a **title action**: one `view/title` entry
+under `contributes.menus`, gated `when: view == terminal`, in group `navigation@0`. It names the same
+registered id the palette entry does and carries no handler of its own, so the button and F1 are two
+ways into one command and nothing behind it branches on which was pressed. The gate is the
+workbench's own view key — the extension neither sets it nor watches anything to keep it true — and
+the button is absent outside an environment structurally rather than by that gate: an extension of
+the workspace kind exists only in a window attached to a pod
+([conventions.md](conventions.md#workspace-extension-kind)).
+
+Two members on the command entry carry the button's presentation, and no other contributed command
+here has either: `"icon": "$(sparkle)"` — the glyph the command's own panel already gets — and
+`"shortTitle": "New Claude Session"`. VS Code shows the icon when a menu item is drawn as a button,
+and renders `shortTitle` in menus and toolbars in place of the full `title`, so the button carries
+*New Claude Session* while F1 keeps the `KubeCoder: ` prefix every contributed title here wears. The
+order number ranks the entry inside `navigation`, and `@0` asks for the lead — ahead of the
+workbench's own new-terminal `+`.
+
+Nothing past the manifest is assertable without a host: the suite compares the `view/title` array
+whole against the registered id and pins the icon/short-title pair, while whether the workbench
+renders the entry at all, how it labels it, and where `@0` lands it are the operator's checks
+([live-verification.md](live-verification.md#the-terminal-panel-toolbar-button)).
 
 ## The two lifecycle entries ask first
 
@@ -113,8 +138,8 @@ ruled presentation: dedicated panel, always revealed, focused, and `showReuseMes
 "Terminal will be reused" banner stays off the output the operator is reading.
 
 The Start Claude Session panel takes focus for the reason the task is focused — the operator just
-picked the entry out of the palette — and `isTransient: true`, the absent `name` and the sparkle icon
-hold for it exactly as they do for session panels. The `kc project` verbs create no terminal of their
+invoked the command — and `isTransient: true`, the absent `name` and the sparkle icon hold for it
+exactly as they do for session panels. The `kc project` verbs create no terminal of their
 own, so none of those apply to them.
 
 ### The Start Claude Session panel's identity

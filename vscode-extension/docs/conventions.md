@@ -54,9 +54,10 @@ it by narrowing the remit above.
   environment's on-disk configuration by recreating its pod — the extension acting back, on the
   operator's press: [environment-warnings.md](environment-warnings.md).
 - **Palette commands.** The environment's own verbs are things a window attached to the pod could
-  otherwise reach only by opening a terminal and typing them. The extension puts them on F1 instead:
-  starting a Claude session and each `kc project` verb in the env's primary repo, each running on an
-  explicit invocation in a terminal the operator can read — the session command's own panel, or the
+  otherwise reach only by opening a terminal and typing them. The extension puts them on F1 instead —
+  and the session command on a title action in the terminal panel's toolbar as well: starting a
+  Claude session and each `kc project` verb in the env's primary repo, each running on an explicit
+  invocation in a terminal the operator can read — the session command's own panel, or the
   task terminal a `kc project` verb runs in and leaves standing — plus the two lifecycle entries,
   Stop and Restart, which run no `kc` at all and reach the controller behind a modal instead. The one
   that writes (a starter `.kubecoder/project.yaml`) writes only on a second, explicit press:

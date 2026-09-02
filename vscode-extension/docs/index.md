@@ -41,10 +41,12 @@ one line per doc — read the entry for the area you are changing.
   panel from silencing the window, why that read happens once per panel rather than once per report,
   and the once-per-cause warning.
 
-## The command palette
+## The command surface
 
 - [palette-commands.md](palette-commands.md) — the ten F1 entries, the eleventh contributed command
-  that is deliberately not one, and the two execution models behind them (Start Claude Session is a panel that closes with its session; the `kc project`
+  that is deliberately not one, the terminal-panel title action that gives the session command a
+  second way in and the two manifest members that draw it, and the two execution models behind them
+  (Start Claude Session is a panel that closes with its session; the `kc project`
   verbs are executed tasks whose terminal outlives theirs, contributed to no task list), the two
   lifecycle entries and the modal each asks through, the session-start argv, and the `kc project`
   verbs' primary-repo cwd, guard set and absent-manifest offer.
