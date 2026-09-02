@@ -910,8 +910,7 @@ def _sshd_control(env: Environment) -> InlineKeyboardButton | None:
 
     The gate is the surfaced ``capabilities.sshd.url`` alone — the controller projects it exactly
     while the in-pod sshd is running, so there is nothing to open without it and no second state
-    to read. It is also the one sshd field the detail-re-render trigger tracks, so a control gated
-    on anything else would not appear and disappear live."""
+    to read."""
     url = env.capabilities.sshd.url
     if not url:
         return None
