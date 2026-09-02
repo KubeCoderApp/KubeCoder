@@ -10,7 +10,7 @@ business configuration of any kind — the adapter has no behaviour to tune, onl
 | `KUBECODER_CLIENT_TOKEN` | The adapter's own south-leg credential, which the controller resolves to the named `mcp` client. **Required** — startup fails without it | — |
 | `KUBECODER_MCP_HOST` | Streamable-HTTP bind host | `0.0.0.0` |
 | `KUBECODER_MCP_PORT` | Streamable-HTTP bind port | `8080` |
-| `KUBECODER_MCP_AUTH_TOKEN` | The north-leg static inbound bearer. Unset ⇒ no static bearer is accepted | — |
+| `KUBECODER_MCP_AUTH_TOKEN` | The north-leg static inbound bearer. Unset ⇒ no static bearer is accepted — and with no OIDC configured either, no gate is installed and every request is admitted | — |
 | `KUBECODER_MCP_OIDC_ISSUER_URL` | The issuer whose JWTs are accepted, compared against `iss` exactly as written here | — |
 | `KUBECODER_MCP_OIDC_JWKS_URL` | Where that issuer publishes the signing keys a JWT is validated against | — |
 | `KUBECODER_MCP_OIDC_AUDIENCE` | The `aud` every accepted JWT must carry — a resource identifier, never a client id | — |
