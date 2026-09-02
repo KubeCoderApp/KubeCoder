@@ -36,7 +36,9 @@
       },
       {
         "command": "kubecoder.startSession",
-        "title": "KubeCoder: Start Claude Session"
+        "title": "KubeCoder: Start Claude Session",
+        "shortTitle": "New Claude Session",
+        "icon": "$(sparkle)"
       },
       {
         "command": "kubecoder.stopEnvironment",
@@ -76,6 +78,13 @@
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "kubecoder.startSession",
+          "when": "view == terminal",
+          "group": "navigation@0"
+        }
+      ],
       "commandPalette": [
         {
           "command": "kubecoder.openSessionPanel",

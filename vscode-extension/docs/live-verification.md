@@ -87,6 +87,27 @@ primary repo from `env.json`, never in `workspaceFolders[0]`
 ([palette-commands.md](palette-commands.md)) — and a verb that does nothing visible is read the way
 the no-folder check below reads one.
 
+## The terminal-panel toolbar button
+
+**KubeCoder: Start Claude Session** is contributed a second time as a title action in the terminal
+panel's view title menu — `view/title`, `when: view == terminal`, `group: navigation@0`. The suite
+pins the manifest against the registered id; the workbench that reads it is out of reach, and two
+things sit there:
+
+- that the entry **renders in the terminal panel's toolbar at all**. A `when` clause the workbench
+  never satisfies leaves no button and no error, and the manifest reads exactly the same either way;
+- **where `navigation@0` lands the button relative to the built-in `+`.** The order number ranks the
+  entry inside its group; whether that carries it ahead of the workbench's own new-terminal button
+  is the workbench's to honour, and no manifest can promise it.
+
+**The check:** in an attached window, open the terminal panel and read its toolbar — a sparkle button
+must be there, hovering as **New Claude Session**, and pressing it must open a session panel the way
+the palette entry does. Record which side of the `+` it came up on: left of it is what `navigation@0`
+asks for, and right of it — or under the `…` overflow — is the second residual resolving the other
+way, an entry that works with a placement that was not the one asked for. Confirm in the same pass
+that `F1` still offers the entry under its full **KubeCoder: Start Claude Session** title, since the
+button and the palette read different members of one contributed command.
+
 ## The `kc project` palette commands
 
 The routing, the guard set, the reports and the starter manifest's text are all pinned under

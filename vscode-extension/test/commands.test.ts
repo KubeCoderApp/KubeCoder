@@ -28,23 +28,29 @@ import {
   OPEN_SESSION_PANEL_COMMAND_TITLE,
 } from '../lib/commands';
 
-// What the palette-entry assertions read off the manifest. A contributed entry is the
-// other side of a two-sided contract with the ids and titles above, and this names the
-// two members those assertions compare.
+// What the manifest assertions read. A contributed entry is the other side of a two-sided
+// contract with the ids and titles above, and this names the members those assertions
+// compare — the button's presentation pair and its menu entry's group among them.
 interface ContributedCommand {
   command: string;
   title: string;
+  shortTitle?: string;
+  icon?: string;
 }
 
 interface ContributedMenuEntry {
   command: string;
   when?: string;
+  group?: string;
 }
 
 interface ExtensionManifest {
   contributes: {
     commands: ContributedCommand[];
-    menus?: { commandPalette?: ContributedMenuEntry[] };
+    menus?: {
+      commandPalette?: ContributedMenuEntry[];
+      'view/title'?: ContributedMenuEntry[];
+    };
   };
 }
 
@@ -254,6 +260,37 @@ test('contributes the registered command id to the palette', () => {
     (command) => command.command === START_SESSION_COMMAND
   );
   assert.ok(entry, 'package.json contributes no ' + START_SESSION_COMMAND + ' command');
+  assert.strictEqual(entry.title, 'KubeCoder: Start Claude Session');
+});
+
+// The command's second entry point (slice 196, R1): a title action in the terminal
+// panel's own view title menu, over the same registered id. `view/title` gated
+// `view == terminal` is the pair VS Code's contributes.menus reference gives as its
+// example of contributing into the terminal, and the pair ms-python.vscode-python-envs
+// ships its terminal activate button on. The array is compared whole, so a second entry
+// under this menu has to be added deliberately.
+test('contributes the session command to the terminal panel title menu', () => {
+  assert.deepStrictEqual((manifest.contributes.menus || {})['view/title'], [
+    {
+      command: START_SESSION_COMMAND,
+      when: 'view == terminal',
+      group: 'navigation@0',
+    },
+  ]);
+});
+
+// The two presentation members behind the button. `icon` is what VS Code shows for a
+// title-menu item represented as a button, and it is the sparkle the command's own panel
+// already carries (extension.ts). `shortTitle` is deliberately unprefixed: the
+// `KubeCoder: ` prefix every contributed `title` carries belongs to the palette, and the
+// palette entry beside the button keeps it.
+test('presents the session command as a sparkle button titled New Claude Session', () => {
+  const entry = manifest.contributes.commands.find(
+    (command) => command.command === START_SESSION_COMMAND
+  );
+  assert.ok(entry, 'package.json contributes no ' + START_SESSION_COMMAND + ' command');
+  assert.strictEqual(entry.icon, '$(sparkle)');
+  assert.strictEqual(entry.shortTitle, 'New Claude Session');
   assert.strictEqual(entry.title, 'KubeCoder: Start Claude Session');
 });
 

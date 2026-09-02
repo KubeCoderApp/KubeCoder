@@ -87,8 +87,9 @@ one line per doc — read the entry for the area you are changing.
   localhost-http, real-directory) with what each suite actually pins, and the fake-host wiring
   harness over `extension.ts` and where its boundary is.
 - [live-verification.md](live-verification.md) — the residuals only a live env can prove (panel
-  identity and launch, the `kc project` entries, the window title, window-id routing, the warning
-  surface, the viewer-presence round trip), each with the operator check that settles it.
+  identity and launch, the terminal-panel toolbar button, the `kc project` entries, the window title,
+  window-id routing, the warning surface, the viewer-presence round trip), each with the operator
+  check that settles it.
 
 ## Maintaining this index
 
