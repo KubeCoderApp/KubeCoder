@@ -19,8 +19,9 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 ## Holding the fleet
 
 - [fleet-state.md](fleet-state.md) — subscribe-then-fetch and why the order is lossless, what a
-  frame does to the store, the SSE parser and the two fields that cross its boundary, the reconnect
-  ladder and the halt on a refused credential, and the connection indicator.
+  frame does to the store, the withheld environment that keeps its row and its session set where
+  the fetch drops the rest (D248), the SSE parser and the two fields that cross its boundary, the
+  reconnect ladder and the halt on a refused credential, and the connection indicator.
 - [credential.md](credential.md) — one opaque credential in `SecretStorage` read once at
   activation as a gate that never rejects, the four call outcomes and which of them judge the
   credential, the context key the first-run welcome is gated on — published before anything is
@@ -36,8 +37,9 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 - [row-actions.md](row-actions.md) — the `contextValue`-of-tokens mechanism and the reserved
   button order, D232's rule that status decides what the row offers, the lifecycle slot per status
   with its two-button `error` state, the context menu gated verb for verb as the bot's is, the
-  stale-press re-check, the confirmations and what each names, the Samba open's three gates and its
-  two platform routes, the create picker, and the view title's three actions with the help verb's
+  stale-press re-check, the confirmations and what each names, the Samba open's three gates, the URL
+  each platform's opener takes and the Windows probe in front of it with its copy-path fallback and
+  its two bounds (D249), the create picker, and the view title's three actions with the help verb's
   controller-derived URL.
 - [open-transports.md](open-transports.md) — one open pair per configured transport, on a `running`
   row and none other, the two settings that gate them and the whole pair the attached row drops,

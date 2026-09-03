@@ -4,7 +4,7 @@
 one SSE frame the moment the stream opens, and the whole state again on every change. `EnvStateHub`
 (`env_state_stream.py`) is the fan-out behind it. The fleet-wide shape of the same idea, for a named
 client rather than an env pod, is [fleet-stream.md](fleet-stream.md). The route carries no state of its own — it opens a
-subscriber and streams what the hub hands it, or raises `404` problem+json before the first byte for
+subscriber and streams what the hub hands it, or refuses with problem+json before the first byte for
 an env the controller cannot project.
 
 It is authorized by the `read` self-action, the same one `GET /environments/{envId}` carries: the
@@ -97,7 +97,12 @@ the watch's first sync — the hub projects the env from the store, and it does 
 lock, because `publish` waits on that lock and must never wait on a disk read. A publish that
 overtakes the read wins it, and nothing is lost: the difference the read saw first is itself a
 change, and the reconcile it fires has not published yet, so the now-registered subscriber receives
-it. A cold read that finds no env is what produces the route's `404`, and leaves nothing registered.
+it. A cold read that projects no env is what produces the route's refusal, and leaves nothing
+registered. That read is `store.get`, whose `None` is an absent record and an unreadable one alike,
+so the route splits it exactly as `GET /environments/{envId}` does — `404` only where the share holds
+no record, `503 environment-unreadable` where it holds one that would not read, through the helper
+both routes share
+([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)).
 
 ## Many subscribers, and an idle stream
 

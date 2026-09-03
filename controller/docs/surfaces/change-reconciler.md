@@ -112,10 +112,11 @@ announced as departed.
 The discrimination is made by each consumer that turns the `None` into something a user sees, never
 by `MetadataStore.read` itself: a producer-side *unreadable* outcome plumbed through its two dozen
 callers, and hardening `forget` with an absence counter, were both weighed and refused, and every
-caller of `read` still gets the single answer and nothing beside it. Two other consumers ask
+caller of `read` still gets the single answer and nothing beside it. Three other consumers ask
 `has_record` for the same reason — `EnvironmentStore.list`, whose `unprojectable` class keeps a
-diffing client from reading a read fault as a deletion, and `GET /environments/{envId}`, which
-answers `503 environment-unreadable` rather than `404` for a record that is still there
+diffing client from reading a read fault as a deletion, and the env resource's two `read` routes,
+`GET /environments/{envId}` and its `/state` stream, which answer `503 environment-unreadable`
+rather than `404` for a record that is still there
 ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)).
 
 `forget(env_id)` is the delete path's own vanish — the env folder is gone, so nothing can re-derive

@@ -48,7 +48,11 @@ Every rendered change also re-renders the fleet-wide env list each chat is showi
 connect-time seed (below) — which is what
 makes that list follow statuses and membership rather than freezing at the moment it was asked for.
 It reads the fleet the bot already holds, so there is no controller round-trip on the change path and
-no failure arm — the read cannot fail.
+no failure arm — the read cannot fail. It is also why a refreshed list names no withheld env
+([../ux/button-rows.md](../ux/button-rows.md)): what the bot holds is envs and no second class — a
+withheld env it was already holding keeps its row there ([fleet-view.md](fleet-view.md)) — so the
+refresh has nothing withheld to name. That line belongs to the handler's own render, the one that
+resolves its fleet by fetching.
 
 **The lock spans resolve *and* write, for every writer of a list message** — this refresh and the
 handler's own `_show_env_list` alike. The handler resolves its fleet by *fetching*, so two writers

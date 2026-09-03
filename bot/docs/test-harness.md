@@ -54,10 +54,11 @@ typing indicator is pinned, with no harness change.
 
 ## `FakeController`
 
-Per-method canned attributes (`recents`, `matches`, `list_result`, `by_id`, `create_result`, `tunnel`,
-`cwds`, `session_op`, `capacity_view`, `delete_returns`, `cleanup_returns`,
-`rename_returns`, `clients`), a `calls` log, and `raise_on[method] = ControllerError(...)` to inject a
-refusal. The `controller` pytest fixture supplies a fresh one per test.
+Per-method canned attributes (`recents`, `matches`, `list_result`, `unprojectable`, `by_id`,
+`create_result`, `tunnel`, `cwds`, `session_op`, `capacity_view`, `delete_returns`,
+`cleanup_returns`, `rename_returns`, `clients`), a `calls` log, and
+`raise_on[method] = ControllerError(...)` to inject a refusal. The `controller` pytest fixture
+supplies a fresh one per test.
 
 **`resolved_enrollments`** is the one attribute that is state rather than a canned answer: the real
 approve and deny routes resolve a request exactly once and answer `404` after, so the fake **burns**

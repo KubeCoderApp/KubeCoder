@@ -43,7 +43,7 @@ the same value.
 — deliberately one answer ([metadata-repair.md](metadata-repair.md)). `has_record` is the
 discriminator that separates them, a bare lock-free `stat` of the record path, and the invariant it
 serves is stated with the reconciler's vanish arm
-([change-reconciler.md](../surfaces/change-reconciler.md), D238). Two of its three callers are here.
+([change-reconciler.md](../surfaces/change-reconciler.md), D238). Three of its four callers are here.
 
 **`list` answers an `EnvironmentListing`, not a bare list.** `items` carries every env it projected;
 `unprojectable` carries the env-ids whose record is still on the share and whose projection faulted.
@@ -58,9 +58,12 @@ The withhold is the last point at which the two classes are distinguishable, so 
 env it withholds and the class it assigned — `warning` for unprojectable, `info` for absent. Nothing
 downstream of it can still tell them apart.
 
-**`GET /environments/{envId}` splits its `404` the same way.** No record on the share is
+**The env resource's two `read` routes split their `404` the same way** (D248). No record on the share is
 `404 not-found`, its whole meaning; a record that is there and would not read is
-`503 environment-unreadable`, retryable ([errors.md](../architecture/errors.md#the-catalog)).
+`503 environment-unreadable`, retryable ([errors.md](../architecture/errors.md#the-catalog)). Both
+`GET /environments/{envId}` and the `/state` stream that pushes the same snapshot raise it from one
+helper in `app.py`, because the stream's connect snapshot is this same `get`
+([env-state-stream.md](../surfaces/env-state-stream.md)).
 
 ## The samba capability mirrors a deployment-wide switch (D170)
 

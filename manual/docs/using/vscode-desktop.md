@@ -104,7 +104,7 @@ Left to right, and only the ones that apply:
 | **Open over the Tunnel** / **in a New Window** | the same, over [the tunnel](../behavior/tunnel.md) |
 | **Start** / **Stop** / **Kill** / **Retry** | one slot, following the status — Stop on a running environment, Start on a stopped one, Kill mid-transition, and both Retry and Kill on an errored one |
 | **Create Session** | starts a Claude session, on a running environment |
-| **Open Files over SMB** | opens the environment's `/work` in your file manager, on a running environment where this KubeCoder serves the share ([reaching an environment's files](files.md)) |
+| **Open Files over SMB** | opens the environment's `/work` in your file manager, on a running environment where this KubeCoder serves the share ([reaching an environment's files](files.md)) — on Windows, once the share has answered |
 
 **Restart, Reset, Delete and Rename have no button.** They live in the row's right-click menu —
 Shift+F10 opens the same menu from the keyboard. VS Code draws no `…` on a tree row, so that menu
@@ -138,6 +138,18 @@ starts it and waits, then opens. The first time ever, that means the
 [device login](../behavior/tunnel.md#the-device-login-once-ever) — a notification with the sign-in
 link and the code, and the page opened for you. It is one login for the whole fleet, not one per
 environment.
+
+**On Windows, Open Files over SMB reads the share before it opens anything.** The press reads
+`\\<env-id>.home\work` first, and hands the share to the file manager only once that read has
+answered. Where the read does not answer, nothing opens. What you get instead is a warning naming
+the path and what went wrong — the error Windows reported, or that there was no answer within sixty
+seconds — and then *Open Explorer and paste the path into its address bar.* A **Copy path** button
+on that warning puts the path on your clipboard, so it never has to be retyped. A read still going
+after two seconds raises a *KubeCoder: connecting to `\\<env-id>.home\work`* notification you can
+cancel; cancelling ends the press with that same warning and button, and nothing opens even if the
+share answers a moment later. Pasting the path into Explorer yourself is the ordinary route to the
+share — see [reaching an environment's files](files.md). On Linux the share goes straight to the
+file manager, with no read in front of it.
 
 ### Sessions
 
@@ -264,6 +276,12 @@ planned. Use a second VS Code window with a different setting scope if you need 
   A transport's buttons are absent when the deployment does not have it; the open pairs, Create
   Session and Open Files over SMB all need a running environment; and the right-click menu carries
   only the verbs that environment's status allows.
+- **Open Files over SMB opened nothing, and warned about the path instead.** On Windows the
+  extension reads `\\<env-id>.home\work` before opening it, and opens nothing where that read does
+  not answer — the machine cannot reach the share, or you cancelled the wait. Take the path off the
+  message with **Copy path** and paste it into Explorer's address bar yourself;
+  [reaching an environment's files](files.md) has the address and the credentials the share asks
+  for.
 - **A session row has no attach arrow.** It attaches only sessions of the environment this window is
   attached to, and only running interactive ones.
 - **A session row has no buttons at all.** Its environment is not running. The row is the last set

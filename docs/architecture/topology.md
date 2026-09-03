@@ -96,6 +96,25 @@ The accepted cost is that a change no client observed is never announced by that
 restarting, or whose stream coalesced a flip and its reversal into a single frame, adopts the result
 silently.
 
+## A read fault withholds an environment; no north surface renders it as gone (D248)
+
+A record that is on the share and would not read is a **withheld** environment, and the controller
+says so on every answer that could otherwise be mistaken for absence: the fleet list names the
+withheld env-ids in `unprojectable` beside `items`, the env resource's two `read` routes answer
+`503 environment-unreadable` where the record is present rather than the `404` that means no record
+([errors.md](../../controller/docs/architecture/errors.md)), and the reconciler announces no
+departure (D238).
+
+A client either honours that or undoes it. The class is per call and `gone` frames never replay, so a surface that reads absence out of it buries a live environment behind a deletion
+nothing afterwards corrects. The shape is each surface's own, in the smallest form it has — the
+bot's list names the withheld ids in its text
+([button-rows.md](../../bot/docs/ux/button-rows.md)), the MCP tool hands the agent the envelope
+whole rather than its `items` ([tool-surface.md](../../mcp-server/docs/tool-surface.md)), the
+desktop panel keeps the row and the session set it already holds
+([fleet-state.md](../../vscode-desktop/docs/fleet-state.md)) — but the rule is not: no north
+surface renders a withheld environment as gone, and none invents one it never held, because an id
+is not a projection.
+
 ## An in-pod client calls surface ① for its own env (D101)
 
 The rule is about the **principal**, not about which in-pod binary holds it: a client acting for the

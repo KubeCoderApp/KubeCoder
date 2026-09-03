@@ -54,9 +54,13 @@ self-contained in the transcript, so a call can be read, retried or replayed on 
 
 ## Where output is shaped, and where it is not
 
-Return the contracts model whenever it fits: the env tools return `Environment` and
-the project verbs return `ProjectCommandResult`, unshaped. Two places deviate, both **presentation**
-— neither re-declares a wire model:
+Return the contracts model whenever it fits, and return it whole: the env tools return
+`Environment`, `list_environments` the `EnvironmentListResponse` envelope — `items` beside
+`unprojectable`, the ids whose record the controller holds but could not read on that call (D248) — and the
+project verbs return `ProjectCommandResult`, unshaped. A model annotation is also what makes the
+structured result an object of its own: FastMCP wraps a bare `list` return under a `result` key, so
+unwrapping an envelope to its items would cost the caller the field names *and* the second class.
+Two places deviate, both **presentation** — neither re-declares a wire model:
 
 - **`list_projects`** returns `{project, description, cwd}` rows and drops `ProjectView.repo`, which
   is noise in the common case. The `repo` key is added back **only** to rows whose `project` name

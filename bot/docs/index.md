@@ -28,7 +28,8 @@ controller.
   miss.
 - [runtime/message-path.md](runtime/message-path.md) — `send_or_edit`, the single outbound path: edit
   vs. fresh send, the one-`reply_markup` rule, and why a bar-carrying message can never be edited.
-- [runtime/controller-client.md](runtime/controller-client.md) — surface ①: verbatim wire models, the
+- [runtime/controller-client.md](runtime/controller-client.md) — surface ①: verbatim wire models and
+  the one method that keeps its envelope whole for the two callers that need it, the
   three sources of a `ControllerError` including a synthesised `controller-unreachable`, the two
   deliberate status special cases, the clients section's two calls and why it must gain no third, and
   the one method that raises past all of it — the fleet stream, on its own long-read timeout.
@@ -67,8 +68,9 @@ How messages and buttons read to the operator.
 - [ux/button-rows.md](ux/button-rows.md) — the per-status env-detail keyboards including the three
   running variants the two conditional entry controls produce, the two row-shaping
   rules and who is exempt, Refresh as the affordance for what the stream does not push, the other
-  keyboards — including the visible-name ordering the env list and `/capacity`'s rows share, the two
-  session screens and the collision suffix they share — and the minimal-emoji rule.
+  keyboards — including the visible-name ordering the env list and `/capacity`'s rows share, the
+  line that names what a fetch withheld (D248), the two session screens and the collision suffix
+  they share — and the minimal-emoji rule.
 - [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single header
   line, the warning triangle that displaces a running env's ✅ on its card and its list row alike,
   the bot-derived word overrides, the display-label fallback and where it is resolved, and the value

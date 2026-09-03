@@ -282,8 +282,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   environment state (D216): the SSE route an in-pod client holds instead of re-reading, the hub fed
   from the reconciler's chokepoint and its own whole-`Environment` change gate, the rename and
   repo-cleanup routes driving the reconcile nothing else would (D222), the coalescing slot that
-  keeps a publish non-blocking under the reconciler's lock, and the connect snapshot as the whole
-  recovery path.
+  keeps a publish non-blocking under the reconciler's lock, the connect snapshot as the whole
+  recovery path, and the connect refusal that tells an absent env from an unreadable record.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150), the project-command proxy (D152), the two pushes and what a failed one costs,

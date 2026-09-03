@@ -15,8 +15,8 @@ There is nothing here to fetch, cache, revalidate or drop: `FleetStore` holds th
 ([fleet-state.md](fleet-state.md)) and `FleetTree.getChildren` is **synchronous**, rendering what the
 store holds. The window asks the controller for no session list at all. The one moment an environment
 has no set is between the reconnect fetch landing and the frames queued behind it draining — the
-fetch drops every set on its way in precisely so a stale one cannot outlive its connection, and the
-re-seeding frames are behind it, never in front.
+fetch drops the sets on its way in, all but a withheld environment's, precisely so a stale one
+cannot outlive its connection, and the re-seeding frames are behind it, never in front.
 
 A `sessions` change re-reads no capacity and re-probes no attachment: a session set moves no pod and
 no transport.

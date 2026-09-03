@@ -19,7 +19,9 @@ never `parse_mode=HTML`, so it clamps without escaping — an escaped label woul
 trailing `…`. No other button label is clamped: the env list's `{icon} {label} · {status}` row (with
 its ` · recovery` suffix), the repo picker's repo name and the launch-folder picker's candidate path
 are all unbounded by the render layer. So is the samba UNC path, built from `dns_name` — the host is
-the controller's own generated name, so the worst case is measured rather than clamped.
+the controller's own generated name, so the worst case is measured rather than clamped. And so is the
+env list's withheld-ids line ([button-rows.md](button-rows.md)): the ids are escaped, but neither
+clamped nor capped by count.
 
 Two details of `_clamp_escaped` are load-bearing. It slices the **raw** string and re-escapes, never
 the escaped HTML — cutting escaped text could split an entity like `&amp;` into garbage. And what it

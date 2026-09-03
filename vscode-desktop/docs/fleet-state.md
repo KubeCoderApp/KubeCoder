@@ -26,16 +26,10 @@ session sets, and four mutations.
 
 | | |
 | --- | --- |
-| the fetch | replaces the map whole from the answer's `items` — it *is* the reconcile, so an environment `items` does not carry is one that left while the window was not listening — and drops **every** session set, because the connection this seed belongs to re-sends all of them |
+| the fetch | replaces the map whole from the answer's `items` — it *is* the reconcile, so an environment `items` does not carry is one that left while the window was not listening — and drops the session sets with it, because the connection this seed belongs to re-sends every one of them. An environment the answer **withheld** is the exception, below |
 | a `state` frame | replaces one environment whole |
 | a `sessions` frame | replaces one environment's session set whole |
 | a `gone` frame | removes one environment, session set and all |
-
-The fleet answer's other field is `unprojectable` — the env-ids the controller could not project
-this time, present rather than gone. The panel reads only `items`, so such an environment's row
-leaves the view silently and comes back on the next fetch, or earlier on a `state` frame — which
-needs that environment's projection to actually move, since the stream's change gate is what decides
-whether one is pushed.
 
 Frames are unidentified, coalescing and never replayed, so there is no cursor to keep, nothing to
 de-duplicate and no edit to track. A re-delivered `state` frame is a no-op because it carries the
@@ -52,6 +46,32 @@ discriminator decides is which *other* readings of the fleet move with it — ca
 which environments hold a pod and the attachment probe of which transports are up, and neither is a
 function of one environment's session set, so a `sessions` change re-reads neither
 ([capacity-view.md](capacity-view.md), [sessions.md](sessions.md)).
+
+### A withheld environment keeps its row (D248)
+
+The answer's other field is `unprojectable`: the env-ids whose record is present but did not project
+on that call. `items` carries no state for them, so the seed reads their absence from it as a read
+fault rather than a departure.
+
+An id this window already holds a row for **keeps that row exactly as it stands, session set and
+all** — the read fault costs it neither its place in the tree nor its children. The environment's
+next `state` frame replaces the row whole, its next `sessions` frame the set, and its `gone` frame
+removes both, exactly as for a row the fetch carried.
+
+An id this window holds **no** row for is skipped rather than adopted: an id is not a projection and
+there is nothing to draw a row from, so no placeholder row is drawn and no notice row either. A
+window that started up during the fault stays one environment short until that environment's next
+frame — and while the fault lasts there is none, because the controller withholds the environment
+from both channels rather than announcing anything about it
+([change-reconciler.md](../../controller/docs/surfaces/change-reconciler.md)).
+
+The session set rides with the retained row because the ground the general drop stands on does not
+hold for a withheld environment. The connection re-sends the sets out of the fleet hub's own map,
+which a restarted controller fills by walking the projections `list()` returned
+([fleet-stream.md](../../controller/docs/surfaces/fleet-stream.md)) — exactly what a read fault
+takes the environment out of. So a controller that restarted during the fault re-sends the withheld
+environment's set to nobody, and clearing it would leave the retained row's children blank with
+nothing on the stream able to fill them.
 
 ## The parser
 

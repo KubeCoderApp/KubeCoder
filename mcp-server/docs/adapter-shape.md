@@ -14,10 +14,12 @@ north, runs as its own Deployment, and serves a client *outside* every environme
 
 - **No business logic.** A tool body resolves its arguments, makes one ① call, and shapes the
   reply. Any judgement about what an operation *means* belongs in the controller, behind ①.
-- **No state.** It subscribes to nothing and caches nothing; every tool call reads what it needs.
-  Two consecutive calls share nothing but the HTTP clients, so nothing has to be reconciled or
-  invalidated. That is where the twin framing stops: the bot holds a fleet because it must decide
-  what to *tell* an operator, and this adapter's caller polls for outcomes instead.
+- **No state**, with one exception behind the north gate: the [token verifier](authorization.md)
+  caches the issuer's signing keys rather than fetching them per request. It subscribes to nothing
+  and caches nothing else; every tool call reads what it needs. Two consecutive calls share nothing
+  but the HTTP clients and that key set, so nothing has to be reconciled or invalidated. That is
+  where the twin framing stops: the bot holds a fleet because it must decide what to *tell* an
+  operator, and this adapter's caller polls for outcomes instead.
 - **No worker.** The adapter reaches environments, projects and sessions only through ①; it never
   dials an env pod, and it holds no worker token. The controller stays the single enforcement point
   (D043).

@@ -16,9 +16,11 @@ their response models), and that is the extent of it.
 
 `list_environments` is the exception, and deliberately: it returns the whole
 `EnvironmentListResponse`. The fleet envelope carries a second field beside `items` — the
-`unprojectable` env-ids the controller could not project this time — and the seed's departure diff is
-wrong without it ([fleet-view.md](fleet-view.md)). Unwrapping to `items` would drop the class at the
-one seam that needs it.
+`unprojectable` env-ids the controller could not project this time — and two callers need it: the
+seed's departure diff, which without it reads a withheld env as a deletion
+([fleet-view.md](fleet-view.md)), and the fetch-backed env-list render, which names the withheld ids
+in the message it writes ([../ux/button-rows.md](../ux/button-rows.md)). Unwrapping to `items` would
+drop the class at both.
 
 There is **no session-list call**: an env's session set arrives on the fleet stream and the Sessions
 screens render from what the bot holds ([event-rendering.md](event-rendering.md)). What remains on

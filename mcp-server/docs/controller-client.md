@@ -12,8 +12,9 @@ client they wrap — see [timeouts](http-timeouts.md).
 ## Wire models pass through verbatim
 
 Every method returns the shared `kubecoder_contracts` model unchanged — `Environment`,
-`ProjectCommandResult`, `SessionListResponse`, … The adapter does no remodelling on the way in. That
-is what makes the tool return schemas free: FastMCP derives them from the same models
+`EnvironmentListResponse`, `ProjectCommandResult`, `SessionListResponse`, … A list route's envelope
+is returned as the envelope, never unwrapped to its items: the adapter does no remodelling on the way
+in. That is what makes the tool return schemas free: FastMCP derives them from the same models
 ([tool surface](tool-surface.md)).
 
 Request bodies are built the same way, from the contracts request models via

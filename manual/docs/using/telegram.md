@@ -76,7 +76,7 @@ deployment change rather than anything you can do from the chat.
 
 ## The environment list and the card
 
-**Envs** lists every environment as a button — status icon, name, status, and `· recovery` when the
+**Envs** lists your environments as buttons — status icon, name, status, and `· recovery` when the
 environment is in [recovery mode](../behavior/recovery-mode.md) — plus a **Create** button at the
 bottom. Tap one to open its **card**.
 
@@ -94,6 +94,14 @@ disappear, so it follows the fleet without your asking for it again. Tapping a r
 message into the environment's card, and **« Back** turns it back into a list that goes on updating.
 Tapping **Envs** a second time posts a fresh list further down the chat and stops updating the older
 one — the bottom-most list is the live one, the same rule cards follow.
+
+An environment whose record the controller could not read is **not** on the list, and a line under
+the header names it: *⚠️ Not shown: `e-2` — record unreadable; the next listing retries.* Its
+record is still there and the environment is not gone — the read failed this once. Tap **Envs**
+again, or send `/ls`, to have another go. Several unreadable environments are all named on the one
+line, and where every environment was unreadable the line sits under *No environments yet.* A list
+already on screen keeps the row it last drew for that environment — the line appears on a list you
+ask for, not on one that is updating itself.
 
 The card is the environment's home screen:
 

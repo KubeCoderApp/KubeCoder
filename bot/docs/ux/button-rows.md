@@ -97,6 +97,12 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
   trailing `[Create]` row — the icon being `_env_icon`, the same one that env's card header carries
   ([status-formatting.md](status-formatting.md)). With no envs at all, the text says so over a single
   `[Create]` button.
+  The text takes one more line when the *fetch* behind the render withheld an env (D248)
+  ([../runtime/event-rendering.md](../runtime/event-rendering.md)): under the header, `⚠️ Not shown:`
+  and the withheld ids, sorted and `<code>`-wrapped, closing on "the next listing retries". It rides
+  the no-envs branch too, where "No environments yet." alone would read as a deleted fleet; an empty
+  withheld set adds no byte. A withheld env is named in the text and not given a row — the render is
+  handed its id, and an id is no projection to label a button with.
   The rows are ordered by the **visible name** — the display label the row itself shows, so a rename
   moves the env — compared case-insensitively and with runs of digits read as numbers (`env2` before
   `env10`, `aRepo` before `Zed`), ties broken on the raw label so the order is total. The sort is in

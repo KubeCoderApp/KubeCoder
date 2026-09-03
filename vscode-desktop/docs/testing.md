@@ -35,9 +35,10 @@ which button a status offers, what a frame does to the fleet, whether a version 
 testable at all.
 
 **The wiring harness.** `test/support/harness.ts` loads a **fresh** copy of the compiled entry
-point with `vscode` supplied by the recorder in `test/support/fake-vscode.ts`, and drives the real
-`activate()`. What it asserts is the wiring: what was registered, published, stored, opened,
-executed and disposed.
+point with `vscode` supplied by the recorder in `test/support/fake-vscode.ts`, `node:fs/promises` by
+a share probe that reads no directory, and — where a test names one — `node:os` by a module
+answering that platform, and drives the real `activate()`. What it asserts is the wiring: what was
+registered, published, stored, opened, probed, copied to the clipboard and disposed.
 
 Two things make it work:
 
@@ -59,14 +60,16 @@ Two things make it work:
 
 Every loop in the extension takes an injectable `sleep`, so its **shape** is asserted rather than
 its timing: the stream's backoff ladder, the repo search's debounce, the tunnel poll and the update
-check all record the delay they asked for and return. Bounded waits
-are counted in **polls**, not clocks, for the same reason.
+check all record the delay they asked for and return. The enrollment and tunnel waits are bounded
+in **polls**, not clocks, for the same reason.
 
-The capacity panel's cadence is the one thing measured against a real clock, so the clock is a
-module of its own — `lib/clock.ts`, a `now()` and one cancellable `after()` — and the harness
-overrides it on **every** run with one that starts at zero and moves only when a test calls
-`advance()`. A five-minute tick and the ten-second floor under it are therefore stepped in
-milliseconds, and a timer the extension left behind is a `pending()` count that never reaches zero.
+Two waits are measured against a real clock — the capacity panel's cadence and the share probe's
+notice and ceiling ([row-actions.md](row-actions.md)) — so the clock is a module of its own
+(`lib/clock.ts`, a `now()` and one cancellable `after()`) and the harness overrides it on **every**
+run with one that starts at zero and moves only when a test calls `advance()`. A five-minute tick,
+the ten-second floor under it and both of the probe's bounds are therefore stepped in milliseconds,
+and a timer the extension left behind is a `pending()` count that never reaches zero — which is
+what proves the loser of the probe's race dropped its timer.
 
 ## The manifest is matched, not compared
 
@@ -110,8 +113,11 @@ block and a stopped environment's lingering ones — which are host-rendering fa
 see; the tunnel start flow and its device-login prompt; that an install self-updates and prompts to
 reload; that the attached row drops the **whole** pair for the transport this window is attached
 over — the rule [open-transports.md](open-transports.md) states, which slice 188 widened out of the
-arrow-only drop the 2026-08-30 pass saw; that the Windows Samba open reaches Explorer's *Enter network
-credentials* prompt against a share the machine has not authenticated to, and Linux — every
-platform branch has run on Windows only. The suite does reach both Samba branches on a Linux host
-— the platform read and the process launch both cross the harness — which settles which launcher
-runs with which path, and nothing about what that launcher then draws.
+arrow-only drop the 2026-08-30 pass saw; and the whole of Open Files on a real desktop — that
+Windows' directory read of `\\<host>\work` answers for a share the machine has authenticated to
+and fails or hangs for one it has not, that the `file:` and `smb:` URLs each reach their platform's
+file manager, and what that file manager then draws. The suite reaches both platform branches
+wherever it runs, the platform being the harness's rather than the runner's — the platform read, the
+share probe and the opener call all cross it — which settles which form of the path each platform
+gets and what the press does with each probe answer, and nothing about what the operating system
+makes of either.

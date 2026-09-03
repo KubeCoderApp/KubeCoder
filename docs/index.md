@@ -12,10 +12,10 @@ working in.
 ## Architecture (`architecture/`)
 
 - [architecture/topology.md](architecture/topology.md) — the seven components, the call graph, and the
-  five directional rules: the worker daemon originates nothing (D002), nothing is pushed north and
-  the client decides what a human is told (D225), an in-pod client calls surface ① for its own env
-  (D101), the daemon's on-disk state is private (D099), the north adapters reach everything through
-  ① alone.
+  six directional rules: the worker daemon originates nothing (D002), nothing is pushed north and
+  the client decides what a human is told (D225), a withheld environment is never rendered as gone
+  (D248), an in-pod client calls surface ① for its own env (D101), the daemon's on-disk state is
+  private (D099), the north adapters reach everything through ① alone.
 - [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the two wire surfaces (① and ③)
   split by direction × trust, the bearer on every hop, the shared REST conventions, and the in-pod
   channels that are additions to the worker surface rather than new ones.

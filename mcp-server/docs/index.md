@@ -18,8 +18,9 @@ doc — read the entry for the area you are changing.
 ## The tool surface
 
 - [tool-surface.md](tool-surface.md) — how a tool is declared: schemas derived from the contracts
-  models and never re-declared, docstrings as the model-facing interface, the shared argument
-  annotations, the explicit `env` rule (D153), and the two deliberate output shapings.
+  models and never re-declared, why a list route's envelope is returned whole (D248), docstrings as
+  the model-facing interface, the shared argument annotations, the explicit `env` rule (D153), and
+  the two deliberate output shapings.
 - [session-tools.md](session-tools.md) — the family that actually translates: the name-not-UUID
   handle, the two meanings of `status`, `project`/`cwd` collapsed to one launch directory, the
   headless-only guard, and the long-poll that delivers a turn.
@@ -34,8 +35,9 @@ doc — read the entry for the area you are changing.
   which a running adapter installs exactly one.
 - [authorization.md](authorization.md) — the two asymmetric legs: the unrestricted client credential
   the adapter holds southbound, the two principals it admits northbound — a static bearer and a JWT
-  from an optional authorization server (D242) — and why the north leg is the whole boundary.
-- [configuration.md](configuration.md) — the ten environment variables, their defaults, and the
+  from an optional authorization server (D242) — how that issuer's signing keys are fetched, cached
+  and shared by concurrent misses, and why the north leg is the whole boundary.
+- [configuration.md](configuration.md) — the eleven environment variables, their defaults, and the
   three that behave unusually.
 - [deployment.md](deployment.md) — the image (built from the workspace root), the intranet Service
   and the optional internet-reachable one beside it, why it keeps RollingUpdate where the control

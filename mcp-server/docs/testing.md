@@ -51,7 +51,9 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
   JWTs signed with a real key whose public half a stubbed key-set endpoint publishes: the claim
   rules and the mapping onto an `AccessToken`, every refusal (algorithm, `kid`, signature, issuer,
   audience, expiry, subject), the static bearer's short-circuit, the key-set cache and its refetch
-  throttle, and the log lines — which name the subject and never the token.
+  throttle, concurrent misses joining the one fetch in flight and sharing its outcome — admitted or
+  refused — against a key-set endpoint that holds its answer until the test releases it rather than
+  a raced one, and the log lines, which name the subject and never the token.
 - `test_config.py` — `load_settings` parsing and defaults, and the two startup refusals: a missing
   client token, and an OIDC set that is partial or blank.
 
@@ -63,7 +65,8 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
 - **A tool that rides a non-default client** — a test with a distinct handler per client, asserting
   the others saw nothing. This is the assertion that catches a real build dying at 15 seconds.
 - **Transport or gate-wiring changes** — `test_transport.py`; **a change to what a credential must
-  carry to be admitted** — `test_token_verifier.py`. **Config or startup** — `test_config.py`.
+  carry to be admitted, or to how the key set behind that decision is fetched** —
+  `test_token_verifier.py`. **Config or startup** — `test_config.py`.
 
 Some assertions exist to pin design rather than behaviour, and are meant to fail when the design
 moves: the tool set is compared by **equality** so an added tool is deliberate; no tool name may

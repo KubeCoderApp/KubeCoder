@@ -94,7 +94,7 @@ model sees it as the tool's own rejection and can react to it.
 
 | Tool | Does |
 | --- | --- |
-| `list_environments` | list the environments, optionally filtered by status and/or repo |
+| `list_environments` | list the environments, optionally filtered by status and/or repo — `items` beside `unprojectable`, see below |
 | `get_environment` | one environment's full current state |
 | `create_environment` | create an environment for an `owner/name` repo — provisioning is async, so poll `get_environment` until `running` |
 | `delete_environment` | delete an environment; one that is already gone counts as success |
@@ -104,6 +104,13 @@ model sees it as the tool's own rejection and can react to it.
 | `rename_environment` | set, change, or clear the display name (the empty string clears it) |
 | `restart_environment` | apply a running environment's current `.kubecoder/config.yaml` by recreating its pod ([restarting an environment](../behavior/restart.md)) |
 | `cleanup_repo` | delete every leftover repository copy an environment reports — there is no per-copy selector |
+
+`list_environments` answers with two fields rather than a bare list: `items`, the environments it
+read, and `unprojectable`, the ids of environments whose record is present but could not be read on
+this call. An id in `unprojectable` is missing from `items` and is **not** gone — the next call
+reads it again. The `status` and `repo` filters narrow `items` only: an environment that could not
+be read carries nothing either filter could match, so it stays in `unprojectable` whatever you
+filter for.
 
 `restart_environment` takes nothing but the environment: there is no mode to choose and nothing to
 leave behind. It is the bot's **Restart** button, and it validates the configuration before it stops

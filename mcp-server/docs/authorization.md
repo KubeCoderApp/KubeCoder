@@ -71,6 +71,17 @@ for every scope it lists, which the server refuses before any login. So the adap
 one scope and the SDK's gate requires it on every token; the static bearer carries it by
 construction, since nobody issues it one.
 
+**The signing keys are fetched on demand and cached**, never prefetched at startup: the verifier
+fetches the key set when a token names a `kid` it does not hold, caches it for five minutes, and
+starts at most one fetch per minute. That throttle is what an internet-facing gate needs — a caller
+holding no credential at all can present `kid=garbage` and would otherwise cost one outbound fetch
+per request. It governs how often a fetch *starts*, never whether a miss may **wait** for one: a
+miss arriving while a fetch is in flight joins it and reads its result, and only a miss inside the
+interval with nothing running is refused without fetching. Every failure path refuses — an
+unreachable issuer, a key set that will not parse and an unknown `kid` alike answer `None`, which
+the gate turns into a refusal ([transport.md](transport.md)), never an exception and never an
+admission.
+
 The reason to take the dependency is a client that cannot be handed a bearer at all: a hosted MCP
 connector offers an OAuth client id and secret and no header field. Serving one puts the north leg
 **on the internet**, in front of the same listener the in-cluster consumer dials. Two risks follow,
