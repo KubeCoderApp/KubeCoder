@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,11 +39,11 @@ from kubecoder_controller.ssh_identity import (
     CERT_VALIDITY,
     HOST_CERT_FILENAME,
     HOST_KEY_FILENAME,
-    ROOT_CERT_PATH,
     SshHostIdentityLoop,
     SshHostIdentityService,
     StepCaClient,
     StepCaError,
+    build_step_ca_client,
     certificate_expiry,
 )
 from kubecoder_controller.storage import StorageManager
@@ -141,6 +141,11 @@ class Harness:
     storage: StorageManager
 
 
+# The root certificate the deployment names by path (KUBECODER_STEP_CA_ROOT): the chart's mount
+# point, standing in for whatever file a deployment mounts.
+ROOT_CERT = "/etc/ssl/homelab/homelab-root.crt"
+
+
 def _config(*, enabled: bool = True, step_ca: bool = True) -> ControllerConfig:
     block: dict[str, Any] = {**SSHD_CONFIG_BLOCK, "enabled": enabled}
     if not step_ca:
@@ -157,6 +162,7 @@ def _harness(
     worker: FakeWorker | None = None,
     clock: datetime = NOW,
     scratch_root: Path | None = None,
+    root_cert_path: str | None = ROOT_CERT,
 ) -> Harness:
     config = storage_aligned_config(
         _config(enabled=enabled, step_ca=step is not None), metadata_store.root
@@ -165,6 +171,7 @@ def _harness(
         StepCaClient(
             config.sshd.step_ca,
             "provisioner-secret",
+            root_cert_path=root_cert_path,
             run=step,
             scratch_root=scratch_root or (metadata_store.root.parent / "run-kubecoder"),
         )
@@ -270,7 +277,7 @@ def test_signing_call_is_a_host_certificate_over_the_env_principals(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V11/V15/R5: the ONLY CA call is `step ssh certificate --host --sign` (never an X.509 leaf),
-    # it names the image's root explicitly (step has no system-trust fallback), it asks for 168h,
+    # it names the deployment's root explicitly (step has no system-trust fallback), asks for 168h,
     # and it carries both principals the client may address the env by.
     write_env(metadata_store, ENV_ID, "pvginkel/DA")
     step = FakeStep()
@@ -283,7 +290,7 @@ def test_signing_call_is_a_host_certificate_over_the_env_principals(
     assert cmd[-2:] == [f"{ENV_ID}.home", str(step.scratch_dirs[0] / f"{HOST_KEY_FILENAME}.pub")]
     assert cmd[cmd.index("--provisioner") + 1] == "kubecoder-jwk"
     assert cmd[cmd.index("--ca-url") + 1] == "https://ca.home"
-    assert cmd[cmd.index("--root") + 1] == ROOT_CERT_PATH
+    assert cmd[cmd.index("--root") + 1] == ROOT_CERT
     assert cmd[cmd.index("--not-after") + 1] == CERT_VALIDITY
     assert [cmd[i + 1] for i, a in enumerate(cmd) if a == "--principal"] == [
         f"{ENV_ID}.home",
@@ -291,6 +298,38 @@ def test_signing_call_is_a_host_certificate_over_the_env_principals(
     ]
     assert identity.certificate is not None
     assert certificate_expiry(identity.certificate) == NOW + timedelta(hours=168)
+
+
+def test_no_root_flag_when_the_deployment_names_no_root_certificate(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 201: the root is deployment material, so a deployment whose step-ca is publicly
+    # trusted mounts nothing and names nothing — and the call must then pass no `--root` at all
+    # rather than a path to a file that does not exist. Signing is otherwise unchanged.
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    step = FakeStep()
+    harness = _harness(metadata_store, settings, step=step, root_cert_path=None)
+
+    identity = harness.service.ensure_identity(ENV_ID)
+
+    assert "--root" not in step.calls[0]
+    assert identity.certificate is not None
+
+
+def test_step_ca_client_takes_its_root_from_the_pod_environment(settings: Settings) -> None:
+    # The wiring the chart depends on: KUBECODER_STEP_CA_ROOT reaches Settings and Settings
+    # reaches the signer, so rotating the mounted file is a deploy rather than an image build.
+    config = _config()
+    rooted = replace(
+        settings, step_ca_provisioner_password="provisioner-secret", step_ca_root=ROOT_CERT
+    )
+    wired = build_step_ca_client(config, rooted)
+    unrooted = build_step_ca_client(
+        config, replace(settings, step_ca_provisioner_password="provisioner-secret")
+    )
+
+    assert wired is not None and wired._root_cert_path == ROOT_CERT
+    assert unrooted is not None and unrooted._root_cert_path is None
 
 
 def test_provisioner_password_leaves_with_the_scratch_dir(

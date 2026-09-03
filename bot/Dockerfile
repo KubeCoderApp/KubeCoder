@@ -1,5 +1,8 @@
-# Build context is the workspace ROOT. Single-stage on registry:5000/python (carries uv).
-FROM registry:5000/python
+# Build context is the workspace ROOT. Single-stage on the upstream python image; uv is
+# pinned, copied from its own distroless image the way upstream documents.
+FROM python:3.14-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.12.5 /uv /uvx /bin/
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tini \

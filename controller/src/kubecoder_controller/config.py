@@ -83,6 +83,12 @@ DEPLOYMENT_ID_ENV = "KUBECODER_DEPLOYMENT_ID"
 # a plain ConfigMap.
 STEP_CA_PROVISIONER_PASSWORD_ENV = "KUBECODER_STEP_CA_PROVISIONER_PASSWORD"
 
+# The root certificate `step` is handed as `--root` when the controller signs an env's SSH host
+# key. Deployment material, not a config key: the chart mounts the file into the controller pod
+# and names it here, so rotating the CA is a chart change and no certificate is baked into the
+# image. Unset ⇒ no `--root` at all, which is what a publicly trusted step-ca wants.
+STEP_CA_ROOT_ENV = "KUBECODER_STEP_CA_ROOT"
+
 # Pool layout (D061/D122): the pool root holds one per-project `<slug>/` dir (each nesting
 # env-unique `envs/<hash>/` + env-shared `repos/<repo-slug>/`) plus `system/` (the shared home
 # at `<zfs>/system/home`, the recents MRU). Keeping all system/shared state under `system/`
@@ -428,10 +434,10 @@ class StepCaConfig(ConfigModel):
     """The homelab step-ca the controller signs each env's SSH host key against (authoring key
     ``stepCa``). Absent ⇒ sshd runs on a bare host key and clients TOFU once per env.
 
-    Carries no root PEM: ``step`` is handed the homelab root the controller image already trusts
-    (``controller/homelab-root.crt``), because ``step`` has no system-trust fallback and takes the
-    root as an explicit ``--root`` flag. The provisioner PASSWORD is not config either — it arrives
-    as :data:`STEP_CA_PROVISIONER_PASSWORD_ENV` off the pod environment, and
+    Carries no root PEM: ``step`` has no system-trust fallback and takes the root as an explicit
+    ``--root`` flag, and the file it names is deployment material the pod is handed by path
+    (:data:`STEP_CA_ROOT_ENV`). The provisioner PASSWORD is not config either — it arrives as
+    :data:`STEP_CA_PROVISIONER_PASSWORD_ENV` off the pod environment, and
     :func:`assert_sshd_config` refuses startup when this block is present without it."""
 
     ca_url: str  # authoring key caUrl, e.g. https://ca.home
@@ -926,6 +932,9 @@ class Settings:
     # that is paired with a configured ``sshd.stepCa``, so the None case here is a transport with no
     # CA configured at all.
     step_ca_provisioner_password: str | None = None
+    # The root certificate `step` is handed as `--root` (:data:`STEP_CA_ROOT_ENV`), carried
+    # verbatim as the path it is. None ⇒ the signing call passes no `--root`.
+    step_ca_root: str | None = None
 
 
 def _load_client_registry(environ: Mapping[str, str]) -> ClientRegistry:
@@ -1010,4 +1019,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         catalog_secret_name=environ.get("KUBECODER_CATALOG_SECRET", "kubecoder-secret-catalog"),
         deployment_id=_resolve_deployment_id(environ),
         step_ca_provisioner_password=environ.get(STEP_CA_PROVISIONER_PASSWORD_ENV),
+        # Blank is the unset case: a chart that renders this from an empty value hands over ""
+        # and `step --root ""` would fail, where passing no root is the intended meaning.
+        step_ca_root=environ.get(STEP_CA_ROOT_ENV, "").strip() or None,
     )

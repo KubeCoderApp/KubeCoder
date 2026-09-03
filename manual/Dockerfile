@@ -9,7 +9,10 @@
 # a failed image build. Nothing else checks the manual's structure.
 
 # ---- build: the static site ------------------------------------------------------------------
-FROM registry:5000/python AS build
+FROM python:3.14-slim AS build
+
+# uv, pinned, from its own distroless image — upstream's documented way to put it in an image.
+COPY --from=ghcr.io/astral-sh/uv:0.12.5 /uv /uvx /bin/
 
 WORKDIR /app
 COPY . /app

@@ -39,9 +39,11 @@ from kubecoder_controller.constants import front_service_labels
 from kubecoder_controller.environment_service import _BRING_UP_FAILED_DETAIL
 from kubecoder_controller.k8s import (
     IMPERATIVE_REQUEST_TIMEOUT_SECONDS,
+    K8S_VERIFY_SSL_ENV,
     POD_DELETE_WAIT_SECONDS,
     K8sClient,
     PodNameStillTaken,
+    verify_api_certificate,
 )
 from kubecoder_controller.live import PodLiveness
 from kubecoder_controller.metadata import EnvOp, MetadataStore
@@ -1639,3 +1641,22 @@ def test_a_successful_metrics_read_stays_silent(caplog: pytest.LogCaptureFixture
         client.list_pod_memory_usage()
 
     assert caplog.records == []
+
+
+# --- slice 201: the API server's certificate is verified unless the deployment opts out ---
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", " no ", "0", "off"])
+def test_only_an_explicit_false_disables_api_certificate_verification(value: str) -> None:
+    # The opt-out is what a cluster whose API-server CA this build rejects sets, spelled any of the
+    # ways a chart value renders a boolean.
+    assert verify_api_certificate({K8S_VERIFY_SSL_ENV: value}) is False
+
+
+@pytest.mark.parametrize("environ", [{}, {K8S_VERIFY_SSL_ENV: ""}, {K8S_VERIFY_SSL_ENV: "true"}])
+def test_the_api_certificate_is_verified_by_default(environ: dict[str, str]) -> None:
+    # Unset is the deployment that said nothing and a blank is the chart value that rendered
+    # empty; neither is an opt-out, so both verify. Anything unrecognised does too — weakening the
+    # connection takes a deliberate false.
+    assert verify_api_certificate(environ) is True
+    assert verify_api_certificate({K8S_VERIFY_SSL_ENV: "maybe"}) is True

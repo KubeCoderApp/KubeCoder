@@ -84,11 +84,6 @@ RENEW_BEFORE = timedelta(hours=48)
 # rather than a config field.
 TICK = 60.0
 
-# The homelab root inside the controller image (``controller/Dockerfile`` COPYs it there and runs
-# update-ca-certificates). ``step`` has NO system-trust fallback — ``step ca health --ca-url …``
-# answers "requires the '--root' flag" — so the signing call names the file explicitly.
-ROOT_CERT_PATH = "/usr/local/share/ca-certificates/homelab-root.crt"
-
 # The CONTROLLER pod's own memory-backed emptyDir (the 10Mi ``run-kubecoder`` volume). The
 # provisioner password is written into a scratch dir under it for the length of one ``step`` call
 # and removed after, so it never reaches node disk. NOT the env pod's volume of the same path.
@@ -134,11 +129,13 @@ class StepCaClient:
         step_ca: StepCaConfig,
         password: str,
         *,
+        root_cert_path: str | None = None,
         run: Callable[[list[str]], None] = _default_run,
         scratch_root: Path = SCRATCH_ROOT,
     ) -> None:
         self._step_ca = step_ca
         self._password = password
+        self._root_cert_path = root_cert_path
         self._run = run
         self._scratch_root = scratch_root
 
@@ -164,11 +161,15 @@ class StepCaClient:
                 str(password_file),
                 "--ca-url",
                 self._step_ca.ca_url,
-                "--root",
-                ROOT_CERT_PATH,
                 "--not-after",
                 CERT_VALIDITY,
             ]
+            # ``step`` has NO system-trust fallback — ``step ca health --ca-url …`` answers
+            # "requires the '--root' flag" — so a CA rooted outside the public web PKI is named
+            # by path, from the deployment (Settings.step_ca_root). No path ⇒ no flag, which is
+            # the publicly trusted CA's case.
+            if self._root_cert_path is not None:
+                cmd += ["--root", self._root_cert_path]
             for principal in principals:
                 cmd += ["--principal", principal]
             cmd += [key_id, str(pub_file)]
@@ -191,7 +192,7 @@ def build_step_ca_client(config: ControllerConfig, settings: Settings) -> StepCa
     password = settings.step_ca_provisioner_password
     if step_ca is None or password is None:
         return None
-    return StepCaClient(step_ca, password)
+    return StepCaClient(step_ca, password, root_cert_path=settings.step_ca_root)
 
 
 def certificate_expiry(certificate: str | None) -> datetime | None:

@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from .constants import MANAGED_SELECTOR, front_service_selector
@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 # landing the env in ``error`` (slice 006 LV-01, #67).
 POD_DELETE_WAIT_SECONDS = 60.0
 POD_DELETE_POLL_SECONDS = 0.5
+
+# The deployment's opt-out from verifying the Kubernetes API server's certificate, rendered by the
+# chart from ``controller.verifyApiCertificate``.
+K8S_VERIFY_SSL_ENV = "KUBECODER_K8S_VERIFY_SSL"
 
 # Per-call request deadline on every imperative call (#85). Without it a wedged
 # TCP connection to the API server blocks its anyio thread-pool slot forever, so a full
@@ -200,8 +204,20 @@ def _log_metrics_unavailable(what: str, exc: Exception) -> None:
     )
 
 
-def _truthy(value: str | None) -> bool:
-    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+def verify_api_certificate(environ: Mapping[str, str]) -> bool:
+    """Whether to verify the Kubernetes API server's certificate. On unless the deployment
+    explicitly opts out with a false-y :data:`K8S_VERIFY_SSL_ENV`: a value that is unset, blank or
+    unrecognised verifies, so only a deliberate opt-out can weaken the connection.
+
+    A cluster whose API-server CA certificate this build's X.509 verification rejects is what the
+    opt-out is for — microk8s' carries no keyUsage extension, which Python 3.14 rejects ("CA cert
+    does not include key usage extension"). The homelab chart sets it false for that reason."""
+    return (environ.get(K8S_VERIFY_SSL_ENV) or "").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
 
 
 def _is_being_deleted_conflict(exc: Any) -> bool:
@@ -286,12 +302,10 @@ class K8sClient:
             logger.info("loaded local kube config")
 
         cfg = client.Configuration.get_default_copy()
-        # microk8s' API-server CA cert carries no keyUsage extension, which the stricter
-        # X.509 verification in the runtime's Python (3.14) rejects ("CA cert does not
-        # include key usage extension"). The API server is on the trusted pod network and
-        # the ServiceAccount bearer token authenticates the client, so skip server-cert
-        # verification in-cluster. Set KUBECODER_K8S_VERIFY_SSL=true to re-enable it.
-        if not _truthy(os.environ.get("KUBECODER_K8S_VERIFY_SSL")):
+        # The CA bundle behind the verification is already wired by load_incluster_config()
+        # (the ServiceAccount's ca.crt) — nothing here loads one. Opting out leaves the
+        # connection authenticated by the ServiceAccount bearer token over the pod network.
+        if not verify_api_certificate(os.environ):
             cfg.verify_ssl = False
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
             logger.warning("k8s server-cert verification disabled (in-cluster, token-authed)")

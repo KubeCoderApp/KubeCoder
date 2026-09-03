@@ -13,6 +13,7 @@ from kubecoder_controller.config import (
     CLIENT_TOKEN_ENV_PREFIX,
     DEPLOYMENT_ID_ENV,
     STEP_CA_PROVISIONER_PASSWORD_ENV,
+    STEP_CA_ROOT_ENV,
     ConfigError,
     ControllerConfig,
     ImageBuilderConfig,
@@ -1106,6 +1107,15 @@ def test_step_ca_password_is_carried_on_settings() -> None:
     wired = load_settings({STEP_CA_PROVISIONER_PASSWORD_ENV: "provisioner-secret"})
     assert wired.step_ca_provisioner_password == "provisioner-secret"
     assert load_settings({}).step_ca_provisioner_password is None
+
+
+def test_step_ca_root_is_carried_on_settings() -> None:
+    # Slice 201: the root certificate is deployment material named by path, not a baked file and
+    # not a config key. Unset — and a chart value that rendered empty — mean no root at all.
+    wired = load_settings({STEP_CA_ROOT_ENV: "/etc/ssl/homelab/homelab-root.crt"})
+    assert wired.step_ca_root == "/etc/ssl/homelab/homelab-root.crt"
+    assert load_settings({}).step_ca_root is None
+    assert load_settings({STEP_CA_ROOT_ENV: "  "}).step_ca_root is None
 
 
 # --- slice 171: the codeTunnel configuration surface, the tunnel's only authoring level ---
