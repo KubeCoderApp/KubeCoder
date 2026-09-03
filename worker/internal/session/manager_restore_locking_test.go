@@ -101,7 +101,7 @@ func TestRestoreRereadsTheRegistryForEveryRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("beginRestore: %v", err)
 	}
-	if err := m.restoreRow(names[0], nudges[names[0]]); err != nil {
+	if _, err := m.restoreRow(names[0], nudges[names[0]]); err != nil {
 		t.Fatalf("restoreRow %q: %v", names[0], err)
 	}
 
@@ -114,7 +114,7 @@ func TestRestoreRereadsTheRegistryForEveryRow(t *testing.T) {
 	}
 
 	for _, name := range names[1:] {
-		if err := m.restoreRow(name, nudges[name]); err != nil {
+		if _, err := m.restoreRow(name, nudges[name]); err != nil {
 			t.Fatalf("restoreRow %q: %v", name, err)
 		}
 	}

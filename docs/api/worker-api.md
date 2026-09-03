@@ -198,9 +198,11 @@ is all-or-nothing: a body the worker cannot use leaves the previous identity in 
 KubeCoder tracks **many** Claude sessions per env, all restored on the next boot. Two deliberately
 **disjoint closed** value sets back this:
 
-- the persisted registry entry's `status` ∈ `{ running, was-running }` — the restore disambiguator
-  (`was-running` is the SIGTERM teardown marker, telling a pod shutdown apart from a graceful
-  per-session exit). It is **registry-only**.
+- the persisted registry entry's `status` ∈ `{ running, was-running }` — the restore disambiguator,
+  telling a pod shutdown apart from a graceful per-session exit. `was-running` is written by the
+  SIGTERM flip and, for a row a crash left `running`, by the boot restore before it relaunches
+  anything; a row reading `running` is therefore one the live pod has already brought up. It is
+  **registry-only**.
 - the live view's `state` ∈ `{ running, stopped }` — derived by the worker from registry ⨝ live
   tmux. `was-running` **never** surfaces on a live list.
 

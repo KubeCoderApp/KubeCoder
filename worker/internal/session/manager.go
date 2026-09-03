@@ -141,6 +141,14 @@ type Manager struct {
 	restoreGate chan struct{}
 	gateOnce    sync.Once
 
+	// shuttingDown is raised by FlipRunningToWasRunning and never lowered: it marks the SIGTERM
+	// transaction as having run, which is what makes the flip the LAST registry mutation of the
+	// pod's lifetime — the boot restore reads it under m.mu at every one of its own write points and
+	// stops there. It is the only stop signal available: RunSetup, hence RestoreAll, runs in a
+	// context-free goroutine that outlives drain and graceful shutdown (cmd/worker/main.go), so
+	// there is no context to cancel. Guarded by mu.
+	shuttingDown bool
+
 	mu sync.Mutex
 }
 
@@ -500,11 +508,14 @@ func (m *Manager) record(name, cwd string) (contracts.SessionOpResult, string, e
 // still completes (the env stays Ready with no sessions). A session already alive in tmux is
 // left as-is; a dead/un-resumable id falls back to fresh KEEPING the slot. Only a genuinely
 // failing fresh launch raises (which fails setup -> /readyz not ready, the correct loud failure).
+// A SIGTERM landing mid-restore is not a failure either: the loop abandons the remaining rows and
+// returns nil, so a pod shutting down on its way up never emits a spurious bring-up error.
 //
 // On SUCCESS (a nil return) it opens the reaper gate, releasing RunMonitor's first reaping tick
 // (WK-07). A failing restore does NOT open the gate — the persistent registry may still hold
 // not-yet-restored entries the reaper must not delete; the pod is not-Ready and being recreated, so
-// an idle reaper is acceptable.
+// an idle reaper is acceptable. A shutdown-abandoned restore opens it and is safe to: every row it
+// left behind is was-running, which reapDead refuses to reap on any path.
 func (m *Manager) RestoreAll() error {
 	if err := m.restoreAll(); err != nil {
 		return err
@@ -536,14 +547,22 @@ func (m *Manager) openReaperGate() {
 // were built for interleaving. A /status landing mid-restore reports a not-yet-restored row as
 // stopped, derived from tmux liveness like every other row, and each restored row's write pokes the
 // controller to re-read.
+//
+// What the per-row lock gives up in atomicity it takes back through the shutdown mark: every one of
+// the loop's own acquisitions re-reads it, so the SIGTERM flip is the last registry mutation of the
+// pod's lifetime even though it can land between two rows.
 func (m *Manager) restoreAll() error {
 	names, nudges, err := m.beginRestore()
 	if err != nil {
 		return err
 	}
 	for _, name := range names {
-		if err := m.restoreRow(name, nudges[name]); err != nil {
+		carryOn, err := m.restoreRow(name, nudges[name])
+		if err != nil {
 			return err
+		}
+		if !carryOn {
+			return nil
 		}
 	}
 	return nil
@@ -551,11 +570,23 @@ func (m *Manager) restoreAll() error {
 
 // beginRestore opens the restore under ONE acquisition of m.mu: it captures every row's
 // restore-nudge verdict by name (which must happen before the first relaunch, see
-// captureRestoreNudges) and returns the names to restore in registry order. An empty registry
-// returns no names and launches nothing. Caller must NOT hold the mutex.
+// captureRestoreNudges), persists the crash-path half of that capture, and returns the names to
+// restore in registry order. An empty registry returns no names and launches nothing. Caller must
+// NOT hold the mutex.
+//
+// It is also the first of the restore's two shutdown-mark checks. Taking the mark and the persist
+// under the same lock is what makes both interleavings safe: a flip that lands FIRST finds the
+// registry untouched and leaves the restore doing nothing at all, and a flip that lands SECOND
+// finds every crash-path row already was-running and so skips it, which is what preserves the
+// verdict captured here.
 func (m *Manager) beginRestore() ([]string, map[string]bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.shuttingDown {
+		slog.Info("pod is shutting down; restoring nothing", "mode", "shutdown-flipped")
+		return nil, nil, nil
+	}
 
 	state := m.read()
 	if len(state.Sessions) == 0 {
@@ -568,7 +599,45 @@ func (m *Manager) beginRestore() ([]string, map[string]bool, error) {
 	for _, s := range state.Sessions {
 		names = append(names, s.Name)
 	}
-	return names, m.captureRestoreNudges(state), nil
+	nudges := m.captureRestoreNudges(state)
+	if err := m.persistCapture(state, nudges); err != nil {
+		return nil, nil, err
+	}
+	return names, nudges, nil
+}
+
+// persistCapture makes the crash-path half of the boot capture DURABLE, before the first relaunch:
+// every row still persisted running (the crash path — no flip ran) reaches disk as was-running
+// carrying the verdict just inferred for it, which is what a was-running row means on any other
+// path too. Rows already was-running are left exactly as the previous shutdown's flip wrote them.
+// Writes nothing when no row is on the crash path.
+//
+// Two things rest on it. A SIGTERM that cuts the restore loop short leaves every unreached row
+// holding the verdict this boot established rather than the running / no-evidence shape the crashed
+// pod left. And the flip that fires afterwards only ever re-infers rows THIS boot relaunched, whose
+// `claude` is alive and whose status file is current: the flip touches running rows alone, so with
+// the crash-path rows already was-running it can no longer re-infer one over a status directory the
+// boot's own first relaunch already swept — which would resolve to not-working and overwrite the
+// correct answer with a false the next boot would read back as "do not nudge".
+//
+// The state it mutates is not threaded onward: every row is re-read fresh under its own lock in
+// restoreRow. Caller must hold the mutex.
+func (m *Manager) persistCapture(state contracts.RuntimeState, nudges map[string]bool) error {
+	captured := 0
+	for i := range state.Sessions {
+		if state.Sessions[i].Status != contracts.SessionRegistryStatusRunning {
+			continue
+		}
+		working := nudges[state.Sessions[i].Name]
+		state.Sessions[i].Status = contracts.SessionRegistryStatusWasRunning
+		state.Sessions[i].WasWorking = &working
+		captured++
+	}
+	if captured == 0 {
+		return nil
+	}
+	slog.Info("persisted the boot capture for crash-path rows", "count", captured)
+	return m.write(state, "op", "restore-capture")
 }
 
 // restoreRow restores the named row under its OWN acquisition of m.mu, re-reading the registry
@@ -577,18 +646,27 @@ func (m *Manager) beginRestore() ([]string, map[string]bool, error) {
 // clobbered by a snapshot read before it, and a row a mid-boot Stop removed is skipped instead of
 // being resurrected. nudge is the verdict captured before the first relaunch, handed over by name.
 // Caller must NOT hold the mutex.
-func (m *Manager) restoreRow(name string, nudge bool) error {
+//
+// It reports whether the restore may CARRY ON. A false means the SIGTERM flip has landed: this row
+// and every row behind it are left untouched and unlaunched — the pod is exiting — each keeping the
+// status and verdict the flip or beginRestore's capture gave it.
+func (m *Manager) restoreRow(name string, nudge bool) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.shuttingDown {
+		slog.Info("pod is shutting down; abandoning the restore", "name", name)
+		return false, nil
+	}
 
 	state := m.read()
 	idx := findIndex(state, name)
 	if idx < 0 {
 		slog.Info("session no longer tracked; skipping restore", "name", name)
-		return nil
+		return true, nil
 	}
 	_, err := m.restoreOne(&state, state.Sessions[idx], nudge)
-	return err
+	return true, err
 }
 
 // captureRestoreNudges records every row's restore-nudge verdict BY NAME, from the two capture
@@ -850,10 +928,19 @@ func (m *Manager) statusTarget(name string) (contracts.StatusSnapshot, string, e
 //
 // It is also the AUTHORITATIVE capture of each session's restore-nudge evidence: `claude` is still
 // alive in its tmux pane here, so its status file is present and CURRENT. Every row the flip covers
-// gets a FRESH verdict, so none is left carrying a claim from an earlier pod lifetime.
+// gets a FRESH verdict, so none is left carrying a claim from an earlier pod lifetime. Its reach is
+// exactly the rows THIS pod has running — which, because beginRestore persists the crash path as
+// was-running before the first relaunch, are only ever rows this boot actually relaunched; a row the
+// restore never reached is not re-verdicted over a status directory those relaunches have swept.
+//
+// Raising the shutdown mark under the same lock is what makes it the LAST registry mutation of the
+// pod's lifetime: the boot restore, which runs in a goroutine no shutdown cancels, reads the mark at
+// each of its own write points and stops there.
 func (m *Manager) FlipRunningToWasRunning() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.shuttingDown = true
 
 	activity := readClaudeActivity(m.cfg.Home)
 	state := m.read()
