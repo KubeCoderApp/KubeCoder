@@ -16,8 +16,8 @@ const ReportRoutePath = "/local/sessions/started"
 const ReportURL = "http://127.0.0.1:44556" + ReportRoutePath
 
 // Report is the worker-internal started-session report the SessionStart hook POSTs (decoded
-// forgivingly) and the daemon folds into the registry / reads resumedFrom from. It mirrors the old
-// on-disk marker's fields minus the file encoding; it is a worker-owned, non-wire shape (the
+// forgivingly) and the daemon folds into the registry. It mirrors the old on-disk marker's fields
+// minus the file encoding; it is a worker-owned, non-wire shape (the
 // localclient.StartRequest precedent, D082) — NOT a kubecoder-contracts type, so it adds no
 // contract/drift-gate change. resumedFrom is set only when Claude actually resumed
 // (source == "resume"); only sessionId + cwd + lastActivityAt fold into the registry (SessionEntry
@@ -32,9 +32,8 @@ type Report struct {
 
 // ReportHolder is the in-memory holding area for the most recent started-session report per session
 // name. It REPLACES the on-disk per-session-name marker: it is a STANDALONE value constructed once
-// in main.go, a reference to which is threaded into BOTH the Manager (for the registry folds) and
-// the claude-code capability (for the resumedFrom read). It is its own mutex-guarded map so a
-// handler-side Put (which runs after the manager's launch lock releases) is safe; the Manager
+// in main.go and threaded into the Manager for the registry folds. It is its own mutex-guarded map
+// so a handler-side Put (which runs after the manager's launch lock releases) is safe; the Manager
 // additionally serializes every holder + registry read-modify-write behind its own mutex, so the
 // fold is arrival-order-independent and race-free under -race.
 type ReportHolder struct {
@@ -69,12 +68,4 @@ func (h *ReportHolder) Clear(name string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.reports, name)
-}
-
-// ResumedFrom returns the resumedFrom value held for a session name, or "" when no report is held
-// (or the report was a fresh start). It drives the claudeCode status projection's resumedFrom field.
-func (h *ReportHolder) ResumedFrom(name string) string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.reports[name].ResumedFrom
 }

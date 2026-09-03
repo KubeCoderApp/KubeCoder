@@ -24,7 +24,6 @@ from kubecoder_contracts import (
     CatalogServiceView,
     CatalogToolchainView,
     CatalogView,
-    ClaudeCodeStatus,
     CodeTunnelCapability,
     DeadWeightCopy,
     DeadWeightKind,
@@ -2081,7 +2080,6 @@ def _sample_worker_status(
     return WorkerStatus(
         env_id="pvginkel-designassistant-a3efb1",
         phase="ready",
-        claude_code=ClaudeCodeStatus(enabled=True, session_state="running"),
         code_tunnel=TunnelStatus(
             state=TunnelState.active,
             url="vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace",
@@ -2126,8 +2124,7 @@ def test_worker_status_setup_final_rides_the_status_and_is_required() -> None:
 
 
 def test_worker_status_carries_the_whole_session_set() -> None:
-    # `/status` reports every Claude Code session, both kinds. It is not `claudeCode.sessionState`,
-    # which reports the boot `claude` session's own liveness and nothing about the rest.
+    # `/status` reports every Claude Code session, both kinds.
     session = SessionView(
         name="claude-2",
         title="Investigating the failing round-trip test",
@@ -3189,27 +3186,29 @@ def test_code_tunnel_capability_state_rejects_out_of_set_value() -> None:
     assert CodeTunnelCapability(enabled=True, state=TunnelState.active).state is TunnelState.active
 
 
-def test_claude_code_status_session_state_rejects_out_of_set_value() -> None:
-    # TS-04-03: ClaudeCodeStatus.session_state is now typed SessionState — an out-of-set
-    # string raises; `running` coerces and still dumps to the wire slug `running` (StrEnum
-    # equality keeps the byte-identical projection).
+def test_session_view_state_rejects_out_of_set_value() -> None:
+    # TS-04-03: `state` is typed SessionState — an out-of-set string raises; `running` coerces
+    # and still dumps to the wire slug `running` (StrEnum equality keeps the byte-identical
+    # projection).
+    fields = {
+        "name": "claude",
+        "title": "Investigating the failing round-trip test",
+        "mode": SessionMode.interactive,
+        "cwd": "/work/DesignAssistant",
+        "last_activity_at": datetime(2026, 6, 16, 18, 40, 11, tzinfo=UTC),
+    }
     with pytest.raises(ValidationError):
-        ClaudeCodeStatus(enabled=True, session_state="bogus")
-    status = ClaudeCodeStatus(enabled=True, session_state="running")
-    assert status.session_state is SessionState.running
-    assert status.model_dump(by_alias=True)["sessionState"] == "running"
+        SessionView(state="bogus", **fields)
+    view = SessionView(state="running", **fields)
+    assert view.state is SessionState.running
+    assert view.model_dump(by_alias=True)["state"] == "running"
 
 
 def test_capability_state_sample_helpers_still_construct_with_raw_slugs() -> None:
-    # TS-04-04: the existing _sample_* builders pass raw slugs ("running" / "inactive") and
-    # must keep constructing after the retype — StrEnum coercion holds, and the by_alias dump
-    # still asserts sessionState == "running" on the worker's own status block.
+    # TS-04-04: the existing _sample_* builders pass raw slugs ("inactive") and must keep
+    # constructing after the retype — StrEnum coercion holds.
     env = _sample_environment()
     assert env.capabilities.code_tunnel.state is TunnelState.inactive
-
-    status = _sample_worker_status()
-    assert status.claude_code.session_state is SessionState.running
-    assert status.model_dump(by_alias=True)["claudeCode"]["sessionState"] == "running"
 
 
 # --- shared project repos: shared flag + dead-weight report + cleanup (slice 058) --------

@@ -52,7 +52,6 @@ func New(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, http.StatusOK, contracts.WorkerStatus{
 			EnvId:      rt.Config.Env.EnvId,
 			Phase:      rt.SetupReport().Phase,
-			ClaudeCode: rt.ClaudeCode.Status(),
 			CodeTunnel: rt.CodeTunnel.Status(),
 			Sshd:       rt.Sshd.Status(),
 			Sessions:   rt.Drive.List().Sessions,

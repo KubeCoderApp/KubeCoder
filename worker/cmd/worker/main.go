@@ -240,11 +240,8 @@ func run() error {
 
 	runner := wexec.OSRunner{}
 	// The standalone in-memory session-report holder (slice 044): the SessionStart hook POSTs a
-	// started-session report to the localhost surface, the manager folds it into the registry, and
-	// the claudeCode status derivation reads resumedFrom from it. It is constructed ONCE here and the
-	// SAME instance is threaded into both the manager (the folds) and the claude-code capability (the
-	// resumedFrom read) — it is not a private manager field. The registry is the sole durable occupant
-	// of the private state dir.
+	// started-session report to the localhost surface and the manager folds it into the registry.
+	// The registry is the sole durable occupant of the private state dir.
 	reportHolder := session.NewReportHolder()
 	sessions := session.NewManager(cfg, setup.NewLauncher(cfg, runner), reportHolder)
 	// The single cross-kind name authority (slice 075): the tmux Start path and the headless engine
@@ -287,7 +284,7 @@ func run() error {
 	// manager's), so the concrete *capability.CodeTunnel is needed here to inject the shared closure.
 	tunnel := capability.NewCodeTunnel(cfg)
 	tunnel.SetStatusSignal(sig)
-	rt := runtime.New(cfg, capability.NewClaudeCode(cfg, reportHolder), tunnel, sessions, hub, openHub, cwdLister)
+	rt := runtime.New(cfg, tunnel, sessions, hub, openHub, cwdLister)
 	// The sshd capability (slice 170): an unprivileged OpenSSH daemon in the dev container, supervised
 	// for the pod's life. Hoisted into a local for the tunnel's reason — the runtime.Sshd interface
 	// deliberately exposes neither SetStatusSignal nor the supervisor — and injected as a public field

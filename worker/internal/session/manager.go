@@ -110,10 +110,9 @@ type Manager struct {
 	// (hub.Forward takes only the hub's own lock and never re-enters the manager).
 	statusSignal func()
 	// holder is the standalone in-memory started-session report holder (replacing the on-disk
-	// marker). It is constructed ONCE in main.go and the SAME instance is threaded into both this
-	// Manager (the folds) and the claude-code capability (the resumedFrom read) — it is a shared
-	// reference, not a privately-allocated field. Every holder read-modify-write on the manager's
-	// side runs under m.mu.
+	// marker). It is constructed ONCE in main.go and threaded in as a shared reference, not a
+	// privately-allocated field. Every holder read-modify-write on the manager's side runs under
+	// m.mu.
 	holder *ReportHolder
 	// authority is the single cross-kind name allocator (slice 075). The tmux Start path reserves its
 	// name over the UNION of the durable tmux rows and the live headless set through it (never a bare
@@ -372,9 +371,9 @@ func (m *Manager) OpenExisting(name, windowId, launchId string) (bool, error) {
 
 // ReportStarted folds a started-session report (the SessionStart hook's loopback POST) into the
 // registry / report holder arrival-order-independently (PATH 1b). Under the manager mutex it: (a)
-// translates the runtime-local report into the session-local Report and stores it in the holder
-// (so the resumedFrom read for /status sees it too); (b) if the named registry entry ALREADY
-// exists, folds the authoritative sessionId/cwd/lastActivityAt into it and persists. A report for a
+// translates the runtime-local report into the session-local Report and stores it in the holder;
+// (b) if the named registry entry ALREADY exists, folds the authoritative
+// sessionId/cwd/lastActivityAt into it and persists. A report for a
 // name with no entry yet (no launch in flight) is left in the holder for the launch-time fold (PATH
 // 2c) of record/restoreOne. A report that arrives DURING a locked launch is blocked here on m.mu until
 // the launch releases it, so the launch's PATH-2c fold sees an empty holder and convergence happens
@@ -762,10 +761,9 @@ func (m *Manager) enrich(tg enrichTarget) contracts.SessionView {
 // lastActivityAt (≤ transcriptTailBytes, every call) and the title derivation, which is a stat
 // when its (mtime, size) memo is warm and a whole-file read only when the transcript changed
 // (title.go). Neither holds the lock, so the cost is this caller's latency, never contention. The
-// reads are left separate because the two seams (TitleDeriver, lastActivityDeriver) are consumed
-// independently — capability/claudecode.go calls DeriveLastActivity with no manager at all, and
-// folding an uncached bounded read into a memoized whole-file one would give one of the two the
-// wrong caching behavior. Accepted deliberately; measure before folding.
+// reads are left separate because folding an uncached bounded read into a memoized whole-file one
+// would give one of the two the wrong caching behavior. Accepted deliberately; measure before
+// folding.
 func (m *Manager) ListLocal() contracts.SessionListResponse {
 	targets := m.listTargets()
 	views := make([]contracts.SessionView, 0, len(targets))

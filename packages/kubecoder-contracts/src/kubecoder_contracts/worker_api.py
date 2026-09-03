@@ -10,7 +10,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
-from .session import SessionState, SessionView
+from .session import SessionView
 from .setup_status import SetupStatus
 
 
@@ -96,19 +96,9 @@ class ReadyzReport(CamelModel):
     steps: list[ReadyStep] = Field(default_factory=list)
 
 
-class ClaudeCodeStatus(CamelModel):
-    enabled: bool
-    session_state: SessionState  # running | stopped
-    tmux_session: str | None = None
-    session_id: str | None = None  # captured via the SessionStart hook (D041)
-    resumed_from: str | None = None  # null on a fresh session
-    last_activity_at: datetime | None = None
-
-
 class WorkerStatus(CamelModel):
     env_id: str
     phase: str
-    claude_code: ClaudeCodeStatus
     code_tunnel: TunnelStatus
     sshd: SshdStatus
     setup: SetupStatus | None = None  # advisory setup status; absent until the worker writes it
@@ -117,9 +107,7 @@ class WorkerStatus(CamelModel):
     # the next step being appended.
     setup_final: bool
     # the env's WHOLE Claude Code session set, both kinds, as the same `SessionView` the session
-    # list serves. Distinct from `claude_code.session_state`, which reports the boot `claude`
-    # session's own liveness and nothing about the rest. A worker with no sessions sends no
-    # `sessions` key at all — surface ③ drops the empty list (`omitempty`), the same
-    # absence-is-the-empty-list rule `GET /sessions` states, and the absent key reads back
-    # here as `[]`.
+    # list serves. A worker with no sessions sends no `sessions` key at all — surface ③ drops
+    # the empty list (`omitempty`), the same absence-is-the-empty-list rule `GET /sessions`
+    # states, and the absent key reads back here as `[]`.
     sessions: list[SessionView] = Field(default_factory=list)

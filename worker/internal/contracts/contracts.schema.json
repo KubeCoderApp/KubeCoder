@@ -23,41 +23,6 @@
       "title": "AgentNotificationForward",
       "type": "object"
     },
-    "ClaudeCodeStatus": {
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "title": "Enabled",
-          "type": "boolean"
-        },
-        "lastActivityAt": {
-          "format": "date-time",
-          "title": "Lastactivityat",
-          "type": "string"
-        },
-        "resumedFrom": {
-          "title": "Resumedfrom",
-          "type": "string"
-        },
-        "sessionId": {
-          "title": "Sessionid",
-          "type": "string"
-        },
-        "sessionState": {
-          "$ref": "#/$defs/SessionState"
-        },
-        "tmuxSession": {
-          "title": "Tmuxsession",
-          "type": "string"
-        }
-      },
-      "required": [
-        "enabled",
-        "sessionState"
-      ],
-      "title": "ClaudeCodeStatus",
-      "type": "object"
-    },
     "GithubLevel": {
       "enum": [
         "none",
@@ -993,9 +958,6 @@
     "WorkerStatus": {
       "additionalProperties": false,
       "properties": {
-        "claudeCode": {
-          "$ref": "#/$defs/ClaudeCodeStatus"
-        },
         "codeTunnel": {
           "$ref": "#/$defs/TunnelStatus"
         },
@@ -1028,7 +990,6 @@
       "required": [
         "envId",
         "phase",
-        "claudeCode",
         "codeTunnel",
         "sshd",
         "setupFinal"

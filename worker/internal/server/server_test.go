@@ -163,14 +163,25 @@ func TestStatusRequiresToken(t *testing.T) {
 	if ws.EnvId != "ns-proj-abc123" {
 		t.Errorf("envId = %q, want ns-proj-abc123", ws.EnvId)
 	}
-	// The embedded ClaudeCodeStatus block stays covered on /status now that the dedicated
-	// GET /capabilities/claude-code route is gone (WK-02). The FakeClaudeCode default reports
-	// {Enabled:true, SessionState:"stopped"}.
-	if !ws.ClaudeCode.Enabled {
-		t.Errorf("claudeCode.enabled = false, want true")
+}
+
+// The claudeCode block left /status with the default-session seed (slice 200): the payload carries
+// no such key, while the two capabilities that stayed still report.
+func TestStatusServesNoClaudeCodeBlockAndStillReportsTheCapabilities(t *testing.T) {
+	rec := do(t, server.New(readyRuntime(defaultOpts())), "GET", "/status", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if ws.ClaudeCode.SessionState != "stopped" {
-		t.Errorf("claudeCode.sessionState = %q, want stopped", ws.ClaudeCode.SessionState)
+	if strings.Contains(rec.Body.String(), "claudeCode") {
+		t.Errorf("raw body should carry no claudeCode key: %s", rec.Body.String())
+	}
+	var ws contracts.WorkerStatus
+	decode(t, rec, &ws)
+	if ws.CodeTunnel.State != contracts.TunnelStateInactive {
+		t.Errorf("codeTunnel.state = %q, want inactive", ws.CodeTunnel.State)
+	}
+	if ws.Sshd.State == "" {
+		t.Errorf("sshd.state is empty, want the fake's reported state")
 	}
 }
 
@@ -307,10 +318,6 @@ func TestStatusCarriesTheCrossKindSessionSet(t *testing.T) {
 	}
 	if ws.Sessions[0].Title != "fix the auth flow" {
 		t.Errorf("title = %q, want \"fix the auth flow\"", ws.Sessions[0].Title)
-	}
-	// The boot session's own tri-state is untouched by the set beside it.
-	if ws.ClaudeCode.SessionState != "stopped" {
-		t.Errorf("claudeCode.sessionState = %q, want stopped", ws.ClaudeCode.SessionState)
 	}
 }
 

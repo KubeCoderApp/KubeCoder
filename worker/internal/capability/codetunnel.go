@@ -1,3 +1,5 @@
+// Package capability holds the worker's capability handlers: the code-tunnel state machine
+// and the sshd supervisor.
 package capability
 
 import (

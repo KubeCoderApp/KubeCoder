@@ -36,23 +36,6 @@ func TestReportHolderClear(t *testing.T) {
 	h.Clear("never-existed")
 }
 
-// TS-05-03: ResumedFrom returns the held resumedFrom; absent/empty for a fresh start or no report.
-func TestReportHolderResumedFrom(t *testing.T) {
-	h := NewReportHolder()
-	if got := h.ResumedFrom("claude"); got != "" {
-		t.Errorf("ResumedFrom(no report) = %q, want empty", got)
-	}
-	h.Put("claude", Report{SessionId: "id-1", Source: "resume", ResumedFrom: "id-0"})
-	if got := h.ResumedFrom("claude"); got != "id-0" {
-		t.Errorf("ResumedFrom = %q, want id-0", got)
-	}
-	// A fresh-start report carries no resumedFrom.
-	h.Put("claude-2", Report{SessionId: "id-2", Source: "startup"})
-	if got := h.ResumedFrom("claude-2"); got != "" {
-		t.Errorf("ResumedFrom(fresh start) = %q, want empty", got)
-	}
-}
-
 // The holder is safe for concurrent Put/Read/Clear (its own mutex), exercised under -race.
 func TestReportHolderConcurrent(t *testing.T) {
 	h := NewReportHolder()
@@ -68,7 +51,6 @@ func TestReportHolderConcurrent(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 200; i++ {
 			h.Read("claude")
-			h.ResumedFrom("claude")
 		}
 	}()
 	go func() {

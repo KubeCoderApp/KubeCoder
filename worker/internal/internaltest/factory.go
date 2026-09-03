@@ -149,13 +149,6 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 	}
 }
 
-// FakeClaudeCode is a scripted ClaudeCode capability.
-type FakeClaudeCode struct {
-	Report contracts.ClaudeCodeStatus
-}
-
-func (f *FakeClaudeCode) Status() contracts.ClaudeCodeStatus { return f.Report }
-
 // FakeCodeTunnel is a scripted CodeTunnel capability.
 type FakeCodeTunnel struct {
 	IsEnabled   bool
@@ -618,12 +611,11 @@ func MakeRuntimeWithNotifier(opts SettingsOpts, sessions runtime.Sessions, notif
 // inspect them).
 func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier runtime.Notifier, openSession runtime.OpenSignaler) *runtime.Runtime {
 	cfg := MakeConfig(opts)
-	claude := &FakeClaudeCode{Report: contracts.ClaudeCodeStatus{Enabled: true, SessionState: "stopped"}}
 	tunnel := &FakeCodeTunnel{
 		IsEnabled: opts.Tunnel,
 		Report:    contracts.TunnelStatus{State: contracts.TunnelStateInactive},
 	}
-	rt := runtime.New(cfg, claude, tunnel, sessions, notifier, openSession, &FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}}})
+	rt := runtime.New(cfg, tunnel, sessions, notifier, openSession, &FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}}})
 	// Default the cross-kind drive coordinator over the SAME Sessions fake + an empty headless engine,
 	// so the unified GET /sessions / DELETE /sessions/{name} behave identically to the interactive-only
 	// list/stop when no headless session exists (server tests that drive only interactive stay green).

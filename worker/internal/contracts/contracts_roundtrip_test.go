@@ -38,7 +38,6 @@ func roundTrip[T any](t *testing.T, data []byte) []byte {
 var cases = map[string]func(t *testing.T, data []byte) []byte{
 	"ReadyStep":          roundTrip[ReadyStep],
 	"ReadyzReport":       roundTrip[ReadyzReport],
-	"ClaudeCodeStatus":   roundTrip[ClaudeCodeStatus],
 	"TunnelStatus":       roundTrip[TunnelStatus],
 	"WorkerStatus":       roundTrip[WorkerStatus],
 	"WorkerGithub":       roundTrip[WorkerGithub],

@@ -26,26 +26,6 @@ type AgentNotificationForward struct {
 	Message *string `json:"message,omitempty"`
 }
 
-type ClaudeCodeStatus struct {
-	// Enabled corresponds to the JSON schema field "enabled".
-	Enabled bool `json:"enabled"`
-
-	// LastActivityAt corresponds to the JSON schema field "lastActivityAt".
-	LastActivityAt *time.Time `json:"lastActivityAt,omitempty"`
-
-	// ResumedFrom corresponds to the JSON schema field "resumedFrom".
-	ResumedFrom *string `json:"resumedFrom,omitempty"`
-
-	// SessionId corresponds to the JSON schema field "sessionId".
-	SessionId *string `json:"sessionId,omitempty"`
-
-	// SessionState corresponds to the JSON schema field "sessionState".
-	SessionState SessionState `json:"sessionState"`
-
-	// TmuxSession corresponds to the JSON schema field "tmuxSession".
-	TmuxSession *string `json:"tmuxSession,omitempty"`
-}
-
 type GithubLevel string
 
 const GithubLevelNone GithubLevel = "none"
@@ -741,9 +721,6 @@ type WorkerSshd struct {
 }
 
 type WorkerStatus struct {
-	// ClaudeCode corresponds to the JSON schema field "claudeCode".
-	ClaudeCode ClaudeCodeStatus `json:"claudeCode"`
-
 	// CodeTunnel corresponds to the JSON schema field "codeTunnel".
 	CodeTunnel TunnelStatus `json:"codeTunnel"`
 

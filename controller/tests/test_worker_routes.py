@@ -27,7 +27,6 @@ _TUNNEL_BODY = {"state": "active", "url": "https://vscode.dev/tunnel/x"}
 _WORKER_STATUS_BODY = {
     "envId": "NAME",
     "phase": "ready",
-    "claudeCode": {"enabled": True, "sessionState": "running"},
     "codeTunnel": {"state": "inactive"},
     "sshd": {"state": "disabled"},
     "setupFinal": False,

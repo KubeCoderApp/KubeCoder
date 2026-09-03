@@ -16,11 +16,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 )
 
-// ClaudeCode is the report-only claude-code capability surface.
-type ClaudeCode interface {
-	Status() contracts.ClaudeCodeStatus
-}
-
 // CodeTunnel is the code-tunnel capability surface.
 type CodeTunnel interface {
 	Enabled() bool
@@ -264,7 +259,6 @@ type Drive interface {
 // background setup goroutine, read by the server for GET /status).
 type Runtime struct {
 	Config     *config.Config
-	ClaudeCode ClaudeCode
 	CodeTunnel CodeTunnel
 	Sessions   Sessions
 	// Drive is the cross-kind session-drive coordinator (slice 075) the surface-③ and localhost muxes
@@ -304,10 +298,9 @@ type Runtime struct {
 // New builds a Runtime from its config + capabilities. SetupState is set later by the
 // entrypoint once the step list is known; SetupStatus is initialised to an empty holder
 // (Snapshot returns nil until the background setup goroutine publishes).
-func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier, openSession OpenSignaler, cwds CwdLister) *Runtime {
+func New(cfg *config.Config, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier, openSession OpenSignaler, cwds CwdLister) *Runtime {
 	return &Runtime{
 		Config:       cfg,
-		ClaudeCode:   claudeCode,
 		CodeTunnel:   codeTunnel,
 		Sessions:     sessions,
 		Notifier:     notifier,

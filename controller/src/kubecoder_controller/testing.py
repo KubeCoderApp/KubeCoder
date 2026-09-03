@@ -26,7 +26,6 @@ import yaml
 from fastapi import FastAPI
 
 from kubecoder_contracts import (
-    ClaudeCodeStatus,
     RepoItem,
     SessionMode,
     SessionState,
@@ -330,7 +329,6 @@ def seed_worker_status(
     status = WorkerStatus(
         env_id=env_id,
         phase="ready",
-        claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState(tunnel_state), url=tunnel_url),
         sshd=SshdStatus(
             state=SshdState(sshd_state),

@@ -110,7 +110,6 @@ from .session import (
 )
 from .setup_status import SetupStatus, SetupStep, SetupStepStatus
 from .worker_api import (
-    ClaudeCodeStatus,
     ReadyStep,
     ReadyzReport,
     SshdHostIdentity,
@@ -238,7 +237,6 @@ __all__ = [
     "SetupStep",
     "SetupStepStatus",
     # worker_api
-    "ClaudeCodeStatus",
     "ReadyStep",
     "ReadyzReport",
     "SshdHostIdentity",

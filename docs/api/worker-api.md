@@ -65,10 +65,6 @@ never holds the env back and leaves this `ReadyzReport` shape and its `status` v
 {
   "envId": "pvginkel-designassistant-a3efb1",
   "phase": "ready",
-  "claudeCode": { "enabled": true,                                // constant true on this surface
-                  "sessionState": "running", "tmuxSession": "claude",
-                  "sessionId": "8c1f…", "resumedFrom": "8c1f…",   // null on a fresh first session
-                  "lastActivityAt": "2026-06-16T18:40:11Z" },     // the last message (a transcript message RECORD)
   "codeTunnel": { "state": "active",         // `inactive` with no `url` on an env whose input carries no `codeTunnel` block
                   "url": "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank" },
   "sshd":       { "state": "running",        // disabled | awaiting-identity | starting | running | failed
@@ -95,10 +91,8 @@ never holds the env back and leaves this `ReadyzReport` shape and its `status` v
 ```
 `sessions` is the env's **whole** Claude session set — the same [session view](#sessions-surface-③)
 `GET /sessions` serves, unified across both kinds and in that route's **by-name** order — so one
-`/status` pull answers the set and no second call is owed. It is **distinct from
-`claudeCode.sessionState`**, which reports the boot `claude` session's own liveness and nothing about
-the rest. The key is **absent** when the set is empty, under the same `omitempty` rule as
-`GET /sessions`; read the absent key as `[]`.
+`/status` pull answers the set and no second call is owed. The key is **absent** when the set is
+empty, under the same `omitempty` rule as `GET /sessions`; read the absent key as `[]`.
 
 No `services` block ([D029](../../../KubeCoderSpecs/decisions.md#d029)). The `setup` block is **advisory/observability
 only**, a separate vocabulary from the `/readyz` readiness steps whose `failed` is non-blocking. Step
@@ -223,11 +217,11 @@ reused by the surface-③ list **and** the localhost list. One model only; no co
   reader branches on; the list is unified across interactive (tmux-backed) and headless (a driven,
   queue-less engine; see [Headless sessions](#headless-sessions-surface-③)) sessions.
 - `lastActivityAt` — **when the session's last message landed**; the same meaning on every surface
-  carrying it (this list, the localhost list, the status snapshot, `/status.claudeCode`). An
-  **interactive** session derives it as the newest `timestamp` on a record in the bounded tail window
-  of its conversation transcript (keyed by session id + absolute cwd, D041), falling back to the
-  registry row's stored hook-fire timestamp when none resolves — an id the SessionStart hook has not
-  reported yet (D157), an absent/unreadable file, or a window with no timestamped record. A
+  carrying it (this list, the localhost list, the status snapshot). An **interactive** session
+  derives it as the newest `timestamp` on a record in the bounded tail window of its conversation
+  transcript (keyed by session id + absolute cwd, D041), falling back to the registry row's stored
+  hook-fire timestamp when none resolves — an id the SessionStart hook has not reported yet (D157),
+  an absent/unreadable file, or a window with no timestamped record. A
   **headless** session derives it from the engine's own per-message clock. It is **not** the start
   time and **not the transcript file's mtime** (D164 — Claude Code appends untimestamped bookkeeping
   records, notably on every resume). An older instant is returned **as-is, never clamped** to a
@@ -467,11 +461,10 @@ instead of dropping a marker file (markers `sessions/<name>.json` are gone). **W
 body `{ name, sessionId, cwd, source, resumedFrom, lastActivityAt }` — the registry slot name plus
 the authoritative id/cwd Claude assigned, `resumedFrom` only when `source == "resume"`. The daemon
 folds it into the session registry under the manager lock, arrival-order-independent of its own
-launch/restore bookkeeping, and surfaces `resumedFrom` to `/status` from an in-memory holder.
-**`204`**, no body; decoded **forgivingly** (a malformed/empty body folds nothing — the in-pod client
-is trusted, so a bad body is never a `4xx`), and the hook retries briefly (bounded) to absorb a
-not-yet-bound blip. The body is **not** a `kubecoder-contracts` wire type, so the Go drift gate is
-unaffected.
+launch/restore bookkeeping. **`204`**, no body; decoded **forgivingly** (a malformed/empty body
+folds nothing — the in-pod client is trusted, so a bad body is never a `4xx`), and the hook retries
+briefly (bounded) to absorb a not-yet-bound blip. The body is **not** a `kubecoder-contracts` wire
+type, so the Go drift gate is unaffected.
 
 ### Turn-boundary poke
 **`POST /local/sessions/activity`** — the Claude **turn-boundary hooks** report that a turn of an

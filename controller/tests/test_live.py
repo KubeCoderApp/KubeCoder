@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 
 from kubecoder_contracts import (
-    ClaudeCodeStatus,
     SshdState,
     SshdStatus,
     TunnelState,
@@ -41,7 +40,6 @@ def _status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
     return WorkerStatus(
         env_id=env_id,
         phase="ready",
-        claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.disabled),
         setup_final=False,

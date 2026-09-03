@@ -41,7 +41,6 @@ from pydantic.json_schema import models_json_schema
 from kubecoder_contracts import (
     AgentNotificationForward,
     CapacityView,
-    ClaudeCodeStatus,
     ClientEnrollmentStatus,
     ClientEnrollmentTicket,
     CreateEnvironmentRequest,
@@ -107,7 +106,6 @@ from .typescript import render_declarations
 # `models_json_schema` over these yields the def closure; ProblemType is merged in
 # separately (it is unreachable as a field type — Problem.type is `str`).
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
-    ClaudeCodeStatus,
     ReadyzReport,
     TunnelStatus,
     SshdStatus,
@@ -195,14 +193,6 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             ReadyStep(name="clone", status=StepStatus.in_progress, error="transient failure"),
         ],
     ),
-    "ClaudeCodeStatus": ClaudeCodeStatus(
-        enabled=True,
-        session_state="running",
-        tmux_session="claude",
-        session_id="sess-abc123",
-        resumed_from="sess-prev99",
-        last_activity_at=_DT,  # type: ignore[arg-type]
-    ),
     "TunnelStatus": TunnelStatus(
         state=TunnelState.login_required,
         url="vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
@@ -224,14 +214,6 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
-        claude_code=ClaudeCodeStatus(
-            enabled=True,
-            session_state="running",
-            tmux_session="claude",
-            session_id="sess-abc123",
-            resumed_from="sess-prev99",
-            last_activity_at=_DT,  # type: ignore[arg-type]
-        ),
         code_tunnel=TunnelStatus(
             state=TunnelState.login_required,
             url="vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace?windowId=_blank",
@@ -498,7 +480,6 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
 MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "ReadyStep": ReadyStep(name="clone", status=StepStatus.in_progress),
     "ReadyzReport": ReadyzReport(ready=True, phase="ready"),
-    "ClaudeCodeStatus": ClaudeCodeStatus(enabled=True, session_state=SessionState.running),
     # The inactive-tunnel runtime-common shape: only the required `state`, no url/userCode/etc.
     "TunnelStatus": TunnelStatus(state=TunnelState.inactive),
     # Required-only: the plain `running` slug, url / certificateNotAfter absent (omitted).
@@ -510,7 +491,6 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
-        claude_code=ClaudeCodeStatus(enabled=True, session_state=SessionState.running),
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.running),
         setup_final=False,

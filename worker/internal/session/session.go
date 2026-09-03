@@ -5,9 +5,8 @@
 // The worker is the SOLE writer of the registry file (runtime-state.json), and the registry is
 // the SOLE durable occupant of the worker's private state dir (StateDir, a fixed path NOT under
 // the shared /work workspace). The SessionStart hook no longer writes a marker file: it POSTs a
-// started-session report to the worker's localhost surface, the daemon folds its authoritative
-// sessionId + cwd + lastActivityAt into the registry under its own atomic write, and the report's
-// resumedFrom is held in memory (the report holder) for the claudeCode status derivation.
+// started-session report to the worker's localhost surface and the daemon folds its authoritative
+// sessionId + cwd + lastActivityAt into the registry under its own atomic write.
 package session
 
 import (
@@ -18,7 +17,7 @@ import (
 )
 
 // TmuxSession is the tmux session name of the boot Claude session; it is also the first
-// (lowest-free) registry name and the representative session for the claudeCode status.
+// (lowest-free) registry name.
 const TmuxSession = "claude"
 
 // stateDir is the worker's private on-disk state directory. It is a FIXED literal path (the
