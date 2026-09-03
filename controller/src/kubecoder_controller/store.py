@@ -763,10 +763,10 @@ class EnvironmentBuilder:
             manifest is not None and manifest.image_builder and self._config.kaniko is None
         )
 
-        svc_dns = service.dns_name if service else None
-        dns_name = svc_dns or naming.dns_name(
-            meta.env_id, dns_suffix=self._config.exposure.dns_suffix
-        )
+        # Derived, never read back off the live Service (slice 201/R3): the same value is stamped
+        # onto the Service on every reconcile, so an env with no Service yet and a running one
+        # report the same name.
+        dns_name = naming.dns_name(meta.env_id, dns_suffix=self._config.exposure.dns_suffix)
         lb_ip = service.load_balancer_ip if service else None
         ws = worker_status
 

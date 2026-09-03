@@ -40,6 +40,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from string import Formatter
 from typing import Any
 
 import yaml
@@ -319,12 +320,61 @@ class PlacementConfig(ConfigModel):
 _DNS_SUFFIX = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*")
 
 
+# The placeholders an exposure annotation template may name, substituted at compose time
+# (``podcomposer``): ``{host}`` is the Service's own DNS name, ``{port}`` the offloaded port
+# number, which only a front Service has. Enforced at load, so a template naming anything else
+# fails the deploy instead of every pod composition.
+_SERVICE_ANNOTATION_PLACEHOLDERS = frozenset({"host"})
+_FRONT_SERVICE_ANNOTATION_PLACEHOLDERS = frozenset({"host", "port"})
+
+# The homelab's own exposure vocabulary, and the resting default of the two maps (D191): its DNS
+# controller reads the hostname annotation off the env Service, its nginx edge reads the three
+# offload annotations off each front Service. No ``is-public`` among them — the absent flag is what
+# keeps an offloaded port intranet-only, on step-ca (D086).
+_HOMELAB_SERVICE_ANNOTATIONS = {"dns.webathome.org/hostname": "{host}"}
+_HOMELAB_FRONT_SERVICE_ANNOTATIONS = {
+    "nginx.webathome.org/server-name": "{host}",
+    "nginx.webathome.org/enable-ssl": "yes",
+    "nginx.webathome.org/target-port": "{port}",
+}
+
+
+def _validate_annotation_templates(
+    templates: dict[str, str], key: str, placeholders: frozenset[str]
+) -> dict[str, str]:
+    for name, template in templates.items():
+        try:
+            fields = {field for _, field, _, _ in Formatter().parse(template) if field is not None}
+        except ValueError as exc:
+            raise ValueError(f"exposure.{key} template for {name!r} is malformed: {exc}") from exc
+        unknown = sorted(fields - placeholders)
+        if unknown:
+            raise ValueError(
+                f"exposure.{key} template for {name!r} names unknown placeholder(s) "
+                f"{', '.join(repr(u) for u in unknown)}; available: "
+                f"{', '.join(sorted(placeholders))}"
+            )
+    return templates
+
+
 class ExposureConfig(ConfigModel):
     # The DNS suffix every naming site joins the env-id onto: the env Service's DNS name
     # ``<env-id>.<suffix>``, an offloaded port's edge host ``<port-name>.<env-id>.<suffix>``, the
     # read model's ``dnsName`` and the SSH host certificate's key-id and principals. Authored
     # without the joining dot — ``naming`` supplies it.
     dns_suffix: str = "home"
+
+    # The annotations the controller stamps on the env LoadBalancer Service, and on each
+    # ``sslOffload`` front Service, as ``annotation-key: value-template``. The exposure provider's
+    # vocabulary is the deployment's: an external-dns key set, or none at all, costs config rather
+    # than code. Both default to the homelab's own keys (D191), so a config omitting them stamps
+    # what the homelab edge and DNS read today.
+    service_annotations: dict[str, str] = Field(
+        default_factory=lambda: dict(_HOMELAB_SERVICE_ANNOTATIONS)
+    )
+    front_service_annotations: dict[str, str] = Field(
+        default_factory=lambda: dict(_HOMELAB_FRONT_SERVICE_ANNOTATIONS)
+    )
 
     @field_validator("dns_suffix")
     @classmethod
@@ -339,6 +389,20 @@ class ExposureConfig(ConfigModel):
                 f"trailing dot (e.g. home); got {value!r}"
             )
         return value
+
+    @field_validator("service_annotations")
+    @classmethod
+    def _validate_service_annotations(cls, value: dict[str, str]) -> dict[str, str]:
+        return _validate_annotation_templates(
+            value, "serviceAnnotations", _SERVICE_ANNOTATION_PLACEHOLDERS
+        )
+
+    @field_validator("front_service_annotations")
+    @classmethod
+    def _validate_front_service_annotations(cls, value: dict[str, str]) -> dict[str, str]:
+        return _validate_annotation_templates(
+            value, "frontServiceAnnotations", _FRONT_SERVICE_ANNOTATION_PLACEHOLDERS
+        )
 
 
 class StorageConfig(ConfigModel):

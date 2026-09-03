@@ -66,7 +66,6 @@ def _service(env_id: str) -> dict:
         "metadata": {
             "name": env_id,
             "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id},
-            "annotations": {"dns.webathome.org/hostname": f"{env_id}.home"},
         },
         "status": {"load_balancer": {"ingress": [{"ip": "10.2.1.9"}]}},
     }
@@ -87,7 +86,7 @@ def test_resync_populates_cache() -> None:
     pod = cache.get_pod("e1")
     assert pod is not None and pod.ready and pod.node_name == "srvk8s4" and pod.restart_count == 2
     svc = cache.get_service("e1")
-    assert svc is not None and svc.load_balancer_ip == "10.2.1.9" and svc.dns_name == "e1.home"
+    assert svc is not None and svc.load_balancer_ip == "10.2.1.9"
 
 
 def test_on_event_updates_and_deletes() -> None:
@@ -341,12 +340,12 @@ def _front_service(env_id: str, port_name: str = "web") -> dict:
 
 def test_front_service_add_modify_does_not_touch_main_slot() -> None:
     # TS-08-01: the main Service is in the cache; a front-Service ADD/MODIFY (same env-id +
-    # marker) leaves cache.get_service unchanged (dns_name / load_balancer_ip survive).
+    # marker) leaves cache.get_service unchanged (load_balancer_ip survives).
     cache = LiveCache()
     loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache)
     loop.on_event("services", {"type": "ADDED", "object": _service("e1")})
     before = cache.get_service("e1")
-    assert before.dns_name == "e1.home" and before.load_balancer_ip == "10.2.1.9"
+    assert before.load_balancer_ip == "10.2.1.9"
 
     loop.on_event("services", {"type": "ADDED", "object": _front_service("e1")})
     loop.on_event("services", {"type": "MODIFIED", "object": _front_service("e1")})
@@ -363,7 +362,7 @@ def test_front_service_delete_does_not_wipe_main_slot() -> None:
     loop.on_event("services", {"type": "DELETED", "object": _front_service("e1")})
 
     svc = cache.get_service("e1")
-    assert svc is not None and svc.dns_name == "e1.home" and svc.load_balancer_ip == "10.2.1.9"
+    assert svc is not None and svc.load_balancer_ip == "10.2.1.9"
 
 
 def test_resync_ignores_front_services_for_main_slot() -> None:
@@ -374,7 +373,7 @@ def test_resync_ignores_front_services_for_main_slot() -> None:
     loop = WatchLoop(K8sClient("ns", core, None), cache)
     loop.resync()
     svc = cache.get_service("e1")
-    assert svc is not None and svc.dns_name == "e1.home" and svc.load_balancer_ip == "10.2.1.9"
+    assert svc is not None and svc.load_balancer_ip == "10.2.1.9"
 
 
 def test_front_service_event_does_not_fire_on_change() -> None:

@@ -128,7 +128,7 @@ class WatchLoop:
         services: dict[str, LiveService] = {}
         for svc in self._client.list_services():
             # A front Service shares the env-id but is not the main Service — never let it
-            # populate the env's main-Service slot (F1, else it wipes dns_name/load_balancer_ip).
+            # populate the env's main-Service slot (F1, else it wipes load_balancer_ip).
             if is_front_service(svc):
                 continue
             env_id = env_id_of(svc)

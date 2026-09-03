@@ -514,7 +514,7 @@ def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
 # --- create_service reconcile-in-place (slice 023, D8) ---------------------------------
 
 SVC_NEW = {
-    "metadata": {"name": "env-svc"},
+    "metadata": {"name": "env-svc", "annotations": {"dns.example.test/hostname": "env-svc.home"}},
     "spec": {
         "type": "LoadBalancer",
         "ports": [{"name": "web", "port": 5000, "targetPort": 5000, "protocol": "TCP"}],
@@ -535,7 +535,7 @@ def test_create_service_reconciles_ports_preserving_identity() -> None:
     # (no delete-and-recreate).
     core = FakeCoreV1()
     core.services_named["env-svc"] = {
-        "metadata": {"name": "env-svc"},
+        "metadata": {"name": "env-svc", "annotations": {"dns.example.test/hostname": "old.home"}},
         "spec": {
             "type": "LoadBalancer",
             "clusterIP": "10.96.0.7",
@@ -546,7 +546,10 @@ def test_create_service_reconciles_ports_preserving_identity() -> None:
     }
 
     composed = {
-        "metadata": {"name": "env-svc"},
+        "metadata": {
+            "name": "env-svc",
+            "annotations": {"dns.example.test/hostname": "env-svc.envs.example.test"},
+        },
         "spec": {
             "type": "LoadBalancer",
             "ports": [
@@ -562,7 +565,36 @@ def test_create_service_reconciles_ports_preserving_identity() -> None:
     assert reconciled["spec"]["clusterIP"] == "10.96.0.7"  # allocated identity preserved
     assert reconciled["spec"]["clusterIPs"] == ["10.96.0.7"]
     assert reconciled["status"]["loadBalancer"]["ingress"][0]["ip"] == "10.2.1.42"
+    # Slice 201: the composed exposure annotations are re-stamped too, so a changed suffix or
+    # template reaches a running env instead of staying frozen at creation.
+    assert reconciled["metadata"]["annotations"] == {
+        "dns.example.test/hostname": "env-svc.envs.example.test"
+    }
     assert ("service", "env-svc") not in core.deleted  # no delete-and-recreate
+
+
+def test_create_service_annotation_write_is_a_merge() -> None:
+    # Slice 201: another writer's annotation on the live object survives the re-stamp. On prd every
+    # env LoadBalancer Service carries MetalLB's ``metallb.io/ip-allocated-from-pool`` beside the
+    # controller's own key, and a wholesale write would strip it on every reconcile.
+    core = FakeCoreV1()
+    core.services_named["env-svc"] = {
+        "metadata": {
+            "name": "env-svc",
+            "annotations": {
+                "metallb.io/ip-allocated-from-pool": "envs",
+                "dns.example.test/hostname": "old.home",
+            },
+        },
+        "spec": {"type": "LoadBalancer", "ports": []},
+    }
+
+    K8sClient("ns", core, None).create_service(SVC_NEW)
+
+    assert core.services_named["env-svc"]["metadata"]["annotations"] == {
+        "metallb.io/ip-allocated-from-pool": "envs",  # not the controller's to remove
+        "dns.example.test/hostname": "env-svc.home",  # the composed value wins
+    }
 
 
 def test_connect_builds_the_two_api_clients(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -686,6 +718,23 @@ def test_reconcile_front_services_updates_in_place_preserving_clusterip() -> Non
     assert stored["spec"]["ports"][0]["port"] == 9090
     assert stored["spec"]["clusterIP"] == "10.96.0.5"  # preserved (not copied from the body)
     assert ("service", name) not in core.deleted  # not delete-and-recreate
+
+
+def test_reconcile_front_services_annotation_write_is_a_merge() -> None:
+    # Slice 201: the front-Service write is a merge too — an annotation the controller does not
+    # configure (an edge controller's own status stamp, say) survives every reconcile.
+    core = FakeCoreV1()
+    k8s = K8sClient("ns", core, None)
+    name = naming.front_service_name(ENV_A, "web")
+    existing = _front_body(ENV_A, "web", 5000)
+    existing["metadata"]["annotations"]["edge.example.test/last-applied"] = "2026-09-03"
+    core.services_named[name] = existing
+
+    k8s.reconcile_front_services(ENV_A, [_front_body(ENV_A, "web", 9090)])
+
+    annotations = core.services_named[name]["metadata"]["annotations"]
+    assert annotations["edge.example.test/last-applied"] == "2026-09-03"
+    assert annotations["nginx.webathome.org/target-port"] == "9090"
 
 
 def test_reconcile_front_services_deletes_removed_and_then_all() -> None:

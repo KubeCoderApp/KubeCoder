@@ -89,7 +89,7 @@ def test_reconstructs_running_environment(
             container_names=frozenset({"postgres", "minio"}),
         ),
     )
-    cache.set_service(env_id, LiveService(load_balancer_ip="10.2.1.37", dns_name=f"{env_id}.home"))
+    cache.set_service(env_id, LiveService(load_balancer_ip="10.2.1.37"))
 
     env = store.get(env_id)
     assert env is not None
@@ -132,7 +132,7 @@ def test_samba_capability_projects_from_config_block_presence(
     # CT-02: the samba capability mirrors the presence of the ``controllerConfig.samba`` block —
     # the deployment-wide on/off switch (D139) — and nothing else. The SAME env projected under a
     # config WITH the block reports enabled, and under the shared samba-less SAMPLE_CONFIG reports
-    # disabled, even though it is running with a populated dns_name (the dead-SMB-line case).
+    # disabled, even though it is running and projects a dns name (the dead-SMB-line case).
     env_id = "e-samba"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
 
@@ -1007,8 +1007,7 @@ def test_application_port_url_matrix(
         "services": [],
     }
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
-    store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+    store, _cache, _wsc = _store(config, settings, metadata_store)
 
     env = store.get(env_id)
     assert env is not None
@@ -1059,8 +1058,7 @@ def test_service_exposed_port_url_matrix(
         "ports": [],
     }
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
-    store, cache, _wsc = _store(cfg, settings, metadata_store)
-    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+    store, _cache, _wsc = _store(cfg, settings, metadata_store)
 
     env = store.get(env_id)
     assert env is not None
@@ -1094,8 +1092,7 @@ def test_offloaded_http_port_url_is_https_edge_host(
         "services": [],
     }
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
-    store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+    store, _cache, _wsc = _store(config, settings, metadata_store)
 
     env = store.get(env_id)
     assert env is not None
@@ -1115,8 +1112,7 @@ def test_offloaded_url_matches_front_service_server_name(
         "services": [],
     }
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
-    store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+    store, _cache, _wsc = _store(config, settings, metadata_store)
 
     env = store.get(env_id)
     web = next(p for p in env.ports if p.name == "web")
@@ -1138,8 +1134,7 @@ def test_catalog_exposed_port_url_unchanged_by_offload_param(
     # never offloadable), so its URL stays http://<dns>:<port>.
     env_id = "e-catalog"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+    store, _cache, _wsc = _store(config, settings, metadata_store)
 
     env = store.get(env_id)
     minio = next(s for s in env.services if s.name == "minio")
@@ -3344,3 +3339,23 @@ def test_configured_dns_suffix_reaches_the_read_model(
     assert env.endpoints.dns_name == f"{env_id}.envs.example.test"
     web = next(p for p in env.ports if p.name == "web")
     assert web.url == f"https://web.{env_id}.envs.example.test"
+
+
+def test_read_model_dns_name_is_derived_not_read_back(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 201/R3: with a live Service in the cache the name is still minted from naming plus the
+    # configured suffix — the Service contributes its LoadBalancer IP and nothing else, so a
+    # running env and a provisioning one report the same name.
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "exposure": {"dnsSuffix": "envs.example.test"}}
+    )
+    env_id = "e-derived"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_service(env_id, LiveService(load_balancer_ip="10.2.1.44"))
+
+    env = store.get(env_id)
+    assert env is not None
+    assert env.endpoints.dns_name == f"{env_id}.envs.example.test"
+    assert env.endpoints.load_balancer_ip == "10.2.1.44"

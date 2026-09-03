@@ -252,15 +252,18 @@ def _set_service_ports(service: Any, ports: list[dict[str, Any]]) -> None:
         spec.ports = ports
 
 
-def _set_service_annotations(service: Any, annotations: dict[str, str]) -> None:
-    """Set ``metadata.annotations`` on a live Service object in place (dict or model object) so a
-    front-Service reconcile can push a changed ``server-name``/``target-port`` without touching
-    the allocated ``clusterIP`` (slice 026)."""
+def _merge_service_annotations(service: Any, annotations: dict[str, str]) -> None:
+    """Merge ``annotations`` into ``metadata.annotations`` on a live Service object in place (dict
+    or model object), so a reconcile pushes the composed exposure keys without touching the
+    allocated ``clusterIP`` (slice 026) and without dropping an annotation another writer owns —
+    on prd every env LoadBalancer Service carries MetalLB's ``metallb.io/ip-allocated-from-pool``
+    beside the controller's own keys. A key the deployment stops configuring therefore stays on
+    Services that already carry it."""
     meta = service["metadata"] if isinstance(service, dict) else service.metadata
     if isinstance(meta, dict):
-        meta["annotations"] = annotations
+        meta["annotations"] = {**(meta.get("annotations") or {}), **annotations}
     else:
-        meta.annotations = annotations
+        meta.annotations = {**(meta.annotations or {}), **annotations}
 
 
 def _service_name(service: Any) -> str:
@@ -432,13 +435,14 @@ class K8sClient:
 
     def create_service(self, body: dict[str, Any]) -> None:
         """Reconcile the env Service in place (slice 023, D8). If it is absent, create it. If it
-        is present, read-modify-write its ``spec.ports`` to the freshly-composed set while
-        **preserving the allocated ``clusterIP``/``clusterIPs`` and the LoadBalancer ingress
-        identity** (its LB IP + DNS are held for the env's lifetime — R13): those live on the
-        read object and are never copied from the composed body, which carries none. No
-        delete-and-recreate. This serves both an operator Retry re-driving the bring-up (no 409
-        on the existing Service) and a ``start``/restart applying ``ports:``/``expose:`` deltas to
-        the LB (#68)."""
+        is present, read-modify-write its ``spec.ports`` to the freshly-composed set and merge in
+        the composed exposure annotations, while **preserving the allocated
+        ``clusterIP``/``clusterIPs`` and the LoadBalancer ingress identity** (its LB IP is held
+        for the env's lifetime — R13): those live on the read object and are never copied from the
+        composed body, which carries none. Re-stamping the annotations is what lets a changed DNS
+        suffix or annotation template reach a running env (slice 201). No delete-and-recreate.
+        This serves both an operator Retry re-driving the bring-up (no 409 on the existing
+        Service) and a ``start``/restart applying ``ports:``/``expose:`` deltas to the LB (#68)."""
         name = body["metadata"]["name"]
         existing = self.get_service(name)
         if existing is None:
@@ -446,18 +450,24 @@ class K8sClient:
             _log_mutation("service", name, "created")
             return
         _set_service_ports(existing, body["spec"]["ports"])
+        _merge_service_annotations(existing, body["metadata"]["annotations"])
         self.core_v1.replace_namespaced_service(
             name, self.namespace, body=existing, **self._timeout()
         )
-        _log_mutation("service", name, "replaced (ports updated, clusterIP + LB IP preserved)")
+        _log_mutation(
+            "service",
+            name,
+            "replaced (annotations + ports updated, clusterIP + LB IP preserved)",
+        )
 
     def reconcile_front_services(self, env_id: str, desired: list[dict[str, Any]]) -> None:
         """Converge the env's HTTPS-offload front Services to ``desired`` (slice 026, D086),
         keyed by object name. For each desired Service: create when absent, else read-modify-write
-        its annotations + ``spec.ports`` in place — preserving the allocated ``clusterIP`` (mirror
-        the slice-023 D8 in-place idiom). Delete every existing front Service (enumerated by the
-        env-id + marker selector) whose name is not in ``desired`` (404-tolerant). ``desired=[]``
-        correctly deletes ALL of the env's front Services (offload turned fully off)."""
+        its ``spec.ports`` in place and merge in its composed annotations — preserving the
+        allocated ``clusterIP`` (mirror the slice-023 D8 in-place idiom). Delete every existing
+        front Service (enumerated by the env-id + marker selector) whose name is not in ``desired``
+        (404-tolerant). ``desired=[]`` correctly deletes ALL of the env's front Services (offload
+        turned fully off)."""
         existing = {_service_name(svc): svc for svc in self.list_front_services(env_id)}
         desired_by_name = {body["metadata"]["name"]: body for body in desired}
 
@@ -470,7 +480,7 @@ class K8sClient:
                 self.core_v1.create_namespaced_service(self.namespace, body=body, **self._timeout())
                 _log_mutation("service", name, "created")
             else:
-                _set_service_annotations(current, body["metadata"]["annotations"])
+                _merge_service_annotations(current, body["metadata"]["annotations"])
                 _set_service_ports(current, body["spec"]["ports"])
                 self.core_v1.replace_namespaced_service(
                     name, self.namespace, body=current, **self._timeout()

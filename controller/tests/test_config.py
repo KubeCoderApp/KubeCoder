@@ -1275,3 +1275,68 @@ def test_malformed_dns_suffix_refuses_start(tmp_path: Path, suffix: str) -> None
     data["exposure"] = {"dnsSuffix": suffix}
     with pytest.raises(ConfigError, match="dnsSuffix"):
         load_config(_write(tmp_path, data))
+
+
+# --- slice 201: the exposure annotation templates ---------------------------------------
+
+
+def test_exposure_annotations_default_to_the_homelab_vocabulary(tmp_path: Path) -> None:
+    # Optional-with-default, like the suffix (D191): SAMPLE_CONFIG configures no exposure block, so
+    # the maps are the homelab's own keys and a deployment that sets nothing stamps what the
+    # homelab's DNS and nginx edge read today.
+    config = load_config(_write(tmp_path, SAMPLE_CONFIG))
+    assert config.exposure.service_annotations == {"dns.webathome.org/hostname": "{host}"}
+    assert config.exposure.front_service_annotations == {
+        "nginx.webathome.org/server-name": "{host}",
+        "nginx.webathome.org/enable-ssl": "yes",
+        "nginx.webathome.org/target-port": "{port}",
+    }
+
+
+def test_exposure_annotations_honored_when_set(tmp_path: Path) -> None:
+    # A different provider's vocabulary — an external-dns key set on the env Service, and a front
+    # Service map that drops to a single key — is config, not code.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {
+        "serviceAnnotations": {
+            "external-dns.alpha.kubernetes.io/hostname": "{host}",
+            "external-dns.alpha.kubernetes.io/ttl": "60",
+        },
+        "frontServiceAnnotations": {"traefik.ingress.kubernetes.io/router.rule": "Host(`{host}`)"},
+    }
+    config = load_config(_write(tmp_path, data))
+    assert config.exposure.service_annotations == {
+        "external-dns.alpha.kubernetes.io/hostname": "{host}",
+        "external-dns.alpha.kubernetes.io/ttl": "60",
+    }
+    assert config.exposure.front_service_annotations == {
+        "traefik.ingress.kubernetes.io/router.rule": "Host(`{host}`)"
+    }
+
+
+def test_empty_exposure_annotation_maps_are_accepted(tmp_path: Path) -> None:
+    # A deployment whose exposure provider needs no annotation at all (a plain LoadBalancer with
+    # cluster DNS) says so with empty maps rather than by editing the composer.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {"serviceAnnotations": {}, "frontServiceAnnotations": {}}
+    config = load_config(_write(tmp_path, data))
+    assert config.exposure.service_annotations == {}
+    assert config.exposure.front_service_annotations == {}
+
+
+def test_unknown_annotation_placeholder_refuses_start(tmp_path: Path) -> None:
+    # Caught at load, not at compose: an unsubstitutable placeholder would otherwise fail every
+    # bring-up in the deployment rather than the deploy that introduced it.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {"frontServiceAnnotations": {"edge/name": "{hostname}"}}
+    with pytest.raises(ConfigError, match="frontServiceAnnotations"):
+        load_config(_write(tmp_path, data))
+
+
+def test_port_placeholder_is_rejected_on_the_env_service(tmp_path: Path) -> None:
+    # ``{port}`` exists only where there IS one port — a front Service. The env Service publishes
+    # every one of the env's ports, so a template naming it there has no answer.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {"serviceAnnotations": {"dns/hostname": "{host}:{port}"}}
+    with pytest.raises(ConfigError, match="serviceAnnotations"):
+        load_config(_write(tmp_path, data))

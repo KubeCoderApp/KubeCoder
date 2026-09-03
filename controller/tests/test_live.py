@@ -811,7 +811,7 @@ def test_pod_without_the_stamp_extracts_as_no_stamp() -> None:
     # no metadata.annotations at all must not raise.
     assert live_pod_from_obj(_pod()).deployment_id is None  # metadata: {}
     other = _pod()
-    other["metadata"] = {"annotations": {"dns.webathome.org/hostname": "e1.home"}}
+    other["metadata"] = {"annotations": {"homelab.local/unrelated": "x"}}
     assert live_pod_from_obj(other).deployment_id is None
     assert live_pod_from_obj(SimpleNamespace(metadata=None)).deployment_id is None
 

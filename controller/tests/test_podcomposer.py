@@ -4925,3 +4925,52 @@ def test_configured_dns_suffix_reaches_every_composed_name() -> None:
         composed.front_services[0]["metadata"]["annotations"]["nginx.webathome.org/server-name"]
         == f"web.{host}"
     )
+
+
+# --- slice 201: the exposure annotation templates ----------------------------------------
+
+
+_EXTERNAL_DNS_EXPOSURE = {
+    "dnsSuffix": "envs.example.test",
+    "serviceAnnotations": {
+        "external-dns.alpha.kubernetes.io/hostname": "{host}",
+        "external-dns.alpha.kubernetes.io/ttl": "60",
+    },
+    "frontServiceAnnotations": {
+        "traefik.ingress.kubernetes.io/router.rule": "Host(`{host}:{port}`)"
+    },
+}
+
+
+def test_configured_annotation_templates_reach_both_service_kinds() -> None:
+    # A deployment speaking another provider's vocabulary gets exactly its own keys on both
+    # Service kinds — no webathome key survives composition — with {host} the Service's own DNS
+    # name and {port} the offloaded port number.
+    composed = _compose_manifest(
+        _offloaded_manifest([{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]),
+        config_dict={**SAMPLE_CONFIG, "exposure": _EXTERNAL_DNS_EXPOSURE},
+    )
+    assert composed.service["metadata"]["annotations"] == {
+        "external-dns.alpha.kubernetes.io/hostname": f"{ENV_ID}.envs.example.test",
+        "external-dns.alpha.kubernetes.io/ttl": "60",
+    }
+    assert composed.front_services[0]["metadata"]["annotations"] == {
+        "traefik.ingress.kubernetes.io/router.rule": (
+            f"Host(`web.{ENV_ID}.envs.example.test:5000`)"
+        )
+    }
+
+
+def test_empty_annotation_maps_mint_annotation_free_services() -> None:
+    # Front Services are still minted for every offloaded port — their existence is the mechanism
+    # — but a deployment that configures no annotation gets none.
+    composed = _compose_manifest(
+        _offloaded_manifest([{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]),
+        config_dict={
+            **SAMPLE_CONFIG,
+            "exposure": {"serviceAnnotations": {}, "frontServiceAnnotations": {}},
+        },
+    )
+    assert composed.service["metadata"]["annotations"] == {}
+    assert len(composed.front_services) == 1
+    assert composed.front_services[0]["metadata"]["annotations"] == {}

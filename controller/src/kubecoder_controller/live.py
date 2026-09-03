@@ -101,7 +101,6 @@ class LivePod:
 @dataclass(frozen=True)
 class LiveService:
     load_balancer_ip: str | None = None  # metallb-assigned, held for the env's lifetime
-    dns_name: str | None = None  # dns.webathome.org/hostname annotation, if present
 
 
 # The k8s pod phases that mean the pod is dead for good. THE definition in the tree: status.py
@@ -521,9 +520,9 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     death_reason, death_exit_code = _death_reason(obj)
     waiting_reason, waiting_image = _waiting(obj)
     # The composer's deployment stamp (D156), lifted through the same tolerant walk
-    # ``live_service_from_obj`` uses for the Service's dns annotation — so it reads a ``V1Pod``
-    # model object (production) and a plain dict (``FakeCoreV1``) alike, and a pod with no
-    # annotations at all yields None rather than raising.
+    # ``live_service_from_obj`` uses for the Service's LoadBalancer ingress — so it reads a
+    # ``V1Pod`` model object (production) and a plain dict (``FakeCoreV1``) alike, and a pod with
+    # no annotations at all yields None rather than raising.
     annotations = _get(obj, "metadata", "annotations") or {}
     return LivePod(
         phase=_get(obj, "status", "phase") or "Unknown",
@@ -572,9 +571,7 @@ def pod_liveness_from_obj(obj: Any) -> PodLiveness:
 def live_service_from_obj(obj: Any) -> LiveService:
     ingress = _get(obj, "status", "load_balancer", "ingress") or []
     ip = _get(ingress[0], "ip") if ingress else None
-    annotations = _get(obj, "metadata", "annotations") or {}
-    dns_name = annotations.get("dns.webathome.org/hostname")
-    return LiveService(load_balancer_ip=ip, dns_name=dns_name)
+    return LiveService(load_balancer_ip=ip)
 
 
 class LiveCache:

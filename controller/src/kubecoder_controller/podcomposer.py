@@ -372,8 +372,8 @@ class ComposedEnv:
     # invalid, and a port-less env (e.g. a bare claude-dev env reached only via the tunnel)
     # has nothing to front. A later manifest that adds ports gets a Service on the next bring-up.
     service: dict[str, Any] | None
-    # One ClusterIP "front" Service per offloaded app port (D086, slice 026), carrying the nginx
-    # edge-offload annotations so the edge terminates TLS for the port's offload host.
+    # One ClusterIP "front" Service per offloaded app port (D086, slice 026), carrying the
+    # deployment's configured edge-offload annotations for the port's offload host.
     # Empty when no port opts into ``sslOffload``. Reconciled as a set, never restart-worthy, and
     # independent of the main LB Service above.
     front_services: list[dict[str, Any]]
@@ -1127,11 +1127,10 @@ class PodComposer:
         if not ports:
             return None  # nothing to expose → no Service (a port-less LoadBalancer is invalid)
         meta = self._meta(naming.service_name(env_id), env_id)
-        meta["annotations"] = {
-            "dns.webathome.org/hostname": naming.dns_name(
-                env_id, dns_suffix=self._config.exposure.dns_suffix
-            )
-        }
+        meta["annotations"] = _render_annotations(
+            self._config.exposure.service_annotations,
+            host=naming.dns_name(env_id, dns_suffix=self._config.exposure.dns_suffix),
+        )
         return {
             "apiVersion": "v1",
             "kind": "Service",
@@ -1151,13 +1150,12 @@ class PodComposer:
     def _front_services(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
         """One ClusterIP front Service per offloaded port (``sslOffload: true``, necessarily
         ``type: http`` — the manifest already rejects offload on any other type, so the loop
-        naturally skips non-http ports). Each carries exactly three nginx annotations (no
-        ``is-public`` — the absent flag means intranet-only step-ca, D086; no
-        ``dns.webathome.org/hostname`` — DNS is automatic from ``server-name``), selects the env
-        pod (same selector as the main Service), and exposes the port as a plain-HTTP TCP
-        upstream. The object name + the ``server-name`` host both derive from ``naming`` so the
-        cert/routing host and the read-model URL cannot drift (C2). Empty when no port is
-        offloaded."""
+        naturally skips non-http ports). Each carries the deployment's
+        ``exposure.frontServiceAnnotations`` with the port's offload host and port number
+        substituted, selects the env pod (same selector as the main Service), and exposes the port
+        as a plain-HTTP TCP upstream. The object name and the substituted host both derive from
+        ``naming`` so the cert/routing host and the read-model URL cannot drift (C2). Empty when
+        no port is offloaded."""
         return [
             {
                 "apiVersion": "v1",
@@ -1166,13 +1164,13 @@ class PodComposer:
                     "name": naming.front_service_name(env_id, p.name),
                     "namespace": self._namespace,
                     "labels": front_service_labels(env_id, p.name),
-                    "annotations": {
-                        "nginx.webathome.org/server-name": naming.offload_host(
+                    "annotations": _render_annotations(
+                        self._config.exposure.front_service_annotations,
+                        host=naming.offload_host(
                             env_id, p.name, dns_suffix=self._config.exposure.dns_suffix
                         ),
-                        "nginx.webathome.org/enable-ssl": "yes",
-                        "nginx.webathome.org/target-port": str(p.port),
-                    },
+                        port=str(p.port),
+                    ),
                 },
                 "spec": {
                     "type": "ClusterIP",
@@ -2209,6 +2207,13 @@ class PodComposer:
             "name": env_var,
             "valueFrom": {"secretKeyRef": {"name": self._catalog_secret_name, "key": key}},
         }
+
+
+def _render_annotations(templates: dict[str, str], **values: str) -> dict[str, str]:
+    """Substitute an exposure annotation map's placeholders (``{host}``, and ``{port}`` on a front
+    Service). ``load_config`` rejects a template naming a placeholder outside the map's own set, so
+    every ``format`` here has its substitution in hand."""
+    return {key: template.format(**values) for key, template in templates.items()}
 
 
 def _service_port_entries(base_name: str, port: int, port_type: PortType) -> list[dict[str, Any]]:
