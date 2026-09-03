@@ -212,18 +212,17 @@ func (m *Manager) read() contracts.RuntimeState {
 	return ReadRegistry()
 }
 
-// write persists the registry and, on a successful persist ONLY, fires the freshness poke. Because it
-// is the SINGLE funnel every registry mutation passes through, it is also the single place a failed
-// persist is LOGGED: one slog.Error carrying the registry PATH and the error (plus the caller's
-// key/value context pairs — the create path from the outage emits "op", "launch", "name", "claude";
-// the other ops are stop / reap / restore / fold-report / sigterm-flip), after which the error is
-// returned unchanged. Logging here rather than at each call site is what makes "every registry-write
-// failure is logged exactly once" hold for EVERY caller — including callers that do not exist yet — so
-// no caller of write adds an error log OF THE WRITE FAILURE itself (#198: the state-dir EACCES that
-// made the prd session-create 500 undiagnosable). An enclosing layer may still record its own,
-// differently-framed failure — on the restore path setupstate.RunSetup logs the failing setup step
-// ("setup step failed", "step", "launch-claude") — which is the step's record, not a second log of the
-// registry write, and must stay.
+// write persists the registry and, on a successful persist ONLY, fires the freshness poke. Because
+// it is the SINGLE funnel every registry mutation passes through, it is also the single place a
+// failed persist is LOGGED: one slog.Error carrying the registry PATH and the error (plus the
+// caller's key/value context pairs — the create path from the outage emits "op", "launch", "name",
+// "claude"), after which the error is returned unchanged. Logging here rather than at each call
+// site is what makes "every registry-write failure is logged exactly once" hold for EVERY caller —
+// including callers that do not exist yet — so no caller of write adds an error log OF THE WRITE
+// FAILURE itself (#198: the state-dir EACCES that made the prd session-create 500 undiagnosable).
+// An enclosing layer may still record its own, differently-framed failure — on the restore path
+// setupstate.RunSetup logs the failing setup step ("setup step failed", "step", "launch-claude") —
+// which is the step's record, not a second log of the registry write, and must stay.
 func (m *Manager) write(state contracts.RuntimeState, logCtx ...any) error {
 	if err := WriteRegistry(state); err != nil {
 		slog.Error("failed to persist session registry", append([]any{"path", RegistryPath(), "error", err}, logCtx...)...)

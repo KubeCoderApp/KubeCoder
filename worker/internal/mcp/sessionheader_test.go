@@ -123,9 +123,9 @@ func TestCallingSessionNameReadsTheToolCallsOwnHeader(t *testing.T) {
 	}
 }
 
-// The read is per REQUEST, not per MCP session: a handler that captured the header of the POST
-// that opened the session would answer with the stale name for every later tool call. The two
-// requests carry different names here, and the tool call's own name is the answer.
+// The read is per REQUEST, not per MCP session: the two requests carry different names here, so a
+// handler that captured the header of the POST that opened the session fails this — the tool
+// call's own name is the answer.
 func TestCallingSessionNameIsPerRequestNotPerSession(t *testing.T) {
 	if got := probeSessionName(t, sessionHeader("claude-opened-the-session"), sessionHeader("claude-2")); got != "claude-2" {
 		t.Errorf("callingSessionName = %q, want the tool call's own header %q", got, "claude-2")

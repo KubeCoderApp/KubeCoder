@@ -104,11 +104,11 @@ const unexpandedPrefix = "${"
 // callingSessionName resolves the tmux session name of the Claude Code process that made this tool
 // call, from the identity header the ~/.claude.json registration carries under the shared
 // HeaderSessionName constant (the SAME constant the registration writes — never a repeated
-// literal). Read per REQUEST: the header of the POST that opened the MCP session goes stale for
-// every later tool call, so a handler must read the header of its own call. Returns "" — no
-// identifiable session, never a session of that name — when the header is absent, empty,
-// whitespace-only, or the unexpanded literal; a headless session and a `claude` started by hand in
-// a plain pod shell reach that answer by design.
+// literal). Read per REQUEST: the header a handler answers from is the one on the tool call it is
+// serving, never one captured when the MCP session opened. Returns "" — no identifiable session,
+// never a session of that name — when the header is absent, empty, whitespace-only, or the
+// unexpanded literal; a headless session and a `claude` started by hand in a plain pod shell reach
+// that answer by design.
 func callingSessionName(req *mcpsdk.CallToolRequest) string {
 	if req.Extra == nil || req.Extra.Header == nil {
 		return ""

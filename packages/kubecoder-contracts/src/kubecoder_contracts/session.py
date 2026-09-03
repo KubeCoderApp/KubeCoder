@@ -7,9 +7,9 @@ The persisted ``runtime-state.json`` registry (``RuntimeState`` / ``SessionEntry
 carries the restore-disambiguating ``status`` ({running, was-running}) plus the optional
 ``wasWorking`` restore-nudge evidence (slice 133); the live wire
 view (``SessionView``) reports the derived liveness ``state`` ({running, stopped}) — the
-two are deliberately disjoint closed sets (D2): ``was-running`` is the SIGTERM teardown
-marker and must never surface on a live list. The shared ``SessionView`` is reused by both
-the surface-③ list and the localhost list/connect-info; its required ``title`` is the
+two are deliberately disjoint closed sets (D2): ``was-running`` must never surface on a
+live list. The shared ``SessionView`` is reused by both the surface-③ list and the
+localhost list/connect-info; its required ``title`` is the
 worker-derived display label a session is named by (slice 126). The ops are mostly
 path-parameterized and response-only, but the **create** op now carries an optional
 ``cwd`` request input (``SessionStartRequest``) — the launch-cwd-picker widening of the

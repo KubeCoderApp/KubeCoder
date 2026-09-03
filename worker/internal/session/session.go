@@ -16,8 +16,7 @@ import (
 	"strings"
 )
 
-// TmuxSession is the tmux session name of the boot Claude session; it is also the first
-// (lowest-free) registry name.
+// TmuxSession is the first (lowest-free) registry name.
 const TmuxSession = "claude"
 
 // stateDir is the worker's private on-disk state directory. It is a FIXED literal path (the
