@@ -201,8 +201,7 @@ KubeCoder tracks **many** Claude sessions per env, all restored on the next boot
 - the persisted registry entry's `status` ∈ `{ running, was-running }` — the restore disambiguator,
   telling a pod shutdown apart from a graceful per-session exit. `was-running` is written by the
   SIGTERM flip and, for a row a crash left `running`, by the boot restore before it relaunches
-  anything; a row reading `running` is therefore one the live pod has already brought up. It is
-  **registry-only**.
+  anything. It is **registry-only**.
 - the live view's `state` ∈ `{ running, stopped }` — derived by the worker from registry ⨝ live
   tmux. `was-running` **never** surfaces on a live list.
 
@@ -643,10 +642,10 @@ contracts package:
 The worker registers this MCP server with Claude in its launch-claude configuration step (the
 `~/.claude.json` merge): an `mcpServers` entry of `type: http` pointing at
 `http://127.0.0.1:44557/mcp` and carrying one header,
-`X-Kubecoder-Session-Name: ${KUBECODER_SESSION_NAME:-}` — Claude expands it per request from the
-variable the worker exports into every tmux session's shell, so a tool handler that needs the
-**calling session's** identity reads it off that request's own header. The entry is byte-identical
-for every pod. A freshly launched Claude discovers both tools with no operator action.
+`X-Kubecoder-Session-Name: ${KUBECODER_SESSION_NAME:-}` — Claude expands it from the variable the
+worker exports into every tmux session's shell and sends it on every request, and a tool handler
+that needs the **calling session's** identity reads it off that request's own header. The entry is
+byte-identical for every pod. A freshly launched Claude discovers both tools with no operator action.
 
 ---
 

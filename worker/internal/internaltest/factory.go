@@ -668,7 +668,7 @@ func SeedRegistry(t *testing.T, dir string, state contracts.RuntimeState) {
 }
 
 // StageReport stores a started-session report in the shared report holder the way the SessionStart
-// hook's loopback POST would (so a test can drive the report fold / resumedFrom derivation).
+// hook's loopback POST would (so a test can drive the report fold).
 func StageReport(holder *session.ReportHolder, name string, report session.Report) {
 	holder.Put(name, report)
 }

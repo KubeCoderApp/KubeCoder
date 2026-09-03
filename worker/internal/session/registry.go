@@ -77,9 +77,8 @@ func LowestFreeNameOver(used map[string]bool) string {
 // report when the report is present (a non-empty sessionId). The report carries the SessionStart
 // hook's authoritative ABSOLUTE cwd, so folding it lets the row track a mid-session cd and
 // self-heal on a registry rebuild; the cwd is folded verbatim, never WorkRoot-joined. The report's
-// resumedFrom is not folded — SessionEntry has no resumedFrom field (it is held in the report
-// holder for the status derivation). An empty/zero report is a no-op, leaving the entry's seeded
-// values intact.
+// resumedFrom is not folded — SessionEntry has no resumedFrom field. An empty/zero report is a
+// no-op, leaving the entry's seeded values intact.
 func FoldReport(entry *contracts.SessionEntry, report Report) {
 	if report.SessionId == "" {
 		return

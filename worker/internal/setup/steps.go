@@ -19,7 +19,7 @@ const (
 // render-claude-md -> launch-claude -> (tunnel-only) retain-vscode-server ->
 // (tunnel-only, enabled iff autoStart) start-tunnel. This is the single place that defines the
 // order and which steps are enabled. The launch-claude step restores the whole registry via the
-// session manager (empty registry -> one fresh claude). The apt+setup-command sequence is
+// session manager. The apt+setup-command sequence is
 // advisory and runs in a separate background goroutine (RunAdvisorySetup) — it is not a gating
 // step and never affects /readyz.
 func BuildSteps(rt *runtime.Runtime, runner wexec.Runner) []setupstate.Step {

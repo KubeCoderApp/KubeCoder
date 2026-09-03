@@ -741,8 +741,8 @@ func (m *Manager) captureRestoreNudges(state contracts.RuntimeState) map[string]
 //
 // The two inputs reach it differently. wasWorking is the verdict captured BEFORE the first relaunch
 // and handed over by name — the status directory it was inferred from is swept by every launch, so
-// it must never be re-read here. The queued flag is durable registry state read straight off the
-// freshly re-read row, which is what makes a request that landed mid-restore count.
+// it must never be re-read here. The queued flag is durable registry state, read straight off the
+// freshly re-read row.
 func chooseNudge(entry contracts.SessionEntry, wasWorking bool) Nudge {
 	if entry.SessionId == "" {
 		return NudgeNone
@@ -990,9 +990,10 @@ func (m *Manager) statusTarget(name string) (contracts.StatusSnapshot, string, e
 // It is also the AUTHORITATIVE capture of each session's restore-nudge evidence: `claude` is still
 // alive in its tmux pane here, so its status file is present and CURRENT. Every row the flip covers
 // gets a FRESH verdict, so none is left carrying a claim from an earlier pod lifetime. Its reach is
-// exactly the rows THIS pod has running — which, because beginRestore persists the crash path as
-// was-running before the first relaunch, are only ever rows this boot actually relaunched; a row the
-// restore never reached is not re-verdicted over a status directory those relaunches have swept.
+// exactly the rows THIS pod has running — the ones this boot relaunched and the ones created on it,
+// each with a live `claude` behind it; because beginRestore persists the crash path as was-running
+// before the first relaunch, a row the restore never reached is not re-verdicted over a status
+// directory those relaunches have swept.
 //
 // It re-infers status and the was-working verdict alone. A row's queued nudge is a request the
 // session made rather than evidence this pod can re-establish, so the flip leaves it standing and it

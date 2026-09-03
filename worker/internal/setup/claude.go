@@ -22,10 +22,9 @@ const mcpServerKey = "kubecoder-worker"
 // every other key (the map[string]any merge-site rule). The entry is a Streamable HTTP MCP server
 // pointing at the loopback MCP URL, carrying the calling-session identity header under the shared
 // mcp.HeaderSessionName constant (the SAME key the handlers read — never a repeated literal) with
-// the default-expansion value ${KUBECODER_SESSION_NAME:-}, which Claude expands per request from
-// the variable the launch command exports into every tmux session's shell. Byte-identical per pod
-// → the merge is idempotent and a freshly launched in-pod Claude discovers the tools with no
-// operator action.
+// the default-expansion value ${KUBECODER_SESSION_NAME:-}, which Claude expands from the variable
+// the launch command exports into every tmux session's shell. Byte-identical per pod → the merge is
+// idempotent and a freshly launched in-pod Claude discovers the tools with no operator action.
 func mergeMCPServer(data map[string]any) {
 	servers, ok := data["mcpServers"].(map[string]any)
 	if !ok {

@@ -22,10 +22,10 @@ const MCPPath = "/mcp"
 const MCPURL = "http://" + MCPAddr + MCPPath
 
 // HeaderSessionName is the single source of truth for the HTTP header KEY that carries the
-// calling-session name from Claude into a tool handler. Claude expands
-// ${KUBECODER_SESSION_NAME:-} into this header per request; the ~/.claude.json registration writes
-// this constant as the header key and callingSessionName reads it back under this SAME constant
-// (never a repeated string literal), so a rename moves both sites at once and can never silently
-// turn every identified call into a refusal. It is distinct from session.EnvVarSessionName, which
-// is the env-var NAME (the value source), not the header key.
+// calling-session name from Claude into a tool handler. Claude expands ${KUBECODER_SESSION_NAME:-}
+// into this header and sends it on every request; the ~/.claude.json registration writes this
+// constant as the header key and callingSessionName reads it back under this SAME constant (never a
+// repeated string literal), so a rename moves both sites at once and can never silently turn every
+// identified call into a refusal. It is distinct from session.EnvVarSessionName, which is the
+// env-var NAME (the value source), not the header key.
 const HeaderSessionName = "X-Kubecoder-Session-Name"
