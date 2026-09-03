@@ -329,12 +329,15 @@ built from, and `capabilities.github` is `none` for the same reason: the floor i
 grant at all, whatever the deployment default or the file says.
 
 Every **catalog-backed name** the manifest uses must resolve, and one that does not **refuses the
-transition** instead of being composed around. Five names are checked: `profile`, each `services`
-entry, each `tools[].use`, each `secrets` **value**, and the catalog keys a selected service's *own*
+transition** instead of being composed around. Seven names are checked: `profile`, each `services`
+entry, each `tools[].use`, each `secrets` **value**, the catalog keys a selected service's *own*
 catalog entry declares (the operator's file names none of those last, but a sidecar started without
-one is healthy-looking and broken on every request, so it refuses alike). A single refusal names
-**every** miss, so a config with three dangling names is fixed in one edit rather than one restart
-per name. Nothing is substituted, nothing is dropped, and no `warning` is filed for an unresolved
+one is healthy-looking and broken on every request, so it refuses alike), the catalog key the
+`github` level itself needs — required of the env that **asks** for the level, never of the
+deployment ([D176](../../../KubeCoderSpecs/decisions.md#d176)) — and every `capabilities` grant
+name, checked against the grant names the deployment's `controllerConfig.kubeconfigs` entries
+declare and refused with that declared set listed. A single refusal names **every** miss, so a
+config with three dangling names is fixed in one edit rather than one restart per name. Nothing is substituted, nothing is dropped, and no `warning` is filed for an unresolved
 name: an environment in `normal` mode is composed from exactly its config.
 
 Where the refusal lands depends on the path, and both destinations already exist. A **running** env's
@@ -493,10 +496,13 @@ gone:
   with.
 - `503 secret-catalog-unavailable` → the **secret catalog** the controller admits manifest secret
   names against is unusable: the ESO-materialised catalog Secret could not be read at all (absent,
-  or the API read failed), or it read fine but omits one of the controller's own required keys
-  (`github-rw`, `kubeconfig`, `kubeconfig-dev-write`, `kubeconfig-prd-write`). An **upstream
-  dependency** failure, not unprocessable input — neither the request nor the operator's
-  `.kubecoder/config.yaml` is at fault. Fleet-wide when it happens. A key the *manifest* names and
+  or the API read failed), or it read fine but omits a key **the deployment declares for itself** —
+  exactly the catalog keys its `controllerConfig.kubeconfigs` entries name
+  ([D085](../../../KubeCoderSpecs/decisions.md#d085)), so a deployment that declares no kubeconfigs
+  requires no key and this arm cannot fire for it at all. `github-rw` is not one of them: it is
+  required of the env whose manifest **asks** for `github: rw`, and refused per name as `422` like
+  every other manifest-named key. An **upstream dependency** failure, not unprocessable input —
+  neither the request nor the operator's `.kubecoder/config.yaml` is at fault. Fleet-wide when it happens. A key the *manifest* names and
   the catalog does not hold is **not** this: the operator's file is at fault there, and it refuses
   as `422` with the other dangling names.
 - `409 conflict` → the env's status is not `running`. `404 not-found` → unknown env.
@@ -1296,10 +1302,10 @@ startup until the chart delivered the value.
 | `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a headless turn send, passed through with no body |
 | `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied |
 | `307` | the three open redirects: `tunnel/open` and `ssh/open` → the worker's raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |
-| `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, or a manifest on restart that is present-but-invalid **or absent from the checkout** (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value or catalog-declared service key the catalog does not hold). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |
+| `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, or a manifest on restart that is present-but-invalid **or absent from the checkout** (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value or catalog-declared service key the catalog does not hold, the `github` level's own catalog key when the manifest asks for that level, and a `capabilities` grant name the deployment's `kubeconfigs` do not declare). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |
 | `401`/`403` | bad/wrong-surface token; a self-action token for another env; `namespace-not-whitelisted` |
 | `404` | unknown env (`not-found`) — the worker-proxied gate's first term, and restart's. On the env resource's two `read` routes — `GET /environments/{envId}` and its `/state` stream — that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. Also: a revoke naming no store record, and an approve/deny of an enrollment request that is no longer pending |
 | `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename to a name already in use is the distinct `name-conflict` slug; a headless turn sent while one is in flight is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full |
 | `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, sessions incl. headless, projects): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
-| `503` | an upstream dependency the controller needs is not usable: on `restart`, the ESO-materialised secret catalog cannot be read (or omits a controller-required key) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}` and its `/state` stream answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
+| `503` | an upstream dependency the controller needs is not usable: on `restart`, the ESO-materialised secret catalog cannot be read (or omits a catalog key the deployment's own `controllerConfig.kubeconfigs` declare) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}` and its `/state` stream answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
 | `500` | `internal` — including any worker-origin failure the session, project and code-tunnel families do not map to a code above |
