@@ -243,6 +243,19 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
             }
         }
 
+        // The `claude` shim (slice 198): a third scratch ImageVolume, built from the worker's own Go
+        // module and carrying one binary at /bin/claude. Its image root is a home directory's
+        // `.local`, so the k3s CI gate's environments mount it as `images.localHome` and get the
+        // shim where the real Claude Code install would be.
+        stage('Build kubecoder-claude-shim') {
+            container('kaniko') {
+                helmCharts.kaniko("worker/Dockerfile.claude-shim", ".", [
+                    "registry:5000/kubecoder-claude-shim:dev-${currentBuild.number}",
+                    "registry:5000/kubecoder-claude-shim:dev-latest",
+                ])
+            }
+        }
+
         stage('Build kubecoder-bot') {
             container('kaniko') {
                 helmCharts.kaniko("bot/Dockerfile", ".", [

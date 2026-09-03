@@ -1,0 +1,33 @@
+# The `claude` shim ship image (slice 198). It carries exactly one file — the shim binary at
+# /bin/claude — and stands in for the real Claude Code install in the k3s CI gate's environments,
+# where `images.localHome` mounts it as a read-only Kubernetes ImageVolume.
+#
+# The image ROOT *is* the home directory's `.local` (mirroring
+# DockerImages/kube-coder-dev-local-home, whose root is /home/ubuntu/.local), so the binary here
+# reaches a pod as ~/.local/bin/claude — the path the dev container already has on PATH.
+#
+# Because it is mounted, never executed as a container, it needs no OS userland, no ENTRYPOINT, and
+# no EXPOSE.
+#
+# Build context is the workspace ROOT (kaniko builds with context "."), so COPY paths are relative
+# to the repo root and the Go module lives under worker/.
+
+# ---- build: the static shim binary ----------------------------------------------------
+FROM golang:1.26-bookworm AS build
+
+WORKDIR /src/worker
+# Copy the module files first and pre-fetch dependencies so the module-download layer is cached
+# independently of source edits.
+COPY worker/go.mod worker/go.sum ./
+RUN go mod download
+COPY worker/ ./
+
+# Built as `claude`: the shim is argv[0]-agnostic, and this is the name the worker's launcher and
+# its headless engine spawn.
+RUN CGO_ENABLED=0 GOOS=linux GOFLAGS="-trimpath" \
+    go build -ldflags="-s -w" -o /out/claude ./cmd/claude-shim
+
+# ---- ship: a self-contained scratch ImageVolume ---------------------------------------
+FROM scratch
+
+COPY --from=build /out/claude /bin/claude
