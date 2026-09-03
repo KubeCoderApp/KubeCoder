@@ -401,7 +401,7 @@ def env_list(envs: list[Environment], unprojectable: Sequence[str] = ()) -> Rend
 
     ``unprojectable`` is the fleet route's second class (``controller-api.md``): env-ids present on
     the share whose projection faulted, which the fetch carries no state to build a row from. One
-    line after the list names them and says the next listing retries, so a read fault costs the
+    line under the header names them and says the next listing retries, so a read fault costs the
     operator a word rather than an env — and an empty set adds nothing at all. The stream-driven
     refresh (:meth:`~kubecoder_bot.events.EventRenderer._refresh_env_list`) renders the fleet the
     bot holds, which retains a withheld env's last projection, and passes none."""
