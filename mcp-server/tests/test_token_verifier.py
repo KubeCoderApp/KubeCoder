@@ -469,6 +469,84 @@ def test_the_key_set_is_not_fetched_until_a_jwt_arrives() -> None:
     assert endpoint.fetches == 0  # no startup prefetch
 
 
+# --- one fetch at a time, shared by its waiters (R7) ------------------------------------
+
+
+class GatedJwksEndpoint:
+    """A key-set endpoint that holds its answer until the test releases it, so the window under
+    test — a fetch still in flight — is held open rather than raced."""
+
+    def __init__(self, *, error: Exception | None = None) -> None:
+        self.error = error
+        self.fetches = 0
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.fetches += 1
+        self.started.set()
+        await self.release.wait()
+        if self.error is not None:
+            raise self.error
+        return httpx.Response(200, json=jwks_document())
+
+
+def gated_verifier(endpoint: GatedJwksEndpoint) -> InboundTokenVerifier:
+    """``make_verifier`` over an endpoint that answers asynchronously."""
+    return InboundTokenVerifier(
+        oidc=OIDC,
+        allowed_subjects=(SUBJECT,),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(endpoint)),
+        clock=Clock(),
+    )
+
+
+def test_a_concurrent_miss_joins_the_fetch_in_flight_and_is_admitted() -> None:
+    """The throttle bounds how often a fetch starts, never whether a verify may wait for one
+    already running: two calls against a cold verifier are both admitted, on the fetch they
+    share."""
+
+    async def scenario() -> tuple[list[AccessToken | None], int]:
+        endpoint = GatedJwksEndpoint()
+        verifier = gated_verifier(endpoint)
+        token = sign(claims())
+
+        first = asyncio.create_task(verifier.verify_token(token))
+        await endpoint.started.wait()  # the first call's fetch is in flight ...
+        second = asyncio.create_task(verifier.verify_token(token))
+        await asyncio.sleep(0)  # ... and the second call has reached it
+        endpoint.release.set()
+
+        return await asyncio.gather(first, second), endpoint.fetches
+
+    admitted, fetches = asyncio.run(scenario())
+
+    assert [None if token is None else token.subject for token in admitted] == [SUBJECT, SUBJECT]
+    assert fetches == 1
+
+
+def test_waiters_share_a_failed_fetch_rather_than_each_retrying_it() -> None:
+    """A fetch that fails is one refusal for everyone waiting on it."""
+
+    async def scenario() -> tuple[list[AccessToken | None], int]:
+        endpoint = GatedJwksEndpoint(error=httpx.ConnectError("issuer down"))
+        verifier = gated_verifier(endpoint)
+        token = sign(claims())
+
+        first = asyncio.create_task(verifier.verify_token(token))
+        await endpoint.started.wait()
+        second = asyncio.create_task(verifier.verify_token(token))
+        await asyncio.sleep(0)
+        endpoint.release.set()
+
+        return await asyncio.gather(first, second), endpoint.fetches
+
+    refused, fetches = asyncio.run(scenario())
+
+    assert refused == [None, None]
+    assert fetches == 1
+
+
 # --- the audit trail, and never the token value (R1) ------------------------------------
 
 

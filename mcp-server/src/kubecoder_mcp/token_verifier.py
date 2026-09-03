@@ -21,7 +21,8 @@ every unknown ``kid``, unthrottled, over blocking ``urllib``; on an internet-fac
 can send ``Bearer <JWT with kid=garbage>`` without holding a credential, so that is one outbound
 fetch per unauthenticated request. Here the set is fetched with ``httpx``, cached for
 :data:`JWKS_CACHE_TTL_SECONDS`, and refetched at most once per
-:data:`JWKS_MIN_REFETCH_INTERVAL_SECONDS` — a miss inside that interval is a refusal, not a fetch.
+:data:`JWKS_MIN_REFETCH_INTERVAL_SECONDS` — a miss inside that interval joins the fetch already
+running, and is a refusal rather than a fetch when there is none.
 Every failure path refuses: :meth:`InboundTokenVerifier.verify_token` returns ``None`` rather than
 raising, and nothing prefetches at startup.
 
@@ -30,6 +31,7 @@ raising, and nothing prefetches at startup.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable, Collection
@@ -81,7 +83,8 @@ def build_jwks_http_client() -> httpx.AsyncClient:
 
 
 class _JwksCache:
-    """The issuer's signing keys: cached with a TTL, refetched at most once per interval."""
+    """The issuer's signing keys: cached with a TTL, refetched at most once per interval, and one
+    fetch at a time — concurrent misses share the outstanding one."""
 
     def __init__(
         self,
@@ -99,6 +102,7 @@ class _JwksCache:
         self._min_refetch_interval = min_refetch_interval_seconds
         self._cached: tuple[float, dict[str, PyJWK]] | None = None
         self._last_fetch_at: float | None = None
+        self._in_flight: asyncio.Task[dict[str, PyJWK] | None] | None = None
 
     async def signing_key(self, kid: str) -> PyJWK | None:
         """The key named by ``kid``, or ``None`` — which the caller turns into a refusal."""
@@ -117,14 +121,23 @@ class _JwksCache:
         return keys if now - fetched_at < self._ttl else None
 
     async def _refetch(self) -> dict[str, PyJWK] | None:
+        if self._in_flight is not None:
+            # The throttle governs how often a fetch *starts*, never whether a miss may wait for
+            # one already running: this miss reads the outstanding fetch's result, success or
+            # failure. `shield` keeps a waiter whose caller is cancelled from cancelling the fetch
+            # its fellow waiters are on.
+            return await asyncio.shield(self._in_flight)
         now = self._clock()
         if (
             self._last_fetch_at is not None
             and now - self._last_fetch_at < self._min_refetch_interval
         ):
             return None
-        # Stamped before the await, so concurrent misses cannot each start a fetch.
         self._last_fetch_at = now
+        self._in_flight = asyncio.create_task(self._fetch(now))
+        return await asyncio.shield(self._in_flight)
+
+    async def _fetch(self, started_at: float) -> dict[str, PyJWK] | None:
         try:
             response = await self._http.get(self._url)
             response.raise_for_status()
@@ -140,10 +153,15 @@ class _JwksCache:
                 exc,
             )
             return None
-        keys = {key.key_id: key for key in key_set.keys if key.key_id}
-        self._cached = (now, keys)
-        logger.info("north leg: fetched %d signing key(s) from the issuer", len(keys))
-        return keys
+        else:
+            keys = {key.key_id: key for key in key_set.keys if key.key_id}
+            self._cached = (started_at, keys)
+            logger.info("north leg: fetched %d signing key(s) from the issuer", len(keys))
+            return keys
+        finally:
+            # Cleared by the fetch itself, so `_in_flight` names a fetch that is running whatever
+            # became of the caller that started it.
+            self._in_flight = None
 
 
 class InboundTokenVerifier:
