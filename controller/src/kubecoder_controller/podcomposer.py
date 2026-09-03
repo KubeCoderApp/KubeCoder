@@ -1396,6 +1396,10 @@ class PodComposer:
                 "KUBECODER_ENV_TOKEN", naming.control_secret_name(env_id), "selfActionToken"
             ),
             {"name": "KUBECODER_CONTROLLER_URL", "value": self._config.internal_base_url},
+            # The operator manual's public address, derived from externalBaseUrl (no key of its
+            # own). Always stamped — externalBaseUrl is required — but a consumer treats its
+            # absence as "no pointer", so a pod composed by an older controller still starts.
+            {"name": "KUBECODER_MANUAL_URL", "value": self._config.manual_url},
         ]
         # Where the ``kaniko`` client finds the builder's socket (slice 140). OMITTED entirely when
         # the environment composes no builder — the client reads its ABSENCE as "this environment

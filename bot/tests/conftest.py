@@ -90,6 +90,8 @@ OTHER_CHAT_ID = 9999
 # (D173) — and prove which one the tracking landed on.
 SENT_MESSAGE_ID = 1
 TOKEN = "123456:TEST-TOKEN"  # dummy; RecordingRequest intercepts the transport
+# What the chart renders from the controller's externalBaseUrl onto the bot's Deployment.
+MANUAL_URL = "https://kubecoder.home/help/"
 _UPDATE_IDS = itertools.count(1)
 _DATE = datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC)
 
@@ -100,6 +102,7 @@ def make_settings(**overrides: Any) -> Settings:
         "controller_url": "http://controller:8080",
         "client_token": "api-token",
         "allowed_chat_ids": frozenset({CHAT_ID}),
+        "manual_url": MANUAL_URL,
     }
     base.update(overrides)
     return Settings(**base)

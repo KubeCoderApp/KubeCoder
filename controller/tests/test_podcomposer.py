@@ -882,6 +882,19 @@ def test_dev_env_has_self_action_token_and_controller_url() -> None:
     }
 
 
+def test_dev_env_carries_the_manual_url_derived_from_the_external_base_url() -> None:
+    # slice 201: the manual's address reaches the env pod as one more KUBECODER_ platform var,
+    # DERIVED from externalBaseUrl (no key of its own) and stamped unconditionally — that key is
+    # required, so every composed pod carries the pointer the worker's help footer renders.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    env = _dev_env_map(_compose())
+    assert env["KUBECODER_MANUAL_URL"] == {
+        "name": "KUBECODER_MANUAL_URL",
+        "value": config.manual_url,
+    }
+    assert config.manual_url == "https://kubecoder.home/help/"
+
+
 def _compose_with_name(name):
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
@@ -1935,9 +1948,9 @@ def test_toolchain_author_declared_block_name_loses_including_valuefrom() -> Non
 
 
 def test_tool_sidecar_excludes_dev_only_kubecoder_vars() -> None:
-    # CT-06: KUBECODER_ENV_JSON / KUBECODER_TOOL_ACTIVATION_JSON / KUBECODER_ENVIRONMENT_NAME are
-    # NOT projected onto a tool sidecar — composed WITH a display name, the one case that would
-    # leak ENVIRONMENT_NAME — while the dev container keeps all three.
+    # CT-06: KUBECODER_ENV_JSON / KUBECODER_TOOL_ACTIVATION_JSON / KUBECODER_ENVIRONMENT_NAME and
+    # KUBECODER_MANUAL_URL are NOT projected onto a tool sidecar — composed WITH a display name,
+    # the one case that would leak ENVIRONMENT_NAME — while the dev container keeps all four.
     composed = _compose_with_name_and_manifest(
         {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}, name="My Env"
     )
@@ -1945,6 +1958,7 @@ def test_tool_sidecar_excludes_dev_only_kubecoder_vars() -> None:
         "KUBECODER_ENV_JSON",
         "KUBECODER_TOOL_ACTIVATION_JSON",
         "KUBECODER_ENVIRONMENT_NAME",
+        "KUBECODER_MANUAL_URL",
     }
     assert excluded <= set(_dev_env_names(composed))
     for name in ("esp-idf-tool", "esp-idf"):
@@ -4477,6 +4491,7 @@ def test_no_env_at_either_level_leaves_the_dev_env_block_unchanged() -> None:
         "KUBECODER_CONTROL_TOKEN",
         "KUBECODER_ENV_TOKEN",
         "KUBECODER_CONTROLLER_URL",
+        "KUBECODER_MANUAL_URL",
         "GH_TOKEN",  # conditional: SAMPLE_MANIFEST's github level maps to a catalog key
         "OPENAI_API_KEY",  # the manifest's named secrets, appended last
     ]

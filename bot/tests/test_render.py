@@ -32,6 +32,7 @@ from kubecoder_contracts import (
 )
 
 from .conftest import (
+    MANUAL_URL,
     dead_weight_issue,
     env_issue,
     make_client,
@@ -179,7 +180,7 @@ def test_view_expired_is_recovery_terminal_with_envs_button() -> None:  # R9 / D
 def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-04 / CT-20
     # The intro no longer carries inline action buttons — it is guidance text carried by the
     # persistent reply-keyboard action bar (the action bar is now the primary navigation).
-    msg = render.intro()
+    msg = render.intro(MANUAL_URL)
     assert "KubeCoder" in msg.text
     assert msg.buttons == []  # no inline action buttons
     assert msg.reply_keyboard is render_action_keyboard_shape(msg)
@@ -189,9 +190,26 @@ def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-
     # The manual is reachable from the intro as an HTML anchor in the TEXT (CT-20). It must stay a
     # text anchor and never become a url_button(): the assertions above are the point — the reply
     # keyboard wins over inline buttons in send_or_edit, so a button here would be dropped and the
-    # link would go dead. If someone "upgrades" it to a button, one of these three goes red.
-    assert f'<a href="{render.MANUAL_URL}">' in msg.text
-    assert render.MANUAL_URL == "https://kubecoder.home/help/"
+    # link would go dead. If someone "upgrades" it to a button, one of these goes red.
+    assert f'<a href="{MANUAL_URL}">{MANUAL_URL}</a>' in msg.text
+
+
+def test_intro_renders_the_deployments_own_manual_url() -> None:  # slice 201
+    # The address is the deployment's, not a literal in the renderer: whatever the chart rendered
+    # from externalBaseUrl is what the anchor carries.
+    text = render.intro("https://kc.example/help/").text
+    assert '<a href="https://kc.example/help/">https://kc.example/help/</a>' in text
+    assert "kubecoder.home" not in text
+
+
+def test_intro_omits_the_manual_pointer_when_the_url_is_absent() -> None:  # slice 201
+    # A bot whose Deployment sets no KUBECODER_MANUAL_URL renders the intro without a pointer —
+    # never a dead link, never a crash — and the body it does carry is unchanged.
+    msg = render.intro(None)
+    assert "Full manual" not in msg.text
+    assert "<a href=" not in msg.text
+    assert msg.text.endswith("/help brings this screen back whenever you want it.")
+    assert msg.reply_keyboard is not None
 
 
 def test_intro_reads_as_an_introduction_not_a_command_reference() -> None:  # slice 085 (§4b)
@@ -199,7 +217,7 @@ def test_intro_reads_as_an_introduction_not_a_command_reference() -> None:  # sl
     # introduction rather than a defensive command list: it names /help as the way back to this
     # screen and enumerates nothing else — least of all /start, which an operator already in the
     # chat has no reason to learn.
-    text = render.intro().text
+    text = render.intro(MANUAL_URL).text
     assert "/help" in text
     assert "/start" not in text
     assert "The typed commands still work" not in text
@@ -2574,7 +2592,7 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
 
 def test_intro_reply_keyboard_labels_are_plain_text() -> None:  # TS-01-03 / BT-06
     # The intro's labels are now the reply-keyboard's, and they are plain text (no emoji).
-    kb = render.intro().reply_keyboard
+    kb = render.intro(MANUAL_URL).reply_keyboard
     assert kb is not None
     assert [b.text for row in kb.keyboard for b in row] == ["Create", "Envs", "Capacity"]
 

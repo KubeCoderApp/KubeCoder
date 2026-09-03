@@ -772,6 +772,16 @@ class ControllerConfig(ConfigModel):
             return None
         return self.headlamp_logs_url.replace("{env_id}", env_id)
 
+    @property
+    def manual_url(self) -> str:
+        """The operator manual's public address: ``<external_base_url>/help/``. Derived, never a
+        key of its own — the manual is served by the controller pod's own ``manual`` sidecar under
+        that path, so any deployment's manual lives at this address by construction. Stamped onto
+        every env pod as ``KUBECODER_MANUAL_URL`` and rendered by the bot's Deployment from the
+        same ``externalBaseUrl``. Trailing-slash-safe like :meth:`tunnel_open_url`."""
+        base = self.external_base_url.rstrip("/")
+        return f"{base}/help/"
+
 
 def container_memory_limit(container: Mapping[str, Any]) -> str | None:
     """The ``resources.limits.memory`` of a raw k8s container spec, or None if absent."""

@@ -10,6 +10,7 @@ def test_defaults_when_env_empty() -> None:
     assert s.allowed_chat_ids == frozenset()
     assert s.controller_url == "http://kubecoder-controller:8080"
     assert s.telegram_api_base == "https://api.telegram.org"
+    assert s.manual_url is None  # no KUBECODER_MANUAL_URL ⇒ the intro renders no pointer
 
 
 def test_chat_ids_csv_parsed_skipping_junk() -> None:
@@ -30,8 +31,10 @@ def test_secret_and_token_passthrough() -> None:
             "KUBECODER_CLIENT_TOKEN": "api-tok",
             "KUBECODER_CONTROLLER_URL": "http://c:9",
             "KUBECODER_TELEGRAM_API_BASE": "http://tg.local",
+            "KUBECODER_MANUAL_URL": "https://kc.example/help/",
         }
     )
     assert (s.bot_token, s.client_token) == ("bot-tok", "api-tok")
     assert s.controller_url == "http://c:9"
     assert s.telegram_api_base == "http://tg.local"
+    assert s.manual_url == "https://kc.example/help/"

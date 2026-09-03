@@ -273,12 +273,6 @@ _RECOVERY_WORD = "Recovery mode"
 
 # --- intro / menu -----------------------------------------------------------------------
 
-# The operator manual's public address (slice 084, D158) — the same literal `kc`'s help footer and
-# `mkdocs.yml` carry. The bot has no public-origin setting (``Settings`` holds only the in-cluster
-# ``controller_url``), so this is a render-layer constant, not config. It is a constant, never
-# operator input, so it is written raw into the intro's HTML rather than through :func:`esc`.
-MANUAL_URL = "https://kubecoder.home/help/"
-
 
 def action_keyboard() -> ReplyKeyboardMarkup:
     """The persistent reply-keyboard action bar (BT-01): one row of three plain-text buttons —
@@ -290,14 +284,18 @@ def action_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
-def intro() -> RenderedMessage:
+def intro(manual_url: str | None) -> RenderedMessage:
     """The intro / help view: guidance text carried by the persistent reply-keyboard action bar
     (BT-04). It has **no** inline action buttons — the action bar is the primary navigation —
     while the typed slash commands still work. The keyboard first appears on its first fresh send
     (``/start`` / ``/help`` / idle text) and persists for the chat; the typed-input placeholders
     below are the only other carriers.
 
-    The manual pointer (:data:`MANUAL_URL`, slice 084) is an **HTML anchor in the text**, not a
+    The manual pointer carries ``manual_url`` — the deployment's own manual address, reaching the
+    bot as ``KUBECODER_MANUAL_URL`` — and is **omitted entirely** when that is None, so a bot whose
+    Deployment sets no such variable renders an intro without a pointer rather than a dead link.
+    The value is deployment configuration, never operator input, so it is written raw into the HTML
+    rather than through :func:`esc`. When present it is an **HTML anchor in the text**, not a
     :func:`url_button` — deliberately. Telegram permits one ``reply_markup`` per message, and
     ``send_or_edit`` prefers ``reply_keyboard`` over ``buttons`` when both are set, so an inline
     button here would be silently dropped while the action bar survived. The anchor keeps both:
@@ -313,9 +311,10 @@ def intro() -> RenderedMessage:
         "Per-project dev environments running in Kubernetes.\n\n"
         "Use the action bar below — <b>Create</b> a new environment, <b>Envs</b> to list the "
         "ones you have, <b>Capacity</b> to check node headroom. It is the primary way to act.\n\n"
-        "/help brings this screen back whenever you want it.\n\n"
-        f'Full manual: <a href="{MANUAL_URL}">{MANUAL_URL}</a>'
+        "/help brings this screen back whenever you want it."
     )
+    if manual_url is not None:
+        text += f'\n\nFull manual: <a href="{manual_url}">{manual_url}</a>'
     return RenderedMessage(text, reply_keyboard=action_keyboard())
 
 

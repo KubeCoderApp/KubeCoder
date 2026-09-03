@@ -885,6 +885,17 @@ def test_ssh_open_url_is_the_second_redirect_under_the_same_origin() -> None:
     )
 
 
+def test_manual_url_derives_from_the_external_base_url() -> None:
+    # slice 201: the manual's public address is DERIVED, not a key of its own — the manual sidecar
+    # serves it under /help/ on the same origin — and it carries the siblings' rstrip("/") safety,
+    # so a trailing slash never produces a // before /help/.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.manual_url == "https://kubecoder.home/help/"
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["externalBaseUrl"] = "https://kc.example/"
+    assert ControllerConfig.model_validate(data).manual_url == "https://kc.example/help/"
+
+
 def test_external_base_url_is_required_refuses_start(tmp_path: Path) -> None:
     # TS-04-03: externalBaseUrl has NO default — removing it refuses startup (distinct from
     # kubeAccess, which defaults). The missing required field surfaces as a ConfigError.

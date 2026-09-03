@@ -772,6 +772,11 @@ worker which write file(s) to list in CLAUDE.md.
   the startup seed for `/run/kubecoder/env-name`. **Omitted entirely when no name is set** (never an
   empty string) — its absence is what makes the worker leave the runtime file absent. Live changes
   arrive via the surface-③ `POST /env-name` route above, not by re-reading this var.
+- `KUBECODER_MANUAL_URL` — the operator manual's public address, `<externalBaseUrl>/help/`, derived
+  by the controller from its own required config (no key of its own) and stamped on **every** env
+  pod. The worker renders its `kc` help footer from it and **omits the footer entirely when the
+  variable is absent** — a pod composed by an older controller carries none, and that is the only
+  case, so the reader tolerates absence rather than the controller ever leaving it unset.
 - **`HOME` (`/home/<user>`) *is* the single shared ZFS home** mounted into every env pod
   ([D061](../../../KubeCoderSpecs/decisions.md#d061)) — `~/.claude` (the one shared claude.ai credential + transcripts)
   and `~/.claude.json` (incl. the operator's MCP config) live there, durable across pods, with no

@@ -150,6 +150,12 @@ def _session_sets(context: ContextTypes.DEFAULT_TYPE) -> SessionSets:
     return context.bot_data[_SESSION_SETS]
 
 
+def _manual_url(context: ContextTypes.DEFAULT_TYPE) -> str | None:
+    """The manual address the intro points at, from the pod environment — None when the bot's
+    Deployment sets no ``KUBECODER_MANUAL_URL``, in which case the intro carries no pointer."""
+    return context.bot_data[_SETTINGS].manual_url
+
+
 # --- auth gate (group -1) ---------------------------------------------------------------
 
 
@@ -235,14 +241,14 @@ async def _ack(query) -> None:
 
 async def show_intro(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """``/start`` / ``/help`` outside a workflow, and the idle-text fallback (R1)."""
-    await send_or_edit(context.bot, update.effective_chat.id, render.intro())
+    await send_or_edit(context.bot, update.effective_chat.id, render.intro(_manual_url(context)))
 
 
 async def idle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Any non-command text received while idle re-dumps the intro (R1). When the create
     conversation is active it consumes the text first (fuzzy search), so this never fires
     mid-workflow."""
-    await send_or_edit(context.bot, update.effective_chat.id, render.intro())
+    await send_or_edit(context.bot, update.effective_chat.id, render.intro(_manual_url(context)))
 
 
 # --- /create conversation (R3) ----------------------------------------------------------
@@ -443,7 +449,7 @@ async def workflow_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     context.chat_data.pop(_CANDIDATES, None)
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
-    await send_or_edit(context.bot, chat_id, render.intro(), message_id)
+    await send_or_edit(context.bot, chat_id, render.intro(_manual_url(context)), message_id)
     return ConversationHandler.END
 
 
@@ -766,7 +772,7 @@ async def _menu(
     elif arg == "cap":
         await _show_capacity(context, chat_id, message_id)
     else:  # "help" (and any stray menu arg) → the intro
-        await send_or_edit(context.bot, chat_id, render.intro(), message_id)
+        await send_or_edit(context.bot, chat_id, render.intro(_manual_url(context)), message_id)
 
 
 # --- env list / detail / lifecycle ------------------------------------------------------

@@ -32,6 +32,7 @@ from kubecoder_contracts import (
 
 from .conftest import (
     CHAT_ID,
+    MANUAL_URL,
     OTHER_CHAT_ID,
     SENT_MESSAGE_ID,
     FakeController,
@@ -255,7 +256,7 @@ def test_start_and_help_render_equivalent_intro(controller) -> None:  # TS-01-04
         text, inline, reply_kb = start_intro
         assert "KubeCoder" in text
         # the manual link rides the outbound /help text as an anchor, not a button (CT-20)
-        assert '<a href="https://kubecoder.home/help/">' in text
+        assert f'<a href="{MANUAL_URL}">' in text  # the Deployment's KUBECODER_MANUAL_URL
         # the intro's inline keyboard is now empty; the reply keyboard rides BOTH fresh sends
         assert inline == []
         assert reply_kb is not None
@@ -264,6 +265,21 @@ def test_start_and_help_render_equivalent_intro(controller) -> None:  # TS-01-04
         assert reply_kb["resize_keyboard"] is True
 
     drive(controller, body)
+
+
+def test_intro_carries_no_manual_pointer_without_the_deployment_variable(controller) -> None:
+    # slice 201: the URL reaches the renderer from Settings (KUBECODER_MANUAL_URL on the bot's
+    # Deployment). With the variable unset the whole pipeline still renders an intro — no pointer,
+    # no dead link, no error path.
+    settings = make_settings(manual_url=None)
+
+    async def body(d) -> None:
+        await d.message("/help")
+        text = d.rec.sends[-1]["text"]
+        assert "KubeCoder" in text
+        assert "Full manual" not in text
+
+    drive(controller, body, settings=settings)
 
 
 def test_help_drops_create_workflow_and_shows_intro(controller) -> None:  # BT-01

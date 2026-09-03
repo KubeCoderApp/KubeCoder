@@ -12,6 +12,8 @@ needs is operational and secret-backed:
 - ``KUBECODER_ALLOWED_CHAT_IDS`` — CSV of authorised Telegram chat ids (R5/Q013;
   multiple ids supported). Empty ⇒ the bot answers nobody (safe default).
 - ``KUBECODER_TELEGRAM_API_BASE`` — Telegram Bot API base (override for tests).
+- ``KUBECODER_MANUAL_URL`` — the operator manual's public address, which the chart renders
+  from the controller's ``externalBaseUrl``. Unset ⇒ the intro carries no manual pointer.
 
 Tokens never live in code or config files — only as ESO-materialised env vars (R5).
 """
@@ -34,6 +36,8 @@ class Settings:
     client_token: str | None  # surface ① bearer
     allowed_chat_ids: frozenset[int] = field(default_factory=frozenset)
     telegram_api_base: str = DEFAULT_TELEGRAM_API_BASE
+    # The manual's public address, delivered by the chart; None ⇒ no pointer is rendered.
+    manual_url: str | None = None
 
 
 def _parse_chat_ids(value: str | None) -> frozenset[int]:
@@ -58,4 +62,5 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         client_token=environ.get("KUBECODER_CLIENT_TOKEN"),
         allowed_chat_ids=_parse_chat_ids(environ.get("KUBECODER_ALLOWED_CHAT_IDS")),
         telegram_api_base=environ.get("KUBECODER_TELEGRAM_API_BASE", DEFAULT_TELEGRAM_API_BASE),
+        manual_url=environ.get("KUBECODER_MANUAL_URL"),
     )
