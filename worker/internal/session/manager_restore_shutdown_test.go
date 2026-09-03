@@ -166,3 +166,43 @@ func TestFlipBeforeTheRestoreLeavesTheRegistryAlone(t *testing.T) {
 	assertRowStatus(t, "claude", contracts.SessionRegistryStatusWasRunning)
 	assertRowStatus(t, "claude-2", contracts.SessionRegistryStatusWasRunning)
 }
+
+// A flip landing between two rows ends the loop and RestoreAll still returns NIL: the launch-claude
+// setup step completes rather than raising, so a pod that is merely exiting emits no spurious
+// bring-up error (a failing step takes /readyz down with it). That nil return is also what opens the
+// reaper gate, which is safe here because every row the loop abandoned is was-running — the one
+// shape reapDead refuses to reap on any path.
+//
+// The flip cannot be CALLED from a launch: it takes m.mu, which the launching restoreRow holds. What
+// lands here instead is the flip's whole effect on the loop — the shutdown mark, written under the
+// same lock the flip writes it under and read by the loop's next acquisition, which is the only
+// thing the loop consults. The flip's own registry write is driven for real by the between-rows test
+// above.
+func TestRestoreCutShortByTheFlipCompletesWithoutRaising(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	l.beforeLaunch["claude"] = func() { m.shuttingDown = true }
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, WasWorking: boolPtr(true)},
+		{Name: "claude-2", SessionId: "sess-2", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, WasWorking: boolPtr(true)},
+		{Name: "claude-3", SessionId: "sess-3", Cwd: "/work/p", Status: contracts.SessionRegistryStatusWasRunning, WasWorking: boolPtr(true)},
+	}})
+
+	if err := m.RestoreAll(); err != nil {
+		t.Fatalf("a restore cut short by a landed flip must complete the launch-claude step, not raise: %v", err)
+	}
+
+	select {
+	case <-m.restoreGate:
+	default:
+		t.Error("the reaper gate is shut after a shutdown-abandoned restore; the nil return must open it")
+	}
+	calls := l.calls()
+	if len(calls) != 1 || calls[0].name != "claude" {
+		t.Errorf("calls = %+v, want the first row only (the pod is exiting)", calls)
+	}
+	for _, name := range []string{"claude-2", "claude-3"} {
+		assertRowStatus(t, name, contracts.SessionRegistryStatusWasRunning)
+		assertWasWorking(t, name, true)
+	}
+}
