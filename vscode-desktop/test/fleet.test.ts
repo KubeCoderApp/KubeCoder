@@ -73,6 +73,46 @@ test('the fetch is adopted whole, dropping what it does not carry', () => {
   assert.strictEqual(changes(), 2);
 });
 
+// An env the answer withheld is present, not gone, so the fetch is not a departure for it: the
+// row this window holds survives the replacement whole, session set included, where an env
+// genuinely missing from `items` is dropped.
+test('a withheld environment keeps the row and the session set this window holds', () => {
+  const { store } = storeWithCount();
+  store.seed([environment('env-a', 'alpha'), environment('env-b', 'bravo')]);
+  store.applySessions('env-a', [view('claude')]);
+  store.seed([environment('env-b', 'renamed')], ['env-a']);
+
+  assert.deepStrictEqual(ids(store), ['env-a', 'env-b']);
+  assert.strictEqual(displayName(store.environment('env-a') as Environment), 'alpha');
+  assert.strictEqual(displayName(store.environment('env-b') as Environment), 'renamed');
+  assert.deepStrictEqual(names(store, 'env-a'), ['claude']);
+  assert.deepStrictEqual(names(store, 'env-b'), []);
+});
+
+// An id is not a projection: there is nothing to draw a row from, so a withheld env this window
+// has never held adds no placeholder and the fleet stays one short until its next state frame.
+test('a withheld environment this window holds no row for is skipped, not adopted', () => {
+  const { store } = storeWithCount();
+  store.seed([environment('env-a', 'alpha')]);
+  store.seed([environment('env-a', 'alpha')], ['env-b']);
+
+  assert.deepStrictEqual(ids(store), ['env-a']);
+  assert.strictEqual(store.environment('env-b'), undefined);
+});
+
+// The retained row is the last one this window saw and nothing more: the env's next frame
+// replaces it, and its `gone` frame removes it, exactly as for a row the fetch carried.
+test('a retained row is replaced by the next state frame and removed by a gone frame', () => {
+  const { store } = storeWithCount();
+  store.seed([environment('env-a', 'alpha')]);
+  store.seed([], ['env-a']);
+  store.applyState(environment('env-a', 'renamed'));
+  assert.strictEqual(displayName(store.environment('env-a') as Environment), 'renamed');
+
+  store.applyGone('env-a');
+  assert.deepStrictEqual(ids(store), []);
+});
+
 // A `state` frame is a whole replacement for one env, and it touches no other.
 test('a state frame replaces one environment whole', () => {
   const { store, changes } = storeWithCount();

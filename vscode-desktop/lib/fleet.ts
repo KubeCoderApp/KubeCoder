@@ -60,11 +60,42 @@ export class FleetStore {
   // The client's own fetch, adopted whole: it is the reconcile, so an env it does not carry is
   // one that left while this window was not listening. The session sets go with it — the
   // connection this seed belongs to re-sends every one of them.
-  seed(items: Environment[]): void {
+  //
+  // `unprojectable` is the answer's second field: the env-ids whose record is present but did not
+  // project this time, so `items` carries no state for them and their absence from it is not a
+  // departure. One this window already holds survives the replacement exactly as it stands — the
+  // read fault costs the row neither its place nor its session set, and the env's next `state` or
+  // `sessions` frame replaces either whole. One this window holds no row for is skipped rather
+  // than adopted: an id is not a projection, and there is nothing to draw a row from.
+  //
+  // The set rides with the row because the ground the general drop stands on does not hold for a
+  // withheld env: the connect seed replays the sets the fleet hub holds, and a controller that
+  // restarted during the fault seeded that hub from `list()` — which is what the fault takes the
+  // env out of.
+  seed(items: Environment[], unprojectable: readonly string[] = []): void {
+    const heldEnvironments = new Map<string, Environment>();
+    const heldSessions = new Map<string, SessionView[]>();
+    for (const envId of unprojectable) {
+      const held = this.environments.get(envId);
+      if (held === undefined) {
+        continue;
+      }
+      heldEnvironments.set(envId, held);
+      const sessions = this.sessionSets.get(envId);
+      if (sessions !== undefined) {
+        heldSessions.set(envId, sessions);
+      }
+    }
     this.environments.clear();
     this.sessionSets.clear();
     for (const environment of items) {
       this.environments.set(environment.envId, environment);
+    }
+    for (const [envId, environment] of heldEnvironments) {
+      this.environments.set(envId, environment);
+    }
+    for (const [envId, sessions] of heldSessions) {
+      this.sessionSets.set(envId, sessions);
     }
     this.onChange({ kind: 'seeded' });
   }

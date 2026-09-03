@@ -1097,6 +1097,30 @@ test('a dropped stream is reopened and the fleet re-read', async () => {
   }
 });
 
+// The reconcile reads the answer's `unprojectable` too: an env the controller could not project
+// this time is present rather than gone, so the re-seed keeps the row it left standing while the
+// env genuinely missing from `items` goes.
+test('a re-read that withholds an environment keeps its row', async () => {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 200, body: FLEET },
+  });
+  try {
+    await rowsSettle(harness, 2);
+
+    harness.controller.answer = {
+      status: 200,
+      body: { items: [snapshot('env-c', { name: 'charlie' })], unprojectable: ['env-a'] },
+    };
+    harness.controller.stream.drop();
+
+    await waitFor(() => harness.controller.stream.connections === 2, 'the stream to be reopened');
+    await labelsSettle(harness, ['alpha', 'charlie']);
+  } finally {
+    await harness.close();
+  }
+});
+
 // The tree holds rows only while the credential is one the controller accepts: VS Code renders a
 // view's welcome contents only while it has NO children, so a tree still holding the last fleet it
 // saw would hide the surface that says the credential was refused.

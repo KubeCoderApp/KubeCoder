@@ -1663,7 +1663,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (outcome.outcome !== 'ok') {
         return false;
       }
-      tree.fleet.seed(outcome.body.items || []);
+      tree.fleet.seed(outcome.body.items || [], outcome.body.unprojectable || []);
       return true;
     },
     onFrame: (frame) => applyFrame(tree.fleet, frame),
