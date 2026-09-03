@@ -55,7 +55,6 @@ from .conftest import (
 def _worker_status(
     env_id: str,
     *,
-    session_state: str = "running",
     setup_final: bool = False,
     sessions: list[SessionView] | None = None,
 ) -> WorkerStatus:

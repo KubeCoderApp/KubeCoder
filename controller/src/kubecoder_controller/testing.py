@@ -309,7 +309,6 @@ def seed_worker_status(
     cache: WorkerStatusCache,
     env_id: str,
     *,
-    session_state: str = "running",
     tunnel_state: str = "inactive",
     tunnel_url: str | None = None,
     sshd_state: str = "disabled",

@@ -36,7 +36,7 @@ from kubecoder_controller.live import (
 from kubecoder_controller.metadata import ReadyWatermark
 
 
-def _status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
+def _status(env_id: str) -> WorkerStatus:
     return WorkerStatus(
         env_id=env_id,
         phase="ready",

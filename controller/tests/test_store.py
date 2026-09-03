@@ -73,7 +73,6 @@ def test_reconstructs_running_environment(
     seed_worker_status(
         wsc,
         env_id,
-        session_state="running",
         tunnel_state="active",
         tunnel_url="vscode://vscode-remote/tunnel+abc/work",
     )
@@ -440,7 +439,7 @@ def test_logs_url_is_status_and_worker_cache_independent(
     store, cache, wsc = _store(logs_config, settings, metadata_store)
     # running_id gets a pod + a worker-status entry; stopped_id gets neither.
     cache.set_pod(running_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
-    seed_worker_status(wsc, running_id, session_state="running", tunnel_state="inactive")
+    seed_worker_status(wsc, running_id, tunnel_state="inactive")
 
     stopped = store.get(stopped_id)
     running = store.get(running_id)
@@ -789,7 +788,6 @@ def test_projection_uses_cache_entry_for_session_tunnel_setup(
     seed_worker_status(
         wsc,
         env_id,
-        session_state="running",
         tunnel_state="active",
         tunnel_url="vscode://vscode-remote/tunnel+abc/work",
         setup=_SETUP_RUNNING_BLOB,
@@ -859,7 +857,7 @@ def test_setup_absent_from_entry_projects_none(
     env_id = "e-setup-absent"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     store, _cache, wsc = _store(config, settings, metadata_store)
-    seed_worker_status(wsc, env_id, session_state="running")
+    seed_worker_status(wsc, env_id)
     env = store.get(env_id)
     assert env is not None
     assert env.setup is None
@@ -964,7 +962,7 @@ def test_updated_at_is_max_created_and_started_no_worker_term(
     started = created + timedelta(hours=1)
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST, created_at=created)
     store, cache, wsc = _store(config, settings, metadata_store)
-    seed_worker_status(wsc, env_id, session_state="running")
+    seed_worker_status(wsc, env_id)
     cache.set_pod(
         env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", started_at=started)
     )
@@ -1185,7 +1183,6 @@ def test_code_tunnel_url_is_https_link_when_worker_has_raw_url(
     seed_worker_status(
         wsc,
         env_id,
-        session_state="running",
         tunnel_state="active",
         tunnel_url="vscode://vscode-remote/tunnel+abc/work",
     )
@@ -1214,11 +1211,10 @@ def test_tunnel_url_present_only_when_cache_entry_has_raw_url(
     write_env(metadata_store, no_entry_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
 
     store, _cache, wsc = _store(config, settings, metadata_store)
-    seed_worker_status(wsc, inactive_id, session_state="running", tunnel_state="inactive")
+    seed_worker_status(wsc, inactive_id, tunnel_state="inactive")
     seed_worker_status(
         wsc,
         active_id,
-        session_state="running",
         tunnel_state="active",
         tunnel_url="vscode://vscode-remote/tunnel+abc/work",
     )
@@ -3248,7 +3244,6 @@ def test_the_session_set_comes_off_the_cache_entry_and_stays_off_the_projection(
     seed_worker_status(
         wsc,
         env_id,
-        session_state="running",
         sessions=[
             session_view("claude", title="Reviewing the chart"),
             session_view("batch-1", mode=SessionMode.headless),

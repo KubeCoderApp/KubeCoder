@@ -212,9 +212,7 @@ def test_a_detail_change_under_an_unchanged_status_rides_a_frame(
     # while a steady-state running env stays silent.
     rec, cache, wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "s-1", "pvginkel/DA", op=EnvOp.create)
-    seed_worker_status(
-        wsc, "s-1", session_state="running", setup=_setup("running", ("a", "running"))
-    )
+    seed_worker_status(wsc, "s-1", setup=_setup("running", ("a", "running")))
     cache.set_pod("s-1", _ready_pod())
     rec.reconcile("s-1")
     fleet.published.clear()
@@ -222,7 +220,6 @@ def test_a_detail_change_under_an_unchanged_status_rides_a_frame(
     seed_worker_status(
         wsc,
         "s-1",
-        session_state="running",
         setup=_setup("running", ("a", "succeeded"), ("b", "running")),
     )
     rec.reconcile("s-1")
