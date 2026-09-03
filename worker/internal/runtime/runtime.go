@@ -191,6 +191,11 @@ type Sessions interface {
 	// a name with no entry yet is held until the launch/restore step folds it (which on the optimistic
 	// create path happens right after the tmux spawn, before survival is known).
 	ReportStarted(report SessionReport)
+	// QueueResumeNudge records the named session's request to be resumed with a nudge at the next
+	// boot, persisting it before returning (the caller asks ahead of a restart it expects to cause).
+	// An untracked name returns the unknown-session sentinel (session.IsUnknownSession) and queues
+	// nothing — the in-pod MCP tool that calls this turns that into its own refusal.
+	QueueResumeNudge(name string) error
 	RestoreAll() error
 	FlipRunningToWasRunning() error
 	RunMonitor(ctx context.Context)

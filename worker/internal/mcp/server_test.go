@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sort"
@@ -17,8 +18,11 @@ import (
 )
 
 // connect builds the MCP server for rt, serves its Streamable HTTP handler on an httptest
-// server, and returns a connected MCP client session.
-func connect(t *testing.T, rt *runtime.Runtime) *mcpsdk.ClientSession {
+// server, and returns a connected MCP client session. headers rides EVERY request the session
+// makes, the tool calls included — the sandbox stand-in for the identity header Claude's
+// registration carries; nil is the plain client that sends none, which is what a caller with no
+// identity looks like.
+func connect(t *testing.T, rt *runtime.Runtime, headers http.Header) *mcpsdk.ClientSession {
 	t.Helper()
 	handler, err := NewHandler(rt)
 	if err != nil {
@@ -27,7 +31,10 @@ func connect(t *testing.T, rt *runtime.Runtime) *mcpsdk.ClientSession {
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
-	transport := &mcpsdk.StreamableClientTransport{Endpoint: srv.URL}
+	transport := &mcpsdk.StreamableClientTransport{
+		Endpoint:   srv.URL,
+		HTTPClient: &http.Client{Transport: &headerRoundTripper{header: headers, base: http.DefaultTransport}},
+	}
 
 	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "1"}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -91,7 +98,7 @@ func assertUndeliveredReadsHonestly(t *testing.T, text string) {
 // than only transitively through the parseToolDefs seam.
 func TestAdvertisedToolsMatchContractsDefs(t *testing.T) {
 	rt, _ := wiredRuntime(t)
-	cs := connect(t, rt)
+	cs := connect(t, rt, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -116,8 +123,8 @@ func TestAdvertisedToolsMatchContractsDefs(t *testing.T) {
 		t.Fatalf("parseToolDefs() = %v, want defs parsed from contracts.ToolDefsJSON %v", parsed, defs)
 	}
 
-	if len(res.Tools) != len(defs) || len(defs) != 1 {
-		t.Fatalf("advertised %d tools, want %d == 1", len(res.Tools), len(defs))
+	if len(res.Tools) != len(defs) || len(defs) != 2 {
+		t.Fatalf("advertised %d tools, want %d == 2", len(res.Tools), len(defs))
 	}
 
 	gotNames := make([]string, 0, len(res.Tools))
@@ -125,7 +132,7 @@ func TestAdvertisedToolsMatchContractsDefs(t *testing.T) {
 		gotNames = append(gotNames, tl.Name)
 	}
 	sort.Strings(gotNames)
-	want := []string{"notification"}
+	want := []string{"notification", "queue_resume_nudge"}
 	if !reflect.DeepEqual(gotNames, want) {
 		t.Fatalf("advertised names = %v, want %v", gotNames, want)
 	}
@@ -165,7 +172,7 @@ func TestAdvertisedToolsMatchContractsDefs(t *testing.T) {
 func TestNotificationForwards(t *testing.T) {
 	rt, fn := wiredRuntime(t)
 	fn.Subscribe() // a controller subscriber is connected -> delivered -> success
-	cs := connect(t, rt)
+	cs := connect(t, rt, nil)
 
 	res := callTool(t, cs, "notification", map[string]any{"message": "hi <b>there</b>"})
 	if res.IsError {
@@ -192,7 +199,7 @@ func TestNotificationForwards(t *testing.T) {
 // delivery did not happen / to retry — but the forward is STILL attempted best-effort (one recorded).
 func TestNotificationUndeliveredNoSubscriber(t *testing.T) {
 	rt, fn := wiredRuntime(t)
-	cs := connect(t, rt) // no subscriber connected
+	cs := connect(t, rt, nil) // no subscriber connected
 
 	res := callTool(t, cs, "notification", map[string]any{"message": "still forwarded"})
 	if !res.IsError {
@@ -225,7 +232,7 @@ func fillSubscriber(t *testing.T, ch chan contracts.AgentNotificationForward) {
 func TestNotificationUndeliveredFullSubscriberBuffer(t *testing.T) {
 	rt, fn := wiredRuntime(t)
 	fillSubscriber(t, fn.Subscribe())
-	cs := connect(t, rt)
+	cs := connect(t, rt, nil)
 
 	res := callTool(t, cs, "notification", map[string]any{"message": "into a full buffer"})
 	if !res.IsError {
@@ -243,7 +250,7 @@ func TestNotificationDeliveredMixedFanOut(t *testing.T) {
 	rt, fn := wiredRuntime(t)
 	fillSubscriber(t, fn.Subscribe())
 	open := fn.Subscribe()
-	cs := connect(t, rt)
+	cs := connect(t, rt, nil)
 
 	res := callTool(t, cs, "notification", map[string]any{"message": "one taker is enough"})
 	if res.IsError {
@@ -273,7 +280,7 @@ func TestNotificationMissingOrEmptyMessageErrors(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			rt, fn := wiredRuntime(t)
-			cs := connect(t, rt)
+			cs := connect(t, rt, nil)
 
 			res := callTool(t, cs, "notification", c.args)
 			if !res.IsError {

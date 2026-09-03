@@ -8,6 +8,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
 // notificationArgs is the notification tool's argument shape. The low-level Server.AddTool path
@@ -66,6 +67,32 @@ func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 			return toolError("the notification was not delivered to the operator; retry"), nil
 		}
 		return toolOK("notification forwarded"), nil
+	}
+}
+
+// queueResumeNudgeHandler is the queue-resume-nudge tool: the agent asks, ahead of an action it
+// expects to restart its environment, to be resumed with a nudge at the next boot. Unlike
+// notification it ACTS locally and decides — it writes the request onto the calling session's own
+// registry row, and the manager persists that row before this returns.
+//
+// It takes no argument: the session is the CALLER, resolved from the tool call's own identity
+// header. Both ways that can fail are a tool-level error the agent reads and no registry write —
+// no resolvable caller (a headless session, or a `claude` started by hand in a plain pod shell,
+// neither of which the boot restore resumes), and a caller whose name is not a tracked tmux
+// session, which is refused rather than turned into a fresh row.
+func queueResumeNudgeHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
+	return func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+		name := callingSessionName(req)
+		if name == "" {
+			return toolError("the calling session could not be identified; no nudge was queued"), nil
+		}
+		if err := rt.Sessions.QueueResumeNudge(name); err != nil {
+			if session.IsUnknownSession(err) {
+				return toolError("the calling session is not a tracked session; no nudge was queued"), nil
+			}
+			return toolError("the nudge could not be queued; retry"), nil
+		}
+		return toolOK("nudge queued; this session will be resumed after the next restart"), nil
 	}
 }
 

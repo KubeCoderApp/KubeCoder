@@ -219,6 +219,11 @@ type FakeSessions struct {
 	// ReportStartedCalls records every started-session report ReportStarted received (so the
 	// localhost report-endpoint test asserts the decoded fields reached the manager seam).
 	ReportStartedCalls []runtime.SessionReport
+	// QueueNudgeCalls records the names QueueResumeNudge was asked to queue a nudge for (so the MCP
+	// tool test asserts the resolved calling-session name reached the manager seam, and that a
+	// refused call reached it not at all); QueueNudgeErr forces an error.
+	QueueNudgeCalls []string
+	QueueNudgeErr   error
 }
 
 func (f *FakeSessions) List() contracts.SessionListResponse      { return f.ListReport }
@@ -259,6 +264,13 @@ func (f *FakeSessions) Stop(name string) error {
 
 func (f *FakeSessions) ReportStarted(report runtime.SessionReport) {
 	f.ReportStartedCalls = append(f.ReportStartedCalls, report)
+}
+
+// QueueResumeNudge records the names it was asked to queue and returns QueueNudgeErr (the
+// unknown-session sentinel, in the untracked-name test).
+func (f *FakeSessions) QueueResumeNudge(name string) error {
+	f.QueueNudgeCalls = append(f.QueueNudgeCalls, name)
+	return f.QueueNudgeErr
 }
 
 func (f *FakeSessions) RestoreAll() error              { return nil }

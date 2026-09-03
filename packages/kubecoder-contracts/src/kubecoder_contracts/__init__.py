@@ -76,8 +76,10 @@ from .manifest import (
 )
 from .mcp import (
     NOTIFICATION_TOOL_NAME,
+    QUEUE_RESUME_NUDGE_TOOL_NAME,
     McpToolDefinition,
     NotificationToolArgs,
+    QueueResumeNudgeToolArgs,
     tool_definitions,
 )
 from .notifications import AgentNotificationForward, NotificationKind
@@ -196,8 +198,10 @@ __all__ = [
     "is_valid_env_var_name",
     # mcp
     "NOTIFICATION_TOOL_NAME",
+    "QUEUE_RESUME_NUDGE_TOOL_NAME",
     "McpToolDefinition",
     "NotificationToolArgs",
+    "QueueResumeNudgeToolArgs",
     "tool_definitions",
     # notifications
     "AgentNotificationForward",

@@ -17,12 +17,22 @@ from pydantic import Field, TypeAdapter
 from ._base import CamelModel
 
 NOTIFICATION_TOOL_NAME = "notification"
+QUEUE_RESUME_NUDGE_TOOL_NAME = "queue_resume_nudge"
 
 
 class NotificationToolArgs(CamelModel):
     message: str = Field(
         description="The notification message. Telegram HTML-style markup may be used.",
     )
+
+
+# The queue-resume-nudge tool takes NO argument: it queues the nudge for the CALLING session,
+# which the worker resolves from the request's identity header. Declared as an arg model all the
+# same so its schema derives from pydantic like every other tool's. It carries no docstring
+# BECAUSE pydantic renders one as the schema's `description`, which would put this note in front
+# of the model calling the tool.
+class QueueResumeNudgeToolArgs(CamelModel):
+    pass
 
 
 class McpToolDefinition(CamelModel):
@@ -67,5 +77,14 @@ def tool_definitions() -> list[McpToolDefinition]:
             name=NOTIFICATION_TOOL_NAME,
             description="Send a push notification to the user.",
             argument_schema=_args_schema(NotificationToolArgs),
+        ),
+        McpToolDefinition(
+            name=QUEUE_RESUME_NUDGE_TOOL_NAME,
+            description=(
+                "Queue a resume nudge for this session. Call it before an action you expect "
+                "to restart the environment; when the environment next starts, this session "
+                "is resumed and told to continue."
+            ),
+            argument_schema=_args_schema(QueueResumeNudgeToolArgs),
         ),
     ]

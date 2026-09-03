@@ -3018,14 +3018,26 @@ def test_agent_notification_forward_rejects_env_changed_kind() -> None:
 # --- TS-03: MCP tool definitions ---------------------------------------------------------
 
 
-def test_tool_definitions_lists_the_notification_tool_alone() -> None:
+def test_tool_definitions_list_the_two_worker_tools() -> None:
     # TS-03-01
     defs = tool_definitions()
-    assert len(defs) == 1
+    assert len(defs) == 2
     assert all(isinstance(d, McpToolDefinition) for d in defs)
     by_name = {d.name: d for d in defs}
-    assert set(by_name) == {"notification"}
+    assert set(by_name) == {"notification", "queue_resume_nudge"}
     assert all(d.description for d in defs)
+
+
+def test_queue_resume_nudge_tool_takes_no_argument() -> None:
+    # V14: the tool queues a nudge for its CALLER and for nobody else, which starts here — it
+    # advertises no argument at all, so no call can name a session.
+    schema = {d.name: d for d in tool_definitions()}["queue_resume_nudge"].argument_schema
+    assert schema["type"] == "object"
+    assert schema["properties"] == {}
+    assert "required" not in schema
+    assert schema["additionalProperties"] is False
+    assert "title" not in schema
+    assert "description" not in schema
 
 
 def test_notification_tool_arg_schema_carries_html_note_and_no_title() -> None:

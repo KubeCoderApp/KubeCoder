@@ -21,6 +21,8 @@ func handlerFor(name string, rt *runtime.Runtime) mcpsdk.ToolHandler {
 	switch name {
 	case "notification":
 		return notificationHandler(rt)
+	case "queue_resume_nudge":
+		return queueResumeNudgeHandler(rt)
 	default:
 		return nil
 	}

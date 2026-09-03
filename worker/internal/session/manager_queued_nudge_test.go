@@ -183,3 +183,50 @@ func TestQueuedNudgeSurvivesARestoreCutShortByTheFlip(t *testing.T) {
 	assertNudged(t, next, "claude-2", NudgeQueued)
 	assertQueuedNudge(t, "claude-2", false)
 }
+
+// V13 end to end across the two managers: the session queues the request for itself, the write is
+// on disk when QueueResumeNudge returns (the assert re-reads the file, not the manager), and the
+// pod that comes up next resumes that session with the queued nudge — one it would not otherwise
+// have had, the row having gone down not working.
+func TestQueueResumeNudgeIsPersistedAndDeliveredByTheNextBoot(t *testing.T) {
+	l := newFakeLauncher()
+	m, cfg, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusRunning},
+	}})
+
+	if err := m.QueueResumeNudge("claude"); err != nil {
+		t.Fatalf("QueueResumeNudge: %v", err)
+	}
+	assertQueuedNudge(t, "claude", true)
+
+	if err := m.FlipRunningToWasRunning(); err != nil {
+		t.Fatalf("FlipRunningToWasRunning: %v", err)
+	}
+	next := newFakeLauncher()
+	if err := nextBoot(t, cfg, next).RestoreAll(); err != nil {
+		t.Fatalf("RestoreAll on the next boot: %v", err)
+	}
+	assertNudged(t, next, "claude", NudgeQueued)
+	assertQueuedNudge(t, "claude", false)
+}
+
+// A name the registry does not track is REFUSED with the unknown-session sentinel and appends no
+// row: the boot restore only ever resumes sessions the registry already tracks, so a row invented
+// here would be a session nothing launched.
+func TestQueueResumeNudgeRefusesAnUntrackedName(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", SessionId: "sess-1", Cwd: "/work/p", Status: contracts.SessionRegistryStatusRunning},
+	}})
+
+	if err := m.QueueResumeNudge("claude-7"); !IsUnknownSession(err) {
+		t.Fatalf("QueueResumeNudge(claude-7) = %v, want the unknown-session sentinel", err)
+	}
+	rows := ReadRegistry().Sessions
+	if len(rows) != 1 || rows[0].Name != "claude" {
+		t.Errorf("registry = %+v, want the one seeded row and no row for the untracked name", rows)
+	}
+	assertQueuedNudge(t, "claude", false)
+}

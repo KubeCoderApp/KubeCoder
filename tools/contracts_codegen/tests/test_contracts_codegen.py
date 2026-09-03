@@ -333,24 +333,26 @@ def _has_title_anywhere(node: Any) -> bool:
     return False
 
 
-def test_tool_defs_emitted_with_the_notification_tool_alone_and_no_title(tmp_path: Path) -> None:
-    # TS-04-03: tooldefs.json lists notification and nothing else, with name + non-empty
-    # description + argumentSchema; the notification message arg carries the HTML note and
-    # the derived schema has NO 'title' key ANYWHERE (root or per-property — the pydantic
+def test_tool_defs_emitted_with_the_two_worker_tools_and_no_title(tmp_path: Path) -> None:
+    # TS-04-03: tooldefs.json lists the worker's two tools and nothing else, each with name +
+    # non-empty description + argumentSchema; the notification message arg carries the HTML
+    # note and NO schema has a 'title' key ANYWHERE (root or per-property — the pydantic
     # auto-titles are fully stripped).
     write_artifacts(tmp_path)
     artifact = (tmp_path / "tooldefs.json").read_bytes()
     assert artifact.endswith(b"\n")
     defs = json.loads(artifact)
     by_name = {d["name"]: d for d in defs}
-    assert set(by_name) == {"notification"}
+    assert set(by_name) == {"notification", "queue_resume_nudge"}
     assert all(d["description"] for d in defs)
+    assert not any(_has_title_anywhere(d["argumentSchema"]) for d in defs)
 
     notification_schema = by_name["notification"]["argumentSchema"]
-    assert not _has_title_anywhere(notification_schema)
     message = notification_schema["properties"]["message"]
     assert "title" not in message
     assert "Telegram HTML-style markup may be used" in message["description"]
+
+    assert by_name["queue_resume_nudge"]["argumentSchema"]["properties"] == {}
 
 
 def test_tool_defs_emission_is_deterministic() -> None:

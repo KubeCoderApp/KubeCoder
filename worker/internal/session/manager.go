@@ -514,6 +514,34 @@ func (m *Manager) record(name, cwd string) (contracts.SessionOpResult, string, e
 	}, entry.Cwd, nil
 }
 
+// --- queued resume nudge ---
+
+// QueueResumeNudge records the named session's own request to be nudged at the next boot, and
+// persists it BEFORE returning: the caller asks ahead of a restart it expects to trigger itself, so
+// the request is only worth anything once it is on disk.
+//
+// It refuses an untracked name with the unknown-session sentinel rather than appending a row: the
+// only rows the boot restore resumes are the tmux sessions the registry already tracks, so a row
+// invented here would be a session nothing ever launched. A name that is already queued is
+// accepted again and stays queued (the request has no count).
+func (m *Manager) QueueResumeNudge(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	idx := findIndex(state, name)
+	if idx < 0 {
+		return ErrUnknownSession
+	}
+	queued := true
+	state.Sessions[idx].NudgeQueued = &queued
+	if err := m.write(state, "op", "queue-nudge", "name", name); err != nil {
+		return err
+	}
+	slog.Info("resume nudge queued for the next boot", "name", name)
+	return nil
+}
+
 // --- restore-on-boot ---
 
 // RestoreAll restores every tracked session sequentially (staggered), forcing status running,

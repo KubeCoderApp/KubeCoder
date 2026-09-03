@@ -586,10 +586,11 @@ server — **D002 holds**; this adds to the worker's surface, it does not supers
 - `Content-Type: text/event-stream`; the worker emits one SSE `data:` frame per forward plus
   periodic keepalive comments to hold the connection open.
 - The stream carries the MCP tool-call forward (`notification`), emitted when the in-pod Claude
-  invokes a worker MCP tool, plus the `status-changed` re-render poke the worker emits
-  whenever any part of the worker-status document — `phase`, advisory setup, the **session set**,
-  tunnel, or `sshd` — changes. A Claude **turn boundary** is one of those changes, because a
-  session's derived `title` and `lastActivityAt` move with it: an interactive session pokes on its
+  invokes **that** tool — the worker's other MCP tool acts in the pod and forwards nothing — plus the
+  `status-changed` re-render poke the worker emits whenever any part of the worker-status document —
+  `phase`, advisory setup, the **session set**, tunnel, or `sshd` — changes. A Claude **turn
+  boundary** is one of those changes, because a session's derived `title` and `lastActivityAt` move
+  with it: an interactive session pokes on its
   prompt-submit and answer-complete hooks ([Turn-boundary poke](#turn-boundary-poke)), a headless one
   from the turn boundaries its engine already holds in-process. That poke carries no payload and is
   never itself the data source — it is a pure **cache-invalidation** signal
@@ -625,10 +626,19 @@ The worker **forwards, it does not act**: it sends no Telegram message. The cont
 Separate from surface ③ (and **not** the SSE endpoint above): a **localhost-only MCP server** the
 in-pod Claude connects to over the **MCP Streamable HTTP** transport, bound to **`127.0.0.1:44557`**
 ([D074](../../../KubeCoderSpecs/decisions.md#d074)). It carries no bearer token — the **loopback bind is the security
-boundary**, like the localhost session sub-path. It advertises exactly one tool, served verbatim
-from the contracts package: **`notification`** (takes a short `message`; Telegram HTML-style markup
-may be used). A tool call performs **no local action and decides nothing**: the worker forwards it
-onto the `GET /notifications` stream above.
+boundary**, like the localhost session sub-path. It advertises two tools, served verbatim from the
+contracts package:
+
+- **`notification`** — takes a short `message` (Telegram HTML-style markup may be used). A call
+  performs **no local action and decides nothing**: the worker forwards it onto the
+  `GET /notifications` stream above.
+- **`queue_resume_nudge`** — takes **no argument**: it queues a resume nudge for the **calling**
+  session, ahead of an action that session expects to restart the environment. This one **does act
+  locally and decides**: the worker sets `nudgeQueued` on the caller's own registry row (persisted
+  before the call returns) and forwards nothing. The caller is the session named by that request's
+  `X-Kubecoder-Session-Name` header; where there is none — a headless session, or `claude` started
+  by hand in a plain pod shell — or where the name is not a tracked session, the call is **refused**
+  as a tool-level error and no row is written or created.
 
 The worker registers this MCP server with Claude in its launch-claude configuration step (the
 `~/.claude.json` merge): an `mcpServers` entry of `type: http` pointing at
@@ -636,7 +646,7 @@ The worker registers this MCP server with Claude in its launch-claude configurat
 `X-Kubecoder-Session-Name: ${KUBECODER_SESSION_NAME:-}` — Claude expands it per request from the
 variable the worker exports into every tmux session's shell, so a tool handler that needs the
 **calling session's** identity reads it off that request's own header. The entry is byte-identical
-for every pod. A freshly launched Claude discovers the tool with no operator action.
+for every pod. A freshly launched Claude discovers both tools with no operator action.
 
 ---
 

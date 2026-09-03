@@ -15,5 +15,14 @@
     },
     "description": "Send a push notification to the user.",
     "name": "notification"
+  },
+  {
+    "argumentSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "description": "Queue a resume nudge for this session. Call it before an action you expect to restart the environment; when the environment next starts, this session is resumed and told to continue.",
+    "name": "queue_resume_nudge"
   }
 ]
