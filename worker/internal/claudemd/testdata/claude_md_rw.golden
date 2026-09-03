@@ -17,10 +17,13 @@ The pod env var **`KUBECODER_ENVIRONMENT_ID`** holds this environment's id
 Kubeconfig files are mounted under `~/.kube`, identically in this container and in every
 tool container:
 
-- `~/.kube/config` — the **default** kubeconfig, used when no `--kubeconfig` flag is passed.
-  It has contexts `dev` and `prd` (current context `prd`), granting **read-only**
-  access on both the `dev` and `prd` clusters **plus** read-write access in the `prd`
-  cluster's `development` namespace.
+- `~/.kube/config` — has contexts `dev` and `prd` (current context `prd`), granting **read-only** access on both the `dev` and `prd` clusters **plus** read-write access in the `prd` cluster's `development` namespace.
+- `~/.kube/config-dev-write` — an **elevated** dev-write kubeconfig (context `dev`).
+- `~/.kube/config-prd-write` — an **elevated** prd-write kubeconfig (context `prd`).
+
+`~/.kube/config` is the **default** kubeconfig, read when no `--kubeconfig` flag is passed.
+Any other file is **not** merged into `KUBECONFIG` and is used only by passing
+`--kubeconfig` explicitly.
 
 ## Commits & notifications
 

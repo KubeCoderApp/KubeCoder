@@ -28,14 +28,23 @@ type Context struct {
 	// The field stays by operator decision — an unused template parameter is not worth the churn.
 	// It is not dead code awaiting a sweep; leave it.
 	CodeTunnelAutoStart bool
-	KubeDevWrite        bool
-	KubePrdWrite        bool
+	// Kubeconfigs are the files the controller projected under ~/.kube for this env, in projection
+	// order. An empty list means the deployment declared none, and the template then omits the whole
+	// kubeconfig paragraph — mechanism sentences included.
+	Kubeconfigs []Kubeconfig
 	// ImageBuilder gates the `kaniko` guidance. Kaniko is in neither the toolchain catalog nor the
 	// services catalog, so `kc catalog` and `kc env describe` say nothing about it and this preamble is
 	// the ONLY place an agent learns the command exists. That it teaches a capability here rather than
 	// through a catalog `instructions` field is a deliberate departure from the D147 split, on the
 	// operator's instruction — not drift to be tidied back.
 	ImageBuilder bool
+}
+
+// Kubeconfig is one projected kubeconfig file. Description is the deployment's own prose about the
+// file and is rendered verbatim: this package describes no cluster of its own (D217).
+type Kubeconfig struct {
+	File        string
+	Description string
 }
 
 var tmpl = template.Must(template.New("CLAUDE.md").Parse(templateSource))

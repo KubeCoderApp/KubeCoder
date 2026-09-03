@@ -18,25 +18,17 @@ network git operations will fail.
 
 The pod env var **`KUBECODER_ENVIRONMENT_ID`** holds this environment's id
 (`{{ .EnvId }}`); read it to introspect which environment you are running in.
-
+{{ if .Kubeconfigs }}
 Kubeconfig files are mounted under `~/.kube`, identically in this container and in every
 tool container:
-
-- `~/.kube/config` — the **default** kubeconfig, used when no `--kubeconfig` flag is passed.
-  It has contexts `dev` and `prd` (current context `prd`), granting **read-only**
-  access on both the `dev` and `prd` clusters **plus** read-write access in the `prd`
-  cluster's `development` namespace.
-{{- if .KubeDevWrite }}
-- `~/.kube/config-dev-write` — an **elevated** dev-write kubeconfig (context `dev`). It is
-  **not** the default and is **not** merged into `KUBECONFIG`; use it only by passing
-  `--kubeconfig` explicitly.
-{{- end }}
-{{- if .KubePrdWrite }}
-- `~/.kube/config-prd-write` — an **elevated** prd-write kubeconfig (context `prd`). It is
-  **not** the default and is **not** merged into `KUBECONFIG`; use it only by passing
-  `--kubeconfig` explicitly.
+{{ range .Kubeconfigs }}
+- `~/.kube/{{ .File }}` — {{ .Description }}
 {{- end }}
 
+`~/.kube/config` is the **default** kubeconfig, read when no `--kubeconfig` flag is passed.
+Any other file is **not** merged into `KUBECONFIG` and is used only by passing
+`--kubeconfig` explicitly.
+{{ end }}
 ## Commits & notifications
 
 **Commit strategy.** Commit early and often. Do not create topic branches unless requested; commit

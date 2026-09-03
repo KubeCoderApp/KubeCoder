@@ -47,6 +47,7 @@ var cases = map[string]func(t *testing.T, data []byte) []byte{
 	"SshdHostIdentity":   roundTrip[SshdHostIdentity],
 	"WorkerPreamble":     roundTrip[WorkerPreamble],
 	"InstructionSection": roundTrip[InstructionSection],
+	"WorkerKubeconfig":   roundTrip[WorkerKubeconfig],
 	"WorkerEnvConfig":    roundTrip[WorkerEnvConfig],
 	"Problem":            roundTrip[Problem],
 

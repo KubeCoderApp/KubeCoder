@@ -26,7 +26,33 @@ func baseCtx() Context {
 		EnvId:       "pvginkel-designassistant-a3efb1",
 		Cwd:         "DesignAssistant",
 		GithubLevel: "rw",
+		Kubeconfigs: homelabKubeconfigs(),
 	}
+}
+
+// homelabKubeconfigs is the entry set the homelab deployment declares (the chart's three
+// `controllerConfig.kubeconfigs` entries), an env holding both write grants. The descriptions are
+// the deployment's prose, rendered verbatim — nothing here is knowledge the worker has.
+func homelabKubeconfigs() []Kubeconfig {
+	return []Kubeconfig{
+		{File: "config", Description: "has contexts `dev` and `prd` (current context `prd`), granting **read-only** access on both the `dev` and `prd` clusters **plus** read-write access in the `prd` cluster's `development` namespace."},
+		{File: "config-dev-write", Description: "an **elevated** dev-write kubeconfig (context `dev`)."},
+		{File: "config-prd-write", Description: "an **elevated** prd-write kubeconfig (context `prd`)."},
+	}
+}
+
+// kubeSection returns the `## Kubernetes access` section of a render, header included.
+func kubeSection(t *testing.T, out string) string {
+	t.Helper()
+	start := strings.Index(out, "## Kubernetes access")
+	if start < 0 {
+		t.Fatalf("Kubernetes access header missing")
+	}
+	section := out[start:]
+	if next := strings.Index(section[1:], "\n## "); next >= 0 {
+		section = section[:next+1]
+	}
+	return section
 }
 
 func TestRendersEnvIdAndCwd(t *testing.T) {
@@ -142,7 +168,7 @@ func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
 }
 
 // matrixCases is the capability matrix the unconditional sections must survive: every GithubLevel,
-// both tunnel modes, both kube write-flags.
+// both tunnel modes, and both sides of the kubeconfig conditional (entries projected / none).
 //
 // The CodeTunnelAutoStart: true case below is load-bearing beyond its own name: it is the ONLY
 // autostart-true context left in the package once the goldens drop that axis, and thus the only
@@ -153,7 +179,7 @@ func matrixCases() []Context {
 		baseCtx(),
 		{EnvId: "e", Cwd: "c", GithubLevel: "none"},
 		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true},
-		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true},
+		{EnvId: "e", Cwd: "c", GithubLevel: "none", Kubeconfigs: homelabKubeconfigs()},
 		{EnvId: "e", Cwd: "c", GithubLevel: "rw", ImageBuilder: true},
 	}
 }
@@ -282,10 +308,12 @@ func TestWaitingOnWork(t *testing.T) {
 	}
 }
 
-// TestGoldenByteEqual asserts the Go render is byte-stable across the GithubLevel axis. The Go worker
-// owns the render; the goldens are regenerated from the template with both kube write-flags false
-// (base kubeconfig only). The write-flag dimension is independent and covered by Contains-style
-// assertions (TestKubeconfigWriteFlags / TestEnvIdEnvVarDocumented) rather than exploding this matrix.
+// TestGoldenByteEqual asserts the Go render is byte-stable across the GithubLevel axis and across
+// both sides of the kubeconfig conditional. The Go worker owns the render; the two GithubLevel
+// goldens carry the homelab's three projected entries, and claude_md_nokube.golden is the
+// zero-entry render — the deployment that declares no kubeconfig at all, which is the controller's
+// own default. It is a case of its own, not a variant of the populated one: it is the only golden
+// in which the mechanism prose must be absent along with the file list.
 //
 // Neither CodeTunnelAutoStart nor the old {instr,noinstr} axis is enumerated here. No template reads
 // CodeTunnelAutoStart (slice 096 cut the tunnel prose), and the "what this environment can do" region
@@ -296,111 +324,109 @@ func TestWaitingOnWork(t *testing.T) {
 // stays gone over an autostart-true context) and TestToolingSection (the ## Tooling pointer renders
 // in every case).
 func TestGoldenByteEqual(t *testing.T) {
-	for _, gh := range []string{"rw", "none"} {
-		ctx := Context{
-			EnvId:       "pvginkel-designassistant-a3efb1",
-			Cwd:         "DesignAssistant",
-			GithubLevel: gh,
-		}
-		name := "claude_md_" + gh + ".golden"
-		got := render(t, ctx)
+	cases := []struct {
+		name string
+		ctx  Context
+	}{
+		{"claude_md_rw.golden", Context{
+			EnvId: "pvginkel-designassistant-a3efb1", Cwd: "DesignAssistant",
+			GithubLevel: "rw", Kubeconfigs: homelabKubeconfigs(),
+		}},
+		{"claude_md_none.golden", Context{
+			EnvId: "pvginkel-designassistant-a3efb1", Cwd: "DesignAssistant",
+			GithubLevel: "none", Kubeconfigs: homelabKubeconfigs(),
+		}},
+		{"claude_md_nokube.golden", Context{
+			EnvId: "pvginkel-designassistant-a3efb1", Cwd: "DesignAssistant",
+			GithubLevel: "rw",
+		}},
+	}
+	for _, tc := range cases {
+		got := render(t, tc.ctx)
 		if *update {
-			if err := os.WriteFile(filepath.Join("testdata", name), []byte(got), 0o644); err != nil {
-				t.Fatalf("write golden %s: %v", name, err)
+			if err := os.WriteFile(filepath.Join("testdata", tc.name), []byte(got), 0o644); err != nil {
+				t.Fatalf("write golden %s: %v", tc.name, err)
 			}
 			continue
 		}
-		want, err := os.ReadFile(filepath.Join("testdata", name))
+		want, err := os.ReadFile(filepath.Join("testdata", tc.name))
 		if err != nil {
-			t.Fatalf("read golden %s: %v", name, err)
+			t.Fatalf("read golden %s: %v", tc.name, err)
 		}
 		if got != string(want) {
-			t.Errorf("%s not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", name, got, string(want))
+			t.Errorf("%s not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", tc.name, got, string(want))
 		}
 	}
 }
 
-// TestKubeconfigBaseAlwaysListed asserts the base kubeconfig is documented unconditionally,
-// regardless of the write present-flags.
-func TestKubeconfigBaseAlwaysListed(t *testing.T) {
-	out := render(t, baseCtx())
-	if !strings.Contains(out, "## Kubernetes access") {
-		t.Errorf("Kubernetes access header missing")
+// TestKubeconfigEntriesRendered pins the shape of the kubeconfig paragraph: one bullet per
+// projected entry, in projection order, each carrying that entry's description verbatim, wrapped by
+// kubectl's mechanism prose. The worker is told which files exist and what they hold (D003) — it
+// neither stats ~/.kube nor knows a file name of its own.
+func TestKubeconfigEntriesRendered(t *testing.T) {
+	entries := homelabKubeconfigs()
+	section := kubeSection(t, render(t, baseCtx()))
+
+	at := -1
+	for _, entry := range entries {
+		bullet := "- `~/.kube/" + entry.File + "` — " + entry.Description
+		i := strings.Index(section, bullet)
+		if i < 0 {
+			t.Fatalf("bullet for %q missing or description not verbatim; section:\n%s", entry.File, section)
+		}
+		if i < at {
+			t.Errorf("entry %q rendered out of projection order", entry.File)
+		}
+		at = i
 	}
-	if !strings.Contains(out, "`~/.kube/config`") {
-		t.Errorf("base kubeconfig path missing")
-	}
-	if !strings.Contains(out, "the **default** kubeconfig") {
-		t.Errorf("base kubeconfig should be documented as the default")
+	for _, want := range []string{
+		"mounted under `~/.kube`, identically in this container and in every\ntool container",
+		"`~/.kube/config` is the **default** kubeconfig, read when no `--kubeconfig` flag is passed.",
+		"is **not** merged into `KUBECONFIG` and is used only by passing\n`--kubeconfig` explicitly.",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("mechanism prose missing %q", want)
+		}
 	}
 }
 
-// TestKubeconfigWriteFlags covers the four write present-flag states: each write entry
-// appears only when its flag is set.
-func TestKubeconfigWriteFlags(t *testing.T) {
-	const (
-		devEntry     = "`~/.kube/config-dev-write`"
-		prdEntry     = "`~/.kube/config-prd-write`"
-		notMerged    = "is **not** merged into `KUBECONFIG`"
-		explicitFlag = "`--kubeconfig` explicitly"
-	)
+// TestKubeconfigNoneOmitsParagraph covers the zero-entry render — a deployment declaring no
+// kubeconfig, which is the controller's own default. The whole paragraph goes, mechanism sentences
+// included: telling an env that `~/.kube/config` is its default kubeconfig would assert a file the
+// deployment never configured (D217). The KUBECODER_ENVIRONMENT_ID sentence is all that is left.
+func TestKubeconfigNoneOmitsParagraph(t *testing.T) {
+	ctx := baseCtx()
+	ctx.Kubeconfigs = nil
+	section := kubeSection(t, render(t, ctx))
 
-	// base only — neither write entry present.
-	base := render(t, baseCtx())
-	if !strings.Contains(base, "`~/.kube/config`") {
-		t.Errorf("base only: base kubeconfig missing")
+	if !strings.Contains(section, "**`KUBECODER_ENVIRONMENT_ID`**") {
+		t.Errorf("env-var sentence missing from an env with no projected kubeconfig")
 	}
-	if strings.Contains(base, devEntry) {
-		t.Errorf("base only: dev-write entry should be absent")
+	for _, banned := range []string{
+		"~/.kube", "--kubeconfig", "KUBECONFIG", "kubeconfig",
+	} {
+		if strings.Contains(section, banned) {
+			t.Errorf("zero-entry section asserts %q; section:\n%s", banned, section)
+		}
 	}
-	if strings.Contains(base, prdEntry) {
-		t.Errorf("base only: prd-write entry should be absent")
-	}
+}
 
-	// dev-write only.
-	devCtx := baseCtx()
-	devCtx.KubeDevWrite = true
-	dev := render(t, devCtx)
-	if !strings.Contains(dev, devEntry) {
-		t.Errorf("dev-write: dev-write entry missing")
-	}
-	if !strings.Contains(dev, "context `dev`") {
-		t.Errorf("dev-write: context dev missing")
-	}
-	if !strings.Contains(dev, notMerged) || !strings.Contains(dev, explicitFlag) {
-		t.Errorf("dev-write: the not-merged / pass-it-explicitly usage rule missing")
-	}
-	if strings.Contains(dev, prdEntry) {
-		t.Errorf("dev-write: prd-write entry should be absent")
-	}
+// TestKubeconfigSectionAssertsNoClusterOfItsOwn is the D217 line this section draws: everything
+// cluster-specific — contexts, namespaces, which file is elevated for what — is the deployment's
+// description, so a render against an entry set that names none of the homelab's clusters carries
+// none of them. The goldens cannot say this: `-update` would bless a hard-coded cluster's return.
+func TestKubeconfigSectionAssertsNoClusterOfItsOwn(t *testing.T) {
+	ctx := baseCtx()
+	ctx.Kubeconfigs = []Kubeconfig{{File: "alpha", Description: "the only file."}}
+	section := kubeSection(t, render(t, ctx))
 
-	// prd-write only.
-	prdCtx := baseCtx()
-	prdCtx.KubePrdWrite = true
-	prd := render(t, prdCtx)
-	if !strings.Contains(prd, prdEntry) {
-		t.Errorf("prd-write: prd-write entry missing")
-	}
-	if !strings.Contains(prd, "context `prd`") {
-		t.Errorf("prd-write: context prd missing")
-	}
-	if !strings.Contains(prd, notMerged) || !strings.Contains(prd, explicitFlag) {
-		t.Errorf("prd-write: the not-merged / pass-it-explicitly usage rule missing")
-	}
-	if strings.Contains(prd, devEntry) {
-		t.Errorf("prd-write: dev-write entry should be absent")
-	}
-
-	// both write flags set.
-	bothCtx := baseCtx()
-	bothCtx.KubeDevWrite = true
-	bothCtx.KubePrdWrite = true
-	both := render(t, bothCtx)
-	if !strings.Contains(both, devEntry) {
-		t.Errorf("both: dev-write entry missing")
-	}
-	if !strings.Contains(both, prdEntry) {
-		t.Errorf("both: prd-write entry missing")
+	for _, banned := range []string{
+		"`dev`", "`prd`", "development", "elevated", "read-only",
+		"config-dev-write", "config-prd-write", "cluster",
+	} {
+		if strings.Contains(section, banned) {
+			t.Errorf("template asserts %q of its own; section:\n%s", banned, section)
+		}
 	}
 }
 

@@ -122,13 +122,16 @@ exit 0
 
 func claudeMdContext(cfg *config.Config) claudemd.Context {
 	autoStart := cfg.Env.CodeTunnel != nil && cfg.Env.CodeTunnel.AutoStart
+	kubeconfigs := make([]claudemd.Kubeconfig, len(cfg.Env.Kubeconfigs))
+	for i, entry := range cfg.Env.Kubeconfigs {
+		kubeconfigs[i] = claudemd.Kubeconfig{File: entry.File, Description: entry.Description}
+	}
 	return claudemd.Context{
 		EnvId:               cfg.Env.EnvId,
 		Cwd:                 cfg.Env.Cwd,
 		GithubLevel:         string(cfg.Env.Github.Level),
 		CodeTunnelAutoStart: autoStart,
-		KubeDevWrite:        cfg.Env.KubeDevWrite,
-		KubePrdWrite:        cfg.Env.KubePrdWrite,
+		Kubeconfigs:         kubeconfigs,
 		ImageBuilder:        cfg.Env.ImageBuilder,
 	}
 }
