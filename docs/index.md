@@ -76,7 +76,8 @@ Code and product conventions:
 - [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: the four uv workspace
   members, what sits outside it (the Go worker, the two VS Code extensions, the manual, `tools/`),
   the root-only lint/test config — `ruff format` owning layout, gated beside `ruff check` (D240) —
-  and the seven images CI builds, two of which bake a subproject's packaged VSIX.
+  and the eight images CI builds: seven deployables, two of which bake a subproject's packaged VSIX,
+  plus the `claude` shim that is not one.
 - [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes with
   no external consumers: no compat shims, no API versioning, no tombstones; what the external
   surfaces cost instead.
@@ -87,10 +88,11 @@ Code and product conventions:
   that is a surface-① client credential, and who declares a key deciding how it fails (D176).
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars carry the
   single `KUBECODER_` prefix (D106); the seven exempt upstream names, why catalog secrets are not
-  among them, and the three points that refuse a reserved name.
+  among them, the three points that refuse a reserved name, and what sits outside the rule rather
+  than exempt from it.
 - [conventions/real-implementation-testing.md](conventions/real-implementation-testing.md) — fake only
-  what we don't control: real tmux, real git, real services, with scripted setup/teardown, and the
-  availability rule that follows.
+  what we don't control: real tmux, real git, real services, with scripted setup/teardown, the
+  availability rule that follows, and the `claude` shim as the external-binary case of it.
 - [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
   (`manual/`, MkDocs at `/help/`, D158): why it restates freely, the `--strict` build gate, and the
   rule binding a user-visible change to its manual page.

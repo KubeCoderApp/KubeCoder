@@ -37,6 +37,11 @@ The one image the agent itself runs in. Each requirement is unconditional unless
 — `subPath` is silently ignored on this cluster ([cluster-quirks.md](cluster-quirks.md)), so
 narrowing is not available.
 
-The two ship images are **KubeCoder's own**, not operator configuration: the worker image is
-`scratch` plus a static Go binary (`worker/Dockerfile:73`), and the vsix image holds
-`extension.vsix` alone.
+The two ship images an env pod mounts are **KubeCoder's own**, not operator configuration: the
+worker image is `scratch` plus a static Go binary (`worker/Dockerfile:73`), and the vsix image holds
+`extension.vsix` alone. This repo builds a third that no environment mounts by default — a `scratch`
+image whose root satisfies the `images.localHome` row above with a stand-in `claude`, built for CI
+environments rather than for an operator's
+([worker/docs/claude-shim/image.md](../../worker/docs/claude-shim/image.md)). That row stays a
+requirement either way: what a `localHome` image contains is still outside what KubeCoder may assert
+(D217).

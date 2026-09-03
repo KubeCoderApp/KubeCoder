@@ -175,14 +175,41 @@ the root [`docs/`](../../docs/index.md).
   machine, the rendered config and its one `SetEnv` line, the render→spawn→restart supervisor, the
   pushed host identity applied over SIGHUP, and the Remote-SSH deep link.
 
+## The `claude` shim (`claude-shim/`)
+
+- [claude-shim/contract.md](claude-shim/contract.md) — how the worker invokes the stand-in: one run
+  as an injected `Options` value with the one-way import rule, the strict argv vocabulary that is
+  exactly the two tables the worker emits and what exits 2, the exit-status table, and why only an
+  interactive run catches signals.
+- [claude-shim/modes.md](claude-shim/modes.md) — what each mode then does: the headless turn loop
+  ended by EOF and its two-prefix scripting table, the interactive start order and its never-`busy`
+  status file, and the command-hook discovery both modes share.
+- [claude-shim/goldens.md](claude-shim/goldens.md) — the ten captures of the real binary, the
+  dev-container-only `capture.sh` that takes them and the `provenance.json` that records what
+  produced them, the textual per-group scrub and its synthetic values, and what the captures turned
+  out to hold.
+- [claude-shim/templating.md](claude-shim/templating.md) — how a capture becomes one run's output:
+  what is rewritten (session id, every identifier, the capture root, the unscripted answer) and what
+  is replayed exactly as captured.
+- [claude-shim/introspection-log.md](claude-shim/introspection-log.md) — the `CLAUDE_SHIM_LOG` JSONL
+  channel: no-op when unset, one line per write so shared logs interleave rather than tear, the seven
+  fixed fields and the five events, and the `start`+`exit` pair a rejected argv still leaves.
+- [claude-shim/in-the-suite.md](claude-shim/in-the-suite.md) — the five bindings the worker's own
+  suite runs the shim through (the shared in-process turn script, the binary end-to-end, the spawner
+  contract, the two reader-agreement tests, the interactive launch under real tmux) and the accepted
+  risk a reimplementation carries.
+- [claude-shim/image.md](claude-shim/image.md) — the one-file `scratch` image whose root *is* a home
+  directory's `.local`, so the binary lands where `images.localHome` must provide `claude`: the two
+  build stages, the repo-root context, and why it needs no `ENTRYPOINT`.
+
 ## Process docs
 
-- [code-style.md](code-style.md) — package layout and the dependency directions worth protecting,
-  the map-merge carve-out, the single error path, and the mode-decided logging rule.
+- [code-style.md](code-style.md) — the module's two `package main`s, the dependency directions worth
+  protecting, the map-merge carve-out, the single error path, and the mode-decided logging rule.
 - [testing.md](testing.md) — which binaries the suite drives for real (tmux through the `tmuxtest`
-  throwaway-server harness, git, the cexec transport and its pty) and what stays faked above them, the
-  `internaltest` factories, `httptest` for the API, the three golden families, and what "covered"
-  means.
+  throwaway-server harness, the `claude` shim, git, the cexec transport and its pty) and what stays
+  faked above them, the `internaltest` factories, `httptest` for the API, the three `-update` golden
+  families and the shim's captures beside them, and what "covered" means.
 
 ## Maintaining this index
 

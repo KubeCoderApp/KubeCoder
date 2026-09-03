@@ -56,12 +56,14 @@ Mirrors the [`../DockerImages`](../DockerImages) layout — one directory per
 deployable. The Python side is a single **uv** workspace; the worker is a standalone
 Go module and each extension its own Node project. All seven component images build
 **here**, from this repo's own `Jenkinsfile` (controller, worker, vscode-extension,
-bot, mcp-server, manual, controller ingress) — the desktop extension adds no eighth,
-riding into the manual image, which publishes it; the environment-side images — the dev
-container and the toolchain sidecars — are the ones in
-[`../DockerImages`](../DockerImages). The chart that deploys the components
-(`kubecoder`) lives in [`../HelmCharts`](../HelmCharts); the node they run on is
-provisioned in [`../Ansible`](../Ansible).
+bot, mcp-server, manual, controller ingress) — the desktop extension gets none of its
+own, riding into the manual image, which publishes it. An eighth image beside them is
+no component at all: the stand-in `claude` the worker's suite drives, built for CI
+environments to mount. The environment-side images — the dev container and the
+toolchain sidecars — are the ones in [`../DockerImages`](../DockerImages). The chart
+that deploys the components (`kubecoder`) lives in
+[`../HelmCharts`](../HelmCharts); the node they run on is provisioned in
+[`../Ansible`](../Ansible).
 
 The node is taint-dedicated, so **every controller and env pod must opt in** — the
 contract each one honours (the `homelab.local/performance=high` toleration and the

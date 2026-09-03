@@ -14,8 +14,8 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | Jenkins (`jenkins.webathome.org`) — `KubeCoder/Build-Main`, `KubeCoder/Deploy-PRD`, `IaC/HelmCharts`, `DockerImages`, `AaC/*` | Pluggable, seam: aspirational — homelab-bound | `Jenkinsfile`, `Jenkinsfile.deploy-prd` |
 | `JenkinsPipelineUtils` — a shared Groovy library defined outside every repo, so the pipeline is not readable from any checkout | Required by the Jenkins path — homelab-bound | `Jenkinsfile:1` |
 | Agent pod templates `jenkins-agent kaniko`, plus the `k8s` and `modern-app-dev` container templates the library supplies | Required by the Jenkins path — homelab-bound | `Jenkinsfile:3-5` |
-| `registry:5000/kube-coder-go-toolchain:latest` — the image the Go stage runs, the one the local `go` sidecar runs; it must carry tmux and a C compiler, and a `DockerImages` build of it reaches CI ungated | Required by the Jenkins path — built in `/work/DockerImages` | `Jenkinsfile:19` |
-| kaniko — all seven image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile:218,227,239,248,257,272,287` |
+| `registry:5000/kube-coder-go-toolchain:latest` — the image the Go stage runs, the one the local `go` sidecar runs; it must carry tmux, `jq`, `curl` and a C compiler, and a `DockerImages` build of it reaches CI ungated | Required by the Jenkins path — built in `/work/DockerImages` | `Jenkinsfile:19` |
+| kaniko — all eight image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile:218,227,239,252,261,270,285,300` |
 | `crane` on the promotion agent — `Deploy-PRD` retags dev digests and rebuilds nothing | Required by the promotion path | `Jenkinsfile.deploy-prd:35` |
 | A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
 | The HelmCharts deploy CLI — `poetry run deploy`: Terraform → `helm upgrade --install` → Terraform | Required by the chart-side path — homelab-bound | `/work/HelmCharts/tools/deploy/` |

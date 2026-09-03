@@ -5,9 +5,11 @@ module. The rules below describe what the existing code does, so new code matche
 
 ## Package layout
 
-`cmd/worker/main.go` is the only `package main`; everything else lives under `internal/`, so nothing is
-importable outside the module. One concern per package, and the dependency directions are the part
-worth protecting:
+The module has two `package main`s — `cmd/worker/main.go`, the one image file's six modes
+([binary-modes.md](binary-modes.md)), and `cmd/claude-shim/main.go`, the `claude` stand-in
+([claude-shim/contract.md](claude-shim/contract.md)) — and everything else lives under `internal/`, so
+nothing is importable outside the module. One concern per package, and the dependency directions are
+the part worth protecting:
 
 - **`server → runtime`**, never the reverse, so a future non-HTTP surface can sit beside `server`.
 - **`session` never imports `setup`** — the manager drives launches through an injected interface, so
@@ -15,6 +17,9 @@ worth protecting:
 - **`headless → session`**, because the engine allocates names through the shared authority.
 - The cross-kind **`drive` coordinator sits above both**, which is why the drive interface itself lives
   in `runtime`: putting it in `drive` would close a cycle.
+- **`claudeshim` imports nothing of the worker's own packages**, and only `_test.go` files import it.
+  It stands in for a binary the worker spawns, so a shared type between what it writes and what the
+  worker reads would make the agreement true by construction instead of asserted.
 
 **Never edit anything under `internal/contracts/`** — it is generated and drift-gated in CI.
 

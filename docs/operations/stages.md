@@ -69,8 +69,9 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
   samba image, and the controller pod's `kube-coder-tunnel-reclaim` sidecar. None of them is
   stage-split: both stages name the same floating tag, and the DockerImages job builds `:latest`
   (or a matrix tag) and then triggers the same target-state deploy. **A DockerImages build reaches
-  dev and prd at once, with no promotion gate** — the dev→prd staging split covers only the seven
-  images `KubeCoder/Build-Main` produces.
+  dev and prd at once, with no promotion gate** — the dev→prd staging split covers only the chart's
+  seven of the eight images `KubeCoder/Build-Main` produces
+  ([deploy-operations.md](deploy-operations.md)).
 - **The samba credential**, `shared/samba/users#pvginkel` — stage-independent, with no dev twin.
 - **The step-ca provisioner.** One JWK provisioner, `kubecoder-jwk`, serves both stages, so its
   password is one secret behind two stage-pathed leaves

@@ -6,7 +6,8 @@ the `kc` CLI), the **bot** (Telegram adapter), the **mcp-server** (north-facing 
 bot's twin), the shared **`kubecoder-contracts`** package, and two VS Code extensions — the in-pod
 **vscode-extension** (session restore) and the UI-side **vscode-desktop** (the fleet's desktop
 control surface). The chart that deploys it is in `/work/HelmCharts`; the seven component images build here,
-from this repo's own `Jenkinsfile`, while the dev container and toolchain sidecar images live in
+from this repo's own `Jenkinsfile` — which also builds an eighth that is no component, the stand-in
+`claude` the worker's suite drives — while the dev container and toolchain sidecar images live in
 `/work/DockerImages`; the node it runs on is provisioned in `/work/Ansible` — a phase that lands in
 one of those follows [`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md).
 The MVP is done; the repo runs in maintenance mode.

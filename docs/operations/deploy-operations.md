@@ -40,13 +40,13 @@ rather than of whatever was last applied by hand.
 ## Path 1 — push to `main` rolls dev
 
 `Jenkinsfile` (job `KubeCoder/Build-Main`) validates, runs its drift gates
-([ci-gates.md](ci-gates.md)), builds seven images — `kubecoder-controller`, `-worker`, `-vsix`,
-`-bot`, `-mcp`, `-manual`, `-ingress` — each tagged `dev-{build}` **and** `dev-latest`, then calls
-`cicd.helmDeploy()` to trigger the HelmCharts target-state pipeline (`IaC/HelmCharts`). That
-pipeline resolves `dev-latest` to a digest and rolls `kubecoder@dev`.
+([ci-gates.md](ci-gates.md)), builds eight images — `kubecoder-controller`, `-worker`, `-vsix`,
+`-claude-shim`, `-bot`, `-mcp`, `-manual`, `-ingress` — each tagged `dev-{build}` **and**
+`dev-latest`, then calls `cicd.helmDeploy()` to trigger the HelmCharts target-state pipeline
+(`IaC/HelmCharts`). That pipeline resolves `dev-latest` to a digest and rolls `kubecoder@dev`.
 
 `gh` is not installed, so push with a one-shot inline credential helper over `$GH_TOKEN` — the
-token the environment's `capabilities.github: rw` projects, and one of the eight names exempt from
+token the environment's `capabilities.github: rw` projects, and one of the seven names exempt from
 the `KUBECODER_` prefix rule ([env-var-naming.md](../conventions/env-var-naming.md)):
 
 ```bash
@@ -69,9 +69,12 @@ stays at `tools/ai_workflow/track_build.py`.
 
 `Jenkinsfile.deploy-prd` (job `KubeCoder/Deploy-PRD`) takes one `source_build` parameter — a
 `Build-Main` build number, empty meaning its last successful build. It **rebuilds nothing**:
-`crane --insecure tag` retags each of the seven images `dev-{source}` → `prd-{build}` *and*
-`prd-latest`, then calls `cicd.helmDeploy()` to reconcile `kubecoder@prd` against the new
-`prd-latest` digests. prd therefore runs the exact bits validated on dev.
+`crane --insecure tag` retags each of the seven images the chart deploys `dev-{source}` →
+`prd-{build}` *and* `prd-latest`, then calls `cicd.helmDeploy()` to reconcile `kubecoder@prd`
+against the new `prd-latest` digests. prd therefore runs the exact bits validated on dev. The eighth
+image `Build-Main` produces, `kubecoder-claude-shim`, has no promotion stage at all: nothing the
+chart deploys mounts it, so it lives on `dev-*` tags alone
+([uv-workspace.md](../conventions/uv-workspace.md)).
 
 **Rollback is a re-promotion**, not a chart revert: re-run `Deploy-PRD` against the earlier
 `source_build`. All seven tags move together, including the worker, so the controller and the worker

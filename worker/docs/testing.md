@@ -1,6 +1,6 @@
 # Testing
 
-A feature without a test is incomplete. The module carries roughly 1.7 lines of test to every line of
+A feature without a test is incomplete. The module carries roughly 1.9 lines of test to every line of
 production code, all in plain stdlib `testing` — there is no assertion library.
 
 ## Layout and running
@@ -80,16 +80,16 @@ real thing, one throwaway instance per test:
   operator's own session with it. Isolation is environmental (`TMUX` and `TMUX_PANE` removed, a
   per-test `TMUX_TMPDIR`), not a socket flag: every production call is socket-less, so a server
   started under `-L` would not be the one the code under test talks to. `tmuxtest.New` proves that
-  redirection before a test runs anything destructive. The launched `claude` is a stub on the
-  session's PATH — the real one is baked into the dev image alone — which also holds the session up
-  for the tmux-side assertions.
+  redirection before a test runs anything destructive. The launched `claude` is the shim below,
+  reached through the launch home's `~/.profile`; blocking on the pane's stdin as the real binary
+  does, it also holds the session up for the tmux-side assertions.
 
   `New` hands the test back a socket with **no server behind it**: the probe that proves the
   redirection starts one, and `New` kills it and confirms it gone rather than trusting tmux's
   exit-empty timing. Two things rest on that. A pane's environment comes from the *server's* global
   environment, captured from the client that started it, so a probe server still up when the launch
   tests run would strip the launcher's `HOME` override from the pane — silently, as a launch that
-  never reaches its stub. And a `new-session` then has no closing server to connect into — the
+  never reaches its shim. And a `new-session` then has no closing server to connect into — the
   window CI's `server exited unexpectedly` failures were diagnosed to, removed rather than raced.
 
   Every tmux command the helper issues is re-run while tmux answers `server exited unexpectedly` or
@@ -97,6 +97,14 @@ real thing, one throwaway instance per test:
   reported. A settled answer comes back on the first try — `no server running` above all, which
   several tests assert on. Both guards are covered by the helper's own tests, because a suite they
   have quietly stopped protecting still passes on a quiet machine and only reds on CI, weeks later.
+- **`claude`** — the exception in both directions. It is not a component we control, so faking it is
+  allowed; what stands in for it is nonetheless a real process built from this module, the shim under
+  `cmd/claude-shim`, whose emitted stream, transcript, status and hook bodies are templated from
+  captures of the real binary. The
+  headless engine spawns it through the real `osSpawn` and the launch chain above reaches it under
+  real tmux, so both modes the worker drives run against a process on every `go test ./...`. Its
+  contract is [claude-shim/contract.md](claude-shim/contract.md); the bindings, and the accepted risk
+  a reimplementation carries, are [claude-shim/in-the-suite.md](claude-shim/in-the-suite.md).
 - **git** — the github-auth step's read-before-write config handling runs against a scratch home in
   `t.TempDir()`. Git's global scope is two files and `$XDG_CONFIG_HOME`/`$GIT_CONFIG_GLOBAL` outrank
   `HOME`, so the fixture neutralises those too and asserts every key it reads came from the scratch
@@ -136,12 +144,15 @@ What stays faked is what sits *above* those binaries, or outside the pod:
   state transitions, the restart backoff and the SIGHUP a host-identity push sends are driven
   without OpenSSH. The rendered `sshd_config` and `authorized_keys` are asserted as real files under
   a `t.TempDir()` the config's `SshdDir` points at.
-- **the headless turn's `claude`** — the engine drives a fake process through its spawn seam, and
-  that fake **honours the turn context exactly as the real spawn does**: it installs the
+- **the headless engine's spawn seam**, for the interleavings a real process cannot be asked for — a
+  cancel landing inside the spawn, an orphaned turn, a torn line. Those tests drive a fake process,
+  and that fake **honours the turn context exactly as the real spawn does**: it installs the
   cancel-kills-the-process watcher before the process is published, so a cancel landing at any point
   — including while the engine is still inside spawn — kills it and closes its line stream. A fake
   that dropped the context would prove only that the engine works when the interrupt happens to land
   late, and the losing interleave is pinned by a test that parks the spawn and interrupts inside it.
+  The fake's fidelity is not taken on trust: one scenario set runs against it and against the real
+  spawn alike ([claude-shim/in-the-suite.md](claude-shim/in-the-suite.md)).
 - **the TUI** — the picker is driven through `teatest/v2`, which runs the real Bubble Tea event
   loop headlessly, so even the escape pairs the program emits — the alternate-screen enter/leave and
   the mouse-reporting enable/reset — are assertable without a terminal.
@@ -159,6 +170,11 @@ Three golden families, all refreshed with `-update` and **never** hand-edited:
 
 The contracts fixtures under `internal/contracts/testdata` are goldens in effect, produced by the
 Python emitter and checked by a byte-equal round-trip.
+
+The `claude` shim's captures are a different kind and are not in that count: they come off a real
+`claude` through `internal/claudeshim/goldens/capture.sh`, which needs a dev container and so is
+never a gate step, and no `-update` flag refreshes them
+([claude-shim/goldens.md](claude-shim/goldens.md)).
 
 ## A fixture must carry the real thing, not a prop for it
 
@@ -206,10 +222,13 @@ against a real tmux server included.
 
 The boundary is what no test home supplies: the real `claude` and `code` binaries are baked into the
 dev image alone, and `code tunnel`'s stdout comes from Microsoft's relay. Behaviour that depends on
-them — the resume/survival dance around a Claude that really launches, live tunnel parsing — still
-needs the operator's live-cluster validation and must not be claimed as sandbox-verified. The **tmux**
-half of that launch path is no longer in the set: the chain, the targeting and the attach query are
-proved here against a real server.
+them — that a real Claude accepts the argv the worker composes, writes the artefacts the worker reads
+and honours `--resume`; live tunnel parsing — still needs the operator's live-cluster validation and
+must not be claimed as sandbox-verified. Two halves of the launch path have left the set: **tmux**,
+whose chain, targeting and attach query are proved here against a real server, and the launched
+process itself, which is the shim running under that same real tmux. The shim is a reimplementation,
+so it narrows the boundary rather than emptying it
+([claude-shim/in-the-suite.md](claude-shim/in-the-suite.md)).
 
 The reaper's ancestry fence is in the set for the same reason: there is no VS Code `ptyHost` in the
 sandbox, so **no test reads a real `/proc`** — the scan is pointed at a fixture tree per test, which

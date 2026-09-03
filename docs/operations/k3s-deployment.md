@@ -63,10 +63,10 @@ makes controller and env pods see one coherent filesystem.
 Any registry the node can pull from and CI can push to: in-cluster `registry:2`, one on the VM, or an
 external one. For plain HTTP, declare it in `/etc/rancher/k3s/registries.yaml` with an `http://`
 endpoint and restart k3s — k3s's embedded distributed mirror is **read-only** and no substitute. Push
-the seven component images this repo's `Jenkinsfile` builds (controller, worker, vsix, bot, mcp,
-manual, ingress) plus your own **dev container**, **toolchain** and **localHome** images; what
-KubeCoder requires *of* those images — never what they contain (D217) — is
-[image-requirements.md](../platform/image-requirements.md).
+the seven component images the chart needs — controller, worker, vsix, bot, mcp, manual, ingress,
+all built by this repo's `Jenkinsfile` — plus your own **dev container**, **toolchain** and
+**localHome** images; what KubeCoder requires *of* those images — never what they contain (D217) —
+is [image-requirements.md](../platform/image-requirements.md).
 
 > **Gap 2** — four component Dockerfiles are `FROM registry:5000/python` and the controller's copies a
 > homelab root CA, so they build only inside the operator's network. **Gap 9** — the dev container's

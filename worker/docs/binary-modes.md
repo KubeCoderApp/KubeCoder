@@ -45,6 +45,10 @@ the in-pod agent type `kc session` / `kc project test` / `kc cexec`, and `cexec 
 to remember. The CLI is named `kc` rather than `worker` so the user-facing surface reads as a tool of
 its own, with the daemons kept off it entirely.
 
+The module builds one other `package main` — the `claude` shim, `cmd/claude-shim`, a separate binary
+in a separate image ([claude-shim/image.md](claude-shim/image.md)). It reads nothing off its own
+argv[0] and is no seventh mode of this one.
+
 That the builder's client and daemon are one binary from one mounted image is load-bearing beyond
 convenience: a pod can never hold two versions of the protocol between them, so there is nothing to
 version-negotiate across the build socket ([exec-socket.md](exec-socket.md)).

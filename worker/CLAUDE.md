@@ -14,6 +14,9 @@ the sibling-container exec client (`cexec`), and the image-builder client (`kani
 - Work scoped to `worker/`; commit to the single shared repository.
 - **Never hand-edit anything under `internal/contracts/`** — it is generated from
   `packages/kubecoder-contracts` and drift-gated in CI.
+- A **second `package main`** lives under `cmd/claude-shim`: the `claude` stand-in the suite runs in
+  place of the real binary, and the binary the shim image ships. It imports nothing of the worker's
+  own packages, and only `_test.go` files import it ([`docs/claude-shim/contract.md`](docs/claude-shim/contract.md)).
 
 ## Invariants to respect
 
@@ -45,6 +48,8 @@ doc (and, for a decision, the thin `DNNN` index) reflects it.
 Every feature ships with tests — a feature without a test is incomplete. Tests live beside the code as
 `*_test.go`; surface-③ tests drive the built handler through `net/http/httptest`; fakes and the shared
 factory live in `internal/internaltest`; the whole module runs under `-race`, in CI and locally alike.
+The `claude` both the launcher and the headless engine spawn is the shim, built by the suite itself
+([`docs/claude-shim/in-the-suite.md`](docs/claude-shim/in-the-suite.md)).
 Patterns and the real-implementation policy: [`docs/testing.md`](docs/testing.md).
 
 ## Verification commands

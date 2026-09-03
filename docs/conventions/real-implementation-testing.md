@@ -37,6 +37,14 @@ suites show the intended shape: the bot stubs `telegram.request.BaseRequest` and
 python-telegram-bot pipeline above it; the MCP adapter stubs only `httpx`'s transport and runs the
 real `ControllerClient` under the real MCP protocol.
 
+Anthropic's `claude` is the same seam one step out. The worker **spawns** that client rather than
+calling an API, so what stands in for it is a binary rather than a transport stub:
+`worker/cmd/claude-shim`, whose emitted stream, transcript, status and hook bodies are templated
+from goldens captured off a real Claude Code by a committed, re-runnable capture script
+([worker/docs/claude-shim/contract.md](../../worker/docs/claude-shim/contract.md),
+[goldens.md](../../worker/docs/claude-shim/goldens.md)). `claude` is not a component we control, so
+the shim widens no fake of one.
+
 ## The availability rule — make it available, don't work around it
 
 A change that cannot be tested against the real controlled component is **not implementable as
@@ -80,10 +88,18 @@ tracked:
 - **worker** ([testing.md](../../worker/docs/testing.md)) — the seams that spawn tmux and git drive
   the real binaries, in both of the suite's homes, which are one image: CI's Go stage runs the
   container the local `go` toolchain sidecar runs, and it must carry both. A missing tmux fails the
-  suite rather than skipping it — the real-git tests skip themselves. What is still faked sits above
-  them: the launcher's own resume/survival interface, the advisory steps' subprocess runner, and the
-  `code` CLI behind the tunnel. For those the interim floor holds — a change that composes or parses
-  one of their CLIs must probe the real binary ad hoc and shape its fixtures from captured output.
+  suite rather than skipping it — the real-git tests skip themselves. The `claude` the launcher and
+  the headless engine spawn is the shim above, which the module builds from its own source and puts
+  on the test process's `PATH`, so that stage's container gains no third binary requirement and no
+  test skips itself for a missing `claude`
+  ([in-the-suite.md](../../worker/docs/claude-shim/in-the-suite.md)). That the shim is a
+  reimplementation is an **accepted risk**: a Claude Code release that moves a shape it encodes
+  leaves the suite green, which the operator ruled accepted but undesirable, bounded by the captured
+  goldens and by `kubecoder@dev` continuing to roll the real binary on every push (D243). What is
+  still faked sits above these: the advisory steps' subprocess runner and the `code` CLI behind the
+  tunnel. For those the interim floor holds — a change that composes or
+  parses one of their CLIs must probe the real binary ad hoc and shape its fixtures from captured
+  output.
 - **bot** ([testing.md](../../bot/docs/testing.md)) — `FakeController` fakes a component we own, and
   stays: this exception is settled, not a migration waiting for a slot. Two things bound what it can
   cost. The fake is built from the same `kubecoder-contracts` models the real controller returns and

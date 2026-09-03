@@ -208,5 +208,9 @@ turn increment + buffered result); the response stream (unconditional logs → t
 reconnect, buffered-result replay, bounded `incomplete`, ctx cancel, offsets == on-disk byte
 positions); head/tail reads; the reaper (injected clock — request resets, ≥1h reaps, busy skipped);
 the boot sweep (orphans deleted, the sibling registry untouched); and cross-kind name coexistence. The
-process supervisor is exercised against a real controlled binary (`sh`) for spawn/stdin/stdout/kill;
-the real `claude` end-to-end path is a live-cluster validation-boundary concern (LV).
+process supervisor is exercised against a real controlled binary (`sh`) for spawn/stdin/stdout/kill.
+
+The end-to-end path is in the ordinary `go test ./...`: the engine spawns the `claude` shim through
+the real `osSpawn`, and the fake behind that seam is held to the same scenario set the real spawn is
+([../claude-shim/in-the-suite.md](../claude-shim/in-the-suite.md)). What stays a live-cluster
+validation-boundary concern is the real binary's own behaviour, the shim being a reimplementation.

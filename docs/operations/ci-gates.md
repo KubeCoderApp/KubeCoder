@@ -1,6 +1,6 @@
 # CI gates — what `Build-Main` checks before it builds an image
 
-`Jenkinsfile` runs six gates ahead of the seven kaniko image builds, then triggers the deploy. Every
+`Jenkinsfile` runs six gates ahead of the eight kaniko image builds, then triggers the deploy. Every
 one of them fails the build *before* anything is tagged or rolled, so a red `KubeCoder/Build-Main`
 never leaves a half-published image behind. Two more checks ride inside the image builds themselves.
 The pipeline around them is [deploy-operations.md](deploy-operations.md).
@@ -126,6 +126,17 @@ build instead of going green having skipped exactly that coverage
 ([real-implementation-testing.md](../conventions/real-implementation-testing.md)). The stage installs
 nothing — the requirement rides on the container, which must carry tmux, and a C compiler for the
 cgo that `-race` builds against.
+
+The `claude` the worker's launcher and headless engine spawn asks nothing of the container: the suite
+**builds** its own from `cmd/claude-shim`, lazily, behind each consuming package's `TestMain`, and
+puts it on the test process's `PATH` — so nothing has to be installed for it and no test skips itself
+for a missing `claude`
+([worker/docs/claude-shim/in-the-suite.md](../../worker/docs/claude-shim/in-the-suite.md)).
+
+What that shim then runs does add to the container, and on the same terms as tmux: the launch tests
+plant the worker's **own** SessionStart hook script and the shim executes it, so `jq` and `curl` —
+the two binaries that script pipes a report through — are test dependencies of this stage too, with
+no skip guard behind them.
 
 **The `golang` container runs the image the local `go` toolchain sidecar runs**, named in this repo's
 `Jenkinsfile` as `registry:5000/kube-coder-go-toolchain:latest` and pulled `alwaysPullImage: true`.

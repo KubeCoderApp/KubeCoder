@@ -57,7 +57,7 @@ tools:
   # is only usable with it declared.
   - use: iac
 
-# The seven images CI builds. There is no Docker daemon in the pod, and no local
+# The eight images CI builds. There is no Docker daemon in the pod, and no local
 # docker-build chain in this repo to replace — this opt-in gives the environment a
 # builder sidecar and the `kaniko` client, so a Dockerfile can be built and proven
 # from inside the environment rather than only in CI.

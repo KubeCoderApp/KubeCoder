@@ -84,8 +84,9 @@ read as the key they stand in for.
 
 ## One image per deployable
 
-CI builds **seven images** with kaniko, one stage each (D053). Five have a workspace member, the Go
-module or the in-pod extension subproject behind them:
+CI builds **eight images** with kaniko, one stage each. Seven are deployables, one per app as D053
+has it, and five of those have a workspace member, the Go module or the in-pod extension subproject
+behind them:
 
 | Image | Dockerfile | Ships as |
 | --- | --- | --- |
@@ -128,3 +129,13 @@ build's artifact rather than failing.
 
 Building an image does not by itself roll a release; the deploy paths and their hazards are
 [deploy-operations.md](../operations/deploy-operations.md).
+
+## The eighth image is not a deployable
+
+`kubecoder-claude-shim` (`worker/Dockerfile.claude-shim`) is built alongside the seven and ships
+nothing the product runs (D244). It is a `FROM scratch` ImageVolume built out of the **same** Go
+module as `kubecoder-worker` — a second `package main` in it — carrying the stand-in
+`claude` the worker's own suite drives, laid out so the image root is a home directory's `.local`
+([worker/docs/claude-shim/image.md](../../worker/docs/claude-shim/image.md)). No chart deploys it,
+so `KubeCoder/Deploy-PRD` does not promote it: a build publishes eight `dev-*` tags and a promotion
+moves seven `prd-*` ones ([deploy-operations.md](../operations/deploy-operations.md)).
