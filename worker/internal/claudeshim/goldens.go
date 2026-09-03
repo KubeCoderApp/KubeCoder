@@ -15,8 +15,10 @@ import (
 // shapes. capture.sh and provenance.json are the record, not inputs, and are not embedded.
 //
 //go:embed goldens/headless_success.jsonl goldens/headless_error.jsonl goldens/headless_task.jsonl
-//go:embed goldens/transcript_headless.jsonl
+//go:embed goldens/transcript_headless.jsonl goldens/transcript_interactive.jsonl
+//go:embed goldens/status_interactive.json
 //go:embed goldens/hook_session_start_startup.json goldens/hook_session_start_resume.json
+//go:embed goldens/hook_user_prompt_submit.json goldens/hook_stop.json
 var goldenFS embed.FS
 
 // The captures, by file name. They are exported with Golden below because the reader packages'
@@ -27,8 +29,12 @@ const (
 	GoldenHeadlessError           = "headless_error.jsonl"
 	GoldenHeadlessTask            = "headless_task.jsonl"
 	GoldenTranscriptHeadless      = "transcript_headless.jsonl"
+	GoldenTranscriptInteractive   = "transcript_interactive.jsonl"
+	GoldenStatusInteractive       = "status_interactive.json"
 	GoldenHookSessionStartStartup = "hook_session_start_startup.json"
 	GoldenHookSessionStartResume  = "hook_session_start_resume.json"
+	GoldenHookUserPromptSubmit    = "hook_user_prompt_submit.json"
+	GoldenHookStop                = "hook_stop.json"
 )
 
 // Golden returns one capture's bytes, by file name.

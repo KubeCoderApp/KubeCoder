@@ -104,3 +104,66 @@ func (s *shim) transcriptTurn(prompt, answer string, now time.Time) (before, aft
 	}
 	return before, after, nil
 }
+
+// interactiveRecords renders one interactive turn from the captured interactive transcript, split
+// where a session's records fall in two: the bookkeeping the process writes once when it starts
+// (the mode, permission-mode, latch, bridge-session and file-history records, which carry no
+// prompt) and the turn itself (the user record, the `ai-title` record the worker's title derivation
+// resolves from, the assistant record and the two `system` records that close a turn). A session
+// start writes both halves, every later turn only the second.
+//
+// prompt is the user record's content; "" leaves the capture's own. The model's answer is the
+// capture's throughout: the shim has none of its own to write, and no worker reader reads it — the
+// title comes from the `ai-title` record, which is replayed as captured.
+//
+// The capture's `attachment` records are dropped: they carry the capture environment's tool and
+// agent listings, which are not this run's to claim. Every timestamp is this turn's, so the
+// worker's last-activity derivation resolves to when the turn happened.
+func (s *shim) interactiveRecords(prompt string, now time.Time) (start, turn []map[string]any, err error) {
+	records, err := goldenRecords(GoldenTranscriptInteractive)
+	if err != nil {
+		return nil, nil, err
+	}
+	replace := newReplacer(records, s.sessionID, s.opts.Cwd, s.home)
+	stamp := now.UTC().Format(transcriptTimeLayout)
+
+	turned := false
+	for _, record := range records {
+		kind := recordString(record, "type")
+		if kind == "attachment" {
+			continue
+		}
+		if kind == "user" {
+			turned = true
+		}
+		record = replace.rewrite(record).(map[string]any)
+		if _, ok := record["timestamp"]; ok {
+			record["timestamp"] = stamp
+		}
+		if kind == "user" && prompt != "" {
+			setUserContent(record, prompt)
+		}
+		if turned {
+			turn = append(turn, record)
+		} else {
+			start = append(start, record)
+		}
+	}
+	return start, turn, nil
+}
+
+// assistantTextOf is the answer a rendered turn carries — what the Stop hook reports as the last
+// assistant message.
+func assistantTextOf(records []map[string]any) string {
+	for _, record := range records {
+		if recordString(record, "type") != "assistant" {
+			continue
+		}
+		for _, block := range messageBlocks(record) {
+			if typed, ok := block.(map[string]any); ok && recordString(typed, "type") == "text" {
+				return recordString(typed, "text")
+			}
+		}
+	}
+	return ""
+}

@@ -42,6 +42,11 @@ type Options struct {
 
 	// ManagedSettingsPath is the settings file hook discovery reads before $HOME/.claude/settings.json.
 	ManagedSettingsPath string
+
+	// Interrupt ends an interactive run when it is closed, as SIGHUP and SIGTERM do for the binary
+	// (cmd/claude-shim). A nil channel never fires, which is what a headless run and an in-process
+	// test that only closes stdin want.
+	Interrupt <-chan struct{}
 }
 
 // shim is one invocation: the parsed argv, the injected world, the resolved home and session id,
@@ -54,13 +59,33 @@ type shim struct {
 	log       *shimLog
 }
 
-// RunHeadless runs one headless invocation to completion and returns the process exit status: it
-// opens the introspection log, records `start`, parses argv, runs the SessionStart hooks and then
-// answers every user envelope on stdin until EOF.
+// Run runs one invocation to completion and returns the process exit status, with argv choosing the
+// mode: `--print` is headless, its absence the interactive launch line. This is what the binary
+// calls (cmd/claude-shim).
+func Run(opts Options) int {
+	return run(opts, "")
+}
+
+// RunHeadless runs one headless invocation: it opens the introspection log, records `start`, parses
+// argv, runs the SessionStart hooks and then answers every user envelope on stdin until EOF.
 //
 // An argv outside the headless table — including the interactive launch line, which carries no
 // `--print` — exits 2 with the reason on stderr and a `start` and an `exit` line in the log.
 func RunHeadless(opts Options) int {
+	return run(opts, modeHeadless)
+}
+
+// RunInteractive runs one interactive invocation: the status file and the session's first
+// transcript records, the SessionStart hooks, then a turn per line on stdin until EOF or Interrupt.
+// An argv carrying `--print` is rejected here as the interactive launch line is by RunHeadless.
+func RunInteractive(opts Options) int {
+	return run(opts, modeInteractive)
+}
+
+// run is the bracket both modes share: the log opened around everything, the `start` line carrying
+// the argv that failed to parse as much as one that did, and the `exit` line carrying the status
+// the process ends on. want restricts which mode the argv may select; "" accepts either.
+func run(opts Options, want mode) int {
 	log, err := openLog(opts)
 	if err != nil {
 		fmt.Fprintf(opts.Stderr, "claude: %v\n", err)
@@ -68,15 +93,15 @@ func RunHeadless(opts Options) int {
 	}
 	defer log.close()
 
-	status := runHeadless(opts, log)
+	status := dispatch(opts, log, want)
 	log.exit(status)
 	return status
 }
 
-func runHeadless(opts Options, log *shimLog) int {
+func dispatch(opts Options, log *shimLog, want mode) int {
 	inv, argvErr := parseArgv(opts.Args)
-	if argvErr == nil && inv.mode != modeHeadless {
-		argvErr = errors.New("headless mode needs --print")
+	if argvErr == nil && want != "" && inv.mode != want {
+		argvErr = fmt.Errorf("--print selects headless mode: this argv is the %s line, not the %s one", inv.mode, want)
 	}
 
 	var s *shim
@@ -85,8 +110,6 @@ func runHeadless(opts Options, log *shimLog) int {
 		s, setupErr = newShim(opts, inv, log)
 	}
 
-	// The start line carries the argv that failed to parse as much as one that did, so a rejected
-	// invocation is visible in the log rather than only on a stderr nobody kept.
 	log.start(opts.Args, opts.Env)
 
 	switch {
@@ -96,8 +119,10 @@ func runHeadless(opts Options, log *shimLog) int {
 	case setupErr != nil:
 		fmt.Fprintf(opts.Stderr, "claude: %v\n", setupErr)
 		return 1
+	case s.inv.mode == modeHeadless:
+		return s.headless()
 	}
-	return s.headless()
+	return s.interactive()
 }
 
 // newShim resolves what both modes need: the home to write into and the session id — the one

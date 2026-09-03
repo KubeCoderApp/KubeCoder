@@ -9,9 +9,14 @@ import (
 	"os/exec"
 )
 
-// hookEventSessionStart is the settings key whose command hooks run when a session starts. The
-// worker registers its session reporter there (worker/internal/setup/claude.go).
-const hookEventSessionStart = "SessionStart"
+// The settings keys whose command hooks the shim runs. The worker registers its session reporter on
+// SessionStart and its activity signaller on both turn-boundary events
+// (worker/internal/setup/claude.go).
+const (
+	hookEventSessionStart     = "SessionStart"
+	hookEventUserPromptSubmit = "UserPromptSubmit"
+	hookEventStop             = "Stop"
+)
 
 const (
 	hookSourceStartup = "startup"
@@ -94,13 +99,10 @@ func (s *shim) runHook(command string, payload []byte) hookRun {
 	return run
 }
 
-// sessionStartPayload renders the SessionStart hook's stdin from the capture of that source's
-// shape: the identifiers are this run's, everything else the captured body carries stands.
-func (s *shim) sessionStartPayload(source string) ([]byte, error) {
-	golden := GoldenHookSessionStartStartup
-	if source == hookSourceResume {
-		golden = GoldenHookSessionStartResume
-	}
+// hookPayload renders one hook's stdin from the capture of that hook's shape: the three identifiers
+// are this run's, the fields set carries are this call's, and everything else the captured body
+// holds stands.
+func (s *shim) hookPayload(golden string, set map[string]any) ([]byte, error) {
 	records, err := goldenRecords(golden)
 	if err != nil {
 		return nil, err
@@ -109,8 +111,31 @@ func (s *shim) sessionStartPayload(source string) ([]byte, error) {
 	payload["session_id"] = s.sessionID
 	payload["transcript_path"] = s.transcriptPath()
 	payload["cwd"] = s.opts.Cwd
-	payload["source"] = source
+	for key, value := range set {
+		payload[key] = value
+	}
 	return marshalRecord(payload)
+}
+
+// sessionStartPayload renders the SessionStart hook's stdin for a startup or a resume — the two
+// bodies differ by more than `source`, so each has its own capture.
+func (s *shim) sessionStartPayload(source string) ([]byte, error) {
+	golden := GoldenHookSessionStartStartup
+	if source == hookSourceResume {
+		golden = GoldenHookSessionStartResume
+	}
+	return s.hookPayload(golden, map[string]any{"source": source})
+}
+
+// userPromptSubmitPayload renders the UserPromptSubmit hook's stdin for one typed line.
+func (s *shim) userPromptSubmitPayload(prompt, promptID string) ([]byte, error) {
+	return s.hookPayload(GoldenHookUserPromptSubmit, map[string]any{"prompt": prompt, "prompt_id": promptID})
+}
+
+// stopPayload renders the Stop hook's stdin for the answer that ends one turn, under the prompt id
+// its UserPromptSubmit run carried.
+func (s *shim) stopPayload(answer, promptID string) ([]byte, error) {
+	return s.hookPayload(GoldenHookStop, map[string]any{"last_assistant_message": answer, "prompt_id": promptID})
 }
 
 // hookSource is the SessionStart source this invocation reports: a session started from `--resume`
@@ -122,34 +147,44 @@ func (s *shim) hookSource() string {
 	return hookSourceStartup
 }
 
-// runSessionStartHooks runs every registered SessionStart hook in scope order and records each in
-// the log. report is called twice per hook — before it runs with nil, after it with its outcome —
-// so a caller can bracket it the way headless mode's stream-json pair does.
+// runHooks runs every hook registered for one event, in scope order, with payload on each one's
+// stdin, and records each run in the log. report — nil unless the caller wants the runs bracketed,
+// as headless mode brackets SessionStart in its stream-json pair — is called twice per hook: before
+// it runs with nil, after it with its outcome. source is the SessionStart shape's alone.
+func (s *shim) runHooks(event, source string, payload []byte, report func(run *hookRun) error) error {
+	for _, command := range hookCommands(s.hookSettingsPaths(), event, s.opts.Stderr) {
+		if report != nil {
+			if err := report(nil); err != nil {
+				return err
+			}
+		}
+		run := s.runHook(command, payload)
+		status := run.status
+		s.log.write(logLine{
+			Event:        "hook",
+			HookEvent:    event,
+			HookSource:   source,
+			HookCommand:  command,
+			HookStatus:   &status,
+			HookResponse: run.stdout,
+		})
+		if report != nil {
+			if err := report(&run); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// runSessionStartHooks runs the SessionStart hooks with the payload of this invocation's source.
 func (s *shim) runSessionStartHooks(report func(run *hookRun) error) error {
 	source := s.hookSource()
 	payload, err := s.sessionStartPayload(source)
 	if err != nil {
 		return err
 	}
-	for _, command := range hookCommands(s.hookSettingsPaths(), hookEventSessionStart, s.opts.Stderr) {
-		if err := report(nil); err != nil {
-			return err
-		}
-		run := s.runHook(command, payload)
-		status := run.status
-		s.log.write(logLine{
-			Event:        "hook",
-			HookEvent:    hookEventSessionStart,
-			HookSource:   source,
-			HookCommand:  command,
-			HookStatus:   &status,
-			HookResponse: run.stdout,
-		})
-		if err := report(&run); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.runHooks(hookEventSessionStart, source, payload, report)
 }
 
 // hookTemplate returns a fresh copy of one captured hook event — the `hook_started` /
