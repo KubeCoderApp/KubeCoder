@@ -1,9 +1,6 @@
 package headless
 
 import (
-	"bytes"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +54,7 @@ func deriveVerdict(t *testing.T, stream []string) shimVerdict {
 		if tracker.observe(obj) && verdict.terminalAt < 0 {
 			verdict.terminalAt = len(verdict.shape)
 		}
-		verdict.shape = append(verdict.shape, getStr(obj, "type")+"/"+getStr(obj, "subtype"))
+		verdict.shape = append(verdict.shape, eventShape(obj))
 		verdict.lines = append(verdict.lines, processor.processLine(line)...)
 	}
 	return verdict
@@ -71,33 +68,6 @@ func isHookStreamEvent(obj map[string]any) bool {
 	return subtype == "hook_started" || subtype == "hook_response"
 }
 
-// shimRun drives one prompt through the shim in-process — no binary, no engine — and returns the
-// stdout lines a turn would read plus the status the process ends on. The argv is buildArgv's own,
-// so a worker-side argv change the shim has not been taught turns this red (the shim exits 2 and
-// emits nothing) rather than passing silently.
-func shimRun(t *testing.T, prompt string) ([]string, int) {
-	t.Helper()
-	envelope, err := userEnvelope(prompt)
-	if err != nil {
-		t.Fatalf("userEnvelope: %v", err)
-	}
-	var stdout, stderr bytes.Buffer
-	status := claudeshim.RunHeadless(claudeshim.Options{
-		Args:                buildArgv(argvOptions{}),
-		Stdin:               bytes.NewReader(envelope),
-		Stdout:              &stdout,
-		Stderr:              &stderr,
-		Env:                 []string{"HOME=" + t.TempDir()},
-		Cwd:                 t.TempDir(),
-		Pid:                 os.Getpid(),
-		ManagedSettingsPath: filepath.Join(t.TempDir(), "managed-settings.json"),
-	})
-	if stderr.Len() > 0 {
-		t.Fatalf("the shim reported: %s", stderr.String())
-	}
-	return splitStream(stdout.String()), status
-}
-
 func goldenStream(t *testing.T, name string) []string {
 	t.Helper()
 	body, err := claudeshim.Golden(name)
@@ -105,16 +75,6 @@ func goldenStream(t *testing.T, name string) []string {
 		t.Fatalf("reading golden %s: %v", name, err)
 	}
 	return splitStream(string(body))
-}
-
-func splitStream(body string) []string {
-	var lines []string
-	for _, line := range strings.Split(body, "\n") {
-		if strings.TrimSpace(line) != "" {
-			lines = append(lines, line)
-		}
-	}
-	return lines
 }
 
 // TestShimStreamsAgreeWithTheCaptures: for each scenario the shim scripts, what the worker's
@@ -135,7 +95,7 @@ func TestShimStreamsAgreeWithTheCaptures(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			stream, status := shimRun(t, tc.prompt)
+			stream, status := shimTurn{prompt: tc.prompt}.run(t)
 			if status != tc.status {
 				t.Fatalf("the shim exited %d, want the capture's %d", status, tc.status)
 			}
@@ -174,25 +134,12 @@ func TestShimStreamsAgreeWithTheCaptures(t *testing.T) {
 func TestShimHeadlessTranscriptTitles(t *testing.T) {
 	home := t.TempDir()
 	cwd := t.TempDir()
-	envelope, err := userEnvelope("count the beans")
-	if err != nil {
-		t.Fatalf("userEnvelope: %v", err)
-	}
-	var stdout, stderr bytes.Buffer
-	if status := claudeshim.RunHeadless(claudeshim.Options{
-		Args:                buildArgv(argvOptions{}),
-		Stdin:               bytes.NewReader(envelope),
-		Stdout:              &stdout,
-		Stderr:              &stderr,
-		Env:                 []string{"HOME=" + home},
-		Cwd:                 cwd,
-		Pid:                 os.Getpid(),
-		ManagedSettingsPath: filepath.Join(t.TempDir(), "managed-settings.json"),
-	}); status != 0 {
-		t.Fatalf("the shim exited %d: %s", status, stderr.String())
+	stream, status := shimTurn{prompt: "count the beans", home: home, cwd: cwd}.run(t)
+	if status != 0 {
+		t.Fatalf("the shim exited %d", status)
 	}
 
-	sessionID := deriveVerdict(t, splitStream(stdout.String())).sessionID
+	sessionID := deriveVerdict(t, stream).sessionID
 	titler := session.NewTranscriptTitler(&config.Config{Home: home})
 	if got := titler.Title("headless-1", sessionID, cwd); got != "count the beans" {
 		t.Errorf("title = %q, want the turn's prompt", got)

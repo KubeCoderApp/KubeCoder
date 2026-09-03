@@ -178,15 +178,20 @@ func hasSession(e *Engine, name string) bool {
 	return false
 }
 
-// runOneTurn drives a session through a complete init+result turn and returns after it resolves.
+// runOneTurn drives a session through a complete turn and returns after it resolves. The lines are
+// the shim's own answer rather than literals, so every happy-path engine test consumes the bytes a
+// real `claude` process emits: `--resume` pins the session id the stream carries and an unscripted
+// prompt comes back as the answer, which is how the caller's (sessionID, result) pair survives.
 func runOneTurn(t *testing.T, e *Engine, sp *fakeSpawner, name, sessionID, result string) {
 	t.Helper()
-	if err := e.Send(name, "go"); err != nil {
+	lines, _ := shimTurn{opts: argvOptions{resume: sessionID}, prompt: result}.run(t)
+	if err := e.Send(name, result); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	p := sp.next(t)
-	p.emit(`{"type":"system","subtype":"init","model":"sonnet","session_id":"` + sessionID + `"}`)
-	p.emit(`{"type":"result","result":"` + result + `","session_id":"` + sessionID + `"}`)
+	for _, line := range lines {
+		p.emit(line)
+	}
 	ch, err := e.StreamResponse(context.Background(), name, nil, 0)
 	if err != nil {
 		t.Fatalf("StreamResponse: %v", err)
