@@ -112,6 +112,27 @@ async def _run_upgrade_roll(context: ControllerContext) -> None:
         logger.exception("the boot upgrade roll failed; envs may still run a stale worker")
 
 
+async def _unprojectable_problem(context: ControllerContext, env_id: str) -> ProblemException:
+    """The refusal for an env the store would not project — ``store.get`` answered ``None``.
+
+    That ``None`` conflates an env with no record and one whose record is on the share but whose
+    read faulted; ``store.has_record`` is the discriminator. Answering "no such env" to the second
+    invites a client to bury a live env, so it is a retryable ``503`` instead. Shared by the two
+    ``read`` routes on the env resource — the single-env GET and its state stream, whose connect
+    snapshot comes from the same ``store.get``."""
+    if await anyio.to_thread.run_sync(context.store.has_record, env_id):
+        return ProblemException(
+            503,
+            ProblemType.environment_unreadable,
+            f"environment {env_id!r} could not be read",
+            detail=(
+                "the environment is still there but the controller could not read its "
+                "record; try again — the controller log holds the fault"
+            ),
+        )
+    return ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
+
+
 def create_app(context: ControllerContext) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -258,19 +279,8 @@ def create_app(context: ControllerContext) -> FastAPI:
         env = await anyio.to_thread.run_sync(context.store.get, env_id)
         if env is None:
             # The same discrimination the fleet list makes: `404` is an env with no record, and a
-            # record still on the share whose read faulted is a retryable server fault instead —
-            # answering "no such env" to it invites a client to bury a live env.
-            if await anyio.to_thread.run_sync(context.store.has_record, env_id):
-                raise ProblemException(
-                    503,
-                    ProblemType.environment_unreadable,
-                    f"environment {env_id!r} could not be read",
-                    detail=(
-                        "the environment is still there but the controller could not read its "
-                        "record; try again — the controller log holds the fault"
-                    ),
-                )
-            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
+            # record still on the share whose read faulted is a retryable server fault instead.
+            raise await _unprojectable_problem(context, env_id)
         return env
 
     @app.get("/environments/{env_id}/state", dependencies=read_auth)
@@ -281,7 +291,10 @@ def create_app(context: ControllerContext) -> FastAPI:
         # come from the reconciler's chokepoint via the hub, so this route observes nothing itself.
         frames = await context.env_state_hub.open(env_id)
         if frames is None:
-            raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
+            # The hub's connect snapshot is `store.get`, so its `None` carries both classes: the
+            # route discriminates them exactly as `GET /environments/{env_id}` does, before a byte
+            # of the stream is written.
+            raise await _unprojectable_problem(context, env_id)
         return StreamingResponse(frames, media_type="text/event-stream")
 
     @app.get("/stream", dependencies=operator_only)

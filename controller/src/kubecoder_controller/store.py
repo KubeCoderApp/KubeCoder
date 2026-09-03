@@ -1097,13 +1097,15 @@ class EnvironmentStore:
         :meth:`get`'s ``None`` does not carry.
 
         ``get`` answers ``None`` for a record that is absent AND for one whose read faulted
-        (``MetadataStore._read_bytes`` conflates the two by design). Three callers may not confuse
+        (``MetadataStore._read_bytes`` conflates the two by design). Four callers may not confuse
         them: ``ChangeReconciler``'s vanish arm, which turns that ``None`` into a departure its
         subscribers act on; :meth:`list`, whose caller derives departures from what it did not
-        answer; and ``GET /environments/{env_id}``, which answers ``503 environment-unreadable``
-        instead of ``404`` for a record that is still there. **A record it cannot stat is present,
-        not absent** — answering ``False`` on an EIO or a permission fault is exactly the fault
-        this rules out, so only a plain not-found is genuine absence.
+        answer; and the env resource's two ``read`` routes — ``GET /environments/{env_id}`` and its
+        ``/state`` stream, whose connect snapshot is this same ``get`` — which answer
+        ``503 environment-unreadable`` instead of ``404`` for a record that is still there.
+        **A record it cannot stat is present, not absent** — answering ``False`` on an EIO or a
+        permission fault is exactly the fault this rules out, so only a plain not-found is genuine
+        absence.
 
         Takes no lock — a bare ``stat``, like ``MetadataStore.list_env_ids`` — so the vanish arm
         calls it under ``ChangeReconciler._lock`` without adding an edge to the per-env metadata

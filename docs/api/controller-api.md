@@ -421,8 +421,11 @@ connect is the whole recovery path, since there is **no event store and no repla
 - Frames are **coalescing, not a log**: a client that stops draining is caught up to the latest state
   rather than backed up, which loses nothing because every frame is complete. Nothing is replayed
   and no frame is identified — there is no resume cursor and no `Last-Event-ID`.
-- `404 not-found` before any byte is written, as problem+json, for an env the controller cannot
-  project; only a stream that will carry a snapshot answers `200`.
+- `404 not-found` before any byte is written, as problem+json, iff the share holds **no record**
+  under that env-id; only a stream that will carry a snapshot answers `200`.
+- `503 environment-unreadable`, likewise before any byte is written, iff the record **is** on the
+  share and the controller could not read it — the same discrimination `GET /environments/{envId}`
+  makes, and the same retryable fault rather than a departure.
 
 ### `POST /environments/{envId}/stop`
 Tears the pod down, keeping the env folder, Service, LB IP, Secret and ConfigMap; the env's slot at

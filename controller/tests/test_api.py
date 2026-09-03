@@ -909,6 +909,39 @@ def test_state_stream_unknown_env_404(
     assert built.context.env_state_hub._subs == {}
 
 
+def test_state_stream_of_an_unreadable_record_is_a_retryable_fault_not_a_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The stream route made the collapse the single-env GET no longer makes: the hub's connect
+    # snapshot is `store.get`, whose `None` is absence AND a faulted read alike, so a record still
+    # on the share answered "no such env" to the one client that holds the env's whole state path.
+    env_id = "pvginkel-da-abc"
+    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
+    path = metadata_store.metadata_path(env_id)
+    path.chmod(0o000)
+    try:
+        status, headers, frames = asyncio.run(
+            drive_sse(built.app, f"/environments/{env_id}/state", headers=AUTH)
+        )
+    finally:
+        path.chmod(0o600)
+
+    assert status == 503
+    assert headers["content-type"].startswith("application/problem+json")
+    body = json.loads(frames[0])
+    assert body["type"] == "environment-unreadable"
+    assert env_id in body["title"]
+    # Refused before a byte of the stream: nothing stays registered with the hub.
+    assert built.context.env_state_hub._subs == {}
+    # Retryable, and the fault was one-shot: the next connect carries the snapshot.
+    status, headers, _frames = asyncio.run(
+        drive_sse(built.app, f"/environments/{env_id}/state", headers=AUTH)
+    )
+    assert status == 200
+    assert headers["content-type"].startswith("text/event-stream")
+
+
 def test_the_fleet_stream_carries_every_env_and_says_when_one_is_gone(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
