@@ -1,0 +1,235 @@
+{
+  "capturedAt": "2026-09-03T06:17:45Z",
+  "claudeVersion": "2.1.257 (Claude Code)",
+  "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.257",
+  "captureRoot": "/tmp/claude-shim-capture",
+  "capturedBy": "worker/internal/claudeshim/goldens/capture.sh",
+  "syntheticValues": {
+    "uuid": "00000000-0000-4000-8000-<group><counter>, one map per capture group",
+    "messageIds": "msg_/req_/toolu_ followed by 24 digits",
+    "taskId": "t<8 digits>",
+    "pid": 424242,
+    "messagingSocketPath": "/tmp/cc-socks/424242.sock",
+    "procStart": "10000000",
+    "pidDomain": "linux:00000000000000000000000000000000:pid:[4026531836]",
+    "tmux": "claude-shim-capture:@0.%0"
+  },
+  "captures": [
+    {
+      "golden": "headless_success.jsonl",
+      "run": "success",
+      "note": "A successful headless turn's whole stdout, driven with buildArgv's list and the worker's user envelope.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Reply with exactly: hello from the capture\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "golden": "transcript_headless.jsonl",
+      "run": "success",
+      "note": "The transcript that same turn wrote under ~/.claude/projects/<encoded cwd>/<session id>.jsonl.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Reply with exactly: hello from the capture\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "golden": "headless_error.jsonl",
+      "run": "error",
+      "note": "An error turn: a model name the binary does not know. Exits 1 with an is_error result and no model call.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "no-such-model-xyz",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 1,
+      "stdin": "{\"message\":{\"content\":\"hello\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "golden": "headless_task.jsonl",
+      "run": "task",
+      "note": "A background-task turn: one backgrounded Bash call, so task_started / task_notification bracket a non-terminal result.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Then wait for it to finish and tell me it is done. Do not use any other tool.\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "golden": "hook_session_start_startup.json",
+      "run": "hooks",
+      "note": "SessionStart hook stdin, source=startup.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "/tmp/claude-shim-capture/hooks/settings.json"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Reply with exactly: hi\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "golden": "hook_user_prompt_submit.json",
+      "run": "hooks",
+      "note": "UserPromptSubmit hook stdin.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "/tmp/claude-shim-capture/hooks/settings.json"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Reply with exactly: hi\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "golden": "hook_stop.json",
+      "run": "hooks",
+      "note": "Stop hook stdin.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "/tmp/claude-shim-capture/hooks/settings.json"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Reply with exactly: hi\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "golden": "hook_session_start_resume.json",
+      "run": "hooks_resume",
+      "note": "SessionStart hook stdin, source=resume \u2014 a --resume run whose stdin is closed at once, so no model is called.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--resume",
+        "00000000-0000-4000-8000-040000000001",
+        "--model",
+        "haiku",
+        "--settings",
+        "/tmp/claude-shim-capture/hooks/settings.json"
+      ],
+      "exitStatus": 0,
+      "stdin": null
+    },
+    {
+      "golden": "status_interactive.json",
+      "run": "interactive",
+      "note": "The per-process status file ~/.claude/sessions/<pid>.json of an idle interactive session, copied while it was alive.",
+      "argv": [
+        "tmux",
+        "-L",
+        "claude-shim-capture",
+        "new-session",
+        "-d",
+        "-s",
+        "claude-shim-capture",
+        "-x",
+        "200",
+        "-y",
+        "50",
+        "bash",
+        "-lc",
+        "cd /tmp/claude-shim-capture/work && exec claude --dangerously-skip-permissions"
+      ],
+      "exitStatus": null,
+      "stdin": null
+    },
+    {
+      "golden": "transcript_interactive.jsonl",
+      "run": "interactive",
+      "note": "That interactive session's transcript after one turn.",
+      "argv": [
+        "tmux",
+        "-L",
+        "claude-shim-capture",
+        "new-session",
+        "-d",
+        "-s",
+        "claude-shim-capture",
+        "-x",
+        "200",
+        "-y",
+        "50",
+        "bash",
+        "-lc",
+        "cd /tmp/claude-shim-capture/work && exec claude --dangerously-skip-permissions"
+      ],
+      "exitStatus": null,
+      "stdin": null
+    }
+  ]
+}

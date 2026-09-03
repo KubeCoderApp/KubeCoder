@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+# Captures every golden in this directory from the real Claude Code binary, scrubs the identifiers
+# to fixed synthetic values, and writes provenance.json. Re-capturing after a Claude Code bump is
+# this one command plus a diff.
+#
+#   worker/internal/claudeshim/goldens/capture.sh
+#
+# It must run in a dev container that HAS the binary (the Go toolchain sidecar does not), and needs
+# `claude` on PATH, a logged-in ~/.claude/.credentials.json, tmux and python3. The nested launches
+# only work with the CLAUDECODE / CLAUDE_CODE_CHILD_SESSION nesting markers stripped from the child
+# environment, which nestingUnset below does; `--model haiku` keeps the two model turns cheap.
+#
+# Everything is captured into a throwaway HOME under CAPTURE_ROOT so the developer's own ~/.claude
+# is never written to and so the paths the captures embed are fixed rather than machine-dependent.
+# The captured bodies are otherwise byte-verbatim: the scrub replaces identifiers only, textually,
+# and drops nothing — fields and whole events no worker parser reads stay in.
+set -euo pipefail
+
+GOLDENS_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Fixed, not overridable: the captures embed this path (cwd, transcript_path), so a re-capture only
+# diffs where the binary's output actually changed. The script owns the tree and wipes it on start.
+CAPTURE_ROOT=/tmp/claude-shim-capture
+CAPTURE_HOME="$CAPTURE_ROOT/home"
+CAPTURE_CWD="$CAPTURE_ROOT/work"
+RAW="$CAPTURE_ROOT/raw"
+TMUX_SOCKET=claude-shim-capture
+TMUX_SESSION=claude-shim-capture
+
+# The refusal payload buildArgv passes as --settings on every headless turn
+# (worker/internal/headless/process.go, crossSessionRefusalSettings).
+REFUSAL_SETTINGS='{"crossSessionInbound":"refuse","permissions":{"deny":["ListAgents"]}}'
+
+# nestingUnset are the variables the surrounding Claude Code session exports that make a nested
+# launch refuse or misreport itself. CLAUDECODE and CLAUDE_CODE_CHILD_SESSION are the two that
+# decide it; the rest are stripped so the capture reflects a fresh top-level session rather than
+# this one, and ENABLE_CLAUDEAI_MCP_SERVERS so no remote MCP server is dialled during a turn.
+nestingUnset=(
+  -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT
+  -u CLAUDE_CODE_AGENT -u CLAUDE_CODE_EXECPATH -u CLAUDE_CODE_MESSAGING_SOCKET
+  -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_PID -u CLAUDE_EFFORT -u ENABLE_CLAUDEAI_MCP_SERVERS
+)
+
+log() { printf '== %s\n' "$*" >&2; }
+die() { printf 'capture.sh: %s\n' "$*" >&2; exit 1; }
+
+command -v claude >/dev/null || die "no 'claude' on PATH — run this in a dev container, not the Go sidecar"
+command -v tmux >/dev/null || die "no 'tmux' on PATH"
+command -v python3 >/dev/null || die "no 'python3' on PATH"
+[ -f "$HOME/.claude/.credentials.json" ] || die "no $HOME/.claude/.credentials.json — cannot drive the real binary"
+
+CLAUDE_VERSION="$(claude --version)"
+CLAUDE_BINARY="$(readlink -f "$(command -v claude)")"
+log "claude $CLAUDE_VERSION at $CLAUDE_BINARY"
+
+# ---------------------------------------------------------------- the throwaway home
+rm -rf "$CAPTURE_ROOT"
+mkdir -p "$CAPTURE_HOME/.claude" "$CAPTURE_CWD" "$RAW" "$CAPTURE_ROOT/hooks"
+cp "$HOME/.claude/.credentials.json" "$CAPTURE_HOME/.claude/.credentials.json"
+# skipDangerousModePermissionPrompt is what writeClaudeSettings puts in the real home
+# (worker/internal/setup/claude.go); without it the interactive launch parks on a confirmation
+# screen and never writes a status file. The .claude.json seed answers onboarding for the same
+# reason — a first-run wizard, not a session, is what an unseeded home launches.
+printf '%s\n' '{"skipDangerousModePermissionPrompt":true}' > "$CAPTURE_HOME/.claude/settings.json"
+python3 - "$CAPTURE_HOME" "$CAPTURE_CWD" "$CLAUDE_VERSION" <<'PY'
+import json, sys
+home, cwd, version = sys.argv[1], sys.argv[2], sys.argv[3].split()[0]
+json.dump({
+    "hasCompletedOnboarding": True,
+    "theme": "dark",
+    "installMethod": "native",
+    "autoUpdates": False,
+    "hasSeenTasksHint": True,
+    "lastReleaseNotesSeen": version,
+    "projects": {cwd: {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}},
+}, open(home + "/.claude.json", "w"), indent=2)
+PY
+
+# envelope writes the one stream-json user message a turn puts on stdin, in the shape (and key
+# order) userEnvelope marshals — worker/internal/headless/process.go.
+envelope() {
+  python3 -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.argv[1]}}, sort_keys=True, separators=(",",":")))' "$1"
+}
+
+# runClaude <name> <stdin-file> <argv...> — runs one headless capture and records its exit status.
+# Every run is under `timeout` so a turn that never returns fails the capture instead of parking it.
+runClaude() {
+  local name="$1" stdin="$2"; shift 2
+  local status=0
+  log "capturing $name"
+  # In a subshell so the launch cwd is the capture cwd — it is what the transcript path encodes.
+  ( cd "$CAPTURE_CWD" && env "${nestingUnset[@]}" HOME="$CAPTURE_HOME" CAPTURE_DIR="$RAW" \
+      timeout 300 claude "$@" < "$stdin" > "$RAW/$name.jsonl" 2> "$RAW/$name.stderr" ) || status=$?
+  printf '%s' "$status" > "$RAW/$name.status"
+  printf '%s\n' "$@" > "$RAW/$name.argv"
+}
+
+transcriptOf() {  # <session-id> -> path of the transcript that session wrote
+  printf '%s' "$CAPTURE_HOME/.claude/projects/$(printf '%s' "$CAPTURE_CWD" | tr './' '--')/$1.jsonl"
+}
+
+sessionIdOf() {  # first session_id in a captured stream
+  python3 - "$1" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    obj = json.loads(line)
+    if obj.get("session_id"):
+        print(obj["session_id"]); break
+PY
+}
+
+# ---------------------------------------------------------------- 1. the successful headless turn
+# buildArgv's list verbatim, with the --model a session's create field supplies.
+envelope 'Reply with exactly: hello from the capture' > "$RAW/success.stdin"
+runClaude success "$RAW/success.stdin" \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$REFUSAL_SETTINGS"
+SUCCESS_SID="$(sessionIdOf "$RAW/success.jsonl")"
+[ -n "$SUCCESS_SID" ] || die "the successful turn emitted no session_id"
+cp "$(transcriptOf "$SUCCESS_SID")" "$RAW/success.transcript.jsonl"
+
+# ---------------------------------------------------------------- 2. the error turn
+# A model name the binary does not know: it emits init + assistant + an is_error result and exits 1
+# without calling a model, which is the shape !fail replays.
+envelope 'hello' > "$RAW/error.stdin"
+runClaude error "$RAW/error.stdin" \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model no-such-model-xyz --settings "$REFUSAL_SETTINGS"
+[ "$(cat "$RAW/error.status")" = 1 ] || die "the error turn exited $(cat "$RAW/error.status"), expected 1"
+
+# ---------------------------------------------------------------- 3. the background-task turn
+# One backgrounded Bash call: task_started, a non-terminal result, task_notification, a second init
+# and the terminal result — the sequence turnTracker's pending-task rule keys off.
+envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Then wait for it to finish and tell me it is done. Do not use any other tool.' > "$RAW/task.stdin"
+runClaude task "$RAW/task.stdin" \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$REFUSAL_SETTINGS"
+
+# ---------------------------------------------------------------- 4. the hooks' stdin JSON
+# A capture hook registered through --settings fires BESIDE the managed registrations rather than
+# replacing them (`hooks` is a list-type key whose scopes merge additively), so one run yields the
+# stdin shape of all three events the worker registers. --settings carries the hook file here
+# instead of the refusal payload: the flag takes one value.
+cat > "$CAPTURE_ROOT/hooks/capture-hook.sh" <<'HOOK'
+#!/bin/sh
+cat > "$CAPTURE_DIR/hook_$1.json"
+exit 0
+HOOK
+chmod +x "$CAPTURE_ROOT/hooks/capture-hook.sh"
+python3 - "$CAPTURE_ROOT/hooks" <<'PY'
+import json, sys
+d = sys.argv[1]
+reg = lambda ev: [{"hooks": [{"type": "command", "command": f"{d}/capture-hook.sh {ev}"}]}]
+json.dump({"hooks": {ev: reg(ev) for ev in ("SessionStart", "UserPromptSubmit", "Stop")}},
+          open(d + "/settings.json", "w"), indent=2)
+PY
+envelope 'Reply with exactly: hi' > "$RAW/hooks.stdin"
+runClaude hooks "$RAW/hooks.stdin" \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
+HOOKS_SID="$(sessionIdOf "$RAW/hooks.jsonl")"
+[ -n "$HOOKS_SID" ] || die "the hooks turn emitted no session_id"
+mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_startup.json"
+# The resume run is for the SessionStart hook's resume shape alone: stdin is closed immediately, so
+# the binary starts, fires the hooks and exits at EOF without calling a model.
+runClaude hooks_resume /dev/null \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --resume "$HOOKS_SID" --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
+mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_resume.json"
+
+# ---------------------------------------------------------------- 5. the interactive session
+# A throwaway session on a private tmux server: the per-process status file exists only while the
+# process is alive (the binary removes it at exit), so it is copied out while the session idles, and
+# the transcript after one turn has landed. KUBECODER_SESSION_NAME is deliberately NOT exported: it
+# is what makes the managed SessionStart hook POST to a worker daemon, which the capture must not
+# depend on.
+log "capturing interactive"
+tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
+env "${nestingUnset[@]}" HOME="$CAPTURE_HOME" \
+  tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 200 -y 50 \
+  bash -lc "cd $CAPTURE_CWD && exec claude --dangerously-skip-permissions"
+trap 'env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true' EXIT
+
+waitFor() {  # <seconds> <shell condition> — polls, dies on timeout
+  local limit="$1" cond="$2" i=0
+  while [ "$i" -lt "$limit" ]; do
+    if eval "$cond"; then return 0; fi
+    sleep 1; i=$((i + 1))
+  done
+  die "timed out after ${limit}s waiting for: $cond"
+}
+
+STATUS_GLOB="$CAPTURE_HOME/.claude/sessions"
+waitFor 60 "ls $STATUS_GLOB/*.json >/dev/null 2>&1"
+cp "$(ls "$STATUS_GLOB"/*.json | head -1)" "$RAW/interactive.status.json"
+INTERACTIVE_SID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sessionId"])' "$RAW/interactive.status.json")"
+
+env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" 'Reply with exactly: hello from interactive'
+sleep 1
+env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Enter
+INTERACTIVE_TRANSCRIPT="$(transcriptOf "$INTERACTIVE_SID")"
+waitFor 180 "grep -q '\"type\":\"assistant\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/null"
+# The title record lands after the answer; give it a bounded window rather than racing it.
+waitFor 60 "grep -q '\"aiTitle\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/null"
+cp "$INTERACTIVE_TRANSCRIPT" "$RAW/interactive.transcript.jsonl"
+env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
+trap - EXIT
+
+# ---------------------------------------------------------------- 6. scrub, write, verify
+log "scrubbing into $GOLDENS_DIR"
+python3 - "$RAW" "$GOLDENS_DIR" "$CLAUDE_VERSION" "$CLAUDE_BINARY" "$CAPTURE_ROOT" <<'PY'
+import json, os, re, sys, datetime
+
+raw, out, version, binary, root = sys.argv[1:6]
+
+# Each group is scrubbed with one shared identifier map, so ids that cross files inside a group —
+# the session id in a stream and in the transcript it wrote, a transcript's parentUuid chain — stay
+# referentially intact. Groups are independent: two goldens from different runs are two sessions.
+GROUPS = [
+    ("01", [("success.jsonl", "headless_success.jsonl"),
+            ("success.transcript.jsonl", "transcript_headless.jsonl")]),
+    ("02", [("error.jsonl", "headless_error.jsonl")]),
+    ("03", [("task.jsonl", "headless_task.jsonl")]),
+    ("04", [("hook_session_start_startup.json", "hook_session_start_startup.json"),
+            ("hook_session_start_resume.json", "hook_session_start_resume.json"),
+            ("hook_UserPromptSubmit.json", "hook_user_prompt_submit.json"),
+            ("hook_Stop.json", "hook_stop.json")]),
+    ("05", [("interactive.status.json", "status_interactive.json"),
+            ("interactive.transcript.jsonl", "transcript_interactive.jsonl")]),
+]
+
+UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+PREFIXED = {"msg": re.compile(r"\bmsg_[A-Za-z0-9]{12,}"),
+            "req": re.compile(r"\breq_[A-Za-z0-9]{12,}"),
+            "toolu": re.compile(r"\btoolu_[A-Za-z0-9]{12,}")}
+# Values whose shape is not self-identifying are found by their key and then replaced everywhere
+# they occur, so a task id quoted inside a tool result is scrubbed with the field it came from.
+KEYED = ("task_id", "taskId")
+
+SYNTHETIC_PID = "424242"
+SYNTHETIC_SOCKET = "/tmp/cc-socks/424242.sock"
+SYNTHETIC_PROC_START = "10000000"
+SYNTHETIC_PID_DOMAIN = "linux:00000000000000000000000000000000:pid:[4026531836]"
+SYNTHETIC_TMUX = "claude-shim-capture:@0.%0"
+
+def keyedValues(text):
+    found = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        stack = [obj]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    if k in KEYED and isinstance(v, str) and v:
+                        found.append(v)
+                    stack.append(v)
+            elif isinstance(node, list):
+                stack.extend(node)
+    return found
+
+def scrubGroup(group, files):
+    texts = {src: open(os.path.join(raw, src)).read() for src, _ in files}
+    joined = "\n".join(texts.values())
+    literals, counters = {}, {"uuid": 0, "msg": 0, "req": 0, "toolu": 0, "task": 0}
+
+    def assign(kind, value, render):
+        if value not in literals:
+            counters[kind] += 1
+            literals[value] = render(counters[kind])
+
+    for value in UUID_RE.findall(joined):
+        assign("uuid", value, lambda n: "00000000-0000-4000-8000-%s%010d" % (group, n))
+    for kind, pattern in PREFIXED.items():
+        for value in pattern.findall(joined):
+            assign(kind, value, lambda n, k=kind: "%s_%024d" % (k, n))
+    for value in keyedValues(joined):
+        assign("task", value, lambda n: "t%08d" % n)
+
+    for src, dst in files:
+        text = texts[src]
+        # Longest first: an id that contains another as a substring must not be half-replaced.
+        for value in sorted(literals, key=len, reverse=True):
+            text = text.replace(value, literals[value])
+        text = re.sub(r'("pid"\s*:\s*)\d+', r"\g<1>" + SYNTHETIC_PID, text)
+        text = re.sub(r'("procStart"\s*:\s*)"[^"]*"', r'\g<1>"%s"' % SYNTHETIC_PROC_START, text)
+        text = re.sub(r'("pidDomain"\s*:\s*)"[^"]*"', r'\g<1>"%s"' % SYNTHETIC_PID_DOMAIN, text)
+        text = re.sub(r'("tmux"\s*:\s*)"[^"]*"', r'\g<1>"%s"' % SYNTHETIC_TMUX, text)
+        text = re.sub(r"/tmp/cc-socks/\d+\.sock", SYNTHETIC_SOCKET, text)
+        open(os.path.join(out, dst), "w").write(text)
+    return [dst for _, dst in files], literals
+
+written, scrubbed = [], {}
+for group, files in GROUPS:
+    names, literals = scrubGroup(group, files)
+    written += names
+    scrubbed.update(literals)
+
+# Verification: every golden parses, and nothing live survived the scrub.
+for name in written:
+    text = open(os.path.join(out, name)).read()
+    if name.endswith(".jsonl"):
+        for line in text.splitlines():
+            if line.strip():
+                json.loads(line)
+    else:
+        json.loads(text)
+    for value in UUID_RE.findall(text):
+        if not value.startswith("00000000-0000-4000-8000-"):
+            raise SystemExit("%s still carries a live uuid: %s" % (name, value))
+    for kind, pattern in PREFIXED.items():
+        for value in pattern.findall(text):
+            if not value[len(kind) + 1:].isdigit():
+                raise SystemExit("%s still carries a live %s id: %s" % (name, kind, value))
+    if re.search(r"/tmp/cc-socks/(?!424242\.sock)", text):
+        raise SystemExit("%s still carries a live messaging socket path" % name)
+
+def argvOf(name):
+    path = os.path.join(raw, name + ".argv")
+    return [l for l in open(path).read().splitlines() if l] if os.path.exists(path) else None
+
+def statusOf(name):
+    path = os.path.join(raw, name + ".status")
+    return int(open(path).read()) if os.path.exists(path) else None
+
+def stdinOf(name):
+    path = os.path.join(raw, name + ".stdin")
+    return open(path).read().strip() if os.path.exists(path) else None
+
+captures = [
+    ("headless_success.jsonl", "success",
+     "A successful headless turn's whole stdout, driven with buildArgv's list and the worker's user envelope."),
+    ("transcript_headless.jsonl", "success",
+     "The transcript that same turn wrote under ~/.claude/projects/<encoded cwd>/<session id>.jsonl."),
+    ("headless_error.jsonl", "error",
+     "An error turn: a model name the binary does not know. Exits 1 with an is_error result and no model call."),
+    ("headless_task.jsonl", "task",
+     "A background-task turn: one backgrounded Bash call, so task_started / task_notification bracket a non-terminal result."),
+    ("hook_session_start_startup.json", "hooks", "SessionStart hook stdin, source=startup."),
+    ("hook_user_prompt_submit.json", "hooks", "UserPromptSubmit hook stdin."),
+    ("hook_stop.json", "hooks", "Stop hook stdin."),
+    ("hook_session_start_resume.json", "hooks_resume",
+     "SessionStart hook stdin, source=resume — a --resume run whose stdin is closed at once, so no model is called."),
+    ("status_interactive.json", "interactive",
+     "The per-process status file ~/.claude/sessions/<pid>.json of an idle interactive session, copied while it was alive."),
+    ("transcript_interactive.jsonl", "interactive",
+     "That interactive session's transcript after one turn."),
+]
+
+provenance = {
+    "capturedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "claudeVersion": version,
+    "claudeBinary": binary,
+    "captureRoot": root,
+    "capturedBy": "worker/internal/claudeshim/goldens/capture.sh",
+    "syntheticValues": {
+        "uuid": "00000000-0000-4000-8000-<group><counter>, one map per capture group",
+        "messageIds": "msg_/req_/toolu_ followed by 24 digits",
+        "taskId": "t<8 digits>",
+        "pid": int(SYNTHETIC_PID),
+        "messagingSocketPath": SYNTHETIC_SOCKET,
+        "procStart": SYNTHETIC_PROC_START,
+        "pidDomain": SYNTHETIC_PID_DOMAIN,
+        "tmux": SYNTHETIC_TMUX,
+    },
+    "captures": [
+        {"golden": g, "run": r, "note": n, "argv": argvOf(r), "exitStatus": statusOf(r), "stdin": stdinOf(r)}
+        for g, r, n in captures
+    ],
+}
+# The interactive session is launched under tmux rather than as an argv of its own.
+for c in provenance["captures"]:
+    if c["run"] == "interactive":
+        c["argv"] = ["tmux", "-L", "claude-shim-capture", "new-session", "-d", "-s", "claude-shim-capture",
+                     "-x", "200", "-y", "50", "bash", "-lc",
+                     "cd %s/work && exec claude --dangerously-skip-permissions" % root]
+        c["exitStatus"] = None
+        c["stdin"] = None
+    elif c["argv"] is not None:
+        c["argv"] = ["claude"] + c["argv"]
+
+# The argv of the resume run names a captured session id: it is scrubbed with the same map as the
+# goldens, so provenance and goldens speak of one session.
+text = json.dumps(provenance, indent=2) + "\n"
+for value in sorted(scrubbed, key=len, reverse=True):
+    text = text.replace(value, scrubbed[value])
+open(os.path.join(out, "provenance.json"), "w").write(text)
+print("wrote %d goldens + provenance.json" % len(written))
+PY
+log "done"
