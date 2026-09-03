@@ -20,6 +20,4 @@ Flags:
   -h, --help   help for env
 
 Use "kc env [command] --help" for more information about a command.
-
-Full manual: https://kubecoder.home/help/
 ```

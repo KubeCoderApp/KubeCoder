@@ -21,6 +21,4 @@ Flags:
       --reasoning-effort string          the reasoning-effort level
       --resume string                    resume a prior session by its sessionId
       --strict-mcp-config                pass --strict-mcp-config to the spawned claude
-
-Full manual: https://kubecoder.home/help/
 ```

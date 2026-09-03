@@ -13,6 +13,4 @@ Flags:
   -h, --help              help for setup
       --project strings   component(s) to run (repeatable and/or comma-separated); default all
   -v, --verbose           stream raw output for every command (debugging aid; discouraged)
-
-Full manual: https://kubecoder.home/help/
 ```

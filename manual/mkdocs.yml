@@ -3,7 +3,7 @@
 # task-oriented and restates freely. Rules: ../docs/conventions/operator-manual.md.
 #
 # Built to a static site by `manual/Dockerfile` and served by the controller pod's `manual`
-# sidecar at https://kubecoder.home/help/ (../docs/platform/controller-ingress.md).
+# sidecar under /help/ (../docs/platform/controller-ingress.md).
 #
 # The build IS the gate — `--strict` turns MkDocs' warnings into errors:
 #
@@ -16,7 +16,11 @@ site_description: Running, configuring and driving KubeCoder environments — th
 # configuration to be used with the 'llmstxt' plugin"). It does NOT bake the origin into the
 # pages — internal links and asset refs stay relative in the built HTML; only <link rel="canonical">
 # and the llms.txt entries go absolute, which is exactly what a machine-readable index wants.
-site_url: https://kubecoder.home/help/
+#
+# The address is the deployment's, not this file's: MkDocs' native !ENV tag reads it from the build
+# environment, which manual/Dockerfile feeds from its MANUAL_URL build arg (slice 201). The default
+# is the homelab's, so a build that passes no arg produces exactly today's site.
+site_url: !ENV [KUBECODER_MANUAL_URL, 'https://kubecoder.home/help/']
 
 theme:
   name: material

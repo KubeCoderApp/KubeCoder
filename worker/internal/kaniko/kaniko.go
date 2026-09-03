@@ -133,7 +133,7 @@ func Run(d Deps, argv []string) int {
 	inv, err := parse(argv)
 	if err != nil {
 		if errors.Is(err, errHelp) {
-			fmt.Fprint(d.Out, Usage(), manual.Footer)
+			fmt.Fprint(d.Out, Usage(), manual.FooterFromEnv())
 			return 0
 		}
 		fmt.Fprintln(d.Err, "kaniko:", err)

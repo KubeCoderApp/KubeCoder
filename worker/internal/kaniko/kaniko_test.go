@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/execsock"
+	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 )
 
 // The client is exercised END TO END against a REAL builder daemon over a REAL socket, with a real
@@ -711,12 +712,14 @@ func TestBadTimeoutIsAUsageError(t *testing.T) {
 // print, and it does not describe the flags this client owns or the ones it refuses. Help is the ONE
 // thing the client puts on stdout — everything else it says goes to stderr.
 func TestHelpIsTheClientsOwn(t *testing.T) {
+	const manualURL = "https://manual.test/help/"
+	t.Setenv(manual.EnvVar, manualURL)
 	for _, arg := range []string{"-h", "--help"} {
 		got := runClient(t, "/nonexistent.sock", t.TempDir(), arg)
 		if got.code != 0 {
 			t.Errorf("%s: exit code = %d, want 0", arg, got.code)
 		}
-		for _, want := range []string{"--context", "--dockerfile", "--timeout", "--tar-path", "--tarPath", "kubecoder.home"} {
+		for _, want := range []string{"--context", "--dockerfile", "--timeout", "--tar-path", "--tarPath", manualURL} {
 			if !strings.Contains(got.out, want) {
 				t.Errorf("%s: the help does not mention %q", arg, want)
 			}
@@ -724,6 +727,22 @@ func TestHelpIsTheClientsOwn(t *testing.T) {
 		if got.client != "" {
 			t.Errorf("%s: help wrote to the diagnostic stream: %q", arg, got.client)
 		}
+	}
+}
+
+// The manual pointer is the pod's (slice 201): a pod composed by a controller that stamps no manual
+// URL gets the client's own help with no pointer at all rather than a line pointing nowhere.
+func TestHelpOmitsTheManualPointerWithoutURL(t *testing.T) {
+	t.Setenv(manual.EnvVar, "")
+	if err := os.Unsetenv(manual.EnvVar); err != nil {
+		t.Fatalf("unset %s: %v", manual.EnvVar, err)
+	}
+	got := runClient(t, "/nonexistent.sock", t.TempDir(), "--help")
+	if got.code != 0 {
+		t.Errorf("exit code = %d, want 0", got.code)
+	}
+	if got.out != Usage() {
+		t.Errorf("help = %q, want Usage() and no footer", got.out)
 	}
 }
 

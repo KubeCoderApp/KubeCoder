@@ -14,6 +14,4 @@ Flags:
       --prompt-file string     read the prompt from this file (default: stdin)
       --response-file string   write the response to this file (default: stdout)
   -v, --verbose                stream condensed progress logs to stderr
-
-Full manual: https://kubecoder.home/help/
 ```

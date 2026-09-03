@@ -22,6 +22,4 @@ Flags:
   -h, --help   help for project
 
 Use "kc project [command] --help" for more information about a command.
-
-Full manual: https://kubecoder.home/help/
 ```

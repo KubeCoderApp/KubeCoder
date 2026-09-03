@@ -207,24 +207,35 @@ func TestParseBareIsUsageNotHelp(t *testing.T) {
 // into usageText — cobra renders that as the command's Long, and a footer inside it would print twice
 // under `kc help cexec`.
 func TestRunLeadingHelpPrintsUsage(t *testing.T) {
+	const manualURL = "https://manual.test/help/"
 	for _, tok := range []string{"-h", "--help"} {
 		var out, errb bytes.Buffer
-		d := Deps{Out: &out, Err: &errb}
+		d := Deps{Out: &out, Err: &errb, Env: map[string]string{manual.EnvVar: manualURL}}
 		if code := Run(d, []string{tok}); code != 0 {
 			t.Errorf("Run([%q]) = %d, want 0", tok, code)
 		}
-		if want := Usage() + "\n" + manual.Footer; out.String() != want {
+		if want := Usage() + "\n" + manual.Footer(manualURL); out.String() != want {
 			t.Errorf("Run([%q]) Out = %q, want Usage()+newline+the manual footer (%q)", tok, out.String(), want)
 		}
-		if n := strings.Count(out.String(), manual.URL); n != 1 {
+		if n := strings.Count(out.String(), manualURL); n != 1 {
 			t.Errorf("Run([%q]) printed the manual URL %d times, want exactly 1", tok, n)
 		}
-		if strings.Contains(Usage(), manual.URL) {
+		if strings.Contains(Usage(), manualURL) {
 			t.Error("usageText embeds the manual footer — it must stay footer-free, or cobra's `kc help cexec` " +
 				"(Long + usage block) would print it twice")
 		}
 		if errb.Len() != 0 {
 			t.Errorf("Run([%q]) wrote to stderr %q, want nothing (help is not an error)", tok, errb.String())
+		}
+
+		// A pod carrying no manual URL gets Usage() and nothing appended — the pointer is omitted,
+		// never rendered without a target.
+		var bare bytes.Buffer
+		if code := Run(Deps{Out: &bare, Err: &errb}, []string{tok}); code != 0 {
+			t.Errorf("Run([%q]) with no manual URL = %d, want 0", tok, code)
+		}
+		if want := Usage() + "\n"; bare.String() != want {
+			t.Errorf("Run([%q]) with no manual URL Out = %q, want Usage() and no footer", tok, bare.String())
 		}
 	}
 

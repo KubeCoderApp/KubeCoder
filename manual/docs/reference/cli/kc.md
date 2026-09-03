@@ -23,6 +23,4 @@ Flags:
   -h, --help   help for kc
 
 Use "kc [command] --help" for more information about a command.
-
-Full manual: https://kubecoder.home/help/
 ```

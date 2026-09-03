@@ -29,6 +29,4 @@ Flags:
       --ui                    always show the two-tab picker (New | Reconnect); requires a terminal
 
 Use "kc session [command] --help" for more information about a command.
-
-Full manual: https://kubecoder.home/help/
 ```

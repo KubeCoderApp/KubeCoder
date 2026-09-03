@@ -1679,7 +1679,7 @@ func TestCexecLeadingHelpThroughCobra(t *testing.T) {
 			Out:  &out,
 			Err:  &bytes.Buffer{},
 			Term: func() cexec.TermState { return cexec.TermState{} },
-			Env:  map[string]string{},
+			Env:  map[string]string{manual.EnvVar: testManualURL},
 			// No activation file → no container has an exec socket → 255 if the run is reached.
 			Activation:     func() ([]byte, bool) { return nil, false },
 			EnvConfigLoads: func() bool { return true },
@@ -1693,10 +1693,10 @@ func TestCexecLeadingHelpThroughCobra(t *testing.T) {
 		}
 		// The grammar prints Usage() and — because cobra never renders THIS help (DisableFlagParsing) —
 		// the manual footer every other `kc <cmd> -h` inherits from the root's usage template (slice 084).
-		if want := cexec.Usage() + "\n" + manual.Footer; out.String() != want {
+		if want := cexec.Usage() + "\n" + manual.Footer(testManualURL); out.String() != want {
 			t.Errorf("%v Out = %q, want cexec.Usage()+newline+the manual footer", args, out.String())
 		}
-		if n := strings.Count(out.String(), manual.URL); n != 1 {
+		if n := strings.Count(out.String(), testManualURL); n != 1 {
 			t.Errorf("%v printed the manual footer %d times, want exactly 1", args, n)
 		}
 	}
@@ -1714,6 +1714,10 @@ func TestCexecLeadingHelpThroughCobra(t *testing.T) {
 
 // --- slice 084: the manual footer on every help surface ---
 
+// testManualURL stands in for the address the controller stamps on the pod (manual.EnvVar). The
+// footer's text is the deployment's, so no test asserts the homelab's own URL.
+const testManualURL = "https://manual.test/help/"
+
 // The footer rides the root's usage template, so it must land on EVERY help surface the CLI exposes:
 // bare `kc`, `kc help`, `kc --help`, `kc -h`, a leaf's `--help`, a bare category, and `kc help
 // <cmd>` — for a command at any depth, and for the DisableFlagParsing `cexec` (whose cobra help is
@@ -1725,6 +1729,7 @@ func TestCexecLeadingHelpThroughCobra(t *testing.T) {
 // TestCexecLeadingHelpThroughCobra asserts the footer there. Between the two, no `kc <cmd> -h` is
 // left without it.
 func TestManualFooterOnEveryHelpSurface(t *testing.T) {
+	t.Setenv(manual.EnvVar, testManualURL)
 	for _, argv := range [][]string{
 		{},                                   // bare kc
 		{"help"},                             // the built-in help command
@@ -1755,7 +1760,7 @@ func TestManualFooterOnEveryHelpSurface(t *testing.T) {
 			if len(argv) == 1 && argv[0] == "session" {
 				return // the connect verb ran, not a help render — it has no footer to carry.
 			}
-			if n := strings.Count(stdout, "Full manual: "+manual.URL); n != 1 {
+			if n := strings.Count(stdout, "Full manual: "+testManualURL); n != 1 {
 				t.Errorf("%v printed the manual footer %d times, want exactly 1; got:\n%s", argv, n, stdout)
 			}
 		})
@@ -1767,6 +1772,7 @@ func TestManualFooterOnEveryHelpSurface(t *testing.T) {
 // the ROOT's OUT writer, which this harness binds to the stdout buffer (production binds none, so it
 // falls back to os.Stderr — see the newRootCmd doc comment); the error line goes to stderr either way.
 func TestManualFooterOnUsageErrorBlock(t *testing.T) {
+	t.Setenv(manual.EnvVar, testManualURL)
 	code, stdout, stderr := runCLI(t, []string{"session", "--nope"})
 	if code != 2 {
 		t.Fatalf("session --nope exit = %d, want 2 (usage error)", code)
@@ -1774,8 +1780,48 @@ func TestManualFooterOnUsageErrorBlock(t *testing.T) {
 	if !strings.Contains(stderr, "unknown flag") {
 		t.Errorf("the usage error must print its diagnostic to stderr; got:\n%s", stderr)
 	}
-	if !strings.Contains(stdout, "Full manual: "+manual.URL) {
+	if !strings.Contains(stdout, "Full manual: "+testManualURL) {
 		t.Errorf("the usage block printed on a usage error must carry the manual footer; got:\n%s", stdout)
+	}
+}
+
+// The pointer is the pod's: a pod composed by a controller that stamps no manual URL renders help
+// with no footer at all rather than a line pointing nowhere. Asserted on the cobra surfaces, on the
+// usage-error block, and on `kc cexec -h` — the one surface cobra never renders.
+func TestManualFooterAbsentWithoutURL(t *testing.T) {
+	unsetManualURL(t)
+
+	origDeps := cexecDeps
+	t.Cleanup(func() { cexecDeps = origDeps })
+	var cexecOut bytes.Buffer
+	cexecDeps = func() cexec.Deps {
+		cexecOut.Reset()
+		return cexec.Deps{
+			Out:            &cexecOut,
+			Err:            &bytes.Buffer{},
+			Term:           func() cexec.TermState { return cexec.TermState{} },
+			Env:            map[string]string{},
+			Activation:     func() ([]byte, bool) { return nil, false },
+			EnvConfigLoads: func() bool { return true },
+		}
+	}
+
+	for _, argv := range [][]string{{}, {"--help"}, {"help", "cexec"}, {"env", "restart", "--help"}} {
+		_, stdout, _ := runCLI(t, argv)
+		if strings.Contains(stdout, "Full manual:") {
+			t.Errorf("%v printed a manual footer with no URL configured; got:\n%s", argv, stdout)
+		}
+	}
+
+	if _, stdout, _ := runCLI(t, []string{"session", "--nope"}); strings.Contains(stdout, "Full manual:") {
+		t.Errorf("the usage-error block printed a manual footer with no URL configured; got:\n%s", stdout)
+	}
+
+	if code, _, _ := runCLI(t, []string{"cexec", "-h"}); code != 0 {
+		t.Fatalf("cexec -h exit = %d, want 0 (leading help)", code)
+	}
+	if got, want := cexecOut.String(), cexec.Usage()+"\n"; got != want {
+		t.Errorf("cexec -h Out = %q, want cexec.Usage() and no footer (%q)", got, want)
 	}
 }
 

@@ -11,6 +11,4 @@ Usage:
 
 Flags:
   -h, --help   help for info
-
-Full manual: https://kubecoder.home/help/
 ```

@@ -10,7 +10,21 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/clidocs"
+	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 )
+
+// unsetManualURL removes the manual-URL variable from this process for the duration of the test.
+// The `kc` help footer is a function of the pod environment (slice 201), so the committed reference
+// is generated and checked with it UNSET — the pages are then a property of this tree rather than of
+// whichever machine ran the generator, and the CI drift gate holds wherever it runs. t.Setenv first
+// registers the restore that os.Unsetenv alone would not.
+func unsetManualURL(t *testing.T) {
+	t.Helper()
+	t.Setenv(manual.EnvVar, "")
+	if err := os.Unsetenv(manual.EnvVar); err != nil {
+		t.Fatalf("unset %s: %v", manual.EnvVar, err)
+	}
+}
 
 // update regenerates the committed `kc` CLI reference instead of asserting on it — the golden
 // convention the claudemd render test uses (worker/docs/testing.md). This is also the generator's
@@ -29,6 +43,8 @@ const cliReferenceDir = "../../../manual/docs/reference/cli"
 // mirror of the CI drift gate, so a `kc` change that forgets the manual fails here rather than at the
 // end of the build — and, unlike the gate, it names the offending page.
 func TestCLIReferenceIsCommitted(t *testing.T) {
+	unsetManualURL(t)
+
 	if *update {
 		if err := clidocs.Generate(newRootCmd(), cliReferenceDir); err != nil {
 			t.Fatalf("regenerate the CLI reference: %v", err)

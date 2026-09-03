@@ -4,8 +4,7 @@
 //
 // It is deliberately NOT cobra/doc's markdown generator: that reflows help into prose sections and
 // loses the terminal look. A page here is the text the operator sees in their own shell, unedited,
-// so the reference stays true to its origins (and inherits the `Full manual:` footer the root's
-// usage template carries).
+// so the reference stays true to its origins.
 //
 // The pages are committed under `manual/docs/reference/cli/` and regenerated from `worker/` with:
 //

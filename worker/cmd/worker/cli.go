@@ -184,9 +184,12 @@ func newRootCmd() *cobra.Command {
 	//
 	// The single help surface this template cannot reach is `kc cexec -h`, whose `-h` never reaches
 	// cobra (DisableFlagParsing, WK-08): internal/cexec's grammar prints that help — and appends the
-	// SAME manual.Footer — itself. Note cexec's Long must stay footer-free, or `kc help cexec` (which
+	// SAME footer — itself. Note cexec's Long must stay footer-free, or `kc help cexec` (which
 	// renders the Long AND this usage block) would print it twice.
-	root.SetUsageTemplate((&cobra.Command{}).UsageTemplate() + manual.Footer)
+	//
+	// The pointer is a function of the pod environment (manual.EnvVar) and is omitted entirely when
+	// the pod carries no manual URL — a pod composed by an older controller renders help without it.
+	root.SetUsageTemplate((&cobra.Command{}).UsageTemplate() + manual.FooterFromEnv())
 
 	root.AddCommand(
 		newSessionCmd(),

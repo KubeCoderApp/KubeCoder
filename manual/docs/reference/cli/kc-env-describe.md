@@ -12,6 +12,4 @@ Usage:
 Flags:
   -h, --help            help for describe
       --output string   output format: human (default) or json
-
-Full manual: https://kubecoder.home/help/
 ```

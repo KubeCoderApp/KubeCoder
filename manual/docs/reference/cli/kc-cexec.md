@@ -45,6 +45,4 @@ Usage:
 
 Flags:
   -h, --help   help for cexec
-
-Full manual: https://kubecoder.home/help/
 ```
