@@ -32,7 +32,7 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | **Native sidecars** — `initContainers` with `restartPolicy: Always` | Required | none | `podcomposer.py:1255,1276` |
 | Downward API — namespace and node name into the controller | Required | none | chart `controller-deployment.yaml:58-63` |
 | metrics-server | Optional | reads return `None` when absent | `k8s.py:366,378` |
-| In-cluster API certificate verification | Optional | `KUBECODER_K8S_VERIFY_SSL`, **off by default** | `k8s.py:288-296` — the only MicroK8s coupling in the product; *gap* |
+| In-cluster API certificate verification | Optional | `KUBECODER_K8S_VERIFY_SSL`, **on unless the deployment opts out**; chart `controller.verifyApiCertificate` | `k8s.py:207-219`, applied at `:311` — the homelab opts out because microk8s' API-server CA carries no keyUsage extension |
 | CRDs, Ingress objects, PVCs for env pods, `pods/exec` | **not used** | — | `k8s.py:4,6` |
 
 ## Node and storage
@@ -48,12 +48,12 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 
 | Dependency | Category | Switch / seam | Where |
 | --- | --- | --- | --- |
-| A Service per env that declares ports; none is composed when there are no ports | Required | none | `podcomposer.py:1125` |
-| `type: LoadBalancer` with `externalTrafficPolicy: Local` | Required today | hard-coded, no Service-type key | `podcomposer.py:1133,1136` — *gap*: the default must not require an LB; HTTP through a standard Ingress, ssh/samba through NodePort |
+| A Service per env that declares ports; none is composed when there are no ports | Required | none | `podcomposer.py:1128` |
+| `type: LoadBalancer` with `externalTrafficPolicy: Local` | Required today | hard-coded, no Service-type key | `podcomposer.py:1139,1142` — *gap*: the default must not require an LB; HTTP through a standard Ingress, ssh/samba through NodePort |
 | A LoadBalancer implementation (MetalLB here) | Pluggable, seam: aspirational — homelab-bound | follows the row above | on k3s, ServiceLB binds node ports, so **two env Services cannot share a port on one node** |
-| HTTP front end + TLS termination via `nginx.webathome.org/*` annotations on per-port ClusterIP front Services | Pluggable, seam: aspirational — homelab-bound | manifest port `sslOffload` selects a port into it | `podcomposer.py:1144-1184`; target: a standard `Ingress` with a configurable class, this becoming one optional exposure provider |
-| DNS resolving `<env-id>.<suffix>` to the env | Required | suffix hard-coded `.home` | `naming.py:81,91`, `store.py:746`, `ssh_identity.py:297` — *gap*, and the provider is **undecided** (below) |
-| The `dns.webathome.org/hostname` annotation — the only thing that mints a DNS name today | Pluggable, seam: aspirational — homelab-bound | none | `podcomposer.py:1127`, consumed back at `live.py:573-577` |
+| HTTP front end + TLS termination via annotations on per-port ClusterIP front Services | Pluggable, **seam: yes** for the annotations — homelab-bound | manifest port `sslOffload` selects a port into it; the keys and their value templates are `exposure.frontServiceAnnotations` (`config.py:375`), `{host}` and `{port}` substituted, defaulting to the homelab's `nginx.webathome.org/*` | `podcomposer.py:1150-1190`; the per-port front Service itself is still the only shape — target: a standard `Ingress` with a configurable class, this becoming one optional exposure provider; *gap* |
+| DNS resolving `<env-id>.<suffix>` to the env | Required | `exposure.dnsSuffix` (`config.py:365`), default `home` | joined at `naming.py:81,90`, which every minting site goes through — the env address, an offloaded port's host, the read model and the SSH host certificate's principals; the provider is **undecided** (below) |
+| An annotation on the env Service — the only thing that mints a DNS name today | Pluggable, **seam: yes** — homelab-bound | `exposure.serviceAnnotations` (`config.py:372`), an `annotation-key: value-template` map with `{host}` substituted, defaulting to the homelab's `dns.webathome.org/hostname` | `podcomposer.py:1130-1133`; re-stamped by merge on every bring-up (`k8s.py:255,453`) and never read back |
 | Controller REST API exposure | Optional | chart `service.controller.{type,serverName,dnsName,isPublic}`, default `ClusterIP` | chart `values.yaml:549-553` |
 | MCP adapter exposure | Optional | chart `service.mcpPublic.{type,serverName,dnsName,isPublic}`, unset by default; the intranet Service stands alone without it | chart `values.yaml:560-564`, `templates/mcp-public-service.yaml` |
 
@@ -86,7 +86,7 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 | **An OAuth 2.1 authorization server** for the adapter's north leg — any product issuing JWT access tokens | Optional | chart `mcp.oidc.*` (issuer, key set, audience, the adapter's public URL), unset by default; unset keeps the static-bearer gate | chart `values.yaml:41-51`, `mcp-server/src/kubecoder_mcp/token_verifier.py` |
 | **Microsoft dev-tunnel relay** — `code tunnel`, shared device login (D110) | Optional | `codeTunnel.enabled`, default **off** (D219) | `config.py:471`, `worker/internal/capability/codetunnel.go:558` |
 | **VS Code Remote-SSH** server download from Microsoft | Optional | `sshd.enabled` | `config.py:455` |
-| **step-ca** — signs each env's SSH host certificate; absent means clients fall back to TOFU | Optional, smallstep-specific | `sshd.stepCa` | `config.py:460`, `ssh_identity.py:155-159` |
+| **step-ca** — signs each env's SSH host certificate; absent means clients fall back to TOFU | Optional, smallstep-specific | `sshd.stepCa`; the CA's root certificate arrives by path in `KUBECODER_STEP_CA_ROOT` (unset ⇒ no `--root`, the publicly-trusted-CA case) | `config.py:558,1131`, `ssh_identity.py:153-173` |
 | **Headlamp** — the pod-log deep link | Optional | `headlampLogsUrl` | `config.py:511,670` |
 | Public registry egress — only for catalog services and the kaniko executor image | Optional | follows the catalog and `kaniko` block | chart `controllerConfig.services` / `kaniko` |
 | **GitHub** — repo enumeration over the API, HTTPS clones, a classic PAT | Required; Pluggable, seam: aspirational | `github.apiBaseUrl` retargets GHE; the PAT is embedded only for `https://github.com/` and other hosts are refused | `repos.py:59,74-158`, `config.py:344`, `gitclient.py:35,55,115` |

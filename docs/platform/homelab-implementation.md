@@ -22,11 +22,11 @@ marketplace whose skills and agents reach an environment as operator content —
 | The PV the controller binds | The Terraform `static-zfs-pv` module, with `kubernetes.io/hostname` affinity — the placement anchor (D039) | `/work/HelmCharts/terraform-modules/static-zfs-pv/main.tf` ([node-placement.md](node-placement.md)) |
 | The Helm chart + values | `charts/kubecoder`, with one overlay per stage | `/work/HelmCharts/configs/prd/kubecoder/{dev,prd}/values.yaml` |
 | Service load balancing | MetalLB assigns each env Service an IP held for the env's lifetime | `/work/HelmCharts/configs/dev/metallb-system/` |
-| HTTP front end + TLS termination | `nginxmanager`, which watches `nginx.webathome.org/*` Service annotations | `/work/HelmCharts/charts/nginx/`; the controller's own front door is [controller-ingress.md](controller-ingress.md) |
-| DNS for `<env-id>.home` | A dnsmasq controller watching the `dns.webathome.org/hostname` Service annotation | `/work/HelmCharts/configs/prd/dnsmasq/` |
+| HTTP front end + TLS termination | `nginxmanager`, which watches `nginx.webathome.org/*` Service annotations | `/work/HelmCharts/charts/nginx/`; the keys the controller stamps on each offloaded port's front Service are `controllerConfig.exposure.frontServiceAnnotations`, whose default is this set; the controller's own front door is [controller-ingress.md](controller-ingress.md) |
+| DNS for `<env-id>.home` | A dnsmasq controller watching the `dns.webathome.org/hostname` Service annotation | `/work/HelmCharts/configs/prd/dnsmasq/`; the suffix is `controllerConfig.exposure.dnsSuffix` and the annotation key `controllerConfig.exposure.serviceAnnotations`, both defaulting to these homelab values (D191) |
 | Secret delivery | External Secrets Operator against OpenBao — ClusterSecretStore `openbao-prd`, leaves under `eso/prd/kubecoder/<stage>/*` | chart `externalSecrets.secrets` ([secrets.md](../conventions/secrets.md)) |
 | Image registry | `registry:5000` — the operator's own images only, not a mirror | [cluster-quirks.md](cluster-quirks.md) |
-| SSH host-certificate CA | step-ca at `https://ca.home`, provisioner `kubecoder-jwk`, one for both stages; its root is trusted via `homelab-root.crt` (`ssh_identity.py:89`) | `configs/prd/kubecoder/prd/values.yaml:43-45` |
+| SSH host-certificate CA | step-ca at `https://ca.home`, provisioner `kubecoder-jwk`, one for both stages; the chart mounts its root into the controller pod rather than the image baking it | `configs/prd/kubecoder/prd/values.yaml:72-74`; chart `controller-ca-configmap.yaml` renders `files/ca/homelab-root.crt` (a symlink to HelmCharts' own root) and `controller-deployment.yaml` hands the mounted path over as `KUBECODER_STEP_CA_ROOT` |
 | Pod-log deep links | Headlamp | `controllerConfig.headlampLogsUrl`, `configs/prd/kubecoder/prd/values.yaml:23` |
 | Build and deploy | Jenkins | [pipeline-dependencies.md](../operations/pipeline-dependencies.md) |
 | Dev image, toolchain images, samba, tunnel-reclaim | `/work/DockerImages` — `kube-coder-dev`, `kube-coder-dev-local-home`, the `kube-coder-*-toolchain` set, `samba`, `kube-coder-tunnel-reclaim` | chart `controllerConfig.images` / `toolchains` / `samba`; what KubeCoder may say about their contents is [toolchain-scope.md](../conventions/toolchain-scope.md) (D217) |
@@ -39,13 +39,10 @@ patch code or a chart template rather than set a value — the concrete list a p
 
 | What | Where |
 | --- | --- |
-| The `.home` DNS suffix, minted rather than configured | `naming.py:81,91`; the unconditional fallback at `store.py:746`; `ssh_identity.py:297` |
-| The homelab annotation literals on env Services | `podcomposer.py:1127` (`dns.webathome.org/hostname`), `1163-1165` (`nginx.webathome.org/{server-name,enable-ssl,target-port}`); chart `controller-service.yaml:7,10-13` and `mcp-public-service.yaml:11,13-14` |
-| `type: LoadBalancer` with `externalTrafficPolicy: Local`, with no Service-type key | `podcomposer.py:1133,1136` |
-| Control-plane image bases pulled from the internal registry, plus the homelab root CA | `controller/Dockerfile:5,16`, `bot/Dockerfile:2`, `mcp-server/Dockerfile:2`, `manual/Dockerfile:12` |
+| The homelab annotation literals on the controller's **own** front door — the env Services take theirs from config | chart `controller-service.yaml:7,10-13` and `mcp-public-service.yaml:11,13-14` |
+| `type: LoadBalancer` with `externalTrafficPolicy: Local`, with no Service-type key | `podcomposer.py:1139,1142` |
 | The registry host as a template literal rather than a value | chart `controller-deployment.yaml:44`, `bot-deployment.yaml:28`, `mcp-deployment.yaml:24` |
 | The exact-match toleration key in the chart template (D215) | chart `controller-deployment.yaml:38` |
-| Three independent copies of the `https://kubecoder.home/help/` URL | `worker/internal/manual/manual.go:18`, `bot/src/kubecoder_bot/render.py:256`, `manual/mkdocs.yml:19` |
 | The two-cluster `dev`/`prd` paragraph baked unconditionally into every env's Claude preamble | `worker/internal/claudemd/templates/CLAUDE.md.tmpl:26-28` |
 
 The default git author `kubecoder@homelab.local` (`worker/internal/setup/github.go:20`) is a homelab

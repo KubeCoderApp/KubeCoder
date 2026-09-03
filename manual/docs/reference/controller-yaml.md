@@ -262,6 +262,17 @@ placement:
   tolerations:
     - { key: homelab.local/performance, operator: Equal, value: high, effect: NoSchedule }
 
+# How environments are reachable from outside the cluster. OPTIONAL, and so is every
+# key in it: an absent block is exactly the block below.
+exposure:
+  dnsSuffix: home                     # <env-id>.home; default home
+  serviceAnnotations:                 # on each environment's own LoadBalancer Service
+    dns.webathome.org/hostname: "{host}"
+  frontServiceAnnotations:            # on each sslOffload port's front Service
+    nginx.webathome.org/server-name: "{host}"
+    nginx.webathome.org/enable-ssl: "yes"
+    nginx.webathome.org/target-port: "{port}"
+
 storage:
   zfsMountPath: /zfs                  # where the controller mounts the share
   zfsHostPath: /zpool5/kubecoder      # REQUIRED — the same dataset's path on the node
@@ -663,6 +674,49 @@ placement:
   omitted. Without a matching toleration here, a tainted node rejects every environment pod.
 
 Both default to empty.
+
+### `exposure`
+
+How an environment is reachable from outside the cluster: the DNS suffix its address is minted
+under, and the annotations your DNS and your HTTP edge read off the Services KubeCoder gives it.
+The block is **optional**, and so is every key in it — the defaults are the values below, so a
+deployment that sets nothing keeps the addresses and annotations it already has.
+
+```yaml
+exposure:
+  dnsSuffix: home
+  serviceAnnotations:
+    dns.webathome.org/hostname: "{host}"
+  frontServiceAnnotations:
+    nginx.webathome.org/server-name: "{host}"
+    nginx.webathome.org/enable-ssl: "yes"
+    nginx.webathome.org/target-port: "{port}"
+```
+
+- **`dnsSuffix`** — the suffix every environment address is built on. An environment's own address
+  is `<env-id>.<dnsSuffix>`, and a port with [`sslOffload`](config-yaml.md#ports) gets
+  `<port-name>.<env-id>.<dnsSuffix>`. That address is also a principal in the environment's SSH
+  host certificate, so the name you SSH to is the name the certificate is signed for. Write the
+  suffix **without** a leading dot, as a lowercase DNS name — `home`, `envs.example.com`; anything
+  else **refuses startup**. Default `home`.
+- **`serviceAnnotations`** — the annotations stamped on the one LoadBalancer Service each
+  environment gets. This is what publishes the environment's DNS name, so the keys are your DNS
+  provider's, not KubeCoder's: the default is the key the homelab's own dnsmasq controller watches,
+  and an external-dns deployment writes its keys here instead. Each value is a template, in which
+  `{host}` is the environment's address.
+- **`frontServiceAnnotations`** — the annotations stamped on the extra ClusterIP Service KubeCoder
+  creates for each `sslOffload` port, which is what an HTTP edge routes and terminates TLS on.
+  `{host}` is that port's own address and `{port}` its number. The front Service is created for
+  every offloaded port whatever this map says; the map is only the vocabulary your edge reads.
+
+A template naming any placeholder other than these **refuses startup**, rather than stamping a
+broken annotation on every environment.
+
+Both maps are stamped afresh each time an environment's pod is built, so the deploy that delivers
+an edit here carries it to every running environment as well ([when an edit takes
+effect](#when-an-edit-takes-effect)) — and the write is a **merge**: an annotation KubeCoder does
+not set, such as one your load balancer puts there itself, is left alone. A key you take out of a
+map is no longer written, but it also is not removed from Services that already carry it.
 
 ### `storage`
 
