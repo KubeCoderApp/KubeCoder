@@ -496,22 +496,22 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
     candidate but never provisions) AND from ``_bring_up`` *before* ``storage.ensure_env`` clones
     anything (the create path). Raises :class:`ManifestInvalid`, surfacing as restart's ``422`` / a
     create that enters recovery mode (D205) like the other admission guards.
-    ``config`` is accepted for signature parity with the other guards (both are called at the same
-    two seams); the checks need only the urls.
+    ``config`` supplies the deployment's ``github.cloneHost`` — the one host a shared repo may be
+    served from.
 
-    For each ``shared`` extra: parse its url to ``owner/Name`` (github-HTTPS-only, Q3) and derive
-    the repo-slug via the SINGLE :func:`gitclient.repo_slug` source; reject an unparseable url or a
-    derived slug that is not a valid DNS-1123 label (e.g. an empty slug). Then reject two shared
-    repos deriving the same repo-slug (a dedup collision on different urls → one clone folder for
-    two repos). A duplicate mount ``path`` is the contract's job now: ``Manifest`` rejects a
-    repeated ``repos[].path`` across all repos at parse (D134), strictly broader than a shared-only
-    check."""
+    For each ``shared`` extra: parse its url to ``owner/Name`` (HTTPS on that host only, Q3) and
+    derive the repo-slug via the SINGLE :func:`gitclient.repo_slug` source; reject an unparseable
+    url or a derived slug that is not a valid DNS-1123 label (e.g. an empty slug). Then reject two
+    shared repos deriving the same repo-slug (a dedup collision on different urls → one clone
+    folder for two repos). A duplicate mount ``path`` is the contract's job now: ``Manifest``
+    rejects a repeated ``repos[].path`` across all repos at parse (D134), strictly broader than a
+    shared-only check."""
     seen_slug: dict[str, str] = {}  # repo-slug -> the url that first derived it
     for extra in manifest.repos:
         if not extra.shared:
             continue
         try:
-            slug = repo_slug(extra.url)
+            slug = repo_slug(extra.url, config.github.clone_host)
         except ValueError as exc:
             raise ManifestInvalid(str(exc)) from exc
         if not (len(slug) <= 63 and _DNS1123_LABEL.match(slug)):
@@ -1563,7 +1563,7 @@ class PodComposer:
         validated — ``validate_shared_repos`` runs first in ``_pod`` — so ``repo_slug`` never raises
         here on the compose paths."""
         return [
-            (extra.path, repo_slug(extra.url), extra.url, extra.ref)
+            (extra.path, repo_slug(extra.url, self._config.github.clone_host), extra.url, extra.ref)
             for extra in manifest.repos
             if extra.shared
         ]

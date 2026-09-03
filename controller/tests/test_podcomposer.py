@@ -3194,7 +3194,7 @@ def test_samba_sidecar_isolated_mount_set() -> None:
     # kubeconfig, NO shared /tmp or /run/user, NO state/worker/env-config. This is the structural
     # /work-only confinement of an smbd compromise, re-asserted with a shared repo declared so the
     # exact set cannot pass vacuously against a manifest that composes no overmount at all.
-    slug = repo_slug(_SHARED["url"])
+    slug = repo_slug(_SHARED["url"], "github.com")
     sidecar = _sidecar(_compose_samba({**SAMPLE_MANIFEST, "repos": [_SHARED]}), "samba")
     names = {m["name"] for m in sidecar["volumeMounts"]}
     assert names == {"work", "samba-config", f"sharedrepo-{slug}"}
@@ -3580,7 +3580,7 @@ def test_shared_repo_hostpath_and_overmount() -> None:
     # storage's shared_repo_dir for the same url (single-source slug, m4).
     composed = _compose_manifest({**SAMPLE_MANIFEST, "repos": [_SHARED]})
     vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
-    slug = repo_slug(_SHARED["url"])  # netide-thing
+    slug = repo_slug(_SHARED["url"], "github.com")  # netide-thing
     assert slug == "netide-thing"
     host_path = vols[f"sharedrepo-{slug}"]["hostPath"]["path"]
     assert host_path == f"/zpool-dev/pvginkel-designassistant/repos/{slug}"
@@ -3599,7 +3599,7 @@ def test_shared_repo_overmount_reaches_every_parity_sidecar() -> None:
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "repos": [_SHARED], "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
     )
-    slug = repo_slug(_SHARED["url"])
+    slug = repo_slug(_SHARED["url"], "github.com")
     volume = f"sharedrepo-{slug}"
     dev = composed.pod["spec"]["containers"][0]
     expected = [m for m in dev["volumeMounts"] if m["name"] == volume]
@@ -3617,7 +3617,7 @@ def test_shared_repo_overmount_reaches_the_samba_share() -> None:
     # container. The narrowed isolation this widens is re-asserted with a shared repo present in
     # test_samba_sidecar_isolated_mount_set.
     composed = _compose_samba({**SAMPLE_MANIFEST, "repos": [_SHARED]})
-    volume = f"sharedrepo-{repo_slug(_SHARED['url'])}"
+    volume = f"sharedrepo-{repo_slug(_SHARED['url'], 'github.com')}"
     assert volume in {v["name"] for v in composed.pod["spec"]["volumes"]}
     mounts = _sidecar(composed, "samba")["volumeMounts"]
     assert [m for m in mounts if m["name"] == volume] == [

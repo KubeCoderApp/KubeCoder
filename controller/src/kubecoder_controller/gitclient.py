@@ -29,35 +29,40 @@ from .naming import slugify
 
 logger = logging.getLogger(__name__)
 
-GITHUB_HTTPS_PREFIX = "https://"
-# The only host+scheme a shared extra-repo URL may take (Q3): the clone path embeds a github.com
-# PAT (works only for github.com HTTPS), so extra-repo URLs are effectively github.com HTTPS.
-GITHUB_HTTPS_HOST_PREFIX = "https://github.com/"
+HTTPS_PREFIX = "https://"
+
+
+def _clone_url_prefix(host: str) -> str:
+    """``https://<host>/`` — the only host+scheme a clone URL may take (Q3), built from the
+    deployment's configured ``github.cloneHost``. The trailing ``/`` is load-bearing: without it a
+    look-alike host (``<host>.evil.example``, ``not<host>``) matches a ``startswith`` guard."""
+    return f"{HTTPS_PREFIX}{host}/"
 
 
 class GitError(Exception):
     """A git invocation failed (non-zero exit)."""
 
 
-def github_repo_url(repo: str) -> str:
-    """The clean clone URL for an ``owner/Name`` reference."""
-    return f"{GITHUB_HTTPS_PREFIX}github.com/{repo}.git"
+def github_repo_url(repo: str, host: str) -> str:
+    """The clean clone URL for an ``owner/Name`` reference on the configured clone host."""
+    return f"{HTTPS_PREFIX}{host}/{repo}.git"
 
 
-def parse_github_repo(url: str) -> str:
+def parse_github_repo(url: str, host: str) -> str:
     """Parse a GitHub HTTPS clone URL to its ``owner/Name`` (Q3: GitHub-HTTPS only — the inverse of
     :func:`github_repo_url`).
 
-    Accepts ``https://github.com/<owner>/<Name>`` with an optional ``.git`` suffix and an optional
-    trailing ``/``. Raises :class:`ValueError` on any other host/scheme/SSH form, or a URL that does
-    not yield exactly two non-empty ``owner``/``Name`` segments — surfaced as ``ManifestInvalid`` by
-    ``validate_shared_repos``. Deliberately NOT a general multi-host/SSH parser."""
-    if not url.startswith(GITHUB_HTTPS_HOST_PREFIX):
+    Accepts ``https://<host>/<owner>/<Name>`` on the configured clone host, with an optional
+    ``.git`` suffix and an optional trailing ``/``. Raises :class:`ValueError` on any other
+    host/scheme/SSH form, or a URL that does not yield exactly two non-empty ``owner``/``Name``
+    segments — surfaced as ``ManifestInvalid`` by ``validate_shared_repos``. Deliberately NOT a
+    general multi-host/SSH parser."""
+    prefix = _clone_url_prefix(host)
+    if not url.startswith(prefix):
         raise ValueError(
-            f"shared repo url {url!r} must be a github.com HTTPS url "
-            "(https://github.com/<owner>/<Name>)"
+            f"shared repo url {url!r} must be a {host} HTTPS url ({prefix}<owner>/<Name>)"
         )
-    rest = url[len(GITHUB_HTTPS_HOST_PREFIX) :].strip("/")
+    rest = url[len(prefix) :].strip("/")
     if rest.endswith(".git"):
         rest = rest[: -len(".git")]
     parts = rest.split("/")
@@ -66,13 +71,13 @@ def parse_github_repo(url: str) -> str:
     return f"{parts[0]}/{parts[1]}"
 
 
-def repo_slug(url: str) -> str:
-    """The dedup slug for a shared repo: ``slugify(parse_github_repo(url))`` (CT-02/CT-03). The
-    SINGLE derivation the clone side (``storage.shared_repo_dir``), the mount side
+def repo_slug(url: str, host: str) -> str:
+    """The dedup slug for a shared repo: ``slugify(parse_github_repo(url, host))`` (CT-02/CT-03).
+    The SINGLE derivation the clone side (``storage.shared_repo_dir``), the mount side
     (``podcomposer``), the annotation, and the detector all call, so a shared clone's dir and its
     hostPath mount cannot drift (m4). Raises :class:`ValueError` (via :func:`parse_github_repo`) on
     an unparseable url."""
-    return slugify(parse_github_repo(url))
+    return slugify(parse_github_repo(url, host))
 
 
 def _label(cmd: list[str]) -> str:
@@ -94,24 +99,31 @@ def _default_run(cmd: list[str]) -> str:
 
 class GitClient:
     def __init__(
-        self, token: str | None = None, *, run: Callable[[list[str]], str] = _default_run
+        self,
+        token: str | None,
+        clone_host: str,
+        *,
+        run: Callable[[list[str]], str] = _default_run,
     ) -> None:
         self._token = token
+        self._clone_host = clone_host
         self._run = run
 
     def _with_token(self, url: str) -> str:
-        """Embed the controller's read-only token into a github.com HTTPS clone URL (D135).
+        """Embed the controller's read-only token into a clone URL on the configured host (D135).
 
-        The token can read every private ``pvginkel`` repo, so it is embedded ONLY when the URL's
-        host is github.com — the one host it is a valid credential for. The
-        ``GITHUB_HTTPS_HOST_PREFIX`` guard carries a trailing ``/`` so a look-alike host
-        (``github.com.evil.example``, ``notgithub.com``) cannot match. Any other URL — a non-github
-        https url, or any non-https form — is returned unchanged and cloned token-less; a private
-        non-github repo therefore simply fails to clone (:class:`GitError`), which is correct."""
-        if not self._token or not url.startswith(GITHUB_HTTPS_HOST_PREFIX):
+        The token can read every private repo of the account, so it is embedded ONLY when the URL's
+        host is the deployment's ``github.cloneHost`` — the one host it is a valid credential for.
+        The :func:`_clone_url_prefix` guard carries a trailing ``/`` so a look-alike host
+        (``<host>.evil.example``, ``not<host>``) cannot match. Any other URL — an https url on
+        another host, or any non-https form — is returned unchanged and cloned token-less; a
+        private repo elsewhere therefore simply fails to clone (:class:`GitError`), which is
+        correct."""
+        prefix = _clone_url_prefix(self._clone_host)
+        if not self._token or not url.startswith(prefix):
             return url
-        rest = url[len(GITHUB_HTTPS_PREFIX) :]
-        return f"{GITHUB_HTTPS_PREFIX}x-access-token:{self._token}@{rest}"
+        rest = url[len(HTTPS_PREFIX) :]
+        return f"{HTTPS_PREFIX}x-access-token:{self._token}@{rest}"
 
     def clone_if_absent(self, url: str, dest: Path, ref: str | None = None) -> bool:
         """Full-clone ``url`` into ``dest`` unless it is already a checkout. Returns True if a

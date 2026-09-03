@@ -2635,6 +2635,22 @@ def test_bring_up_routes_shared_to_repos_and_ordinary_to_work(tmp_path: Path) ->
     assert h.store.get(env_id).status != EnvStatus.error
 
 
+def test_retargeted_clone_host_governs_primary_and_shared_clones(tmp_path: Path) -> None:
+    # slice 202: a deployment that sets github.cloneHost clones the primary repo on that host, and
+    # a shared extra served from it is accepted and routed to the project pool — the GitHub
+    # Enterprise bring-up the fixed github.com literal refused at the clone.
+    shared = {"url": "https://ghe.example/netide/Thing.git", "path": "libs/thing", "shared": True}
+    git = WritingGit({"cwd": "DesignAssistant", "repos": [shared]})
+    h = _harness(tmp_path, git=git, overrides={"github": {"cloneHost": "ghe.example"}})
+
+    env = h.service.create(REPO)
+
+    assert h.meta.read(env.env_id).mode is EnvMode.normal  # nothing refused at the clone
+    assert git.clones[0][0] == "https://ghe.example/pvginkel/DesignAssistant.git"
+    shared_dest = str(StorageManager(h.config).shared_repo_dir(env.env_id, "netide-thing"))
+    assert shared_dest in [dest for _url, dest, _ref in git.clones]
+
+
 def test_shared_repo_deduped_per_project_second_clone_is_noop(tmp_path: Path) -> None:
     # TS-07-02 (CT-02/CT-04): two envs of ONE project both marking one URL shared resolve to ONE
     # shared folder; the second bring-up's clone-if-absent is a no-op.

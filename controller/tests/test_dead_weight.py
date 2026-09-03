@@ -26,7 +26,7 @@ def _setup(tmp_path: Path) -> tuple[DeadWeightDetector, MetadataStore, StorageMa
     )
     meta = MetadataStore(tmp_path)
     storage = StorageManager(config)
-    return DeadWeightDetector(meta, storage), meta, storage
+    return DeadWeightDetector(meta, storage, config.github.clone_host), meta, storage
 
 
 def _detect(detector, meta_store, env_id, env_ids):
@@ -204,3 +204,30 @@ def test_detect_fault_isolated_to_empty_on_failure(tmp_path: Path) -> None:
 
     detector._storage.work_dir = boom  # type: ignore[method-assign]
     assert detector.detect("proj-a1b2c3", a_meta, index) == []
+
+
+def test_detector_derives_against_the_configured_clone_host(tmp_path: Path) -> None:
+    # slice 202: the detector reads shared urls straight off disk, so it derives their slug and
+    # owner/Name against the deployment's github.cloneHost — a retargeted deployment's own shared
+    # repo is a known one, not an unparseable url that widens the union to incomplete.
+    config = ControllerConfig.model_validate(
+        {
+            **SAMPLE_CONFIG,
+            "storage": {**SAMPLE_CONFIG["storage"], "zfsMountPath": str(tmp_path)},
+            "github": {"cloneHost": "ghe.example"},
+        }
+    )
+    meta = MetadataStore(tmp_path)
+    storage = StorageManager(config)
+    detector = DeadWeightDetector(meta, storage, config.github.clone_host)
+    shared = {"url": "https://ghe.example/netide/Thing.git", "path": "libs/thing", "shared": True}
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [shared]})
+    (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
+
+    index = detector.build_index(["proj-a1b2c3"])
+    copies = detector.detect("proj-a1b2c3", meta.read("proj-a1b2c3"), index)
+
+    (share,) = index.values()
+    assert share.complete is True
+    assert share.shared == {"netide-thing": shared["url"]}
+    assert [(c.kind, c.repo) for c in copies] == [(DeadWeightKind.shadowed, "netide/Thing")]

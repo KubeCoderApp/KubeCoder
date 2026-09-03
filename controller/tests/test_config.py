@@ -774,6 +774,48 @@ def test_kubeconfigs_reject_a_repeated_file_or_catalog_key() -> None:
     assert "more than one entry" in str(exc.value)
 
 
+# --- slice 202: github.cloneHost -------------------------------------------------------
+
+
+def test_clone_host_defaults_to_github_com() -> None:
+    # The one host the controller clones on, absent a chart value: today's literal, now a default.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["github"].pop("cloneHost", None)
+    assert ControllerConfig.model_validate(data).github.clone_host == "github.com"
+
+
+def test_clone_host_retargets_independently_of_the_api_base_url() -> None:
+    # A GHE deployment names its git remote and its API separately — cloneHost is NOT derived.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["github"] = {
+        "apiBaseUrl": "https://ghe.example/api/v3",
+        "cloneHost": "ghe.example",
+    }
+    config = ControllerConfig.model_validate(data)
+    assert config.github.clone_host == "ghe.example"
+    assert config.github.api_base_url == "https://ghe.example/api/v3"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://github.com",  # a scheme
+        "github.com/",  # a trailing path separator
+        "github.com/enterprise",  # a path
+        "",  # nothing at all
+        "git hub.com",  # a space
+    ],
+)
+def test_clone_host_rejects_anything_but_a_bare_host(value: str) -> None:
+    # Readers concatenate the value into ``https://<host>/``; a scheme or path there builds a
+    # prefix nothing matches, so the clone would silently run token-less.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["github"] = {"cloneHost": value}
+    with pytest.raises(ValidationError) as exc:
+        ControllerConfig.model_validate(data)
+    assert "bare host name" in str(exc.value)
+
+
 # --- slice 036: timezone (projected as the env pod's TZ) --------------------------------
 
 

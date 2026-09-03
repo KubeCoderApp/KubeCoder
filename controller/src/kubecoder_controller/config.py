@@ -433,6 +433,24 @@ class StorageConfig(ConfigModel):
 
 class GithubConfig(ConfigModel):
     api_base_url: str = "https://api.github.com"
+    # The one host the controller builds a clone URL on, accepts a shared extra repo on, and embeds
+    # its PAT for (D135) — a bare host name, so a GitHub Enterprise deployment retargets the clone
+    # as ``api_base_url`` already retargets enumeration. Deliberately NOT derived from
+    # ``api_base_url``: the API and the git remote are separate hosts on GHE.
+    clone_host: str = "github.com"
+
+    @field_validator("clone_host")
+    @classmethod
+    def _validate_clone_host(cls, value: str) -> str:
+        # Every reader concatenates this into ``https://<host>/``, so a scheme or a path in the
+        # value builds a prefix no url can match: the clone would run token-less and every shared
+        # repo url would be refused. Refused at load, where the deployment's declaration is at
+        # fault.
+        if value.split() != [value] or "/" in value:
+            raise ValueError(
+                f"cloneHost {value!r} must be a bare host name (no scheme, no path, no spaces)"
+            )
+        return value
 
 
 class ImagesConfig(ConfigModel):

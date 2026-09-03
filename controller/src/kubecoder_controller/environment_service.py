@@ -572,7 +572,9 @@ class EnvironmentService:
 
                 work_root = self._storage.work_dir(env_id)
                 primary_dest = repo_checkout_dir(work_root, repo)
-                cloned = self._git.clone_if_absent(github_repo_url(repo), primary_dest)
+                cloned = self._git.clone_if_absent(
+                    github_repo_url(repo, self._config.github.clone_host), primary_dest
+                )
 
                 # THE RECOVERY DECISION (slice 151, R2). Everything this region can refuse — an
                 # unreadable secret catalog, an unparseable/invalid `.kubecoder/config.yaml`, and
@@ -663,7 +665,7 @@ class EnvironmentService:
                         # the project (or a re-bring-up) is a no-op. A fresh clone gets a recursive
                         # chown to the env uid (it lives outside work/, so chown_env_work never
                         # reaches it).
-                        slug = repo_slug(extra.url)
+                        slug = repo_slug(extra.url, self._config.github.clone_host)
                         dest = self._storage.shared_repo_dir(env_id, slug)
                         if self._git.clone_if_absent(extra.url, dest, ref=extra.ref):
                             self._storage.chown_shared_repo(env_id, slug)

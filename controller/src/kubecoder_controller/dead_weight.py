@@ -54,9 +54,15 @@ class ProjectShare:
 
 
 class DeadWeightDetector:
-    def __init__(self, metadata_store: MetadataStore, storage: StorageManager) -> None:
+    def __init__(
+        self, metadata_store: MetadataStore, storage: StorageManager, clone_host: str
+    ) -> None:
         self._meta = metadata_store
         self._storage = storage
+        # The deployment's ``github.cloneHost``: the detector reads shared urls straight off disk,
+        # so it derives their slug and ``owner/Name`` against the same host the composer and the
+        # clone path do — otherwise a deployment's own shared clone reads as an unparseable url.
+        self._clone_host = clone_host
 
     def build_index(self, env_ids: list[str]) -> dict[str, ProjectShare]:
         """The per-project shared-union over ``env_ids`` (computed ONCE per request, Q5). Groups by
@@ -87,7 +93,7 @@ class DeadWeightDetector:
                 if not extra.shared:
                     continue
                 try:
-                    share.shared[repo_slug(extra.url)] = extra.url
+                    share.shared[repo_slug(extra.url, self._clone_host)] = extra.url
                 except ValueError:
                     # An unparseable shared url on disk: mark the union incomplete rather than
                     # silently drop a repo that may still be shared (fail safe).
@@ -153,7 +159,7 @@ class DeadWeightDetector:
                     copies.append(
                         DeadWeightCopy(
                             kind=DeadWeightKind.shadowed,
-                            repo=parse_github_repo(extra.url),
+                            repo=parse_github_repo(extra.url, self._clone_host),
                             location=extra.path,
                         )
                     )

@@ -861,7 +861,9 @@ def make_store(
     metadata store's root (slice 058). The config is storage-aligned so the detector's
     ``StorageManager`` stats the same tree the store projects, matching :func:`make_context`."""
     aligned = storage_aligned_config(config, metadata_store.root)
-    detector = DeadWeightDetector(metadata_store, StorageManager(aligned))
+    detector = DeadWeightDetector(
+        metadata_store, StorageManager(aligned), aligned.github.clone_host
+    )
     return EnvironmentStore(aligned, settings, metadata_store, cache, worker_status_cache, detector)
 
 
@@ -941,7 +943,7 @@ def make_context(
     # past its TTL, a capacity of one to reach the cap).
     pending_enrollments = enrollments or PendingEnrollments()
     storage = StorageManager(config)
-    detector = DeadWeightDetector(metadata_store, storage)
+    detector = DeadWeightDetector(metadata_store, storage, config.github.clone_host)
     store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache, detector)
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)
     capacity = CapacityService(config, settings, store, k8s)

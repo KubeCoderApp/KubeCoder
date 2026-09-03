@@ -151,7 +151,7 @@ def build_context(
     # 058 — the dead-weight detector (shared-repo model): injected into the store so every
     # projection derives its dead-weight warning and `cleanup_pending` from a fresh detection, and
     # reused by the cleanup service (fail-safe union).
-    detector = DeadWeightDetector(metadata_store, storage)
+    detector = DeadWeightDetector(metadata_store, storage, config.github.clone_host)
     store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache, detector)
 
     http_client = httpx.AsyncClient(
@@ -189,7 +189,7 @@ def build_context(
         SecretCatalog(k8s, settings.catalog_secret_name),
         settings.deployment_id,
     )
-    git = GitClient(settings.github_token)
+    git = GitClient(settings.github_token, config.github.clone_host)
     # 105 — tunnel reservation reclaim: the pod-loopback sidecar actuator + the reclaim brain over
     # the persisted code_tunnel.json ledger (the reaper, the on-start recycle, the delete-time
     # reclaim). Built before the env service, which force-reclaims on delete and recycles on start.
