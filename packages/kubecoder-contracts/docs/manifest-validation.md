@@ -36,6 +36,7 @@ aggregate.
 | `env` name is not platform-owned | `Manifest` | a `KUBECODER_*` or listed platform name |
 | `env` name is not duplicated | `Manifest` | a name repeats — refused, not resolved last-one-wins |
 | `homeOverlays` entry is a single home-relative dir name | `Manifest` | absolute, contains `/`, is `.`/`..`, or blank |
+| every `capabilities.<name>` grant is a boolean | `ManifestCapabilities` (after) | a grant carries any other value — refused, never coerced |
 
 Ports occupy a namespace **of their own**: a port name may equal a tool or service name, because
 those are pod container names and a port name is a servicePort name and public subdomain.
@@ -68,15 +69,21 @@ directory name". A blank *string* is not absent, and is rejected.
 ## What the contract cannot see
 
 Some invariants need sources outside the manifest and stay in the controller: the shared-repo
-clone-pool slug collision and unparseable-URL checks, the emitted Service-port **name** collision
-across sources, and the rule that no `repos[].path` may land on the **primary** repo's checkout
-directory.
+clone-pool slug collision and unparseable-URL checks, which grant **names** `capabilities` may carry,
+the emitted Service-port **name** collision across sources, and the rule that no `repos[].path` may
+land on the **primary** repo's checkout directory.
 
 That last one is the sharpest illustration of the boundary. It is a `repos[].path` collision like the
 uniqueness rule above, but the thing it collides *with* — the environment's `owner/Name` create
 reference, which the controller clones into `work/<last segment>` — is not part of the manifest and is
 reachable from no model here. So the check lives in `podcomposer` instead
 ([manifest-guards.md](../../../controller/docs/lifecycle/manifest-guards.md), D197).
+
+The grant names split the same way, which is what leaves `ManifestCapabilities` open
+(`extra="allow"`, [base-classes.md](base-classes.md)): a grant is named by a
+`controllerConfig.kubeconfigs` entry, so the admissible *name* set is the deployment's and no model
+here can hold it, while the *value* rule above needs nothing but the value. The name check sits with
+the composer guards above.
 
 The Service-port name collision leaves one narrow residual the number/protocol rule here cannot close
 — two ports from **different sources** (a `manifest.ports` entry and a `services[].expose`) landing on

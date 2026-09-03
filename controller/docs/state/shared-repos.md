@@ -10,8 +10,9 @@ pod is [mounts.md](../kubernetes/mounts.md).
 ## Clone-once into `repos/<repo-slug>/`
 
 The clone lands at `<slug>/repos/<repo-slug>` — a **sibling** of the project's `envs/`, never inside
-any env's `work/`. The directory name is `gitclient.repo_slug`: the GitHub-HTTPS-only `owner/Name`
-parse, slugified. That derivation is called by the clone side, the mount side, the pod annotation and
+any env's `work/`. The directory name is `gitclient.repo_slug`: the `owner/Name` parse — HTTPS on
+the deployment's configured clone host only ([provisioning.md](../lifecycle/provisioning.md)) —
+slugified. That derivation is called by the clone side, the mount side, the pod annotation and
 the detector alike, so the same URL referenced by several envs — whatever mount `path` each chose —
 resolves to one folder. An unparseable URL, or a slug that is unsafe or duplicated, is refused at
 admission.

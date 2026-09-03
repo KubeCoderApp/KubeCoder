@@ -11,10 +11,11 @@ reader downstream is allowed to conclude from it.
 ## Config- and catalog-independence is the load-bearing property
 
 The floor is `podcomposer.recovery_manifest(repo)`: a `Manifest` naming the repo's own checkout
-directory as `cwd`, `github: none`, both kube write grants `false`, and nothing else — no profile
-(so the deployment's `defaultProfile` resolves), no services, no tools, no ports, no home overlays,
-no extra or shared repos, no secrets. `PodComposer.compose_recovery` composes it against an
-**empty** catalog-name set.
+directory as `cwd`, `github: none`, and nothing else — no profile (so the deployment's
+`defaultProfile` resolves), no services, no tools, no ports, no home overlays, no extra or shared
+repos, no secrets, and no kubeconfig grant, which it could not name in any case: grant names are the
+deployment's ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
+`PodComposer.compose_recovery` composes it against an **empty** catalog-name set.
 
 That constant-ness is the property, not an implementation detail. The floor is the net a broken
 configuration falls into, so anything it read from that configuration could break it in exactly the
@@ -24,9 +25,10 @@ non-`optional` Secret volumes selecting keys out of the ESO catalog
 ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)), and an unreadable catalog is
 itself one of the faults that routes an env here, so a floor that projected them would be created
 and then held in `ContainerCreating` forever by the kubelet's failed mount. `_kubeconfig_projections`
-therefore takes the composition's catalog-name set and emits only keys that set offers, and the
-recovery manifest declares the two kube write grants `false` so the worker's present-flags describe
-a pod that mounts no kubeconfig at all.
+therefore takes the composition's catalog-name set and emits only keys that set offers, so the empty
+set projects nothing whatever the deployment's grant defaults say. What the worker is told is mapped
+from those same projections, so the floor cannot describe a kubeconfig its pod lacks — not because
+the two agree, but because there is only one list.
 
 The floor is deliberately **not** `build_default_manifest`. That is D060's absent-file onboarding
 manifest ([provisioning.md](provisioning.md)): it is per-deployment configuration, and its

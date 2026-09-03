@@ -5,9 +5,9 @@ per doc — read the entry for the area you are changing.
 
 ## Modelling conventions
 
-- [base-classes.md](base-classes.md) — the two bases (`CamelModel` / `ManifestBase`), why `Problem`
-  is neither, the one rule that decides when a field carries an explicit `alias=`, and why nothing
-  is frozen.
+- [base-classes.md](base-classes.md) — the two bases (`CamelModel` / `ManifestBase`), the one
+  manifest model that reopens its base and why `Problem` is neither, the one rule that decides when a
+  field carries an explicit `alias=`, and why nothing is frozen.
 - [conventions.md](conventions.md) — how a model declares optionality and defaults, why every
   optional serializes as a present `null` key (D083), the `StrEnum` name-vs-slug rule and the closed
   sets (D084), and the rule that the wire model leads while the projection adapts (D165).

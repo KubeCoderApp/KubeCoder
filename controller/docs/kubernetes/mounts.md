@@ -141,9 +141,14 @@ posture is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md)
 ## Volume names are disjoint by construction
 
 The fixed names (`worker`, `vsix`, `env-config`, `work`, `state`, `run-kubecoder`, `etc-claude-code`,
-`sshd`, `home`, `shared-tmp`, `run-user`, `samba-config`, the three kubeconfig keys) and the derived prefixes
+`sshd`, `home`, `shared-tmp`, `run-user`, `samba-config`) and the derived prefixes
 (`home-`, `svc-`, `shm-`, `sharedrepo-`, and `execsock-` for the image builder's socket volume)
 cannot collide, because each derived name is built from an already-unique service name,
 container name, overlay dirname or repo slug. No admission guard is needed for them — only the
 home-overlay derivation, whose input is author-supplied, is validated
 ([home-and-overlays.md](home-and-overlays.md)).
+
+Beside them sits one volume per configured kubeconfig entry, each named after that entry's
+`catalogKey` — the deployment's own name rather than a derived one, which is why the config load is
+where a repeated key is refused ([config-model.md](../config/config-model.md),
+[secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)).

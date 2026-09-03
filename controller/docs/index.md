@@ -100,10 +100,10 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
   repo's `.kubecoder/config.yaml`: the two seams that must agree, which faults take a bring-up into
   recovery mode and where they are caught, why an extra repo may not land on the primary checkout
-  (D197), the one validator over the five catalog-backed names and the transition a dangling one
-  refuses (D208) — the uncarved-out ESO add race included — why a decision sits ahead of the
-  dereference it governs, the required catalog keys, and the one catalog resolution a bring-up or
-  restart makes.
+  (D197), the one validator over the seven names a manifest draws from what the deployment offers and
+  the transition a dangling one refuses (D208) — the uncarved-out ESO add race included — why a
+  decision sits ahead of the dereference it governs, the catalog keys the deployment declares for
+  itself, and the one catalog resolution a bring-up or restart makes.
 - [lifecycle/recovery-mode.md](lifecycle/recovery-mode.md) — what a refused configuration costs
   (D205): the two modes, the constant floor and why config- and catalog-independence is the property
   rather than a detail, the durable mode's single writer and the paired refusal that validates with
@@ -111,8 +111,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   dead-weight passes reading the mode, and the bring-up that is the only way out.
 - [lifecycle/provisioning.md](lifecycle/provisioning.md) — bring-up: the controller clones and
   reconstitutes the env (D045), the optional `repos[].path` and its git-clone default (D160), the
-  manifest / `ref:` redirect / default-manifest resolution (D038/D064/D060), the github.com-only PAT
-  rule (D135), and compose-and-apply order with token-stable re-drive (D128).
+  manifest / `ref:` redirect / default-manifest resolution (D038/D064/D060), the one-host PAT rule on
+  the configured `github.cloneHost` (D135), and compose-and-apply order with token-stable re-drive
+  (D128).
 - [lifecycle/restart.md](lifecycle/restart.md) — the one verb that applies a running env's on-disk
   config (D206): the request-less route and its always-`202`, the step order that puts every refusal
   ahead of the stop, the hoisted admission pre-check, and the start refusal that is recorded rather
@@ -250,7 +251,7 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
   projected by reference, never minted (D031/D018), the one per-env token read under its two
   postures (only an absence mints; an unreadable Secret fails the bring-up), and the kubeconfig
-  files with their tri-state per-cluster write grants (D085).
+  files the deployment declares, with their tri-state grants (D085).
 - [kubernetes/env-exposure.md](kubernetes/env-exposure.md) — how an environment is named and
   exposed: the `exposure` block's DNS suffix and its two annotation-template maps with their homelab
   defaults (D245), the load-time validation that refuses a bad suffix or an unknown placeholder, why

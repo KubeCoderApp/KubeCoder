@@ -44,9 +44,9 @@ set in `~/.kube` therefore equals the projected set on every start.
 Landing them straight on the shared home is what that replaces: a `subPath` mount makes the kubelet
 create its mountpoint, and the mountpoint it leaves behind is a **root-owned zero-byte file** the
 non-root pod cannot remove. On a fleet-shared home those stubs accumulate, so an env whose grant was
-never on still showed a `config-prd-write` — an empty one, but present, and present is what a reader
-checks. The projection logic itself is symmetric and grant-gated; only the directory it wrote into
-was durable.
+never on still showed the file it was never granted — an empty one, but present, and present is
+what a reader checks. The projection logic itself is symmetric and grant-gated; only the directory
+it wrote into was durable.
 
 Being per-pod carries two more properties. Nothing written under `~/.kube` survives a restart or
 reaches the shared home, so one env's kubeconfig work is never another's. And the dir is writable by

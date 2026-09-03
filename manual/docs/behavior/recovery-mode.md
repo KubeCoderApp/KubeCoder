@@ -40,8 +40,9 @@ Two absences are worth calling out because they are not simply "your file, ignor
   forwards your own Git credentials into the session, so you can still pull and push from the
   terminal; what is missing is the token an agent would use. It comes back with the normal
   environment.
-- **No kubeconfig files.** `~/.kube` is empty, so nothing in the environment holds credentials for a
-  cluster.
+- **No kubeconfig files.** `~/.kube` is empty whatever your deployment normally projects into it —
+  including any file it hands *every* environment — so nothing in the environment holds credentials
+  for a cluster.
 
 Nothing under a recovery environment's `/work` is offered for clean-up, either: with none of your
 `repos:` in effect, what is checked out there is what you are working in, not a leftover copy.

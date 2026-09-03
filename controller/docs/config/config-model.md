@@ -22,12 +22,16 @@ while fields stay snake_case — plus `populate_by_name` and `extra="forbid"`.
 `load_config` reads YAML from `KUBECODER_CONFIG` (default `/etc/kubecoder/controller.yaml`), a
 ConfigMap the chart renders from its values and mounts. It holds the versioned, controller-owned
 definitions: the profiles and `defaultProfile`; the service and toolchain catalogs; the namespace
-`whitelist` and `github.apiBaseUrl` ([repo-discovery.md](repo-discovery.md)); env-pod `placement`
+`whitelist` and the `github` block — `apiBaseUrl` ([repo-discovery.md](repo-discovery.md)) beside
+the `cloneHost` the clone is built on ([provisioning.md](../lifecycle/provisioning.md)); env-pod
+`placement`
 ([node-placement](../../../docs/platform/node-placement.md)); `storage` (the ZFS mount and host
 paths, the shared home's user and uid), `images`, the optional `samba` and `kaniko` blocks and the
 always-present `sshd` and `codeTunnel` ones; the per-node
-admission caps and `defaultManifest` ([admission.md](../lifecycle/admission.md)); the `kubeAccess`
-write defaults (D085); `externalBaseUrl`, `internalBaseUrl` and the optional `headlampLogsUrl`; the
+admission caps and `defaultManifest` ([admission.md](../lifecycle/admission.md)); the `kubeconfigs`
+this deployment projects under `~/.kube` (D085,
+[secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)); `externalBaseUrl`,
+`internalBaseUrl` and the optional `headlampLogsUrl`; the
 `exposure` block that names and publishes an environment
 ([env-exposure.md](../kubernetes/env-exposure.md)); `maxTunnels`
 ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); and the projected `timezone`. It
@@ -99,8 +103,8 @@ it. Two things follow:
   deployment switches on samba's terms, and neither is the whole block — the worker-derived `state`
   and the projected `url` ride beside them.
 
-Two unrelated things share the word and are untouched: the **manifest's** own `capabilities` (github
-level plus the per-cluster kube write grants, D085) and the **worker's** capability routes.
+Two unrelated things share the word and are untouched: the **manifest's** own `capabilities` (the
+github level plus the deployment's kubeconfig grants, D085) and the **worker's** capability routes.
 
 ## The Samba block (D139)
 
@@ -215,6 +219,17 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   and a path are fine and the value is never mutated, but an empty, scheme-less or host-less one
   refuses startup rather than minting an untappable tunnel link or handing the env pod a base URL it
   cannot dial.
+- **A `kubeconfigs` entry is one file, named once** (D085) — each `file` must be a bare name (no
+  `/`, and neither `""`, `.` nor `..`), and no two entries may repeat a `file` or a `catalogKey`.
+  Every offence in the list accumulates into one message. The rule is what composition needs of the
+  list: an entry becomes a pod volume named after its catalog key and a subPath mount at
+  `~/.kube/<file>`, so a repeat composes a pod the API server refuses and a separator in `file`
+  mounts outside `~/.kube` — refused at load, where the deployment's own declaration is at fault
+  ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
+- **`github.cloneHost` is a bare host name** (D135) — a scheme, a path separator or whitespace
+  refuses startup. Every reader concatenates it into `https://<host>/`, so a value carrying any of
+  them builds a prefix no URL can match, and the clone would silently run token-less while every
+  shared-repo URL was refused ([provisioning.md](../lifecycle/provisioning.md)).
 - **`exposure` is validated on the model itself** — `dnsSuffix` must be a lowercase dotted DNS
   name carrying no leading or trailing dot, and each annotation template may name only the
   placeholders its own map owns. Either offence refuses startup rather than minting unreachable

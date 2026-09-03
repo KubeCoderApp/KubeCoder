@@ -23,7 +23,7 @@ environment may run at all is [admission.md](admission.md).
 
 Hence the shape every guard shares: a **pure, free-standing** validator in `podcomposer.py`
 (deliberately not a composer method), raising `ManifestInvalid`, callable from both seams.
-`validate_catalog_names` refuses a name the catalog it is drawn from does not hold (below);
+`validate_catalog_names` refuses a name the deployment does not offer (below);
 `validate_home_overlays` refuses an overlay entry — manifest or selected-toolchain — whose derived
 volume name is invalid or collides ([home-and-overlays.md](../kubernetes/home-and-overlays.md));
 `validate_shared_repos` refuses a `shared: true` repo whose url won't parse or whose derived clone
@@ -96,9 +96,10 @@ own skip of the primary's directory against the same predicate
 
 ## Every catalog-backed name resolves, or the transition refuses (D208)
 
-`validate_catalog_names` is the single validator over the names a configuration draws from a
-catalog, and a name its catalog does not hold **refuses the transition** rather than being composed
-around. Five names, four of them the repo's own:
+`validate_catalog_names` is the single validator over the names a configuration draws from what the
+deployment declares — its two config catalogs, the live secret catalog and its kubeconfig grant
+names alike — and a name that does not resolve **refuses the transition** rather than being composed
+around. Seven names, six of them the repo's own:
 
 | name | resolved against |
 | --- | --- |
@@ -106,6 +107,8 @@ around. Five names, four of them the repo's own:
 | each `services` entry | `config.services` |
 | each `tools[].use` | `config.toolchains` |
 | each `secrets` **value** | the live catalog key set |
+| the catalog key `capabilities.github`'s level needs | the live catalog key set |
+| every other `capabilities` key | the grant names `config.kubeconfigs` declares |
 | each catalog key a **selected service's own** entry declares (D196) | the live catalog key set |
 
 The last row is the one the operator's file does not spell out: selecting the service is what makes
@@ -113,6 +116,18 @@ that entry's `secrets:` keys the environment's problem. It refuses on the same t
 because a sidecar started minus one of its declared secrets is healthy-looking and broken on every
 request. An **absent or empty** `profile` is not a fault but a legitimate request for the default, so
 that check alone is falsy-gated, agreeing with `ControllerConfig.profile`'s `name or default_profile`.
+
+**The github token is required of the env that asks for it**, never of the deployment: a level
+naming a catalog key the catalog does not hold refuses *that* environment, by the same per-name rule
+as its `secrets` ([secrets.md](../../../docs/conventions/secrets.md), D176). A `github: none` level
+names no key and reaches nothing.
+
+**A `capabilities` grant name is the deployment's**, declared by a `controllerConfig.kubeconfigs`
+entry ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). That set lives where
+the contracts package cannot see it, so `capabilities` is the one manifest model left open and a
+typo'd grant name is caught here rather than at parse — refused with the names this deployment does
+declare listed, or `none` where it declares no grant at all. Silently ignoring an unknown key is what
+that buys out: the env would come up without the access its file asks for and say nothing about why.
 
 **One refusal names every miss.** The misses accumulate into one joined `ManifestInvalid`, so a file
 with three dangling names is fixed in one edit rather than one restart per name. That message is read
@@ -181,19 +196,20 @@ together; a test on each side pins them. Diverge, and the env gets either an orp
 directory the kubelet then creates root-owned, since the hostPath mount is `DirectoryOrCreate` and
 no later bring-up repairs it.
 
-## The controller's own catalog keys are a deployment invariant
+## The keys the deployment declares for itself are required of the whole deployment
 
-The composer's **fixed** catalog keys — the github key and the three `KUBECONFIG_*_KEY`s, collected
-as `REQUIRED_CATALOG_KEYS` and derived from the composition constants rather than re-listed — are
-controller-authored, not manifest-authored. They are checked while the admissible name set is
-resolved (`SecretCatalog.names`), and a catalog missing any of them fails composition with
+The catalog keys the deployment's own `controllerConfig.kubeconfigs` entries name — collected by
+`required_catalog_keys`, derived from that list rather than re-listed — are deployment-authored, not
+manifest-authored. They are checked while the admissible name set is resolved
+(`SecretCatalog.names`), and a catalog missing any of them fails composition with
 `CatalogUnavailable`.
 
-The demarcation is **who declares the key**, not how important any individual key is. All four are
-required — no per-key special-casing, no gating on whether a given environment happens to project
-one, even though three of them are projected only under some manifest/config conditions. A missing
-key is a deployment fault: the kubeconfig volumes are not `optional`, so it is a hard pod failure
-regardless, and checking at composition turns it into a refusal that says what is wrong.
+The demarcation is **who declares the key**, not how important any individual key is. Every declared
+key is required — no per-key special-casing, no gating on whether a given environment happens to be
+granted the file it holds, though a grant-gated entry is projected for only some of them. A missing key is a deployment fault: the kubeconfig volumes are not `optional`, so it is
+a hard pod failure regardless, and checking at composition turns it into a refusal that says what is
+wrong. A deployment that declares no kubeconfig at all requires no key here, and this check passes on
+any catalog it can read.
 
 A catalog that **cannot be read at all** — absent, or any non-404 API error — raises the same
 refusal, and it is deliberately not collapsed into an empty admissible set. An empty set is

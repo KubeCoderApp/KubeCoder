@@ -62,9 +62,9 @@ These consequences are load-bearing:
 ## What is deliberately kept out
 
 - **The per-env Claude preamble** (D137) — the `CLAUDE.md` the worker renders into each env pod. It
-  is per-env by nature (it carries that env's GitHub level and kube write grants), and a shared file
-  cannot be per-env, so it renders to `/etc/claude-code/CLAUDE.md` on a per-pod, unshared mount and
-  is never visible to another environment.
+  is per-env by nature (it carries that env's GitHub level and the kubeconfig files granted to it),
+  and a shared file cannot be per-env, so it renders to `/etc/claude-code/CLAUDE.md` on a per-pod,
+  unshared mount and is never visible to another environment.
 - **The worker's three Claude hook registrations** (D235) — they render into that same per-pod
   `/etc/claude-code`, which is Claude Code's managed-settings scope as well as its memory path. What
   keeps them out is not per-env-ness this time: a registration written into the shared

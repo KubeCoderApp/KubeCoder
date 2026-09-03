@@ -934,7 +934,7 @@ class PodComposer:
 
         Composed with an **empty** catalog-name set, not with the live one: resolving the catalog is
         exactly what one of the faults routed here is, so the floor references NO key of the catalog
-        Secret — not the operator's declarations (it names none) and not the controller's own
+        Secret — not the operator's declarations (it names none) and not the deployment's own
         kubeconfigs, which the empty set drops (:meth:`_kubeconfig_projections`). A pod holding a
         non-optional volume out of a Secret that may not exist would be created and then never
         started by the kubelet, in the one case the floor exists for. That is what makes the

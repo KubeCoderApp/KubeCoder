@@ -115,8 +115,8 @@ rather than at pod composition:
 
 Two neighbouring rules stay out of these models, and both are
 [manifest-guards.md](../lifecycle/manifest-guards.md)'s: a repo naming a catalog entry the
-deployment does not define **refuses that environment's next transition**, and the fixed keys the
-controller itself needs from the *secret* catalog are a deployment invariant of their own.
+deployment does not define **refuses that environment's next transition**, and the *secret*-catalog
+keys the deployment declares for itself are a deployment invariant of their own.
 
 ## `description` is operator-facing; `instructions` is agent-facing (D183)
 

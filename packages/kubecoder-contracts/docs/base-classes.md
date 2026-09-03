@@ -17,9 +17,15 @@ ignored.
 in plain lowercase YAML, so this base sets `extra="forbid"` + `populate_by_name=True` and
 deliberately installs **no** alias generator. Its fields are used exactly as declared.
 
+`ManifestCapabilities` is the one model that reopens it, with `model_config = ConfigDict(extra="allow")`.
+Past its `github` field the block's keys are the deployment's kubeconfig **grants** (D085), named by
+`controllerConfig.kubeconfigs` entries — a set this package cannot see, so it cannot close over it.
+`.grants` returns the authored keys as a `dict[str, bool]`; what a grant key may hold, and who
+refuses a name no deployment declares, is [manifest-validation.md](manifest-validation.md).
+
 ## `Problem` is neither
 
-`problem.py` subclasses `BaseModel` directly. It needs `extra="allow"`, because RFC 9457 extension
+`problem.py` subclasses `BaseModel` directly. It too needs `extra="allow"`, because RFC 9457 extension
 members — the admission gate's `node` / `runningEnvironments` / `maxEnvironments` counts, for
 instance — ride along on the error body, and a closed model would drop them. Its four fields are
 single words, so it gains nothing from an alias generator either. It is the only model outside the
@@ -29,8 +35,7 @@ two bases.
 
 - On a **`ManifestBase`** model an alias is *mandatory* for every multi-word authoring key, since
   there is no generator to produce one: `sslOffload`, `workingDir`, `shmSize`, `activationWrapper`,
-  `imageBuilder`, `homeOverlays`, `kubeDevWrite`, `kubePrdWrite`. This is boilerplate, not a
-  deviation.
+  `imageBuilder`, `homeOverlays`. This is boilerplate, not a deviation.
 - On a **`CamelModel`** an alias is written *only* when `to_camel` would produce the wrong wire key.
   There is exactly one such field in the package: `Endpoints.load_balancer_ip`, aliased to
   `loadBalancerIP` because the generator yields `loadBalancerIp`. Never hand-write a camelCase field

@@ -96,8 +96,7 @@ repos:
 
 capabilities:
   github: rw                # none | rw — `rw` projects a GitHub token into the environment
-  kubeDevWrite: true        # write access to the dev cluster; absent = the deployment's default
-  kubePrdWrite: false       # write access to the prd cluster; absent = the deployment's default
+  <grant-name>: true        # a kubeconfig grant your deployment declares; absent = its default
 
 # Catalog services that run alongside your code, as sidecars in the same pod.
 services:
@@ -244,9 +243,20 @@ when the file is parsed, because it depends on which repository the environment 
 [validation](#validation-and-where-the-errors-show-up) for what that changes about where the error
 lands.
 
-**What it is cloned with.** An extra repo on **github.com** is cloned with the deployment's own
+**What it is cloned with.** Your deployment configures **one GitHub host** — the host it builds clone
+URLs on and holds a token for. An extra repo on that host is cloned with the deployment's own
 read-only GitHub token (the same token the primary repo uses). An extra repo on **any other host**
 is cloned **anonymously** — so a private repository there cannot be cloned and its clone will fail.
+A look-alike host does not count: the whole host has to match, so a URL on `<that-host>.example.net`
+is a different host and gets no token.
+
+**A `shared: true` entry must be *on* that host.** The token rule above is about credentials; this
+one is stricter and decides whether the entry is accepted at all. A shared entry's URL has to be
+`https://<the deployment's GitHub host>/<owner>/<Name>`, with an optional `.git` suffix and an
+optional trailing `/`. Anything else — another host, an `ssh://` or `git@…` form, or a URL that does
+not resolve to exactly one owner and one repository name — **refuses your file**, and the message
+names the host it expected. An ordinary entry carries no such restriction: it may point at any URL
+`git clone` can reach, and only its token changes with the host.
 
 - An **ordinary** entry (`shared` absent or `false`): adding one is picked up by the next restart —
   the missing checkout is cloned. Removing one changes nothing; the checkout stays on disk.
@@ -268,35 +278,50 @@ wants and none of them writes.
 - Default: `none` (but the *auto-written* default manifest uses the deployment's configured level).
 - **Takes effect on the next restart.**
 
-#### `capabilities.kubeDevWrite` / `capabilities.kubePrdWrite`
+#### The kubeconfig grants
 
-Write access to the dev / prd Kubernetes cluster, as a **three-state** switch:
+Beside `github`, `capabilities` takes one key per **kubeconfig grant your deployment declares** —
+`<grant-name>: true` or `<grant-name>: false`. The names are not KubeCoder's and this manual cannot
+list them: each is declared by a [`kubeconfigs`](controller-yaml.md#kubeconfigs) entry in the
+deployment's controller config, next to the file that grant unlocks. Read that config, or ask
+whoever runs the deployment. A name it does not declare **refuses your file**, and the message lists
+the names it does declare.
 
-- **absent** — inherit the deployment's default (this is the normal case);
-- `true` — force the write grant on;
-- `false` — force it off, even if the deployment defaults it on.
+A grant is a **three-state** switch:
 
-An environment always gets a **read** kubeconfig; a granted cluster additionally gets a
-write-capable one. They arrive as files in `~/.kube`:
+- **absent** — inherit the deployment's default for that grant (this is the normal case);
+- `true` — force it on;
+- `false` — force it off, even where the deployment defaults it on.
 
-| File | When |
-| --- | --- |
-| `config` | always — the default, used when no `--kubeconfig` flag is passed |
-| `config-dev-write` | only with the dev grant in effect |
-| `config-prd-write` | only with the prd grant in effect |
+The value must be a boolean. A quoted `"true"`, a number, or anything else that is not `true` or
+`false` fails the file when it is parsed.
 
-A write file is **not** the default and is **not** merged into `KUBECONFIG`: pass it explicitly with
-`--kubeconfig`. The environment's own guidance file spells out what each one reaches.
+So on a deployment declaring the grants `kubeDevWrite` and `kubePrdWrite`, a file that takes the
+first and refuses the second reads:
+
+```yaml
+capabilities:
+  kubeDevWrite: true
+  kubePrdWrite: false
+```
+
+**What a grant gets you is a file under `~/.kube`.** The deployment declares one kubeconfig file per
+`kubeconfigs` entry, and your pod is built with exactly those whose grant is in effect for it. An
+entry that declares **no** grant reaches every environment and is not something a repository can turn
+off. The file named `config` is the one `kubectl` reads when no `--kubeconfig` flag is passed; any
+other file is **not** merged into `KUBECONFIG` and is reached only by naming it with `--kubeconfig`.
+What each file reaches is the deployment's own wording, and the environment's guidance file carries
+it verbatim.
 
 **The `kubectl` binary is a separate matter from the grant.** Your deployment may ship it in the
 profile's dev image, or keep the cluster tooling in a toolchain you select with
 [`tools:`](#tools). Either way the kubeconfigs are the same files: a tool sidecar shares the
 environment's home, so `~/.kube` holds there exactly what it holds in the dev container, and
-`kc cexec <toolchain> kubectl --kubeconfig ~/.kube/config-prd-write …` reads the same grant.
+`kc cexec <toolchain> kubectl --kubeconfig ~/.kube/<file> …` reads the same grant.
 
-**An ungranted cluster's file is absent, not empty.** `~/.kube` is rebuilt with the pod and holds
-exactly what was granted, so `ls ~/.kube` answers the question outright and there is no zero-byte
-file to mistake for a broken one.
+**An ungranted file is absent, not empty.** `~/.kube` is rebuilt with the pod and holds exactly the
+files that were projected into it, so `ls ~/.kube` answers the question outright and there is no
+zero-byte file to mistake for a broken one.
 
 **Takes effect on the next restart** — the grant reaches the environment as a file mounted into the
 pod, so a running pod cannot take it on.
@@ -720,7 +745,7 @@ or `local` for the image-backed `.local`) is an error, as are two entries that r
 name; see [Validation](#validation-and-where-the-errors-show-up).
 
 **`.kube` is reserved too, in every spelling.** KubeCoder builds that directory fresh in each pod
-for the [Kubernetes access](#capabilitieskubedevwrite-capabilitieskubeprdwrite) it projects, and it
+for the [kubeconfig files](#the-kubeconfig-grants) it projects, and it
 is not a persistent overlay — so unlike the five above, even the verbatim `.kube` is rejected rather
 than merged. `kube` is rejected for the same reason.
 
@@ -798,6 +823,9 @@ The file is rejected in two places. Start here:
   another `env` name. A platform-owned name is **refused**, not quietly dropped — see [names you
   cannot use](#names-you-cannot-use).
 - `shmSize`, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
+- A [`capabilities`](#capabilities) key other than `github` is a **kubeconfig grant**, and its value
+  must be a boolean. A quoted `"true"` or a number there fails the file. *Which* names are
+  admissible is your deployment's, so that part is checked later — see below.
 - `sslOffload: true` is only valid on a `type: http` port.
 - `activationWrapper`, when present, must be a non-empty argv whose first element is not blank.
 - A `homeOverlays` entry must be a single home-relative directory name (no `/`, not absolute, not
@@ -827,9 +855,10 @@ rejected here:
   an error (`cache` is not, and neither is `local` — `.local` is the image-backed directory, not a
   persistent one). By the same rule, two entries that reduce to the same name — yours `gradle` and a
   selected toolchain's `.gradle` — cannot coexist.
-- A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
-  shared repo's. (Two repos landing in the same directory are caught **earlier**, when the file is
-  parsed — see the list above.)
+- A `shared: true` repo whose URL is not an HTTPS URL on the deployment's [configured GitHub
+  host](#repos) resolving to a single `owner/Name`, or whose derived clone folder collides with
+  another shared repo's. (Two repos landing in the same directory are caught **earlier**, when the
+  file is parsed — see the list above.)
 - A [`repos:`](#repos) entry landing on the **primary repository's own folder** — shared or ordinary,
   `path` written or derived. The environment's own repository is checked out there, this file
   included, so nothing else may claim it.
@@ -838,6 +867,15 @@ rejected here:
   repository, so these cannot be checked any earlier. A service you named correctly can be rejected
   here too, over [a key the catalog is missing](#a-key-the-catalog-is-missing) that the service
   itself needs. Both have their own sections, below.
+- A [**kubeconfig grant**](#the-kubeconfig-grants) your deployment does not declare. The admissible
+  grant names live in the deployment's controller config, not in your repository, so this one cannot
+  be checked any earlier either. The refusal lists the names the deployment *does* declare, and rides
+  in the same one message as every other name that was wrong.
+- `capabilities.github: rw` where the deployment's secret catalog holds **no GitHub token**. That
+  key is required only of the environments that ask for it, so a deployment can run without one until
+  a repository requests `rw` — and it is then that repository's file that is refused, naming the
+  missing catalog key. Dropping to `github: none` gets the environment back; adding the key is the
+  operator's to do.
 
 Where a rejection lands depends on what you were doing:
 

@@ -18,9 +18,9 @@ there is confined to its own hook scripts under `~/.claude/kubecoder/` and one f
 content in that file is never displaced. The absence of a seam here is the design, not a gap.
 
 This is the same test D137 applies to the Claude preamble, run the other way. The preamble is
-**per-env** — it renders that env's GitHub level and kube write grants — and a shared file cannot be
-per-env, so it leaves the shared home. Skills are **deployment-wide** content that should be
-byte-identical in every env, so the same test puts them in it.
+**per-env** — it renders that env's GitHub level and the kubeconfig files granted to it — and a
+shared file cannot be per-env, so it leaves the shared home. Skills are **deployment-wide** content
+that should be byte-identical in every env, so the same test puts them in it.
 
 ## Why not a ConfigMap mount
 

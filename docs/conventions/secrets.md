@@ -87,21 +87,23 @@ that list is a demarcation on a single axis — **who declares the key** — and
 important the key is, and not which mechanism projects it.
 
 - **Names a repository's manifest declares** — `profile`, a `services` entry, a `secrets` value, a
-  `tools[].use` — are admitted against their catalogs, and one that does not resolve **refuses that
-  environment's next transition** rather than being composed around: a `422` on a running env's
-  restart, the recovery floor on every cold path (D208,
-  [manifest-guards.md](../../controller/docs/lifecycle/manifest-guards.md)).
+  `tools[].use`, the `github-rw` key a `github: rw` capability needs — are admitted against their
+  catalogs, and one that does not resolve **refuses that environment's next transition** rather than
+  being composed around: a `422` on a running env's restart, the recovery floor on every cold path
+  (D208, [manifest-guards.md](../../controller/docs/lifecycle/manifest-guards.md)).
 - **Keys a catalog *service entry* declares** — the operator's own `secrets:` map on a
   `controllerConfig.services` entry (D196) — refuse on the same terms, and refuse the **whole
   environment** rather than one variable: a sidecar started minus one of its declared secrets is
   healthy-looking and broken on every request. The manifest is blameless here; selecting the service
   is what makes that entry's keys the environment's problem.
-- **Keys the controller declares for itself** are a **hard deployment requirement**.
-  `REQUIRED_CATALOG_KEYS` is derived from the composition constants rather than re-listed, and holds
-  four: `github-rw` plus the three kubeconfig files `kubeconfig`, `kubeconfig-dev-write` and
-  `kubeconfig-prd-write`. All four are required of the catalog unconditionally, with no per-key
-  special-casing and no gating on whether a given environment happens to project one. A missing one
-  raises `CatalogUnavailable` and composition fails.
+- **Keys the deployment declares for itself** — every `controllerConfig.kubeconfigs` entry's
+  `catalogKey` — are a **hard deployment requirement**, required of the catalog as a whole rather
+  than per environment. The set is derived from that list rather than re-listed, so what the catalog
+  must hold and what the composer projects cannot drift, and a deployment declaring no kubeconfig
+  requires nothing. There is no per-key special-casing and no gating on whether a given environment
+  happens to be granted one: a deployment that declares a file its catalog cannot supply is broken
+  for every env that would be granted it. A missing one raises `CatalogUnavailable` and composition
+  fails.
 
 So is a catalog that cannot be read **at all** — absent, or any API failure. That case is
 deliberately never collapsed into an empty key set, which would silently strip every secret from

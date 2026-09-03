@@ -29,14 +29,19 @@ decides what belongs on the wire at all. The base classes themselves are
   state the admission gate refuses everything on (D140), so a consumer reading it as "no cap" would
   render the opposite of what it says. Its neighbour `running_environments` is left **required** —
   the count is always knowable, and a defaulted zero would read as an idle node.
-- `bool | None` is used two ways, and which one a field means is stated inline at it. As a
-  **tri-state** the third state is load-bearing: the manifest's per-cluster write grants
-  (`kube_dev_write` / `kube_prd_write`, D085) use it so an unset key resolves to the controller's
-  global default instead of to `False`. On the worker's persisted registry it is the opposite — the
-  absent state deliberately collapses onto `False`, so that a row missing the key degrades to the
-  safe answer. `SessionEntry.was_working` and `SessionEntry.nudge_queued` both read as "no" when
-  absent, so a row written before the field existed, or one whose evidence could not be
-  established, ends in *no* restore nudge rather than a false one.
+- A **tri-state** boolean — true, false, or unstated — is declared where the third state is
+  load-bearing, and its carrier need not be a `bool | None` field. The manifest's kubeconfig grants
+  (D085) are the worked example, and they are free-form `ManifestCapabilities` extras rather than
+  declared fields ([base-classes.md](base-classes.md)): a key absent from `.grants` inherits the
+  deployment's default for that grant while an explicit `true`/`false` forces it
+  ([the controller's kubeconfig projection](../../../controller/docs/kubernetes/secrets-and-kubeconfig.md)).
+  That is why an authored `false` is carried rather than dropped, and why a non-boolean value is
+  refused rather than coerced ([manifest-validation.md](manifest-validation.md)).
+- On the worker's persisted registry `bool | None` reads the opposite way — the absent state
+  deliberately collapses onto `False`, so that a row missing the key degrades to the safe answer.
+  `SessionEntry.was_working` and `SessionEntry.nudge_queued` both read as "no" when absent, so a
+  row written before the field existed, or one whose evidence could not be established, ends in
+  *no* restore nudge rather than a false one.
 
 A field is left **required** when a default would let a wrong value pass quietly.
 `Capabilities.samba.enabled` (D170) has no default anywhere on its path for exactly that reason: a

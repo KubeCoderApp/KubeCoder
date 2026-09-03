@@ -104,7 +104,7 @@ start — logging the problem and exiting — when:
   every service is listed at once;
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
   `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and all three of its
-  keys). Everything else has a default, and `services`, `toolchains`, `whitelist`
+  keys). Everything else has a default, and `services`, `toolchains`, `whitelist`, `kubeconfigs`
   and `nodes` default to empty;
 - `defaultProfile` does not name a key of `profiles`;
 - `externalBaseUrl` or `internalBaseUrl` is not an `http`/`https` origin carrying a host;
@@ -119,6 +119,12 @@ start — logging the problem and exiting — when:
 - the [`kaniko`](#kaniko) block is present but missing any of its three keys, or carries a fourth;
 - [`sshd`](#sshd) is `enabled` with an empty or absent `authorizedKeys` — an SSH server nobody could
   log in to;
+- a [`kubeconfigs`](#kubeconfigs) entry's `file` is not a bare file name — it carries a `/`, or is
+  empty, `.` or `..` — or two entries declare the same `file` or the same `catalogKey`. Every
+  offending entry is listed at once;
+- [`github`](#github)'s `cloneHost` is not a bare host name: a scheme, a path or a space in the
+  value refuses startup rather than leaving every clone token-less and every shared repository URL
+  refused;
 - [`sshd`](#sshd) carries a `stepCa` block without the provisioner password in the controller's
   environment, which would leave every environment permanently reporting an uncertified host key
   and nothing pointing at the missing password;
@@ -159,9 +165,9 @@ Two things around this are easy to get wrong:
   [restart](../behavior/restart.md) — or a Stop and a Start — hands that environment everything that
   has changed here since its pod was built: a profile's `mainContainer` image, resources, memory
   limit and `env`, a service's `container` and its [`secrets`](#services), every toolchain's
-  `container` and its [`homeOverlays`](#toolchains), the [`kubeAccess`](#kubeaccess) write
-  defaults an environment does not override itself, and the [`sshd`](#sshd) keys that may log in to
-  it.
+  `container` and its [`homeOverlays`](#toolchains), the [`kubeconfigs`](#kubeconfigs) it projects
+  and the grant defaults an environment does not override itself, and the [`sshd`](#sshd) keys that
+  may log in to it.
 
     You will not normally have to do that, because the deploy that delivered the change already
     recreated every running environment. It shows up when one was left behind — the roll skips an
@@ -283,7 +289,8 @@ storage:
   homeUid: 1000                       # default 1000
 
 github:
-  apiBaseUrl: https://api.github.com  # default
+  apiBaseUrl: https://api.github.com  # default — where repositories are ENUMERATED
+  cloneHost: github.com               # default — the one host repositories are CLONED from
 
 images:
   worker: registry:5000/kubecoder-worker:latest                  # REQUIRED
@@ -323,10 +330,21 @@ defaultManifest:
   github: rw                          # default rw
   profile: claude-dev                 # absent = defaultProfile
 
-# Deployment-wide write-access defaults for the two clusters.
-kubeAccess:
-  devWrite: false                     # default false
-  prdWrite: false                     # default false
+# OPTIONAL (default empty). The kubeconfig files an environment pod may be built with,
+# one entry per file. No entry = no environment gets a kubeconfig at all.
+kubeconfigs:
+  - file: config                      # REQUIRED — a bare name, landing at ~/.kube/config
+    catalogKey: kubeconfig            # REQUIRED — the secret-catalog key holding the file
+    description: >-                   # REQUIRED — copied verbatim into the environment
+      the read-only kubeconfig for the cluster.
+                                      # no `grant:` = every environment gets this file
+  - file: config-prd-write
+    catalogKey: kubeconfig-prd-write
+    description: >-
+      an **elevated** prd-write kubeconfig (context `prd`).
+    grant:
+      name: kubePrdWrite              # REQUIRED — the capabilities.<name> a repository sets
+      default: false                  # default false
 
 # OPTIONAL. Enabled = every environment pod runs an SSH server on port 22 of its
 # own address. An absent block is exactly `enabled: false`.
@@ -611,7 +629,7 @@ repeat, so it is a conflict rather than a deduplication, and it is rejected nami
 same rejection catches a differently-dotted spelling of a built-in directory (`cache` for the
 built-in `.cache`, or `local`) and an entry whose derived name is not a valid DNS label. `.kube` is
 rejected in **every** spelling, verbatim included: KubeCoder rebuilds that directory in each pod for
-the [Kubernetes access](#kubeaccess) it projects, so it is never a persistent overlay to dedup
+the [kubeconfig files](#kubeconfigs) it projects, so it is never a persistent overlay to dedup
 against.
 
 That rejection surfaces exactly where every other bad-manifest rejection does, in **every**
@@ -744,10 +762,25 @@ environment's own folder.
 ```yaml
 github:
   apiBaseUrl: https://api.github.com
+  cloneHost: github.com
 ```
 
-The GitHub API base URL the controller uses to enumerate repositories in the whitelisted namespaces.
-Default `https://api.github.com`; change it for a GitHub Enterprise deployment.
+| Key | Meaning |
+| --- | --- |
+| `apiBaseUrl` | the GitHub API base URL the controller **enumerates** repositories through, in the whitelisted namespaces. Default `https://api.github.com` |
+| `cloneHost` | the one host the controller **clones** from. Default `github.com` |
+
+`cloneHost` is a **bare host name** — no scheme, no path, no spaces — and a value carrying any of
+those refuses start-up. It decides three things at once: the URL the controller builds to clone a
+whitelisted repository, the only host a repository may put a
+[`shared: true` extra repo](config-yaml.md#repos) on, and the one host the deployment's GitHub token
+is embedded for. A clone URL on any other host is attempted **anonymously**, so a private repository
+elsewhere simply fails to clone. The match is on the whole host, so a look-alike
+(`<cloneHost>.example.net`) is a different host and gets no token.
+
+**The two keys are set independently, and a GitHub Enterprise deployment sets both.** `cloneHost` is
+not derived from `apiBaseUrl`: on GitHub Enterprise the API host and the git remote are commonly two
+different hosts.
 
 ### `images`
 
@@ -865,26 +898,55 @@ level such an environment gets, whatever its own file asked for.
 The written file also launches in the repository's own directory, and declares nothing else. It
 lands in the checkout, so it can be committed and edited from there like any other manifest.
 
-### `kubeAccess`
+### `kubeconfigs`
 
-The deployment-wide **write-access defaults** for the two Kubernetes clusters an environment can be
-given a kubeconfig for.
+**Optional**, default empty. Every kubeconfig file this deployment can put into an environment's
+`~/.kube`, one entry per file. Nothing here is built in: a deployment that lists no entry projects no
+kubeconfig file at all, and the environment's guidance file then says nothing about `~/.kube`.
 
 ```yaml
-kubeAccess:
-  devWrite: false
-  prdWrite: false
+kubeconfigs:
+  - file: config
+    catalogKey: kubeconfig
+    description: >-
+      the read-only kubeconfig for the cluster.
+  - file: config-prd-write
+    catalogKey: kubeconfig-prd-write
+    description: >-
+      an **elevated** prd-write kubeconfig (context `prd`).
+    grant:
+      name: kubePrdWrite
+      default: false
 ```
 
-- Both default to `false`.
-- These are defaults, not ceilings: a repository's
-  [`capabilities.kubeDevWrite` / `capabilities.kubePrdWrite`](config-yaml.md#capabilitieskubedevwrite-capabilitieskubeprdwrite)
-  is a three-state switch, and when it is set — to `true` **or** to `false` — it wins. Absent, this
-  default applies.
-- Every environment always gets a **read** kubeconfig. A granted cluster additionally gets a
-  write-capable one, projected as a second file. Ungranted, that file is **absent** from `~/.kube`
-  rather than present and empty — the directory is rebuilt with the pod and holds exactly the
-  granted set.
+| Key | Meaning |
+| --- | --- |
+| `file` | **required** — the bare file name it lands as under `~/.kube`. No `/`, and not `.` or `..` |
+| `catalogKey` | **required** — the key of the **secret catalog** holding the file's contents |
+| `description` | **required** — what this file grants, in your own words |
+| `grant` | optional — the capability a repository opts in or out of. Absent = every environment gets the file |
+| `grant.name` | **required** in a `grant` — the `capabilities.<name>` key a repository writes |
+| `grant.default` | what an environment that says nothing gets. Default `false` |
+
+**Who gets a file.** An entry with no `grant` is projected into every environment and nothing a
+repository writes can turn it off. An entry behind a `grant` is projected only where that grant is
+in effect: the repository's
+[`capabilities.<name>`](config-yaml.md#the-kubeconfig-grants) when it wrote one — `true` **or**
+`false`, either way it wins — and `grant.default` when it did not. So `default` is a default, not a
+ceiling. Ungranted, the file is **absent** from `~/.kube` rather than present and empty: the
+directory is rebuilt with the pod and holds exactly the projected set.
+
+**`description` is copied into the environment verbatim**, as the entry for `~/.kube/<file>` in the
+guidance file the agent reads, so write it as a sentence with its own full stop and let it say only
+what *this* file grants. The mechanics around it — that `config` is what `kubectl` reads with no
+`--kubeconfig`, that no other file is merged into `KUBECONFIG`, that the files are mounted
+identically in every tool container — KubeCoder writes for you; repeating them here only duplicates
+them in every environment.
+
+**Every `catalogKey` listed here is required of the secret catalog**, whether or not any environment
+is currently granted the file — see [what this file defines](#what-this-file-defines-and-what-selects-it).
+Two uniqueness rules are checked at start-up: no two entries may declare the same `file`, and no two
+may declare the same `catalogKey`.
 
 ### `sshd`
 
@@ -992,22 +1054,26 @@ overridable with the controller pod's `KUBECODER_CATALOG_SECRET` environment var
 Secrets Operator materialises from the deployment's own ExternalSecret declaration. The controller
 reads that Secret's key set — and only its keys, never a value — each time it composes an
 environment, so a key added to the catalog is usable the next time an environment's pod is built,
-with no edit to this file and no controller restart. Two consequences:
+with no edit to this file and no controller restart. Three consequences:
 
 - **The catalog is declared once.** There is no list here to keep in step with it, so a name can no
   longer be admitted-but-absent or present-but-unadmitted.
 - **An unreadable catalog stops environments coming up.** When that Secret is missing or cannot be
   read, the controller refuses to compose rather than proceeding as though the catalog were empty:
   a create records an error on the environment, and a restart is refused. It applies the same refusal
-  when the catalog reads but omits one of the four keys the controller **declares for itself**
-  rather than taking from a repository's `secrets:` — `github-rw`, `kubeconfig`,
-  `kubeconfig-dev-write` and `kubeconfig-prd-write`. All four are required of the catalog
-  unconditionally, and that is deliberate: *which* of them a given environment actually projects
-  depends on that environment's github level and kube-write grants, so a catalog checked only
+  when the catalog reads but omits a key this deployment **declares for itself** rather than taking
+  from a repository's `secrets:` — the `catalogKey` of every [`kubeconfigs`](#kubeconfigs) entry.
+  All of them are required of the catalog unconditionally, and that is deliberate: *which* of them a
+  given environment actually projects depends on that environment's grants, so a catalog checked only
   against what today's environments happen to use would leave a gap unreported until something —
-  a repository's edit, or a change to the defaults in this file — first needed the missing key.
-  They are what the **deployment** needs from ESO,
-  not a per-environment requirement. Either way the reported problem names the catalog, not your `.kubecoder/config.yaml`.
+  a repository's edit, or a `grant.default` changed in this file — first needed the missing key.
+  They are what the **deployment** needs from ESO, not a per-environment requirement, and the
+  reported problem names the catalog, not anyone's `.kubecoder/config.yaml`.
+- **The GitHub token is not in that set.** The catalog key behind a repository's
+  [`capabilities.github: rw`](config-yaml.md#capabilitiesgithub) is required only of an environment
+  that asks for `rw`. A deployment whose catalog lacks it starts and runs normally, and it is *that*
+  repository's file that is refused when one asks — naming the missing key, exactly as a `secrets:`
+  value the catalog does not hold would be.
 
 This page documents the **schema**: what a catalog entry may say about itself. It cannot tell you
 which entries *your* deployment has, because those are per-deployment content — for that, read the

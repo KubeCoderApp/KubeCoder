@@ -95,12 +95,12 @@ default.
 | The **catalog** Secret | named by `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog` |
 
 The catalog is validated at bring-up: a missing required key fails the environment, not just a feature.
-Add the samba credential key when samba is on, and one key per `controllerConfig.services` entry that
-declares `secrets:`.
+What it must hold unconditionally is one key per `controllerConfig.kubeconfigs` entry (step 7) — none
+at all if you declare no kubeconfig. Add the samba credential key when samba is on, one key per
+`controllerConfig.services` entry that declares `secrets:`, and `github-rw` for environments whose
+manifest asks for `github: rw`.
 
-> **Gap 1** — inline / existing-Secret authoring is a chart feature that does not exist. **Gap 8** —
-> the required catalog key set names two kubeconfigs and a GitHub credential unconditionally, a
-> homelab shape rather than a single-cluster one.
+> **Gap 1** — inline / existing-Secret authoring is a chart feature that does not exist.
 
 ## 6. Ingress and DNS
 
@@ -150,7 +150,15 @@ controllerConfig:
     frontServiceAnnotations: {}                    # …and your TLS edge off each offloaded port's
   nodes: { my-k3s-node: { maxEnvironments: 5 } }
   whitelist: [{ namespace: <github-owner>, kind: user }]
-  github: { apiBaseUrl: https://api.github.com, token: <ref> }   # Gap 1 — token wiring
+  kubeconfigs:                                     # each env's ~/.kube; absent ⇒ nothing is projected
+    - file: config
+      catalogKey: kubeconfig
+      description: read-only on the cluster.       # verbatim into the env's CLAUDE.md
+    - file: config-write
+      catalogKey: kubeconfig-write
+      description: an **elevated** read-write kubeconfig.
+      grant: { name: kubeWrite, default: false }   # the `capabilities.<name>` an env sets
+  github: { apiBaseUrl: https://api.github.com, cloneHost: github.com, token: <ref> }  # Gap 1 — token
 bot: { enabled: true, allowedChatIds: [123456789] }              # Gap 1 — `enabled`
 mcp: { enabled: true }                                           # Gap 1 — `enabled`
 ```
@@ -193,9 +201,9 @@ Each is a `controllerConfig` block; absent means the feature is absent.
 Whitelist the GitHub owner (`controllerConfig.whitelist`), then create the environment through the
 Telegram bot or, from inside an existing env, with `kc`. Check: the env pod reaches `Running` with all
 its sidecars, its Service and Ingress exist, and `<share>/envs/<env-id>/` holds a `work/` tree with the
-repo cloned into it. The repo must be on **GitHub** — enumeration goes through the GitHub API and clones
-embed the PAT into `https://github.com/…` URLs specifically; `github.apiBaseUrl` retargets the API at a
-GitHub Enterprise host, but generic git hosting is not part of this target.
+repo cloned into it. The repo must be on **GitHub** — enumeration goes through the GitHub API and the
+PAT is embedded only for clones on `github.cloneHost`; a GitHub Enterprise deployment retargets both
+([dependencies.md](../platform/dependencies.md)), but generic git hosting is not part of this target.
 
 > **Gap 12** — the bot is the only enrollment-approval UI, so a deployment without Telegram has no
 > approval path. **Gap 15** — generic (non-GitHub) repo hosting is explicitly below the line.

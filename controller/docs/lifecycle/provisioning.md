@@ -20,11 +20,17 @@ what fixes the rest of the model (D045, superseding D005/D032):
 - it clones with the controller's read-only GitHub token, then resets the remote to the clean
   token-less URL, so **no credential is ever written to ZFS**; the worker wires push/pull auth at
   runtime from the per-env github level ([secrets](../kubernetes/secrets-and-kubeconfig.md)). The
-  token is embedded into the clone URL **only when the host is github.com** (D135) — the one host it
-  is a valid credential for — and the guard carries a trailing `/` so a look-alike host cannot match.
-  Any other URL is cloned token-less, so a private non-github repo simply fails to clone, which is
-  the correct outcome: the token was never a valid credential for it and there is no fallback to add.
-  The primary repo URL is always github.com, so this bears only on manifest extra-repo URLs;
+  token is embedded into the clone URL for **exactly one host** (D135) — the deployment's configured
+  `github.cloneHost`, the one host it is a valid credential for — and the guard matches the whole
+  `https://<cloneHost>/` prefix, the trailing `/` being what keeps a look-alike host
+  (`<cloneHost>.evil.example`, `not<cloneHost>`) from matching it. Any other URL is cloned
+  token-less, so a private repo elsewhere simply fails to clone, which is the correct outcome: the
+  token was never a valid credential for it and there is no fallback to add. That host is
+  **declared, not inferred**: nothing derives it from `github.apiBaseUrl`, a differently-purposed
+  setting that retargets repo enumeration and, on the default deployment, does not even name the
+  same host. Both keys, and what refuses a malformed one, are
+  [config-model.md](../config/config-model.md). The primary repo's own URL is built on the clone
+  host too, so the guard bears only on manifest extra-repo URLs;
 - a **present checkout is never pulled, fetched, or reset** on any path — create, start and every
   restart alike (D045/D090), all of which are this one bring-up. The ZFS folder may hold in-flight
   work, so the controller only ever clones what is **missing**, through `GitClient.clone_if_absent`;
@@ -46,8 +52,9 @@ to `path` sees the **effective** value.
 
 The derivation is **its own rule**, deliberately neither neighbouring parser: `gitclient.repo_slug`
 lowercases and DNS-slugifies to `owner-name` for the shared clone-pool dedup (D122), which would
-mangle the case an ordinary checkout dir keeps, and `gitclient.parse_github_repo` is
-GitHub-HTTPS-only by design, which would narrow which urls an ordinary extra repo may declare.
+mangle the case an ordinary checkout dir keeps, and `gitclient.parse_github_repo` accepts HTTPS on
+the configured clone host alone by design, which would narrow which urls an ordinary extra repo may
+declare.
 
 ## Manifest, redirect, default
 

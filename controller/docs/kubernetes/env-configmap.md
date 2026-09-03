@@ -37,9 +37,14 @@ and nothing here re-spells it. What composition resolves rather than copies:
   in this file ([ssh-transport.md](../../../docs/platform/ssh-transport.md)). The host key is not
   here: it is a secret, and this ConfigMap is not the place for one — the controller pushes it over
   surface ③ ([ssh-host-identity.md](../state/ssh-host-identity.md)).
-- **`kubeDevWrite` / `kubePrdWrite`** — the *effective* grants, resolved once and reused for both
-  these present-flags and the kubeconfig file projection, so the worker can never list a file the pod
-  did not mount ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md), D085).
+- **`kubeconfigs`** — one `{file, description}` entry per kubeconfig file the pod carries under
+  `~/.kube`, in the deployment's declaration order. It is mapped from the very projection list the
+  volume and mount builders were emitted from — resolved once per compose, never re-derived — so the
+  worker cannot be told about a file the pod did not mount, and each `description` is the
+  deployment's own words rather than anything the controller writes
+  ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md), D085). An empty list is a deployment that
+  declares none, and the worker's rendered CLAUDE.md then carries no kubeconfig section at all
+  ([claude-md-template.md](../../../worker/docs/setup/claude-md-template.md)).
 
 `cwd`, `github.level`, `packages`, `setup` and `controlPort` pass through from the manifest and the
 composition constants.

@@ -41,8 +41,8 @@ the uv workspace, and runs under `go test` — see
 - **Every manifest invariant** in [manifest-validation.md](manifest-validation.md) — the git-clone
   path derivation and its underivable-url error, the traversal and absolute-path refusals, each
   uniqueness family, the port range and L4-collision rules, the `shmSize` and `activationWrapper`
-  grammars, `homeOverlays`, and the `env`/`secrets` name rules including a test tying the validator to
-  the exported predicate so the two cannot drift apart.
+  grammars, `homeOverlays`, the capability grants' boolean-value refusal, and the `env`/`secrets` name
+  rules including a test tying the validator to the exported predicate so the two cannot drift apart.
 - **The session surfaces**, both kinds: the unified list and its required `SessionMode`, the flat
   `StatusSnapshot`, the headless request bodies, and the SSE `LogEvent` / `ResultEvent` payloads.
 - **The manifests as wire shapes** — `ProjectManifest`'s scalar-or-list verb normalization and the

@@ -103,14 +103,12 @@ If you were reaching for `~/.local` to keep a user-level install, use a
 [`homeOverlays`](../reference/config-yaml.md#homeoverlays) directory instead, and point the tool at
 it.
 
-`~/.kube` holds the [Kubernetes access](../reference/config-yaml.md#capabilitieskubedevwrite-capabilitieskubeprdwrite)
-KubeCoder projects for you, and it is built empty on every pod start so its contents are always
-exactly that:
-
-- `config` — the default kubeconfig, in every environment;
-- `config-dev-write` and `config-prd-write` — one per granted cluster, and **absent** when the grant
-  is not in effect. There is no empty placeholder to misread: if the file is not there, the grant is
-  not there.
+`~/.kube` holds the [kubeconfig files](../reference/config-yaml.md#the-kubeconfig-grants) KubeCoder
+projects for you, and it is built empty on every pod start so its contents are always exactly that:
+the files your deployment declares, minus any whose grant is not in effect for this environment. An
+ungranted file is **absent** rather than present and empty — there is no placeholder to misread, so
+`ls ~/.kube` tells you what you are actually holding. A deployment that declares no kubeconfig at all
+leaves the directory empty.
 
 Anything *you* put in `~/.kube` is gone on the next restart, and no other environment ever sees it.
 The directory is yours to write in, which is what lets `kubectl` keep its discovery cache.

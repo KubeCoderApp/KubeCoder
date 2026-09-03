@@ -46,42 +46,64 @@ pod, and how the catalog behind it is read.
   config change, and why a cache would make the delay between an ESO update and admission
   unpredictable. A catalog **value** is never read into the controller; it reaches the pod only as a
   `secretKeyRef` the kubelet resolves.
-- **The catalog must be readable, and must carry the controller's own keys.** Composition refuses
-  with `CatalogUnavailable` when the Secret cannot be read at all (absent, or the API read fails) or
-  when it omits one of the four keys the controller itself composes — `github-rw` plus the three
-  kubeconfig keys (`REQUIRED_CATALOG_KEYS`). All four are required regardless of what a given env
-  projects: they are what the deployment needs from ESO, not a per-env requirement. A Secret that
-  reads fine with no keys is the *missing-key* case, not the unreadable one, and an unreadable catalog
-  is never treated as an empty one — [admission.md](../lifecycle/admission.md).
+- **The catalog must be readable, and must carry the keys the deployment declares for itself.**
+  Composition refuses with `CatalogUnavailable` when the Secret cannot be read at all (absent, or the
+  API read fails) or when it omits a catalog key one of the deployment's own `kubeconfigs` entries
+  names (`required_catalog_keys`, derived from that list rather than re-listed). All of them are
+  required regardless of what a given env projects: they are what the deployment needs from ESO, not
+  a per-env requirement — and a deployment declaring no kubeconfig requires no key here at all.
+  `github-rw` is deliberately not among them: it is required of the environment that *asks* for
+  `github: rw`, refused per name like a manifest's own `secrets`
+  ([secrets.md](../../../docs/conventions/secrets.md) D176,
+  [manifest-guards.md](../lifecycle/manifest-guards.md)). A Secret that reads fine with no keys
+  is the *missing-key* case, not the unreadable one, and an unreadable catalog is never treated as an
+  empty one — [admission.md](../lifecycle/admission.md).
 
 ## Kubeconfig files (D085)
 
-Kubernetes access is granted to an env as projected kubeconfig **files**, not env vars. The base
-`config` is projected for an env composed against the catalog; the two write files
-(`config-dev-write`, `config-prd-write`) are projected only when the env's effective grant for that
-cluster is on. Each is a Secret volume selecting exactly its catalog key, subPath-mounted as a single
-file under `~/.kube`.
+Kubernetes access is granted to an env as projected kubeconfig **files** under `~/.kube`, never as
+env vars. Which files exist, what they are called and what they grant is the **deployment's**
+declaration — `controllerConfig.kubeconfigs`, a list with one entry per file:
 
-Every one of them is filtered against the composition's own catalog-name set, and a key that set does
-not offer is not projected. For a live composition that changes nothing — the resolved set always
-carries `REQUIRED_CATALOG_KEYS`, a catalog short one refusing instead of answering — but it is what
-makes a [recovery](../lifecycle/recovery-mode.md) pod composable: these volumes are not `optional`, so
-a floor composed against an empty set has to mount none of them rather than wedge on a Secret that may
-not be there.
+- **`file`** — the bare name it lands as under `~/.kube`;
+- **`catalogKey`** — the ESO catalog key holding it;
+- **`description`** — the deployment's own words about what the file grants, passed to the worker
+  verbatim and rendered into the env's CLAUDE.md ([env-configmap.md](env-configmap.md));
+- **`grant`** — optional `{name, default}`: the `capabilities.<name>` key an env's manifest opts in
+  or out of, and what an env that says nothing gets.
 
-`~/.kube` is itself a per-pod `emptyDir` mounted ahead of those three, so the directory the pod sees
-holds **exactly** what was projected: an ungranted cluster's file is absent, not present-and-empty
+The controller names no file, no catalog key and no cluster of its own (D217,
+[toolchain-scope.md](../../../docs/conventions/toolchain-scope.md)), and the list defaults to
+**empty**: a deployment declaring nothing projects no file, requires no kubeconfig catalog key and
+tells the worker about none. The list is validated at config load, where a bad declaration is the
+deployment's own to fix ([config-model.md](../config/config-model.md)).
+
+Each projected entry becomes a Secret volume — named after its `catalogKey`, selecting exactly that
+key — subPath-mounted as a single file at `~/.kube/<file>` ([mounts.md](mounts.md)).
+
+The **effective grant** is a two-level resolution: an entry carrying no `grant` is projected for
+every env; an entry behind a named grant takes the env's own `capabilities.<name>` where the manifest
+authored that key — an explicit `false` counts, and beats a `default: true` — and that grant's
+`default` where it did not. Grant names are the deployment's, so a manifest naming one it does not
+declare is refused rather than ignored ([manifest-guards.md](../lifecycle/manifest-guards.md)).
+
+Every projection is additionally filtered against the composition's own catalog-name set, and a key
+that set does not offer is not projected. For a live composition that changes nothing — the resolved
+set always carries every configured entry's key, a catalog short one refusing instead of answering —
+but it is what makes a [recovery](../lifecycle/recovery-mode.md) pod composable: these volumes are not
+`optional`, so a floor composed against an empty set has to mount none of them rather than wedge on a
+Secret that may not be there.
+
+`~/.kube` is itself a per-pod `emptyDir` mounted ahead of the file projections, so the directory the
+pod sees holds **exactly** what was projected: an ungranted file is absent, not present-and-empty
 ([home-and-overlays.md](home-and-overlays.md#kube-is-fresh-every-start-so-the-kubeconfigs-land-in-a-clean-dir)).
 
-The **effective grant** is resolved once, in `_effective_grants`: the manifest's per-cluster
-capability is a `bool | None` tri-state, so an explicit `true` or `false` wins and an unset key
-resolves to the controller-global default ([config-model.md](../config/config-model.md)) rather than
-to `false`. That single resolution drives **both** which write file is projected **and** the
-present-flags handed to the worker in `env.json`, so the worker can never list a kubeconfig the pod
-did not mount. The volume list and the mount list iterate the same projection set, so a volume always
-has its matching subPath mount and the reverse.
+The whole set is resolved **once per compose**, in `_kubeconfig_projections`, and that one list is
+handed to the volume builder, to every mount builder and to the worker input alike. So a volume
+always has its matching subPath mount and the reverse, and `env.json`'s `kubeconfigs` entries are the
+files the pod carries rather than a second derivation that could disagree with them
+([env-configmap.md](env-configmap.md)).
 
-Because the grant lands as a mount, a running pod cannot take a changed one on: flipping
-`kubeDevWrite`/`kubePrdWrite` reaches an environment through a
-[restart](../lifecycle/restart.md), which applies the projection and the `env.json` present-flags
-together.
+Because a grant lands as a mount, a running pod cannot take a changed one on: flipping a
+`capabilities` grant reaches an environment through a [restart](../lifecycle/restart.md), which
+applies the projection and the worker's list together.
