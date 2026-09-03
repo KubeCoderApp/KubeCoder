@@ -22,6 +22,7 @@ import httpx
 from kubecoder_contracts import (
     CreateEnvironmentRequest,
     Environment,
+    EnvironmentListResponse,
     EnvStatus,
     HeadlessCreateRequest,
     HeadlessSendRequest,
@@ -134,14 +135,17 @@ class ControllerClient:
 
     async def list_environments(
         self, status: EnvStatus | None = None, repo: str | None = None
-    ) -> list[Environment]:
+    ) -> EnvironmentListResponse:
+        """The fleet route's whole envelope — the projected ``items`` and the ``unprojectable``
+        env-ids, whose record is on the share but whose projection faulted (controller-api.md).
+        ``items`` alone is a fleet one short of what the share holds."""
         params: dict[str, str] = {}
         if status is not None:
             params["status"] = status.value
         if repo is not None:
             params["repo"] = repo
         resp = await self._request("GET", "/environments", params=params or None)
-        return [Environment.model_validate(item) for item in resp.json()["items"]]
+        return EnvironmentListResponse.model_validate(resp.json())
 
     async def get_environment(self, env_id: str) -> Environment:
         resp = await self._request("GET", f"/environments/{env_id}")

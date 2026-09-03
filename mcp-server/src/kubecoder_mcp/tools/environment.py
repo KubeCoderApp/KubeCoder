@@ -15,7 +15,7 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from kubecoder_contracts import Environment, EnvStatus
+from kubecoder_contracts import Environment, EnvironmentListResponse, EnvStatus
 
 from ..context import AdapterContext
 from .errors import call_controller
@@ -38,8 +38,11 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
     async def list_environments(
         status: Annotated[EnvStatus | None, Field(description="Optional status filter.")] = None,
         repo: Annotated[str | None, Field(description="Optional `owner/name` repo filter.")] = None,
-    ) -> list[Environment]:
-        """List the dev environments, optionally filtered by status and/or repo."""
+    ) -> EnvironmentListResponse:
+        """List the dev environments, optionally filtered by status and/or repo. Returns the fleet
+        envelope: `items`, the environments that projected, beside `unprojectable`, the ids of
+        environments whose record is present but could not be read on this call — they are missing
+        from `items` and are not gone. The `status`/`repo` filters never narrow `unprojectable`."""
         return await call_controller(controller.list_environments(status=status, repo=repo))
 
     @mcp.tool()

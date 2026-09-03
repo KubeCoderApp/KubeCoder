@@ -48,6 +48,15 @@ def _tool_input_schema(context: Any, name: str) -> dict:
     return asyncio.run(_run())
 
 
+def _tool_description(context: Any, name: str) -> str:
+    async def _run() -> str:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            return next(t.description for t in tools.tools if t.name == name)
+
+    return asyncio.run(_run())
+
+
 def _tool_output_schema(context: Any, name: str) -> dict:
     async def _run() -> dict:
         async with mcp_session(context) as session:
@@ -146,15 +155,27 @@ def test_create_environment_sends_repo() -> None:
     assert json.loads(seen["body"]) == {"repo": "pvginkel/DesignAssistant"}
 
 
-def test_list_environments_returns_items_and_passes_filter() -> None:
+def test_list_environments_returns_the_whole_envelope_and_passes_filter() -> None:
     seen: dict = {}
-    context = make_context(_recorder(httpx.Response(200, json={"items": [env_json()]}), seen))
+    response = httpx.Response(200, json={"items": [env_json()], "unprojectable": ["e-2"]})
+    context = make_context(_recorder(response, seen))
 
     result = call_tool(context, "list_environments", {"status": "running"})
 
     assert result.isError is False
     assert "status=running" in seen["url"]
-    assert len(result.structuredContent["result"]) == 1
+    assert len(result.structuredContent["items"]) == 1
+    assert result.structuredContent["unprojectable"] == ["e-2"]
+
+
+def test_list_environments_describes_what_unprojectable_holds() -> None:
+    """The tool description is the only thing an agent reads before it calls, so the second class
+    the envelope carries has to be named there."""
+    context = make_context(_recorder(httpx.Response(200, json={"items": []}), {}))
+
+    description = _tool_description(context, "list_environments")
+
+    assert "unprojectable" in description
 
 
 def test_lifecycle_tools_post_expected_paths() -> None:

@@ -42,17 +42,22 @@ def test_create_sends_bearer_and_repo_returns_environment() -> None:
     assert env.env_id == "e-1"
 
 
-def test_list_environments_passes_filters_and_parses_items() -> None:
+def test_list_environments_passes_filters_and_parses_the_envelope() -> None:
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
-        return httpx.Response(200, json={"items": [env_json("e-1", "running")]})
+        return httpx.Response(
+            200, json={"items": [env_json("e-1", "running")], "unprojectable": ["e-2"]}
+        )
 
-    envs = asyncio.run(make_client(handler).list_environments(status=EnvStatus.running, repo="a/b"))
+    fleet = asyncio.run(
+        make_client(handler).list_environments(status=EnvStatus.running, repo="a/b")
+    )
     assert "status=running" in seen["url"]
     assert "repo=a%2Fb" in seen["url"] or "repo=a/b" in seen["url"]
-    assert envs[0].status == EnvStatus.running
+    assert fleet.items[0].status == EnvStatus.running
+    assert fleet.unprojectable == ["e-2"]
 
 
 def _check_lifecycle_post(method_name: str, expected_path: str, status: str) -> None:
