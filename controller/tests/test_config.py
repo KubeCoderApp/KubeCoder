@@ -702,7 +702,7 @@ def test_catalog_container_env_is_untouched_by_the_profile_env_name_rule(tmp_pat
     assert config.toolchains["esp-idf"].container["env"][0]["name"] == "some.dotted.name"
 
 
-# --- slice 012: ServicePort.type default + kubeAccess block ----------------------------
+# --- slice 012 / 202: ServicePort.type default + the kubeconfigs declaration -----------
 
 
 def test_service_port_type_defaults_to_tcp() -> None:
@@ -710,30 +710,68 @@ def test_service_port_type_defaults_to_tcp() -> None:
     assert ServicePort.model_validate({"port": 5432}).type == PortType.tcp
 
 
-def test_kube_access_defaults_false_when_absent() -> None:
-    # TS-05-02: ControllerConfig without a kubeAccess block defaults both grants to False.
+def test_kubeconfigs_default_to_none_declared() -> None:
+    # TS-05-02 (slice 202): a config with no kubeconfigs block parses and declares no cluster —
+    # the controller's own default, from which it projects no file and requires no catalog key.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    del data["kubeAccess"]
+    del data["kubeconfigs"]
+    assert ControllerConfig.model_validate(data).kubeconfigs == []
+
+
+def test_kubeconfigs_parse_the_entry_shape() -> None:
+    # TS-05-02: an entry decodes its camelCase catalogKey, its description and its optional grant
+    # (name + deployment default); an entry with no grant is projected for every env.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    base, dev_write, _prd_write = config.kubeconfigs
+    assert (base.file, base.catalog_key, base.grant) == ("config", "kubeconfig", None)
+    assert base.description
+    assert dev_write.catalog_key == "kubeconfig-dev-write"
+    assert dev_write.grant is not None
+    assert (dev_write.grant.name, dev_write.grant.default) == ("kubeDevWrite", False)
+
+
+def test_kubeconfigs_grant_default_is_authored() -> None:
+    # TS-05-02: a grant's deployment default is the entry's to state — the value an env that
+    # authors no capability of that name inherits.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kubeconfigs"][1]["grant"]["default"] = True
     config = ControllerConfig.model_validate(data)
-    assert config.kube_access.dev_write is False
-    assert config.kube_access.prd_write is False
+    assert config.kubeconfigs[1].grant.default is True
 
 
-def test_kube_access_parses_explicit_block() -> None:
-    # TS-05-02: an explicit kubeAccess block decodes its booleans from the camelCase keys.
+def test_kubeconfigs_reject_an_unknown_key() -> None:
+    # TS-05-02: extra=forbid still rejects an unknown sibling key inside an entry.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["kubeAccess"] = {"devWrite": True, "prdWrite": False}
-    config = ControllerConfig.model_validate(data)
-    assert config.kube_access.dev_write is True
-    assert config.kube_access.prd_write is False
-
-
-def test_kube_access_rejects_unknown_key() -> None:
-    # TS-05-02: extra=forbid still rejects an unknown sibling key inside kubeAccess.
-    data = copy.deepcopy(SAMPLE_CONFIG)
-    data["kubeAccess"] = {"devWrite": True, "bogus": 1}
+    data["kubeconfigs"][0]["bogus"] = 1
     with pytest.raises(ValidationError):
         ControllerConfig.model_validate(data)
+
+
+@pytest.mark.parametrize("file", ["../config", "sub/config", "."])
+def test_kubeconfigs_reject_a_file_that_is_not_a_bare_name(file: str) -> None:
+    # A ``file`` carrying a path lands the subPath mount outside ~/.kube, so the deployment's own
+    # declaration is refused at load rather than composing a pod that mounts somewhere else.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kubeconfigs"][0]["file"] = file
+    with pytest.raises(ValidationError) as exc:
+        ControllerConfig.model_validate(data)
+    assert "bare file name" in str(exc.value)
+
+
+def test_kubeconfigs_reject_a_repeated_file_or_catalog_key() -> None:
+    # Each entry becomes a volume named after its catalog key and a mount at ~/.kube/<file>, so a
+    # repeat composes a pod the API server refuses — caught here, where the fault is authored.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kubeconfigs"][1]["file"] = data["kubeconfigs"][0]["file"]
+    with pytest.raises(ValidationError) as exc:
+        ControllerConfig.model_validate(data)
+    assert "more than one entry" in str(exc.value)
+
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kubeconfigs"][1]["catalogKey"] = data["kubeconfigs"][0]["catalogKey"]
+    with pytest.raises(ValidationError) as exc:
+        ControllerConfig.model_validate(data)
+    assert "more than one entry" in str(exc.value)
 
 
 # --- slice 036: timezone (projected as the env pod's TZ) --------------------------------
@@ -898,7 +936,7 @@ def test_manual_url_derives_from_the_external_base_url() -> None:
 
 def test_external_base_url_is_required_refuses_start(tmp_path: Path) -> None:
     # TS-04-03: externalBaseUrl has NO default — removing it refuses startup (distinct from
-    # kubeAccess, which defaults). The missing required field surfaces as a ConfigError.
+    # kubeconfigs, which defaults to empty). The missing required field surfaces as a ConfigError.
     data = copy.deepcopy(SAMPLE_CONFIG)
     del data["externalBaseUrl"]
     with pytest.raises(ConfigError):

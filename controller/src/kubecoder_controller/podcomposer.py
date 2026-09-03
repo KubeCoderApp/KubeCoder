@@ -13,7 +13,8 @@ objects the controller applies for an environment:
 **This module reads the cluster in exactly one place**: :meth:`PodComposer.catalog_names` resolves
 the admissible secret names from the LIVE catalog Secret (:class:`SecretCatalog`, one
 ``get_secret`` per resolution), and raises :class:`CatalogUnavailable` when that Secret cannot be
-read or omits one of :data:`REQUIRED_CATALOG_KEYS`. The bring-up and restart seams call it once per
+read or omits a key the deployment declares (:func:`required_catalog_keys`). The bring-up and
+restart seams call it once per
 attempt and hand the set to :meth:`compose`, which performs no I/O itself — so one resolution
 decides both the service data directories the create path provisions before composing and the
 services composition keeps. That read belongs to those two paths alone: an environment's
@@ -91,6 +92,7 @@ from kubecoder_contracts import (
     WorkerCodeTunnel,
     WorkerEnvConfig,
     WorkerGithub,
+    WorkerKubeconfig,
     WorkerPreamble,
     WorkerSshd,
     port_type_l4_protocols,
@@ -225,12 +227,12 @@ TOOL_ACTIVATION_MOUNT_PATH = f"/etc/kubecoder/{TOOL_ACTIVATION_CONFIG_KEY}"
 # images (used as the repo author specifies) and the three ImageVolumes (see ``_volumes``).
 CONFIG_IMAGE_PULL_POLICY = "Always"
 
-# ``~/.kube`` is a per-pod ephemeral emptyDir. The three kubeconfig subPath mounts land INSIDE it
+# ``~/.kube`` is a per-pod ephemeral emptyDir. The kubeconfig subPath mounts land INSIDE it
 # (``_home_stack_mounts`` emits this overlay ahead of them), so the dir the pod sees is created
 # fresh every start and its file set always equals the granted set. Without it the mounts land
 # straight on the fleet-shared home, where the kubelet leaves a zero-byte mountpoint stub behind
-# for each file — root-owned, so no in-pod process can remove it — and an env that never held
-# ``kubePrdWrite`` still shows a ``config-prd-write``. Being per-pod also makes the dir writable
+# for each file — root-owned, so no in-pod process can remove it — and an env that was never
+# granted a file still shows it. Being per-pod also makes the dir writable
 # by the env uid, so kubectl's discovery cache works.
 KUBE_OVERLAY_DIRNAME = ".kube"
 # Per-pod emptyDir home overlays: ephemeral, never image-seeded, never reaching the shared home
@@ -279,18 +281,12 @@ _SHARED_TMP_STAGE = "/shared-tmp"
 # (a tool name must not shadow it) and the emitting code share one source.
 HOME_SEED_NAME = "home-seed"
 
-# Kubeconfig file-projection (D085): each catalog key is projected as its own Secret volume
-# (selecting exactly that key) + a subPath dev-container volumeMount that lands it as a FILE
-# at the target path under ``~/.kube`` — by reference from the ESO catalog (D031), never
-# copied. The base ``config`` is projected for EVERY env; the two write files are gated on the
-# effective grant. Fixed key→path constants — controller-authored, not manifest-declared, which is
-# why all three are required of the catalog unconditionally (:data:`REQUIRED_CATALOG_KEYS`).
-KUBECONFIG_BASE_KEY = "kubeconfig"
-KUBECONFIG_DEV_WRITE_KEY = "kubeconfig-dev-write"
-KUBECONFIG_PRD_WRITE_KEY = "kubeconfig-prd-write"
-KUBECONFIG_BASE_FILE = "config"
-KUBECONFIG_DEV_WRITE_FILE = "config-dev-write"
-KUBECONFIG_PRD_WRITE_FILE = "config-prd-write"
+# Kubeconfig file-projection (D085): each catalog key the deployment's ``config.kubeconfigs``
+# declares is projected as its own Secret volume (selecting exactly that key) + a subPath
+# dev-container volumeMount that lands it as a FILE at ``~/.kube/<file>`` — by reference from the
+# ESO catalog (D031), never copied. Which files exist, what they are called and what they grant is
+# the DEPLOYMENT's declaration, not the controller's: nothing here names a file, a catalog key or a
+# cluster (D217), and a deployment declaring none projects none.
 
 # The Samba ``/work`` sidecar (D139): controller-composed env-pod infrastructure, gated on the
 # optional ``config.samba`` block. A native sidecar (init container, ``restartPolicy: Always``)
@@ -355,12 +351,14 @@ SSHD_VOLUME_SIZE_LIMIT = "1Mi"
 @dataclass(frozen=True)
 class _KubeconfigProjection:
     """One kubeconfig file to project: which catalog key, the in-pod absolute file path, the
-    filename component the subPath selects, and the pod volume name."""
+    filename component the subPath selects, the pod volume name, and the deployment's own
+    description of the file (what the worker renders into the env's CLAUDE.md)."""
 
     catalog_key: str
     abs_path: str
     basename: str
     volume_name: str
+    description: str
 
 
 @dataclass(frozen=True)
@@ -554,20 +552,28 @@ def validate_primary_repo_path(manifest: Manifest, repo: str) -> None:
             )
 
 
-# The catalog keys the CONTROLLER ITSELF composes with, as opposed to the names an operator's
-# manifest declares. This is the minimal set the deployment requires from ESO (D031), and
-# ALL of it is required regardless of how important any single key is: the demarcation is who
-# DECLARES the key, not per-key severity, so there is no per-key special-casing and no gating on
-# whether a given environment happens to project one. Derived from the composition constants rather
-# than re-listed, so a controller-authored key cannot drift out of the check.
-REQUIRED_CATALOG_KEYS: frozenset[str] = frozenset(
-    {
-        *GITHUB_CATALOG_KEY.values(),
-        KUBECONFIG_BASE_KEY,
-        KUBECONFIG_DEV_WRITE_KEY,
-        KUBECONFIG_PRD_WRITE_KEY,
-    }
-)
+def required_catalog_keys(config: ControllerConfig) -> frozenset[str]:
+    """The catalog keys the DEPLOYMENT declares for itself, as opposed to the names an operator's
+    manifest declares: exactly the ``kubeconfigs`` entries' keys (D176 at the deployment altitude).
+
+    ALL of them are required regardless of which env happens to be granted which file: the
+    demarcation is who DECLARES the key, not per-key severity, and a deployment that declares a
+    file the catalog cannot supply is broken for every env that would be granted it. Derived from
+    the projection's own source rather than re-listed, so the two cannot drift.
+
+    ``github-rw`` is deliberately NOT here: it is required only of an environment whose manifest
+    asks for ``github: rw``, refused per name in :func:`validate_catalog_names` (D176). Nothing at
+    controller startup depends on it — the clone token is an environment variable, not a catalog
+    key."""
+    return frozenset(entry.catalog_key for entry in config.kubeconfigs)
+
+
+def configured_grant_names(config: ControllerConfig) -> frozenset[str]:
+    """The ``capabilities.<name>`` grant names this deployment declares — the admissible set an
+    env's manifest is refused against (Ruling D1). A file with no grant is granted always and
+    contributes no name."""
+    return frozenset(entry.grant.name for entry in config.kubeconfigs if entry.grant is not None)
+
 
 # ONE title for both unusable-catalog conditions on the RESTART seam's 503, settled here so the two
 # cannot drift into separate wordings. It names the CATALOG: neither condition is a fault in the
@@ -579,7 +585,8 @@ CATALOG_UNAVAILABLE_TITLE = "the secret catalog is unavailable"
 
 class CatalogUnavailable(Exception):
     """The catalog Secret is not usable — it could not be read **at all** (absent, or the API read
-    failed), or it read fine but omits one of the controller's own :data:`REQUIRED_CATALOG_KEYS`.
+    failed), or it read fine but omits a key the deployment declares for itself
+    (:func:`required_catalog_keys`).
 
     Deliberately **not** a :class:`ManifestInvalid`. Nothing about the manifest is wrong, so this
     must not reach the ``validation_error`` mapping that exception carries on restart, and the two
@@ -618,15 +625,20 @@ class SecretCatalog:
         the controller READS the catalog from and the name it REFERENCES cannot drift apart."""
         return self._secret_name
 
-    def names(self) -> frozenset[str]:
-        """The admissible catalog key names, with the controller's own required keys asserted.
+    def names(self, required_keys: frozenset[str]) -> frozenset[str]:
+        """The admissible catalog key names, with the deployment's own required keys asserted.
+
+        ``required_keys`` is the caller's, because only the composer side holds the
+        :class:`ControllerConfig` that declares them (:func:`required_catalog_keys`) — passing it
+        per call rather than storing it is what keeps the set asserted here identical to the set
+        the same composer projects from.
 
         Raises :class:`CatalogUnavailable` for both fatal conditions, which the caller must not
         collapse into an empty set:
 
         - the Secret could not be read at all — absent (``get_secret`` returns ``None`` on 404) or
           any other ``ApiException`` (403, 500, timeout), which ``K8sClient._get`` re-raises;
-        - the Secret read fine but omits a :data:`REQUIRED_CATALOG_KEYS` entry. A Secret with an
+        - the Secret read fine but omits a ``required_keys`` entry. A Secret with an
           empty or absent ``data`` map is THIS case, not the one above: read-OK-with-no-keys is not
           unreadable, and conflating them re-collapses the split."""
         from kubernetes.client.rest import ApiException
@@ -647,12 +659,12 @@ class SecretCatalog:
         # is read-OK-with-no-keys: it falls through to the required-key check below and fails THERE,
         # naming what is missing, rather than being reported as an unreadable catalog.
         names = frozenset(secret.data or {})
-        missing = REQUIRED_CATALOG_KEYS - names
+        missing = required_keys - names
         if missing:
             raise CatalogUnavailable(
                 f"the catalog Secret {self._secret_name!r} is missing "
-                f"{', '.join(sorted(missing))}, which the controller declares for itself and "
-                "requires of the deployment as a whole — not per environment. "
+                f"{', '.join(sorted(missing))}, which this deployment declares for itself and "
+                "requires as a whole — not per environment. "
                 "Has ESO synced the catalog?"
             )
         return names
@@ -661,11 +673,12 @@ class SecretCatalog:
 def validate_catalog_names(
     manifest: Manifest, config: ControllerConfig, catalog_names: frozenset[str]
 ) -> None:
-    """Refuse a manifest naming a catalog-backed entry the catalog does not hold — the ONE validator
-    over all five such names: ``profile`` (against ``config.profiles``), every ``services`` entry
+    """Refuse a manifest naming something the deployment does not offer — the ONE validator over
+    every such name: ``profile`` (against ``config.profiles``), every ``services`` entry
     (``config.services``), every ``tools`` selector's ``use`` (``config.toolchains``), every
     ``secrets`` **value** and every catalog key a selected service's own catalog entry declares
-    (both against ``catalog_names``).
+    (both against ``catalog_names``), the ``github`` level's own catalog key, and every
+    ``capabilities`` grant name (against ``config.kubeconfigs``).
 
     Raises :class:`ManifestInvalid`, which is what routes the refusal to its two destinations with
     no mapping code of its own: a ``422 validation-error`` on a RUNNING env's restart, with the old
@@ -717,6 +730,27 @@ def validate_catalog_names(
             problems.append(
                 f"secret {env_var} names the catalog key {key!r}, which the catalog does not hold"
             )
+
+    # The github token is required of the env that ASKS for it, not of the deployment as a whole
+    # (D176): a deployment whose catalog holds no ``github-rw`` is fine until an env requests that
+    # level, and then it is this env's manifest that is refused, by the same per-name rule as its
+    # ``secrets``.
+    github_key = GITHUB_CATALOG_KEY.get(manifest.capabilities.github)
+    if github_key is not None and github_key not in catalog_names:
+        problems.append(
+            f"capability github: {manifest.capabilities.github.value} needs the catalog key "
+            f"{github_key!r}, which the catalog does not hold"
+        )
+
+    # A grant name is the DEPLOYMENT's (a ``kubeconfigs`` entry declares it), so a manifest naming
+    # one this deployment does not declare — a typo, or a key retired by a deployment that renamed
+    # its grants — is refused with the admissible names listed rather than silently ignored.
+    grant_names = configured_grant_names(config)
+    declared = ", ".join(sorted(grant_names)) if grant_names else "none"
+    for name in sorted(set(manifest.capabilities.grants) - grant_names):
+        problems.append(
+            f"capability {name!r} is not a grant this deployment declares (it declares: {declared})"
+        )
 
     if problems:
         raise ManifestInvalid("; ".join(problems))
@@ -776,15 +810,15 @@ def recovery_manifest(repo: str) -> Manifest:
     detail: the floor is the safety net a broken configuration falls into, so anything it read from
     that configuration could break it exactly when it is needed. Hence no profile (the deployment's
     default resolves), no services, no tools, no ports, no home overlays, no extra or shared repos,
-    no secrets — and ``github: none``, because a recovery pod is not the environment the operator
+    no secrets, and no kubeconfig grant (it can name none: the grant names are the deployment's) —
+    and ``github: none``, because a recovery pod is not the environment the operator
     declared and gets no token it did not compose for (R4). A future "could recovery also mount X"
     is a decision to re-take, not a gap to fill.
 
-    The two kube write grants are declared ``False`` rather than left to inherit the deployment
-    default: the floor mounts no kubeconfig at all (:meth:`PodComposer._kubeconfig_projections`
-    composes it against an empty catalog-name set), and these are the fields the worker's
-    present-flags read, so declaring them is what keeps the worker from listing a file the pod does
-    not carry (D085).
+    No kubeconfig reaches the floor whatever the deployment's grant defaults say: the projection is
+    composed against an empty catalog-name set (:meth:`PodComposer._kubeconfig_projections`), and
+    the worker is told about that same empty list, so it describes no file the pod does not carry
+    (D085).
 
     What still rides is the env's own IDENTITY, which is not configuration input: its repo — hence
     ``cwd``, so the dev lands in the checkout they are here to fix — its display name, its tokens
@@ -796,9 +830,7 @@ def recovery_manifest(repo: str) -> Manifest:
     deletes."""
     return Manifest(
         cwd=repo_dir_name(repo),
-        capabilities=ManifestCapabilities(
-            github=GithubLevel.none, kube_dev_write=False, kube_prd_write=False
-        ),
+        capabilities=ManifestCapabilities(github=GithubLevel.none),
     )
 
 
@@ -828,8 +860,8 @@ class PodComposer:
 
     def catalog_names(self) -> frozenset[str]:
         """Resolve the live admissible catalog key set — a cluster read, not a free call. Raises
-        :class:`CatalogUnavailable` if the catalog Secret cannot be read or omits one of the
-        controller's own :data:`REQUIRED_CATALOG_KEYS`.
+        :class:`CatalogUnavailable` if the catalog Secret cannot be read or omits one of the keys
+        this deployment declares for itself (:func:`required_catalog_keys`).
 
         The ONE resolution a bring-up attempt or a restart makes: both seams call this and hand the
         set to :meth:`compose`, which never reads the catalog itself. That is what couples the
@@ -842,7 +874,7 @@ class PodComposer:
         The create seam calls it inside its manifest ``try``, still ahead of ``storage.ensure_env``:
         neither condition is fatal — both enter recovery mode (D205) — but the resolution has to
         precede the provisioning it decides."""
-        return self._catalog.names()
+        return self._catalog.names(required_catalog_keys(self._config))
 
     def compose(
         self,
@@ -877,18 +909,16 @@ class PodComposer:
         # checkout. The create path calls it earlier too, before provisioning; it is pure.
         validate_primary_repo_path(manifest, repo)
         profile = self._config.profile(manifest.profile)
+        # ONE resolution of the kubeconfig files this env gets (D085), handed to the worker input
+        # and to the pod alike: what the pod mounts and what the worker is told it may use are the
+        # same list, so they cannot disagree.
+        kubeconfigs = self._kubeconfig_projections(manifest, catalog_names)
         return ComposedEnv(
-            config_map=self._env_config_map(env_id, repo, manifest, profile),
+            config_map=self._env_config_map(env_id, repo, manifest, profile, kubeconfigs),
             secret=self._control_secret(env_id, control_token, self_action_token),
             service=self._service(env_id, manifest),
             front_services=self._front_services(env_id, manifest),
-            pod=self._pod(
-                env_id,
-                manifest,
-                profile,
-                name,
-                kubeconfigs=self._kubeconfig_projections(manifest, catalog_names),
-            ),
+            pod=self._pod(env_id, manifest, profile, name, kubeconfigs=kubeconfigs),
         )
 
     def compose_recovery(
@@ -922,7 +952,12 @@ class PodComposer:
     # --- env.json ConfigMap (the worker input contract) -------------------------------
 
     def _worker_env(
-        self, env_id: str, repo: str, manifest: Manifest, profile: ProfileConfig
+        self,
+        env_id: str,
+        repo: str,
+        manifest: Manifest,
+        profile: ProfileConfig,
+        kubeconfigs: list[_KubeconfigProjection],
     ) -> WorkerEnvConfig:
         # The tunnel block is composed iff the DEPLOYMENT enabled it (slice 171) — neither the
         # manifest nor the profile carries a tunnel setting, and ``autoStart`` comes from that same
@@ -953,9 +988,6 @@ class PodComposer:
             if self._config.sshd.enabled
             else None
         )
-        # Present-flags carry exactly the effective grants used to gate the write-file
-        # projection, so the worker never lists a kubeconfig the pod did not mount (D085).
-        effective_dev, effective_prd = self._effective_grants(manifest)
         # The env's repo directories in clone order: the primary repo's dir name (from the
         # single source the controller actually checks out into — never re-split here, so it
         # can't drift) then each extra's path verbatim. The worker uses these for launch-cwd
@@ -972,8 +1004,13 @@ class PodComposer:
             instruction_sections=self._instruction_sections(manifest),
             packages=manifest.packages,
             setup=manifest.setup,
-            kube_dev_write=effective_dev,
-            kube_prd_write=effective_prd,
+            # The very list compose() projected volumes and mounts from, so the worker never
+            # describes a kubeconfig the pod did not mount (D085), and every description is the
+            # deployment's own words (D217).
+            kubeconfigs=[
+                WorkerKubeconfig(file=proj.basename, description=proj.description)
+                for proj in kubeconfigs
+            ],
             # The same two-key gate the pod shape reads (slice 140), so the flag the worker's
             # rendered CLAUDE.md keys its builder guidance off is true exactly where a builder
             # container exists — never off the manifest key alone.
@@ -1014,9 +1051,16 @@ class PodComposer:
         return sections
 
     def _env_config_map(
-        self, env_id: str, repo: str, manifest: Manifest, profile: ProfileConfig
+        self,
+        env_id: str,
+        repo: str,
+        manifest: Manifest,
+        profile: ProfileConfig,
+        kubeconfigs: list[_KubeconfigProjection],
     ) -> dict[str, Any]:
-        env_json = self._worker_env(env_id, repo, manifest, profile).model_dump_json(by_alias=True)
+        env_json = self._worker_env(env_id, repo, manifest, profile, kubeconfigs).model_dump_json(
+            by_alias=True
+        )
         # The per-tool activation map rides alongside env.json as a sibling raw-JSON data key
         # (D117/D144/A2), NOT a WorkerEnvConfig field, so it stays off the Go-codegen closure.
         # Always present ({} only when the manifest declares no tools).
@@ -2135,24 +2179,20 @@ class PodComposer:
 
     # --- helpers -----------------------------------------------------------------------
 
-    def _effective_grants(self, manifest: Manifest) -> tuple[bool, bool]:
-        """The effective (dev, prd) write grants (D085): the manifest's tri-state capability
-        when set (explicit True OR False), else the controller global default. Resolved once
-        and reused for both the write-file projection and the worker present-flags so the two
-        can never disagree."""
-        cap = manifest.capabilities
-        access = self._config.kube_access
-        effective_dev = cap.kube_dev_write if cap.kube_dev_write is not None else access.dev_write
-        effective_prd = cap.kube_prd_write if cap.kube_prd_write is not None else access.prd_write
-        return effective_dev, effective_prd
-
     def _kubeconfig_projections(
         self, manifest: Manifest, catalog_names: frozenset[str]
     ) -> list[_KubeconfigProjection]:
-        """The kubeconfig files to project for this env: the base ``config``, plus a write file per
-        effective grant — each one **only if the composition's catalog-name set offers its key**.
-        Resolved ONCE per compose and handed to the volume and mount builders, so a volume always
-        has its matching subPath mount and vice-versa (D085).
+        """The kubeconfig files to project for this env: one per ``config.kubeconfigs`` entry whose
+        grant is in effect for this env — each one **only if the composition's catalog-name set
+        offers its key**. Resolved ONCE per compose (:meth:`compose`) and handed to the volume
+        builder, to every mount builder, and to the worker input, so a volume always has its
+        matching subPath mount, and the worker is told about exactly the files the pod carries
+        (D085).
+
+        The grant resolution is D085's two-level one, unchanged: an entry with no ``grant`` is
+        projected for every env; an entry behind a named grant takes the manifest's tri-state
+        capability when the env authored it (explicit true OR false), else that grant's
+        deployment default.
 
         Each lands inside the per-pod ``KUBE_OVERLAY_DIRNAME`` emptyDir the home stack mounts
         first, so the dir's file set equals the projected set on every start — the file for an
@@ -2165,38 +2205,27 @@ class PodComposer:
         by the kubelet's failed mount, in exactly the case the floor exists for.
         :meth:`compose_recovery` composes against an empty set and mounts no kubeconfig at all.
         For the two live resolutions (:meth:`catalog_names`, at the bring-up and restart seams) the
-        set always contains :data:`REQUIRED_CATALOG_KEYS` — a catalog missing one raises rather than
-        answering — so the gate changes nothing there."""
+        set always contains every configured entry's key (:func:`required_catalog_keys`) — a catalog
+        missing one raises rather than answering — so the gate changes nothing there."""
         home = self._config.storage.home_path
         kube = f"{home}/{KUBE_OVERLAY_DIRNAME}"
-        projections = [
-            _KubeconfigProjection(
-                catalog_key=KUBECONFIG_BASE_KEY,
-                abs_path=f"{kube}/{KUBECONFIG_BASE_FILE}",
-                basename=KUBECONFIG_BASE_FILE,
-                volume_name=KUBECONFIG_BASE_KEY,
-            )
-        ]
-        effective_dev, effective_prd = self._effective_grants(manifest)
-        if effective_dev:
+        grants = manifest.capabilities.grants
+        projections = []
+        for entry in self._config.kubeconfigs:
+            if entry.grant is not None and not grants.get(entry.grant.name, entry.grant.default):
+                continue
+            if entry.catalog_key not in catalog_names:
+                continue
             projections.append(
                 _KubeconfigProjection(
-                    catalog_key=KUBECONFIG_DEV_WRITE_KEY,
-                    abs_path=f"{kube}/{KUBECONFIG_DEV_WRITE_FILE}",
-                    basename=KUBECONFIG_DEV_WRITE_FILE,
-                    volume_name=KUBECONFIG_DEV_WRITE_KEY,
+                    catalog_key=entry.catalog_key,
+                    abs_path=f"{kube}/{entry.file}",
+                    basename=entry.file,
+                    volume_name=entry.catalog_key,
+                    description=entry.description,
                 )
             )
-        if effective_prd:
-            projections.append(
-                _KubeconfigProjection(
-                    catalog_key=KUBECONFIG_PRD_WRITE_KEY,
-                    abs_path=f"{kube}/{KUBECONFIG_PRD_WRITE_FILE}",
-                    basename=KUBECONFIG_PRD_WRITE_FILE,
-                    volume_name=KUBECONFIG_PRD_WRITE_KEY,
-                )
-            )
-        return [proj for proj in projections if proj.catalog_key in catalog_names]
+        return projections
 
     def _meta(self, name: str, env_id: str) -> dict[str, Any]:
         return {"name": name, "namespace": self._namespace, "labels": env_labels(env_id)}

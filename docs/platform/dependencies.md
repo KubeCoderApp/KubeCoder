@@ -72,7 +72,7 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 
 | Dependency | Category | Switch / seam | Where |
 | --- | --- | --- | --- |
-| A Secret holding all of `github-rw`, `kubeconfig`, `kubeconfig-dev-write`, `kubeconfig-prd-write` — missing any is `CatalogUnavailable` | Required | name from `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog` | `podcomposer.py:559-566`, `config.py:995` — the two-cluster key set is a *gap* |
+| A Secret holding every catalog key the deployment's `controllerConfig.kubeconfigs` declares — missing any is `CatalogUnavailable`; `github-rw` is required only of an env whose manifest asks for `github: rw` | Required | name from `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog`; **the required key set is configuration** — `controllerConfig.kubeconfigs`, one entry per file under `~/.kube` | `podcomposer.py:556-569`, `config.py:575-601,1170` |
 | The named Secrets the deployment supplies — bot token, the surface-① client tokens, the MCP auth token, the GitHub token, the step-ca provisioner password, the samba credential | Required (each with its feature) | by name | [secrets.md](../conventions/secrets.md) |
 | Per-client tokens `KUBECODER_CLIENT_TOKEN_<NAME>` | Optional | the only `optional: true` ref in the chart | `config.py:75,953` |
 | **ESO + OpenBao** | Pluggable, **seam: yes** — homelab-bound | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml:591-596` |

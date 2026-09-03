@@ -2,7 +2,7 @@
 
 Drives the in-memory builders (`build_schema` / `build_fixtures` / `build_tool_defs`) and
 the `tmp_path` writer seam — no real repo path, no subprocess, no network. Reads
-`kubecoder_contracts` live. Verifies the normalized projection (44 defs incl. ProblemType,
+`kubecoder_contracts` live. Verifies the normalized projection (45 defs incl. ProblemType,
 Problem closed, nullables collapsed, enum/alias slugs verbatim), determinism/idempotence,
 the fully-populated fixtures, the union-escape guard, and the MCP tool-defs artifact.
 """
@@ -69,6 +69,7 @@ EXPECTED_DEFS = {
     "WorkerCodeTunnel",
     "WorkerEnvConfig",
     "WorkerGithub",
+    "WorkerKubeconfig",
     "WorkerPreamble",
     "WorkerSshd",
     "WorkerStatus",
@@ -106,8 +107,8 @@ def _has_null_anyof(node: Any) -> bool:
     return False
 
 
-def test_schema_has_44_defs_including_problem_type() -> None:
-    # TS-04-01: exactly 44 defs, exact key set incl. ProblemType (unreachable transitively),
+def test_schema_has_45_defs_including_problem_type() -> None:
+    # TS-04-01: exactly 45 defs, exact key set incl. ProblemType (unreachable transitively),
     # the AgentNotificationForward + NotificationKind defs (slice 004), the
     # SetupStatus/SetupStep/SetupStepStatus closure reachable from WorkerStatus.setup (slice 005),
     # the SessionCwdsResponse + SessionStartRequest worker-closure shapes (slice 049), the
@@ -118,7 +119,7 @@ def test_schema_has_44_defs_including_problem_type() -> None:
     # (ProjectListResponse / ProjectCommandRequest / ProjectCommandResult + the nested ProjectView).
     defs = build_schema()["$defs"]
     assert set(defs) == EXPECTED_DEFS
-    assert len(defs) == 44
+    assert len(defs) == 45
 
 
 def test_problem_type_present_with_all_slugs() -> None:
@@ -410,7 +411,7 @@ def _fixture_coverage_gaps(
 
 def test_fixture_coverage_is_a_bijection() -> None:
     # TS-02-01: every object-typed schema def has a full wire fixture AND every fixture maps to
-    # an object def (33<->33), so a worker-subset model can never ship with zero wire-fidelity
+    # an object def (34<->34), so a worker-subset model can never ship with zero wire-fidelity
     # coverage (the CN-03 blind spot the round-trip's both-directions guard never closed).
     object_defs = _object_defs(build_schema()["$defs"])
     defs_without_fixture, fixtures_without_def = _fixture_coverage_gaps(
@@ -419,7 +420,7 @@ def test_fixture_coverage_is_a_bijection() -> None:
     assert defs_without_fixture == set()
     assert fixtures_without_def == set()
     assert object_defs == set(FIXTURE_MODELS)
-    assert len(object_defs) == 33
+    assert len(object_defs) == 34
 
 
 def test_fixture_coverage_gap_flags_def_without_fixture() -> None:

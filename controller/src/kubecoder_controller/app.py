@@ -93,7 +93,7 @@ from .errors import (
     request_validation_exception_handler,
     unhandled_exception_handler,
 )
-from .podcomposer import CatalogUnavailable, SecretCatalog
+from .podcomposer import CatalogUnavailable, SecretCatalog, required_catalog_keys
 from .repos import GithubUnavailable
 
 logger = logging.getLogger(__name__)
@@ -897,7 +897,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         # loop. A Secret's data keys have no config-file order, so sort them for a stable payload.
         catalog = SecretCatalog(context.k8s, context.settings.catalog_secret_name)
         try:
-            return sorted(catalog.names())
+            return sorted(catalog.names(required_catalog_keys(context.config)))
         except CatalogUnavailable:
             # Ruling A: an unreadable/incomplete catalog degrades `secrets` to empty and still
             # answers 200 — /catalog never returns an error status. The other sections are pure

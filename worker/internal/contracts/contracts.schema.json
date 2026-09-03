@@ -860,15 +860,12 @@
           "title": "Instructionsections",
           "type": "array"
         },
-        "kubeDevWrite": {
-          "default": false,
-          "title": "Kubedevwrite",
-          "type": "boolean"
-        },
-        "kubePrdWrite": {
-          "default": false,
-          "title": "Kubeprdwrite",
-          "type": "boolean"
+        "kubeconfigs": {
+          "items": {
+            "$ref": "#/$defs/WorkerKubeconfig"
+          },
+          "title": "Kubeconfigs",
+          "type": "array"
         },
         "packages": {
           "items": {
@@ -917,6 +914,26 @@
         "level"
       ],
       "title": "WorkerGithub",
+      "type": "object"
+    },
+    "WorkerKubeconfig": {
+      "additionalProperties": false,
+      "description": "One kubeconfig file the controller projected under ~/.kube, as the worker is told about it.\n\nBoth fields come from the deployment's ``controllerConfig.kubeconfigs`` entry the projection\nwas made from: the controller names no kubeconfig file and describes no cluster of its own\n(D217). ``description`` is rendered verbatim into the env's CLAUDE.md.",
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "description"
+      ],
+      "title": "WorkerKubeconfig",
       "type": "object"
     },
     "WorkerPreamble": {

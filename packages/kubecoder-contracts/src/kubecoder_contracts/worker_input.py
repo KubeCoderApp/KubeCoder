@@ -50,6 +50,17 @@ class WorkerSshd(CamelModel):
     authorized_keys: list[str]
 
 
+class WorkerKubeconfig(CamelModel):
+    """One kubeconfig file the controller projected under ~/.kube, as the worker is told about it.
+
+    Both fields come from the deployment's ``controllerConfig.kubeconfigs`` entry the projection
+    was made from: the controller names no kubeconfig file and describes no cluster of its own
+    (D217). ``description`` is rendered verbatim into the env's CLAUDE.md."""
+
+    file: str  # the file's name under ~/.kube (a bare name, never a path)
+    description: str  # what this file grants, in the deployment's own words
+
+
 class WorkerPreamble(CamelModel):
     # Env-level free-text guidance the controller projects from `manifest.preamble.instructions`
     # (D147); the worker surfaces it through `kc env describe`, NOT through the rendered CLAUDE.md
@@ -99,11 +110,12 @@ class WorkerEnvConfig(CamelModel):
     # discovery, which goes on to scan the work root for repos this list does not name
     # (D045: the controller clones, this only names the dirs).
     repo_dirs: list[str] = Field(default_factory=list)  # wire: repoDirs
-    # Present-flags (D085): whether each elevated write kubeconfig is projected for this env
-    # (~/.kube/config-dev-write, ~/.kube/config-prd-write). The worker uses them only to
-    # decide whether to list each write file in CLAUDE.md (declarative, no fetch — D003).
-    kube_dev_write: bool = False
-    kube_prd_write: bool = False
+    # The kubeconfig files the controller file-projected for this env (D085), in projection
+    # order — one entry per file the pod actually carries under ~/.kube. The worker uses them
+    # only to render the CLAUDE.md kubeconfig section (declarative, no fetch and no stat of
+    # ~/.kube — D003), so an empty list means the deployment configured none and the section
+    # is omitted entirely.
+    kubeconfigs: list[WorkerKubeconfig] = Field(default_factory=list)
     # Present-flag: whether this env's pod carries the image builder (the manifest's
     # `imageBuilder` opt-in, resolved by the controller against the deployment's builder block).
     # The worker uses it only to decide whether the rendered CLAUDE.md teaches the `kaniko`

@@ -678,11 +678,8 @@ type WorkerEnvConfig struct {
 	// InstructionSections corresponds to the JSON schema field "instructionSections".
 	InstructionSections []InstructionSection `json:"instructionSections,omitempty"`
 
-	// KubeDevWrite corresponds to the JSON schema field "kubeDevWrite".
-	KubeDevWrite bool `json:"kubeDevWrite,omitempty"`
-
-	// KubePrdWrite corresponds to the JSON schema field "kubePrdWrite".
-	KubePrdWrite bool `json:"kubePrdWrite,omitempty"`
+	// Kubeconfigs corresponds to the JSON schema field "kubeconfigs".
+	Kubeconfigs []WorkerKubeconfig `json:"kubeconfigs,omitempty"`
 
 	// Packages corresponds to the JSON schema field "packages".
 	Packages []string `json:"packages,omitempty"`
@@ -703,6 +700,22 @@ type WorkerEnvConfig struct {
 type WorkerGithub struct {
 	// Level corresponds to the JSON schema field "level".
 	Level GithubLevel `json:"level"`
+}
+
+// One kubeconfig file the controller projected under ~/.kube, as the worker is
+// told about it.
+//
+// Both fields come from the deployment's “controllerConfig.kubeconfigs“ entry
+// the projection
+// was made from: the controller names no kubeconfig file and describes no cluster
+// of its own
+// (D217). “description“ is rendered verbatim into the env's CLAUDE.md.
+type WorkerKubeconfig struct {
+	// Description corresponds to the JSON schema field "description".
+	Description string `json:"description"`
+
+	// File corresponds to the JSON schema field "file".
+	File string `json:"file"`
 }
 
 type WorkerPreamble struct {

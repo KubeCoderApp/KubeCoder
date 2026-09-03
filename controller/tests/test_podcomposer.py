@@ -29,7 +29,6 @@ from kubecoder_controller.podcomposer import (
     HOME_SEED_NAME,
     IMAGE_BUILDER_CONTAINER_NAME,
     IMAGE_BUILDER_SOCKET_ENV_VAR,
-    REQUIRED_CATALOG_KEYS,
     RUN_USER_VOLUME,
     SHARED_TMP_VOLUME,
     TOOL_ACTIVATION_CONFIG_KEY,
@@ -43,6 +42,7 @@ from kubecoder_controller.podcomposer import (
     PodComposer,
     persistent_overlay_dirs,
     recovery_manifest,
+    required_catalog_keys,
     short_tunnel_name,
     validate_catalog_names,
     validate_home_overlays,
@@ -67,6 +67,9 @@ from .conftest import (
 )
 
 ENV_ID = "pvginkel-designassistant-abc123"
+# What the SAMPLE deployment requires of its catalog: exactly the keys its ``kubeconfigs`` declare.
+# Derived from the config the tests compose with, never re-listed, so the two cannot drift.
+SAMPLE_REQUIRED_KEYS = required_catalog_keys(ControllerConfig.model_validate(SAMPLE_CONFIG))
 # The env's nested on-disk storage root <slug>/envs/<hash> (D122): env-id "…-abc123" splits to
 # slug "pvginkel-designassistant" + hash "abc123", so every per-env hostPath resolves under it.
 ENV_REL = "pvginkel-designassistant/envs/abc123"
@@ -2766,6 +2769,18 @@ def test_no_tools_adds_no_extra_containers() -> None:
 # --- slice 012: kubeconfig file-projection + two-level grant resolution (D085) ----------
 
 
+def _config_with_grant_defaults(dev: bool, prd: bool) -> dict:
+    """SAMPLE_CONFIG with the two elevated entries' deployment-default grants set."""
+    defaults = {"kubeDevWrite": dev, "kubePrdWrite": prd}
+    entries = []
+    for entry in SAMPLE_CONFIG["kubeconfigs"]:
+        grant = entry.get("grant")
+        if grant is not None:
+            entry = {**entry, "grant": {**grant, "default": defaults[grant["name"]]}}
+        entries.append(entry)
+    return {**SAMPLE_CONFIG, "kubeconfigs": entries}
+
+
 def _compose_with_grants(
     *,
     global_dev: bool = False,
@@ -2773,10 +2788,8 @@ def _compose_with_grants(
     manifest_dev: bool | None = None,
     manifest_prd: bool | None = None,
 ):
-    """Compose an env with the given global kubeAccess defaults + manifest tri-state caps."""
-    config = ControllerConfig.model_validate(
-        {**SAMPLE_CONFIG, "kubeAccess": {"devWrite": global_dev, "prdWrite": global_prd}}
-    )
+    """Compose an env with the given per-entry grant defaults + manifest tri-state caps."""
+    config = ControllerConfig.model_validate(_config_with_grant_defaults(global_dev, global_prd))
     caps: dict[str, object] = {"github": "rw"}
     if manifest_dev is not None:
         caps["kubeDevWrite"] = manifest_dev
@@ -2874,6 +2887,11 @@ def _env_json(composed) -> dict:
     return json.loads(composed.config_map["data"]["env.json"])
 
 
+def _env_kube_files(composed) -> list[str]:
+    """The kubeconfig file names the worker is told this env carries."""
+    return [entry["file"] for entry in _env_json(composed)["kubeconfigs"]]
+
+
 def test_dev_grant_two_level_truth_table() -> None:
     # TS-01-07: per-grant two-level resolution for dev — manifest tri-state overrides the global
     # default; absent inherits. config-dev-write projected iff effective; base always; the
@@ -2889,12 +2907,11 @@ def test_dev_grant_two_level_truth_table() -> None:
         composed = _compose_with_grants(global_dev=global_dev, manifest_dev=manifest_dev)
         vols = _kube_volumes(composed)
         mounts = _kube_mounts(composed)
-        env = _env_json(composed)
         msg = f"global={global_dev} manifest={manifest_dev}"
         assert ("kubeconfig-dev-write" in vols) is expected, msg
         assert ("kubeconfig-dev-write" in mounts) is expected, msg
-        assert "kubeconfig" in vols, msg  # base always projected
-        assert env["kubeDevWrite"] is expected, msg
+        assert "kubeconfig" in vols, msg  # the ungranted base entry always projected
+        assert ("config-dev-write" in _env_kube_files(composed)) is expected, msg
 
 
 def test_prd_grant_two_level_truth_table() -> None:
@@ -2909,12 +2926,11 @@ def test_prd_grant_two_level_truth_table() -> None:
         composed = _compose_with_grants(global_prd=global_prd, manifest_prd=manifest_prd)
         vols = _kube_volumes(composed)
         mounts = _kube_mounts(composed)
-        env = _env_json(composed)
         msg = f"global={global_prd} manifest={manifest_prd}"
         assert ("kubeconfig-prd-write" in vols) is expected, msg
         assert ("kubeconfig-prd-write" in mounts) is expected, msg
         assert "kubeconfig" in vols, msg
-        assert env["kubePrdWrite"] is expected, msg
+        assert ("config-prd-write" in _env_kube_files(composed)) is expected, msg
 
 
 def test_kube_overlay_precedes_the_kubeconfig_projections() -> None:
@@ -2928,14 +2944,58 @@ def test_kube_overlay_precedes_the_kubeconfig_projections() -> None:
         assert order.index("home-kube") < order.index(projection), projection
 
 
-def test_present_flags_match_projection_independently() -> None:
-    # TS-01-06: dev and prd resolve independently; present-flags match exactly which write
-    # files were projected when the two grants differ.
+def test_worker_entries_match_the_projection_independently() -> None:
+    # TS-01-06: each grant resolves independently, and what the worker is told is the very list
+    # the pod mounts — the D085 property that the two cannot disagree.
     composed = _compose_with_grants(manifest_dev=True, manifest_prd=False)
     vols = _kube_volumes(composed)
-    env = _env_json(composed)
-    assert "kubeconfig-dev-write" in vols and env["kubeDevWrite"] is True
-    assert "kubeconfig-prd-write" not in vols and env["kubePrdWrite"] is False
+    assert "kubeconfig-dev-write" in vols
+    assert "kubeconfig-prd-write" not in vols
+    assert _env_kube_files(composed) == ["config", "config-dev-write"]
+    # each entry carries the deployment's own description of the file, verbatim
+    assert (
+        _env_json(composed)["kubeconfigs"][1]["description"] == "an elevated dev-write kubeconfig"
+    )
+
+
+def test_a_deployment_declaring_no_kubeconfigs_projects_and_requires_none() -> None:
+    # Slice 202: the controller declares no cluster of its own. A config with no `kubeconfigs`
+    # composes against a catalog holding no kubeconfig key at all — nothing is required of it —
+    # and the pod carries no kubeconfig volume or mount, so the worker is told about none.
+    config = {k: v for k, v in SAMPLE_CONFIG.items() if k != "kubeconfigs"}
+    keys = [k for k in SAMPLE_CATALOG_KEYS if not k.startswith("kubeconfig")]
+    composed = _compose_manifest(
+        SAMPLE_MANIFEST, config_dict=config, catalog=fake_secret_catalog(keys)
+    )
+    assert [v for v in _kube_volumes(composed) if v.startswith("kubeconfig")] == []
+    assert [m for m in _kube_mounts(composed) if m.startswith("kubeconfig")] == []
+    assert _env_json(composed)["kubeconfigs"] == []
+
+
+def test_a_grant_the_deployment_does_not_declare_is_refused_with_the_declared_names() -> None:
+    # Ruling D1: grant names are the deployment's, so a manifest naming one it does not declare —
+    # a typo, or a key retired by a deployment that renamed its grants — is refused as a manifest
+    # fault that tells the operator what they MAY say.
+    manifest = {**SAMPLE_MANIFEST, "capabilities": {"github": "rw", "kubeEdgeWrite": True}}
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(manifest)
+    message = str(exc.value)
+    assert "kubeEdgeWrite" in message
+    assert "kubeDevWrite, kubePrdWrite" in message
+
+
+def test_a_grant_name_is_whatever_the_deployment_calls_it() -> None:
+    # Ruling D1's other half: nothing in the controller knows the name `kubePrdWrite` — a
+    # deployment that calls its grant something else gates the same file on that name.
+    entries = [
+        {**entry, "grant": {**entry["grant"], "name": "edgeWrite"}} if entry.get("grant") else entry
+        for entry in SAMPLE_CONFIG["kubeconfigs"][:2]
+    ]
+    config = {**SAMPLE_CONFIG, "kubeconfigs": entries}
+    manifest = {**SAMPLE_MANIFEST, "capabilities": {"github": "rw", "edgeWrite": True}}
+    composed = _compose_manifest(manifest, config_dict=config)
+    assert "kubeconfig-dev-write" in _kube_volumes(composed)
+    assert _env_kube_files(composed) == ["config", "config-dev-write"]
 
 
 def test_kubeconfig_projection_leaves_env_var_catalog_refs_intact() -> None:
@@ -3899,7 +3959,7 @@ def test_a_service_whose_catalog_entry_declares_a_missing_key_refuses() -> None:
     # every request, and an env missing a service it asked for is not a normal-mode env.
     # An unseeded key is the expected landing state for a chart entry whose catalog property OpenBao
     # does not carry yet. (Dropping a key from the fake catalog cannot model it: every other
-    # SAMPLE_CATALOG_KEYS member is a REQUIRED_CATALOG_KEYS entry, whose absence is fatal instead.)
+    # SAMPLE_CATALOG_KEYS member is a key the deployment declares, whose absence is fatal instead.)
     with pytest.raises(ManifestInvalid) as exc:
         _compose_secret_service(
             secrets={"SOPS_AGE_KEY": "unseeded-catalog-key"},
@@ -4085,7 +4145,7 @@ def test_a_config_shaped_secret_catalog_key_is_not_a_source_of_names() -> None:
     with pytest.raises(ManifestInvalid) as exc:
         _compose_manifest(
             {**SAMPLE_MANIFEST, "secrets": {"OPENAI_API_KEY": "openai-api-key"}},
-            catalog=fake_secret_catalog(REQUIRED_CATALOG_KEYS),  # required keys only, no extras
+            catalog=fake_secret_catalog(SAMPLE_REQUIRED_KEYS),  # required keys only, no extras
         )
 
     assert "openai-api-key" in str(exc.value)
@@ -4137,11 +4197,12 @@ def test_readable_catalog_missing_a_manifest_name_is_a_manifest_fault_not_a_cata
     assert not isinstance(exc.value, CatalogUnavailable)
 
 
-@pytest.mark.parametrize("missing", sorted(REQUIRED_CATALOG_KEYS))
-def test_every_controller_enumerated_key_is_required(missing: str) -> None:
-    # CT-09 / qa_log A4: the controller's own four keys are the minimal set it needs from ESO — a
-    # DEPLOYMENT invariant. Parametrized over all four rather than testing one, because "no per-key
-    # special-casing" is precisely the ruling and a single-key test cannot pin it.
+@pytest.mark.parametrize("missing", sorted(SAMPLE_REQUIRED_KEYS))
+def test_every_key_the_deployment_declares_is_required(missing: str) -> None:
+    # CT-09 / qa_log A4: the keys the deployment's own ``kubeconfigs`` declare are the minimal set
+    # it needs from ESO — a DEPLOYMENT invariant. Parametrized over all of them rather than testing
+    # one, because "no per-key special-casing" is precisely the ruling and a single-key test cannot
+    # pin it.
     keys = [k for k in SAMPLE_CATALOG_KEYS if k != missing]
     with pytest.raises(CatalogUnavailable) as exc:
         _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(keys))
@@ -4151,11 +4212,11 @@ def test_every_controller_enumerated_key_is_required(missing: str) -> None:
 
 
 def test_missing_prd_write_key_is_fatal_even_when_this_env_never_projects_it() -> None:
-    # A4's ruling, at the point an implementation would most plausibly get it wrong: three of the
-    # four keys are only projected under some conditions, and it is exactly there that a
+    # A4's ruling, at the point an implementation would most plausibly get it wrong: two of the
+    # three declared keys are only projected under some conditions, and it is exactly there that a
     # "check what this env actually uses" implementation passes every other test in this file.
-    # SAMPLE_CONFIG's kubeAccess is {devWrite: false, prdWrite: false}, so this env would never
-    # mount config-prd-write — and the missing key is STILL fatal.
+    # SAMPLE_CONFIG's two grants both default to denied, so this env would never mount
+    # config-prd-write — and the missing key is STILL fatal.
     keys = [k for k in SAMPLE_CATALOG_KEYS if k != "kubeconfig-prd-write"]
     with pytest.raises(CatalogUnavailable) as exc:
         _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(keys))
@@ -4169,15 +4230,26 @@ def test_missing_prd_write_key_is_fatal_even_when_this_env_never_projects_it() -
     assert "every environment" not in message
 
 
-def test_missing_github_rw_key_is_fatal_even_without_an_rw_github_level() -> None:
-    # The same ruling for the env-var-projected key: GITHUB_CATALOG_KEY is consumed only when the
-    # manifest asks for `rw`. A manifest that does not is still refused, because whether THIS env
-    # projects the key is not the question — whether the DEPLOYMENT declares it is.
-    manifest = {k: v for k, v in SAMPLE_MANIFEST.items() if k != "github"}
+def test_a_missing_github_rw_key_is_not_a_deployment_fault() -> None:
+    # Slice 202 / R2: ``github-rw`` is NOT one of the keys the deployment declares for itself —
+    # the clone token is an env var, and nothing at startup reads the catalog key. A deployment
+    # whose catalog lacks it composes every env that does not ask for `rw` exactly as before.
+    manifest = {**SAMPLE_MANIFEST, "capabilities": {"github": "none"}}
     keys = [k for k in SAMPLE_CATALOG_KEYS if k != "github-rw"]
-    with pytest.raises(CatalogUnavailable) as exc:
-        _compose_manifest(manifest, catalog=fake_secret_catalog(keys))
-    assert "github-rw" in str(exc.value)
+    composed = _compose_manifest(manifest, catalog=fake_secret_catalog(keys))
+    env = {e["name"]: e for e in composed.pod["spec"]["containers"][0]["env"]}
+    assert "GH_TOKEN" not in env
+
+
+def test_a_github_rw_manifest_against_a_catalog_without_the_key_is_refused_per_env() -> None:
+    # R2's other half (D176 unchanged, only the declaring party moved): the env that ASKS for the
+    # token is the one refused, as a manifest fault naming the key — not a fleet-wide 503.
+    keys = [k for k in SAMPLE_CATALOG_KEYS if k != "github-rw"]
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(keys))
+    message = str(exc.value)
+    assert "github-rw" in message
+    assert not isinstance(exc.value, CatalogUnavailable)
 
 
 def test_empty_catalog_is_read_ok_with_no_keys_not_unreadable() -> None:
@@ -4190,7 +4262,7 @@ def test_empty_catalog_is_read_ok_with_no_keys_not_unreadable() -> None:
     message = str(exc.value)
     assert "does not exist" not in message  # NOT the unreadable branch
     assert "Has ESO synced the catalog?" in message
-    for key in REQUIRED_CATALOG_KEYS:
+    for key in SAMPLE_REQUIRED_KEYS:
         assert key in message
 
 
@@ -4660,8 +4732,7 @@ def test_the_recovery_pod_is_the_floor_and_nothing_else() -> None:
     assert "kubeconfig" not in vols
     assert [m for m in mounts if m.startswith("kubeconfig")] == []
     worker_env = json.loads(composed.config_map["data"]["env.json"])
-    assert worker_env["kubeDevWrite"] is False
-    assert worker_env["kubePrdWrite"] is False
+    assert worker_env["kubeconfigs"] == []
     # the env's own declarations reach nothing: no service/tool sidecars, no Service, no ports
     assert composed.service is None
     assert composed.front_services == []

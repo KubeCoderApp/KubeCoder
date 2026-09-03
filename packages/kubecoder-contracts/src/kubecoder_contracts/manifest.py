@@ -242,12 +242,34 @@ class ToolchainSelector(ManifestBase):
 
 
 class ManifestCapabilities(ManifestBase):
+    """The env's capability block: the fixed ``github`` level plus the deployment's kubeconfig
+    grants, which are free-form keys (D085).
+
+    A grant is named by a ``controllerConfig.kubeconfigs`` entry, so the admissible name set is
+    the DEPLOYMENT's and lives somewhere this package cannot see. Hence ``extra="allow"`` here —
+    the one manifest model that is not closed — and the controller refuses a name its own config
+    does not declare, listing what it does declare. A grant is tri-state exactly as it reads: an
+    absent key inherits the deployment's default for that grant, an explicit true/false forces it,
+    which is why a non-boolean value is refused rather than coerced."""
+
+    model_config = ConfigDict(extra="allow")
+
     github: GithubLevel = GithubLevel.none
-    # Tri-state per-cluster write opt-ins (D085): None = absent = inherit the controller
-    # global default; explicit True/False forces the grant. ManifestBase has no alias
-    # generator, so the camelCase authoring keys are set explicitly.
-    kube_dev_write: bool | None = Field(default=None, alias="kubeDevWrite")
-    kube_prd_write: bool | None = Field(default=None, alias="kubePrdWrite")
+
+    @property
+    def grants(self) -> dict[str, bool]:
+        """The env's explicitly authored grants, by name — every key but ``github``."""
+        return dict(self.__pydantic_extra__ or {})
+
+    @model_validator(mode="after")
+    def _validate_grants(self) -> ManifestCapabilities:
+        for name, value in (self.__pydantic_extra__ or {}).items():
+            if not isinstance(value, bool):
+                raise ValueError(
+                    f"capability {name!r} must be true or false (it is a grant this deployment's "
+                    "kubeconfigs declare)"
+                )
+        return self
 
 
 class ManifestPort(ManifestBase):
@@ -257,7 +279,7 @@ class ManifestPort(ManifestBase):
     # HTTP->HTTPS edge offload opt-in (D086): when true the home nginx terminates TLS for
     # `<name>.<env-id>.home`. Only valid on a `type: http` port — the platform only
     # edge-terminates plain-HTTP upstreams (`type: https` already means the app serves its
-    # own TLS — D084). Multi-word camelCase authoring key (cf. `workingDir`, `kubeDevWrite`).
+    # own TLS — D084). Multi-word camelCase authoring key (cf. `workingDir`, `homeOverlays`).
     ssl_offload: bool = Field(default=False, alias="sslOffload")
 
     @model_validator(mode="after")

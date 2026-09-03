@@ -1649,42 +1649,47 @@ def test_manifest_env_validator_uses_the_shared_name_predicate() -> None:
     assert Manifest.model_validate({"env": [{"name": "MY_VAR", "value": "x"}]}).env[0].value == "x"
 
 
-def test_manifest_kube_write_capabilities_true() -> None:
-    # CN-01: each per-cluster write opt-in parses to True when authored as true.
+def test_manifest_kube_grants_true() -> None:
+    # CN-01: a grant authored true parses into the grants map and round-trips on the wire under
+    # the name the deployment gave it.
     manifest = Manifest.model_validate(
         {"capabilities": {"kubeDevWrite": True, "kubePrdWrite": True}}
     )
-    assert manifest.capabilities.kube_dev_write is True
-    assert manifest.capabilities.kube_prd_write is True
+    assert manifest.capabilities.grants == {"kubeDevWrite": True, "kubePrdWrite": True}
     wire = manifest.model_dump(by_alias=True)
     assert wire["capabilities"]["kubeDevWrite"] is True
     assert wire["capabilities"]["kubePrdWrite"] is True
 
 
-def test_manifest_kube_write_capabilities_explicit_false() -> None:
-    # CN-01: an explicit false forces the grant off and parses to False (not None).
+def test_manifest_kube_grants_explicit_false() -> None:
+    # CN-01: an explicit false forces the grant off and is carried as False — not dropped, which
+    # would make it indistinguishable from an absent key.
     manifest = Manifest.model_validate(
         {"capabilities": {"kubeDevWrite": False, "kubePrdWrite": False}}
     )
-    assert manifest.capabilities.kube_dev_write is False
-    assert manifest.capabilities.kube_prd_write is False
+    assert manifest.capabilities.grants == {"kubeDevWrite": False, "kubePrdWrite": False}
 
 
-def test_manifest_kube_write_capabilities_absent_is_none() -> None:
-    # CN-01/CN-03: an ABSENT capability decodes to None (inherit the controller global
-    # default) — distinguishable from explicit False.
+def test_manifest_kube_grants_absent_is_unstated() -> None:
+    # CN-01/CN-03: an ABSENT grant is simply not in the map (inherit the deployment's default
+    # for that grant) — the third state, distinguishable from explicit False.
     manifest = Manifest.model_validate({"capabilities": {"github": "rw"}})
-    assert manifest.capabilities.kube_dev_write is None
-    assert manifest.capabilities.kube_prd_write is None
-    # the None-vs-False distinction is load-bearing for the two-level resolution.
-    assert manifest.capabilities.kube_dev_write is not False
-    assert manifest.capabilities.kube_prd_write is not False
+    assert manifest.capabilities.grants == {}
+    assert manifest.capabilities.github is GithubLevel.rw
 
 
-def test_manifest_capabilities_rejects_unknown_key() -> None:
-    # CN-01: extra="forbid" still rejects an unknown sibling key in capabilities.
+def test_manifest_capabilities_accepts_any_grant_name() -> None:
+    # CN-01 (slice 202): grant names are the DEPLOYMENT's — its `kubeconfigs` entries declare
+    # them — so this model closes over none of them and the controller refuses an undeclared one.
+    manifest = Manifest.model_validate({"capabilities": {"kubeEdgeWrite": True}})
+    assert manifest.capabilities.grants == {"kubeEdgeWrite": True}
+
+
+def test_manifest_capabilities_rejects_non_boolean_grant() -> None:
+    # CN-01: a grant is tri-state true/false/absent, so a non-boolean value is refused rather
+    # than coerced — a coerced "yes" would decide a kubeconfig projection by accident.
     with pytest.raises(ValidationError):
-        Manifest.model_validate({"capabilities": {"kubeDevWrite": True, "kubeNope": True}})
+        Manifest.model_validate({"capabilities": {"kubeDevWrite": "yes"}})
 
 
 # --- the image-builder opt-in (slice 140, R4) -------------------------------------------
@@ -1834,26 +1839,29 @@ def test_worker_env_config_rejects_unknown_key() -> None:
         )
 
 
-def test_worker_env_config_kube_write_flags_round_trip() -> None:
-    # CN-02/CN-03: both present-flags round-trip true on the worker-input contract.
+def test_worker_env_config_kubeconfigs_round_trip() -> None:
+    # CN-02/CN-03: the projected kubeconfig entries round-trip on the worker-input contract,
+    # each carrying the file's name under ~/.kube and the deployment's description of it.
     cfg = WorkerEnvConfig.model_validate(
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
             "github": {"level": "rw"},
-            "kubeDevWrite": True,
-            "kubePrdWrite": True,
+            "kubeconfigs": [
+                {"file": "config", "description": "read-only on both clusters"},
+                {"file": "config-prd-write", "description": "an elevated prd-write kubeconfig"},
+            ],
         }
     )
-    assert cfg.kube_dev_write is True
-    assert cfg.kube_prd_write is True
+    assert [entry.file for entry in cfg.kubeconfigs] == ["config", "config-prd-write"]
+    assert cfg.kubeconfigs[1].description == "an elevated prd-write kubeconfig"
     wire = cfg.model_dump(by_alias=True)
-    assert wire["kubeDevWrite"] is True
-    assert wire["kubePrdWrite"] is True
+    assert wire["kubeconfigs"][0] == {"file": "config", "description": "read-only on both clusters"}
 
 
-def test_worker_env_config_kube_write_flags_default_false() -> None:
-    # CN-02/CN-03: absent present-flags default to False for both dev and prd.
+def test_worker_env_config_kubeconfigs_default_empty() -> None:
+    # CN-02/CN-03: an absent list decodes to none projected — the shape a deployment that
+    # declares no kubeconfig file composes, and the worker renders no kubeconfig section from.
     cfg = WorkerEnvConfig.model_validate(
         {
             "envId": "pvginkel-designassistant-a3efb1",
@@ -1861,23 +1869,18 @@ def test_worker_env_config_kube_write_flags_default_false() -> None:
             "github": {"level": "rw"},
         }
     )
-    assert cfg.kube_dev_write is False
-    assert cfg.kube_prd_write is False
-    wire = cfg.model_dump(by_alias=True)
-    assert wire["kubeDevWrite"] is False
-    assert wire["kubePrdWrite"] is False
+    assert cfg.kubeconfigs == []
 
 
-def test_worker_env_config_kube_write_rejects_unknown_key() -> None:
-    # CN-02: strict decoding still rejects an unknown key alongside the write flags.
+def test_worker_env_config_kubeconfig_entry_rejects_unknown_key() -> None:
+    # CN-02: strict decoding still rejects an unknown key inside a projected entry.
     with pytest.raises(ValidationError):
         WorkerEnvConfig.model_validate(
             {
                 "envId": "pvginkel-designassistant-a3efb1",
                 "cwd": "DesignAssistant",
                 "github": {"level": "rw"},
-                "kubeDevWrite": True,
-                "kubeNope": True,
+                "kubeconfigs": [{"file": "config", "description": "x", "catalogKey": "kubeconfig"}],
             }
         )
 

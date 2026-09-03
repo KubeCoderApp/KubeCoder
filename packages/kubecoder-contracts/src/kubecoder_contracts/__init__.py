@@ -127,6 +127,7 @@ from .worker_input import (
     WorkerCodeTunnel,
     WorkerEnvConfig,
     WorkerGithub,
+    WorkerKubeconfig,
     WorkerPreamble,
     WorkerSshd,
 )
@@ -255,6 +256,7 @@ __all__ = [
     "WorkerCodeTunnel",
     "WorkerEnvConfig",
     "WorkerGithub",
+    "WorkerKubeconfig",
     "WorkerPreamble",
     "WorkerSshd",
 ]

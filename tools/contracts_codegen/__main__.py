@@ -93,6 +93,7 @@ from kubecoder_contracts import (
     WorkerCodeTunnel,
     WorkerEnvConfig,
     WorkerGithub,
+    WorkerKubeconfig,
     WorkerPreamble,
     WorkerSshd,
     WorkerStatus,
@@ -258,6 +259,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         port=44522,
         authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
     ),
+    "WorkerKubeconfig": WorkerKubeconfig(
+        file="config", description="read-only on the dev and prd clusters"
+    ),
     "WorkerPreamble": WorkerPreamble(instructions="repo is a monorepo; python 3.13"),
     "InstructionSection": InstructionSection(
         name="postgres",
@@ -283,8 +287,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         packages=["openjdk-8-jdk", "jq"],
         setup=["uv sync", "pnpm install"],
         repo_dirs=["DesignAssistant", "shared-lib"],
-        kube_dev_write=True,
-        kube_prd_write=True,
+        kubeconfigs=[
+            WorkerKubeconfig(file="config", description="read-only on the dev and prd clusters"),
+        ],
         image_builder=True,
         control_port=44555,
     ),
@@ -504,6 +509,10 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         host="ns-proj-abc123.home",
         port=44522,
         authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
+    ),
+    # Both fields required (no defaults) → the minimal build equals the required-only build.
+    "WorkerKubeconfig": WorkerKubeconfig(
+        file="config", description="read-only on the dev and prd clusters"
     ),
     "WorkerPreamble": WorkerPreamble(),
     # Both fields required (no defaults) → the minimal build equals the required-only build.

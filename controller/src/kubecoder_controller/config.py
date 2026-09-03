@@ -565,12 +565,33 @@ class CodeTunnelConfig(ConfigModel):
     auto_start: bool = False
 
 
-class KubeAccessConfig(ConfigModel):
-    # The controller-global write-grant defaults (D085). An env's effective grant is the
-    # manifest's tri-state per-cluster capability when set, else this default. Drives both
-    # the elevated write-kubeconfig file projection and the worker present-flags.
-    dev_write: bool = False  # authoring key devWrite
-    prd_write: bool = False  # authoring key prdWrite
+class KubeconfigGrantConfig(ConfigModel):
+    """The grant an env's manifest opts in or out of for one kubeconfig file (D085).
+
+    ``name`` is the ``capabilities.<name>`` key an env's ``.kubecoder/config.yaml`` writes, and
+    ``default`` is what an env that says nothing gets. The controller refuses a manifest naming a
+    grant no entry declares, so this list is also the admissible capability-name set."""
+
+    name: str
+    default: bool = False
+
+
+class KubeconfigConfig(ConfigModel):
+    """One kubeconfig file the DEPLOYMENT declares (D085): which catalog key holds it, what it
+    lands as under ``~/.kube``, who gets it, and what it grants.
+
+    The controller names no kubeconfig file and knows no cluster of its own (D217): this list is
+    the whole of what it projects, what it requires of the catalog, and what it tells the worker
+    to describe in an env's CLAUDE.md."""
+
+    file: str  # authoring key file — the bare file name under ~/.kube (e.g. ``config``)
+    catalog_key: str  # authoring key catalogKey — the ESO catalog Secret key holding the file
+    # Rendered verbatim into the env's CLAUDE.md, so it is the deployment's own words about what
+    # this file grants — the only place cluster-specific prose lives.
+    description: str
+    # Absent ⇒ every env gets the file. Present ⇒ the file is projected only for an env whose
+    # effective grant is true.
+    grant: KubeconfigGrantConfig | None = None
 
 
 class ControllerConfig(ConfigModel):
@@ -639,12 +660,13 @@ class ControllerConfig(ConfigModel):
     kaniko: ImageBuilderConfig | None = None
     nodes: dict[str, NodeConfig] = Field(default_factory=dict)  # node-name -> admission cap
     default_manifest: DefaultManifestConfig = Field(default_factory=DefaultManifestConfig)
-    # Global write-grant defaults (D085). The chart always renders controllerConfig.kubeAccess, so
-    # the field has to be DECLARED here or extra=forbid would reject the delivered key; its value
-    # still defaults (both sub-fields are False), so a config omitting the block parses.
-    kube_access: KubeAccessConfig = Field(default_factory=KubeAccessConfig)
-    # The in-pod SSH transport (slice 170). Optional-with-default on the ``kubeAccess`` shape, not
-    # samba's ``| None``: the block's own ``enabled`` is the switch, so an absent block parses as a
+    # The kubeconfig files this deployment projects under ~/.kube (D085), in projection order.
+    # Default-empty: a controller declares no cluster of its own, so a deployment that configures
+    # nothing projects no kubeconfig file, requires no kubeconfig catalog key and tells the worker
+    # about none.
+    kubeconfigs: list[KubeconfigConfig] = Field(default_factory=list)
+    # The in-pod SSH transport (slice 170). Optional-with-default rather than samba's
+    # ``| None``: the block's own ``enabled`` is the switch, so an absent block parses as a
     # disabled transport and every reader gets a ``SshdConfig`` without a None check. The default
     # has to stay a disabled one — the config key ships one release ahead of the chart values that
     # set it (D191), so prd runs on this default in between.
@@ -654,6 +676,28 @@ class ControllerConfig(ConfigModel):
     # gets a ``CodeTunnelConfig`` without a None check. No values file declares it on either
     # stage, so this default is what both deployments actually run on.
     code_tunnel: CodeTunnelConfig = Field(default_factory=CodeTunnelConfig)
+
+    @field_validator("kubeconfigs")
+    @classmethod
+    def _validate_kubeconfigs(cls, value: list[KubeconfigConfig]) -> list[KubeconfigConfig]:
+        # Each entry becomes a pod volume named after its catalog key and a subPath mount at
+        # ``~/.kube/<file>``, so a repeated key or file name composes a pod the API server refuses,
+        # and a ``file`` carrying a path separator mounts outside ~/.kube. Refused at load, where
+        # the deployment's own declaration is the thing at fault.
+        problems: list[str] = []
+        for entry in value:
+            if "/" in entry.file or entry.file in {"", ".", ".."}:
+                problems.append(f"file {entry.file!r} is not a bare file name")
+        declared = (
+            ("file", [e.file for e in value]),
+            ("catalogKey", [e.catalog_key for e in value]),
+        )
+        for key, names in declared:
+            for name in sorted({n for n in names if names.count(n) > 1}):
+                problems.append(f"{key} {name!r} is declared by more than one entry")
+        if problems:
+            raise ValueError("; ".join(problems))
+        return value
 
     @field_validator("external_base_url")
     @classmethod

@@ -115,7 +115,28 @@ SAMPLE_CONFIG: dict[str, Any] = {
             "ports": [{"port": 8080, "type": "tcp"}],
         },
     },
-    "kubeAccess": {"devWrite": False, "prdWrite": False},
+    # The deployment's kubeconfig declaration (D085), shaped like the chart's: a base file every
+    # env gets and two elevated files behind named grants, both denied by default — so a test's
+    # grant matrix and required-key set read like a real deployment's.
+    "kubeconfigs": [
+        {
+            "file": "config",
+            "catalogKey": "kubeconfig",
+            "description": "read-only on the dev and prd clusters",
+        },
+        {
+            "file": "config-dev-write",
+            "catalogKey": "kubeconfig-dev-write",
+            "description": "an elevated dev-write kubeconfig",
+            "grant": {"name": "kubeDevWrite"},
+        },
+        {
+            "file": "config-prd-write",
+            "catalogKey": "kubeconfig-prd-write",
+            "description": "an elevated prd-write kubeconfig",
+            "grant": {"name": "kubePrdWrite"},
+        },
+    ],
     "whitelist": [
         {"namespace": "pvginkel", "kind": "user"},
         {"namespace": "netide", "kind": "org"},
@@ -158,9 +179,10 @@ SAMPLE_DEPLOYMENT_ID = "2026-07-13 09:41:07Z"
 # ``Settings.catalog_secret_name``.
 CATALOG_SECRET_NAME = "kubecoder-secret-catalog"
 
-# The catalog a sample deployment materialises: the controller's four REQUIRED_CATALOG_KEYS plus one
-# operator-declared key a manifest can name. This is the LIVE SECRET's key set, and it is now the
-# only declaration of the admissible names — no config list mirrors it.
+# The catalog a sample deployment materialises: the three keys ``SAMPLE_CONFIG``'s ``kubeconfigs``
+# declare, the ``github-rw`` key a ``github: rw`` manifest needs, plus one operator-declared key a
+# manifest can name. This is the LIVE SECRET's key set, and it is the only declaration of the
+# admissible names — no config list mirrors it.
 SAMPLE_CATALOG_KEYS = (
     "openai-api-key",
     "github-rw",

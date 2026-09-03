@@ -484,14 +484,25 @@ export interface WorkerEnvConfig {
   packages?: string[];
   setup?: string[];
   repoDirs?: string[];
-  kubeDevWrite?: boolean;
-  kubePrdWrite?: boolean;
+  kubeconfigs?: WorkerKubeconfig[];
   imageBuilder?: boolean;
   controlPort?: number;
 }
 
 export interface WorkerGithub {
   level: GithubLevel;
+}
+
+/**
+ * One kubeconfig file the controller projected under ~/.kube, as the worker is told about it.
+ *
+ * Both fields come from the deployment's ``controllerConfig.kubeconfigs`` entry the projection
+ * was made from: the controller names no kubeconfig file and describes no cluster of its own
+ * (D217). ``description`` is rendered verbatim into the env's CLAUDE.md.
+ */
+export interface WorkerKubeconfig {
+  file: string;
+  description: string;
 }
 
 export interface WorkerPreamble {

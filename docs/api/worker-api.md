@@ -713,8 +713,9 @@ implementer's call; this fixes the *content*.
   "packages": ["openjdk-8-jdk"],            // apt packages installed BEFORE the setup hooks. default []
   "setup": ["uv sync"],                     // hooks the worker runs in cwd. default []
   "repoDirs": ["DesignAssistant", "shared-lib"],  // ordered /work-relative dir NAMES of the already-cloned checkouts (primary first, then extras in config order) — the `kc project` fan-out set (D045: the controller clones, this only names the dirs). default []
-  "kubeDevWrite": false,                    // present-flag (D085): true iff the controller file-projected ~/.kube/config-dev-write for this env. Read only to decide whether to list the file in CLAUDE.md (declarative, no fetch — D003). default false
-  "kubePrdWrite": false,                    // present-flag (D085): the same for ~/.kube/config-prd-write. default false
+  "kubeconfigs": [                          // the kubeconfig files the controller file-projected for this env (D085), in projection order — one entry per file the pod carries under ~/.kube, each carrying the deployment's own description of it. Read only to render the CLAUDE.md kubeconfig section (declarative, no fetch and no stat of ~/.kube — D003). default [] — a deployment that declares no kubeconfig projects none and the section is omitted
+    { "file": "config", "description": "contexts dev and prd (current prd), read-only on both clusters" }
+  ],
   "imageBuilder": false,                    // present-flag: true iff this env's pod carries the image builder (the manifest's `imageBuilder` opt-in, resolved against the deployment's builder block). Read only to decide whether the rendered CLAUDE.md teaches the `kaniko` client. default false
   "controlPort": 44555
 }
@@ -756,13 +757,15 @@ are **not** here — they are projected as env vars by the controller (next sect
 shared ESO catalog Secret ([D031](../../../KubeCoderSpecs/decisions.md#d031)).
 
 **Kubeconfig files** ([D085](../../../KubeCoderSpecs/decisions.md#d085)): the controller additionally **file**-projects
-catalog keys as files under `~/.kube` (not env vars) — `kubeconfig` at `~/.kube/config` for **every**
-env (base read-mostly: contexts `dev` + `prd`, current `prd`, read-only cluster-wide plus write in
-prd/`development`), plus `kubeconfig-dev-write` at `~/.kube/config-dev-write` and/or
-`kubeconfig-prd-write` at `~/.kube/config-prd-write` when the effective `kubeDevWrite`/`kubePrdWrite`
-grant is set. No `KUBECONFIG` is set and they are not merged — `~/.kube/config` is the default and
-each write file is reached with an explicit `--kubeconfig`. The env.json present-flags above tell the
-worker which write file(s) to list in CLAUDE.md.
+catalog keys as files under `~/.kube` (not env vars) — one per `controllerConfig.kubeconfigs` entry
+whose grant is in effect for the env: an entry declaring no grant is projected for **every** env, an
+entry behind a named grant only where the env's `capabilities.<name>` (or, unstated, that grant's
+deployment default) says so. Which files exist, what they are called and what they hold is the
+**deployment's** declaration — the controller names none of its own
+([D217](../../../KubeCoderSpecs/decisions.md#d217)), and a deployment declaring no entry projects no
+file. No `KUBECONFIG` is set and the files are never merged: `~/.kube/config` is what kubectl reads
+with no flag, and any other file is reached with an explicit `--kubeconfig`. The env.json
+`kubeconfigs` entries above are what the worker lists in CLAUDE.md.
 
 ### Pod-spec env vars
 - `KUBECODER_ENV_TOKEN` — the per-env **self-action token** projected via `secretKeyRef` from the
