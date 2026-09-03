@@ -17,11 +17,11 @@ const logEnvVar = "CLAUDE_SHIM_LOG"
 // file collecting several environments' runs splits per environment.
 const envIDVar = "KUBECODER_ENVIRONMENT_ID"
 
-// loggedEnvNames is the environment subset the `start` event records: the two names the worker sets
-// around a launch (the session name it exports into the tmux session environment, the environment
-// id), the home the shim writes into, the log's own variable, and the two nesting markers whose
-// presence makes the real binary refuse a nested launch. A name absent from the environment is
-// absent from the record.
+// loggedEnvNames is the environment subset the `start` event records: the session name the worker
+// exports into the tmux session environment around a launch, the environment id the controller puts
+// in the pod spec and every process there inherits, the home the shim writes into, the log's own
+// variable, and the two nesting markers whose presence makes the real binary refuse a nested launch.
+// A name absent from the environment is absent from the record.
 var loggedEnvNames = []string{
 	"HOME",
 	"KUBECODER_SESSION_NAME",

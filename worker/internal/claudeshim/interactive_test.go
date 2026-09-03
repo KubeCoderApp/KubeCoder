@@ -24,8 +24,8 @@ func interactiveArgv(sessionID, nudge string) []string {
 	return argv
 }
 
-// sessionID is the id the run stamped on its log lines — the only place an interactive run reports
-// it, since the mode writes nothing to stdout.
+// sessionID is the id the run stamped on its log lines. Interactive mode writes nothing to stdout,
+// so the log is where a test reads the id off the run itself rather than out of an artefact it wrote.
 func (r *shimRun) sessionID(t *testing.T) string {
 	t.Helper()
 	for _, line := range r.logLines(t) {

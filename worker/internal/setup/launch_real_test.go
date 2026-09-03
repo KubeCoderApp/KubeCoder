@@ -36,8 +36,9 @@ import (
 // gate's environments run: this is the one place its interactive mode runs in that gate's exact
 // runtime — a login shell, a tmux pane, the launcher's HOME override — on every dev run.
 
-// probeTimeout bounds the two waits on the launched session — the shim's `start` log line and the
-// report its SessionStart hook POSTs — for all three launch tests. It is a deadline, not a sleep:
+// probeTimeout bounds the waits on a launched session: the shim's `start` log line, which all three
+// launch tests wait on, and the report its SessionStart hook POSTs, which the two that plant the hook
+// wait on as well. It is a deadline, not a sleep:
 // each wait returns the instant its side arrives, and the bound only decides how long a launch that
 // never lands takes to become a failure — so a bound wide enough for a loaded CI agent, where a real
 // tmux server and a login shell are both slow to come up, costs a run that works nothing.

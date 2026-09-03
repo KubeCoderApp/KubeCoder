@@ -65,7 +65,7 @@ func (s *shim) stdinLoop() int {
 
 // interactiveTurn answers one typed line: the turn-boundary hooks the worker registers around the
 // records it appends — UserPromptSubmit before the prompt lands in the transcript, Stop once the
-// answer is in it — so a worker watching those hooks sees a turn it can already read.
+// answer is in it.
 func (s *shim) interactiveTurn(prompt string) error {
 	s.log.write(logLine{Event: "stdin", Text: prompt})
 
@@ -101,8 +101,9 @@ type stdinLine struct {
 }
 
 // readLines pumps stdin into a channel so the loop can wait on a typed line and on the interrupt at
-// once. Closing the returned channel releases the reader when the run ends on the interrupt, whose
-// blocking read on a tty would otherwise outlive it.
+// once. Closing the returned channel releases the goroutine at its SEND once a read does return; it
+// cannot reach into the read itself, so a reader parked on a tty stays parked until the process
+// exits — which under tmux is what ends it.
 func readLines(stdin io.Reader) (<-chan stdinLine, chan<- struct{}) {
 	lines := make(chan stdinLine)
 	release := make(chan struct{})

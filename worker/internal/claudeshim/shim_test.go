@@ -9,8 +9,10 @@ import (
 	"testing"
 )
 
-// headlessArgv is buildArgv's list (worker/internal/headless/process.go) as the engine emits it for
-// a session with no create-supplied knobs, plus the extra flags a knob adds.
+// headlessArgv is the preamble every headless argv opens with (buildArgv,
+// worker/internal/headless/process.go), plus whatever the caller adds. Even a session with no
+// create-supplied knobs carries more than this — buildArgv appends `--settings` unless cross-session
+// messaging is enabled — so the callers pass that flag in themselves.
 func headlessArgv(extra ...string) []string {
 	argv := []string{
 		"claude",

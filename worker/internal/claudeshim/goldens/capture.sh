@@ -82,7 +82,8 @@ envelope() {
 }
 
 # runClaude <name> <stdin-file> <argv...> — runs one headless capture and records its exit status.
-# Every run is under `timeout` so a turn that never returns fails the capture instead of parking it.
+# Every run is under `timeout` so a turn that never returns ends instead of parking the capture; the
+# status it exits with is recorded, and only the error run asserts one.
 runClaude() {
   local name="$1" stdin="$2"; shift 2
   local status=0

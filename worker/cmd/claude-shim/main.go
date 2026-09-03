@@ -22,11 +22,11 @@ func main() {
 	}
 
 	// SIGHUP is what a killed tmux session sends the pane's process, SIGTERM what a stopping pod
-	// sends: both end an interactive run through the same path as stdin's EOF, so the status file
-	// the session holds is removed rather than left claiming a session that no longer runs. Only an
-	// interactive run installs the handler: a headless one keeps SIGTERM's default disposition,
-	// which is how the engine's Kill ends it before its grace window expires
-	// (worker/internal/headless/process.go).
+	// sends, SIGINT what a hand at the pane sends: each ends an interactive run through the same path
+	// as stdin's EOF, so the status file the session holds is removed rather than left claiming a
+	// session that no longer runs. Only an interactive run installs the handler: a headless one keeps
+	// SIGTERM's default disposition, which is how the engine's Kill ends it before its grace window
+	// expires (worker/internal/headless/process.go).
 	var interrupt chan struct{}
 	if claudeshim.Interactive(os.Args) {
 		interrupt = make(chan struct{})

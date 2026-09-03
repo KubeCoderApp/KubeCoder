@@ -43,8 +43,8 @@ type Options struct {
 	// ManagedSettingsPath is the settings file hook discovery reads before $HOME/.claude/settings.json.
 	ManagedSettingsPath string
 
-	// Interrupt ends an interactive run when it is closed, as SIGHUP and SIGTERM do for the binary
-	// (cmd/claude-shim). A nil channel never fires, which is what a headless run and an in-process
+	// Interrupt ends an interactive run when it is closed, as SIGHUP, SIGTERM and SIGINT do for the
+	// binary (cmd/claude-shim). A nil channel never fires, which is what a headless run and an in-process
 	// test that only closes stdin want.
 	Interrupt <-chan struct{}
 }
