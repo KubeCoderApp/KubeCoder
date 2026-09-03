@@ -632,7 +632,11 @@ onto the `GET /notifications` stream above.
 
 The worker registers this MCP server with Claude in its launch-claude configuration step (the
 `~/.claude.json` merge): an `mcpServers` entry of `type: http` pointing at
-`http://127.0.0.1:44557/mcp`. A freshly launched Claude discovers the tool with no operator action.
+`http://127.0.0.1:44557/mcp` and carrying one header,
+`X-Kubecoder-Session-Name: ${KUBECODER_SESSION_NAME:-}` — Claude expands it per request from the
+variable the worker exports into every tmux session's shell, so a tool handler that needs the
+**calling session's** identity reads it off that request's own header. The entry is byte-identical
+for every pod. A freshly launched Claude discovers the tool with no operator action.
 
 ---
 

@@ -260,6 +260,16 @@ func TestSeedLauncherConfigMergesMCPServer(t *testing.T) {
 	if entry["url"] != mcp.MCPURL {
 		t.Errorf("url = %v, want %q", entry["url"], mcp.MCPURL)
 	}
+	headers, ok := entry["headers"].(map[string]any)
+	if !ok {
+		t.Fatalf("headers missing: %v", entry["headers"])
+	}
+	// The key is the shared mcp.HeaderSessionName constant the handler side reads back, so a
+	// rename can never leave the registration and the read on different keys.
+	want := "${" + session.EnvVarSessionName + ":-}"
+	if headers[mcp.HeaderSessionName] != want {
+		t.Errorf("header %q = %v, want %q", mcp.HeaderSessionName, headers[mcp.HeaderSessionName], want)
+	}
 }
 
 // TS-07-02: a second run is byte-identical (idempotent merge on the shared home).
