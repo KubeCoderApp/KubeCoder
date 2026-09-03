@@ -19,6 +19,19 @@ import (
 // quit is fine, so it is deliberately decoupled from any other cadence in the worker.
 const MonitorInterval = 3 * time.Second
 
+// Nudge selects which initial prompt a RESUMED session is launched with: none, the one a session
+// interrupted mid-work gets, or the one a session that queued a nudge for a restart it expected gets.
+// The wordings live with the launcher (package setup); this is the choice between them, and it lives
+// here because the launcher interface below is typed with it and the import direction is
+// setup -> session.
+type Nudge string
+
+const (
+	NudgeNone        Nudge = ""
+	NudgeInterrupted Nudge = "interrupted"
+	NudgeQueued      Nudge = "queued"
+)
+
 // launcher is the per-named-session launch primitive the manager drives for start / restore. It is
 // an interface so the manager (package session) never imports package setup (which holds the
 // concrete *setup.Launcher); that keeps the import direction setup -> session.
@@ -27,9 +40,9 @@ type launcher interface {
 	// absolute cwd (used verbatim as the launch cd target, never WorkRoot-joined), doing the
 	// survival-poll + fresh-fallback dance, and returns an error when it does not survive. It BLOCKS
 	// through the poll — the boot restore drives it; the create path does not.
-	// nudge gives the resumed session the restore nudge as its initial prompt; it is honoured on the
+	// nudge gives the resumed session a restore prompt as its initial turn; it is honoured on the
 	// resume alone (never on a fresh launch, nor on the resume's fresh fallback).
-	LaunchSession(name, sessionID, cwd string, nudge bool) error
+	LaunchSession(name, sessionID, cwd string, nudge Nudge) error
 	// SpawnSession launches the named session FRESH in the resolved absolute cwd and returns as soon
 	// as tmux has spawned it: everything LaunchSession does before the survival poll, none of the
 	// waiting. An error means the tmux SPAWN itself failed. It is the create path's optimistic half —
@@ -694,22 +707,42 @@ func (m *Manager) captureRestoreNudges(state contracts.RuntimeState) map[string]
 	return nudges
 }
 
+// chooseNudge picks the prompt this restore resumes the row with. A queued nudge OUTRANKS the
+// was-working evidence: a session that asked for one ahead of its own rollout has the better
+// account of why the pod went down, and the interrupted wording denies that account outright.
+//
+// The two inputs reach it differently. wasWorking is the verdict captured BEFORE the first relaunch
+// and handed over by name — the status directory it was inferred from is swept by every launch, so
+// it must never be re-read here. The queued flag is durable registry state read straight off the
+// freshly re-read row, which is what makes a request that landed mid-restore count.
+func chooseNudge(entry contracts.SessionEntry, wasWorking bool) Nudge {
+	if entry.SessionId == "" {
+		return NudgeNone
+	}
+	if entry.NudgeQueued != nil && *entry.NudgeQueued {
+		return NudgeQueued
+	}
+	if wasWorking {
+		return NudgeInterrupted
+	}
+	return NudgeNone
+}
+
 // restoreOne restores a single entry into state (skip-if-alive, resume->fresh-fallback keeping
 // the slot, force running, fold any waiting hook report), persisting after each so a crash
 // mid-restore leaves a consistent file. Caller must hold the mutex.
 //
-// It is also where the was-working evidence is CONSUMED: a verdict that says the session was still
-// working when the pod went down resumes it with the nudge, and the row this restore persists no
-// longer claims it. Nothing records that a nudge was delivered — the next shutdown or boot recomputes
-// the evidence from scratch, so a session cut off a second time is nudged again. The clear is
-// owed on every path, the skip-if-alive one (which launches nothing) included.
+// It is also where both nudge inputs are CONSUMED: the was-working evidence and the row's own queued
+// request each resume the session with a prompt (chooseNudge), and the row this restore persists
+// carries neither afterwards. Nothing records that a nudge was delivered — the next shutdown or boot
+// recomputes the evidence from scratch, so a session cut off a second time is nudged again, while a
+// queued request fires once and is gone. The clear is owed on every path, the skip-if-alive one
+// (which launches nothing) included.
 func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.SessionEntry, wasWorking bool) (contracts.SessionEntry, error) {
 	name := entry.Name
-	// The verdict is the one captured BEFORE the first relaunch and handed over by name; never
-	// re-read the status directory here — the first relaunch sweeps it. The row's own claim is
-	// dropped whatever the verdict was.
-	nudge := entry.SessionId != "" && wasWorking
+	nudge := chooseNudge(entry, wasWorking)
 	entry.WasWorking = nil
+	entry.NudgeQueued = nil
 
 	if m.launcher.TmuxAlive(name) {
 		slog.Info("session already alive; skipping restore", "name", name)
@@ -932,6 +965,10 @@ func (m *Manager) statusTarget(name string) (contracts.StatusSnapshot, string, e
 // exactly the rows THIS pod has running — which, because beginRestore persists the crash path as
 // was-running before the first relaunch, are only ever rows this boot actually relaunched; a row the
 // restore never reached is not re-verdicted over a status directory those relaunches have swept.
+//
+// It re-infers status and the was-working verdict alone. A row's queued nudge is a request the
+// session made rather than evidence this pod can re-establish, so the flip leaves it standing and it
+// fires at the next boot.
 //
 // Raising the shutdown mark under the same lock is what makes it the LAST registry mutation of the
 // pod's lifetime: the boot restore, which runs in a goroutine no shutdown cancels, reads the mark at

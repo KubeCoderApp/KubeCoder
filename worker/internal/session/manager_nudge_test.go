@@ -20,10 +20,10 @@ func lastLaunch(t *testing.T, l *fakeLauncher, name string) launchCall {
 	return launchCall{}
 }
 
-// assertNudged checks whether the session was relaunched WITH the restore nudge. It is the only
-// observable the boot capture leaves behind once the restore has run: the restore consumes the
-// evidence, so the persisted row says nothing about it afterwards.
-func assertNudged(t *testing.T, l *fakeLauncher, name string, want bool) {
+// assertNudged checks WHICH nudge the session was relaunched with. It is the only observable the
+// restore leaves behind once it has run: the restore consumes both the evidence and the queued
+// request, so the persisted row says nothing about either afterwards.
+func assertNudged(t *testing.T, l *fakeLauncher, name string, want Nudge) {
 	t.Helper()
 	if got := lastLaunch(t, l, name).nudge; got != want {
 		t.Errorf("launch of %q nudge = %v, want %v", name, got, want)
@@ -62,8 +62,8 @@ func TestRestoreNudgesWasWorkingSession(t *testing.T) {
 	if call.sessionID != "sess-1" {
 		t.Errorf("restored sessionID = %q, want sess-1 (the nudge rides a resume)", call.sessionID)
 	}
-	if !call.nudge {
-		t.Errorf("a session that was still working must be resumed with the nudge")
+	if call.nudge != NudgeInterrupted {
+		t.Errorf("launch nudge = %q, want the interrupted nudge for a session that was still working", call.nudge)
 	}
 	assertNoWasWorkingClaim(t, "claude")
 }
@@ -81,8 +81,8 @@ func TestRestoreWithoutEvidenceDoesNotNudge(t *testing.T) {
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
 	}
-	assertNudged(t, l, "claude", false)
-	assertNudged(t, l, "claude-2", false)
+	assertNudged(t, l, "claude", NudgeNone)
+	assertNudged(t, l, "claude-2", NudgeNone)
 }
 
 // The nudge rides a RESUME. A row carrying the verdict but no session id is restored fresh — there is
@@ -97,7 +97,7 @@ func TestRestoreWithoutSessionIdDoesNotNudge(t *testing.T) {
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
 	}
-	assertNudged(t, l, "claude", false)
+	assertNudged(t, l, "claude", NudgeNone)
 }
 
 // A restore that finds the session already alive launches nothing — but it still consumes the

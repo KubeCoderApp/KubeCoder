@@ -315,9 +315,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         status=409,
         detail="the code-tunnel capability is not enabled for this env",
     ),
-    # `was_working` (slice 133) MUST be True here: a False would be a Go zero leaf the
-    # `_assert_no_zero_values` guard rejects. The absent (no-evidence) shape is the minimal
-    # fixture; the False case lives in the pytest tests (test_contracts.py), never here.
+    # `was_working` (slice 133) and `nudge_queued` (slice 200) MUST be True here: a False
+    # would be a Go zero leaf the `_assert_no_zero_values` guard rejects. The absent shape is
+    # the minimal fixture; the False case lives in the pytest tests (test_contracts.py).
     "SessionEntry": SessionEntry(
         name="claude",
         session_id="sess-abc123",
@@ -325,6 +325,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         last_activity_at=_DT,  # type: ignore[arg-type]
         status=SessionRegistryStatus.was_running,
         was_working=True,
+        nudge_queued=True,
     ),
     "RuntimeState": RuntimeState(
         sessions=[
@@ -335,6 +336,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                 last_activity_at=_DT,  # type: ignore[arg-type]
                 status=SessionRegistryStatus.was_running,
                 was_working=True,
+                nudge_queued=True,
             ),
         ],
     ),
@@ -525,7 +527,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         title="Capability unavailable",
         status=409,
     ),
-    # Required-only (the optional `was_working` absent ⇒ omitted, the no-evidence row).
+    # Required-only (the optional `was_working` and `nudge_queued` absent ⇒ omitted).
     "SessionEntry": SessionEntry(
         name="claude",
         session_id="sess-abc123",

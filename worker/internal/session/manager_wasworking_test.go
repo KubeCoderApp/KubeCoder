@@ -92,9 +92,9 @@ func TestRestoreCapturesCrashPathEvidenceOnly(t *testing.T) {
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
 	}
-	assertNudged(t, l, "claude", true)
-	assertNudged(t, l, "claude-2", false)
-	assertNudged(t, l, "claude-3", true)
+	assertNudged(t, l, "claude", NudgeInterrupted)
+	assertNudged(t, l, "claude-2", NudgeNone)
+	assertNudged(t, l, "claude-3", NudgeInterrupted)
 }
 
 // The boot read is ONE snapshot taken before the first relaunch: a `claude` start sweeps the status
@@ -120,8 +120,8 @@ func TestRestoreSnapshotsStatusDirBeforeFirstRelaunch(t *testing.T) {
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
 	}
-	assertNudged(t, l, "claude", true)
-	assertNudged(t, l, "claude-2", true)
+	assertNudged(t, l, "claude", NudgeInterrupted)
+	assertNudged(t, l, "claude-2", NudgeInterrupted)
 }
 
 // A registry left by the PRE-RENAME worker carries `interrupted` where the row now carries
@@ -154,7 +154,7 @@ func TestRestoreToleratesPreRenameInterruptedKey(t *testing.T) {
 	if call.sessionID != "sess-1" {
 		t.Errorf("restored sessionID = %q, want sess-1 (the row must survive the unknown key)", call.sessionID)
 	}
-	if call.nudge {
+	if call.nudge != NudgeNone {
 		t.Error("the pre-rename key is not evidence; the session must resume bare")
 	}
 	if got := ReadRegistry().Sessions; len(got) != 1 || got[0].Name != "claude" || got[0].Status != contracts.SessionRegistryStatusRunning {

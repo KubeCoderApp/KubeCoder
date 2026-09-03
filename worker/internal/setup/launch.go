@@ -71,7 +71,7 @@ func (l *Launcher) TmuxAlive(name string) bool { return l.tmuxAlive(name) }
 // same injectable seam idiom as TmuxAlive, so a test drives it without a real tmux server.
 func (l *Launcher) TmuxAttached(name string) bool { return l.tmuxAttached()[name] }
 
-func (l *Launcher) launchTmux(name, sessionID, cwd string, nudge bool) error {
+func (l *Launcher) launchTmux(name, sessionID, cwd string, nudge session.Nudge) error {
 	env := withHomeOverride(os.Environ(), l.cfg.Home)
 	_, err := l.run.Run(wexec.Spec{Args: BuildClaudeCommand(name, sessionID, cwd, nudge), Env: env})
 	return err
@@ -139,7 +139,7 @@ func (l *Launcher) SpawnSession(name, cwd string) error {
 	}
 	launchDir := l.prepareLaunchDir(name, cwd)
 	slog.Info("launching Claude in tmux", "session", name, "mode", "fresh", "cwd", launchDir)
-	return l.launchTmux(name, "", launchDir, false)
+	return l.launchTmux(name, "", launchDir, session.NudgeNone)
 }
 
 // AwaitSurvival blocks for the launch-settle window and reports whether the named session is still
@@ -157,10 +157,10 @@ func (l *Launcher) AwaitSurvival(name string) bool {
 // It BLOCKS through the survival poll and is the primitive the boot restore drives (the create
 // path takes the optimistic SpawnSession + AwaitSurvival split instead).
 //
-// nudge asks for the restore nudge as the resumed session's initial prompt. It rides the RESUME
+// nudge asks for a restore prompt as the resumed session's initial turn. It rides the RESUME
 // alone: the fresh fallback below relaunches a session whose transcript could not be resumed, and
 // telling that model to carry on with a conversation it does not have would be a lie.
-func (l *Launcher) LaunchSession(name, sessionID, cwd string, nudge bool) error {
+func (l *Launcher) LaunchSession(name, sessionID, cwd string, nudge session.Nudge) error {
 	if l.tmuxAlive(name) {
 		slog.Info("tmux session already running; leaving it", "session", name)
 		return nil
@@ -184,7 +184,7 @@ func (l *Launcher) LaunchSession(name, sessionID, cwd string, nudge bool) error 
 	// dies. Fall back to a fresh session — D049's "resume if possible, else fresh".
 	if sessionID != "" {
 		slog.Warn("resume did not survive; relaunching Claude fresh", "session", name, "id", sessionID)
-		if err := l.launchTmux(name, "", launchDir, false); err != nil {
+		if err := l.launchTmux(name, "", launchDir, session.NudgeNone); err != nil {
 			return err
 		}
 		if l.sessionSurvived(name, launchSettleSeconds, launchPollSeconds) {

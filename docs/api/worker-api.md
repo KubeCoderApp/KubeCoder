@@ -791,12 +791,16 @@ worker which write file(s) to list in CLAUDE.md.
   contents. Its sole occupant is the **runtime-state registry** `runtime-state.json`, carrying the
   multi-session `RuntimeState` shape (`{ "sessions": [ <SessionEntry>, … ] }`, each entry `name` /
   `sessionId` / `cwd` / `lastActivityAt` / `status ∈ {running, was-running}` / optional
-  `wasWorking`). `wasWorking` is the worker-internal **restore-nudge evidence**: `true` when the
-  session was still working at the moment the pod went down. **Absent means it was not working** —
-  a row written before the field existed and a row whose evidence could not be established read
-  alike, so the miss is always the harmless one. It never surfaces north of the registry (no
-  `SessionView`, no status snapshot). The exact file path and its atomic IO are the worker's own;
-  this contract owns only the shape it serializes.
+  `wasWorking` / optional `nudgeQueued`). `wasWorking` is the worker-internal **restore-nudge
+  evidence**: `true` when the session was still working at the moment the pod went down. **Absent
+  means it was not working** — a row written before the field existed and a row whose evidence could
+  not be established read alike, so the miss is always the harmless one. `nudgeQueued` is the
+  session's own **queued nudge**: `true` when the session asked, ahead of a restart it expected to
+  cause, to be nudged at the next boot. **Absent means no nudge is queued**, so a row written before
+  the field existed degrades to no nudge on the same terms. The boot restore consumes and clears
+  both; neither ever surfaces north of the registry (no `SessionView`, no status snapshot). The
+  exact file path and its atomic IO are the worker's own; this contract owns only the shape it
+  serializes.
 - **Secret env vars named by the manifest**: the manifest's `secrets:` maps
   `ENV_VAR_NAME → catalog-name` (e.g. `OPENAI_API_KEY → openai-api-key`); the controller injects each
   as that env var via `secretKeyRef` against the ESO catalog Secret

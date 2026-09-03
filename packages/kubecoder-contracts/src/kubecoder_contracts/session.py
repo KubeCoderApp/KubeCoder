@@ -96,6 +96,12 @@ class SessionEntry(CamelModel):
     read as "was not working", which is what makes every failure mode degrade to *no* nudge
     instead of a false one. Worker-internal like ``status`` itself: never projected onto
     ``SessionView`` or any other northbound shape.
+
+    ``nudgeQueued`` is the session's own request for a nudge at the next boot (slice 200),
+    set ahead of a restart it expects to cause. It is optional on the same terms as
+    ``wasWorking``: absent means no nudge is queued, so a row written before the field
+    existed degrades to no nudge. The boot restore consumes and clears both; it is
+    worker-internal and never projected northbound either.
     """
 
     name: str  # stable key: claude, claude-2, …
@@ -104,6 +110,7 @@ class SessionEntry(CamelModel):
     last_activity_at: datetime
     status: SessionRegistryStatus
     was_working: bool | None = None  # restore-nudge evidence; absent ⇒ was not working
+    nudge_queued: bool | None = None  # self-queued nudge; absent ⇒ no nudge queued
 
 
 class RuntimeState(CamelModel):

@@ -8,6 +8,7 @@ import (
 
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/tmuxtest"
 )
 
@@ -19,7 +20,7 @@ const nudgeWording = "Automated platform notice: your environment was restarted 
 // A nudged resume carries the wording as the positional prompt Claude submits as a user turn, quoted
 // into a single token behind --dangerously-skip-permissions.
 func TestBuildClaudeCommandResumeCarriesNudge(t *testing.T) {
-	cmd := BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", true)
+	cmd := BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeInterrupted)
 	inner := innerCommand(cmd)
 	want := "claude --resume 8c1f-abc --dangerously-skip-permissions '" + nudgeWording + "'"
 	if !strings.Contains(inner, want) {
@@ -29,37 +30,69 @@ func TestBuildClaudeCommandResumeCarriesNudge(t *testing.T) {
 
 // An un-nudged resume is the plain resume it always was — the prompt is added, never a placeholder.
 func TestBuildClaudeCommandResumeWithoutNudgeCarriesNoPrompt(t *testing.T) {
-	inner := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", false))
+	inner := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeNone))
 	if !strings.HasSuffix(inner, "claude --resume 8c1f-abc --dangerously-skip-permissions") {
 		t.Errorf("un-nudged resume inner = %q, want it to end at --dangerously-skip-permissions", inner)
 	}
 }
 
-// A fresh launch never carries the nudge even when asked: it has no transcript to continue.
+// A fresh launch never carries a nudge even when asked: it has no transcript to continue.
 func TestBuildClaudeCommandFreshNeverCarriesNudge(t *testing.T) {
-	inner := innerCommand(BuildClaudeCommand("claude", "", "/work/proj", true))
-	if strings.Contains(inner, "Automated platform notice") {
-		t.Errorf("fresh inner = %q, must not carry the nudge", inner)
+	for _, nudge := range []session.Nudge{session.NudgeInterrupted, session.NudgeQueued} {
+		inner := innerCommand(BuildClaudeCommand("claude", "", "/work/proj", nudge))
+		if strings.Contains(inner, "Automated platform notice") {
+			t.Errorf("fresh inner for the %q nudge = %q, must carry none", nudge, inner)
+		}
 	}
 }
 
-// The nudge rides the resume alone. A --resume that does not survive relaunches FRESH keeping the
-// slot (D049) — that session has no transcript to carry on from, so it must not be told to.
+// queuedWording is the nudge a session that queued one for itself gets, copied here VERBATIM for the
+// same reason as nudgeWording: it ships character for character, and an assertion against the
+// production constant would pass any reword.
+const queuedWording = "Automated platform notice: the environment restart you queued a resume nudge for has happened. Continue your original task from where the transcript leaves off."
+
+// The queued case is delivered with its OWN wording, quoted into a single token like the other.
+func TestBuildClaudeCommandResumeCarriesTheQueuedNudge(t *testing.T) {
+	inner := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeQueued))
+	want := "claude --resume 8c1f-abc --dangerously-skip-permissions '" + queuedWording + "'"
+	if !strings.Contains(inner, want) {
+		t.Errorf("queued-nudge resume inner = %q, want it to carry %q", inner, want)
+	}
+}
+
+// The queued wording makes no claim about the CAUSE of the restart. The session queued the nudge
+// ahead of a rollout of its own, so the two claims the interrupted wording makes — that the restart
+// was not caused by the agent's work, and that its cause is known and handled — are both wrong here.
+func TestQueuedNudgeMakesNoClaimAboutTheCause(t *testing.T) {
+	for _, phrase := range []string{"not caused by your work", "already known and handled"} {
+		if strings.Contains(queuedNudge, phrase) {
+			t.Errorf("the queued nudge must not say %q: %s", phrase, queuedNudge)
+		}
+	}
+}
+
+// A nudge rides the resume alone, whichever one it is. A --resume that does not survive relaunches
+// FRESH keeping the slot (D049) — that session has no transcript to carry on from, so it must not be
+// told to.
 func TestLaunchSessionResumeFallbackDropsNudge(t *testing.T) {
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
-	run := &captureRunner{}
-	l := launcherWith(cfg, run, []bool{false, true})
-	if err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), true); err != nil {
-		t.Fatalf("LaunchSession: %v", err)
-	}
-	if len(run.calls) != 2 {
-		t.Fatalf("calls = %d, want 2", len(run.calls))
-	}
-	if !strings.Contains(strings.Join(run.calls[0].Args, " "), "Automated platform notice") {
-		t.Errorf("the resume should carry the nudge: %v", run.calls[0].Args)
-	}
-	if strings.Contains(strings.Join(run.calls[1].Args, " "), "Automated platform notice") {
-		t.Errorf("the fresh fallback must not carry the nudge: %v", run.calls[1].Args)
+	for _, nudge := range []session.Nudge{session.NudgeInterrupted, session.NudgeQueued} {
+		t.Run(string(nudge), func(t *testing.T) {
+			cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+			run := &captureRunner{}
+			l := launcherWith(cfg, run, []bool{false, true})
+			if err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd(), nudge); err != nil {
+				t.Fatalf("LaunchSession: %v", err)
+			}
+			if len(run.calls) != 2 {
+				t.Fatalf("calls = %d, want 2", len(run.calls))
+			}
+			if !strings.Contains(strings.Join(run.calls[0].Args, " "), "Automated platform notice") {
+				t.Errorf("the resume should carry the nudge: %v", run.calls[0].Args)
+			}
+			if strings.Contains(strings.Join(run.calls[1].Args, " "), "Automated platform notice") {
+				t.Errorf("the fresh fallback must not carry the nudge: %v", run.calls[1].Args)
+			}
+		})
 	}
 }
 
@@ -78,7 +111,7 @@ func TestLaunchTmuxNudgeArgvReachesTheRealClaude(t *testing.T) {
 
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
 	l := NewLauncher(cfg, wexec.OSRunner{})
-	if err := l.launchTmux("claude-2", "8c1f-abc", cwd, true); err != nil {
+	if err := l.launchTmux("claude-2", "8c1f-abc", cwd, session.NudgeInterrupted); err != nil {
 		t.Fatalf("launchTmux: %v", err)
 	}
 

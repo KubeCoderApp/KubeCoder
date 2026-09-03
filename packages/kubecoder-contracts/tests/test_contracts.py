@@ -2375,6 +2375,22 @@ def test_session_entry_rejects_the_pre_149_evidence_key() -> None:
         SessionEntry.model_validate({**_pre_133_registry_row(), "interrupted": True})
 
 
+def test_session_entry_without_nudge_queued_reads_as_no_nudge() -> None:
+    # slice 200: a registry row written before the queued-nudge field parses, and reads as no
+    # nudge queued — the same harmless miss an absent `wasWorking` degrades to.
+    state = RuntimeState.model_validate({"sessions": [_pre_133_registry_row()]})
+    assert state.sessions[0].nudge_queued is None
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_session_entry_nudge_queued_round_trips(value: bool) -> None:
+    # slice 200: both explicit values survive the persist/parse hop, so a queued request the
+    # restore has not yet consumed reads back exactly as the tool wrote it.
+    entry = SessionEntry.model_validate({**_pre_133_registry_row(), "nudgeQueued": value})
+    assert entry.nudge_queued is value
+    assert SessionEntry.model_validate(entry.model_dump(by_alias=True, mode="json")) == entry
+
+
 def _sample_session_view() -> SessionView:
     return SessionView(
         name="claude",

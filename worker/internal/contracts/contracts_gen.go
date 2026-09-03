@@ -373,6 +373,14 @@ type SessionCwdsResponse struct {
 // instead of a false one. Worker-internal like “status“ itself: never projected
 // onto
 // “SessionView“ or any other northbound shape.
+//
+// “nudgeQueued“ is the session's own request for a nudge at the next boot (slice
+// 200),
+// set ahead of a restart it expects to cause. It is optional on the same terms as
+// “wasWorking“: absent means no nudge is queued, so a row written before the
+// field
+// existed degrades to no nudge. The boot restore consumes and clears both; it is
+// worker-internal and never projected northbound either.
 type SessionEntry struct {
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd string `json:"cwd"`
@@ -382,6 +390,9 @@ type SessionEntry struct {
 
 	// Name corresponds to the JSON schema field "name".
 	Name string `json:"name"`
+
+	// NudgeQueued corresponds to the JSON schema field "nudgeQueued".
+	NudgeQueued *bool `json:"nudgeQueued,omitempty"`
 
 	// SessionId corresponds to the JSON schema field "sessionId".
 	SessionId string `json:"sessionId"`

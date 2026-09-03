@@ -410,7 +410,7 @@
     },
     "SessionEntry": {
       "additionalProperties": false,
-      "description": "One persisted registry row (the worker owns the file path + IO).\n\n``wasWorking`` is the restore-nudge evidence (slice 133): true when the session was\nstill working at the moment the pod went down. It names the evidence, not the\nconsequence \u2014 the restore applies a second condition before it actually nudges. It is\noptional because absence is a real value rather than a compatibility concession \u2014 a row\nwritten before the field existed and a row whose evidence could not be established both\nread as \"was not working\", which is what makes every failure mode degrade to *no* nudge\ninstead of a false one. Worker-internal like ``status`` itself: never projected onto\n``SessionView`` or any other northbound shape.",
+      "description": "One persisted registry row (the worker owns the file path + IO).\n\n``wasWorking`` is the restore-nudge evidence (slice 133): true when the session was\nstill working at the moment the pod went down. It names the evidence, not the\nconsequence \u2014 the restore applies a second condition before it actually nudges. It is\noptional because absence is a real value rather than a compatibility concession \u2014 a row\nwritten before the field existed and a row whose evidence could not be established both\nread as \"was not working\", which is what makes every failure mode degrade to *no* nudge\ninstead of a false one. Worker-internal like ``status`` itself: never projected onto\n``SessionView`` or any other northbound shape.\n\n``nudgeQueued`` is the session's own request for a nudge at the next boot (slice 200),\nset ahead of a restart it expects to cause. It is optional on the same terms as\n``wasWorking``: absent means no nudge is queued, so a row written before the field\nexisted degrades to no nudge. The boot restore consumes and clears both; it is\nworker-internal and never projected northbound either.",
       "properties": {
         "cwd": {
           "title": "Cwd",
@@ -424,6 +424,10 @@
         "name": {
           "title": "Name",
           "type": "string"
+        },
+        "nudgeQueued": {
+          "title": "Nudgequeued",
+          "type": "boolean"
         },
         "sessionId": {
           "title": "Sessionid",
