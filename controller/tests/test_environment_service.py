@@ -2646,9 +2646,15 @@ def test_retargeted_clone_host_governs_primary_and_shared_clones(tmp_path: Path)
     env = h.service.create(REPO)
 
     assert h.meta.read(env.env_id).mode is EnvMode.normal  # nothing refused at the clone
+    assert h.store.get(env.env_id).status != EnvStatus.error  # nor at the compose that follows
     assert git.clones[0][0] == "https://ghe.example/pvginkel/DesignAssistant.git"
     shared_dest = str(StorageManager(h.config).shared_repo_dir(env.env_id, "netide-thing"))
     assert shared_dest in [dest for _url, dest, _ref in git.clones]
+    # the pod overmounts that same clone: the composer derives the slug off the configured host too
+    dev = h.core.pods_named[env.env_id]["spec"]["containers"][0]
+    assert {"name": "sharedrepo-netide-thing", "mountPath": "/work/libs/thing"} in dev[
+        "volumeMounts"
+    ]
 
 
 def test_shared_repo_deduped_per_project_second_clone_is_noop(tmp_path: Path) -> None:
