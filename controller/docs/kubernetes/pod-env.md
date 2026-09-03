@@ -15,8 +15,10 @@ is a literal there. It emits, in order:
   `kc`, `track_build.py`, and the `kaniko` client that cannot sit at the image root — resolves by
   bare name ([worker-delivery.md](worker-delivery.md));
 - `KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROL_PORT`, `KUBECODER_WORK_ROOT`,
-  `KUBECODER_CONTROLLER_URL`, and the two path pointers `KUBECODER_ENV_JSON` /
-  `KUBECODER_TOOL_ACTIVATION_JSON` into the mounted ConfigMap ([env-configmap.md](env-configmap.md));
+  `KUBECODER_CONTROLLER_URL`, `KUBECODER_MANUAL_URL` — the operator manual's public address,
+  `<externalBaseUrl>/help/`, derived rather than configured, so no deployment carries a key of its
+  own for it — and the two path pointers `KUBECODER_ENV_JSON` / `KUBECODER_TOOL_ACTIVATION_JSON`
+  into the mounted ConfigMap ([env-configmap.md](env-configmap.md));
 - `KUBECODER_IMAGE_BUILDER_SOCKET`, the dev-side path of the builder's socket, **omitted entirely**
   when the environment composes no builder — the `kaniko` client reads that absence as "this
   environment has no image builder" and says so, rather than statting a path and guessing
@@ -91,7 +93,7 @@ and an author or toolchain `HOME` never wins. An inline tool's entries are re-em
 `{name, value}`; a toolchain's raw `container.env` passes through verbatim, any out-of-block
 `valueFrom` preserved.
 
-Three of the dev container's variables are deliberately left out. `KUBECODER_ENV_JSON` and
+Four of the dev container's variables are deliberately left out. `KUBECODER_ENV_JSON` and
 `KUBECODER_TOOL_ACTIVATION_JSON` are pointers, not identity: both readers fall back to the
 `/etc/kubecoder` paths when the variable is unset, and a tool sidecar mounts that ConfigMap through
 the parity stack ([sidecars.md](sidecars.md)), so the channels are readable there without them.
@@ -99,7 +101,9 @@ the parity stack ([sidecars.md](sidecars.md)), so the channels are readable ther
 construction**: baked into the pod spec it can never learn a rename, and no worker runs in the
 sidecar to refresh it, so projecting it would put a knowingly-wrong value right beside the live
 source — the worker-maintained `/run/kubecoder/env-name` file (D113), which every parity sidecar
-mounts read-only ([mounts.md](mounts.md)).
+mounts read-only ([mounts.md](mounts.md)). `KUBECODER_MANUAL_URL` is left out on absence-tolerant
+terms of its own: the `kc` help footer it feeds is omitted where the variable is unset, so a sidecar
+that never sees it loses a pointer rather than an ability.
 
 ### How an existing env picks the block up
 

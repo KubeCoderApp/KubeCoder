@@ -5,8 +5,8 @@ stateless, no RBAC, no storage — nothing about it wants the dedicated node the
 
 ## The image
 
-`mcp-server/Dockerfile` builds `kubecoder-mcp`, one stage on the shared Python base. Two things about
-it constrain edits:
+`mcp-server/Dockerfile` builds `kubecoder-mcp`, one stage on the upstream `python:3.14-slim` image
+with a pinned `uv` copied in from its own published image. Two things about it constrain edits:
 
 - **The build context is the workspace root**, not `mcp-server/`. The adapter is a uv workspace
   member that imports `kubecoder-contracts` from a sibling path, so a context rooted at

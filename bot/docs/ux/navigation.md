@@ -49,13 +49,20 @@ what KubeCoder is, names the three action-bar buttons as the primary way to act,
 most often by an operator who typed something unexpected, and that operator needs an entry point, not
 a syntax list.
 
-**The manual link** is the intro's last line — `MANUAL_URL` in `render.py`, the literal
-`https://kubecoder.home/help/`, the same address `kc`'s help footer carries. `Settings` has no key
-for it, so it is a render-layer constant rather than config. It is an **HTML anchor in the text**,
-deliberately not a `url_button()`, and must stay one: with one `reply_markup` per message and the
-reply keyboard winning, an inline button added to the intro would be silently dropped. The anchor
-keeps both — one message, action bar intact, link still tappable — and sprouts no preview card,
-because link previews are disabled on every send.
+**The manual link** is the intro's last line when there is one. `intro()` takes the address as an
+argument rather than holding one of its own: it is `Settings.manual_url`
+([../conventions.md](../conventions.md)), which the chart's bot Deployment renders from the
+controller's `externalBaseUrl`. `kc`'s help footer derives from that same origin, so the two point at
+one manual without either side naming an address.
+
+**Unset ⇒ there is no manual line at all** — the `Full manual:` line and its anchor are omitted
+together, so a bot whose Deployment sets no such variable renders an intro with no pointer rather
+than a dead link.
+
+When it is there it is an **HTML anchor in the text**, deliberately not a `url_button()`, and must
+stay one: with one `reply_markup` per message and the reply keyboard winning, an inline button added
+to the intro would be silently dropped. The anchor keeps both — one message, action bar intact, link
+still tappable — and sprouts no preview card, because link previews are disabled on every send.
 
 **There is no native slash-command menu.** `set_my_commands` is never called, and startup actively
 **clears** any menu a previous build may have left ([../runtime/http-service.md](../runtime/http-service.md)).

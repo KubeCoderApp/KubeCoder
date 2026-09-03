@@ -8,8 +8,8 @@ the entry for the area you are changing.
 - [conventions.md](conventions.md) — the two rules everything else follows: the bot is a pure adapter
   over surface ①, holding no business config and nothing durable (D017/D062), and it — not the
   controller — decides what the operator is told; plus the module map, the `BotContext` wiring and its
-  four `bot_data` services, the token-less offline boot, and the five environment variables including
-  the chat-id allow-list.
+  four `bot_data` services, the token-less offline boot, and the six environment variables including
+  the chat-id allow-list and the manual address the intro points at.
 
 ## The runtime (`runtime/`)
 

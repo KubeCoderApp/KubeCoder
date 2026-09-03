@@ -27,7 +27,7 @@ marketplace whose skills and agents reach an environment as operator content —
 | Secret delivery | External Secrets Operator against OpenBao — ClusterSecretStore `openbao-prd`, leaves under `eso/prd/kubecoder/<stage>/*` | chart `externalSecrets.secrets` ([secrets.md](../conventions/secrets.md)) |
 | Image registry | `registry:5000` — the operator's own images only, not a mirror | [cluster-quirks.md](cluster-quirks.md) |
 | SSH host-certificate CA | step-ca at `https://ca.home`, provisioner `kubecoder-jwk`, one for both stages; the chart mounts its root into the controller pod rather than the image baking it | `configs/prd/kubecoder/prd/values.yaml:72-74`; chart `controller-ca-configmap.yaml` renders `files/ca/homelab-root.crt` (a symlink to HelmCharts' own root) and `controller-deployment.yaml` hands the mounted path over as `KUBECODER_STEP_CA_ROOT` |
-| Pod-log deep links | Headlamp | `controllerConfig.headlampLogsUrl`, `configs/prd/kubecoder/prd/values.yaml:23` |
+| Pod-log deep links | Headlamp | `controllerConfig.headlampLogsUrl`, `configs/prd/kubecoder/prd/values.yaml:52` |
 | Build and deploy | Jenkins | [pipeline-dependencies.md](../operations/pipeline-dependencies.md) |
 | Dev image, toolchain images, samba, tunnel-reclaim | `/work/DockerImages` — `kube-coder-dev`, `kube-coder-dev-local-home`, the `kube-coder-*-toolchain` set, `samba`, `kube-coder-tunnel-reclaim` | chart `controllerConfig.images` / `toolchains` / `samba`; what KubeCoder may say about their contents is [toolchain-scope.md](../conventions/toolchain-scope.md) (D217) |
 | Operator agent content | `/work/KubeCoderConfig`, installed into the shared `~/.claude` tier | [operator-skills.md](operator-skills.md) (D162) |
@@ -43,8 +43,14 @@ patch code or a chart template rather than set a value — the concrete list a p
 | `type: LoadBalancer` with `externalTrafficPolicy: Local`, with no Service-type key | `podcomposer.py:1139,1142` |
 | The registry host as a template literal rather than a value | chart `controller-deployment.yaml:44`, `bot-deployment.yaml:28`, `mcp-deployment.yaml:24` |
 | The exact-match toleration key in the chart template (D215) | chart `controller-deployment.yaml:38` |
+| The homelab root certificate, shipped and mounted unconditionally (the SSH host-certificate CA row above) — a step-ca rooted anywhere else, or none at all, means swapping the chart's own certificate file or editing the templates, not setting a value | chart `files/ca/homelab-root.crt`, `controller-ca-configmap.yaml`, `controller-deployment.yaml:56-57,144-146,224-226` |
 | The two-cluster `dev`/`prd` paragraph baked unconditionally into every env's Claude preamble | `worker/internal/claudemd/templates/CLAUDE.md.tmpl:26-28` |
 
 The default git author `kubecoder@homelab.local` (`worker/internal/setup/github.go:20`) is a homelab
 literal too, but it already reads `GIT_USER_EMAIL` first (`github.go:92`), so it is the shape the
 rows above are missing rather than another entry on the list.
+
+The manual's published address has that shape too. It is a build input with no key of its own
+([operator-manual.md](../conventions/operator-manual.md)), defaulting to `https://kubecoder.home/help/`
+— and this repo's `Jenkinsfile` passes no `--build-arg`, so every site it bakes carries the homelab's
+address in its absolute URLs.

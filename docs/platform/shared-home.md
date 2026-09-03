@@ -84,6 +84,6 @@ These consequences are load-bearing:
 ## No archival
 
 There is **no history archival** of an env's home or work. Deleting an env removes its pod, its env
-storage, its LB IP and its `.home` DNS, and keeps the shared home — which is exactly what the bot's
+storage, its LB IP and its DNS name, and keeps the shared home — which is exactly what the bot's
 delete confirmation tells the operator. The durable thing is the one shared home, not a per-env
 snapshot history.

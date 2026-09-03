@@ -3,8 +3,9 @@
 The Pod object `PodComposer` composes for an environment: its identity, placement, pod-level fields,
 annotations, and the dev container. The other objects it emits per env are the env ConfigMap
 ([env-configmap.md](env-configmap.md)), the control-token Secret and kubeconfig projections
-([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), and the env-tier LoadBalancer and per-port
-HTTPS front Services ([https-offload.md](https-offload.md)). What goes *into* the Pod is split by subject: mounts
+([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), the env-tier LoadBalancer Service
+([env-exposure.md](env-exposure.md)) and the per-port HTTPS front Services
+([https-offload.md](https-offload.md)). What goes *into* the Pod is split by subject: mounts
 ([mounts.md](mounts.md)), the home stack ([home-and-overlays.md](home-and-overlays.md)), the worker
 binary ([worker-delivery.md](worker-delivery.md)), environment variables ([pod-env.md](pod-env.md))
 and the sidecars with their init ordering ([sidecars.md](sidecars.md)).
@@ -107,10 +108,12 @@ hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that
 
 ## The pod's one controller-internal annotation
 
-`kubecoder.local/deployment-id` (D156) is the only annotation the composer writes, and it is not a
-wire contract. It is **unconditional** — every env pod, always. The
-composer takes the id at construction as a *required* parameter, so no composition root can ship an
-unstamped pod by omission, and it writes the value verbatim onto the Pod alone rather than through
+`kubecoder.local/deployment-id` (D156) is the only annotation the composer writes onto the **Pod**,
+and it is not a wire contract. (The Services it composes carry annotations of their own, from the
+deployment's exposure config — [env-exposure.md](env-exposure.md).) It is **unconditional** — every
+env pod, always. The composer takes the id at construction as a *required* parameter, so no
+composition root can ship an unstamped pod by omission, and it writes the value verbatim onto the
+Pod alone rather than through
 the shared per-env `_meta`, because the pod is the only object anything reads it back off. What the
 id is, who reads it and what the roll does with it are
 [upgrade-roll.md](../lifecycle/upgrade-roll.md).

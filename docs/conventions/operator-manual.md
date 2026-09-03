@@ -2,7 +2,8 @@
 
 KubeCoder's **user-facing** documentation: how to configure an environment, what each `kc` command
 does, how the bot behaves, what survives a reset. It is an MkDocs (Material) site under `manual/`,
-served at <https://kubecoder.home/help/> (D158). How it is served is a separate topic —
+served under `/help/` on the deployment's own origin (D158); the site has no address of its own, and
+the absolute one it stamps into `site_url` is a build input. How it is served is a separate topic —
 [controller-ingress.md](../platform/controller-ingress.md).
 
 ## Why it is not in `docs/`

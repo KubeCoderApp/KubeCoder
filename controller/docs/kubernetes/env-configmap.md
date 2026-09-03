@@ -28,10 +28,11 @@ and nothing here re-spells it. What composition resolves rather than copies:
   Absence is the wire signal for "capability not composed": the worker runs neither the
   `retain-vscode-server` nor the `start-tunnel` setup step and answers `409 capability-unavailable`
   on the tunnel routes.
-- **`sshd`** — `{host: <env-id>.home, port: 44522, authorizedKeys}` where the deployment enables
-  the SSH transport, and the JSON `null` otherwise — `codeTunnel`'s shape above, down to what its
-  absence signals. `host` is the DNS name the worker builds its Remote-SSH deep link on, `port` is
-  the **in-pod** listener rather than the 22 the Service publishes, and `authorizedKeys` passes through
+- **`sshd`** — `{host: <env-id>.<dnsSuffix>, port: 44522, authorizedKeys}` where the deployment
+  enables the SSH transport, and the JSON `null` otherwise — `codeTunnel`'s shape above, down to what
+  its absence signals. `host` is the env's DNS name ([env-exposure.md](env-exposure.md)), which the
+  worker builds its Remote-SSH deep link on; `port` is the **in-pod** listener rather than the 22 the
+  Service publishes, and `authorizedKeys` passes through
   verbatim — read once at env start, so an edited list lands on the next roll like everything else
   in this file ([ssh-transport.md](../../../docs/platform/ssh-transport.md)). The host key is not
   here: it is a secret, and this ConfigMap is not the place for one — the controller pushes it over

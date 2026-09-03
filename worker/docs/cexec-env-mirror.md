@@ -69,13 +69,18 @@ Three pattern rules cover the Kubernetes service-link family: the `KUBERNETES_` 
 pod, and are retained for completeness. The substring rules can over-match a legitimate `MY_APP_PORT`;
 that is accepted, and the list is operator-tunable.
 
-## `KUBECODER_SESSION_NAME` is the one that behaves differently
+## Two of the block have no container-side value to shadow
 
-It is the only `KUBECODER_*` variable that lives **only** in the ambient environment and never in a pod
-spec: the worker exports it into each Claude session's shell at launch, so it crossed whenever `cexec`
-ran from inside a session — the normal path. The prefix exclusion drops it, and unlike the rest of the
-block it has **no container-side value to shadow**, because it cannot join the platform block: that is
-pod-spec env, and this variable is per-session.
+The prefix exclusion's reason — a native, unspoofable copy is already in the tool container — covers
+most of the block. Two members have no such copy, and the rule drops them anyway.
 
-A tool container therefore simply loses a variable it never read — its only consumers are
-dev-container paths and the Claude session-start hook. A tool that needs it is a separate change.
+`KUBECODER_SESSION_NAME` is the only `KUBECODER_*` variable that lives **only** in the ambient
+environment and never in a pod spec: the worker exports it into each Claude session's shell at launch,
+so it crossed whenever `cexec` ran from inside a session — the normal path. It cannot join the
+platform block at all: that is pod-spec env, and this variable is per-session. A tool container
+therefore simply loses a variable it never read — its only consumers are dev-container paths and the
+Claude session-start hook. A tool that needs it is a separate change.
+
+`KUBECODER_MANUAL_URL` is pod-spec env, but the controller stamps it on the **dev container alone**,
+so a tool container has none either and `kc`'s help there renders without its footer
+([cli-tree.md](cli-tree.md#help)).

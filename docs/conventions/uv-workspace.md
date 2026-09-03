@@ -96,6 +96,11 @@ behind them:
 | `kubecoder-worker` | `worker/Dockerfile` | **not** a Deployment — a read-only ImageVolume mounted into every env pod ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md), D121) |
 | `kubecoder-vsix` | `vscode-extension/Dockerfile` | likewise an ImageVolume, carrying the packaged extension and nothing else, on the dev container only |
 
+The three that install a workspace member — controller, bot, mcp — build on the upstream `python`
+image, as does the manual image's build stage, and each copies `uv` in from its own published image
+because that base carries none. What both references are pinned at is
+[pipeline-dependencies.md](../operations/pipeline-dependencies.md).
+
 Two carry no application code and no workspace member:
 
 - **`kubecoder-manual`** — nginx over the MkDocs build of `manual/`, whose `--strict` gate is

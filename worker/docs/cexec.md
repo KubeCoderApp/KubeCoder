@@ -99,9 +99,9 @@ behind seams in `seams.go`.
 `parse` turns argv into an invocation in two phases, and the phases have different rules.
 
 **Before the container**, a dash-leading token must be a known `cexec` flag. A leading `-h`/`--help`
-prints usage plus the manual footer to **stdout** and exits 0. A `--` here is an error — a container
-name is required first. A bare `-` is not dash-leading, so `cexec - ls` targets a container literally
-named `-`.
+prints usage to **stdout** and exits 0, the manual footer after it when this pod carries the manual's
+address ([cli-tree.md](cli-tree.md#help)). A `--` here is an error — a container name is required
+first. A bare `-` is not dash-leading, so `cexec - ls` targets a container literally named `-`.
 
 **The first non-flag token is the container.** From there only `-t`/`-T`/`-s` are recognised as flags;
 **any other dash-leading token is a remote-command word, not an error**, so `cexec c idf.py --clean`

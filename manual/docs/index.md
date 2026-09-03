@@ -61,5 +61,5 @@ The navigation on the left is the complete list of what exists today. It is orga
 ## For agents
 
 The whole manual is also published as machine-readable markdown: an index at `llms.txt`, and every
-page inlined into a single file at `llms-full.txt` — both at the site root, so
-`https://kubecoder.home/help/llms.txt` and `https://kubecoder.home/help/llms-full.txt`.
+page inlined into a single file at `llms-full.txt` — both at the root of this site, next to the
+page you are reading.

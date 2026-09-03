@@ -12,10 +12,10 @@ Two families of Pydantic model meet in the controller. The request/response and 
 one changes that package plus every consumer in the same commit
 ([change-discipline](../../../docs/conventions/change-discipline.md), and the package's own
 [docs](../../../packages/kubecoder-contracts/docs/index.md)). The config family (`ControllerConfig`,
-`ProfileConfig`, `ServiceConfig`, `ToolchainConfig`, `SambaConfig`) is controller-private and
-reaches no wire: its base is `ConfigModel` — `to_camel` aliasing, so authoring keys are camelCase
-like Kubernetes' own (`mainContainer`, `codeTunnel`, `defaultProfile`) while fields stay
-snake_case — plus `populate_by_name` and `extra="forbid"`.
+`ProfileConfig`, `ServiceConfig`, `ToolchainConfig`, `SambaConfig`, `ExposureConfig`) is
+controller-private and reaches no wire: its base is `ConfigModel` — `to_camel` aliasing, so
+authoring keys are camelCase like Kubernetes' own (`mainContainer`, `codeTunnel`, `defaultProfile`)
+while fields stay snake_case — plus `populate_by_name` and `extra="forbid"`.
 
 ## The file is a values ConfigMap (D058)
 
@@ -27,10 +27,12 @@ definitions: the profiles and `defaultProfile`; the service and toolchain catalo
 paths, the shared home's user and uid), `images`, the optional `samba` and `kaniko` blocks and the
 always-present `sshd` and `codeTunnel` ones; the per-node
 admission caps and `defaultManifest` ([admission.md](../lifecycle/admission.md)); the `kubeAccess`
-write defaults (D085); `externalBaseUrl`, `internalBaseUrl` and the optional `headlampLogsUrl`;
-`maxTunnels` ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); and the projected
-`timezone`. It does **not** carry the secret catalog — the admissible secret names are the key set
-of the live ESO-materialised catalog Secret, read per composition
+write defaults (D085); `externalBaseUrl`, `internalBaseUrl` and the optional `headlampLogsUrl`; the
+`exposure` block that names and publishes an environment
+([env-exposure.md](../kubernetes/env-exposure.md)); `maxTunnels`
+([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); and the projected `timezone`. It
+does **not** carry the secret catalog — the admissible secret names are the key set of the live
+ESO-materialised catalog Secret, read per composition
 ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)), so only that Secret's *name*
 is configured and it is an operational setting rather than a file key.
 
@@ -40,8 +42,9 @@ booting with the operator's intent silently dropped — the two either agree or 
 not run.
 
 Two consequences follow for a new key, and they are different claims. The narrow one is mechanical:
-a key the chart does not render **at all** is *forced* to be optional-with-default — `timezone` is
-the live instance — because no chart tail could ever supply it, so a required one could never boot.
+a key the chart does not render **at all** is *forced* to be optional-with-default — `timezone`
+and the `exposure` block are two — because no chart tail could ever supply it, so a required one
+could never boot.
 The wider one is the standing rule for a key the chart *does* render but whose chart tail is
 operator-gated (**D191**): **declare it optional-with-default.** A default is not a safety guarantee
 on its own — `extra="forbid"` rejects an unknown key *before* any default is consulted, so a default
@@ -130,9 +133,11 @@ so an edited list takes effect on the next roll like every other value in this f
 homelab step-ca, without it sshd runs on a bare key and clients TOFU once per env
 ([ssh-host-identity.md](../state/ssh-host-identity.md)).
 
-`stepCa` carries **no root PEM and no password**. `step` is handed the root the controller image
-already trusts, and the provisioner password is ESO-backed and arrives as an environment variable —
-a plain ConfigMap is no place for either ([settings.md](settings.md)).
+`stepCa` carries **no root PEM and no password**. Both reach the process from its pod
+environment instead: the root certificate as a *path* the deployment mounts and names
+(`KUBECODER_STEP_CA_ROOT`), so rotating the CA is a deployment change and no certificate is baked
+into the image, and the provisioner password ESO-backed, because a plain ConfigMap is no place for a
+secret ([settings.md](settings.md)).
 
 ## The code-tunnel block (D219)
 
@@ -210,6 +215,11 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   and a path are fine and the value is never mutated, but an empty, scheme-less or host-less one
   refuses startup rather than minting an untappable tunnel link or handing the env pod a base URL it
   cannot dial.
+- **`exposure` is validated on the model itself** — `dnsSuffix` must be a lowercase dotted DNS
+  name carrying no leading or trailing dot, and each annotation template may name only the
+  placeholders its own map owns. Either offence refuses startup rather than minting unreachable
+  names, or a failing substitution, for every environment composed after it
+  ([env-exposure.md](../kubernetes/env-exposure.md)).
 - **Per-toolchain field validation** runs on the model itself ([catalogs.md](catalogs.md)).
 
 `timezone` and `headlampLogsUrl` are the deliberate exceptions — operator-owned verbatim

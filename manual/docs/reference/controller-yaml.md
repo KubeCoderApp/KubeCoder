@@ -111,6 +111,11 @@ start — logging the problem and exiting — when:
 - a toolchain has a non-positive `shmSize`, an `activationWrapper` that is empty or whose first
   element is blank, or a `container.env` that is not a list of entries each carrying a non-empty
   `name`;
+- [`exposure`](#exposure)'s `dnsSuffix` is not a lowercase dotted DNS name, or carries a leading or
+  trailing dot;
+- an `exposure` annotation template names a placeholder that map does not offer — `{host}` on
+  `serviceAnnotations`, `{host}` and `{port}` on `frontServiceAnnotations` — or is not a
+  well-formed template at all;
 - the [`kaniko`](#kaniko) block is present but missing any of its three keys, or carries a fourth;
 - [`sshd`](#sshd) is `enabled` with an empty or absent `authorizedKeys` — an SSH server nobody could
   log in to;
@@ -703,7 +708,8 @@ exposure:
   environment gets. This is what publishes the environment's DNS name, so the keys are your DNS
   provider's, not KubeCoder's: the default is the key the homelab's own dnsmasq controller watches,
   and an external-dns deployment writes its keys here instead. Each value is a template, in which
-  `{host}` is the environment's address.
+  `{host}` is the environment's address. An empty map is valid: the Service is created either way
+  and simply carries no annotations, so KubeCoder does nothing to publish the environment's name.
 - **`frontServiceAnnotations`** — the annotations stamped on the extra ClusterIP Service KubeCoder
   creates for each `sslOffload` port, which is what an HTTP edge routes and terminates TLS on.
   `{host}` is that port's own address and `{port}` its number. The front Service is created for
@@ -911,9 +917,11 @@ block is exactly `enabled: false` and no environment gets one.
   effect](#when-an-edit-takes-effect)).
 - **`stepCa` is what keeps clients quiet.** With it, each environment's host key is signed into a
   host certificate and re-signed before it expires, so a workstation that trusts the CA gets no
-  host-key prompt and no `known_hosts` entry per environment. Without it, environments serve bare
-  host keys: connections still work, and each client answers one unknown-host prompt per
-  environment. The provisioner **password** is not a key here — it reaches the controller as the
+  host-key prompt and no `known_hosts` entry per environment. The certificate carries the
+  environment's own address, `<env-id>.<dnsSuffix>` (see [`exposure`](#exposure)), so the name you
+  SSH to is a name it is signed for. Without it, environments serve bare host keys: connections
+  still work, and each client answers one unknown-host prompt per environment. The provisioner
+  **password** is not a key here — it reaches the controller as the
   `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` environment variable, and a `stepCa` block without it
   refuses startup.
 - **A CA that cannot be reached costs certificates first, and access only if it stays that way.**

@@ -24,7 +24,7 @@ All tests are flat under `bot/tests/`, and every one is a plain synchronous `def
 | `test_health.py`                 | `/healthz` and `/readyz`, including the token-less offline boot.            |
 | `test_state.py`                  | `BotState` — latest-wins env, list and session-screen message tracking with their mutual exclusion. |
 | `test_sessions.py`               | `SessionSets` and the two render-and-stash functions behind the session screens. |
-| `test_config.py`                 | `load_settings` — defaults, the chat-id CSV and its junk-skipping, secret passthrough. |
+| `test_config.py`                 | `load_settings` — defaults, the chat-id CSV and its junk-skipping, secret passthrough, the manual URL absent or passed through. |
 
 `pytest` runs from the workspace root with `--import-mode=importlib`, so identically-named modules
 coexist across apps with no `__init__.py`. Run this app's tests with `uv run pytest bot`, the whole

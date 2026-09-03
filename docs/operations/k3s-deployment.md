@@ -68,10 +68,14 @@ all built by this repo's `Jenkinsfile` — plus your own **dev container**, **to
 **localHome** images; what KubeCoder requires *of* those images — never what they contain (D217) —
 is [image-requirements.md](../platform/image-requirements.md).
 
-> **Gap 2** — four component Dockerfiles are `FROM registry:5000/python` and the controller's copies a
-> homelab root CA, so they build only inside the operator's network. **Gap 9** — the dev container's
-> advisory path shells `sudo /usr/bin/apt-get`, so the image requirement is apt specifically rather
-> than a configurable run-command.
+Building the seven needs egress beyond your own registry: their bases are upstream references on
+`docker.io`, plus `ghcr.io` for the pinned `uv`, and the builds fetch dependencies from Debian's
+repositories, PyPI and the Go module proxy — the controller's from smallstep's package repository as
+well ([pipeline-dependencies.md](pipeline-dependencies.md)). The manual image bakes the site's
+canonical URL, so build it with `--build-arg MANUAL_URL=https://<your-host>/help/`.
+
+> **Gap 9** — the dev container's advisory path shells `sudo /usr/bin/apt-get`, so the image
+> requirement is apt specifically rather than a configurable run-command.
 
 ## 5. Secrets
 
@@ -102,12 +106,13 @@ declares `secrets:`.
 
 The controller sits behind a standard `Ingress` on class `traefik` at the host in
 `controllerConfig.externalBaseUrl`. Environments need two exposures: **HTTP ports** as Ingress hosts
-`<port>.<env-id>.<suffix>`, and **ssh / samba** as NodePorts (or a LoadBalancer where one exists,
-subject to step 2's ServiceLB caveat).
+`<port>.<env-id>.<suffix>` — the suffix is `controllerConfig.exposure.dnsSuffix`, `home` unless you
+set it — and **ssh / samba** as NodePorts (or a LoadBalancer where one exists, subject to step 2's
+ServiceLB caveat).
 
-> **Gap 4** — env Services are hard-coded `type: LoadBalancer` with homelab nginx/dns annotations
-> (`podcomposer.py:1133`, `:1144-1182`); Ingress-based exposure does not exist. **Gap 3** — the suffix
-> is hard-coded `.home` (`naming.py:81,91`, `store.py:746`, `ssh_identity.py:297`).
+> **Gap 4** — env Services are hard-coded `type: LoadBalancer` (`podcomposer.py:1139`), and each
+> offloaded HTTP port gets a ClusterIP front Service of its own (`podcomposer.py:1150-1190`);
+> Ingress-based exposure does not exist.
 
 DNS for the wildcard `*.<suffix>` is **undecided**:
 
@@ -115,7 +120,9 @@ DNS for the wildcard `*.<suffix>` is **undecided**:
 - **`nip.io` / `sslip.io`**: zero setup, internet-dependent, shares Let's Encrypt rate limits.
 - **dnsmasq on the node**, `address=/<suffix>/<node-ip>`: trivial, but clients must use that resolver.
 - **A DNS controller watching Service annotations**: what the homelab runs, and why the composer stamps
-  that annotation at all.
+  an annotation at all. The keys it stamps on the env Service are
+  `controllerConfig.exposure.serviceAnnotations`, so another provider's vocabulary is a value to set
+  rather than a change to make.
 
 > **Gap 5** — a decision to make, not a feature to build.
 
@@ -137,6 +144,10 @@ controllerConfig:
     vsix: myreg/kubecoder-vsix:latest
     localHome: myreg/kube-coder-dev-local-home:latest
   placement: {}                                    # one untainted node: no affinity, no tolerations
+  exposure:                                        # every key defaults to the homelab's own value
+    dnsSuffix: envs.example
+    serviceAnnotations: {}                         # what your DNS provider reads off the env Service
+    frontServiceAnnotations: {}                    # …and your TLS edge off each offloaded port's
   nodes: { my-k3s-node: { maxEnvironments: 5 } }
   whitelist: [{ namespace: <github-owner>, kind: user }]
   github: { apiBaseUrl: https://api.github.com, token: <ref> }   # Gap 1 — token wiring
@@ -147,10 +158,8 @@ mcp: { enabled: true }                                           # Gap 1 — `en
 Every `controllerConfig` key above exists today and is rendered verbatim into the controller's config
 file; `storage.hostPath`, `github.token`, `bot.enabled` and `mcp.enabled` do not.
 
-> **Gap 7** — the controller disables API-server certificate verification unless
-> `KUBECODER_K8S_VERIFY_SSL` is set (`k8s.py:288-296`), a MicroK8s CA workaround; on k3s the default
-> should be *on*. **Gap 10** — an empty `placement` does not work today: `CapacityService.target_node()` resolves
-> the node from the placement labels and raises when they match nothing (`capacity.py:93-108`), so a
+> **Gap 10** — an empty `placement` does not work today: `CapacityService.target_node()` resolves
+> the node from the placement labels and raises when they match nothing (`capacity.py:93-111`), so a
 > single untainted node still needs a label pair and a matching `placement.nodeAffinity`.
 
 ## 8. Seed the shared home
@@ -172,7 +181,8 @@ Each is a `controllerConfig` block; absent means the feature is absent.
   ([samba-work-share.md](../platform/samba-work-share.md)).
 - **`sshd.enabled`** — in-pod sshd; a non-empty `sshd.authorizedKeys` is mandatory with it
   ([ssh-transport.md](../platform/ssh-transport.md)). **`sshd.stepCa`** adds SSH host certificates
-  from a smallstep CA; without it clients TOFU per env.
+  from a smallstep CA; without it clients TOFU per env. A CA whose root is not publicly trusted also
+  needs that root mounted into the controller pod as a file, named by `KUBECODER_STEP_CA_ROOT`.
 - **`codeTunnel.enabled`** — VS Code dev tunnels through Microsoft's relay; off by default (D219).
 - **`kaniko`** — the image-builder sidecar; a repo opts in too, with `imageBuilder: true`
   ([image-builder.md](../platform/image-builder.md)).

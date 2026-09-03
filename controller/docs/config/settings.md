@@ -19,12 +19,19 @@ config file is parsed, since it supplies that file's path. Every name takes the 
 | `KUBECODER_GITHUB_TOKEN` | The controller's read-only GitHub token, for enumeration ([repo-discovery.md](repo-discovery.md)) and cloning. |
 | `KUBECODER_CATALOG_SECRET` | Name of the ESO-materialised secret catalog. Default `kubecoder-secret-catalog` ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). |
 | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` | The step-ca provisioner password `step` reads when the controller signs an env's SSH host key ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
+| `KUBECODER_STEP_CA_ROOT` | Path to the root certificate `step` is handed as `--root` when it signs an env's SSH host key — a file the deployment mounts into the controller pod, never one the image carries. Unset **or blank** ⇒ the call passes no `--root` ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
 | `KUBECODER_DEPLOYMENT_ID` | This controller deployment's identity (below). |
 
 The config path, the namespace and the catalog Secret name carry
 literal defaults; every other name resolves to `None` when unset, and the surface
 that needs it answers for itself — a client registry with nothing in it over an empty minted store
 denies every client bearer rather than opening surface ① ([auth.md](../architecture/auth.md)).
+
+One `KUBECODER_*` name the controller reads is deliberately **not** in this table.
+`KUBECODER_K8S_VERIFY_SSL` never reaches `Settings`: it is read straight from the process
+environment at the point the Kubernetes client is built, which is also where what it switches — and
+why every value but an explicit opt-out verifies — is documented
+([imperative-client.md](../kubernetes/imperative-client.md)).
 
 The client family is read by **prefix**, not by name: `load_settings` scans the same environment
 mapping for `KUBECODER_CLIENT_TOKEN_*` and registers each non-blank one under its suffix in the

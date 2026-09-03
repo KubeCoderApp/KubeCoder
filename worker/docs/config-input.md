@@ -52,6 +52,11 @@ one path: when that channel is unreadable, whether `Load` succeeds is what tells
 The `cexecd` exec daemon loads nothing at all: its socket path is its single argument
 ([exec-socket.md](exec-socket.md)).
 
+One pod variable belongs to no mode's config at all. `KUBECODER_MANUAL_URL` — the operator manual's
+address, which the controller stamps on the dev container — is not a `Config` field and no path
+passes it through `Load`; each of the three renderers of the `kc` help footer reads it where it
+renders ([cli-tree.md](cli-tree.md#help)).
+
 ## Path seams, not env vars
 
 Three container-local paths are plain `Config` fields defaulted to single-literal consts rather than

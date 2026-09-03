@@ -70,15 +70,15 @@ changing. Plan-writers assemble a slice's required reading from here.
   raw-YAML dev container (D030), why a profile lists no capabilities and every composition gate is
   deployment-wide (D161), the Samba block (D139), the SSH transport and code-tunnel blocks and why
   `enabled` rather than presence is their switch (D219), the image-builder block and its required
-  `executorFlags` (D199), and the startup guards.
+  `executorFlags` (D199), the `exposure` block's own place in the file, and the startup guards.
 - [config/catalogs.md](config/catalogs.md) — the two reusable catalogs: services as raw container
   YAML with per-env `dataPath` (D029/D065), the `secrets:` map a service entry may declare and the
   capability-ungated sidecar projection it gets (D196), toolchains and the manifest's `{use:}`
   selector (D115), the load-time validators, and `description` (operator-facing) vs `instructions`
   (agent-facing, D183).
 - [config/settings.md](config/settings.md) — the operational values delivered as environment
-  variables rather than in the config file, including `KUBECODER_DEPLOYMENT_ID` and how the
-  deployment identity reaches the process.
+  variables rather than in the config file, including the step-ca root path (D247) and
+  `KUBECODER_DEPLOYMENT_ID` and how the deployment identity reaches the process.
 - [config/repo-discovery.md](config/repo-discovery.md) — live GitHub enumeration with no repo cache
   (D047), sorting and paging, the deliberately forgiving matcher behind confirm-every-create (D076),
   and recents.
@@ -251,6 +251,11 @@ changing. Plan-writers assemble a slice's required reading from here.
   projected by reference, never minted (D031/D018), the one per-env token read under its two
   postures (only an absence mints; an unreadable Secret fails the bring-up), and the kubeconfig
   files with their tri-state per-cluster write grants (D085).
+- [kubernetes/env-exposure.md](kubernetes/env-exposure.md) — how an environment is named and
+  exposed: the `exposure` block's DNS suffix and its two annotation-template maps with their homelab
+  defaults (D245), the load-time validation that refuses a bad suffix or an unknown placeholder, why
+  both Service kinds are re-stamped by **merge** on every reconcile (D246), and why the read model's
+  `dnsName` is derived and never read back off a live object.
 - [kubernetes/https-offload.md](kubernetes/https-offload.md) — the per-port HTTP→HTTPS edge-offload
   front Services (D086): the marker label, and why they are reconciled as a set, by bring-up alone.
 

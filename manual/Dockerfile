@@ -24,9 +24,9 @@ COPY . /app
 ENV UV_PYTHON_PREFERENCE=only-system
 RUN uv sync --frozen --only-group manual
 
-# The site's own address, read by mkdocs.yml's !ENV tag into site_url (<link rel="canonical"> and the
-# llms.txt entries; nothing else goes absolute). The default is the homelab's, and the Jenkinsfile
-# passes no --build-arg, so the built site keeps today's canonical URL.
+# The site's own address, read by mkdocs.yml's !ENV tag into site_url — the origin on every absolute
+# URL the build mints (<link rel="canonical">, sitemap.xml, the llms.txt entries). The default is the
+# homelab's, and the Jenkinsfile passes no --build-arg, so the built site keeps today's canonical URL.
 ARG MANUAL_URL=https://kubecoder.home/help/
 ENV KUBECODER_MANUAL_URL=$MANUAL_URL
 

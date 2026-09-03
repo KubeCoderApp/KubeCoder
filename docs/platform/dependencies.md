@@ -16,7 +16,8 @@ dependencies are separate and live in
 - **Pluggable** — the *role* is required, the *product* is not. **seam: yes** means swapping is
   configuration or chart-side; **seam: aspirational** means it needs a code change at a named site.
 - **homelab-bound** is a flag, not a category: the row's current *value* is a homelab artifact
-  (`*.home`, `webathome.org`, `registry:5000`, `zpool5`, `srvk8s4`).
+  (`*.home`, `webathome.org`, `registry:5000`, `zpool5`, `srvk8s4`) — whether the product hard-codes
+  that value or ships it as the default of a config key.
 
 A **gap** note marks a row whose binding today is tighter than it should be; the guide that closes
 them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
@@ -30,9 +31,9 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | Cluster-scoped read/list on nodes — placement and the capacity gate | Required | none | `k8s.py`, `capacity.py` |
 | **ImageVolume** — three per env pod (`worker`, `vsix`, `home-local`) | Required | none | `podcomposer.py:124,134,1702`; needs the feature on — beta-by-default from 1.35, GA 1.36 |
 | **Native sidecars** — `initContainers` with `restartPolicy: Always` | Required | none | `podcomposer.py:1255,1276` |
-| Downward API — namespace and node name into the controller | Required | none | chart `controller-deployment.yaml:58-63` |
+| Downward API — namespace and node name into the controller | Required | none | chart `controller-deployment.yaml:65-72` |
 | metrics-server | Optional | reads return `None` when absent | `k8s.py:366,378` |
-| In-cluster API certificate verification | Optional | `KUBECODER_K8S_VERIFY_SSL`, **on unless the deployment opts out**; chart `controller.verifyApiCertificate` | `k8s.py:207-219`, applied at `:311` — the homelab opts out because microk8s' API-server CA carries no keyUsage extension |
+| In-cluster API certificate verification | Optional | `KUBECODER_K8S_VERIFY_SSL`, **on unless the deployment opts out**; chart `controller.verifyApiCertificate` | `k8s.py:207-219`, applied at `:312` — the homelab opts out because microk8s' API-server CA carries no keyUsage extension |
 | CRDs, Ingress objects, PVCs for env pods, `pods/exec` | **not used** | — | `k8s.py:4,6` |
 
 ## Node and storage
@@ -53,7 +54,7 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | A LoadBalancer implementation (MetalLB here) | Pluggable, seam: aspirational — homelab-bound | follows the row above | on k3s, ServiceLB binds node ports, so **two env Services cannot share a port on one node** |
 | HTTP front end + TLS termination via annotations on per-port ClusterIP front Services | Pluggable, **seam: yes** for the annotations — homelab-bound | manifest port `sslOffload` selects a port into it; the keys and their value templates are `exposure.frontServiceAnnotations` (`config.py:375`), `{host}` and `{port}` substituted, defaulting to the homelab's `nginx.webathome.org/*` | `podcomposer.py:1150-1190`; the per-port front Service itself is still the only shape — target: a standard `Ingress` with a configurable class, this becoming one optional exposure provider; *gap* |
 | DNS resolving `<env-id>.<suffix>` to the env | Required | `exposure.dnsSuffix` (`config.py:365`), default `home` | joined at `naming.py:81,90`, which every minting site goes through — the env address, an offloaded port's host, the read model and the SSH host certificate's principals; the provider is **undecided** (below) |
-| An annotation on the env Service — the only thing that mints a DNS name today | Pluggable, **seam: yes** — homelab-bound | `exposure.serviceAnnotations` (`config.py:372`), an `annotation-key: value-template` map with `{host}` substituted, defaulting to the homelab's `dns.webathome.org/hostname` | `podcomposer.py:1130-1133`; re-stamped by merge on every bring-up (`k8s.py:255,453`) and never read back |
+| An annotation on the env Service — the only thing that mints a DNS name today | Pluggable, **seam: yes** — homelab-bound | `exposure.serviceAnnotations` (`config.py:372`), an `annotation-key: value-template` map with `{host}` substituted, defaulting to the homelab's `dns.webathome.org/hostname` | `podcomposer.py:1130-1133`; re-stamped by merge on every bring-up (`k8s.py:256,454`) and never read back |
 | Controller REST API exposure | Optional | chart `service.controller.{type,serverName,dnsName,isPublic}`, default `ClusterIP` | chart `values.yaml:549-553` |
 | MCP adapter exposure | Optional | chart `service.mcpPublic.{type,serverName,dnsName,isPublic}`, unset by default; the intranet Service stands alone without it | chart `values.yaml:560-564`, `templates/mcp-public-service.yaml` |
 

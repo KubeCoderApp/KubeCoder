@@ -70,6 +70,15 @@ between steps 3 and 4; on remove, prd runs without whatever the key fed between 
 are behaviour intervals, and prd really does run on the default during one of them — so the default
 has to be a **safe resting value**, not a placeholder written to satisfy the model.
 
+### When the default is already the value
+
+A key whose model default *is* what a stage should run needs only step 1. From the moment an image
+knows the key, that stage boots on the default and behaves exactly as it did before the key existed
+— so steps 2 and 4 add an explicit declaration rather than a behaviour change, and leaving them
+outstanding leaves nothing half-landed. This is the shape a key extracted from a hard-coded literal
+takes: the extracted value becomes the default, and the chart only has to catch up before that
+default is dropped or changed, at which point the ordering above applies in full.
+
 ## A required, no-default key: the residual prd window
 
 For a key that cannot default, no ordering closes anything on prd — the two pipelines are separately

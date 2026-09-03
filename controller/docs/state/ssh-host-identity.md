@@ -47,19 +47,21 @@ would otherwise hold an env's metadata for the length of a CA call.
 injectable for `gitclient`'s reason — the CI image carries no `step`, so a CA client that is not
 injectable could not be unit-tested here at all.
 
-- **`--root` is explicit.** `step` has no system-trust fallback, so the call names
-  `/usr/local/share/ca-certificates/homelab-root.crt`. `controller/Dockerfile` puts the committed
-  `controller/homelab-root.crt` there and runs `update-ca-certificates`, which serves every *other*
-  TLS client in the process; `step-cli` is installed in the same layer. That PEM is an out-of-repo
-  copy of the homelab root and carries a row in Ansible's step-ca root-rotation inventory under
-  exactly that path, so moving or renaming it makes the inventory wrong.
+- **`--root` comes from the deployment (D247).** `step` has no system-trust fallback, so a CA rooted
+  outside the public web PKI has to be named by path — and the path is `KUBECODER_STEP_CA_ROOT`
+  ([settings.md](../config/settings.md)), naming a file the deployment mounts into the controller
+  pod. No certificate is baked into the image, so rotating the root is a deployment change and never
+  a controller release. **No path configured is not the no-CA mode below**: the block is configured,
+  the signing call simply passes no `--root`, which is what a publicly trusted step-ca wants.
 - **The provisioner password is never on disk.** It arrives as
   `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` ([settings.md](../config/settings.md)) and is written
   into a per-call scratch dir under the **controller's own** `/run/kubecoder`
   ([the controller pod's volume set](../../../docs/platform/controller-pod-containers.md#the-pods-volume-set)),
   which a `finally` removes on every path, signed or not.
-- **168h of validity, re-signed under 48h remain.** The certificate carries the env's DNS name and
-  its bare id as principals, and its key id is the DNS name.
+- **168h of validity, re-signed under 48h remain.** The certificate carries the env's DNS name —
+  the env-id joined to the deployment's DNS suffix
+  ([env-exposure.md](../kubernetes/env-exposure.md)) — and its bare id as principals, and its key id
+  is that DNS name.
 - **This client's only call is SSH host-certificate signing, never an X.509 leaf.** The deployed
   step-ca loads no per-provisioner policy from its file-based `ca.json`, so that scope is a property
   of this code or of nothing.

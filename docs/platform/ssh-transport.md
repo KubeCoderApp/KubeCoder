@@ -33,8 +33,9 @@ which is what the bot's **Open** button keys on
 The env's existing LoadBalancer Service publishes **22/TCP**, named `ssh`, onto the in-pod listener
 at **44522** — the one Service port whose `targetPort` differs from its `port`. Nothing in the pod
 binds a privileged port, so the pod-level `runAsUser` is untouched. The address is the env's
-existing `<env-id>.home` DNS name, from the same annotation every other env port uses, so
-`ssh ubuntu@<env-id>.home` resolves from the day the env is created.
+existing DNS name, `<env-id>` under the deployment's `exposure.dnsSuffix`
+([dependencies.md](dependencies.md)), so `ssh ubuntu@<env-id>.<suffix>` resolves from the day the
+env is created.
 
 The consequence [the samba share](samba-work-share.md) already has, now with a second producer:
 **an env that declares no ports of its own still gets a Service** when the transport is on, carrying
@@ -65,8 +66,8 @@ Three things bound it, and nothing else does:
   a reason to use the transport at all.
 
 Host authenticity runs the other way and is the controller's: each env's host key is signed into a
-host certificate by the homelab step-ca, so one `@cert-authority` line on the operator's workstation
-trusts every environment there will ever be, and a pod recreate prompts nobody. Without a `stepCa`
+host certificate by the deployment's step-ca, so one `@cert-authority` line on the operator's
+workstation trusts every environment there will ever be, and a pod recreate prompts nobody. Without a `stepCa`
 block, or where nothing on the signing path can produce a certificate at all, sshd runs on the bare
 key and the operator answers one unknown-host prompt per env — a prompt, not a failure
 ([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)).

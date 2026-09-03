@@ -147,7 +147,7 @@ Code and product conventions:
   images it does not own (D217): the dev container's binaries and their switches, the toolchain
   sidecar and local-home contracts, and the ImageVolume layout rule.
 - [platform/homelab-implementation.md](platform/homelab-implementation.md) — what the operator's
-  estate plugs into each pluggable slot and where each is configured, plus the eight places the
+  estate plugs into each pluggable slot and where each is configured, plus the six places the
   product still hard-codes it. One implementation, not a requirement.
 
 ## Operations (`operations/`)

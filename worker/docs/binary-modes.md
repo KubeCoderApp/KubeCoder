@@ -78,7 +78,13 @@ The operator manual's `kc` section (`manual/docs/reference/cli/`) is **generated
 `internal/clidocs` walks the commands and captures each one's rendered `--help` **verbatim** into a
 fenced block — one committed page per command, plus the section index. It is deliberately not
 `cobra/doc`'s markdown generator, which reflows help into prose: a page is the text the operator sees
-in their own shell, footer included.
+in their own shell.
+
+The one thing a page does **not** carry is the manual footer, which is a function of the pod
+environment rather than of this tree ([cli-tree.md](cli-tree.md#help)). The test clears
+`KUBECODER_MANUAL_URL` from its own process before rendering, so the pages are the same bytes
+whichever machine generates them — and because that single test is both the `-update` generator and
+the local drift check, the CI gate's regeneration clears it too.
 
 Cobra's built-in `help` and `completion` are materialised **after** the documented set is collected,
 so the root page lists them exactly as the CLI does while neither gets a page of its own. A hidden or

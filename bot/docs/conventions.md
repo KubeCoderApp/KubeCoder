@@ -80,7 +80,7 @@ configured API base. A `request=` argument replaces the transport for tests
 
 ## Settings — all of it from the pod environment
 
-`load_settings` (`config.py`) reads five variables and nothing else. The secret-backed ones are
+`load_settings` (`config.py`) reads six variables and nothing else. The secret-backed ones are
 ESO-materialised env vars; they never appear in code or a config file.
 
 | Variable                       | Purpose                                                        |
@@ -90,6 +90,7 @@ ESO-materialised env vars; they never appear in code or a config file.
 | `KUBECODER_CLIENT_TOKEN`       | The bot's own surface ① credential, which the controller resolves to the named `bot` client. |
 | `KUBECODER_ALLOWED_CHAT_IDS`   | CSV of authorised Telegram chat ids.                           |
 | `KUBECODER_TELEGRAM_API_BASE`  | Telegram Bot API base; defaults to `https://api.telegram.org`.  |
+| `KUBECODER_MANUAL_URL`         | The operator manual's public address, rendered onto the Deployment by the chart. Unset ⇒ the intro carries no manual pointer ([ux/navigation.md](ux/navigation.md)). |
 
 `Settings` is a frozen dataclass, so a value read at boot is the value for the process lifetime.
 
@@ -104,6 +105,6 @@ everything the stream renders ([runtime/event-rendering.md](runtime/event-render
 **Empty ⇒ the bot answers nobody and broadcasts to nobody.** That is the intended safe default for a
 misconfigured deploy, not an edge case.
 
-Note what is *absent*: there is no Headlamp URL, no manual origin, and no per-env configuration. The
-setup-failed logs link rides the env snapshot ([ux/env-card.md](ux/env-card.md)) and the manual
-address is a render-layer constant ([ux/navigation.md](ux/navigation.md)).
+Note what is *absent*: there is no Headlamp URL and no per-env configuration. The setup-failed logs
+link rides the env snapshot ([ux/env-card.md](ux/env-card.md)); what the intro does with the manual
+address is [ux/navigation.md](ux/navigation.md).

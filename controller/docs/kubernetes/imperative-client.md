@@ -29,9 +29,14 @@ Construction is split so tests inject a fake: `connect` loads the in-cluster (or
 builds the real `CoreV1Api`/`CustomObjectsApi` over one `ApiClient`, the constructor just holds them.
 (`metrics.k8s.io` has no generated client in the `kubernetes` package, so its two reads
 go through the generic custom-objects surface, naming the group, version and plural themselves.)
-`connect` also disables server-certificate verification in-cluster — the microk8s API-server CA cert
-carries no `keyUsage` extension and current Python rejects it, while the connection is
-pod-network-local and bearer-token authenticated; `KUBECODER_K8S_VERIFY_SSL=true` restores it.
+`connect` **verifies the API server's certificate**, and only a deliberate opt-out weakens that:
+`KUBECODER_K8S_VERIFY_SSL` turns verification off on an explicit false-y value (`0`, `false`, `no`,
+`off`) and on nothing else — unset, blank or unrecognised all verify. Nothing here loads a CA bundle
+of its own; `load_incluster_config` has already wired the ServiceAccount's. The opt-out exists for a
+cluster whose API-server CA certificate the image's X.509 verification rejects — microk8s' carries no
+`keyUsage` extension, and the controller's Python refuses such a certificate — and it leaves the
+connection pod-network-local and ServiceAccount-token authenticated, with one WARNING naming what
+was disabled.
 
 ## The per-call deadline is `IMPERATIVE_REQUEST_TIMEOUT_SECONDS = 30.0`
 
@@ -81,11 +86,14 @@ Every write is re-drivable, so an operator Retry or a restart never lands an env
 benign conflict:
 
 - **`_create_or_replace`** (ConfigMap/Secret) — create, and on a 409 replace in place.
-- **`create_service`** — create when absent, else read-modify-write only `spec.ports` on the read
-  object, so the allocated `clusterIP` and the LoadBalancer ingress survive and an env keeps its LB IP
-  and `.home` DNS for its lifetime. No delete-and-recreate, so a `/start` or a restart applies
-  `ports:`/`expose:` deltas without dropping the IP. Offload front Services reconcile as a set of
-  their own — [https-offload.md](https-offload.md).
+- **`create_service`** — create when absent, else read-modify-write the read object: `spec.ports`
+  replaced with the freshly composed set, and the composed exposure annotations **merged** into what
+  the object already carries. The allocated `clusterIP` and the LoadBalancer ingress survive, so an
+  env keeps its LB IP for its lifetime. No delete-and-recreate, so a `/start` or a restart applies
+  `ports:`/`expose:` deltas without dropping the IP — and re-stamps the annotations with them. One
+  shared helper does that merge for both Service kinds, and why it merges rather than replaces is
+  [env-exposure.md](env-exposure.md). Offload front Services reconcile as a set of their own —
+  [https-offload.md](https-offload.md).
 - **deletes are 404-tolerant** — already gone is success.
 
 ### `create_pod`: a live pod is kept, a dead one is replaced

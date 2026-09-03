@@ -14,12 +14,12 @@ site_description: Running, configuring and driving KubeCoder environments — th
 
 # Required: mkdocs-llmstxt refuses to load without it ("'site_url' must be set in the MkDocs
 # configuration to be used with the 'llmstxt' plugin"). It does NOT bake the origin into the
-# pages — internal links and asset refs stay relative in the built HTML; only <link rel="canonical">
-# and the llms.txt entries go absolute, which is exactly what a machine-readable index wants.
+# pages — internal links and asset refs stay relative in the built HTML. What it does reach is the
+# absolute-URL surfaces: <link rel="canonical">, sitemap.xml and the llms.txt entries.
 #
 # The address is the deployment's, not this file's: MkDocs' native !ENV tag reads it from the build
-# environment, which manual/Dockerfile feeds from its MANUAL_URL build arg (slice 201). The default
-# is the homelab's, so a build that passes no arg produces exactly today's site.
+# environment, which manual/Dockerfile feeds from its MANUAL_URL build arg. The default is the
+# homelab's, so a build that passes no arg produces exactly today's site.
 site_url: !ENV [KUBECODER_MANUAL_URL, 'https://kubecoder.home/help/']
 
 theme:

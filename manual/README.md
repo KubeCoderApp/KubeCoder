@@ -1,7 +1,7 @@
 # The operator manual
 
 KubeCoder's user-facing manual: an MkDocs (Material) site, served by the controller pod's `manual`
-sidecar at <https://kubecoder.home/help/>.
+sidecar under `/help/` — <https://kubecoder.home/help/> on this deployment.
 
 Pages live under `docs/`; the site is configured in `mkdocs.yml`. This is **not** design
 documentation — that is `../docs/`, which states every fact exactly once. The manual is
@@ -23,6 +23,12 @@ or a page missing from the nav **fails the build** — and the same command runs
 The output lands in `manual/site/` (gitignored), including the two machine-readable copies the
 llmstxt plugin writes to the site root: `llms.txt` (the index) and `llms-full.txt` (every page's
 markdown inlined).
+
+The absolute URLs a build mints — each page's `<link rel="canonical">`, `sitemap.xml`, and the
+page entries in those two files — come from `site_url`, which `mkdocs.yml` reads from the
+`KUBECODER_MANUAL_URL` environment variable and `manual/Dockerfile` feeds from its `MANUAL_URL`
+build arg. Both fall back to <https://kubecoder.home/help/>, so a build that sets neither produces
+the addresses this deployment serves.
 
 ## Preview it
 

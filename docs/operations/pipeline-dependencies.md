@@ -18,6 +18,7 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | kaniko — all eight image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile:218,227,239,252,261,270,285,300` |
 | `crane` on the promotion agent — `Deploy-PRD` retags dev digests and rebuilds nothing | Required by the promotion path | `Jenkinsfile.deploy-prd:35` |
 | A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
+| Egress to the public registries the image bases come from — `docker.io`, and `ghcr.io` for `uv` | Required | every `Dockerfile`'s `FROM`; the pins are below |
 | The HelmCharts deploy CLI — `poetry run deploy`: Terraform → `helm upgrade --install` → Terraform | Required by the chart-side path — homelab-bound | `/work/HelmCharts/tools/deploy/` |
 | `terraform-backend-git` on `127.0.0.1:6061`, backed by `pvginkel/TerraformState` with sops+age | Required by that CLI — homelab-bound | `/work/HelmCharts/scripts/tf-backend.sh` |
 | `microk8s helm` where the binary exists, plain `helm` otherwise | Optional — homelab-bound | `/work/HelmCharts/tools/deploy/deploy_cli/helmops.py:28` |
@@ -35,6 +36,8 @@ re-checked against the new version.
 | --- | --- | --- |
 | Go | `1.26.0` — the module's language version. The Go stage's toolchain is not pinned here: it floats with the shared image above | `worker/go.mod:3` |
 | Python | `>=3.13`, driven by uv | every `pyproject.toml` `requires-python` |
+| The Python images' base | `python:3.14-slim` — the interpreter those images actually run, above the workspace floor rather than equal to it | `controller/Dockerfile:4`, `bot/Dockerfile:3`, `mcp-server/Dockerfile:3`, `manual/Dockerfile:12` |
+| `uv` | `ghcr.io/astral-sh/uv:0.12.5`, copied in from its own image because that base carries none | the same four Dockerfiles, one `COPY --from` each |
 | Node | `node:24-bookworm`, plus the library's `modern-app-dev` container | `Jenkinsfile:23` |
 | `go-jsonschema` | `v0.22.0` — the contracts drift gate's generator | `Jenkinsfile:85` |
 

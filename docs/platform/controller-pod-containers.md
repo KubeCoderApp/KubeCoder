@@ -56,7 +56,7 @@ to `/zfs`.
 
 ## The pod's volume set
 
-The chart declares three volumes and four mounts, every one of them on `kubecoder-controller` or
+The chart declares four volumes and five mounts, every one of them on `kubecoder-controller` or
 `tunnel-reclaim`: `ingress` and `manual` serve from their own images and declare none.
 
 | Mount | Volume | Container | What it is |
@@ -64,9 +64,10 @@ The chart declares three volumes and four mounts, every one of them on `kubecode
 | `/zfs` | `zfs-share`, PVC `kubecoder-<stage>-zfs-pvc` | `kubecoder-controller` | the env-storage share, read-write |
 | `/vscode-cli-shared/token.json` | `zfs-share`, `subPath` `system/home/.vscode-cli-shared/token.json` | `tunnel-reclaim` | the shared VS Code account login, read-only |
 | `/etc/kubecoder` | `config`, ConfigMap `kubecoder-controller-config` | `kubecoder-controller` | the rendered `controller.yaml` `KUBECODER_CONFIG` names, read-only |
+| `/etc/ssl/homelab` | `ca`, ConfigMap `kubecoder-controller-ca` | `kubecoder-controller` | the step-ca root certificate `KUBECODER_STEP_CA_ROOT` names, read-only |
 | `/run/kubecoder` | `run-kubecoder`, `emptyDir` with `medium: Memory` and `sizeLimit: 10Mi` | `kubecoder-controller` | writable scratch for secret material handed to a subprocess as a file |
 
-A fourth volume is not the chart's: the pod runs under `serviceAccountName: kubecoder-controller`
+A fifth volume is not the chart's: the pod runs under `serviceAccountName: kubecoder-controller`
 and never sets `automountServiceAccountToken: false`, so the kubelet projects a `kube-api-access-*`
 volume into **all four** containers at `/var/run/secrets/kubernetes.io/serviceaccount`. That token
 is what the controller's Kubernetes client authenticates with

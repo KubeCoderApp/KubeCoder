@@ -86,9 +86,16 @@ verbs dial the worker's own localhost sub-path
 Bare `kc`, `kc help`, `kc --help` and `kc -h` print the help page to **stdout** and exit **0**. `kc
 <command> --help` prints that command's usage the same way. The `worker` invocation has no help at all.
 
-Every help render ends with the **manual footer** — `Full manual: https://kubecoder.home/help/`, from
-the single `internal/manual` source. There is no `kc man` subcommand; the footer is the whole pointer.
-It has **two renderers**, because the CLI has two help engines:
+Every help render ends with the **manual footer** — a `Full manual:` line carrying the manual's own
+address. There is no `kc man` subcommand; the footer is the whole pointer. The address is **not the
+binary's to know**: the controller stamps it on the dev container as `KUBECODER_MANUAL_URL`
+([config-input.md](config-input.md)), and `internal/manual` renders the line from whatever the pod
+carries. A pod that carries none renders help with **no footer at all**: the line is omitted rather
+than printed pointing nowhere, so `kc` keeps working in a pod composed by a controller that stamps
+none.
+
+The line has **three renderers**, because three help engines run across the binary's user-facing modes
+([binary-modes.md](binary-modes.md)) and none may drift from the others:
 
 - **the cobra tree** — the footer extends cobra's default *usage* template on the root. Cobra resolves
   an unset template by walking up to the parent and every help render ends with the usage string, so
@@ -98,6 +105,14 @@ It has **two renderers**, because the CLI has two help engines:
   (`DisableFlagParsing`), so the grammar's help path appends the same footer itself. It is appended,
   never baked into the usage text: cobra renders that text as the command's `Long`, so a footer inside
   it would print twice under `kc help cexec`.
+- **the `kaniko` client** — no part of this tree, reached only through its own argv[0] symlink, so its
+  `-h` never meets cobra either and the client appends the footer to its own usage
+  ([image-builder-client.md](image-builder-client.md)).
+
+The cobra tree and the `kaniko` client read the address from the **process** environment; `cexec`
+takes it from the ambient-environment map it is already handed
+([cexec-env-mirror.md](cexec-env-mirror.md)) rather than reading the environment itself, so its whole
+help path stays drivable from an injected environment.
 
 ## Shell completion (D195)
 
