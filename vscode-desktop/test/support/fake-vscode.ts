@@ -154,6 +154,9 @@ export interface FakeHost {
   // unscripted call answers true — the desktop took it.
   openedExternally: string[];
   openExternalAnswers: boolean[];
+  // Text the extension put on the system clipboard, in order — the copy-path button's whole
+  // effect.
+  clipboardWrites: string[];
   // Every `vscode.openFolder` the extension executed: the URI it composed and the flag that says
   // which window it asked for. What a real host then does with either is not reachable from here.
   openedFolders: Array<{ uri: string; forceNewWindow: boolean }>;
@@ -268,6 +271,7 @@ export function createHost(seed?: FakeHostSeed): FakeHost {
     progresses: [],
     openedExternally: [],
     openExternalAnswers: seed && seed.openExternalAnswers ? seed.openExternalAnswers.slice() : [],
+    clipboardWrites: [],
     openedFolders: [],
     decorationProviders: [],
     workspaceAuthority: seed && seed.workspaceAuthority,
@@ -728,6 +732,12 @@ export function createFakeVscode(host: FakeHost): unknown {
     ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     env: {
+      clipboard: {
+        writeText(text: string): Promise<void> {
+          host.clipboardWrites.push(text);
+          return Promise.resolve();
+        },
+      },
       // The desktop's own URL handler. What a real one does with a `file:` or `smb:` URI is the
       // operating system's, and is not reachable from here — the recording is the URI the
       // extension asked for.

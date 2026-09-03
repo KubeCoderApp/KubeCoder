@@ -1,9 +1,9 @@
 // The permanent wiring harness over extension.ts. It loads a FRESH copy of the compiled entry
-// point with `vscode` supplied by the recorder (fake-vscode.ts), `node:child_process` by a spawner
-// that starts nothing, `./lib/clock` by a clock that moves only when a test moves it, and — where
-// a test names one — `node:os` by a module answering that platform. It then drives the real
-// `activate()`, so what the suite asserts is the wiring: what was registered, published, stored,
-// spawned and disposed.
+// point with `vscode` supplied by the recorder (fake-vscode.ts), `node:fs/promises` by a share
+// probe that reads no directory, `./lib/clock` by a clock that moves only when a test moves it,
+// and — where a test names one — `node:os` by a module answering that platform. It then drives the
+// real `activate()`, so what the suite asserts is the wiring: what was registered, published,
+// stored, probed and disposed.
 //
 // The interception is scoped to extension.js's own requires, by comparing resolved absolute
 // filenames: a `lib/` module requiring the same name still gets the real one. That compare is why
@@ -30,7 +30,6 @@ const http: typeof import('node:http') = require('node:http');
 const fs: typeof import('node:fs') = require('node:fs');
 const os: typeof import('node:os') = require('node:os');
 const nodePath: typeof import('node:path') = require('node:path');
-const events: typeof import('node:events') = require('node:events');
 
 // Node's module loader, plus the internal the interception swaps out. @types/node declares
 // neither `_load` nor its signature, so the shape is declared here — the whole seam rests on it,
@@ -165,9 +164,12 @@ export interface HarnessOptions {
   // Absent, it reads the real one — so a test over a platform-specific branch names the platform
   // it is about rather than the one the suite happens to run on.
   platform?: NodeJS.Platform;
-  // Fails every spawn with an `error` carrying this message, the way a launcher that is not on the
-  // machine does. Absent, the launch starts.
-  spawnError?: string;
+  // Fails every Windows share probe with this errno code, the way a share the machine cannot reach
+  // does. Absent, the probe answers that the share opened.
+  shareProbeError?: string;
+  // Holds every share probe unanswered until `harness.shareProbe.answer()`, which is what a test
+  // over the notice, the ceiling or the cancel drives the wait through.
+  holdShareProbe?: boolean;
 }
 
 // The clock the entry point sees, as a test steps it. It starts at zero and moves only in
@@ -246,33 +248,60 @@ function createClock(): { module: unknown; handle: HarnessClock } {
   return { module: { systemClock: clock }, handle };
 }
 
-// What the entry point LAUNCHED. `explorer.exe` on the Windows share branch is the one process it
-// spawns (extension.ts), and nothing here starts anything: a test reads the argv off this list and
-// scripts the launch's fate with `spawnError`.
-export interface SpawnCall {
-  command: string;
-  args: string[];
+// The Windows share probe as a test reads and drives it. Nothing here touches a filesystem: the
+// paths are what the entry point asked to read, and `answer` settles a read the harness is holding
+// open — which is the only way to be inside the probe's own wait when the clock moves.
+export interface ShareProbeRecorder {
+  // The UNC paths the entry point probed, in order.
+  paths: string[];
+  // Answers the oldest held read: no code is a share that opened, a code is the operating system's
+  // own refusal.
+  answer(code?: string): void;
 }
 
-// The `node:child_process` the entry point sees. A spawn records its argv and hands back an
-// emitter that ends the way the real launch does: an `error` where the process never started, and
-// otherwise the exit code Explorer answers an opened share with — 1, non-zero on success.
-function createSpawner(spawns: SpawnCall[], spawnError: string | undefined): unknown {
-  return {
-    spawn(command: string, args: string[]): unknown {
-      spawns.push({ command, args });
-      const child = new events.EventEmitter();
-      setImmediate(() => {
-        if (spawnError !== undefined) {
-          child.emit('error', new Error(spawnError));
-          return;
-        }
-        child.emit('exit', 1, null);
-        child.emit('close', 1, null);
+// The `node:fs/promises` the entry point sees, which carries `opendir` and nothing else — the one
+// call the probe makes.
+function createShareProbe(options: HarnessOptions | undefined): {
+  module: unknown;
+  handle: ShareProbeRecorder;
+} {
+  const paths: string[] = [];
+  const hold = options !== undefined && options.holdShareProbe === true;
+  const failure = options && options.shareProbeError;
+  // Each held read's settler, oldest first.
+  const held: Array<(code: string | undefined) => void> = [];
+  const settle = (code: string | undefined): Promise<unknown> => {
+    if (code === undefined) {
+      return Promise.resolve({ close: (): Promise<void> => Promise.resolve() });
+    }
+    const error: NodeJS.ErrnoException = new Error(code + ': the share did not answer');
+    error.code = code;
+    return Promise.reject(error);
+  };
+  const module = {
+    opendir(path: string): Promise<unknown> {
+      paths.push(path);
+      if (!hold) {
+        return settle(failure);
+      }
+      return new Promise((resolve, reject) => {
+        held.push((code) => {
+          settle(code).then(resolve, reject);
+        });
       });
-      return child;
     },
   };
+  const handle: ShareProbeRecorder = {
+    paths,
+    answer(code?: string): void {
+      const pending = held.shift();
+      if (pending === undefined) {
+        throw new Error('no share probe is being held');
+      }
+      pending(code);
+    },
+  };
+  return { module, handle };
 }
 
 export interface Harness {
@@ -284,8 +313,8 @@ export interface Harness {
   // The window's global storage, as a real directory: what the self-update downloads a VSIX into,
   // and what a test reads the downloaded file back out of. Removed by `close()`.
   storageDir: string;
-  // Every process the entry point spawned, in order.
-  spawned: SpawnCall[];
+  // The Windows share probe: what the entry point read, and the handle that answers a held read.
+  shareProbe: ShareProbeRecorder;
   // Invokes a contributed command the way the palette does, and resolves when it is done.
   invoke(commandId: string, ...args: unknown[]): Promise<unknown>;
   // Disposes every subscription activation pushed, drops this harness's module copy and shuts the
@@ -483,11 +512,11 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     installedVersion: options && options.installedVersion,
     globalStorageDir: storageDir,
   });
-  const spawned: SpawnCall[] = [];
+  const shareProbe = createShareProbe(options);
   const clock = createClock();
   const overrides: Record<string, unknown> = {
     vscode: createFakeVscode(host),
-    'node:child_process': createSpawner(spawned, options && options.spawnError),
+    'node:fs/promises': shareProbe.module,
     './lib/clock': clock.module,
   };
   const platform = options && options.platform;
@@ -515,7 +544,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     controller,
     clock: clock.handle,
     storageDir,
-    spawned,
+    shareProbe: shareProbe.handle,
     invoke(commandId: string, ...args: unknown[]): Promise<unknown> {
       const recorded = host.commands.find((entry) => entry.id === commandId);
       if (recorded === undefined) {

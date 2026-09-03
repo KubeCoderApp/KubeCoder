@@ -13,6 +13,9 @@ import {
   openTokens,
   sambaHost,
   sambaTarget,
+  shareAccess,
+  SHARE_PROBE_CEILING_MS,
+  SHARE_PROBE_NOTICE_MS,
 } from '../lib/env-actions';
 import { ENVIRONMENT_ROW_CONTEXT } from '../lib/views';
 import type { ConfirmedVerb, OpenActions } from '../lib/env-actions';
@@ -288,18 +291,20 @@ test('the share is the env DNS name under the three gates', () => {
   assert.strictEqual(sambaHost(environment({ status: 'starting' })), undefined);
 });
 
-// R39/#751: written for Windows and Linux both. Windows gets the bare UNC path, which is what
-// `explorer.exe` is spawned with — a `file:` URL through the host's opener is the press that
-// failed `0x2` — and a Linux file manager takes gvfs's and KIO's `smb:` scheme off the URL
-// handler. NEITHER prompt was exercised on a real desktop; the check is the operator's (R44).
+// The share of the environment every test here is written over, in the form Windows reads.
+const UNC = '\\\\env-a.home\\work';
+
+// R39/#808: written for Windows and Linux both. Both platforms hand a URL to the desktop's own
+// opener; Windows carries the UNC path beside it, which is the probe's subject and the copy-path
+// button's text and reaches no opener. NEITHER prompt was exercised on a real desktop; the check is
+// the operator's (R44).
 test('the share is opened in the form each platform takes', () => {
   assert.deepStrictEqual(sambaTarget(environment(), 'win32'), {
-    kind: 'explorer',
-    path: '\\\\env-a.home\\work',
+    url: 'file://env-a.home/work',
+    uncPath: '\\\\env-a.home\\work',
   });
   assert.deepStrictEqual(sambaTarget(environment(), 'linux'), {
-    kind: 'url',
-    path: 'smb://env-a.home/work',
+    url: 'smb://env-a.home/work',
   });
 });
 
@@ -309,9 +314,60 @@ test('the share carries no username and nothing but /work', () => {
   for (const platform of ['win32', 'linux']) {
     const target = sambaTarget(environment(), platform);
     assert.ok(target !== undefined);
-    assert.match(target.path, /[\\/]work$/);
-    assert.ok(!target.path.includes('@'), target.path);
+    for (const form of [target.url, target.uncPath].filter((one) => one !== undefined)) {
+      assert.match(form, /[\\/]work$/);
+      assert.ok(!form.includes('@'), form);
+    }
   }
+});
+
+// #808: a share that answered opens, and nothing else about the press is decided here.
+test('a reachable share opens', () => {
+  assert.deepStrictEqual(shareAccess(UNC, { outcome: 'reachable' }), { action: 'open' });
+});
+
+// The failure is NOT classified: which code means "reachable but not authenticated" could not be
+// established from any environment here, so every failure carries its own code into the same
+// instructions.
+test('a failed probe names the path, the code and the way in by hand', () => {
+  for (const code of ['ENOENT', 'ETIMEDOUT', 'EACCES']) {
+    const access = shareAccess(UNC, { outcome: 'failed', code });
+    assert.strictEqual(access.action, 'instruct');
+    assert.strictEqual(
+      access.action === 'instruct' ? access.message : '',
+      'KubeCoder: could not reach \\\\env-a.home\\work — ' + code +
+        '. Open Explorer and paste the path into its address bar.'
+    );
+  }
+});
+
+// The ceiling's reason slot carries the wait rather than a code, since no error was raised — the
+// share simply never answered.
+test('the ceiling says how long it waited and carries no code', () => {
+  assert.deepStrictEqual(shareAccess(UNC, { outcome: 'timed-out' }), {
+    action: 'instruct',
+    message:
+      'KubeCoder: could not reach \\\\env-a.home\\work — no answer within 60 seconds.' +
+      ' Open Explorer and paste the path into its address bar.',
+  });
+});
+
+// A cancelled probe is not a failed one: the operator ended a wait that was still running, so the
+// message says that and carries no code.
+test('a cancelled probe says it was still connecting', () => {
+  assert.deepStrictEqual(shareAccess(UNC, { outcome: 'cancelled' }), {
+    action: 'instruct',
+    message:
+      'KubeCoder: stopped waiting for \\\\env-a.home\\work — it was still connecting.' +
+      ' Open Explorer and paste the path into its address bar.',
+  });
+});
+
+// The operator's floor for the ceiling was thirty seconds, and the notice is the wait a prompt
+// share never draws — so the two are ordered and the ceiling clears the floor.
+test('the probe waits past the operator floor and notices before it', () => {
+  assert.ok(SHARE_PROBE_CEILING_MS >= 30000, String(SHARE_PROBE_CEILING_MS));
+  assert.ok(SHARE_PROBE_NOTICE_MS < SHARE_PROBE_CEILING_MS);
 });
 
 // No share, no button — and no target either: the gates are read once, in one place.

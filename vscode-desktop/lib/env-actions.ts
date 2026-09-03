@@ -146,35 +146,75 @@ export function sambaHost(env: Environment): string | undefined {
   return env.endpoints.dnsName;
 }
 
-// The Windows file manager, spawned with the UNC path as its one argument.
-export const WINDOWS_FILE_MANAGER = 'explorer.exe';
-
-// How the share opens, which the platform decides. `explorer` is a process to SPAWN with `path` as
-// its argument; `url` is a URI for the desktop's own URL handler.
+// How the share opens: the URL the desktop's own opener takes, and — on Windows — the UNC path
+// the probe reads and the copy-path button writes. Off Windows there is no UNC path, and nothing
+// probes.
 export interface SambaTarget {
-  kind: 'explorer' | 'url';
-  path: string;
+  url: string;
+  uncPath?: string;
 }
 
-// The share as the platform's file manager takes it (R39). Windows gets the bare UNC path
-// `\\<host>\work` for `explorer.exe`, and Linux's file managers get gvfs's and KIO's `smb:`
-// scheme through the desktop's URL handler. The share is fixed at `/work` and carries no username:
-// the share is authenticated and the client prompts for the account, so baking one in only makes
-// the path wrong for everyone else.
-//
-// Windows does not go through the host's external opener. That lands in Electron's bare
-// `ShellExecuteW`, which binds the share non-interactively: Triage #751 pressed it against a share
-// the machine had not authenticated to and got `0x2` with no credentials prompt. Explorer spawned
-// as its own process is the interactive route. gvfs and KIO take the `smb:` URL, so Linux keeps
-// the opener. Neither prompt has been seen on a desktop (R44).
+// The share as the platform's file manager takes it (R39). Windows takes the UNC share as a
+// `file:` URL — `file://<host>/work` IS `\\<host>\work` — with the UNC path itself beside it for
+// the probe that runs first (#808); Linux's file managers take gvfs's and KIO's `smb:` scheme.
+// Both go to the desktop's URL handler. The share is fixed at `/work` and carries no username: the
+// share is authenticated and the client prompts for the account, so baking one in only makes the
+// path wrong for everyone else.
 export function sambaTarget(env: Environment, platform: string): SambaTarget | undefined {
   const host = sambaHost(env);
   if (host === undefined) {
     return undefined;
   }
   return platform === 'win32'
-    ? { kind: 'explorer', path: '\\\\' + host + '\\work' }
-    : { kind: 'url', path: 'smb://' + host + '/work' };
+    ? { url: 'file://' + host + '/work', uncPath: '\\\\' + host + '\\work' }
+    : { url: 'smb://' + host + '/work' };
+}
+
+// The Windows probe's two bounds (#808). A share that answers promptly opens with nothing on
+// screen, so the notice is drawn only once the wait is longer than a moment; the ceiling ends a
+// wait nobody is watching. The operator's floor for the ceiling was thirty seconds: an
+// unauthenticated share sits unanswered for a long time before Windows says so.
+export const SHARE_PROBE_NOTICE_MS = 2000;
+export const SHARE_PROBE_CEILING_MS = 60000;
+
+// The one label the copy-path message carries, and the answer that means it was pressed.
+export const COPY_SHARE_PATH = 'Copy path';
+
+// What the probe of the UNC path came to. `failed` carries the operating system's own error code
+// and nothing is classified from it: which code means "reachable but not authenticated" is not
+// established here, so every failure gets the same instructions.
+export type ShareProbe =
+  | { outcome: 'reachable' }
+  | { outcome: 'failed'; code: string }
+  | { outcome: 'timed-out' }
+  | { outcome: 'cancelled' };
+
+// What the press does once the probe has answered: open the share, or open nothing and leave the
+// operator the path to paste into Explorer's address bar. The copy-path button is on the message
+// wherever it instructs, so the path never has to be retyped.
+export type ShareAccess = { action: 'open' } | { action: 'instruct'; message: string };
+
+export function shareAccess(uncPath: string, probe: ShareProbe): ShareAccess {
+  switch (probe.outcome) {
+    case 'reachable':
+      return { action: 'open' };
+    case 'cancelled':
+      return instruct('stopped waiting for ' + uncPath + ' — it was still connecting');
+    case 'timed-out':
+      return instruct(
+        'could not reach ' + uncPath + ' — no answer within ' + SHARE_PROBE_CEILING_MS / 1000 +
+          ' seconds'
+      );
+    case 'failed':
+      return instruct('could not reach ' + uncPath + ' — ' + probe.code);
+  }
+}
+
+function instruct(what: string): ShareAccess {
+  return {
+    action: 'instruct',
+    message: 'KubeCoder: ' + what + '. Open Explorer and paste the path into its address bar.',
+  };
 }
 
 // The row's `contextValue`: the kind marker every environment row carries, then one token per

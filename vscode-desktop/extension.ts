@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import * as childProcess from 'node:child_process';
+import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import {
   ATTACH_SESSION_COMMAND_ID,
@@ -86,16 +86,20 @@ import {
 } from './lib/env-row';
 import {
   confirmation,
+  COPY_SHARE_PATH,
   environmentContextValue,
   lifecycleSlot,
   sambaTarget,
-  WINDOWS_FILE_MANAGER,
+  shareAccess,
+  SHARE_PROBE_CEILING_MS,
+  SHARE_PROBE_NOTICE_MS,
 } from './lib/env-actions';
 import type {
   Confirmation,
   ConfirmedVerb,
   LifecycleVerb,
   OpenActions,
+  ShareProbe,
 } from './lib/env-actions';
 import {
   REMOTE_URI_SCHEME,
@@ -1121,6 +1125,75 @@ function cancellableSleep(delayMs: number, token: vscode.CancellationToken): Pro
   });
 }
 
+// A clock timer as a promise, with the handle to drop it. The loser of a race is cancelled by
+// its winner: a probe that answered in a second must not leave the ceiling's timer behind. The
+// Promise executor runs synchronously, so the handle is set by the time anyone can cancel it.
+function afterDelay<T>(delayMs: number, value: T): { elapsed: Promise<T>; cancel(): void } {
+  let timer: ClockTimer | undefined;
+  const elapsed = new Promise<T>((resolve) => {
+    timer = systemClock.after(delayMs, () => resolve(value));
+  });
+  return {
+    elapsed,
+    cancel: (): void => {
+      if (timer !== undefined) {
+        timer.cancel();
+      }
+    },
+  };
+}
+
+// The operating system's own code for a read that failed, which the message carries as-is (#808).
+function errorCode(error: unknown): string {
+  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+  return code === undefined ? String(error) : code;
+}
+
+// The Windows share probe (#808): a directory read of the UNC path, which answers before anything
+// is opened. The desktop's opener reports nothing of a share it failed to bind — `openExternal`
+// resolves true either way and the failure is drawn by VS Code's own main process — so a share the
+// machine has not authenticated to is only legible here.
+//
+// The read itself is never cancelled: Node has no abort for it, so a probe the ceiling or the
+// operator ended is left to settle on its own and its answer is dropped.
+async function probeShare(uncPath: string): Promise<ShareProbe> {
+  const read = (async (): Promise<ShareProbe> => {
+    try {
+      const dir = await fs.opendir(uncPath);
+      await dir.close();
+      return { outcome: 'reachable' };
+    } catch (error) {
+      return { outcome: 'failed', code: errorCode(error) };
+    }
+  })();
+  const notice = afterDelay<ShareProbe | undefined>(SHARE_PROBE_NOTICE_MS, undefined);
+  const prompt = await Promise.race([read, notice.elapsed]);
+  notice.cancel();
+  if (prompt !== undefined) {
+    return prompt;
+  }
+  // Past the notice: the wait becomes visible and interruptible, the way the tunnel's does.
+  return vscode.window.withProgress<ShareProbe>(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: 'KubeCoder: connecting to ' + uncPath,
+      cancellable: true,
+    },
+    (_progress, token) => {
+      const ceiling = afterDelay<ShareProbe>(SHARE_PROBE_CEILING_MS - SHARE_PROBE_NOTICE_MS, {
+        outcome: 'timed-out',
+      });
+      const cancelled = new Promise<ShareProbe>((resolve) => {
+        token.onCancellationRequested(() => resolve({ outcome: 'cancelled' }));
+      });
+      return Promise.race([read, ceiling.elapsed, cancelled]).then((outcome) => {
+        ceiling.cancel();
+        return outcome;
+      });
+    }
+  );
+}
+
 // A modal gate, over copy that says what the verb costs. The dialog draws its own Cancel, so the
 // copy's affirmative is the one label the extension authors and the one answer that means yes — a
 // dismissed dialog answers undefined and does nothing.
@@ -1365,21 +1438,29 @@ class EnvironmentVerbs {
       );
       return;
     }
-    const unopened = 'KubeCoder: this desktop could not open ' + target.path + '.';
-    if (target.kind === 'explorer') {
-      // Explorer exits 1 on a share it opened, so its exit code carries no verdict and none is
-      // read: only a launch that never happened — the `error` event — is a failure to report.
-      const launch = childProcess.spawn(WINDOWS_FILE_MANAGER, [target.path]);
-      launch.on('error', () => {
-        vscode.window.showErrorMessage(unopened);
-      });
-      return;
+    // Windows probes the share first (#808), and a probe that did not reach it opens nothing:
+    // what the operator gets instead is the path and the one route that reaches the share by
+    // hand. Off Windows there is no UNC path and no probe.
+    if (target.uncPath !== undefined) {
+      const access = shareAccess(target.uncPath, await probeShare(target.uncPath));
+      if (access.action === 'instruct') {
+        const answer = await vscode.window.showWarningMessage(
+          access.message,
+          { modal: false },
+          COPY_SHARE_PATH
+        );
+        if (answer === COPY_SHARE_PATH) {
+          await vscode.env.clipboard.writeText(target.uncPath);
+        }
+        return;
+      }
     }
-    // Handed to the desktop's own URL handler, where gvfs and KIO take the `smb:` share
-    // (lib/env-actions.ts). Not exercised on a desktop (R44).
-    const opened = await vscode.env.openExternal(vscode.Uri.parse(target.path));
+    // Handed to the desktop's own URL handler: gvfs and KIO take the `smb:` share, and Windows
+    // takes the `file:` URL of a share the probe has just read (lib/env-actions.ts). Not exercised
+    // on a desktop (R44).
+    const opened = await vscode.env.openExternal(vscode.Uri.parse(target.url));
     if (!opened) {
-      vscode.window.showErrorMessage(unopened);
+      vscode.window.showErrorMessage('KubeCoder: this desktop could not open ' + target.url + '.');
     }
   }
 

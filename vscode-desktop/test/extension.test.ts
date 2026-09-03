@@ -42,6 +42,8 @@ import { CAPACITY_MIN_READ_GAP_MS, CAPACITY_TICK_MS } from '../lib/capacity';
 import { CREDENTIAL_SECRET_KEY } from '../lib/credential';
 import {
   CREATE_SESSION_TOKEN,
+  SHARE_PROBE_CEILING_MS,
+  SHARE_PROBE_NOTICE_MS,
   SSH_OPEN_NEW_TOKEN,
   SSH_OPEN_TOKEN,
   TUNNEL_OPEN_NEW_TOKEN,
@@ -2259,7 +2261,8 @@ async function fleetHarness(
     inputBoxAnswers?: Array<string | undefined>;
     openExternalAnswers?: boolean[];
     platform?: NodeJS.Platform;
-    spawnError?: string;
+    shareProbeError?: string;
+    holdShareProbe?: boolean;
   }
 ): Promise<Harness> {
   const harness = await startHarness({
@@ -2270,7 +2273,8 @@ async function fleetHarness(
     inputBoxAnswers: options && options.inputBoxAnswers,
     openExternalAnswers: options && options.openExternalAnswers,
     platform: options && options.platform,
-    spawnError: options && options.spawnError,
+    shareProbeError: options && options.shareProbeError,
+    holdShareProbe: options && options.holdShareProbe,
   });
   await rowsSettle(harness, fleet.length);
   return harness;
@@ -2637,7 +2641,7 @@ test('the folder button opens the share over the desktop URL handler', async () 
     await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
 
     assert.deepStrictEqual(harness.host.openedExternally, ['smb://env-a.home/work']);
-    assert.deepStrictEqual(harness.spawned, []);
+    assert.deepStrictEqual(harness.shareProbe.paths, []);
     assert.deepStrictEqual(verbCalls(harness), []);
     assert.deepStrictEqual(harness.host.errors, []);
   } finally {
@@ -2645,21 +2649,19 @@ test('the folder button opens the share over the desktop URL handler', async () 
   }
 });
 
-// #751: on Windows the share does NOT go to the host's external opener — Electron's bare
-// `ShellExecuteW` binds it non-interactively and fails `0x2` on a share the machine has not
-// authenticated to. Explorer is spawned with the UNC path instead. That the credentials prompt
-// then appears is the operator's check on a real Windows machine; what runs here is which launcher
-// gets which argument.
-test('the folder button spawns Explorer with the UNC path on Windows', async () => {
+// #808: on Windows the UNC path is READ before anything is opened, and a share that answers opens
+// through the same opener Linux's URL goes through. A share that answers promptly draws nothing on
+// screen — the notice belongs to a wait, not to a press. What the operating system then does with
+// the URL is the operator's check on a real Windows machine (R44).
+test('the folder button probes the share and opens it on Windows', async () => {
   const harness = await fleetHarness([shareable()], { platform: 'win32' });
   try {
     await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
-    await settle();
 
-    assert.deepStrictEqual(harness.spawned, [
-      { command: 'explorer.exe', args: ['\\\\env-a.home\\work'] },
-    ]);
-    assert.deepStrictEqual(harness.host.openedExternally, []);
+    assert.deepStrictEqual(harness.shareProbe.paths, ['\\\\env-a.home\\work']);
+    assert.deepStrictEqual(harness.host.openedExternally, ['file://env-a.home/work']);
+    assert.deepStrictEqual(harness.host.progresses, []);
+    assert.deepStrictEqual(harness.host.warnings, []);
     assert.deepStrictEqual(verbCalls(harness), []);
     assert.deepStrictEqual(harness.host.errors, []);
   } finally {
@@ -2667,35 +2669,143 @@ test('the folder button spawns Explorer with the UNC path on Windows', async () 
   }
 });
 
-// Explorer exits 1 on a share it opened, so nothing about the press is read off its exit: the
-// harness ends every launch the way the real one ends, and the operator is told nothing.
-test('Explorer exiting non-zero on an opened share reports nothing', async () => {
-  const harness = await fleetHarness([shareable()], { platform: 'win32' });
-  try {
-    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
-    await settle();
-    await settle();
-
-    assert.deepStrictEqual(harness.host.errors, []);
-  } finally {
-    await harness.close();
-  }
-});
-
-// The one failure the Windows branch can detect: a launch that never happened. Everything else it
-// would have to guess at.
-test('a launch that never started is reported', async () => {
+// A probe that failed opens NOTHING: the opener is what swallowed the failure in #751, so the
+// operator gets the path and the route that works by hand instead. The code rides the message
+// as-is — nothing here classifies it — and the button puts the path on the clipboard.
+test('a share the probe could not reach is instructed, not opened', async () => {
   const harness = await fleetHarness([shareable()], {
     platform: 'win32',
-    spawnError: 'spawn explorer.exe ENOENT',
+    shareProbeError: 'ENOENT',
+    warningAnswers: ['Copy path'],
   });
   try {
     await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(harness.host.openedExternally, []);
+    assert.deepStrictEqual(harness.host.errors, []);
+    assert.deepStrictEqual(harness.host.warnings, [
+      {
+        message:
+          'KubeCoder: could not reach \\\\env-a.home\\work — ENOENT. Open Explorer and paste the' +
+          ' path into its address bar.',
+        modal: false,
+        detail: undefined,
+        items: ['Copy path'],
+      },
+    ]);
+    assert.deepStrictEqual(harness.host.clipboardWrites, ['\\\\env-a.home\\work']);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The message is dismissible: a copy nobody asked for is not made.
+test('a dismissed copy-path message copies nothing', async () => {
+  const harness = await fleetHarness([shareable()], {
+    platform: 'win32',
+    shareProbeError: 'ETIMEDOUT',
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.strictEqual(harness.host.warnings.length, 1);
+    assert.deepStrictEqual(harness.host.clipboardWrites, []);
+    assert.deepStrictEqual(harness.host.openedExternally, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The wait is visible and interruptible from two seconds in, and a share that answers while the
+// notice is up opens as if it had answered at once — the notice is a wait, never a verdict.
+test('a slow probe raises a cancellable notice and still opens the share', async () => {
+  const harness = await fleetHarness([shareable()], {
+    platform: 'win32',
+    holdShareProbe: true,
+  });
+  try {
+    const pressed = harness.invoke(
+      OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+      environmentRow(harness, 'env-a')
+    );
+    await settle();
+    assert.strictEqual(harness.host.progresses.length, 0, 'a wait shorter than the notice draws it');
+
+    await harness.clock.advance(SHARE_PROBE_NOTICE_MS);
+
+    assert.strictEqual(harness.host.progresses.length, 1);
+    assert.strictEqual(harness.host.progresses[0].cancellable, true);
+    assert.match(harness.host.progresses[0].title || '', /connecting to \\\\env-a\.home\\work/);
+
+    harness.shareProbe.answer();
+    await pressed;
+
+    assert.deepStrictEqual(harness.host.openedExternally, ['file://env-a.home/work']);
+    assert.deepStrictEqual(harness.host.warnings, []);
+    assert.strictEqual(harness.clock.pending(), 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The ceiling ends a wait nobody is watching, and it is a failure with no code: nothing was
+// raised, the share simply never answered.
+test('a probe that never answers ends at the ceiling with the path to copy', async () => {
+  const harness = await fleetHarness([shareable()], {
+    platform: 'win32',
+    holdShareProbe: true,
+  });
+  try {
+    const pressed = harness.invoke(
+      OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+      environmentRow(harness, 'env-a')
+    );
+    await settle();
+    await harness.clock.advance(SHARE_PROBE_CEILING_MS);
+    await pressed;
+
+    assert.deepStrictEqual(harness.host.openedExternally, []);
+    assert.strictEqual(
+      harness.host.warnings[0].message,
+      'KubeCoder: could not reach \\\\env-a.home\\work — no answer within 60 seconds. Open' +
+        ' Explorer and paste the path into its address bar.'
+    );
+    assert.deepStrictEqual(harness.host.warnings[0].items, ['Copy path']);
+    assert.strictEqual(harness.clock.pending(), 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Cancel ends the press, not just the notice: the read is left to settle on its own and its answer
+// is dropped, so a share that turns up afterwards opens nothing.
+test('a cancelled wait instructs and opens nothing when the share answers later', async () => {
+  const harness = await fleetHarness([shareable()], {
+    platform: 'win32',
+    holdShareProbe: true,
+  });
+  try {
+    const pressed = harness.invoke(
+      OPEN_ENVIRONMENT_FILES_COMMAND_ID,
+      environmentRow(harness, 'env-a')
+    );
+    await settle();
+    await harness.clock.advance(SHARE_PROBE_NOTICE_MS);
+    harness.host.progresses[0].cancel();
+    await pressed;
+
+    assert.strictEqual(
+      harness.host.warnings[0].message,
+      'KubeCoder: stopped waiting for \\\\env-a.home\\work — it was still connecting. Open' +
+        ' Explorer and paste the path into its address bar.'
+    );
+    assert.deepStrictEqual(harness.host.openedExternally, []);
+
+    harness.shareProbe.answer();
     await settle();
 
-    assert.deepStrictEqual(harness.host.errors, [
-      'KubeCoder: this desktop could not open \\\\env-a.home\\work.',
-    ]);
+    assert.deepStrictEqual(harness.host.openedExternally, []);
+    assert.strictEqual(harness.clock.pending(), 0);
   } finally {
     await harness.close();
   }
@@ -2731,7 +2841,7 @@ test('a share press the state has outrun opens nothing', async () => {
       await settle();
 
       assert.deepStrictEqual(harness.host.openedExternally, [], platform);
-      assert.deepStrictEqual(harness.spawned, [], platform);
+      assert.deepStrictEqual(harness.shareProbe.paths, [], platform);
       assert.deepStrictEqual(harness.host.errors, [
         'KubeCoder: alpha is stopped now — its file share is no longer offered.',
       ]);
