@@ -2023,10 +2023,12 @@ class PodComposer:
 
         NOT projected, deliberately: ``KUBECODER_ENV_JSON`` / ``KUBECODER_TOOL_ACTIVATION_JSON``
         (the worker falls back to their ``/etc/kubecoder`` paths when unset, and the sidecar mounts
-        ``env-config`` there through the parity stack) and
+        ``env-config`` there through the parity stack),
         ``KUBECODER_ENVIRONMENT_NAME`` (stale by construction — baked into the pod spec, it can
         never learn a rename; the live name is the worker-maintained /run/kubecoder/env-name
-        file, which the sidecar mounts read-only via the parity stack (slice 119))."""
+        file, which the sidecar mounts read-only via the parity stack (slice 119)) and
+        ``KUBECODER_MANUAL_URL`` (dev-container only — the ``kc`` help footer it feeds is omitted
+        when the variable is absent)."""
         control_secret = naming.control_secret_name(env_id)
         block: list[dict[str, Any]] = [
             {"name": "HOME", "value": self._config.storage.home_path},

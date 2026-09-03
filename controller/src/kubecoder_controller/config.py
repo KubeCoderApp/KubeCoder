@@ -523,7 +523,7 @@ class NodeConfig(ConfigModel):
 
 
 class StepCaConfig(ConfigModel):
-    """The homelab step-ca the controller signs each env's SSH host key against (authoring key
+    """The step-ca the controller signs each env's SSH host key against (authoring key
     ``stepCa``). Absent ⇒ sshd runs on a bare host key and clients TOFU once per env.
 
     Carries no root PEM: ``step`` has no system-trust fallback and takes the root as an explicit

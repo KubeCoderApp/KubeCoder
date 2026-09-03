@@ -211,7 +211,8 @@ def verify_api_certificate(environ: Mapping[str, str]) -> bool:
 
     A cluster whose API-server CA certificate this build's X.509 verification rejects is what the
     opt-out is for — microk8s' carries no keyUsage extension, which Python 3.14 rejects ("CA cert
-    does not include key usage extension"). The homelab chart sets it false for that reason."""
+    does not include key usage extension"). The homelab's stage overlays set it false for that
+    reason."""
     return (environ.get(K8S_VERIFY_SSL_ENV) or "").strip().lower() not in {
         "0",
         "false",

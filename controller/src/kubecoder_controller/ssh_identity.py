@@ -2,7 +2,7 @@
 (slice 170, design §4.2).
 
 The controller owns the whole identity: it generates the env's ed25519 host key once, keeps it
-beside ``metadata.json`` on the share, signs it against the homelab step-ca, and PUTs key +
+beside ``metadata.json`` on the share, signs it against the configured step-ca, and PUTs key +
 certificate to the worker over surface ③. Nothing CA-related reaches the pod — no ``step``, no
 provisioner token, no CA url, no root certificate — and one path serves first issuance, pod start,
 renewal and the no-CA mode alike.
@@ -116,7 +116,7 @@ def _default_run(cmd: list[str]) -> None:
 
 
 class StepCaClient:
-    """``step ssh certificate --host --sign`` against the homelab step-ca.
+    """``step ssh certificate --host --sign`` against the configured step-ca.
 
     ``step`` is shelled out and the runner is injectable for ``gitclient``'s reason: the CI image
     carries no ``step``, so a CA client that is not injectable could not be unit-tested here at
