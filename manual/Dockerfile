@@ -26,7 +26,7 @@ RUN uv sync --frozen --only-group manual
 
 # The site's own address, read by mkdocs.yml's !ENV tag into site_url (<link rel="canonical"> and the
 # llms.txt entries; nothing else goes absolute). The default is the homelab's, and the Jenkinsfile
-# passes no --build-arg, so today's build is byte-for-byte today's site.
+# passes no --build-arg, so the built site keeps today's canonical URL.
 ARG MANUAL_URL=https://kubecoder.home/help/
 ENV KUBECODER_MANUAL_URL=$MANUAL_URL
 

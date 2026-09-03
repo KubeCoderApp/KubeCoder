@@ -3,8 +3,8 @@
 // block — one Markdown page per command, plus the section index.
 //
 // It is deliberately NOT cobra/doc's markdown generator: that reflows help into prose sections and
-// loses the terminal look. A page here is the text the operator sees in their own shell, unedited,
-// so the reference stays true to its origins.
+// loses the terminal look. A page here is the rendered help unedited, so the reference stays true
+// to its origins.
 //
 // The pages are committed under `manual/docs/reference/cli/` and regenerated from `worker/` with:
 //
@@ -38,8 +38,7 @@ const indexIntro = "# The kc CLI\n\n" +
 	"`kc` is the command line inside a KubeCoder environment — it opens and drives Claude sessions, runs\n" +
 	"the project's own automation, reconciles the environment with its configuration, and reaches into\n" +
 	"the sibling tool containers. It is on the `PATH` of every environment pod.\n\n" +
-	"Each page below is that command's own `--help` output, captured verbatim — the same text `kc help\n" +
-	"<command>` prints in the pod.\n\n" +
+	"Each page below is that command's own `--help` output, captured verbatim.\n\n" +
 	"`kc`'s own help also lists `help` and `completion`. Those two come from the command-line framework\n" +
 	"rather than from KubeCoder and have no page here — but `kc`'s completion is not stock: it registers\n" +
 	"candidates of its own.\n\n"

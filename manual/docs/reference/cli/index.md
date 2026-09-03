@@ -7,8 +7,7 @@
 the project's own automation, reconciles the environment with its configuration, and reaches into
 the sibling tool containers. It is on the `PATH` of every environment pod.
 
-Each page below is that command's own `--help` output, captured verbatim — the same text `kc help
-<command>` prints in the pod.
+Each page below is that command's own `--help` output, captured verbatim.
 
 `kc`'s own help also lists `help` and `completion`. Those two come from the command-line framework
 rather than from KubeCoder and have no page here — but `kc`'s completion is not stock: it registers
