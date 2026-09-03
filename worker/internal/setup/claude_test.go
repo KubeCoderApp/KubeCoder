@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
@@ -78,6 +79,35 @@ func TestRenderWritesClaudeMdHookAndSettings(t *testing.T) {
 	}
 	if entry["command"] != hookPath {
 		t.Errorf("hook command = %v, want %q", entry["command"], hookPath)
+	}
+}
+
+// The seam between the wire model and the renderer: the entries the controller projected in
+// WorkerEnvConfig.Kubeconfigs are what the rendered CLAUDE.md lists — file and description alike, in
+// projection order. Every other render test builds a claudemd.Context by hand and so runs on the far
+// side of this mapping.
+func TestRenderCarriesProjectedKubeconfigsIntoClaudeMd(t *testing.T) {
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: managedDir})
+	cfg.Env.Kubeconfigs = []contracts.WorkerKubeconfig{
+		{File: "config", Description: "the alpha cluster, read-only."},
+		{File: "config-beta-write", Description: "write access on the beta cluster."},
+	}
+	if err := RenderAndInstallClaude(cfg); err != nil {
+		t.Fatalf("RenderAndInstallClaude: %v", err)
+	}
+
+	md, err := os.ReadFile(filepath.Join(managedDir, "CLAUDE.md"))
+	if err != nil {
+		t.Fatalf("CLAUDE.md not at managed dir: %v", err)
+	}
+	first := strings.Index(string(md), "- `~/.kube/config` — the alpha cluster, read-only.")
+	second := strings.Index(string(md), "- `~/.kube/config-beta-write` — write access on the beta cluster.")
+	if first < 0 || second < 0 {
+		t.Fatalf("projected entries not rendered (first=%d second=%d):\n%s", first, second, md)
+	}
+	if second < first {
+		t.Errorf("entries rendered out of projection order: first=%d second=%d", first, second)
 	}
 }
 
