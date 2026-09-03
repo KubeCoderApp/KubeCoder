@@ -58,7 +58,7 @@ def env_id_of(obj: Any) -> str | None:
 def is_front_service(obj: Any) -> bool:
     """True for an HTTPS-offload front Service — it carries the ``front-service`` marker label
     (slice 026, F1). The watch must NEVER key an env's main-Service cache slot from one of these
-    (they share the env-id label but carry no LB IP / DNS), so it skips them in both resync and
+    (they share the env-id label but carry no LB IP), so it skips them in both resync and
     on_event."""
     return LABEL_FRONT_SERVICE in _labels_of(obj)
 
