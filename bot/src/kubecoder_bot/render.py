@@ -22,6 +22,7 @@ import hashlib
 import html
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
@@ -394,12 +395,23 @@ def repo_create_confirm(repo: str, token: str, index: str) -> RenderedMessage:
 # --- environment list + detail ----------------------------------------------------------
 
 
-def env_list(envs: list[Environment]) -> RenderedMessage:
+def env_list(envs: list[Environment], unprojectable: Sequence[str] = ()) -> RenderedMessage:
     """The env list: one row per env, ordered by the name the row shows
-    (:func:`_visible_name_key`) rather than by the order the controller answered in."""
+    (:func:`_visible_name_key`) rather than by the order the controller answered in.
+
+    ``unprojectable`` is the fleet route's second class (``controller-api.md``): env-ids present on
+    the share whose projection faulted, which the fetch carries no state to build a row from. One
+    line after the list names them and says the next listing retries, so a read fault costs the
+    operator a word rather than an env — and an empty set adds nothing at all. The stream-driven
+    refresh (:meth:`~kubecoder_bot.events.EventRenderer._refresh_env_list`) renders the fleet the
+    bot holds, which retains a withheld env's last projection, and passes none."""
+    withheld = ""
+    if unprojectable:
+        ids = ", ".join(f"<code>{esc(env_id)}</code>" for env_id in sorted(unprojectable))
+        withheld = f"\n⚠️ Not shown: {ids} — record unreadable; the next listing retries."
     if not envs:
         return RenderedMessage(
-            "No environments yet.",
+            f"No environments yet.{withheld}",
             [[button("Create", cb(CB_MENU, "create"))]],
         )
     rows = [
@@ -407,7 +419,7 @@ def env_list(envs: list[Environment]) -> RenderedMessage:
         for e in sorted(envs, key=lambda env: _visible_name_key(display_label(env)))
     ]
     rows.append([button("Create", cb(CB_MENU, "create"))])
-    return RenderedMessage(f"<b>Environments</b> ({len(envs)})", rows)
+    return RenderedMessage(f"<b>Environments</b> ({len(envs)}){withheld}", rows)
 
 
 # A run of ASCII digits, captured so `re.split` keeps it: the split alternates text, digits, text,

@@ -2769,6 +2769,30 @@ def test_a_reconnect_seed_skips_a_degraded_env_it_was_not_holding(controller) ->
     drive(controller, body)
 
 
+# --- slice 199 R2: /ls names what the fetch withheld -------------------------------------
+
+
+def test_ls_names_an_environment_the_controller_could_not_project(controller) -> None:  # V03
+    # #807: the fetch answers a fleet one short, and the render read ``items`` alone — the withheld
+    # env left the screen with no word at all. It is named in one line after the list instead.
+    async def body(d) -> None:
+        controller.list_result = [make_env("e-1")]
+        controller.unprojectable = ["e-2"]
+
+        await d.message("/ls")
+
+        sent = d.rec.sends[-1]
+        assert f"{_LIST_HEADER} (1)" in sent["text"]
+        assert "<code>e-2</code>" in sent["text"]
+        assert cb(render.CB_ENV, "e-2") not in [b["callback_data"] for b in d.rec.buttons_of(sent)]
+        # The stream-driven refresh renders the fleet the bot HOLDS, which retains a withheld env's
+        # last projection: it has nothing withheld to name and carries no line.
+        await d.state_frame(make_env("e-1"))
+        assert "e-2" not in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]
+
+    drive(controller, body)
+
+
 # --- R2: malformed agent.notification arrives degraded, not lost ------------------------
 
 

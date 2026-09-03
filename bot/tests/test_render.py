@@ -370,6 +370,25 @@ def test_env_list_sorts_by_the_display_name_not_the_env_id() -> None:  # V18
     assert _flat_data(msg)[:3] == [cb(render.CB_ENV, e) for e in ("z-env", "m-env", "a-env")]
 
 
+def test_env_list_names_the_environments_the_fetch_withheld() -> None:  # V03
+    msg = render.env_list([make_env("e-1")], ["e-3", "e-2"])
+    assert "<code>e-2</code>, <code>e-3</code>" in msg.text  # named in one line, id-ordered
+    assert "record unreadable" in msg.text
+    # named, not rendered as a row: the fetch carries no state to build one from
+    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1"), cb(render.CB_MENU, "create")]
+
+
+def test_env_list_with_nothing_withheld_renders_as_it_did() -> None:  # V03
+    envs = [make_env("e-1"), make_env("e-2")]
+    assert render.env_list(envs, []).text == "<b>Environments</b> (2)"
+
+
+def test_env_list_of_a_wholly_withheld_fleet_still_names_it() -> None:  # V03
+    msg = render.env_list([], ["e-1"])
+    assert "No environments yet." in msg.text
+    assert "<code>e-1</code>" in msg.text  # the empty line alone would read as a deleted fleet
+
+
 def test_running_detail_has_tunnel_start_stop_delete() -> None:
     env = ready_env()
     msg = render.env_detail(env)

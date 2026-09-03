@@ -788,7 +788,8 @@ async def _show_env_list(
     state = _state(context)
     async with state.list_lock:
         fleet = await _controller(context).list_environments()
-        sent = await send_or_edit(context.bot, chat_id, render.env_list(fleet.items), message_id)
+        rendered = render.env_list(fleet.items, fleet.unprojectable)
+        sent = await send_or_edit(context.bot, chat_id, rendered, message_id)
         state.track_list_message(chat_id, sent)
 
 
