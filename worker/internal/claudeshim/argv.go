@@ -108,3 +108,13 @@ func parseArgv(argv []string) (invocation, error) {
 	}
 	return inv, nil
 }
+
+// Interactive reports whether an argv selects interactive mode — the launch line, which carries no
+// `--print`. The binary asks before it installs its signal handler: only an interactive run has an
+// Interrupt to close and a status file to remove, while a headless run MUST keep SIGTERM's default
+// disposition, because the engine's Kill sends SIGTERM and waits killGrace before it escalates to
+// SIGKILL (worker/internal/headless/process.go).
+func Interactive(argv []string) bool {
+	inv, err := parseArgv(argv)
+	return err == nil && inv.mode == modeInteractive
+}
