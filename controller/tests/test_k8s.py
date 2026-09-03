@@ -636,7 +636,9 @@ def _front_body(env_id: str, port_name: str, port: int) -> dict[str, Any]:
             "namespace": "ns",
             "labels": front_service_labels(env_id, port_name),
             "annotations": {
-                "nginx.webathome.org/server-name": naming.offload_host(env_id, port_name),
+                "nginx.webathome.org/server-name": naming.offload_host(
+                    env_id, port_name, dns_suffix="home"
+                ),
                 "nginx.webathome.org/enable-ssl": "yes",
                 "nginx.webathome.org/target-port": str(port),
             },

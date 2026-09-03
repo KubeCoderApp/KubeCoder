@@ -1246,3 +1246,32 @@ def test_registered_clients_are_logged_by_name_and_never_by_credential(
     messages = [r.getMessage() for r in caplog.records]
     assert any("bot" in m for m in messages)
     assert not any("bot-credential" in m for m in messages)
+
+
+# --- slice 201: the exposure DNS suffix -------------------------------------------------
+
+
+def test_dns_suffix_defaults_to_the_homelab_value(tmp_path: Path) -> None:
+    # Optional-with-default (D191): the key ships one release ahead of the chart values that set
+    # it, so a config omitting the whole block — SAMPLE_CONFIG does — parses and mints today's
+    # names.
+    config = load_config(_write(tmp_path, SAMPLE_CONFIG))
+    assert config.exposure.dns_suffix == "home"
+
+
+def test_dns_suffix_honored_when_set(tmp_path: Path) -> None:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {"dnsSuffix": "envs.example.test"}
+    config = load_config(_write(tmp_path, data))
+    assert config.exposure.dns_suffix == "envs.example.test"
+
+
+@pytest.mark.parametrize("suffix", ["", ".home", "home.", "HOME", "ho me", "a..b"])
+def test_malformed_dns_suffix_refuses_start(tmp_path: Path, suffix: str) -> None:
+    # The externalBaseUrl posture, not the timezone one: the suffix reaches SSH host-certificate
+    # principals and edge hostnames, so a value that is no DNS name — or one carrying the joining
+    # dot itself — fails the deploy rather than minting names that break at TLS/SSH time.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {"dnsSuffix": suffix}
+    with pytest.raises(ConfigError, match="dnsSuffix"):
+        load_config(_write(tmp_path, data))

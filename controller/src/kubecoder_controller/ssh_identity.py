@@ -58,6 +58,7 @@ from cryptography.hazmat.primitives.serialization.ssh import SSHCertificate
 
 from kubecoder_contracts import SshdHostIdentity, SshdState
 
+from . import naming
 from .auth import read_control_token
 from .config import ControllerConfig, Settings, StepCaConfig
 from .k8s import K8sClient
@@ -295,9 +296,8 @@ class SshHostIdentityService:
         if current is not None and not self._due_for_renewal(current):
             return current
         try:
-            certificate = self._ca.sign_host_key(
-                f"{env_id}.home", _public_key(private_key), (f"{env_id}.home", env_id)
-            )
+            host = naming.dns_name(env_id, dns_suffix=self._config.exposure.dns_suffix)
+            certificate = self._ca.sign_host_key(host, _public_key(private_key), (host, env_id))
             _atomic_write(self.cert_path(env_id), certificate + "\n")
         except (StepCaError, OSError) as exc:
             # §4.2 step 4: a CA outage — or any IO fault along the signing path (`step` missing or

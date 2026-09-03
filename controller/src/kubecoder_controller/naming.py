@@ -1,8 +1,9 @@
 """Env-id generation + the derived per-env object names.
 
 The env-id is ``<slug>-<6 hex>`` where ``slug = lower(namespace-project)`` (D027) —
-DNS-label-safe so it can name the pod/Service/Secret/ConfigMap and form the ``<env-id>.home``
-DNS name. The 6-hex suffix lets multiple envs target the same repo.
+DNS-label-safe so it can name the pod/Service/Secret/ConfigMap and form the
+``<env-id>.<exposure.dnsSuffix>`` DNS name. The 6-hex suffix lets multiple envs target the same
+repo.
 """
 
 from __future__ import annotations
@@ -77,18 +78,19 @@ def env_config_map_name(env_id: str) -> str:
     return f"{env_id}-env"
 
 
-def dns_name(env_id: str) -> str:
-    return f"{env_id}.home"
+def dns_name(env_id: str, *, dns_suffix: str) -> str:
+    """The env's DNS name: ``<env-id>.<dns-suffix>``. The suffix is the deployment's
+    ``exposure.dnsSuffix``, which carries no dot of its own — the join supplies the one."""
+    return f"{env_id}.{dns_suffix}"
 
 
 # HTTP->HTTPS edge offload (D086, slice 026). The offloaded host is the single source of truth
-# shared by BOTH the front-Service ``nginx.webathome.org/server-name`` annotation and the
-# read-model ``Port.url`` — derived once here so the cert/routing host and the URL can never
-# drift (C2).
-def offload_host(env_id: str, port_name: str) -> str:
-    """The offloaded port's edge host: ``<port-name>.<env-id>.home`` (the dotted DNS name the
-    home nginx terminates TLS for). Not length-bound — it's a dotted name, not a single label."""
-    return f"{port_name}.{env_id}.home"
+# shared by BOTH the front-Service ``server-name`` annotation and the read-model ``Port.url`` —
+# derived once here so the cert/routing host and the URL can never drift (C2).
+def offload_host(env_id: str, port_name: str, *, dns_suffix: str) -> str:
+    """The offloaded port's edge host: ``<port-name>.<env-id>.<dns-suffix>`` (the dotted DNS name
+    the edge terminates TLS for). Not length-bound — it's a dotted name, not a single label."""
+    return f"{port_name}.{env_id}.{dns_suffix}"
 
 
 def front_service_name(env_id: str, port_name: str) -> str:

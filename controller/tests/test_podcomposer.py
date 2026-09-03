@@ -2995,7 +2995,7 @@ def test_front_service_composition_for_offloaded_port() -> None:
     # server-name == the shared offload host helper (cert/routing can't drift from the URL).
     assert front["metadata"]["annotations"][
         "nginx.webathome.org/server-name"
-    ] == naming.offload_host(ENV_ID, "web")
+    ] == naming.offload_host(ENV_ID, "web", dns_suffix="home")
 
     # Labels: both D046 labels PLUS the marker carrying the port name.
     assert front["metadata"]["labels"] == {
@@ -4900,3 +4900,28 @@ def test_no_sshd_composition_when_disabled() -> None:
     dev = composed.pod["spec"]["containers"][0]
     assert all(m["name"] != "sshd" for m in dev["volumeMounts"])
     assert all(p["name"] != "ssh" for p in composed.service["spec"]["ports"])
+
+
+# --- slice 201: the exposure DNS suffix -------------------------------------------------
+
+
+def test_configured_dns_suffix_reaches_every_composed_name() -> None:
+    # The three names composition mints from the suffix, all under one non-default value: the env
+    # Service's hostname annotation, the worker's sshd deep-link authority, and the front Service's
+    # server-name. No composed object carries a `.home` of its own.
+    composed = _compose_manifest(
+        _offloaded_manifest([{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]),
+        config_dict={
+            **SAMPLE_CONFIG,
+            "sshd": SSHD_CONFIG_BLOCK,
+            "exposure": {"dnsSuffix": "envs.example.test"},
+        },
+    )
+    host = f"{ENV_ID}.envs.example.test"
+
+    assert composed.service["metadata"]["annotations"] == {"dns.webathome.org/hostname": host}
+    assert json.loads(composed.config_map["data"]["env.json"])["sshd"]["host"] == host
+    assert (
+        composed.front_services[0]["metadata"]["annotations"]["nginx.webathome.org/server-name"]
+        == f"web.{host}"
+    )

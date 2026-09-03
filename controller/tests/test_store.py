@@ -1120,7 +1120,7 @@ def test_offloaded_url_matches_front_service_server_name(
 
     env = store.get(env_id)
     web = next(p for p in env.ports if p.name == "web")
-    assert web.url == f"https://{naming.offload_host(env_id, 'web')}"
+    assert web.url == f"https://{naming.offload_host(env_id, 'web', dns_suffix='home')}"
 
 
 def test_port_url_dns_none_returns_none_offloaded_and_not() -> None:
@@ -3316,3 +3316,31 @@ def test_an_unknown_env_has_an_empty_session_set(
     store, _cache, _wsc = _store(config, settings, metadata_store)
 
     assert store.sessions("pvginkel-da-gone") == []
+
+
+# --- slice 201: the exposure DNS suffix -------------------------------------------------
+
+
+def test_configured_dns_suffix_reaches_the_read_model(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Both read-model names come from the deployment's ``exposure.dnsSuffix``: the env's own
+    # ``dnsName`` (derived, no Service in the cache) and an offloaded port's https edge URL, which
+    # still shares the naming helper the front-Service server-name uses (C2).
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "exposure": {"dnsSuffix": "envs.example.test"}}
+    )
+    env_id = "e-suffix"
+    manifest = {
+        **SAMPLE_MANIFEST,
+        "ports": [{"name": "web", "port": 5000, "type": "http", "sslOffload": True}],
+        "services": [],
+    }
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env is not None
+    assert env.endpoints.dns_name == f"{env_id}.envs.example.test"
+    web = next(p for p in env.ports if p.name == "web")
+    assert web.url == f"https://web.{env_id}.envs.example.test"

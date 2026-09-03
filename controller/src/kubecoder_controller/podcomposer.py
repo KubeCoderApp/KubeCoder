@@ -7,7 +7,7 @@ objects the controller applies for an environment:
 - the **per-env control-token Secret** (only the control token; catalog secrets are
   projected by reference, never copied — D031),
 - the **env-tier LoadBalancer Service** (app ports + opted-in service ports; holds the
-  ``.home`` DNS + LB IP),
+  env's DNS name + LB IP),
 - the **env Pod**.
 
 **This module reads the cluster in exactly one place**: :meth:`PodComposer.catalog_names` resolves
@@ -373,7 +373,7 @@ class ComposedEnv:
     # has nothing to front. A later manifest that adds ports gets a Service on the next bring-up.
     service: dict[str, Any] | None
     # One ClusterIP "front" Service per offloaded app port (D086, slice 026), carrying the nginx
-    # edge-offload annotations so the home nginx terminates TLS for ``<port-name>.<env-id>.home``.
+    # edge-offload annotations so the edge terminates TLS for the port's offload host.
     # Empty when no port opts into ``sslOffload``. Reconciled as a set, never restart-worthy, and
     # independent of the main LB Service above.
     front_services: list[dict[str, Any]]
@@ -947,7 +947,7 @@ class PodComposer:
         # ``port`` is the IN-POD listener, not the 22 the Service publishes.
         sshd = (
             WorkerSshd(
-                host=naming.dns_name(env_id),
+                host=naming.dns_name(env_id, dns_suffix=self._config.exposure.dns_suffix),
                 port=SSHD_POD_PORT,
                 authorized_keys=list(self._config.sshd.authorized_keys),
             )
@@ -1127,7 +1127,11 @@ class PodComposer:
         if not ports:
             return None  # nothing to expose → no Service (a port-less LoadBalancer is invalid)
         meta = self._meta(naming.service_name(env_id), env_id)
-        meta["annotations"] = {"dns.webathome.org/hostname": naming.dns_name(env_id)}
+        meta["annotations"] = {
+            "dns.webathome.org/hostname": naming.dns_name(
+                env_id, dns_suffix=self._config.exposure.dns_suffix
+            )
+        }
         return {
             "apiVersion": "v1",
             "kind": "Service",
@@ -1163,7 +1167,9 @@ class PodComposer:
                     "namespace": self._namespace,
                     "labels": front_service_labels(env_id, p.name),
                     "annotations": {
-                        "nginx.webathome.org/server-name": naming.offload_host(env_id, p.name),
+                        "nginx.webathome.org/server-name": naming.offload_host(
+                            env_id, p.name, dns_suffix=self._config.exposure.dns_suffix
+                        ),
                         "nginx.webathome.org/enable-ssl": "yes",
                         "nginx.webathome.org/target-port": str(p.port),
                     },

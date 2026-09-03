@@ -764,7 +764,9 @@ class EnvironmentBuilder:
         )
 
         svc_dns = service.dns_name if service else None
-        dns_name = svc_dns or f"{meta.env_id}.home"
+        dns_name = svc_dns or naming.dns_name(
+            meta.env_id, dns_suffix=self._config.exposure.dns_suffix
+        )
         lb_ip = service.load_balancer_ip if service else None
         ws = worker_status
 
@@ -965,7 +967,13 @@ class EnvironmentBuilder:
                     dns_name,
                     p.port,
                     p.type,
-                    offload_host=naming.offload_host(env_id, p.name) if p.ssl_offload else None,
+                    offload_host=(
+                        naming.offload_host(
+                            env_id, p.name, dns_suffix=self._config.exposure.dns_suffix
+                        )
+                        if p.ssl_offload
+                        else None
+                    ),
                 ),
             )
             for p in manifest.ports

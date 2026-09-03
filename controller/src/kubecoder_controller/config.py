@@ -313,6 +313,34 @@ class PlacementConfig(ConfigModel):
     tolerations: list[PlacementToleration] = Field(default_factory=list)
 
 
+# A dotted DNS name in lowercase RFC 1123 labels, carrying no leading or trailing dot. Enforcing it
+# on ``exposure.dnsSuffix`` is what makes ``<env-id>.<suffix>`` a valid DNS name for every naming
+# site that joins the two, the env-id already being DNS-label-safe by construction (D027).
+_DNS_SUFFIX = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*")
+
+
+class ExposureConfig(ConfigModel):
+    # The DNS suffix every naming site joins the env-id onto: the env Service's DNS name
+    # ``<env-id>.<suffix>``, an offloaded port's edge host ``<port-name>.<env-id>.<suffix>``, the
+    # read model's ``dnsName`` and the SSH host certificate's key-id and principals. Authored
+    # without the joining dot — ``naming`` supplies it.
+    dns_suffix: str = "home"
+
+    @field_validator("dns_suffix")
+    @classmethod
+    def _validate_dns_suffix(cls, value: str) -> str:
+        # Validated like external_base_url rather than passed through like timezone: the suffix
+        # reaches SSH host-certificate principals and edge hostnames, so a value carrying the
+        # joining dot itself (".home"), or one that is no DNS name at all, mints names that fail
+        # at TLS/SSH time on a cluster rather than at deploy.
+        if not _DNS_SUFFIX.fullmatch(value):
+            raise ValueError(
+                "exposure.dnsSuffix must be a lowercase dotted DNS name with no leading or "
+                f"trailing dot (e.g. home); got {value!r}"
+            )
+        return value
+
+
 class StorageConfig(ConfigModel):
     # Where the controller mounts the ZFS env-storage share (it owns the env folders +
     # each metadata.json there). Env folders live at `<zfs>/<slug>/envs/<hash>` and shared
@@ -534,6 +562,11 @@ class ControllerConfig(ConfigModel):
     toolchains: dict[str, ToolchainConfig] = Field(default_factory=dict)
     whitelist: list[WhitelistNamespace] = Field(default_factory=list)
     placement: PlacementConfig = Field(default_factory=PlacementConfig)
+    # How an env is reachable from outside the cluster (slice 201). Optional-with-default on the
+    # ``sshd`` shape and for the same reason (D191): the key ships one release ahead of the chart
+    # values that set it, so the default has to be a working resting value — today's homelab
+    # suffix — rather than a placeholder.
+    exposure: ExposureConfig = Field(default_factory=ExposureConfig)
     storage: StorageConfig
     github: GithubConfig = Field(default_factory=GithubConfig)
     images: ImagesConfig

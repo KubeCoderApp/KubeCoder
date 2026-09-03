@@ -146,11 +146,16 @@ class Harness:
 ROOT_CERT = "/etc/ssl/homelab/homelab-root.crt"
 
 
-def _config(*, enabled: bool = True, step_ca: bool = True) -> ControllerConfig:
+def _config(
+    *, enabled: bool = True, step_ca: bool = True, dns_suffix: str | None = None
+) -> ControllerConfig:
     block: dict[str, Any] = {**SSHD_CONFIG_BLOCK, "enabled": enabled}
     if not step_ca:
         block = {k: v for k, v in block.items() if k != "stepCa"}
-    return ControllerConfig.model_validate({**SAMPLE_CONFIG, "sshd": block})
+    raw: dict[str, Any] = {**SAMPLE_CONFIG, "sshd": block}
+    if dns_suffix is not None:
+        raw["exposure"] = {"dnsSuffix": dns_suffix}
+    return ControllerConfig.model_validate(raw)
 
 
 def _harness(
@@ -163,9 +168,11 @@ def _harness(
     clock: datetime = NOW,
     scratch_root: Path | None = None,
     root_cert_path: str | None = ROOT_CERT,
+    dns_suffix: str | None = None,
 ) -> Harness:
     config = storage_aligned_config(
-        _config(enabled=enabled, step_ca=step is not None), metadata_store.root
+        _config(enabled=enabled, step_ca=step is not None, dns_suffix=dns_suffix),
+        metadata_store.root,
     )
     ca = (
         StepCaClient(
@@ -298,6 +305,26 @@ def test_signing_call_is_a_host_certificate_over_the_env_principals(
     ]
     assert identity.certificate is not None
     assert certificate_expiry(identity.certificate) == NOW + timedelta(hours=168)
+
+
+def test_host_certificate_names_the_configured_dns_suffix(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 201: the certificate's key-id and its dotted principal are the env's DNS name under the
+    # deployment's ``exposure.dnsSuffix``, not a `.home` literal. The bare env-id principal is
+    # suffix-free and stays.
+    write_env(metadata_store, ENV_ID, "pvginkel/DA")
+    step = FakeStep()
+    harness = _harness(metadata_store, settings, step=step, dns_suffix="envs.example.test")
+
+    harness.service.ensure_identity(ENV_ID)
+
+    cmd = step.calls[0]
+    assert cmd[-2] == f"{ENV_ID}.envs.example.test"
+    assert [cmd[i + 1] for i, a in enumerate(cmd) if a == "--principal"] == [
+        f"{ENV_ID}.envs.example.test",
+        ENV_ID,
+    ]
 
 
 def test_no_root_flag_when_the_deployment_names_no_root_certificate(

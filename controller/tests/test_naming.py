@@ -52,7 +52,7 @@ def test_derived_names() -> None:
     assert naming.service_name(env_id) == env_id
     assert naming.control_secret_name(env_id) == f"{env_id}-control"
     assert naming.env_config_map_name(env_id) == f"{env_id}-env"
-    assert naming.dns_name(env_id) == f"{env_id}.home"
+    assert naming.dns_name(env_id, dns_suffix="home") == f"{env_id}.home"
 
 
 def test_long_repo_slug_truncated() -> None:
@@ -68,8 +68,23 @@ _DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?")
 
 def test_offload_host_is_dotted_edge_name() -> None:
     # TS-03-03: the shared host helper feeding both the front-Service server-name annotation
-    # and the read-model URL — exactly `<port-name>.<env-id>.home`.
-    assert naming.offload_host("pvginkel-da-abc123", "web") == "web.pvginkel-da-abc123.home"
+    # and the read-model URL — exactly `<port-name>.<env-id>.<suffix>`.
+    assert (
+        naming.offload_host("pvginkel-da-abc123", "web", dns_suffix="home")
+        == "web.pvginkel-da-abc123.home"
+    )
+
+
+def test_both_dns_helpers_join_the_configured_suffix() -> None:
+    # Slice 201: the suffix is the deployment's (`exposure.dnsSuffix`), never a literal here, and
+    # both helpers join it with the one dot the suffix does not carry.
+    assert (
+        naming.dns_name("e-abc123", dns_suffix="envs.example.test") == "e-abc123.envs.example.test"
+    )
+    assert (
+        naming.offload_host("e-abc123", "web", dns_suffix="envs.example.test")
+        == "web.e-abc123.envs.example.test"
+    )
 
 
 def test_front_service_name_is_valid_dns_label_at_the_boundary() -> None:
