@@ -237,6 +237,11 @@ UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 PREFIXED = {"msg": re.compile(r"\bmsg_[A-Za-z0-9]{12,}"),
             "req": re.compile(r"\breq_[A-Za-z0-9]{12,}"),
             "toolu": re.compile(r"\btoolu_[A-Za-z0-9]{12,}")}
+# The claude.ai session an interactive launch bridges to is account-scoped and fresh per run, and
+# the transcript names it in two shapes around one id: bridgeSessionId's "cse_<id>" and the
+# claude.ai URLs a remote_session_change attachment carries ("/code/session_<id>"). The id itself
+# is what is mapped, so both shapes keep agreeing after the scrub.
+BRIDGE_RE = re.compile(r"(?:\bcse_|/code/session_)([A-Za-z0-9]{12,})")
 # Values whose shape is not self-identifying are found by their key and then replaced everywhere
 # they occur, so a task id quoted inside a tool result is scrubbed with the field it came from.
 KEYED = ("task_id", "taskId")
@@ -272,7 +277,7 @@ def keyedValues(text):
 def scrubGroup(group, files):
     texts = {src: open(os.path.join(raw, src)).read() for src, _ in files}
     joined = "\n".join(texts.values())
-    literals, counters = {}, {"uuid": 0, "msg": 0, "req": 0, "toolu": 0, "task": 0}
+    literals, counters = {}, {"uuid": 0, "msg": 0, "req": 0, "toolu": 0, "task": 0, "bridge": 0}
 
     def assign(kind, value, render):
         if value not in literals:
@@ -286,6 +291,8 @@ def scrubGroup(group, files):
             assign(kind, value, lambda n, k=kind: "%s_%024d" % (k, n))
     for value in keyedValues(joined):
         assign("task", value, lambda n: "t%08d" % n)
+    for value in BRIDGE_RE.findall(joined):
+        assign("bridge", value, lambda n: "%024d" % n)
 
     for src, dst in files:
         text = texts[src]
@@ -306,7 +313,7 @@ for group, files in GROUPS:
     written += names
     scrubbed.update(literals)
 
-# Verification: every golden parses, and nothing live survived the scrub.
+# Verification: every golden parses, and no value of a shape the scrub maps survived it.
 for name in written:
     text = open(os.path.join(out, name)).read()
     if name.endswith(".jsonl"):
@@ -322,6 +329,9 @@ for name in written:
         for value in pattern.findall(text):
             if not value[len(kind) + 1:].isdigit():
                 raise SystemExit("%s still carries a live %s id: %s" % (name, kind, value))
+    for value in BRIDGE_RE.findall(text):
+        if not value.isdigit():
+            raise SystemExit("%s still carries a live bridge session id: %s" % (name, value))
     if re.search(r"/tmp/cc-socks/(?!424242\.sock)", text):
         raise SystemExit("%s still carries a live messaging socket path" % name)
 
@@ -367,6 +377,7 @@ provenance = {
         "uuid": "00000000-0000-4000-8000-<group><counter>, one map per capture group",
         "messageIds": "msg_/req_/toolu_ followed by 24 digits",
         "taskId": "t<8 digits>",
+        "bridgeSessionId": "cse_ and /code/session_ followed by 24 digits",
         "pid": int(SYNTHETIC_PID),
         "messagingSocketPath": SYNTHETIC_SOCKET,
         "procStart": SYNTHETIC_PROC_START,

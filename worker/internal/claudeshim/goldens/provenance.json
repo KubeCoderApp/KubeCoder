@@ -8,6 +8,7 @@
     "uuid": "00000000-0000-4000-8000-<group><counter>, one map per capture group",
     "messageIds": "msg_/req_/toolu_ followed by 24 digits",
     "taskId": "t<8 digits>",
+    "bridgeSessionId": "cse_ and /code/session_ followed by 24 digits",
     "pid": 424242,
     "messagingSocketPath": "/tmp/cc-socks/424242.sock",
     "procStart": "10000000",
