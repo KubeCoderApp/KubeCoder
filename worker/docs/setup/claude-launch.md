@@ -59,8 +59,7 @@ The hook script (`hookScript`, reproduced byte-for-byte) **POSTs a started-sessi
 session name (`$KUBECODER_SESSION_NAME`, the name the worker injects at launch), the session id, cwd,
 source, and resumedFrom — to the worker's **localhost report endpoint** on every startup/resume. There
 are no marker files: the worker is the **sole writer** of the registry, and it folds the report's
-authoritative id + cwd + last-activity into the registry (and holds resumedFrom in memory for
-`/status`) regardless of report arrival order (see
+authoritative id + cwd + last-activity into the registry regardless of report arrival order (see
 [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md) and
 [../api/localhost-subpath.md](../api/localhost-subpath.md)). This is what makes a session resumable
 after a pod restart.
@@ -108,8 +107,8 @@ would poke per tool call.
 `BuildClaudeCommand` builds the tmux command: it exports `$KUBECODER_SESSION_NAME`, `cd`s to the
 resolved absolute cwd (verbatim — already resolved, see [../cwd-resolution.md](../cwd-resolution.md)),
 and `exec`s `claude` — with `--resume <id>` when an id is given, fresh otherwise. A resume the boot
-restore holds a was-working verdict for gets one more token: the restore nudge, as the positional
-prompt Claude submits as that session's next turn
+restore selected a nudge for gets one more token: that nudge's wording, as the positional prompt
+Claude submits as that session's next turn
 ([../sessions/restore-nudge.md](../sessions/restore-nudge.md)).
 
 It also **configures the session's tmux to pass Claude's terminal title through** (WK-02): the argv

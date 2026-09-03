@@ -77,8 +77,8 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   env folder whose `metadata.json` does not validate. `raw` is written verbatim so a test picks which
   half of the fault it drives — bytes that still parse as JSON, which the repair salvages identity
   from, or bytes that do not.
-- **`seed_worker_status(cache, env_id, *, session_state=, tunnel_state=, tunnel_url=, sshd_state=,
-  sshd_url=, sshd_certificate_not_after=, setup=, setup_final=, sessions=)`** is that seam: it builds
+- **`seed_worker_status(cache, env_id, *, tunnel_state=, tunnel_url=, sshd_state=, sshd_url=,
+  sshd_certificate_not_after=, setup=, setup_final=, sessions=)`** is that seam: it builds
   a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes worker-derived detail
   appear in the projection. `sessions` is the one field here a test reads back through the fleet
   stream rather than through `Environment`; `session_view(...)` builds a row for it.

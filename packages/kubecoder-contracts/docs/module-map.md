@@ -21,12 +21,11 @@ module rather than being filed under whichever surface came first.
 
 ## Surface ③ — worker REST
 
-- **`worker_api.py`** — `/readyz` and `/status`, plus the tunnel, Claude-Code and sshd status
-  blocks and the env's whole session set, which `/status` carries beside them as a plain
-  `list[SessionView]` rather than as a status block of its own. It also carries the one **request
-  body** on this surface, `SshdHostIdentity`: the module
-  is where the sshd shapes already live, and splitting one write body out would put two halves of
-  one capability in two files.
+- **`worker_api.py`** — `/readyz` and `/status`, plus the tunnel and sshd status blocks and the env's
+  whole session set, which `/status` carries beside them as a plain `list[SessionView]` rather than
+  as a status block of its own. It also carries the one **request body** on this surface,
+  `SshdHostIdentity`: the module is where the sshd shapes already live, and splitting one write body
+  out would put two halves of one capability in two files.
 - **`session.py`** — the session shapes, spanning surface ③, the surface-① proxy of it, and the
   worker-owned persisted registry (`runtime-state.json`). It carries both session kinds: the
   tmux-backed **interactive** sessions and the queue-less **headless** drive surface (create / send /
@@ -43,14 +42,19 @@ module rather than being filed under whichever surface came first.
 ## Non-HTTP contracts
 
 - **`worker_input.py`** — `WorkerEnvConfig` and its capability blocks (`WorkerCodeTunnel`,
-  `WorkerSshd`, `WorkerClaudeCode`, …), the per-env ConfigMap the controller authors and the worker
-  reads at startup. The worker never fetches it (D003).
+  `WorkerSshd`, …), the per-env ConfigMap the controller authors and the worker reads at startup.
+  The worker never fetches it (D003).
 - **`notifications.py`** — the worker→controller SSE forward. Modelled **flat**, with a closed `kind`
   discriminator field and a per-kind optional field rather than a discriminated union, because it must
   project cleanly to Go and keep the drift gate green.
 - **`mcp.py`** — the MCP tool definitions the worker serves to the in-pod Claude. Each tool's
   argument schema is *derived* from its pydantic arg model, so no consumer re-lists a name,
-  description, or schema. The codegen emits it as the Go-embeddable `tooldefs.json` artifact.
+  description, or schema; a tool that takes no argument gets an **empty arg model** rather than a
+  hand-written `{}`, so the derivation has no exception. An arg model's **docstring is
+  Claude-facing** — pydantic renders it as the schema's `description`, which lands in the tool list
+  the calling model reads — so a note about why the model looks the way it does goes in a comment
+  above the class, never in its docstring. The codegen emits the definitions as the Go-embeddable
+  `tooldefs.json` artifact.
 - **`manifest.py`** — parsed `.kubecoder/config.yaml`; see
   [manifest-validation.md](manifest-validation.md).
 - **`project.py`** — parsed `.kubecoder/project.yaml`; see [project-manifest.md](project-manifest.md).

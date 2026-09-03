@@ -89,9 +89,9 @@ after a reconnect. [Mint a credential of your own](../../controller/docs/archite
 instead — `POST /clients {"name": "<yours>"}` returns one, once, and `DELETE /clients/<yours>`
 revokes it on the next request when you are done.
 
-## Driving the worker's MCP tool directly
+## Driving the worker's MCP tools directly
 
-The worker's mid-session MCP tool can be exercised **without a working in-pod Claude** by speaking
+The worker's mid-session MCP tools can be exercised **without a working in-pod Claude** by speaking
 MCP to its loopback server. It binds `127.0.0.1:44557` with no bearer — the loopback bind excludes
 off-pod callers but not co-pod ones ([pod-internal-trust.md](../platform/pod-internal-trust.md)) —
 and serves the Streamable-HTTP transport. `/mcp` is the registration convention; the handler is
@@ -106,8 +106,19 @@ From inside the env pod's `dev` container:
 Every POST must send `Accept: application/json, text/event-stream` — the transport rejects a
 request that offers only one of the two.
 
-The server advertises exactly one tool, driven from `worker/internal/contracts/tooldefs.json`:
-`notification`, taking one required `message` argument with Telegram HTML-style markup allowed. Its
-handler does nothing but forward onto the same hub the SSE stream above subscribes to, so a raw
-`tools/call` here exercises the whole worker→controller→bot chain, standing in for Claude. The tool
-surface itself is [mcp-server.md](../../worker/docs/api/mcp-server.md).
+The server advertises two tools, driven from `worker/internal/contracts/tooldefs.json`:
+
+- **`notification`** takes one required `message` argument, with Telegram HTML-style markup allowed.
+  Its handler does nothing but forward onto the same hub the SSE stream above subscribes to, so a raw
+  `tools/call` here exercises the whole worker→controller→bot chain, standing in for Claude.
+- **`queue_resume_nudge`** takes no argument and identifies its caller instead: it reads a tmux
+  session name off the `X-Kubecoder-Session-Name` header **of the `tools/call` request itself** — not
+  of the `initialize` that opened the MCP session — and flags that session's registry row to be
+  resumed with a nudge at the next boot. A hand-driven call must therefore set that header, naming a
+  session the registry tracks. Send none and the tool answers `the calling session could not be
+  identified; no nudge was queued`; name a session the registry does not track and it answers `the
+  calling session is not a tracked session; no nudge was queued`. Both are tool-level errors that
+  write nothing. On success it answers `nudge queued; this session will be resumed after the next
+  restart`, and the flag stays on the row until a boot restore consumes it.
+
+The tool surface itself is [mcp-server.md](../../worker/docs/api/mcp-server.md).

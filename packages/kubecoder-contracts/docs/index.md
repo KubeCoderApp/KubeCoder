@@ -53,7 +53,7 @@ per doc — read the entry for the area you are changing.
 
 - [code-style.md](code-style.md) — the mechanical style: workspace-root ruff config, Pydantic v2 and
   modern typing, the `@model_validator` pattern, and the cite-your-spec module docstring.
-- [testing.md](testing.md) — the three suites that guard the contracts, what `test_contracts.py`
+- [testing.md](testing.md) — the four suites that guard the contracts, what `test_contracts.py`
   asserts, and the fixture patterns it uses.
 
 ## Maintaining this index

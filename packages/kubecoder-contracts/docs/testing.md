@@ -50,8 +50,10 @@ the uv workspace, and runs under `go test` — see
 - **Retirement proofs.** When a field is removed it is asserted *absent from the dump*, *rejected on
   parse*, and gone from `__all__`. This is how the no-tombstones rule is enforced mechanically rather
   than by review.
-- **MCP tool defs** — the `notification` tool alone, and no `title` leaking into its derived argument
-  schema at either the root or the property level.
+- **MCP tool defs** — exactly the two tools the worker advertises (`notification` and
+  `queue_resume_nudge`), no `title` leaking into either derived argument schema at the root or the
+  property level, and `queue_resume_nudge`'s schema pinned argument-less: no properties, no
+  `required` key, and no `description` — which is what its arg model's absent docstring buys.
 
 ## Fixtures and patterns
 

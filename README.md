@@ -2,11 +2,12 @@
 
 A controller that spins up **per-project dev environments** in Kubernetes — repos
 cloned into `/work` on a durable shared home, credentials projected as env vars,
-optional toolchain and service sidecars alongside — then leaves them idle with a live
-tmux session running Claude Code until the operator connects in (Remote-SSH or the
-VS Code tunnel → tmux). Work is always operator-initiated; the only input to
-"create" is a GitHub reference, and everything else comes from the repo's
-`.kubecoder/config.yaml`.
+optional toolchain and service sidecars alongside — then leaves them idle until the
+operator connects in (Remote-SSH or the VS Code tunnel). A new environment comes up
+with no Claude Code session running: sessions are started on request, run under tmux,
+and the worker restores the ones its registry tracks on the next boot. Work is always
+operator-initiated; the only input to "create" is a GitHub reference, and everything
+else comes from the repo's `.kubecoder/config.yaml`.
 
 This repo holds the **application code**. Requirements, API contracts, and decisions
 live in [`../KubeCoderSpecs`](../KubeCoderSpecs) — that is the source of truth.

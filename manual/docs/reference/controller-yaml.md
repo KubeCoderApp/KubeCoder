@@ -212,8 +212,6 @@ profiles:
           memory: 4Gi                 # REQUIRED — omitting it refuses startup
     env:                              # setup-wide plain env vars for every env on this profile;
       - { name: KEYCLOAK_REALM, value: homelab-dev }   # a repo's own `env:` overrides by name
-    claudeCode:
-      autoStart: false                # default false
 
 # THE SERVICE CATALOG — sidecars a repository selects by name in its `services:`.
 services:
@@ -438,7 +436,6 @@ build an environment anyway.
 | --- | --- |
 | `mainContainer` | the dev container as a **raw Kubernetes container spec**. **Required**, and it **must** carry `resources.limits.memory` |
 | `env` | setup-wide plain, non-secret `{name, value}` environment variables for every environment on this profile. Default: empty |
-| `claudeCode.autoStart` | whether the environment auto-starts a default Claude session. Default `false` |
 
 **`mainContainer`** is passed to the pod largely as written; the controller fills in the volume
 mounts and environment it needs when it composes the pod. Its memory limit is the dev container's
@@ -483,9 +480,8 @@ authenticate against. Each entry is a `{name, value}` pair, written in the clear
   caveat](config-yaml.md#the-cexec-name-caveat-some-names-never-reach-a-tool).
 
 A profile does not list *which* capabilities an environment has. Claude Code is a feature of the
-system rather than a per-profile option, and the profile only sets the default above:
-**`claudeCode.autoStart`** is profile-only — no repository manifest can change it, deliberately. The
-[VS Code tunnel](#codetunnel) is not a profile key at all; it is deployment-wide.
+system rather than a per-profile option, and there is no profile key that turns it on, off or
+configures it. The [VS Code tunnel](#codetunnel) is not a profile key either; it is deployment-wide.
 
 ### `services`
 

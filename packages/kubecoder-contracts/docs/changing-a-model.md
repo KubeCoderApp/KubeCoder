@@ -34,6 +34,28 @@ change opens a skew window in which the newer half meets a payload shape it reje
 rather than softened — the window and what bounds it are
 [deploy-hazards.md](../../../docs/operations/deploy-hazards.md).
 
+## Removing a model, and adding a tool
+
+Two shapes of change the list above does not describe.
+
+**Removing a model costs a step the emitter will not take for you.** `write_artifacts` writes; it
+never deletes. After the regen the retired model's `testdata/<WireName>.json` and its
+`testdata/minimal/` twin are still committed, and the drift mirror reports them as *surplus* —
+committed artifacts the emitter no longer produces — until they are `git rm`'d. The name also comes
+out of every list that enumerates models by hand, each of them the mirror of an add-side step in
+[go-codegen.md](go-codegen.md) and [typescript-codegen.md](typescript-codegen.md): `ROOT_MODELS` if
+it was a root, the codegen suite's `EXPECTED_DEFS`, `FIXTURE_MODELS` and `MINIMAL_FIXTURE_MODELS`
+together with the def and fixture counts asserted beside them, the input/local exemption map if it
+was exempt, the Go round-trip's `cases` map, and `EXPECTED_TS_DEFS` if it was in the TypeScript
+closure.
+
+**Adding an MCP tool is not a model change.** A tool added to `mcp.py` regenerates `tooldefs.json`
+and its `tooldefs_gen.go` embed shim, and nothing else: a tool definition is neither a schema `$def`
+nor a field on one, so the committed schema, the fixtures and both `.d.ts` copies are unmoved. Its
+argument model is a real model, but the tool's schema derives from it through a `TypeAdapter` rather
+than through either projection's roots — what that model may and may not carry is
+[module-map.md](module-map.md).
+
 ## What actually proves you found them all
 
 Two languages, two gates. Run both.

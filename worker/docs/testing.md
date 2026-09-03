@@ -26,8 +26,8 @@ full module, so there is no reason to run the plain form.
   `SettingsOpts`.
 - **`MakeRuntime(opts)`** and its variants → a wired `*runtime.Runtime` with the fake capabilities,
   used by anything needing the capabilities tied together.
-- Fakes for every injected seam: claude-code, code-tunnel, sshd, sessions, drive, notifier,
-  open-signaler, cwds and projects.
+- Fakes for every injected seam: code-tunnel, sshd, sessions, drive, notifier, open-signaler, cwds
+  and projects.
 
 Prefer extending these factories over hand-constructing config inline. Pass real `t.TempDir()`
 directories whenever a test touches the filesystem, and **assume no host path exists beyond the one

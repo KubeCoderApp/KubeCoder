@@ -41,7 +41,9 @@ Sessions are processes in the pod, so the reboot takes every one of them.
 each one as it starts, resuming where it left off. A session that was mid-task is
 [told to carry on](sessions.md#a-session-interrupted-mid-task-is-told-to-carry-on) as its first turn
 back — the restart was routine infrastructure, not a fault in its work, and it should not go looking
-for one.
+for one. A session that [asked to be nudged](sessions.md#a-session-can-ask-to-be-nudged-before-a-restart-it-expects)
+is woken too: the request fires at whichever restart arrives first, and a reboot it did not ask for
+counts.
 
 **Headless sessions do not.** They live in the worker's memory, and the reboot takes the session and
 its log with it. Anything driving KubeCoder headlessly has to notice and start again

@@ -14,7 +14,7 @@ components reach it only through the worker's HTTP surfaces, never by an off-dis
 Two occupants, and only one is durable:
 
 - **`runtime-state.json`** at the root — the registry of session entries (name, session id, cwd,
-  last-activity, status, and the optional `wasWorking` restore-nudge evidence —
+  last-activity, status, and the two optional nudge fields — `wasWorking` and `nudgeQueued`,
   [restore-nudge.md](restore-nudge.md)). The **worker is the sole reader and writer**, persisting it
   atomically with 2-space-indented JSON written to a `.tmp` sibling and renamed, so a reader or the
   monitor never sees a partial file. Reads are forgiving: a missing or malformed file decodes as "no
@@ -24,8 +24,7 @@ Two occupants, and only one is durable:
   Those are process-lifetime state, not durable record: the boot sweep deletes every file in that
   subdirectory and only that subdirectory ([headless-engine.md](headless-engine.md)).
 
-A row carries no `mode` and no `resumedFrom` field. Mode is synthesised as `interactive` at view time,
-and `resumedFrom` lives only in the in-memory report holder.
+A row carries no `mode` field: mode is synthesised as `interactive` at view time.
 
 The row's stored **`lastActivityAt` is the fallback, not the answer.** It is seeded at create/restore
 and overwritten by the `SessionStart` hook's report, which carries the hook script's wall-clock at
@@ -47,9 +46,8 @@ to the worker's localhost endpoint (see [../setup/claude-launch.md](../setup/cla
 last-activity + cwd into the registry under its own write (`FoldReport`), **regardless of report
 arrival order** (before or after the manager's own launch/restore bookkeeping). Folding the report's
 absolute cwd lets a row track a mid-session `cd` and self-heal on a registry rebuild (the cwd is folded
-verbatim, never re-joined). The report's `resumedFrom` stays in the holder (the registry has no
-`resumedFrom` field) and feeds the `/status` claudeCode projection; it is intentionally not persisted
-across restarts (it self-heals when the resumed session's hook re-fires).
+verbatim, never re-joined). The report's `resumedFrom` is not folded — the registry has no such
+field.
 
 ## Naming & the manager
 
@@ -62,7 +60,8 @@ sub-path drive the same primitives:
 place a failed persist is *observed*. On success it fires the status-changed freshness poke (never on
 failure, WK-08); on failure it emits **exactly one** `slog.Error` — `failed to persist session
 registry` — carrying the **registry path**, the error, and the caller's `op` (`launch` / `stop` /
-`reap` / `restore` / `fold-report` / `sigterm-flip`) and `name`, then returns the error unchanged.
+`reap` / `restore` / `restore-capture` / `queue-nudge` / `fold-report` / `sigterm-flip`) and `name`,
+then returns the error unchanged.
 **No caller of `write` logs the write failure itself**: a caller-side log would double-log it, and a
 caller that forgot one would be silent — which is exactly how a state-dir `EACCES` reached prd as a
 bare 500 with nothing in the console (#197/#198). A new registry mutation gets this observability for
@@ -102,15 +101,14 @@ step's record, not a second log of the write, and it stays.
   which kind owns the name, and merges both kinds into the unified `GET /sessions` list.
 - **Stop** kills the tmux session and removes the entry; idempotent (an unknown name is a no-op → 204).
 - **RestoreAll** restores every entry on boot (the `launch-claude` step): skip-if-alive, resume→
-  fresh-fallback keeping the slot, force `running`, and consume the restore-nudge verdict captured
-  for that name before the first relaunch ([restore-nudge.md](restore-nudge.md)). An empty registry
-  seeds exactly one fresh `claude` **only when `claudeCode.autoStart`** is set; otherwise it seeds
-  nothing and the step still completes (the env stays Ready with no sessions). Restoring an existing
-  registry is unaffected by the gate.
+  fresh-fallback keeping the slot, force `running`, and consume the nudge chosen for the row
+  ([restore-nudge.md](restore-nudge.md)). It **seeds nothing** (D250) — an empty registry restores
+  nothing and the step still completes, so the env reaches Ready with no sessions. A session exists
+  because something asked for one; the worker never invents the first.
 
-  **It takes the mutex per row, not across the loop.** One acquisition opens the restore — the
-  nudge capture and the name list, plus the whole empty-registry branch — and then each row is
-  restored under its own, re-reading the registry inside that lock so every iteration is a whole
+  **It takes the mutex per row, not across the loop.** One acquisition opens the restore — the nudge
+  capture, its crash-path persist and the name list — and then each row is restored under its own,
+  re-reading the registry inside that lock so every iteration is a whole
   read-modify-write cycle: an operation that landed in the gap between two rows is carried forward
   instead of being clobbered by a snapshot read before it, and a row a mid-boot `Stop` removed is
   skipped rather than resurrected. Each launch **blocks** on its survival poll
@@ -119,6 +117,10 @@ step's record, not a second log of the write, and it stays.
   holding the lock plus at most one more, because Go's mutex lets the loop's next iteration barge
   past a waiter that has not yet lost a round. That bound is what keeps a boot-time `GET /status`
   inside the controller's 15 s read timeout, which a whole-loop hold blows at roughly six rows.
+
+  What the per-row lock gives up in atomicity it takes back through the **shutdown mark**: each of
+  the loop's own acquisitions re-reads it, so the SIGTERM flip stays the last registry mutation of
+  the pod's lifetime even when it lands between two rows ([status-machine.md](status-machine.md)).
 
   Nothing depends on the restore being atomic: the reaper gate opens on `RestoreAll`'s nil return
   rather than on the lock ([status-machine.md](status-machine.md)), the name authority allocates over

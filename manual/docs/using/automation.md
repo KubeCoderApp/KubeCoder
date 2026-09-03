@@ -8,8 +8,8 @@ Machines get their own doors into KubeCoder — three of them:
   with them.
 - **Headless sessions from `kc`** — inside an environment, a script (or an agent) creates a Claude
   session with no terminal, sends it a prompt, and reads the answer from stdout.
-- **The in-pod MCP tool** — the one small tool an agent *inside* an environment already has, for
-  reaching you.
+- **The in-pod MCP tools** — the two small tools an agent *inside* an environment already has: one
+  for reaching you, one for asking to be resumed after a restart.
 
 The first two compose: an MCP client can itself create and drive headless sessions through the
 adapter — the same headless sessions `kc` drives from within the pod.
@@ -17,7 +17,7 @@ adapter — the same headless sessions `kc` drives from within the pod.
 **Two of those are MCP servers, and they are not the same thing.** The **adapter** is the one you
 point a client at: a service in the cluster, reached with a bearer token or an OAuth sign-in,
 twenty-five tools for driving environments *from outside*. The **in-pod server** is a loopback service inside each environment,
-wired into that environment's own Claude automatically, carrying exactly one tool. You never
+wired into that environment's own Claude automatically, carrying two tools. You never
 configure the second, and neither one carries the other's tools — so keep them apart when reading
 anything about "KubeCoder's MCP tools".
 
@@ -224,11 +224,11 @@ lifts is one-directional: a session that has *not* opted in can still send a mes
 whose name it already knows; what it cannot do is receive one, or discover which sessions exist.
 Sending to a session's own sub-agents keeps working either way.
 
-**`--strict-mcp-config` costs you the in-pod tool.** It tells Claude to use only the MCP servers
-named by `--mcp-config` and ignore every other MCP configuration — and the
-[`notification` tool below](#the-tool-an-agent-inside-an-environment-already-has) reaches a session
-through exactly such a configuration, registered in the environment for you. A session created with
-`--strict-mcp-config` and no `--mcp-config` covering that server therefore cannot notify you at all.
+**`--strict-mcp-config` costs you the in-pod server.** It tells Claude to use only the MCP servers
+named by `--mcp-config` and ignore every other MCP configuration — and [the in-pod tools
+below](#the-tools-an-agent-inside-an-environment-already-has) reach a session through exactly such a
+configuration, registered in the environment for you. A session created with `--strict-mcp-config`
+and no `--mcp-config` covering that server therefore cannot notify you at all.
 
 [`send`](../reference/cli/kc-session-send.md) is **synchronous**: it posts the prompt, waits
 through the whole turn, and prints the answer to stdout (or to `--response-file`). The prompt
@@ -286,25 +286,61 @@ Two lifetime rules to design around, both covered in depth on
 never reaped), and **headless sessions do not survive a pod restart** — the conversation does,
 under its session id, which `--resume` picks back up.
 
-## The tool an agent inside an environment already has
+## The tools an agent inside an environment already has
 
 Every Claude session in an environment — interactive or headless — is wired to a small MCP server
 running in that same pod. You do not configure it, point anything at it, or turn it on: it is part
-of the environment. It offers exactly one tool.
+of the environment. It offers two tools.
 
 | Tool | What it does |
 | --- | --- |
 | `notification` | sends you a push message. Takes one `message` string; Telegram's HTML-style markup is allowed in it |
+| `queue_resume_nudge` | asks to be resumed and told to carry on when the environment next starts. Takes no arguments |
 
-**`notification` is how an agent reaches you.** The message is delivered to your Telegram chat as
-the agent wrote it, under the environment's name, with a button that jumps to that environment's
-card — see [messages the bot sends on its own](telegram.md#messages-the-bot-sends-on-its-own). It is
-the right tool for "this long job finished" and "I am blocked and need you", and the wrong one for
-routine progress.
+Neither appears on the MCP adapter above, and the adapter's twenty-five do not appear here.
+
+### `notification` — reaching you
+
+The message is delivered to your Telegram chat as the agent wrote it, under the environment's name,
+with a button that jumps to that environment's card — see [messages the bot sends on its
+own](telegram.md#messages-the-bot-sends-on-its-own). It is the right tool for "this long job
+finished" and "I am blocked and need you", and the wrong one for routine progress.
 
 Two failure modes are reported back to the agent rather than swallowed: an empty message is refused
 and nothing is sent, and a notification nobody took — nothing was listening, or what was listening
 had fallen too far behind to accept it — is refused with an explicit *retry* rather than silently
 dropped.
 
-It does not appear on the MCP adapter above, and the adapter's twenty-five do not appear here.
+### `queue_resume_nudge` — carrying on across a restart
+
+An agent about to do something it expects will bring its own environment down — rolling out the
+deployment it is running on, say — calls this first. When the environment next starts, that session
+is resumed and handed a message as its first turn telling it to continue the task it was on, so the
+work picks up on the other side of the restart instead of stopping there. What Claude reads about
+the tool, and therefore what it decides to call it for, is:
+
+> Queue a resume nudge for this session. Call it before an action you expect to restart the
+> environment; when the environment next starts, this session is resumed and told to continue.
+
+It takes **no arguments**: the session it queues for is the one that called it, worked out from the
+call itself. Two things follow:
+
+- **An agent can queue only for itself.** There is no way to name another session.
+- **A caller the environment cannot place is refused** and nothing is queued — either it cannot tell
+  which session made the call, or the name it gets is not a session it tracks. The first case is a
+  **headless session**, and a `claude` you started by hand in a pod shell: neither is a session the
+  environment brings back after a restart, so there is nothing to resume. The refusal reaches the
+  agent as the tool's own error, so it knows the nudge is not in place before it goes ahead.
+
+The request is written to the environment's durable session record before the tool answers, so it is
+on disk ahead of the restart it was queued for. From there:
+
+- **It fires at the next restart, whichever one that is** — there is no expiry and no way to cancel
+  it, so an unrelated restart spends it just the same. Delivering it clears it, and it fires once.
+- **Queueing twice changes nothing.** The request carries no count; a session already queued stays
+  queued.
+- **A Reset takes it**, along with the session record it lives in.
+
+The message the resumed session receives, and how it relates to the one an *interrupted* session
+gets, are on [the sessions
+page](../behavior/sessions.md#a-session-can-ask-to-be-nudged-before-a-restart-it-expects).

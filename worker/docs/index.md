@@ -87,9 +87,10 @@ the root [`docs/`](../../docs/index.md).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
   best-effort hub, the six producers the `status-changed` poke fires from and the one fire that is a
   route rather than a state-writer, and what stays reaper-sampled (D074/D126).
-- [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its one
-  forward-only tool, what `--strict-mcp-config` costs a session that spawns with it, and honest
-  delivery reporting.
+- [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
+  tools — forward-only `notification` and the pod-acting `queue_resume_nudge` — how a call's identity
+  header names the calling session, what `--strict-mcp-config` costs a session that spawns with it,
+  and honest delivery reporting.
 
 ## Setup (`setup/`)
 
@@ -122,11 +123,13 @@ the root [`docs/`](../../docs/index.md).
   view and snapshot: Claude's own resume-list algorithm over an `(mtime, size)`-memoized whole-file
   read, one derivation on every surface, off both locks.
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
-  SIGTERM flip, the reaper's in-lock re-check, and its second caller, the launch-survival watch.
-- [sessions/restore-nudge.md](sessions/restore-nudge.md) — why a restored session that was still
-  working comes back told to carry on: Claude's private status file as the evidence, the
-  `{busy, shell}` allowlist, the two asymmetric capture points — one writing the row, one building
-  the whole verdict set in memory — the sweep that orders them, and the launch paths deliberately
+  SIGTERM flip and the shutdown mark that makes it the pod's last registry mutation, the boot
+  restore's pre-relaunch write of crash-path rows, the reaper's in-lock re-check, and its second
+  caller, the launch-survival watch.
+- [sessions/restore-nudge.md](sessions/restore-nudge.md) — the two prompts a resumed session can
+  come back with: Claude's private status file as the was-working evidence, the `{busy, shell}`
+  allowlist, the capture points and the crash-path persist that precedes the first relaunch, the
+  session's own queued nudge and why it outranks the evidence, and the launch paths deliberately
   left un-nudged (D200).
 - [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the
   queue-less status machine, the replayable on-disk log with its offset stream, the idle reaper,
@@ -165,9 +168,6 @@ the root [`docs/`](../../docs/index.md).
 
 ## Capabilities (`capabilities/`)
 
-- [capabilities/claude-code.md](capabilities/claude-code.md) — the read-only status derivation of the
-  boot session alone, a `Status()`-only interface surfaced on `/status` beside the whole session set
-  it is not.
 - [capabilities/code-tunnel.md](capabilities/code-tunnel.md) — the `code tunnel` state machine, the
   enablement-vs-autostart split and why the deployment opts into a tunnel at all (D219), the
   deep-link URL, shared auth and server retention.

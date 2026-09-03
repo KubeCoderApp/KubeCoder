@@ -344,6 +344,12 @@ same line:
 | --- | --- | --- |
 | Survives a restart | **Yes.** The environment keeps a durable record of them and relaunches every one on the way back up, resuming where it left off. If a session cannot be resumed, its slot is kept and a fresh session takes its place under the same name. | **No.** They live in the worker's memory, and the restart takes them — the session, and its log with it. |
 
+A **Reset** is harsher than a restart: it wipes the durable record too, so the environment comes back
+with no sessions at all. See [the lifecycle page](lifecycle.md#reset).
+
+**An environment with no sessions starts with none.** A brand-new environment, and one whose
+sessions you have all ended, come up empty and wait for you to open the first one.
+
 ### A session interrupted mid-task is told to carry on
 
 A restart that lands while Claude is **working** cuts the turn off mid-flight. So an interactive
@@ -361,7 +367,7 @@ model told only "you were interrupted" tends to do instead.
 
 **Only sessions that were genuinely mid-work get it.** That means the model was in the middle of a
 turn, or its turn had finished with a background command it was still tracking — a command that dies
-with the pod, so its result never arrives. Three cases deliberately get nothing:
+with the pod, so its result never arrives. Three cases deliberately get no such message:
 
 - a session **sitting idle** at the prompt, which lost nothing to the restart;
 - a session that had finished its turn and was **waiting on you** — a question or a permission
@@ -373,6 +379,37 @@ with the pod, so its result never arrives. Three cases deliberately get nothing:
 the session un-nudged rather than nudged wrongly. And nothing is remembered about the message
 afterwards: it is worked out afresh at every shutdown and every boot, so a session interrupted twice
 is told twice.
+
+### A session can ask to be nudged before a restart it expects
+
+The other way a session comes back with a first turn is that it **asked for one**. An agent that is
+about to do something it expects will bring the environment down calls the in-pod
+[`queue_resume_nudge` tool](../using/automation.md#the-tools-an-agent-inside-an-environment-already-has)
+first. The request goes into the environment's durable session record before the tool answers, so it
+is already on disk when the restart lands.
+
+That session comes back resumed, with a shorter message than the interrupted one:
+
+> Automated platform notice: the environment restart you queued a resume nudge for has happened.
+> Continue your original task from where the transcript leaves off.
+
+It says less on purpose: this restart is the one the session expected, so nothing tells it the
+restart was routine infrastructure or unrelated to its work.
+
+- **A queued request wins.** A session that queued one *and* was working when the restart landed
+  gets this message rather than the interrupted one above.
+- **It fires at the next restart, whichever one that is.** There is no expiry and no way to cancel
+  it, so a restart the session did not have in mind spends it just the same. Delivering it clears
+  the request, and the restart after that is an ordinary one again.
+- **Only the session that asked gets it.** An agent cannot queue a nudge for another session.
+- **A headless session cannot queue one.** The tool refuses it — and a headless session does not
+  come back from a restart anyway.
+- **A Reset takes it** along with the record it lives in, as it takes the sessions themselves.
+
+A session that **could not be resumed** gets no message either way: it comes back fresh in the same
+slot, with no conversation to carry on.
+
+### Picking a headless conversation back up
 
 What the restart takes from a headless session is the **session**, not the **conversation**. Claude
 keeps the conversation itself under a *session id*, on the shared home — so a new headless session
@@ -416,13 +453,6 @@ follow from that, and the second one is the reason to read the listing carefully
   the file, before you resume one.
 
 What the restart destroyed is the mapping from `claude-2` to its id — not the conversation behind it.
-
-A **Reset** is harsher than a restart: it wipes the durable record too, so the environment comes back
-with no sessions at all. See [the lifecycle page](lifecycle.md#reset).
-
-Whether an environment with no sessions **seeds one automatically** at startup is a deployment-wide
-setting, not something `.kubecoder/config.yaml` controls. Where it is off, a fresh environment starts
-with no sessions and waits for you to open one.
 
 ## What VS Code restores
 

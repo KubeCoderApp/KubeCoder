@@ -37,8 +37,6 @@ and nothing here re-spells it. What composition resolves rather than copies:
   in this file ([ssh-transport.md](../../../docs/platform/ssh-transport.md)). The host key is not
   here: it is a secret, and this ConfigMap is not the place for one — the controller pushes it over
   surface ③ ([ssh-host-identity.md](../state/ssh-host-identity.md)).
-- **`claudeCode.autoStart`** — profile-only, never per-manifest, and set explicitly so a profile's
-  `true` reaches the worker instead of riding the contract's suppressed default.
 - **`kubeDevWrite` / `kubePrdWrite`** — the *effective* grants, resolved once and reused for both
   these present-flags and the kubeconfig file projection, so the worker can never list a file the pod
   did not mount ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md), D085).

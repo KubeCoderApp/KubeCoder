@@ -177,7 +177,6 @@ The **environment profile** — the dev container's image and its CPU/memory lim
 deployment's [catalog](#names-that-come-from-the-catalog).
 
 - Default: the deployment's default profile.
-- The profile also decides whether Claude auto-starts.
 - **A name the catalog does not have refuses the file** — there is no fallback to the default
   profile. See [a name the catalog does not have](#a-name-the-catalog-does-not-have).
 - **Takes effect on the next restart.**

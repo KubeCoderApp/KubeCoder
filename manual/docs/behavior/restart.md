@@ -141,7 +141,9 @@ pod deletion, the same rebuild:
   are the environment's own home caches — [what survives, and what does not](persistence.md).
 - Your **interactive Claude sessions are restored** — the pod comes back and relaunches them, and a
   session that was working when the restart hit is
-  [told to carry on](sessions.md#a-session-interrupted-mid-task-is-told-to-carry-on).
+  [told to carry on](sessions.md#a-session-interrupted-mid-task-is-told-to-carry-on), as is one that
+  [asked to be nudged](sessions.md#a-session-can-ask-to-be-nudged-before-a-restart-it-expects)
+  ahead of it.
 - Your **headless sessions do not survive.** They live in the worker's memory, and the restart takes
   them, along with their logs.
 - Everything the pod builds at start — the setup hooks, package installs — **runs again**.

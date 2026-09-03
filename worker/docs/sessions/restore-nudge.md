@@ -1,8 +1,9 @@
 # The restore nudge
 
-A session that was still working when its pod went down comes back **told to carry on**: the boot
-restore hands the resumed `claude` a fixed prompt, which Claude submits as that session's next user
-turn (D200). A session that was idle is resumed bare.
+A resumed session can come back **told to carry on**: the boot restore hands the resumed `claude` a
+fixed prompt, which Claude submits as that session's next user turn (D200). Two things earn one —
+the session was still working when its pod went down, or the session **asked** for one ahead of a
+restart it expected to cause. Every other session is resumed bare.
 
 Every restore counts as environmental. The worker is never told *why* it booted — from inside the pod
 a deploy roll, an eviction and an operator `env stop` → `start` are one thing — so no boot reason is
@@ -32,22 +33,18 @@ is the single place in the worker that knows it exists, and only a boolean verdi
 
 ## The two capture points
 
-The verdict is taken at exactly two moments, and they are not symmetric: one **writes the registry
-row**, the other **reads the whole set into memory**. Either way it names the **evidence**, not the
-consequence — `restoreOne` weighs a second condition before it actually nudges — which is also what
-keeps it clear of the unrelated headless `ResultEvent.interrupted` on surface ③.
+The verdict is taken at exactly two moments. Either way it names the **evidence**, not the
+consequence — `restoreOne` weighs more than it before it actually nudges — which is also what keeps
+it clear of the unrelated headless `ResultEvent.interrupted` on surface ③.
 
 - **Inside the SIGTERM transaction**, alongside the running → `was-running` flip
-  ([status-machine.md](status-machine.md)). This is the authoritative capture, and the only thing
-  that ever writes the row's optional `wasWorking`
-  ([registry-and-tmux.md](registry-and-tmux.md)): `claude` is still alive in its tmux pane, so its
-  status file is present and current. Every row the flip covers gets a fresh verdict, so none is left
-  carrying a claim from an earlier pod lifetime.
+  ([status-machine.md](status-machine.md)). This is the authoritative capture: `claude` is still
+  alive in its tmux pane, so its status file is present and current. Every row the flip covers gets
+  a fresh verdict, so none is left carrying a claim from an earlier pod lifetime.
 - **At boot, `captureRestoreNudges` builds a verdict for EVERY row**, keyed by name and held in
   memory. A row still persisted `running` is exactly the crash path (SIGKILL, OOM, node loss) where
   no flip ran, so its verdict is inferred here from the status file; a `was-running` row already
-  holds the flip's verdict, which is read back off the row rather than re-inferred. The boot capture
-  writes nothing.
+  holds the flip's verdict, which is read back off the row rather than re-inferred.
 
 The boot capture takes **one snapshot of the whole status directory, before the first session is
 relaunched**: every `claude` start sweeps that directory, so restoring the first row would destroy
@@ -58,41 +55,87 @@ pod's leftover file before this pod ever reads it.
 The verdicts travel **by name** rather than stamped onto a snapshot the restore threads through,
 because the restore re-reads the registry fresh under its own lock for every row
 ([registry-and-tmux.md](registry-and-tmux.md)) — a stamped snapshot is exactly the stale write that
-re-read exists to avoid. The cost is that a crash *mid-restore* leaves the un-restored crash-path
-rows' inferred verdicts nowhere on disk: the next boot re-infers them from a status directory the
-relaunches have already swept, so those rows come back bare. The evidence is boot evidence, and that
-is the price of not writing it down.
+re-read exists to avoid.
 
-## Consuming it — the restore, and nowhere else
+## The crash-path verdicts are persisted before the first relaunch
 
-`Manager.restoreOne` computes the nudge from the verdict it was handed for that name and clears the
-row's own field in the same two lines, above the skip-if-alive branch, so the clear is owed on
+`persistCapture` puts the crash-path half of that in-memory capture straight back on disk, under the
+restore's opening acquisition and still ahead of any launch: every row a crash left `running` is
+persisted `was-running` carrying the verdict just inferred for it, which is what a `was-running` row
+means on any other path too. It moves `status` and `wasWorking` only — a queued nudge is left
+standing — and writes nothing at all when no row is on the crash path.
+
+Two things rest on it:
+
+- **A SIGTERM that cuts the restore short** leaves every row the loop never reached holding the
+  verdict this boot established, rather than the `running`-with-no-evidence shape the crashed pod
+  left behind.
+- **The flip only ever re-infers rows this boot actually relaunched**, whose `claude` is alive and
+  whose status file is therefore current. The flip covers `running` rows alone, so with the
+  crash-path rows already `was-running` it can no longer re-verdict one over a status directory the
+  boot's own first relaunch has swept — which would resolve to not-working and overwrite a correct
+  verdict with a false one the next boot would read back as "do not nudge".
+
+## A session can queue a nudge for itself
+
+**A session can ask to be nudged at the next boot, for itself alone (D252).** A row carries an
+optional `nudgeQueued` flag, written by the in-pod `queue_resume_nudge` MCP tool
+([../api/mcp-server.md](../api/mcp-server.md)) and by nothing else. An agent calls it ahead of an
+action it expects to restart its own environment, so the restart it caused is not read back as an
+accident. Absent means no nudge is queued.
+
+There is **no expiry and no cancel**. The flag stands until a restore consumes it and fires at
+whichever restart comes next — the one the agent expected, or another that got there first. The
+SIGTERM flip deliberately leaves it alone ([status-machine.md](status-machine.md)), so it survives a
+graceful shutdown as well as a crash.
+
+## Choosing the prompt — the restore, and nowhere else
+
+`chooseNudge` selects per row, from the row itself plus the verdict captured for its name. A row
+with **no session id** is out before anything else — it has no transcript to carry on from.
+Otherwise the row's **queued flag** decides if it is set, then the **was-working** verdict; a row
+with neither is resumed bare.
+
+The queued flag **outranks** the evidence deliberately: a session that asked to be woken after its
+own rollout has the better account of why the pod went down, and the interrupted wording denies that
+account outright.
+
+`Manager.restoreOne` makes the selection and clears **both** the row's `wasWorking` and its
+`nudgeQueued` in the same two lines, above the skip-if-alive branch, so the clear is owed on
 **every** restore path — including the one that launches nothing because the session is already
-alive, and whatever the verdict was. Nothing records that a nudge was
-delivered and nothing judges whether a session has resumed yet: the evidence is recomputed at the
-next shutdown or boot, so a session interrupted twice is nudged twice.
+alive, and whatever was selected. Nothing records that a nudge was delivered and nothing judges
+whether a session has resumed yet: the evidence is recomputed at the next shutdown or boot, so a
+session interrupted twice is nudged twice, while a queued request fires once and is gone.
 
-The manager decides **whether**; `internal/setup` owns **what**. The launcher seam carries a bool
-rather than a prompt, so no second call site can invent a wording, and `BuildClaudeCommand` honours
-it on a `--resume` alone ([../setup/claude-launch.md](../setup/claude-launch.md)) — which makes
-"never on a fresh launch" structural rather than a call-site convention. Three paths are therefore
-un-nudged by construction:
+The manager decides **whether**; `internal/setup` owns **what**. The launcher seam carries the
+selection rather than a prompt, so no second call site can invent a wording, and `BuildClaudeCommand`
+honours it on a `--resume` alone ([../setup/claude-launch.md](../setup/claude-launch.md)) — which
+makes "never on a fresh launch" structural rather than a call-site convention. Two paths are
+therefore un-nudged by construction:
 
 - **a fresh create**, which opens a conversation there is nothing to carry on;
 - **the resume→fresh fallback** (D049), where a `--resume` that did not survive relaunches fresh
   keeping the slot: that session has no transcript to continue.
 
-Headless sessions never see it either — they are not in the tmux registry and are not restored at
-boot ([headless-engine.md](headless-engine.md)).
+Headless sessions never see either wording — they are not in the tmux registry and are not restored
+at boot ([headless-engine.md](headless-engine.md)).
 
-Like `was-running`, the evidence is an internal restore signal: it is never projected onto a session
-view, a status snapshot, a `kc` rendering or any northbound field.
+Like the persisted `was-running` status, both fields are internal restore signals: neither is
+projected onto a session view, a status snapshot, a `kc` rendering or any northbound field.
 
-## The wording is fixed
+## The wordings are fixed
 
-The text ships character for character as `restoreNudge` in `internal/setup/claude.go`, and it is
-built against constraints that are not obvious from reading it. A model told only that it was
-interrupted **adopts the interruption as its new task**, so the text supplies both a reason the
-restart needs no looking into and an explicit order not to investigate it, and anchors the model to
-its own transcript rather than to the message. Failure vocabulary (crash, killed, error) invites
-diagnosis, and a conditional opener implies verification work. Do not reword it.
+Both ship character for character from `internal/setup/claude.go`, and both are built against
+constraints that are not obvious from reading them. Do not reword either.
+
+**`restoreNudge`**, the interrupted case. A model told only that it was interrupted **adopts the
+interruption as its new task**, so the text supplies both a reason the restart needs no looking into
+and an explicit order not to investigate it, and anchors the model to its own transcript rather than
+to the message. Failure vocabulary (crash, killed, error) invites diagnosis, and a conditional opener
+implies verification work.
+
+**`queuedNudge`**, the queued case, and deliberately the shorter of the two. This restart is the one
+the session asked to be woken after, so the text must **not** say the restart was not caused by the
+session's work, nor that the cause is already known and handled — both are false of a restart the
+agent brought about itself. It says the queued restart has happened and points at the transcript,
+and nothing more.

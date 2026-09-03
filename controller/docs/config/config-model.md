@@ -61,13 +61,11 @@ chart-delivered, and flagged in the chart itself as a coupled config+chart pair,
 
 `profiles: dict[str, ProfileConfig]` is the deployment's set of env shapes, one named by
 `defaultProfile`, and `GET /profiles` serves each one's name and dev-container memory limit. A
-profile carries `mainContainer`, the setup-wide `env` list (D167,
-[pod-env.md](../kubernetes/pod-env.md)) and `claudeCode.autoStart` (default false — an env starts no
-default `claude` session unless the deployment opts in; never a per-manifest override).
-`ControllerConfig.profile(name)` resolves a name against the set, falling back to the default for
-`None` and raising `KeyError` for an unknown explicit name — a case composition never reaches, since
-an unknown manifest `profile` is blanked ahead of compose and recorded as a warning
-([manifest-guards.md](../lifecycle/manifest-guards.md)).
+profile carries two keys — `mainContainer` and the setup-wide `env` list (D167,
+[pod-env.md](../kubernetes/pod-env.md)). `ControllerConfig.profile(name)` resolves a name against
+the set, falling back to the default for `None` and raising `KeyError` for an unknown explicit
+name — a case composition never reaches, since an unknown manifest `profile` is blanked ahead of
+compose and recorded as a warning ([manifest-guards.md](../lifecycle/manifest-guards.md)).
 
 **`mainContainer` is raw Kubernetes YAML** (D030) — a `dict[str, Any]` the composer copies and fills
 in ([pod-composition.md](../kubernetes/pod-composition.md)), so there is one authoring format for
@@ -88,8 +86,10 @@ it. Two things follow:
 
 - **A composition gate is deployment-wide, never per-profile.** The tunnel block is composed where
   `controllerConfig.codeTunnel.enabled` says so and the sshd block where `controllerConfig.sshd`
-  does (both below) — every env pod or none; `claudeCode.autoStart` is a profile default and is
-  gated nowhere. Both blocks stay *optional* on `WorkerEnvConfig`
+  does (both below) — every env pod or none. A profile's own keys shape the pod that gets
+  composed — its dev container, and the env vars merged onto it — never which capability blocks go
+  into it, so no profile key is read to answer whether a capability exists. Both blocks stay
+  *optional* on `WorkerEnvConfig`
   ([env-configmap.md](../kubernetes/env-configmap.md)): absence is the wire signal, and the worker's
   `409 capability-unavailable` is the right answer to an env config carrying no such block.
 - **The env `capabilities` object is live state and deployment switches, not a profile listing** —

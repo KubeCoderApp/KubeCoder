@@ -48,8 +48,8 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
 
 ## Conventions
 
-- **Capability shape.** A capability is a runtime interface (`ClaudeCode`, `CodeTunnel`, `Sshd`,
-  `Sessions`) fronted by a thin route; each capability's routes first call their own enablement
+- **Capability shape.** A capability is a runtime interface (`CodeTunnel`, `Sshd`, `Sessions`)
+  fronted by a thin route; each capability's routes first call their own enablement
   check — `requireTunnelEnabled`, `requireSshdEnabled` — which 409s `capability-unavailable` when
   the env config carries no such block.
 - **Idempotent mutations.** `DELETE /sessions/{name}` returns 204 even for an unknown/already-stopped
@@ -98,9 +98,7 @@ round trip per poke ([notifications.md](notifications.md)).
 
 Nothing is stored: the set is derived per pull, each half snapshotted under its own producer's lock
 and the title / last-activity enrichment run off both (WK-08,
-[../sessions/session-title.md](../sessions/session-title.md)). It is **distinct from
-`claudeCode.sessionState`**, which stays the boot `claude` session's own liveness and says nothing
-about the rest ([../capabilities/claude-code.md](../capabilities/claude-code.md)).
+[../sessions/session-title.md](../sessions/session-title.md)).
 
 ## The headless session drive
 

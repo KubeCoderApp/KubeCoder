@@ -79,12 +79,20 @@ Two things are shared pod-wide and deliberately so, and they are what make the w
   bind rule rather than to the trust rule: it binds the pod IP and the env Service publishes it on
   port 22, so it is reachable off-pod — and it is the one in-pod listener that authenticates its
   caller ([ssh-transport.md](ssh-transport.md)). Neither surface hands back a projected secret — the session routes
-  return session and cwd data, the MCP tools only forward a notification onto the hub — but a co-pod
+  return session and cwd data, the MCP tools answer with fixed status strings — but a co-pod
   caller can drive session lifecycle, claim tmux clients as VS Code viewers (which decides whether
   the phantom-attach reaper may detach them), forge a turn-boundary poke that costs the controller a
-  `/status` pull, and forge notification forwards
+  `/status` pull, forge notification forwards, and queue a resume nudge onto a session's registry row
   ([localhost-subpath.md](../../worker/docs/api/localhost-subpath.md),
   [mcp-server.md](../../worker/docs/api/mcp-server.md)).
+
+  The nudge is the only MCP call that **writes**, so its bound is what the argument rests on. The
+  tool names no session: it reads its caller's identity off a header on the tool-call request, which
+  over an unauthenticated bind is an assertion rather than a credential, so a co-pod caller chooses
+  which session the write lands on. What that pick buys is one boolean on a row the registry already
+  tracks — an unknown name is refused rather than appended, the wording a nudge ships is a
+  worker-side constant no call supplies, and the next boot restore consumes it on a row it would have
+  resumed regardless. The reach is which prompt a session wakes on, not whether it runs.
 - **One PID namespace** (`shareProcessNamespace`, D117), kept because tool-container parity rests on
   it. Every container can see, signal and read `/proc/<pid>/environ` of every other container's
   processes.

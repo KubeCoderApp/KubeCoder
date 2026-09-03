@@ -17,7 +17,7 @@ worker shuts down ([../startup-and-lifecycle.md](../startup-and-lifecycle.md)).
 The in-pod Claude is the MCP client and cannot tune an SSE transport, so Streamable HTTP is the
 workable in-pod transport. The server is registered into `~/.claude.json` automatically at setup (see
 [../setup/claude-launch.md](../setup/claude-launch.md)) so a freshly launched Claude discovers it with
-no operator action, and the registration URL is byte-identical per pod, keeping the merge idempotent
+no operator action, and the registration is byte-identical per pod, keeping the merge idempotent
 on the shared home.
 
 That discovery is the `~/.claude.json` registration and nothing else, which is why
@@ -25,34 +25,59 @@ That discovery is the `~/.claude.json` registration and nothing else, which is w
 ignoring all other MCP configurations" (`claude --help`), and the registration is one of those
 others. So a headless session created with `strictMcpConfig`
 ([../sessions/headless-engine.md](../sessions/headless-engine.md)) and no `mcpConfig` entry naming
-this server runs with **no** `notification` tool at all. Nothing in the worker compensates: it
+this server runs with **none** of these tools at all. Nothing in the worker compensates: it
 serves the listener either way, and only the spawned `claude` decides whether to connect.
 
 A malformed or unhandled tool definition is a **startup** failure: the handler is built before any
 listener binds, so the process exits rather than serving a broken toolset.
 
-## The one tool
+## The two tools
 
 Names, descriptions and input schemas are served **verbatim** from the tool-definition artifact
 embedded in the generated contracts package ([../contracts.md](../contracts.md)) — no consumer
 re-lists them, and a definition with no matching handler fails startup. The served set is therefore
 whatever the contracts define, never a worker-side list.
 
-- **`notification`** — takes a required `message` string and forwards an agent notification.
-
-A call carries no per-request identity: the tool says nothing about which session made it, and the
-`~/.claude.json` registration is a URL and a transport type with no headers
-([../setup/claude-launch.md](../setup/claude-launch.md)).
+- **`notification`** — takes a required `message` string and forwards an agent notification onto the
+  notification hub ([notifications.md](notifications.md)) for the controller to act on. It performs
+  **no local action and decides nothing** — the forward is all it does, and the controller is what
+  acts on it, which is what keeps the worker a pure server (D002).
+- **`queue_resume_nudge`** — takes **no argument** and queues a resume nudge for the **calling**
+  session, ahead of a restart that session expects to cause
+  ([../sessions/restore-nudge.md](../sessions/restore-nudge.md)). Unlike `notification` it **acts in
+  the pod** and forwards nothing: it sets the flag on the caller's own registry row, and the manager
+  persists that row before the call returns — the caller is about to trigger the restart it is
+  asking to be woken after, so a request still only in memory would be worth nothing.
 
 The SDK's low-level registration path performs **no argument validation against the served schema**,
 which is why the `notification` handler validates by hand: an empty or missing message is a tool error
-and forwards nothing.
+and forwards nothing. `queue_resume_nudge`'s served schema is an empty object and its handler reads
+no arguments at all, so it has nothing to validate.
 
-A tool call performs **no local action and decides nothing** — it forwards onto the notification hub
-([notifications.md](notifications.md)) for the controller to act on, keeping the worker a pure server
-(D002).
+## Which session is calling
 
-## Honest delivery
+**A tool call carries its caller's identity in one HTTP header, `X-Kubecoder-Session-Name` (D251),
+and a call whose caller cannot be resolved is refused rather than defaulted to a session.** The
+`~/.claude.json` registration writes it with the value `${KUBECODER_SESSION_NAME:-}` — a shell
+expansion Claude resolves from its own environment, into which the launch command exports that
+variable for every tmux session ([../setup/claude-launch.md](../setup/claude-launch.md)).
+`mcp.HeaderSessionName` is the single constant the registration writes the key from and the handlers
+read it back under, so the two cannot drift apart and a rename cannot silently turn every identified
+call into a refusal.
+
+`callingSessionName` reads the header **per request** — the one on the tool call it is serving,
+never one captured when the MCP session opened — and answers `""`, meaning *no identifiable
+session*, when it is absent, empty, whitespace-only, or still carrying the unexpanded `${` literal.
+A headless session and a `claude` started by hand in a plain pod shell both reach that answer by
+design: neither has the variable set, and neither is a session the boot restore resumes.
+
+`notification` does not depend on the header. `queue_resume_nudge` does, and refuses both ways it
+can come up empty — no identifiable caller, and a caller whose name is not a tracked tmux session —
+each as a tool-level error over an untouched registry. An untracked name is refused rather than
+turned into a fresh row: the only sessions the boot restore resumes are rows the registry already
+holds, so a row invented here would be a session nothing ever launched.
+
+## `notification` is honest about delivery
 
 The tool **result is honest about delivery**. After validating its arguments, the handler forwards
 best-effort onto the hub and answers from **the fan-out's own count**: `Forward` reports how many
@@ -69,8 +94,8 @@ Answering from the count is also what keeps the report **atomic** with the forwa
 separate subscriber read to go stale in between, so a subscriber that leaves mid-call cannot produce
 a false success either.
 
-The tool schema is unchanged: only the undelivered path's result text and error flag differ. Results
-are tool-level errors, never protocol errors.
+A refusal is a **tool-level** error, never a protocol error, so Claude reads it as the tool's own
+rejection.
 
 The open-session channel answers a **different question, differently**: it reads deliverability in a
 separate, non-atomic read *before* forwarding, and counts only the subscribers that would accept the

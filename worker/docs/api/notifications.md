@@ -78,20 +78,18 @@ shared closure held on the runtime (`Runtime.StatusSignal`) and both values are 
 `$KUBECODER_SESSION_NAME`, so they no-op there and the engine's own in-process signal stays that
 kind's only path — no double poke.
 
-That list is not the full set of `/status` contributors. The claude-code block's session state is a
-live tmux liveness probe with no state-writer to fire from; its freshness comes instead from the
-reaper, which samples tracked tmux sessions every few seconds and persists a death through the
-registry writer above. **That block's** freshness is therefore sampled, not instantaneous: a
-`/status` read is live, but the poke that follows a tmux death waits for the reaper's next tick, so
-~3s — roughly one tick — is the system-level freshness floor for it. The session **set** on `/status`
-is not sampled that way: a create, an end and a turn boundary each poke directly, so only a tmux death
-the worker did not drive waits for a tick.
+**One change has no producer to fire from**: a tmux session dying on its own, which no writer in
+this process drove. The reaper covers it — it samples tracked tmux sessions every few seconds and
+persists the death through the registry writer above
+([../sessions/status-machine.md](../sessions/status-machine.md)) — so that one poke is **sampled**
+rather than instantaneous, with ~3s, roughly one tick, as its freshness floor. The `/status` read
+itself is live either way: the session set derives each state from tmux liveness as it answers.
 
-**No transition allowlist.** Firing from a writer unconditionally means the registry's boot-restore
-and its SIGTERM running→was-running flip fire too. Both are harmless: boot-restore runs before any
-controller subscriber connects, so the best-effort hub drops it, and the SIGTERM flip changes only
-the registry's internal status field, which `/status` does not surface, so the controller's
-change-gate suppresses the no-op re-render.
+**No transition allowlist.** Firing from a writer unconditionally means the registry's boot-restore,
+its SIGTERM running→was-running flip and a queued-nudge write fire too. All are harmless:
+boot-restore runs before any controller subscriber connects, so the best-effort hub drops it, and
+the other two move only worker-internal registry fields `/status` does not surface, so the
+controller's change-gate suppresses the no-op re-render.
 
 Both session kinds reach the controller on the same terms: `/status` carries the whole cross-kind set
 ([surface-3.md](surface-3.md)), and every change to it — either kind's create, end or reap, and either

@@ -22,14 +22,14 @@ declaratively, so the worker never clones (D045), and the **serve path originate
    the step above, and for the same reason: per-pod state, every env pod, non-fatal, not a gating
    step.
 4. The session `ReportHolder` and the cross-kind `NameAuthority` are created **once** and threaded into
-   every consumer that needs them — the holder into both the session manager and the claude-code
-   capability, the authority into the manager, the headless engine and the drive coordinator. One
-   instance each is what makes them authoritative.
+   every consumer that needs them — the holder into the session manager, the authority into the
+   manager, the headless engine and the drive coordinator. One instance each is what makes them
+   authoritative.
 5. `headless.SweepLogs()` clears orphaned headless logs, best-effort, before the engine exists — a
    failed sweep warns and never gates startup.
-6. The session manager, the headless engine, the claude-code and code-tunnel capabilities, the
-   launch-cwd discoverer and the project service are constructed and tied together by `runtime.New`,
-   with the drive coordinator, the project service and the sshd capability injected after.
+6. The session manager, the headless engine, the code-tunnel capability and the launch-cwd
+   discoverer are constructed and tied together by `runtime.New`, with the drive coordinator, the
+   project service and the sshd capability injected after.
 7. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
    ([api/notifications.md](api/notifications.md)).
 8. One shared payload-less `status-changed` closure is built and injected into the five `/status`

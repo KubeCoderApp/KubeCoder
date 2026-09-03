@@ -34,9 +34,7 @@ helper, so the two derivations can never disagree about where a transcript lives
 ## One derivation, every surface
 
 The field cannot mean one thing on the bot's list and another in `kc session status`: the surface-③
-list, the localhost list and the status snapshot all enrich through the manager, and
-`/status.claudeCode` — which reads the registry directly, with no manager at all — calls the same
-shared function ([../capabilities/claude-code.md](../capabilities/claude-code.md)). The session set on
+list, the localhost list and the status snapshot all enrich through the manager. The session set on
 `/status` is the surface-③ list's own merge under another front door
 ([../api/surface-3.md](../api/surface-3.md#get-status-carries-the-session-set)), so it inherits the
 derivation rather than adding one.
@@ -57,6 +55,5 @@ pays it too, through `List`, and that is the surface whose cadence matters: the 
 ([../api/notifications.md](../api/notifications.md)) — so the per-turn cost is one bounded tail read
 per session, per turn. The warm path is one `os.Stat`, and a poke fires precisely when the memo would
 miss. The two reads
-stay separate because the two seams are injected and consumed independently — `/status.claudeCode`
-calls this derivation with no manager at all — and their read models differ: this one is an uncached
-bounded tail scan, the title a memoized whole-file read.
+stay separate because the two seams are injected and consumed independently, and their read models
+differ: this one is an uncached bounded tail scan, the title a memoized whole-file read.

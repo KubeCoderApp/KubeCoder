@@ -10,7 +10,7 @@ decides what belongs on the wire at all. The base classes themselves are
 - Collections default through `Field(default_factory=list)` / `default_factory=dict`, never a
   mutable literal — `Environment.services`, `Manifest.secrets`.
 - A nested model that should always exist defaults through `default_factory=<Model>` —
-  `WorkerEnvConfig.claude_code`, `Manifest.capabilities`, `Manifest.preamble`.
+  `WorkerEnvConfig.preamble`, `Manifest.capabilities`, `Manifest.preamble`.
 - A nested model is `X | None = None` only when its absence *means* something: `Environment.pod` is
   null while the env is stopped or deleting; a `WorkerEnvConfig` with no `code_tunnel` means an env
   with no tunnel at all, which the worker answers `409 capability-unavailable` — the shape every env
@@ -29,9 +29,14 @@ decides what belongs on the wire at all. The base classes themselves are
   state the admission gate refuses everything on (D140), so a consumer reading it as "no cap" would
   render the opposite of what it says. Its neighbour `running_environments` is left **required** —
   the count is always knowable, and a defaulted zero would read as an idle node.
-- `bool | None` is a deliberate **tri-state**, used where the third state is load-bearing. The
-  manifest's per-cluster write grants (`kube_dev_write` / `kube_prd_write`, D085) use it so an unset
-  key resolves to the controller's global default instead of to `False`.
+- `bool | None` is used two ways, and which one a field means is stated inline at it. As a
+  **tri-state** the third state is load-bearing: the manifest's per-cluster write grants
+  (`kube_dev_write` / `kube_prd_write`, D085) use it so an unset key resolves to the controller's
+  global default instead of to `False`. On the worker's persisted registry it is the opposite — the
+  absent state deliberately collapses onto `False`, so that a row missing the key degrades to the
+  safe answer. `SessionEntry.was_working` and `SessionEntry.nudge_queued` both read as "no" when
+  absent, so a row written before the field existed, or one whose evidence could not be
+  established, ends in *no* restore nudge rather than a false one.
 
 A field is left **required** when a default would let a wrong value pass quietly.
 `Capabilities.samba.enabled` (D170) has no default anywhere on its path for exactly that reason: a
