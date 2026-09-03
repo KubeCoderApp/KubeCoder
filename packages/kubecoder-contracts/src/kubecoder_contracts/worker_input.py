@@ -50,12 +50,6 @@ class WorkerSshd(CamelModel):
     authorized_keys: list[str]
 
 
-class WorkerClaudeCode(CamelModel):
-    # Defaults to suppressed: the env does NOT auto-seed the default `claude` session
-    # unless a profile sets this true (deployment-wide, no manifest override).
-    auto_start: bool = False
-
-
 class WorkerPreamble(CamelModel):
     # Env-level free-text guidance the controller projects from `manifest.preamble.instructions`
     # (D147); the worker surfaces it through `kc env describe`, NOT through the rendered CLAUDE.md
@@ -91,9 +85,6 @@ class WorkerEnvConfig(CamelModel):
     # on both sshd routes and reports `state: disabled` on /status. Same reasoning as
     # `code_tunnel`'s optionality; the controller omits the block whenever `sshd` is disabled.
     sshd: WorkerSshd | None = None
-    # Always present (Claude is never an absent capability) — the block always carries a
-    # defined `autoStart`; defaults suppressed (no default `claude` session auto-seeded).
-    claude_code: WorkerClaudeCode = Field(default_factory=WorkerClaudeCode)
     preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
     # Per-service/per-tool instruction blocks the controller projects from the resolved catalog
     # (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a

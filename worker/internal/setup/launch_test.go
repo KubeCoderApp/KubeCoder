@@ -148,12 +148,9 @@ func TestLaunchClaudeStepDegradesOnMissingCwd(t *testing.T) {
 	workRoot := t.TempDir() // exists -> the fallback target
 	home := t.TempDir()     // exists
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot, Home: home})
-	// Env.Cwd is a subdir NOT created under the temp WorkRoot, so LaunchCwd() (= the empty-registry
-	// boot resolveCwd("")) points at a genuinely missing dir on the temp FS.
+	// Env.Cwd is a subdir NOT created under the temp WorkRoot, so LaunchCwd() (= resolveCwd("")
+	// for a row carrying no recorded cwd) points at a genuinely missing dir on the temp FS.
 	cfg.Env.Cwd = "no-such-project"
-	// Opt into the autoStart gate so the empty-registry branch seeds the default claude (and so this
-	// missing-cwd fallback path runs at all).
-	cfg.Env.ClaudeCode = &contracts.WorkerClaudeCode{AutoStart: true}
 	missing := filepath.Join(workRoot, "no-such-project")
 
 	buf := &bytes.Buffer{}
@@ -161,7 +158,11 @@ func TestLaunchClaudeStepDegradesOnMissingCwd(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	t.Cleanup(func() { slog.SetDefault(orig) })
 
-	internaltest.UseStateDir(t, t.TempDir()) // the registry resolves under the private state dir, not WorkRoot
+	// The registry resolves under the private state dir, not WorkRoot; its single row records no
+	// cwd, so the launch resolves to the missing LaunchCwd() and takes the fallback.
+	internaltest.SeedRegistry(t, t.TempDir(), contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", Status: contracts.SessionRegistryStatusWasRunning},
+	}})
 	run := &captureRunner{}
 	launcher := NewLauncher(cfg, run)
 	launcher.tmuxAlive = func(string) bool { return false } // not already alive

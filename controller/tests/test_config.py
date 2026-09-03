@@ -565,7 +565,7 @@ def _config_with_profile_env(env: object, *, profile: str = "claude-dev") -> dic
 def test_profile_env_parses_the_operator_authoring_shape(tmp_path: Path) -> None:
     # CT-01 (R1): the operator's verbatim chart shape parses off a profile, through the real
     # load_config, and lands on the snake_case field. `env` is a field OF THE PROFILE — a sibling
-    # of mainContainer, at the same indent as claudeCode — not a key inside mainContainer, whose
+    # of mainContainer — not a key inside mainContainer, whose
     # own env podcomposer._dev_container overwrites wholesale.
     data = _config_with_profile_env([{"name": "KEYCLOAK_REALM", "value": "homelab-dev"}])
     config = load_config(_write(tmp_path, data))
@@ -1163,6 +1163,15 @@ def test_profile_no_longer_carries_a_code_tunnel_block(tmp_path: Path) -> None:
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["profiles"]["claude-dev"]["codeTunnel"] = {"autoStart": True}
     with pytest.raises(ConfigError, match="codeTunnel"):
+        load_config(_write(tmp_path, data), {})
+
+
+def test_profile_no_longer_carries_a_claude_code_block(tmp_path: Path) -> None:
+    # The default-session seed left the product: `ProfileConfig` is extra=forbid, so a ConfigMap
+    # still declaring `profiles.<name>.claudeCode` refuses startup rather than parsing it away.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["profiles"]["claude-dev"]["claudeCode"] = {"autoStart": True}
+    with pytest.raises(ConfigError, match="claudeCode"):
         load_config(_write(tmp_path, data), {})
 
 

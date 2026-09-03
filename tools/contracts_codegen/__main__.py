@@ -91,7 +91,6 @@ from kubecoder_contracts import (
     StepStatus,
     TunnelState,
     TunnelStatus,
-    WorkerClaudeCode,
     WorkerCodeTunnel,
     WorkerEnvConfig,
     WorkerGithub,
@@ -277,7 +276,6 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         port=44522,
         authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
     ),
-    "WorkerClaudeCode": WorkerClaudeCode(auto_start=True),
     "WorkerPreamble": WorkerPreamble(instructions="repo is a monorepo; python 3.13"),
     "InstructionSection": InstructionSection(
         name="postgres",
@@ -293,7 +291,6 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             port=44522,
             authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
         ),
-        claude_code=WorkerClaudeCode(auto_start=True),
         preamble=WorkerPreamble(instructions="repo is a monorepo; python 3.13"),
         instruction_sections=[
             InstructionSection(
@@ -526,7 +523,6 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         port=44522,
         authorized_keys=["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 pieter@workstation"],
     ),
-    "WorkerClaudeCode": WorkerClaudeCode(),
     "WorkerPreamble": WorkerPreamble(),
     # Both fields required (no defaults) → the minimal build equals the required-only build.
     "InstructionSection": InstructionSection(

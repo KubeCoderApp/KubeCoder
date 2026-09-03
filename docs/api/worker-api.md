@@ -698,7 +698,6 @@ implementer's call; this fixes the *content*.
   "sshd": { "host": "pvginkel-designassistant-a3efb1.home",   // the env's DNS name — the authority the worker builds its ssh-remote deep link on
             "port": 44522,                                    // the IN-POD listener; the env Service maps 22 onto it
             "authorizedKeys": ["ssh-ed25519 AAAA… pieter@workstation"] },   // verbatim OpenSSH public-key lines from `controllerConfig.sshd`, the whole user-auth story (pubkey only, no PAM, no passwords). Deployment-wide, so identical on every env; a change takes effect on the next roll, like the rest of this file. Omit the whole object → capability disabled (→ 409 capability-unavailable on both sshd routes, `state: disabled` on /status).
-  "claudeCode": { "autoStart": false },     // ALWAYS present (Claude is never an absent capability). Deployment-wide, no per-manifest override; default false = an empty registry auto-seeds no default `claude` session.
   "preamble": { "instructions": "The web app serves on :5000." },   // env-level free text the worker surfaces through `kc env describe`, NOT the rendered CLAUDE.md — that template carries no instruction slot (D147). Static text — no templating. default "" (nothing surfaced)
   "instructionSections": [                  // per-service/per-tool instruction blocks (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a controller-chosen deterministic order. `kc env describe` renders `name` as a heading, `instructions` as the body. default [] (omitted when empty)
     { "name": "postgres", "instructions": "Postgres listens on :5432; connect with psql." }
@@ -835,9 +834,9 @@ republishes those images and does not rebuild the dev image.
   folds the report into the per-env runtime-state registry and, on a restart, restores **every**
   registry row — `claude --resume <id>` when the row carries a `sessionId`, a fresh session when it
   does not or the resume fails, never `--continue` ([D041](../../../KubeCoderSpecs/decisions.md#d041),
-  [D049](../../../KubeCoderSpecs/decisions.md#d049)). An **empty** registry seeds the default `claude` session only when
-  `claudeCode.autoStart`. The controller clones the repos; the worker does not
-  ([D045](../../../KubeCoderSpecs/decisions.md#d045)).
+  [D049](../../../KubeCoderSpecs/decisions.md#d049)). An **empty** registry restores nothing — the step
+  completes and the env reaches Ready with no sessions. The controller clones the repos; the worker
+  does not ([D045](../../../KubeCoderSpecs/decisions.md#d045)).
 - **No preStop sync hook, no archival** ([D061](../../../KubeCoderSpecs/decisions.md#d061)) — the shared ZFS home is
   durable, so there is nothing to archive. A graceful SIGTERM stop of Claude/tunnel is fine but not
   load-bearing.

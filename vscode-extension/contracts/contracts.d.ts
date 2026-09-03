@@ -465,10 +465,6 @@ export interface TunnelStatus {
   expiresAt?: string | null;
 }
 
-export interface WorkerClaudeCode {
-  autoStart?: boolean;
-}
-
 export interface WorkerCodeTunnel {
   autoStart?: boolean;
   tunnelName: string;
@@ -483,7 +479,6 @@ export interface WorkerEnvConfig {
   github: WorkerGithub;
   codeTunnel?: WorkerCodeTunnel | null;
   sshd?: WorkerSshd | null;
-  claudeCode?: WorkerClaudeCode;
   preamble?: WorkerPreamble;
   instructionSections?: InstructionSection[];
   packages?: string[];

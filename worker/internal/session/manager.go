@@ -497,9 +497,8 @@ func (m *Manager) record(name, cwd string) (contracts.SessionOpResult, string, e
 // --- restore-on-boot ---
 
 // RestoreAll restores every tracked session sequentially (staggered), forcing status running,
-// and is the body of the launch-claude setup step. An empty registry starts exactly one fresh
-// session named claude ONLY when claudeCode.autoStart is set; otherwise it seeds nothing and the
-// step still completes (the env stays Ready with no sessions). A session already alive in tmux is
+// and is the body of the launch-claude setup step. An empty registry seeds nothing and the step
+// still completes (the env stays Ready with no sessions). A session already alive in tmux is
 // left as-is; a dead/un-resumable id falls back to fresh KEEPING the slot. Only a genuinely
 // failing fresh launch raises (which fails setup -> /readyz not ready, the correct loud failure).
 //
@@ -553,28 +552,16 @@ func (m *Manager) restoreAll() error {
 
 // beginRestore opens the restore under ONE acquisition of m.mu: it captures every row's
 // restore-nudge verdict by name (which must happen before the first relaunch, see
-// captureRestoreNudges) and returns the names to restore in registry order. The EMPTY-registry
-// branch is done entirely here, under the lock it already holds, and returns no names: it either
-// seeds the single default session or seeds nothing at all. Caller must NOT hold the mutex.
+// captureRestoreNudges) and returns the names to restore in registry order. An empty registry
+// returns no names and launches nothing. Caller must NOT hold the mutex.
 func (m *Manager) beginRestore() ([]string, map[string]bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	state := m.read()
 	if len(state.Sessions) == 0 {
-		// Gate the empty-registry default seed on claudeCode.autoStart, mirroring the tunnel-gate
-		// idiom (steps.go) inline. nil ClaudeCode resolves to suppressed (the deployment-wide
-		// default is false).
-		if !(m.cfg.Env.ClaudeCode != nil && m.cfg.Env.ClaudeCode.AutoStart) {
-			slog.Info("empty registry; default-session autostart disabled, seeding nothing", "mode", "empty-registry")
-			return nil, nil, nil
-		}
-		slog.Info("restoring sessions", "count", 1, "mode", "empty-registry")
-		// Seed the boot session with the resolved DEFAULT absolute cwd (/work/<env.cwd>) so a
-		// default-seeded row records its absolute path and matches the TUI's absolute pwd in that
-		// directory (RE-03). A fresh seed has no transcript to carry on from, so no nudge.
-		_, err := m.restoreOne(&state, m.freshEntry(TmuxSession, m.resolveCwd("")), false)
-		return nil, nil, err
+		slog.Info("empty registry; restoring nothing", "mode", "empty-registry")
+		return nil, nil, nil
 	}
 
 	slog.Info("restoring sessions", "count", len(state.Sessions))

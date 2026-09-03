@@ -837,18 +837,6 @@
       "title": "TunnelStatus",
       "type": "object"
     },
-    "WorkerClaudeCode": {
-      "additionalProperties": false,
-      "properties": {
-        "autoStart": {
-          "default": false,
-          "title": "Autostart",
-          "type": "boolean"
-        }
-      },
-      "title": "WorkerClaudeCode",
-      "type": "object"
-    },
     "WorkerCodeTunnel": {
       "additionalProperties": false,
       "properties": {
@@ -872,9 +860,6 @@
       "additionalProperties": false,
       "description": "Content of the per-env ConfigMap the worker reads at startup.",
       "properties": {
-        "claudeCode": {
-          "$ref": "#/$defs/WorkerClaudeCode"
-        },
         "codeTunnel": {
           "$ref": "#/$defs/WorkerCodeTunnel"
         },

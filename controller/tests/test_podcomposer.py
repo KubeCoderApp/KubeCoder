@@ -170,32 +170,11 @@ def test_env_config_map_tunnel_auto_start_comes_from_the_deployment_block() -> N
     assert env["codeTunnel"]["tunnelName"] == "kubecoder-abc123"
 
 
-def test_env_config_map_claude_auto_start_from_profile() -> None:
-    # A profile that opts claudeCode.autoStart on threads `true` through to the worker env
-    # (profile-only; there is no manifest override for it).
-    config_dict = copy.deepcopy(SAMPLE_CONFIG)
-    config_dict["profiles"]["claude-dev"]["claudeCode"] = {"autoStart": True}
-    config = ControllerConfig.model_validate(config_dict)
-    manifest = Manifest.model_validate(SAMPLE_MANIFEST)
-    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
-    composed = composer.compose(
-        ENV_ID,
-        "pvginkel/DesignAssistant",
-        manifest,
-        "tok",
-        f"{ENV_ID}.self-tok",
-        None,
-        catalog_names=composer.catalog_names(),
-    )
-    env = json.loads(composed.config_map["data"]["env.json"])
-    assert env["claudeCode"]["autoStart"] is True
-
-
-def test_env_config_map_claude_auto_start_default_false() -> None:
-    # The stock profile carries no claudeCode block, so suppression (false) must reach the
-    # worker — assert it explicitly rather than letting the default ride.
+def test_env_config_map_carries_no_claude_code_block() -> None:
+    # The default-session seed left the product: the composer emits no `claudeCode` key at all,
+    # so nothing in env.json can ask an environment to auto-seed a `claude` session.
     env = json.loads(_compose().config_map["data"]["env.json"])
-    assert env["claudeCode"]["autoStart"] is False
+    assert "claudeCode" not in env
 
 
 def test_env_config_map_repo_dirs_primary_only() -> None:

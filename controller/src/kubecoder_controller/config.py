@@ -123,12 +123,6 @@ class WhitelistNamespace(ConfigModel):
     kind: NamespaceKind  # selects /users/<u>/repos vs /orgs/<o>/repos (D047)
 
 
-class ClaudeCodeProfile(ConfigModel):
-    # Suppressed by default: an env does not auto-start a default `claude` session unless a
-    # profile opts in (deployment-wide; never a per-manifest override).
-    auto_start: bool = False
-
-
 class ProfileConfig(ConfigModel):
     # Raw k8s container spec for the dev container (D030); the controller fills in
     # volumeMounts/env when it composes the pod. Memory limit is validated at startup.
@@ -144,7 +138,6 @@ class ProfileConfig(ConfigModel):
     # validates nothing beyond the pair's shape, exactly as ``ManifestEnv`` does at the other
     # level (its rules live on the parent ``Manifest``).
     env: list[ManifestEnv] = Field(default_factory=list)
-    claude_code: ClaudeCodeProfile = Field(default_factory=ClaudeCodeProfile)
 
 
 class ServicePort(ConfigModel):

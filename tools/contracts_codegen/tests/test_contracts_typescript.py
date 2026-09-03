@@ -80,7 +80,6 @@ EXPECTED_TS_DEFS = {
     "Storage",
     "TunnelState",
     "TunnelStatus",
-    "WorkerClaudeCode",
     "WorkerCodeTunnel",
     "WorkerEnvConfig",
     "WorkerGithub",
