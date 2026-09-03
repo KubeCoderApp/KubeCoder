@@ -104,11 +104,11 @@ CONTROL_TOKEN_BYTES = 32
 SELF_ACTION_TOKEN_BYTES = 32
 
 # The title both ``ManifestInvalid`` catches below carry. It asserts nothing about WHOSE fault the
-# refusal is, because it cannot: ``podcomposer.validate_catalog_names`` joins five checks into one
-# message (D208), and the fifth — a catalog key a selected service's own catalog ENTRY declares — is
-# a miss in the catalog rather than in the operator's file. The ``detail`` is the refusal itself,
-# which names what is wrong. The sibling ``.kubecoder/config.yaml is missing`` title stays as it is:
-# an absent file is a fact about that file.
+# refusal is, because it cannot: ``podcomposer.validate_catalog_names`` joins several checks into
+# one message (D208), and one of them — a catalog key a selected service's own catalog ENTRY
+# declares — is a miss in the catalog rather than in the operator's file. The ``detail`` is the
+# refusal itself, which names what is wrong. The sibling ``.kubecoder/config.yaml is missing`` title
+# stays as it is: an absent file is a fact about that file.
 _CONFIG_REFUSED_TITLE = "the environment's configuration was refused"
 
 # The two bring-up chown-failure warnings (slice 110 T3). A stored ``warning``, never an error: the
@@ -593,12 +593,12 @@ class EnvironmentService:
                 # The catalog resolution runs FIRST inside it, ahead of the manifest read and of
                 # ensure_env, so the key set is resolved before anything is provisioned from it.
                 # It is NOT a manifest check: it raises CatalogUnavailable — not ManifestInvalid —
-                # when the catalog Secret cannot be read at all or omits one of the controller's own
-                # enumerated keys, because the operator's manifest is fine and must not be titled as
-                # though it were at fault. The manifest's OWN catalog-backed names are a separate
-                # question, decided by validate_catalog_names below. The key set is this attempt's
-                # ONLY resolution: it decides the service subfolders below AND is handed to
-                # compose(), which does not read the catalog itself — a second read could answer
+                # when the catalog Secret cannot be read at all or omits a key this deployment
+                # declares for itself, because the operator's manifest is fine and must not be
+                # titled as though it were at fault. The manifest's OWN catalog-backed names are a
+                # separate question, decided by validate_catalog_names below. The key set is this
+                # attempt's ONLY resolution: it decides the service subfolders below AND is handed
+                # to compose(), which does not read the catalog itself — a second read could answer
                 # differently across the slow region between them (ESO rewrites the Secret
                 # asynchronously) and leave a composed sidecar whose data directory was never
                 # provisioned.

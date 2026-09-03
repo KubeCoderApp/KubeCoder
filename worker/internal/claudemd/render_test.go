@@ -119,7 +119,7 @@ func TestToolingSection(t *testing.T) {
 // The goldens cannot say this: `-update` would silently bless a return.
 //
 // This is also the sole guard on the tunnel prose once the golden matrix drops the autostart axis
-// (both goldens then carry CodeTunnelAutoStart's false zero value, so a block restored behind
+// (every golden then carries CodeTunnelAutoStart's false zero value, so a block restored behind
 // `{{ if .CodeTunnelAutoStart }}` renders nothing in every golden and the golden test stays green).
 // It only bites because matrixCases() includes an autostart-TRUE context — that case must survive.
 //
@@ -184,8 +184,8 @@ func matrixCases() []Context {
 	}
 }
 
-// TestImageBuilderGuidance covers the builder flag the way the kube write-flags are covered — with
-// Contains-style assertions rather than a golden per state (see TestGoldenByteEqual's own note).
+// TestImageBuilderGuidance covers the builder flag with Contains-style assertions rather than a
+// golden per state.
 //
 // This preamble is the ONLY place an agent learns the `kaniko` command exists: the builder is in
 // neither the toolchain catalog nor the services catalog, so `kc catalog` and `kc env describe` say

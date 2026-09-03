@@ -310,8 +310,8 @@ def _recovery_mode_detail(refusal: str) -> str:
     recreate applies the fixed file: the running pod is the floor.
 
     The remedy names the file AND the catalog because this prose cannot tell which is at fault:
-    ``podcomposer.validate_catalog_names`` joins five checks into one refusal (D208), and the fifth
-    — a key a selected service's own catalog entry declares — is the catalog's miss, not the
+    ``podcomposer.validate_catalog_names`` joins several checks into one refusal (D208), and one of
+    them — a key a selected service's own catalog entry declares — is the catalog's miss, not the
     operator's file.
 
     The fixed text is held to 307 escaped characters, leaving 93 of the bot's 400-char per-entry

@@ -436,7 +436,8 @@ class GithubConfig(ConfigModel):
     # The one host the controller builds a clone URL on, accepts a shared extra repo on, and embeds
     # its PAT for (D135) — a bare host name, so a GitHub Enterprise deployment retargets the clone
     # as ``api_base_url`` already retargets enumeration. Deliberately NOT derived from
-    # ``api_base_url``: the API and the git remote are separate hosts on GHE.
+    # ``api_base_url``: the credential's destination is declared, never inferred from a
+    # differently-purposed setting.
     clone_host: str = "github.com"
 
     @field_validator("clone_host")
