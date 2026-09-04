@@ -34,6 +34,10 @@ func main() {
 		signal.Notify(signals, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
 		go func() {
 			<-signals
+			// One signal interrupts the run; the handler then steps aside so a second ends the
+			// process outright — what a run wedged in a hook (the worker's own is a curl loop with
+			// no per-attempt bound) needs before the pod's grace period does it with SIGKILL.
+			signal.Reset(syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
 			close(interrupt)
 		}()
 	}

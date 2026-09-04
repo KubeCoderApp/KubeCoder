@@ -442,15 +442,8 @@ func TestHookScriptNoOpsWithoutSessionName(t *testing.T) {
 	}
 }
 
-// The guard gates nothing else: with the name exported the hook still POSTs its report. Running the
-// reporting half needs the dev image's curl + jq, which the Go toolchain container does not ship —
-// there this skips and the byte-equivalence tests carry the script's shape.
+// The guard gates nothing else: with the name exported the hook still POSTs its report.
 func TestHookScriptReportsWithSessionName(t *testing.T) {
-	for _, bin := range []string{"jq", "curl"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skipf("no %s on PATH; the hook cannot run here", bin)
-		}
-	}
 	posts := make(chan string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -570,9 +563,6 @@ func TestActivityHookGuardAndPost(t *testing.T) {
 	default:
 	}
 
-	if _, err := exec.LookPath("curl"); err != nil {
-		t.Skip("no curl on PATH; the hook cannot run here")
-	}
 	if err := runScript(t, "signal_activity.sh", activityHookScript(srv.URL), "claude-1", body); err != nil {
 		t.Fatalf("hook with a session name: %v", err)
 	}

@@ -12,6 +12,7 @@
 #
 # Everything is captured into a throwaway HOME under CAPTURE_ROOT so the developer's own ~/.claude
 # is never written to and so the paths the captures embed are fixed rather than machine-dependent.
+# The credential copy that HOME needs is removed when the script exits, clean or not.
 # The captured bodies are otherwise byte-verbatim: the scrub replaces identifiers only, textually,
 # and drops nothing — fields and whole events no worker parser reads stay in.
 set -euo pipefail
@@ -56,6 +57,13 @@ log "claude $CLAUDE_VERSION at $CLAUDE_BINARY"
 rm -rf "$CAPTURE_ROOT"
 mkdir -p "$CAPTURE_HOME/.claude" "$CAPTURE_CWD" "$RAW" "$CAPTURE_ROOT/hooks"
 cp "$HOME/.claude/.credentials.json" "$CAPTURE_HOME/.claude/.credentials.json"
+# On every exit, clean or not: the credential copy must not outlive the run, and a capture that dies
+# mid-interactive must not leave its tmux server behind.
+cleanup() {
+  env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
+  rm -f "$CAPTURE_HOME/.claude/.credentials.json"
+}
+trap cleanup EXIT
 # skipDangerousModePermissionPrompt is what writeClaudeSettings puts in the real home
 # (worker/internal/setup/claude.go); without it the interactive launch parks on a confirmation
 # screen and never writes a status file. The .claude.json seed answers onboarding for the same
@@ -138,6 +146,10 @@ runClaude task "$RAW/task.stdin" \
   --print --verbose --dangerously-skip-permissions \
   --input-format stream-json --output-format stream-json \
   --model haiku --settings "$REFUSAL_SETTINGS"
+# The one capture whose shape is a model decision: a run in which it answered inline would otherwise
+# overwrite the golden with a task-free stream and report success.
+grep -q '"subtype":"task_started"' "$RAW/task.jsonl" && grep -q '"subtype":"task_notification"' "$RAW/task.jsonl" \
+  || die "the background-task turn ran no background task (no task_started + task_notification in its stream); re-run"
 
 # ---------------------------------------------------------------- 4. the hooks' stdin JSON
 # A capture hook registered through --settings fires BESIDE the managed registrations rather than
@@ -184,7 +196,6 @@ tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
 env "${nestingUnset[@]}" HOME="$CAPTURE_HOME" \
   tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 200 -y 50 \
   bash -lc "cd $CAPTURE_CWD && exec claude --dangerously-skip-permissions"
-trap 'env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true' EXIT
 
 waitFor() {  # <seconds> <shell condition> — polls, dies on timeout
   local limit="$1" cond="$2" i=0
@@ -209,7 +220,6 @@ waitFor 180 "grep -q '\"type\":\"assistant\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/n
 waitFor 60 "grep -q '\"aiTitle\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/null"
 cp "$INTERACTIVE_TRANSCRIPT" "$RAW/interactive.transcript.jsonl"
 env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
-trap - EXIT
 
 # ---------------------------------------------------------------- 6. scrub, write, verify
 log "scrubbing into $GOLDENS_DIR"
