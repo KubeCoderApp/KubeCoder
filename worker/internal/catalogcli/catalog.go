@@ -77,7 +77,8 @@ func Run(d Deps, jsonOutput bool) int {
 }
 
 // renderHuman writes the four catalog sections as hand-aligned columns (the `kc project list`
-// idiom): a heading per section, one indented row per entry, `(none)` for an empty section.
+// idiom): a heading per section, one indented row per entry — more when a long description folds
+// (renderEntries) — `(none)` for an empty section.
 func renderHuman(out io.Writer, v controllerclient.CatalogView) {
 	renderEntries(out, "services", v.Services)
 	renderEntries(out, "toolchains", v.Toolchains)
