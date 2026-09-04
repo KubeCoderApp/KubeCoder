@@ -56,6 +56,17 @@ and `uv run --no-sync pytest`.
   `worker/Dockerfile` copies `tools/ai_workflow/track_build.py` into the worker image out of the
   workspace-root build context, so moving that file breaks the image build
   ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)).
+- **`assets/`** — the repo's one committed copy of the logo, `kubecoder.png`. Nothing imports it and
+  it is on no package path, yet two builds elsewhere in the tree reach it, each through a committed
+  relative symlink rather than a second copy: `manual/docs/assets/kubecoder.png`, which MkDocs copies
+  into the site, and `mcp-server/src/kubecoder_mcp/assets/kubecoder.png`, because the adapter serves
+  the image and so has to ship it inside its distribution. The wheel target takes
+  `src/kubecoder_mcp` whole and packages the bytes the link points at; an sdist cannot carry a link
+  escaping its own root, so `mcp-server/pyproject.toml` excludes that path from the sdist and
+  force-includes `../assets/kubecoder.png` at the same place. The adapter reads it through
+  `importlib.resources`, never a path relative to the repo root, so the editable workspace install
+  the suite runs against and the wheel-installed image resolve it identically. As with
+  `track_build.py` above, moving this file breaks a build rather than an import.
 
 ## Shared config is set once, at the root
 

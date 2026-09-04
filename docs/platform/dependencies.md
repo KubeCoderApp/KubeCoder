@@ -55,8 +55,8 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | HTTP front end + TLS termination via annotations on per-port ClusterIP front Services | Pluggable, **seam: yes** for the annotations — homelab-bound | manifest port `sslOffload` selects a port into it; the keys and their value templates are `exposure.frontServiceAnnotations` (`config.py:375`), `{host}` and `{port}` substituted, defaulting to the homelab's `nginx.webathome.org/*` | `podcomposer.py:1150-1190`; the per-port front Service itself is still the only shape — target: a standard `Ingress` with a configurable class, this becoming one optional exposure provider; *gap* |
 | DNS resolving `<env-id>.<suffix>` to the env | Required | `exposure.dnsSuffix` (`config.py:365`), default `home` | joined at `naming.py:81,90`, which every minting site goes through — the env address, an offloaded port's host, the read model and the SSH host certificate's principals; the provider is **undecided** (below) |
 | An annotation on the env Service — the only thing that mints a DNS name today | Pluggable, **seam: yes** — homelab-bound | `exposure.serviceAnnotations` (`config.py:372`), an `annotation-key: value-template` map with `{host}` substituted, defaulting to the homelab's `dns.webathome.org/hostname` | `podcomposer.py:1130-1133`; re-stamped by merge on every bring-up (`k8s.py:256,454`) and never read back |
-| Controller REST API exposure | Optional | chart `service.controller.{type,serverName,dnsName,isPublic}`, default `ClusterIP` | chart `values.yaml:549-553` |
-| MCP adapter exposure | Optional | chart `service.mcpPublic.{type,serverName,dnsName,isPublic}`, unset by default; the intranet Service stands alone without it | chart `values.yaml:560-564`, `templates/mcp-public-service.yaml` |
+| Controller REST API exposure | Optional | chart `service.controller.{type,serverName,dnsName,isPublic}`, default `ClusterIP` | chart `values.yaml:609-613` |
+| MCP adapter exposure | Optional | chart `service.mcpPublic.{type,serverName,dnsName,isPublic}`, unset by default; the intranet Service stands alone without it | chart `values.yaml:620-624`, `templates/mcp-public-service.yaml` |
 
 **The DNS provider is undecided.** Four options, each viable:
 
@@ -75,7 +75,7 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 | A Secret holding every catalog key the deployment's `controllerConfig.kubeconfigs` declares — missing any is `CatalogUnavailable`; `github-rw` is required only of an env whose manifest asks for `github: rw` | Required | name from `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog`; **the required key set is configuration** — `controllerConfig.kubeconfigs`, one entry per file under `~/.kube` | `podcomposer.py:556-569`, `config.py:594-620,1189` |
 | The named Secrets the deployment supplies — bot token, the surface-① client tokens, the MCP auth token, the GitHub token, the step-ca provisioner password, the samba credential | Required (each with its feature) | by name | [secrets.md](../conventions/secrets.md) |
 | Per-client tokens `KUBECODER_CLIENT_TOKEN_<NAME>` | Optional | the only `optional: true` ref in the chart | `config.py:75,953` |
-| **ESO + OpenBao** | Pluggable, **seam: yes** — homelab-bound | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml:591-596` |
+| **ESO + OpenBao** | Pluggable, **seam: yes** — homelab-bound | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml:651-656` |
 
 ## External services
 
@@ -83,8 +83,8 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 | --- | --- | --- | --- |
 | An OCI registry the node can pull from | Required | all refs come from chart values | `config.py:347-359` |
 | **Telegram** — the bot is the only enrollment-approval UI | Required today | no `bot.enabled` key exists; a token-less boot and `replicas: 0` both work | `bot/src/kubecoder_bot/app.py:78` — *gap*: it should become optional |
-| MCP consumers of the adapter | Optional | the static bearer `KUBECODER_MCP_AUTH_TOKEN`, a JWT from the row below, or neither; the adapter refuses to start without `KUBECODER_CLIENT_TOKEN` | `mcp-server/src/kubecoder_mcp/server.py:64`, `main.py:32-34` |
-| **An OAuth 2.1 authorization server** for the adapter's north leg — any product issuing JWT access tokens | Optional | chart `mcp.oidc.*` (issuer, key set, audience, the adapter's public URL), unset by default; unset keeps the static-bearer gate | chart `values.yaml:41-51`, `mcp-server/src/kubecoder_mcp/token_verifier.py` |
+| MCP consumers of the adapter | Optional | the static bearer `KUBECODER_MCP_AUTH_TOKEN`, a JWT from the row below, or neither; the adapter refuses to start without `KUBECODER_CLIENT_TOKEN` | `mcp-server/src/kubecoder_mcp/server.py:59-73`, `main.py:32-34` |
+| **An OAuth 2.1 authorization server** for the adapter's north leg — any product issuing JWT access tokens | Optional | chart `mcp.oidc.*` — **five values, all-or-nothing**: issuer, key set, audience, the adapter's public URL, and the one scope it advertises and requires. Unset by default, and unset keeps the static-bearer gate; a partial set is a startup failure naming what is missing | chart `values.yaml:48-63`, `mcp-server/src/kubecoder_mcp/config.py:107-122`, `token_verifier.py` |
 | **Microsoft dev-tunnel relay** — `code tunnel`, shared device login (D110) | Optional | `codeTunnel.enabled`, default **off** (D219) | `config.py:471`, `worker/internal/capability/codetunnel.go:558` |
 | **VS Code Remote-SSH** server download from Microsoft | Optional | `sshd.enabled` | `config.py:455` |
 | **step-ca** — signs each env's SSH host certificate; absent means clients fall back to TOFU | Optional, smallstep-specific | `sshd.stepCa`; the CA's root certificate arrives by path in `KUBECODER_STEP_CA_ROOT`, which a configured block requires and startup refuses unless it names a readable file | `config.py:597,1106`, `ssh_identity.py:153-172` |

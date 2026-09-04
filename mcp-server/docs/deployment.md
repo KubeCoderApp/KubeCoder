@@ -16,6 +16,17 @@ with a pinned `uv` copied in from its own published image. Two things about it c
   closure from the one shared `uv.lock`. `--frozen` means a dependency change that has not been
   locked fails the build rather than silently resolving something new.
 
+The wheel also carries the KubeCoder logo the adapter serves on its
+[public face](transport.md#the-public-face). It is committed **once**, at the repo root
+(`assets/kubecoder.png`), and reaches the package through a committed relative symlink at
+`mcp-server/src/kubecoder_mcp/assets/kubecoder.png`: the wheel target dereferences the link, and
+because an sdist cannot carry a link that escapes its own root, `pyproject.toml` excludes that
+directory from the sdist and force-includes the real file at the same path. `branding.py` reads the
+bytes through `importlib.resources` rather than a path relative to the repo root — the one read that
+resolves identically in the wheel-installed image and in the editable workspace install the suite
+runs against — and it reads them at **import**, so packaging that did not deliver the file is a
+container that will not start rather than a 500 on the first request.
+
 The entrypoint is `tini` and the command is the `kubecoder-mcp` console script, which is
 `kubecoder_mcp.main:main`. The container listens on 8080.
 
@@ -42,17 +53,19 @@ The chart lives in `/work/HelmCharts/charts/kubecoder/` (`mcp-deployment.yaml`, 
 - **Unpinned.** No taint toleration and no storage anchor, so it schedules anywhere (D039). It talks
   to the controller over in-namespace Service DNS with `enableServiceLinks: false` (D105).
 - **TCP-socket probes, not HTTP.** The adapter is an MCP surface, not a REST ①②③ service: it has no
-  `/healthz` or `/readyz` for an `httpGet` probe to reach, and `/mcp` itself is gated, so a probe
-  aimed there would get a 401 and the pod would never become ready. The metadata route is no basis
-  for one either: it exists only where an authorization server is configured. A TCP probe proves
-  uvicorn is bound, which is what readiness here actually means. Adding a health path would be a change to the
-  [transport](transport.md) surface, not just a convenience.
+  `/healthz` or `/readyz` for an `httpGet` probe to reach, and nothing else it serves stands in for
+  one. `/mcp` is gated, so a probe aimed there would get a 401 and the pod would never become ready;
+  the metadata route exists only where an authorization server is configured; and the three
+  [public paths](transport.md#the-public-face) answer 200 from module constants, so they say nothing
+  about whether a tool call would work. A TCP probe proves uvicorn is bound, which is what readiness
+  here actually means. Adding a health path would be a change to the [transport](transport.md)
+  surface, not just a convenience.
 
 Chart and image roll together with the rest of KubeCoder; the adapter has no independent release.
 
 ## What an authorization server owes the north leg
 
-The four OIDC values ([configuration](configuration.md)) point the adapter at an authorization
+The five OIDC values ([configuration](configuration.md)) point the adapter at an authorization
 server it otherwise knows nothing about, so what makes the pairing work is set on that side.
 Whichever product serves it, the deployment owes the adapter:
 
@@ -61,11 +74,9 @@ Whichever product serves it, the deployment owes the adapter:
 - **`aud` bound to the configured audience on every token issued for the client**, server-side. An
   authorization server that ignores the RFC 8707 `resource` parameter gives the client no way to ask
   for it, so bind it to the client itself or to the scope below.
-- **The scope `KUBECODER_MCP_OIDC_SCOPE` names, assigned to that client and echoed in the token's
-  `scope` claim.** The adapter advertises it as the resource's one supported scope, which is what a
-  hosted connector requests; a resource that advertises none sends the connector to the
-  authorization server for every scope it lists, and the server refuses that request before any
-  login.
+- **The scope `KUBECODER_MCP_OIDC_SCOPE` names — created on that server, assigned to the client,
+  and echoed in the token's `scope` claim.** It is the resource's one supported scope, so a token
+  that does not carry it is refused ([authorization](authorization.md)).
 - **A registered client the MCP client can complete a flow against**, carrying that client's own
   redirect URI. Registering it is the deployment's business; the adapter never sees it.
 - **The `sub` of each principal to admit**, listed in `KUBECODER_MCP_ALLOWED_SUBJECTS`.

@@ -74,7 +74,8 @@ KubeCoder-specific:
 Code and product conventions:
 
 - [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: the four uv workspace
-  members, what sits outside it (the Go worker, the two VS Code extensions, the manual, `tools/`),
+  members, what sits outside it (the Go worker, the two VS Code extensions, the manual, `tools/`
+  and the repo-root `assets/`),
   the root-only lint/test config — `ruff format` owning layout, gated beside `ruff check` (D240) —
   and the eight images CI builds: seven deployables, two of which bake a subproject's packaged VSIX,
   plus the `claude` shim that is not one.

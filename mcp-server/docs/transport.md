@@ -2,10 +2,13 @@
 
 The adapter serves the Python `mcp` SDK's **Streamable-HTTP** transport —
 `FastMCP.streamable_http_app()` under uvicorn — at the path **`/mcp`** on the configured bind
-host and port. That is very nearly the whole surface: no REST API, no metrics endpoint and no health
-path, and the one other route — the protected-resource metadata — exists only under the
-resource-server gate below. It is the north-facing mirror of the worker's Go Streamable-HTTP
-transport.
+host and port. It is the north-facing mirror of the worker's Go Streamable-HTTP transport.
+
+Beside it the adapter serves four small routes and nothing else — no REST API, no metrics endpoint
+and no health path. Three are its [public face](#the-public-face): `/`, `/favicon.png` and
+`/favicon.ico`, served whichever gate below is installed and answering without a credential under
+all three. The fourth is the protected-resource metadata, which exists only under the
+resource-server gate.
 
 ## Two switches, both deliberate
 
@@ -32,7 +35,7 @@ logs the same value, so the log cannot drift from the shape actually serving.
 
 | Settings | Gate |
 | --- | --- |
-| the four OIDC values set | the SDK's resource-server gate, deciding through `InboundTokenVerifier` |
+| the five OIDC values set | the SDK's resource-server gate, deciding through `InboundTokenVerifier` |
 | those unset, `KUBECODER_MCP_AUTH_TOKEN` set | `BearerAuthMiddleware` |
 | neither | none |
 
@@ -51,9 +54,9 @@ verifier, and a `RequireAuthMiddleware` guards the **`/mcp` route alone**.
   ending in `/mcp` publishes it at `/.well-known/oauth-protected-resource/mcp`. The body names that
   public URL as the `resource` and the issuer as the one authorization server — as `AuthSettings`'
   URL type normalises it, so a bare-host issuer is advertised with a trailing slash it does not carry
-  in a token's `iss`. `scopes_supported` is the one scope `KUBECODER_MCP_OIDC_SCOPE` names, and
-  absent when none is configured — in which case a hosted connector falls back to every scope the
-  authorization server lists.
+  in a token's `iss`. `scopes_supported` is always present and is the one scope
+  `KUBECODER_MCP_OIDC_SCOPE` names — the scope is part of the set that turns this gate on
+  ([configuration](configuration.md)).
 - A refused request is **401** with `{"error":"invalid_token"}` and a `WWW-Authenticate` whose
   `resource_metadata=` points at that metadata URL. A JWT the verifier admits but which lacks the
   configured scope is **403** `insufficient_scope`, the SDK's own answer.
@@ -64,8 +67,9 @@ verifier, and a `RequireAuthMiddleware` guards the **`/mcp` route alone**.
 
 - It is **ASGI middleware**, wrapping the whole app. It runs before any MCP framing, so an
   unauthorized request is rejected without a protocol handshake.
-- It gates **every HTTP request**, not just `/mcp`: no exempt path, and no metadata route to serve
-  either — which is why the pod's probes cannot be HTTP ([deployment](deployment.md)).
+- It gates **every HTTP request** but the [public paths](#the-public-face), which `build_app` hands
+  it at the install site as a required constructor argument — so no construction of it can forget to
+  name its exemptions, and the middleware itself holds no opinion about which paths those are.
 - A missing or malformed header, or a wrong token, gets **401** with
   `WWW-Authenticate: Bearer` and a small JSON body.
 - Non-HTTP scopes (lifespan) pass straight through.
@@ -73,3 +77,28 @@ verifier, and a `RequireAuthMiddleware` guards the **`/mcp` route alone**.
 Whichever gate holds the request, the static token is compared in one place — `auth.token_matches`,
 `hmac.compare_digest` over **utf-8 bytes**, so it leaks nothing through timing and an `Authorization`
 header carrying non-ASCII or invalid UTF-8 is a 401 rather than a 500.
+
+## The public face
+
+`branding.py` carries the KubeCoder logo onto the four surfaces a hosted connector looks in, and its
+`PUBLIC_PATHS` is the single definition of the three HTTP paths among them:
+
+- **`GET /favicon.png` and `GET /favicon.ico`** — the same PNG bytes under both paths, both served
+  as `image/png`: the media type describes the bytes, not the path.
+- **`GET /`** — a minimal HTML page whose visible text is exactly `KubeCoder MCP connector`,
+  carrying `<link rel="icon" type="image/png" href="favicon.png" />`.
+- **The MCP handshake's `serverInfo` icon** — the same image carried **inline**, as a
+  `data:image/png;base64,` URI rather than a link, because the adapter knows its own public address
+  only under the resource-server gate (`KUBECODER_MCP_PUBLIC_URL`) and one code path serves all
+  three gates.
+
+`build_server` registers the three routes through `FastMCP.custom_route`, which appends them beside
+the auth-wrapped `/mcp` route rather than under it. **All three answer without a credential under
+every gate** (D256): under the resource-server gate because `RequireAuthMiddleware` guards `/mcp` alone,
+under the static-bearer gate because the middleware is handed `PUBLIC_PATHS` to skip, and where no
+gate is installed there is nothing to skip. That is the point of them — a hosted connector fetches a
+favicon, and an operator opens the bare hostname, before either holds a token.
+
+Each answers from a module constant — the page is a literal and the logo bytes are read once at
+import — so no route among them reaches the controller or the MCP machinery. Where the bytes come
+from, and how they survive being packaged, is [deployment](deployment.md).

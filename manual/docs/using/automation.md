@@ -45,12 +45,18 @@ notifications to consume — results come from calling tools, never from a push.
 - **From outside** — at `https://<hostname>/mcp`, if your deployment publishes a public hostname for
   the adapter. Without one it is in-cluster only, and it is never reachable at `kubecoder.home`.
 
-**How you authorize.** A deployment can offer either of these, or both:
+Three more paths answer at that same address, and none of them takes a credential: `/` is a one-line
+page reading *KubeCoder MCP connector*, so opening the adapter's hostname in a browser shows what you
+have reached, and `/favicon.png` and `/favicon.ico` both serve KubeCoder's logo. The adapter carries
+that logo in the MCP handshake too, so a client that shows an icon for each server it connects to has
+one for KubeCoder.
 
-- **A bearer token.** Every request carries `Authorization: Bearer <token>`, and a missing or wrong
-  token is a `401`. The token lives in the `kubecoder-mcp-auth-token` Secret alongside the adapter.
-  This is the path for a client that cannot sign in interactively — a script, or an agent running
-  unattended in the cluster.
+**How you authorize at `/mcp`.** A deployment can offer either of these, or both:
+
+- **A bearer token.** Every request to `/mcp` carries `Authorization: Bearer <token>`, and a missing
+  or wrong token is a `401`. The token lives in the `kubecoder-mcp-auth-token` Secret alongside the
+  adapter. This is the path for a client that cannot sign in interactively — a script, or an agent
+  running unattended in the cluster.
 - **An OAuth sign-in**, where your deployment has been given an authorization server to trust. A
   client that speaks OAuth — a hosted MCP connector, say — asks the adapter where to sign in, and
   then sends you through that sign-in. Your account has to be one the adapter admits: until it is
@@ -80,7 +86,7 @@ Treat both doors with respect: behind them, the adapter holds a controller crede
 is every bit as unrestricted as the Telegram bot's. A client of the adapter can create and delete
 **any** environment and, through sessions, push code. Whoever gets past the north side gets all of
 that — the token holder and every admitted account alike — so publishing a hostname for the adapter
-puts it one credential away from the internet.
+puts every one of those operations one credential away from the internet.
 
 ### The tools
 

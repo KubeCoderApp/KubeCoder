@@ -159,8 +159,9 @@ Neither adapter touches Kubernetes, OpenBao, or a worker. For the **bot**, surfa
 world (D040) and operator authentication is a Telegram user-id allowlist
 ([controller-client.md](../../bot/docs/runtime/controller-client.md)). The **mcp-server** keeps the
 same discipline over ① alone (D151), holding a credential of its own that is as unrestricted as the
-bot's — so the gate it enforces on its own inbound requests is the entire boundary in front of that
-credential ([authorization.md](../../mcp-server/docs/authorization.md)).
+bot's — so the gate it enforces on its tool surface is the entire boundary in front of that
+credential ([authorization.md](../../mcp-server/docs/authorization.md)). What it answers
+unauthenticated beside that surface reaches nothing on ①.
 
 The controller is correspondingly the only component that talks to the cluster and to a worker, which
 makes it the leading subproject: a wire-contract change ripples outward from it

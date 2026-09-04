@@ -50,26 +50,30 @@ credential is reachable by anything that can resolve the Service.
 
 ## The north leg takes an optional authorization server (D242)
 
-Give the adapter an issuer, a key-set URL, an audience and its own public URL and it is an **OAuth
-2.1 resource server**: it validates the issuer's JWTs itself — signature, an asymmetric algorithm,
-`iss`, `aud` and expiry — against that issuer's published signing keys. Give it none of them and it
-runs the static-token shape alone, which is what a deployment without an authorization server keeps
-doing. An external authorization server is therefore an **optional** dependency of KubeCoder
-([dependencies.md](../../docs/platform/dependencies.md)).
+Give the adapter an issuer, a key-set URL, an audience, its own public URL and one scope and it is
+an **OAuth 2.1 resource server**: it validates the issuer's JWTs itself — signature, an asymmetric
+algorithm, `iss`, `aud` and expiry — against that issuer's published signing keys. Give it none of
+them and it runs the static-token shape alone, which is what a deployment without an authorization
+server keeps doing. An external authorization server is therefore an **optional** dependency of
+KubeCoder ([dependencies.md](../../docs/platform/dependencies.md)).
 
-Nothing about it is tied to a product. The adapter reads those four values and does standard JWT
+Nothing about it is tied to a product. The adapter reads those five values and does standard JWT
 validation against them; registering a connector's client, and binding `aud` to the configured
 audience on the tokens issued for it, are the deployment's business ([deployment](deployment.md)).
 The audience is a **resource identifier — the adapter's own public URL — never a client id**,
 because an ID token's `aud` *is* the client id and an adapter configured with one would accept ID
-tokens as access tokens. The whole authorization contract is three facts: the audience matches, the
-subject is allow-listed, and the token names the client it was issued to — `client_id`, or the `azp`
-an issuer that predates RFC 9068 emits instead. The scope `KUBECODER_MCP_OIDC_SCOPE` names is not a
-fourth fact about the principal but the handle a client needs to ask for a token: a hosted connector
-requests the scopes the resource advertises, and one advertised none asks the authorization server
-for every scope it lists, which the server refuses before any login. So the adapter advertises that
-one scope and the SDK's gate requires it on every token; the static bearer carries it by
-construction, since nobody issues it one.
+tokens as access tokens. The whole authorization contract is four facts: the audience matches, the
+token carries the configured scope, the subject is allow-listed, and the token names the client it
+was issued to — `client_id`, or the `azp` an issuer that predates RFC 9068 emits instead.
+
+**The scope is not optional configuration** but the fifth member of the all-or-nothing set
+(D255, [configuration](configuration.md)). A hosted connector requests the scopes the resource
+advertises, alongside whatever it asks for on its own account — `offline_access` among them; told
+none, it falls back to asking the authorization server for every scope that server lists, a request
+most refuse before any login. An adapter advertising no scope would therefore turn
+away the very client this dependency is taken for, so it always advertises the one configured and
+the SDK's gate always requires it. The static bearer carries it by construction, since nobody issues
+it one.
 
 **The signing keys are fetched on demand and cached**, never prefetched at startup: the verifier
 fetches the key set when a token names a `kid` it does not hold, caches it for five minutes, and

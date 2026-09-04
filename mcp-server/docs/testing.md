@@ -25,7 +25,9 @@ no pytest fixtures. Read it first.
 - **`http_mcp_session`** runs `build_app` under an `httpx` ASGI transport with the real lifespan, so
   the actual Streamable-HTTP transport is exercised in-process with no port binding. Only
   `test_transport.py` needs it; the gate tests go lower still — the static-bearer ones drive raw
-  ASGI scopes, the resource-server ones one raw HTTP request against the built app.
+  ASGI scopes, the resource-server ones one raw HTTP request against the built app. The handshake
+  test builds its own client rather than using it, because it needs the `InitializeResult` this
+  harness consumes and discards.
 - **SSE responses** are faked as a plain `text/event-stream` body built by a small `sse(*frames)`
   helper, which always leads with a `: keepalive` comment the consumer is required to ignore.
 
@@ -43,10 +45,12 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
 - `test_controller_client.py` — the ① client's request shaping and error mapping directly against
   `MockTransport`: problem+json → `ControllerError`, a non-problem body → a synthesised `internal`,
   a transport failure → the synthesised `503`, 404-on-delete → `None`.
-- `test_transport.py` — the tools reachable over the real Streamable-HTTP transport, and the north
-  gate: which of the three shapes a given `Settings` selects, a valid JWT and the static bearer each
-  reaching a tool through the resource-server gate, an unlisted subject and a missing credential
-  refused, the metadata route answered without a credential, and the two gates' differing refusals.
+- `test_transport.py` — the tools reachable over the real Streamable-HTTP transport, the north
+  gate, and the public face: which of the three shapes a given `Settings` selects, a valid JWT and
+  the static bearer each reaching a tool through the resource-server gate, an unlisted subject and a
+  missing credential refused, the metadata route answered without a credential, the two gates'
+  differing refusals, the handshake's inline icon, and the root page and both favicons answered
+  without a credential under each of the three gates.
 - `test_token_verifier.py` — the north leg's whole authorization decision in isolation, against
   JWTs signed with a real key whose public half a stubbed key-set endpoint publishes: the claim
   rules and the mapping onto an `AccessToken`, every refusal (algorithm, `kid`, signature, issuer,
@@ -55,7 +59,12 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
   refused — against a key-set endpoint that holds its answer until the test releases it rather than
   a raced one, and the log lines, which name the subject and never the token.
 - `test_config.py` — `load_settings` parsing and defaults, and the two startup refusals: a missing
-  client token, and an OIDC set that is partial or blank.
+  client token, and an OIDC set that is partial or blank — including a set missing only the scope,
+  and a scope named without the other four.
+- `test_branding.py` — where the logo comes from at runtime: that it is read through the installed
+  package rather than a path relative to the repo root, that those bytes are the repo's one
+  committed copy, that the handshake icon decodes back to them, and that the public path set is the
+  three a connector probes.
 
 ## What "covered" means
 
@@ -66,7 +75,8 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
   the others saw nothing. This is the assertion that catches a real build dying at 15 seconds.
 - **Transport or gate-wiring changes** — `test_transport.py`; **a change to what a credential must
   carry to be admitted, or to how the key set behind that decision is fetched** —
-  `test_token_verifier.py`. **Config or startup** — `test_config.py`.
+  `test_token_verifier.py`. **Config or startup** — `test_config.py`; **the packaged logo or the
+  set of public paths** — `test_branding.py`.
 
 Some assertions exist to pin design rather than behaviour, and are meant to fail when the design
 moves: the tool set is compared by **equality** so an added tool is deliberate; no tool name may
@@ -76,6 +86,7 @@ against the constants they must clear; and the resource-server wiring is pinned 
 get subtly wrong — the verifier receives the issuer string as configured rather than a URL type's
 normalisation of it, the configured scope is both advertised and required and the static bearer
 satisfies it, the key-set client is registered for teardown, and the middleware is not stacked on
-top of the SDK's gate.
+top of the SDK's gate. The public paths are pinned the same way, against **every** gate rather than
+against the one that exempts them, off a helper that builds one app per gate.
 
 Run this app's tests with `uv run pytest mcp-server`, the whole workspace with `uv run pytest`.
