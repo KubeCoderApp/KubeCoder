@@ -132,4 +132,5 @@ nav:
       - Reaching an environment's files: using/files.md
       - Tab completion for kc: using/shell-completion.md
       - Automation — MCP and headless sessions: using/automation.md
+      - OAuth sign-in for the MCP adapter: using/mcp-oauth.md
       - The dev and production instances: using/instances.md

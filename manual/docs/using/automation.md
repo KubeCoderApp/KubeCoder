@@ -55,6 +55,8 @@ notifications to consume — results come from calling tools, never from a push.
   client that speaks OAuth — a hosted MCP connector, say — asks the adapter where to sign in, and
   then sends you through that sign-in. Your account has to be one the adapter admits: until it is
   listed, a perfectly good sign-in still comes back `401`, and nothing is listed to begin with.
+  Arranging all of that — the authorization server, the chart values and the connector's own
+  settings — is [its own page](mcp-oauth.md).
 
 As a client configuration, the token path is, in the common `mcpServers` JSON shape (Claude Code's
 `.mcp.json` among others):
