@@ -111,16 +111,28 @@ start — logging the problem and exiting — when:
 - a toolchain has a non-positive `shmSize`, an `activationWrapper` that is empty or whose first
   element is blank, or a `container.env` that is not a list of entries each carrying a non-empty
   `name`;
-- [`exposure`](#exposure)'s `dnsSuffix` is not a lowercase dotted DNS name, or carries a leading or
-  trailing dot;
-- an `exposure` annotation template names a placeholder that map does not offer — `{host}` on
-  `serviceAnnotations`, `{host}` and `{port}` on `frontServiceAnnotations` — or is not a
-  well-formed template at all;
+- [`exposure`](#exposure)'s `dnsSuffix` is not a lowercase dotted DNS name, carries a leading or
+  trailing dot, or breaks a DNS name's length limits — over 63 characters between two dots, or over
+  253 in all;
+- an `exposure` annotation template does not render. KubeCoder fills each one in at start-up with
+  the placeholders that map offers — `{host}` on `serviceAnnotations`, `{host}` and `{port}` on
+  `frontServiceAnnotations` — and refuses any template that raises: one naming a placeholder the map
+  does not offer, and equally one malformed in some other way, such as the nested `{host:{port}}`.
+  The alternative is that same raise on every environment's pod build;
+- an `exposure` annotation map **key** is not a well-formed Kubernetes annotation key — an optional
+  DNS-subdomain prefix and a `/`, then a name of alphanumerics, `-`, `_` and `.` starting and ending
+  alphanumeric, at most 63 characters. Refused here rather than by the API server, on every
+  environment's Service;
 - the [`kaniko`](#kaniko) block is present but missing any of its three keys, or carries a fourth;
 - [`sshd`](#sshd) is `enabled` with an empty or absent `authorizedKeys` — an SSH server nobody could
   log in to;
 - a [`kubeconfigs`](#kubeconfigs) entry's `file` is not a bare file name — it carries a `/`, or is
-  empty, `.` or `..` — or two entries declare the same `file` or the same `catalogKey`. Every
+  empty, `.` or `..`; its `catalogKey` is not a DNS-1123 label — lowercase alphanumerics and `-`,
+  starting and ending alphanumeric, at most 63 characters — which is what becoming the name of a pod
+  volume requires of it, rather than failing every environment's pod build; its `grant.name` is
+  `github`, which a repository parses as its own
+  [`capabilities.github`](config-yaml.md#capabilitiesgithub) instead, leaving the entry on its
+  `default` forever; or two entries declare the same `file` or the same `catalogKey`. Every
   offending entry is listed at once;
 - [`github`](#github)'s `cloneHost` is not a bare host name: a scheme, a path or a space in the
   value refuses startup rather than leaving every clone token-less and every shared repository URL
@@ -335,7 +347,7 @@ defaultManifest:
 # one entry per file. No entry = no environment gets a kubeconfig at all.
 kubeconfigs:
   - file: config                      # REQUIRED — a bare name, landing at ~/.kube/config
-    catalogKey: kubeconfig            # REQUIRED — the secret-catalog key holding the file
+    catalogKey: kubeconfig            # REQUIRED — a DNS-1123 label; the catalog key for the file
     description: >-                   # REQUIRED — copied verbatim into the environment
       the read-only kubeconfig for the cluster.
                                       # no `grant:` = every environment gets this file
@@ -344,7 +356,8 @@ kubeconfigs:
     description: >-
       an **elevated** prd-write kubeconfig (context `prd`).
     grant:
-      name: kubePrdWrite              # REQUIRED — the capabilities.<name> a repository sets
+      name: kubePrdWrite              # REQUIRED — the capabilities.<name> a repository sets;
+                                      # anything but `github`
       default: false                  # default false
 
 # OPTIONAL. Enabled = every environment pod runs an SSH server on port 22 of its
@@ -726,7 +739,8 @@ exposure:
   `<port-name>.<env-id>.<dnsSuffix>`. That address is also a principal in the environment's SSH
   host certificate, so the name you SSH to is the name the certificate is signed for. Write the
   suffix **without** a leading dot, as a lowercase DNS name — `home`, `envs.example.com`; anything
-  else **refuses startup**. Default `home`.
+  else **refuses startup**, as does one that breaks a DNS name's length limits: at most 63
+  characters between two dots, and 253 in all. Default `home`.
 - **`serviceAnnotations`** — the annotations stamped on the one LoadBalancer Service each
   environment gets. This is what publishes the environment's DNS name, so the keys are your DNS
   provider's, not KubeCoder's: the default is the key the homelab's own dnsmasq controller watches,
@@ -738,8 +752,15 @@ exposure:
   `{host}` is that port's own address and `{port}` its number. The front Service is created for
   every offloaded port whatever this map says; the map is only the vocabulary your edge reads.
 
-A template naming any placeholder other than these **refuses startup**, rather than stamping a
-broken annotation on every environment.
+Every template is **rendered at start-up** with the placeholders its own map offers, and one that
+does not render **refuses startup** rather than stamping a broken annotation on every environment —
+one naming a placeholder that map does not offer, and equally one malformed in some other way, such
+as the nested `{host:{port}}`.
+
+A **key** in either map must be a well-formed Kubernetes annotation key: an optional DNS-subdomain
+prefix and a `/`, then a name of alphanumerics, `-`, `_` and `.` starting and ending alphanumeric, at
+most 63 characters. Anything else **refuses startup**, rather than being refused by the API server
+on every environment's Service.
 
 Both maps are stamped afresh each time an environment's pod is built, so the deploy that delivers
 an edit here carries it to every running environment as well ([when an edit takes
@@ -931,10 +952,10 @@ kubeconfigs:
 | Key | Meaning |
 | --- | --- |
 | `file` | **required** — the bare file name it lands as under `~/.kube`. No `/`, and not `.` or `..` |
-| `catalogKey` | **required** — the key of the **secret catalog** holding the file's contents |
+| `catalogKey` | **required** — the key of the **secret catalog** holding the file's contents. A DNS-1123 label: lowercase alphanumerics and `-`, starting and ending alphanumeric, at most 63 characters |
 | `description` | **required** — what this file grants, in your own words |
 | `grant` | optional — the capability a repository opts in or out of. Absent = every environment gets the file |
-| `grant.name` | **required** in a `grant` — the `capabilities.<name>` key a repository writes |
+| `grant.name` | **required** in a `grant` — the `capabilities.<name>` key a repository writes. Anything but `github`, which is a repository's own capability |
 | `grant.default` | what an environment that says nothing gets. Default `false` |
 
 **Who gets a file.** An entry with no `grant` is projected into every environment and nothing a
@@ -954,8 +975,14 @@ them in every environment.
 
 **Every `catalogKey` listed here is required of the secret catalog**, whether or not any environment
 is currently granted the file — see [what this file defines](#what-this-file-defines-and-what-selects-it).
-Two uniqueness rules are checked at start-up: no two entries may declare the same `file`, and no two
-may declare the same `catalogKey`.
+
+**What start-up checks about this block.** Two shape rules: a `catalogKey` must be a DNS-1123 label,
+because it becomes the name of the pod volume the file is mounted from, and a `grant.name` may not be
+`github` — a repository parses that as its own
+[`capabilities.github`](config-yaml.md#capabilitiesgithub), so an entry behind it could never be
+granted or refused by one and would sit on its `default` forever. And two uniqueness rules: no two
+entries may declare the same `file`, and no two may declare the same `catalogKey`. Every offending
+entry is listed at once.
 
 ### `sshd`
 
