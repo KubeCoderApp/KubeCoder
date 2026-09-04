@@ -26,8 +26,9 @@ platform-owned variable, repeats a name, or uses a non-POSIX name (D167; see
 :func:`assert_profile_env_names`), and a service whose ``secrets`` declares a non-POSIX env-var
 name or one its own container ``env`` already carries — or whose container ``env`` holds a
 non-mapping entry (see :func:`assert_service_secret_env_names`). The SSH transport adds the last
-pair: an enabled ``sshd`` with no ``authorizedKeys``, and an ``sshd.stepCa`` block with no
-``KUBECODER_STEP_CA_PROVISIONER_PASSWORD`` in the environment (see :func:`assert_sshd_config`).
+three: an enabled ``sshd`` with no ``authorizedKeys``, and an ``sshd.stepCa`` block missing either
+``KUBECODER_STEP_CA_PROVISIONER_PASSWORD`` or a ``KUBECODER_STEP_CA_ROOT`` naming a readable file
+(see :func:`assert_sshd_config`).
 """
 
 from __future__ import annotations
@@ -87,7 +88,8 @@ STEP_CA_PROVISIONER_PASSWORD_ENV = "KUBECODER_STEP_CA_PROVISIONER_PASSWORD"
 # The root certificate `step` is handed as `--root` when the controller signs an env's SSH host
 # key. Deployment material, not a config key: the chart mounts the file into the controller pod
 # and names it here, so rotating the CA is a chart change and no certificate is baked into the
-# image. Unset ⇒ no `--root` at all, which is what a publicly trusted step-ca wants.
+# image. A configured ``sshd.stepCa`` requires it to name a readable file;
+# :func:`assert_sshd_config` refuses startup otherwise.
 STEP_CA_ROOT_ENV = "KUBECODER_STEP_CA_ROOT"
 
 # Pool layout (D061/D122): the pool root holds one per-project `<slug>/` dir (each nesting
@@ -599,8 +601,9 @@ class StepCaConfig(ConfigModel):
     Carries no root PEM: ``step`` has no system-trust fallback and takes the root as an explicit
     ``--root`` flag, and the file it names is deployment material the pod is handed by path
     (:data:`STEP_CA_ROOT_ENV`). The provisioner PASSWORD is not config either — it arrives as
-    :data:`STEP_CA_PROVISIONER_PASSWORD_ENV` off the pod environment, and
-    :func:`assert_sshd_config` refuses startup when this block is present without it."""
+    :data:`STEP_CA_PROVISIONER_PASSWORD_ENV` off the pod environment. Both are deployment inputs to
+    the same signing call, and :func:`assert_sshd_config` refuses startup when this block is present
+    without either of them."""
 
     ca_url: str  # authoring key caUrl, e.g. https://ca.home
     # The JWK provisioner. It is used for SSH HOST certificates only and never for an X.509 leaf —
@@ -1102,26 +1105,45 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
 
 def assert_sshd_config(config: ControllerConfig, environ: Mapping[str, str]) -> None:
     """Startup guards on the SSH transport (slice 170): an ENABLED ``sshd`` must carry at least one
-    ``authorizedKeys`` line, and a ``stepCa`` block must be matched by
-    :data:`STEP_CA_PROVISIONER_PASSWORD_ENV` in the pod environment. Either violation refuses
-    startup with a single :class:`ConfigError`.
+    ``authorizedKeys`` line, and a ``stepCa`` block must be matched by BOTH
+    :data:`STEP_CA_PROVISIONER_PASSWORD_ENV` and a :data:`STEP_CA_ROOT_ENV` naming a readable file.
+    Every violation refuses startup with a single :class:`ConfigError`.
 
     Refused here rather than degraded at runtime because a misconfigured transport must not deploy
     quietly: an enabled sshd with no keys composes a listener nobody can authenticate to, and a
-    ``stepCa`` with no password would fall back to the bare-host-key path (§4.2 step 4) that exists
-    for a CA OUTAGE — the operator would see a working transport and never learn the certificate
-    was never even requested. Both offences are reported together, like the guards above."""
+    ``stepCa`` missing either half of the signing call would fall back to the bare-host-key path
+    (§4.2 step 4) that exists for a CA OUTAGE — the operator would see a working transport and
+    never learn the certificate was never even requested. The root is checked on the filesystem
+    because a chart that renders the variable empty is byte-identical to a deliberate unset, so
+    only the file itself distinguishes a deployment that named its CA from one that did not. Every
+    offence is reported together, like the guards above."""
     problems: list[str] = []
     if config.sshd.enabled and not config.sshd.authorized_keys:
         problems.append(
             "sshd.enabled requires a non-empty sshd.authorizedKeys (an sshd with no authorized "
             "keys accepts no one)"
         )
-    if config.sshd.step_ca is not None and not environ.get(STEP_CA_PROVISIONER_PASSWORD_ENV):
-        problems.append(
-            f"sshd.stepCa requires {STEP_CA_PROVISIONER_PASSWORD_ENV} in the controller's "
-            "environment (the provisioner password is ESO-backed, never a config key)"
-        )
+    if config.sshd.step_ca is not None:
+        if not environ.get(STEP_CA_PROVISIONER_PASSWORD_ENV):
+            problems.append(
+                f"sshd.stepCa requires {STEP_CA_PROVISIONER_PASSWORD_ENV} in the controller's "
+                "environment (the provisioner password is ESO-backed, never a config key)"
+            )
+        root = environ.get(STEP_CA_ROOT_ENV, "").strip()
+        if not root:
+            problems.append(
+                f"sshd.stepCa requires {STEP_CA_ROOT_ENV} in the controller's environment, naming "
+                "the CA root certificate the deployment mounts into the controller pod (`step` "
+                "has no system-trust fallback, so an unnamed root leaves every environment on an "
+                "uncertified host key)"
+            )
+        elif not Path(root).is_file():
+            problems.append(
+                f"{STEP_CA_ROOT_ENV}={root!r} does not name an existing file (the deployment "
+                "mounts the CA root certificate into the controller pod at that path)"
+            )
+        elif not os.access(root, os.R_OK):
+            problems.append(f"{STEP_CA_ROOT_ENV}={root!r} names a file the controller cannot read")
     if problems:
         raise ConfigError("; ".join(problems))
 
@@ -1177,7 +1199,9 @@ class Settings:
     # CA configured at all.
     step_ca_provisioner_password: str | None = None
     # The root certificate `step` is handed as `--root` (:data:`STEP_CA_ROOT_ENV`), carried
-    # verbatim as the path it is. None ⇒ the signing call passes no `--root`.
+    # verbatim as the path it is. None ⇒ no root at all; ``assert_sshd_config`` already refuses
+    # startup when that is paired with a configured ``sshd.stepCa``, so the None case here is a
+    # transport with no CA configured at all.
     step_ca_root: str | None = None
 
 
@@ -1263,7 +1287,8 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         catalog_secret_name=environ.get("KUBECODER_CATALOG_SECRET", "kubecoder-secret-catalog"),
         deployment_id=_resolve_deployment_id(environ),
         step_ca_provisioner_password=environ.get(STEP_CA_PROVISIONER_PASSWORD_ENV),
-        # Blank is the unset case: a chart that renders this from an empty value hands over ""
-        # and `step --root ""` would fail, where passing no root is the intended meaning.
+        # Blank collapses to unset: a chart that renders this from an empty value hands over "",
+        # which names no file. Both are refused beside a configured `sshd.stepCa`
+        # (`assert_sshd_config`), which is what makes an emptied variable a deploy-time failure.
         step_ca_root=environ.get(STEP_CA_ROOT_ENV, "").strip() or None,
     )

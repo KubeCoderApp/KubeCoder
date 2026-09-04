@@ -47,12 +47,15 @@ would otherwise hold an env's metadata for the length of a CA call.
 injectable for `gitclient`'s reason — the CI image carries no `step`, so a CA client that is not
 injectable could not be unit-tested here at all.
 
-- **`--root` comes from the deployment (D247).** `step` has no system-trust fallback, so a CA rooted
-  outside the public web PKI has to be named by path — and the path is `KUBECODER_STEP_CA_ROOT`
+- **`--root` comes from the deployment (D247).** `step` has no system-trust fallback, so the CA has
+  to be named by path — and the path is `KUBECODER_STEP_CA_ROOT`
   ([settings.md](../config/settings.md)), naming a file the deployment mounts into the controller
   pod. No certificate is baked into the image, so rotating the root is a deployment change and never
-  a controller release. **No path configured is not the no-CA mode below**: the block is configured,
-  the signing call simply passes no `--root`, which is what a publicly trusted step-ca wants.
+  a controller release. **A configured `stepCa` requires it**: `assert_sshd_config` refuses startup
+  unless the variable is non-blank and names a readable file, so every signing call carries a
+  `--root`. That is what makes a wrongly mounted ConfigMap — or a chart value that rendered the
+  variable empty, which is byte-identical to an unset one — a refused deploy rather than a fleet
+  quietly running on uncertified host keys.
 - **The provisioner password is never on disk.** It arrives as
   `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` ([settings.md](../config/settings.md)) and is written
   into a per-call scratch dir under the **controller's own** `/run/kubecoder`

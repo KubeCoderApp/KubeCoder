@@ -83,9 +83,18 @@ controller's own parser, **from `/work/KubeCoder`**:
 
 ```bash
 cd /work/KubeCoder
-uv run --package kubecoder-controller python -c \
+touch /tmp/step-ca-root.crt
+env KUBECODER_STEP_CA_PROVISIONER_PASSWORD=render-check \
+  KUBECODER_STEP_CA_ROOT=/tmp/step-ca-root.crt \
+  uv run --package kubecoder-controller python -c \
   'from kubecoder_controller.config import load_config; print(load_config("/tmp/controller.yaml"))'
 ```
+
+Those two variables stand in for the deployment's environment, which this one does not carry: both
+stage overlays declare `sshd.stepCa`, and `assert_sshd_config` refuses that block without a
+provisioner password and without a `KUBECODER_STEP_CA_ROOT` naming a readable file. Neither value is
+read — the guard checks that the path is a readable file, nothing more — so an empty stand-in file
+is enough, and a run that omits them fails on the guard rather than on the render under test.
 
 That load is the real gate: the config models forbid extra keys and `load_config` runs the startup
 guards, so a malformed catalog fails here exactly as it would fail the rollout (the guards:

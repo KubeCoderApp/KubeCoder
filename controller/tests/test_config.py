@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 from pathlib import Path
 
 import pytest
@@ -1145,16 +1146,26 @@ def test_deployment_id_fallback_warns_with_the_env_var_and_the_consequence(
     assert settings.deployment_id in warnings[0]
 
 
-# --- slice 170: the sshd configuration surface + its two startup guards (V09, V10, V12, V13) ---
+# --- slice 170: the sshd configuration surface + its startup guards (V09, V10, V12, V13) ---
+
+
+def _step_ca_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
+    """The pod environment a configured ``stepCa`` needs to pass the startup guards: the
+    provisioner password, and a root certificate path naming a readable file."""
+    root = tmp_path / "ca-root.crt"
+    root.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+    return {
+        STEP_CA_PROVISIONER_PASSWORD_ENV: "provisioner-secret",
+        STEP_CA_ROOT_ENV: str(root),
+        **overrides,
+    }
 
 
 def test_sshd_parses(tmp_path: Path) -> None:
     # V12: the camelCase aliases the chart delivers map onto the snake_case fields, stepCa included.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
-    config = load_config(
-        _write(tmp_path, data), {STEP_CA_PROVISIONER_PASSWORD_ENV: "provisioner-secret"}
-    )
+    config = load_config(_write(tmp_path, data), _step_ca_env(tmp_path))
     assert config.sshd.enabled is True
     assert config.sshd.authorized_keys == SSHD_CONFIG_BLOCK["authorizedKeys"]
     assert isinstance(config.sshd.step_ca, StepCaConfig)
@@ -1212,8 +1223,10 @@ def test_step_ca_without_the_password_env_refuses_start(tmp_path: Path) -> None:
     # never requested. The message names the env var the operator has to wire.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    env = _step_ca_env(tmp_path)
+    del env[STEP_CA_PROVISIONER_PASSWORD_ENV]
     with pytest.raises(ConfigError, match=STEP_CA_PROVISIONER_PASSWORD_ENV):
-        load_config(_write(tmp_path, data), {})
+        load_config(_write(tmp_path, data), env)
 
 
 def test_empty_step_ca_password_counts_as_absent(tmp_path: Path) -> None:
@@ -1222,11 +1235,55 @@ def test_empty_step_ca_password_counts_as_absent(tmp_path: Path) -> None:
     # way, so the empty leaf surfaces at deploy instead of at first signing attempt.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    env = _step_ca_env(tmp_path, **{STEP_CA_PROVISIONER_PASSWORD_ENV: ""})
     with pytest.raises(ConfigError, match=STEP_CA_PROVISIONER_PASSWORD_ENV):
-        load_config(_write(tmp_path, data), {STEP_CA_PROVISIONER_PASSWORD_ENV: ""})
+        load_config(_write(tmp_path, data), env)
 
 
-def test_both_sshd_guards_report_together(tmp_path: Path) -> None:
+@pytest.mark.parametrize("root", ["", "   "])
+def test_step_ca_without_a_root_certificate_refuses_start(tmp_path: Path, root: str) -> None:
+    # Slice 209: the other deployment input to the same signing call. Without a root `step` has no
+    # trust anchor at all (it has no system-trust fallback), so every env comes up on an
+    # uncertified host key — the fault the operator would otherwise meet one warning line at a
+    # time. A variable rendered blank is byte-identical to an unset one and is refused with it.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    env = {STEP_CA_PROVISIONER_PASSWORD_ENV: "provisioner-secret"}
+    if root:
+        env[STEP_CA_ROOT_ENV] = root
+    with pytest.raises(ConfigError, match=STEP_CA_ROOT_ENV):
+        load_config(_write(tmp_path, data), env)
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory"])
+def test_step_ca_root_that_names_no_file_refuses_start(tmp_path: Path, kind: str) -> None:
+    # Slice 209: a ConfigMap mounted at the wrong path, and a variable naming the mount directory
+    # rather than the certificate inside it, are both a `--root` that names no certificate. The
+    # message carries the offending value so the deployment is fixable from it.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    root = tmp_path / "ca"
+    if kind == "directory":
+        root.mkdir()
+    env = _step_ca_env(tmp_path, **{STEP_CA_ROOT_ENV: str(root)})
+    with pytest.raises(ConfigError, match=re.escape(str(root))):
+        load_config(_write(tmp_path, data), env)
+
+
+def test_unreadable_step_ca_root_refuses_start(tmp_path: Path) -> None:
+    # Slice 209: a mode or ACL fault on the mounted file fails the signing call as surely as its
+    # absence, and the controller can see it at load.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["sshd"] = copy.deepcopy(SSHD_CONFIG_BLOCK)
+    root = tmp_path / "unreadable-root.crt"
+    root.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+    root.chmod(0o000)
+    env = _step_ca_env(tmp_path, **{STEP_CA_ROOT_ENV: str(root)})
+    with pytest.raises(ConfigError, match="cannot read"):
+        load_config(_write(tmp_path, data), env)
+
+
+def test_every_sshd_guard_reports_together(tmp_path: Path) -> None:
     # The accumulating shape the other assert_* guards use: an operator fixing chart values wants
     # every offence in one message, not one more per redeploy.
     data = copy.deepcopy(SAMPLE_CONFIG)
@@ -1239,6 +1296,7 @@ def test_both_sshd_guards_report_together(tmp_path: Path) -> None:
         load_config(_write(tmp_path, data), {})
     assert "sshd.authorizedKeys" in str(exc.value)
     assert STEP_CA_PROVISIONER_PASSWORD_ENV in str(exc.value)
+    assert STEP_CA_ROOT_ENV in str(exc.value)
 
 
 def test_step_ca_password_is_carried_on_settings() -> None:
@@ -1250,7 +1308,8 @@ def test_step_ca_password_is_carried_on_settings() -> None:
 
 def test_step_ca_root_is_carried_on_settings() -> None:
     # Slice 201: the root certificate is deployment material named by path, not a baked file and
-    # not a config key. Unset — and a chart value that rendered empty — mean no root at all.
+    # not a config key. Unset — and a chart value that rendered empty — both reach Settings as no
+    # root at all, which slice 209's guard refuses beside a configured `sshd.stepCa`.
     wired = load_settings({STEP_CA_ROOT_ENV: "/etc/ssl/homelab/homelab-root.crt"})
     assert wired.step_ca_root == "/etc/ssl/homelab/homelab-root.crt"
     assert load_settings({}).step_ca_root is None

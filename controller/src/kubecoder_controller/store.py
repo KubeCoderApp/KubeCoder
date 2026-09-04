@@ -403,10 +403,10 @@ _SSHD_NO_IDENTITY_DETAIL = (
 )
 _SSHD_NO_CERT_TITLE = "The environment's SSH host key is not certified"
 _SSHD_NO_CERT_DETAIL = (
-    "The environment's sshd is running on a bare host key because KubeCoder could not reach the "
-    "certificate authority to sign it, so clients get an unknown-host prompt instead of trusting "
-    "the key through the host CA. Connections still work. KubeCoder keeps trying, and a "
-    "certificate that arrives later is applied without dropping sessions."
+    "The environment's sshd is running on a bare host key: no signed certificate for it has "
+    "arrived, so clients get an unknown-host prompt instead of trusting the key through the host "
+    "CA. Connections still work. KubeCoder keeps trying, and a certificate that arrives later is "
+    "applied without dropping sessions. The controller's logs name the signing failure."
 )
 _SSHD_STALE_CERT_TITLE = "The environment's SSH host certificate is about to expire"
 _SSHD_STALE_CERT_DETAIL = (

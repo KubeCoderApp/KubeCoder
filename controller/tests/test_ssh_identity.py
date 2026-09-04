@@ -167,7 +167,6 @@ def _harness(
     worker: FakeWorker | None = None,
     clock: datetime = NOW,
     scratch_root: Path | None = None,
-    root_cert_path: str | None = ROOT_CERT,
     dns_suffix: str | None = None,
 ) -> Harness:
     config = storage_aligned_config(
@@ -178,7 +177,7 @@ def _harness(
         StepCaClient(
             config.sshd.step_ca,
             "provisioner-secret",
-            root_cert_path=root_cert_path,
+            root_cert_path=ROOT_CERT,
             run=step,
             scratch_root=scratch_root or (metadata_store.root.parent / "run-kubecoder"),
         )
@@ -327,22 +326,6 @@ def test_host_certificate_names_the_configured_dns_suffix(
     ]
 
 
-def test_no_root_flag_when_the_deployment_names_no_root_certificate(
-    settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # Slice 201: the root is deployment material, so a deployment whose step-ca is publicly
-    # trusted mounts nothing and names nothing — and the call must then pass no `--root` at all
-    # rather than a path to a file that does not exist. Signing is otherwise unchanged.
-    write_env(metadata_store, ENV_ID, "pvginkel/DA")
-    step = FakeStep()
-    harness = _harness(metadata_store, settings, step=step, root_cert_path=None)
-
-    identity = harness.service.ensure_identity(ENV_ID)
-
-    assert "--root" not in step.calls[0]
-    assert identity.certificate is not None
-
-
 def test_step_ca_client_takes_its_root_from_the_pod_environment(settings: Settings) -> None:
     # The wiring the chart depends on: KUBECODER_STEP_CA_ROOT reaches Settings and Settings
     # reaches the signer, so rotating the mounted file is a deploy rather than an image build.
@@ -350,13 +333,10 @@ def test_step_ca_client_takes_its_root_from_the_pod_environment(settings: Settin
     rooted = replace(
         settings, step_ca_provisioner_password="provisioner-secret", step_ca_root=ROOT_CERT
     )
+
     wired = build_step_ca_client(config, rooted)
-    unrooted = build_step_ca_client(
-        config, replace(settings, step_ca_provisioner_password="provisioner-secret")
-    )
 
     assert wired is not None and wired._root_cert_path == ROOT_CERT
-    assert unrooted is not None and unrooted._root_cert_path is None
 
 
 def test_provisioner_password_leaves_with_the_scratch_dir(
@@ -536,7 +516,9 @@ def test_step_client_maps_a_failed_run_to_step_ca_error(settings: Settings) -> N
     def _fail(_cmd: list[str]) -> None:
         raise StepCaError("`step ssh certificate` failed (1): dial tcp: connection refused")
 
-    client = StepCaClient(config.sshd.step_ca, "pw", run=_fail, scratch_root=Path("/tmp"))
+    client = StepCaClient(
+        config.sshd.step_ca, "pw", root_cert_path=ROOT_CERT, run=_fail, scratch_root=Path("/tmp")
+    )
     with pytest.raises(StepCaError):
         client.sign_host_key("e.home", "ssh-ed25519 AAAA", ["e.home"])
 
@@ -546,7 +528,11 @@ def test_step_client_reports_a_missing_certificate_file(settings: Settings, tmp_
     # certificate pushed to the worker.
     config = _config()
     client = StepCaClient(
-        config.sshd.step_ca, "pw", run=lambda _cmd: None, scratch_root=tmp_path / "run"
+        config.sshd.step_ca,
+        "pw",
+        root_cert_path=ROOT_CERT,
+        run=lambda _cmd: None,
+        scratch_root=tmp_path / "run",
     )
     with pytest.raises(StepCaError):
         client.sign_host_key("e.home", "ssh-ed25519 AAAA", ["e.home"])

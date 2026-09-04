@@ -197,8 +197,9 @@ Each is a `controllerConfig` block; absent means the feature is absent.
   ([samba-work-share.md](../platform/samba-work-share.md)).
 - **`sshd.enabled`** — in-pod sshd; a non-empty `sshd.authorizedKeys` is mandatory with it
   ([ssh-transport.md](../platform/ssh-transport.md)). **`sshd.stepCa`** adds SSH host certificates
-  from a smallstep CA; without it clients TOFU per env. A CA whose root is not publicly trusted also
-  needs that root mounted into the controller pod as a file, named by `KUBECODER_STEP_CA_ROOT`.
+  from a smallstep CA; without it clients TOFU per env. Configuring it also requires the CA's root
+  certificate mounted into the controller pod as a file and named by `KUBECODER_STEP_CA_ROOT` —
+  startup refuses the block unless that variable names a file the controller can read.
 - **`codeTunnel.enabled`** — VS Code dev tunnels through Microsoft's relay; off by default (D219).
 - **`kaniko`** — the image-builder sidecar; a repo opts in too, with `imageBuilder: true`
   ([image-builder.md](../platform/image-builder.md)).

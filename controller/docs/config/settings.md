@@ -19,7 +19,7 @@ config file is parsed, since it supplies that file's path. Every name takes the 
 | `KUBECODER_GITHUB_TOKEN` | The controller's read-only GitHub token, for enumeration ([repo-discovery.md](repo-discovery.md)) and cloning. |
 | `KUBECODER_CATALOG_SECRET` | Name of the ESO-materialised secret catalog. Default `kubecoder-secret-catalog` ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). |
 | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` | The step-ca provisioner password `step` reads when the controller signs an env's SSH host key ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
-| `KUBECODER_STEP_CA_ROOT` | Path to the root certificate `step` is handed as `--root` when it signs an env's SSH host key — a file the deployment mounts into the controller pod, never one the image carries. Unset **or blank** ⇒ the call passes no `--root` ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
+| `KUBECODER_STEP_CA_ROOT` | Path to the root certificate `step` is handed as `--root` when it signs an env's SSH host key — a file the deployment mounts into the controller pod, never one the image carries. A configured `sshd.stepCa` requires it, naming a readable file (below) ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
 | `KUBECODER_DEPLOYMENT_ID` | This controller deployment's identity (below). |
 
 The config path, the namespace and the catalog Secret name carry
@@ -47,12 +47,15 @@ one thing the scan must not produce. The prefix carries its trailing underscore,
 presented rather than registered — is not a member of this family; it is also set on their pods and
 never on the controller's, which is the environment this scan reads. The registered names log at startup; a credential never does.
 
-**One of them can refuse startup, and it is a *pairing* that does so, not the variable.**
+**Two of them can refuse startup, and it is a *pairing* that does so, not the variable.**
 `load_config` takes the same environment mapping and `assert_sshd_config` refuses a config whose
 `sshd.stepCa` block has no `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` beside it — an empty string
 counts as absent, which is how an ESO leaf that materialised empty arrives
-([config-model.md](config-model.md)). Missing the password with no `stepCa` configured is a
-deployment that signs nothing, which is a supported mode and boots.
+([config-model.md](config-model.md)). `KUBECODER_STEP_CA_ROOT` is refused the same way and one step
+further: blank counts as absent, and a non-blank value must name a file the controller can read.
+Both are inputs to the same signing call, so a `stepCa` missing either would sign nothing and every
+environment would come up on an uncertified host key. Missing either with no `stepCa` configured is
+a deployment that signs nothing, which is a supported mode and boots.
 
 ## `KUBECODER_DEPLOYMENT_ID` — the controller's deployment identity
 

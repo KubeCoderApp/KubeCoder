@@ -130,7 +130,7 @@ class StepCaClient:
         step_ca: StepCaConfig,
         password: str,
         *,
-        root_cert_path: str | None = None,
+        root_cert_path: str,
         run: Callable[[list[str]], None] = _default_run,
         scratch_root: Path = SCRATCH_ROOT,
     ) -> None:
@@ -166,11 +166,10 @@ class StepCaClient:
                 CERT_VALIDITY,
             ]
             # ``step`` has NO system-trust fallback — ``step ca health --ca-url …`` answers
-            # "requires the '--root' flag" — so a CA rooted outside the public web PKI is named
-            # by path, from the deployment (Settings.step_ca_root). No path ⇒ no flag, which is
-            # the publicly trusted CA's case.
-            if self._root_cert_path is not None:
-                cmd += ["--root", self._root_cert_path]
+            # "requires the '--root' flag" — so the CA is named by path, from the deployment
+            # (Settings.step_ca_root). ``config.assert_sshd_config`` refuses startup unless a
+            # configured ``stepCa`` has one naming a readable file, so every call carries it.
+            cmd += ["--root", self._root_cert_path]
             for principal in principals:
                 cmd += ["--principal", principal]
             cmd += [key_id, str(pub_file)]
@@ -188,12 +187,14 @@ class StepCaClient:
 def build_step_ca_client(config: ControllerConfig, settings: Settings) -> StepCaClient | None:
     """The signer for this deployment, or ``None`` when no CA is configured (sshd then runs on a
     bare host key and clients TOFU once per env). ``config.assert_sshd_config`` refuses startup on
-    a ``stepCa`` block with no password, so the two are present together or not at all."""
+    a ``stepCa`` block missing either the password or a root certificate, so the three are present
+    together or not at all."""
     step_ca = config.sshd.step_ca
     password = settings.step_ca_provisioner_password
-    if step_ca is None or password is None:
+    root_cert_path = settings.step_ca_root
+    if step_ca is None or password is None or root_cert_path is None:
         return None
-    return StepCaClient(step_ca, password, root_cert_path=settings.step_ca_root)
+    return StepCaClient(step_ca, password, root_cert_path=root_cert_path)
 
 
 def certificate_expiry(certificate: str | None) -> datetime | None:

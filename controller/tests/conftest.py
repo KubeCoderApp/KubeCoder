@@ -463,9 +463,10 @@ IMAGE_BUILDER_CONFIG_BLOCK: dict[str, Any] = {
 # The SSH transport config block (slice 170). Kept OUT of SAMPLE_CONFIG for the same reason as
 # SAMBA_CONFIG_BLOCK: an enabled sshd composes into every env pod and gives a port-less env a
 # Service, which would break the port-less→no-Service tests. Tests opt in by merging
-# {**SAMPLE_CONFIG, "sshd": SSHD_CONFIG_BLOCK}. ``stepCa`` carries no root PEM (the controller image
-# holds it) and no password (KUBECODER_STEP_CA_PROVISIONER_PASSWORD does) — a config carrying the
-# stepCa block therefore needs that env var, or load_config refuses.
+# {**SAMPLE_CONFIG, "sshd": SSHD_CONFIG_BLOCK}. ``stepCa`` carries neither the root certificate
+# (KUBECODER_STEP_CA_ROOT names the file the deployment mounts) nor the provisioner password
+# (KUBECODER_STEP_CA_PROVISIONER_PASSWORD) — a config carrying the stepCa block therefore needs
+# both env vars, the root naming a readable file, or load_config refuses.
 SSHD_CONFIG_BLOCK: dict[str, Any] = {
     "enabled": True,
     "authorizedKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAsample pvginkel"],
