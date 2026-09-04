@@ -174,6 +174,24 @@ var sgrPattern = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 func stripSGR(s string) string { return sgrPattern.ReplaceAllString(s, "") }
 
+// Which colour each marker carries, written out as the literal SGR sequences rather than through
+// the constants the render path uses: 32 is green and 31 is red in basic ANSI (ECMA-48 SGR), so
+// swapping the two markers' colours turns this red.
+func TestStatusTagsRenderGreenOKAndRedFailed(t *testing.T) {
+	cases := []struct {
+		tag  statusTag
+		want string
+	}{
+		{statusOK, "\x1b[32m[  OK  ]\x1b[0m"},
+		{statusFailed, "\x1b[31m[FAILED]\x1b[0m"},
+	}
+	for _, c := range cases {
+		if got := c.tag.render(true); got != c.want {
+			t.Errorf("%q.render(true) = %q, want %q", c.tag.text, got, c.want)
+		}
+	}
+}
+
 // Colour wraps the tag and touches nothing else: at the same width the padding is byte-identical to
 // the uncoloured line, so stripping the escapes gives that line back exactly.
 func TestStatusLineColorsTheTagWithoutRelayout(t *testing.T) {
