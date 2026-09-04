@@ -140,8 +140,8 @@ Create a client scope named **exactly** `kubecoder-mcp` — protocol **OpenID Co
 
 The name is the same string as `mcp.oidc.scope`. The adapter advertises it and requires it on every
 token; the client scope with *Include in token scope* on is what puts it in the token. Skip this
-step and Keycloak refuses the authorization request before it shows a login page — the first
-failure under [when it does not work](#when-it-does-not-work).
+step and Keycloak refuses the authorization request before it shows a login page, with
+[`error=invalid_scope` naming your own scope](#errorinvalid_scope-naming-your-own-scope).
 
 `offline_access` needs nothing: the connector appends it, and it is an Optional scope on every
 Keycloak client already.
