@@ -10,7 +10,7 @@ from this directory down, and `node --test` runs the compiled suite out of `out/
 suite exercises is the tree the vsix will carry.
 
 ```bash
-npm ci                      # tsc, and the rest of the devDependencies
+npm install                 # tsc, and the rest of the devDependencies
 npm test                    # compile, then node --test over out/test/*.test.js
 npm run typecheck           # tsc --noEmit over the generated wire declarations
 python3 tools/run_tests.py  # npm test as a pass/fail gate

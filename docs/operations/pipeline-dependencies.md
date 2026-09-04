@@ -51,8 +51,8 @@ seam the component owns, so the whole set runs in a sandbox.
 | controller | Python ≥3.13 venv + a tmpdir | `FakeCoreV1` for the Kubernetes API (`controller/src/kubecoder_controller/testing.py:398`), `httpx.MockTransport` for HTTP, recording fakes for git and `step` |
 | bot | the controller package (a dev-group dependency) | the real controller ASGI app in-process over `httpx.ASGITransport` on `FakeCoreV1` (`bot/tests/test_controller_app_crossapp.py:67`); the Telegram transport faked |
 | mcp-server | — | the real MCP SDK over an in-memory session and ASGI transport (`mcp-server/tests/conftest.py:26,134`) |
-| vscode-extension | `npm ci` | a real local HTTP server per test (`vscode-extension/test/controller.test.ts:61`) |
-| vscode-desktop | `npm ci` | a real local HTTP server per test (`vscode-desktop/test/controller.test.ts:55`), the VS Code host API faked (`vscode-desktop/test/support/fake-vscode.ts`) |
+| vscode-extension | `npm install` | a real local HTTP server per test (`vscode-extension/test/controller.test.ts:61`) |
+| vscode-desktop | `npm install` | a real local HTTP server per test (`vscode-desktop/test/controller.test.ts:55`), the VS Code host API faked (`vscode-desktop/test/support/fake-vscode.ts`) |
 | worker | **a real `tmux` and a real `git` on PATH** | everything else faked; the real-binary packages carry no skip guard, so a missing binary fails the suite rather than skipping it ([../conventions/real-implementation-testing.md](../conventions/real-implementation-testing.md)) |
 
 kaniko is never executed by a suite; the image-builder tests drive the daemon's protocol, not a

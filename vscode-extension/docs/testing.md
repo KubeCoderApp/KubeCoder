@@ -7,7 +7,7 @@ host **behaviour** — that is [live-verification only](live-verification.md).
 ## Running
 
 ```bash
-npm ci                      # the devDependencies, tsc among them
+npm install                 # the devDependencies, tsc among them
 npm test                    # pretest -> tsc -p ., then node --test over out/test/*.test.js
 npm run typecheck           # tsc --noEmit over the generated contracts/ declarations
 python3 tools/run_tests.py  # npm test as a pass/fail gate
@@ -17,8 +17,8 @@ python3 tools/run_tests.py  # npm test as a pass/fail gate
 tree the vsix carries** ([compile.md](compile.md)). Both it and `tools/run_tests.py` — the
 deterministic pass/fail wrapper for humans, which shells to `npm test` and prints `GATE GREEN` /
 `GATE RED` — need the install, because `tsc` comes out of `node_modules`. That is what this
-component's `setup: cexec frontend npm ci` is for; `kc project test` does not run `setup:` itself, so
-a clean checkout runs `kc project setup --project vscode-extension` first.
+component's `setup: cexec frontend npm install --no-audit` is for; `kc project test` does not run
+`setup:` itself, so a clean checkout runs `kc project setup --project vscode-extension` first.
 
 The pipeline gates on `kc project test --project vscode-extension`, which runs **both** steps: the
 suite, then the typecheck. That second step proves nothing about this subproject's own code — its

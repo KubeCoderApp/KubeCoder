@@ -77,11 +77,21 @@ projects:
       scratch ship image (kubecoder-vsix). TypeScript throughout, compiled by `tsc`
       under `strict` into out/ — a tree mirroring the sources — and `node --test`
       runs that compiled suite. No bundler.
-    # `npm ci` is what puts `tsc` in place, and both test steps below need it. It has to be
+    # The install is what puts `tsc` in place, and both test steps below need it. It has to be
     # its own `setup:`: node_modules otherwise appears only as a side effect of `build:`
     # (worker/scripts/package-extension.sh installs in order to package), which is not a
     # gate `test:` may lean on.
-    setup: cexec frontend npm ci
+    #
+    # `--no-audit` is the load-bearing half, and it is not a nicety: npm's audit POST to
+    # registry.npmjs.org/-/npm/v1/security/advisories/bulk hangs from this network and answers
+    # 503 only after npm's 300 s fetch-timeout, so every install silently paid five minutes for
+    # an advisory report nothing gates on. Ordinary registry traffic is unaffected — metadata
+    # and tarballs answer in ~100 ms — so this is not a mirror or an offline flag.
+    #
+    # `install` rather than `ci` because a satisfied tree then costs ~0.4 s instead of being
+    # re-reified. The packaging scripts CI invokes keep their own `npm ci`, so the committed
+    # lockfile is still the sole authority for what the shipped vsix is built from.
+    setup: cexec frontend npm install --no-audit
     # The first step compiles the subproject (`pretest` → `tsc -p .`) and then runs the
     # compiled tests out of out/, so what the suite exercises is the tree the vsix carries.
     # The second is the contracts drift gate's TypeScript half (slice 186) — the same check
@@ -109,9 +119,10 @@ projects:
     # synonym, so the only alternative would be growing the vscode-extension component's
     # verbs — which would run them in the in-pod project's directory.
     cwd: vscode-desktop
-    # Its own `npm ci`, from its own lockfile: this subproject shares no node_modules with
-    # vscode-extension, and `npm test` needs `tsc` from it.
-    setup: cexec frontend npm ci
+    # Its own install, against its own lockfile: this subproject shares no node_modules with
+    # vscode-extension, and `npm test` needs `tsc` from it. `--no-audit`, and `install` rather
+    # than `ci`, for the reasons spelled out on vscode-extension above.
+    setup: cexec frontend npm install --no-audit
     # The first step compiles the subproject (`pretest` → `tsc -p .`) and runs the compiled tests
     # out of out/, so what the suite exercises is the tree the vsix will carry. The second is this
     # consumer's half of the contracts drift gate (slice 181): `tsc --noEmit` over the committed

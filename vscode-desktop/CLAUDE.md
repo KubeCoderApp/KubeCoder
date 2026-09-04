@@ -71,7 +71,7 @@ fake-host harness in `test/support/` against a real loopback HTTP server; a chan
 incomplete.
 
 ```bash
-npm ci                      # tsc, and the rest of the devDependencies
+npm install                 # tsc, and the rest of the devDependencies
 npm test                    # compile, then node --test over out/test/*.test.js
 npm run typecheck           # tsc --noEmit over the generated wire declarations
 python3 tools/run_tests.py  # npm test as a pass/fail gate

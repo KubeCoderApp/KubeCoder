@@ -69,13 +69,13 @@ Every `lib/` module carries full unit coverage, and `extension.ts`'s wiring is d
 fake-host harness in `test/support/`; a change without a test is incomplete.
 
 ```bash
-npm ci                      # tsc, and the rest of the devDependencies
+npm install                 # tsc, and the rest of the devDependencies
 npm test                    # compile, then node --test over out/test/*.test.js
 python3 tools/run_tests.py  # the same, as a pass/fail gate
 ```
 
 Both need the install — `tsc` comes out of `node_modules`, which is what this component's
-`setup: cexec frontend npm ci` is for. Host-bound behaviour (real
+`setup: cexec frontend npm install --no-audit` is for. Host-bound behaviour (real
 terminal creation, focus over the tunnel, the workbench accepting the title-variable command,
 per-window env isolation) **cannot** be validated here: see
 [`docs/live-verification.md`](docs/live-verification.md) and do not claim it as sandbox-verified.

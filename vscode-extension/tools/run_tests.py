@@ -7,7 +7,7 @@ The two steps mirror the component's `test:` list in `.kubecoder/project.yaml`.
 `npm test` compiles the subproject first (`pretest` → `tsc -p .`) and runs the
 suite out of the compiled tree under out/; `npm run typecheck` is the contracts
 drift gate's TypeScript half. Both need the extension's devDependencies, which
-the manifest's `setup:` step (`npm ci`) installs.
+the manifest's `setup:` step (`npm install --no-audit`) installs.
 """
 
 import subprocess
