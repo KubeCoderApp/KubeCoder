@@ -359,6 +359,29 @@ def test_catalog_secrets_empty_and_200_on_catalog_unavailable(
     assert [s["name"] for s in body["services"]] == ["postgres", "minio"]  # config reads unaffected
 
 
+def test_catalog_secrets_empty_and_200_when_a_required_key_is_missing(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The second degradation branch of Ruling A, the read-OK-but-INCOMPLETE one: the catalog Secret
+    # reads fine but omits a key the deployment declares for itself, which SecretCatalog.names()
+    # raises CatalogUnavailable for exactly as it does for an unreadable Secret. `secrets` degrades
+    # to empty and the response is still 200 — never a partial key list.
+    #
+    # Reaching this branch is what pins the route's `required_catalog_keys(context.config)`
+    # argument: with an empty required set the seeded keys below are complete, and the four that
+    # ARE present would be served.
+    core = FakeCoreV1()
+    seed_secret_catalog(core, [k for k in SAMPLE_CATALOG_KEYS if k != "kubeconfig"])
+    client, _ = _catalog_client(_catalog_config(), settings, metadata_store, core=core)
+
+    resp = client.get("/catalog")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["secrets"] == []
+    assert [s["name"] for s in body["services"]] == ["postgres", "minio"]  # config reads unaffected
+
+
 def test_repos_list_search_recent(client: TestClient) -> None:
     listing = client.get("/repos", headers=AUTH)
     assert listing.status_code == 200
