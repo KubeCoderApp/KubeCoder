@@ -20,6 +20,7 @@
 // parameter.
 
 import type * as vscode from 'vscode';
+import { SESSION_NAME_ENV_VAR } from '../../lib/terminal';
 
 export class ThemeIcon {
   id: string;
@@ -220,12 +221,14 @@ export interface FakeHost {
   modalResponses: ScriptedAnswer[];
   errorResponses: ScriptedAnswer[];
   executeCommandErrors: Map<string, unknown>;
+  onCreateTerminal: (() => void) | undefined;
   readonly logLines: string[];
   readonly item: FakeStatusBarItem | null;
   readonly liveTerminals: FakeTerminal[];
   runCommand(id: string, ...args: unknown[]): unknown;
   logMatching(fragment: string): string[];
   addForeignTerminal(): FakeTerminal;
+  addSessionTerminal(name: string): FakeTerminal;
   openTerminal(terminal: FakeTerminal): void;
   closeTerminal(terminal: FakeTerminal): void;
 }
@@ -455,6 +458,11 @@ export function createFakeVscode(): { vscode: FakeVscode; host: FakeHost } {
     // executeCommand rejects for the commands named here. The title-variable
     // registration is the one call activation is deliberately allowed to fail on.
     executeCommandErrors: new Map(),
+    // A test's reaction to a create, run once that terminal is recorded. It is what puts a
+    // terminal into the live set BETWEEN a planner's snapshot and a later create — the
+    // window in which openPanel's own re-read is the only guard left
+    // (docs/panel-lifecycle.md), and one no scripted response reaches.
+    onCreateTerminal: undefined,
 
     get logLines() {
       return host.outputChannels[0] ? host.outputChannels[0].lines : [];
@@ -488,6 +496,18 @@ export function createFakeVscode(): { vscode: FakeVscode; host: FakeHost } {
     // injected identity, which is what makes "only our own panels are claimed" assertable.
     addForeignTerminal() {
       const terminal = createTerminal({}, host.nextTerminalPid++);
+      host.terminals.push(terminal);
+      return terminal;
+    },
+
+    // A panel the flow under test did not open, carrying the injected identity the guards
+    // key on — the terminal the window already has when a create is decided. The env var
+    // is imported rather than written out, so a renamed identity reddens this too.
+    addSessionTerminal(name) {
+      const terminal = createTerminal(
+        { env: { [SESSION_NAME_ENV_VAR]: name } },
+        host.nextTerminalPid++
+      );
       host.terminals.push(terminal);
       return terminal;
     },
@@ -557,6 +577,9 @@ export function createFakeVscode(): { vscode: FakeVscode; host: FakeHost } {
         // commands" (@types/vscode onDidOpenTerminal), so a panel this extension opens
         // reaches the open handlers exactly as the operator's own shell does.
         host.openTerminal(terminal);
+        if (host.onCreateTerminal) {
+          host.onCreateTerminal();
+        }
         return terminal;
       },
       onDidOpenTerminal(handler) {

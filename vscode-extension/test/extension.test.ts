@@ -464,11 +464,51 @@ test('the restore opens one panel per live session and a re-run opens no second'
 
     // What decides the re-run is planRestore's dedup over the identities read back
     // off the live panels, driven here through the real command. openPanel's own
-    // guard is a second line against an interleaving nothing in this file can
-    // provoke, and is not what this pins.
+    // guard is the second line behind it, reached only by the interleaving the test
+    // below scripts, and is not what this pins.
     await harness.host.runCommand('kubecoder.restoreSessions');
     assert.strictEqual(harness.worker.sessionReads, 2);
     assert.strictEqual(harness.host.liveTerminals.length, 2);
+  });
+});
+
+// openPanel's own re-read, the guard behind planRestore's dedup: a panel that appears AFTER
+// the plan's snapshot is invisible to the planner, and the create is the last place the window
+// can still see it (docs/panel-lifecycle.md). The host opens claude-2's panel while the restore
+// is creating claude's — the one moment this suite can reach that window — and the skip is what
+// is pinned. Without the guard the restore attaches a SECOND tmux client to claude-2.
+test('the restore skips a session whose panel appeared after the plan was made', async () => {
+  const sessions = {
+    status: 200,
+    body: {
+      sessions: [runningSession('claude', '/work/repo'), runningSession('claude-2', '/work/repo')],
+    },
+  };
+  await withHarness({ sessions }, async (harness) => {
+    let appeared: FakeTerminal | undefined;
+    // One-shot: it fires on the plan's first create, and clearing it keeps a create the
+    // guard failed to skip from injecting a second panel on top of the failure.
+    harness.host.onCreateTerminal = () => {
+      harness.host.onCreateTerminal = undefined;
+      appeared = harness.host.addSessionTerminal('claude-2');
+    };
+
+    await harness.activate();
+    await waitFor(
+      () => harness.host.logMatching('skipping already-open session panel claude-2').length === 1
+    );
+
+    assert.ok(appeared);
+    assert.strictEqual(harness.host.liveTerminals.length, 2);
+    assert.deepStrictEqual(
+      harness.host.liveTerminals.map(
+        (terminal) => panelEnv(terminal).KUBECODER_VSCODE_SESSION_NAME
+      ),
+      ['claude', 'claude-2']
+    );
+    // A skip and nothing more: unlike the attach's already-open branch, this path leaves the
+    // standing panel where the operator left it.
+    assert.deepStrictEqual(appeared.shown, []);
   });
 });
 
