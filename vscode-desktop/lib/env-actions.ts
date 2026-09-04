@@ -147,7 +147,7 @@ export function sambaHost(env: Environment): string | undefined {
 }
 
 // How the share opens: the URL the desktop's own opener takes, and — on Windows — the UNC path
-// the probe reads and the copy-path button writes. Off Windows there is no UNC path, and nothing
+// the probe checks and the copy-path button writes. Off Windows there is no UNC path, and nothing
 // probes.
 export interface SambaTarget {
   url: string;
