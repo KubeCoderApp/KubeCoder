@@ -1,6 +1,6 @@
 // The permanent wiring harness over extension.ts. It loads a FRESH copy of the compiled entry
-// point with `vscode` supplied by the recorder (fake-vscode.ts), `node:fs/promises` by a share
-// probe that reads no directory, `./lib/clock` by a clock that moves only when a test moves it,
+// point with `vscode` supplied by the recorder (fake-vscode.ts), `node:child_process` by a share
+// check that spawns nothing, `./lib/clock` by a clock that moves only when a test moves it,
 // and — where a test names one — `node:os` by a module answering that platform. It then drives the
 // real `activate()`, so what the suite asserts is the wiring: what was registered, published,
 // stored, probed and disposed.
@@ -30,6 +30,7 @@ const http: typeof import('node:http') = require('node:http');
 const fs: typeof import('node:fs') = require('node:fs');
 const os: typeof import('node:os') = require('node:os');
 const nodePath: typeof import('node:path') = require('node:path');
+const events: typeof import('node:events') = require('node:events');
 
 // Node's module loader, plus the internal the interception swaps out. @types/node declares
 // neither `_load` nor its signature, so the shape is declared here — the whole seam rests on it,
@@ -164,12 +165,15 @@ export interface HarnessOptions {
   // Absent, it reads the real one — so a test over a platform-specific branch names the platform
   // it is about rather than the one the suite happens to run on.
   platform?: NodeJS.Platform;
-  // Fails every Windows share probe with this errno code, the way a share the machine cannot reach
-  // does. Absent, the probe answers that the share opened.
-  shareProbeError?: string;
-  // Holds every share probe unanswered until `harness.shareProbe.answer()`, which is what a test
+  // The exit code every Windows share check answers with, the way `cmd /c dir` of an unreachable
+  // share does. Absent, it answers 0 — a share that opened.
+  shareCheckExit?: number;
+  // Fails every share check the way a command that could not be STARTED does, with this message.
+  // Takes precedence over the exit code, since nothing ever ran to produce one.
+  shareCheckStartError?: string;
+  // Holds every share check unanswered until `harness.shareCheck.answer()`, which is what a test
   // over the notice, the ceiling or the cancel drives the wait through.
-  holdShareProbe?: boolean;
+  holdShareCheck?: boolean;
 }
 
 // The clock the entry point sees, as a test steps it. It starts at zero and moves only in
@@ -248,57 +252,80 @@ function createClock(): { module: unknown; handle: HarnessClock } {
   return { module: { systemClock: clock }, handle };
 }
 
-// The Windows share probe as a test reads and drives it. Nothing here touches a filesystem: the
-// paths are what the entry point asked to read, and `answer` settles a read the harness is holding
-// open — which is the only way to be inside the probe's own wait when the clock moves.
-export interface ShareProbeRecorder {
-  // The UNC paths the entry point probed, in order.
-  paths: string[];
-  // Answers the oldest held read: no code is a share that opened, a code is the operating system's
-  // own refusal.
-  answer(code?: string): void;
+// One command the entry point ran, as a test reads it back: what it spawned, and the two options
+// that keep the check invisible and unstallable — no console window, and no pipe for the command's
+// output to fill.
+export interface ShareCheckRun {
+  file: string;
+  args: string[];
+  windowsHide: unknown;
+  stdio: unknown;
 }
 
-// The `node:fs/promises` the entry point sees, which carries `opendir` and nothing else — the one
-// call the probe makes.
-function createShareProbe(options: HarnessOptions | undefined): {
+// The Windows share check as a test reads and drives it. Nothing here spawns anything: the runs are
+// what the entry point asked to run, and `answer` settles a run the harness is holding open — which
+// is the only way to be inside the check's own wait when the clock moves.
+export interface ShareCheckRecorder {
+  // The commands the entry point ran, in order.
+  runs: ShareCheckRun[];
+  // The runs it killed, in the order it killed them — the same objects `runs` holds, so a test
+  // names the run it expects to be dead rather than counting.
+  killed: ShareCheckRun[];
+  // Exits the oldest held run: 0 is a share that answered, anything else a share it did not reach.
+  answer(exitCode: number): void;
+}
+
+// The `node:child_process` the entry point sees, which carries `spawn` and nothing else — the one
+// call the check makes. Every child settles on a microtask, so the entry point's own listeners are
+// attached before anything it would miss fires.
+function createShareCheck(options: HarnessOptions | undefined): {
   module: unknown;
-  handle: ShareProbeRecorder;
+  handle: ShareCheckRecorder;
 } {
-  const paths: string[] = [];
-  const hold = options !== undefined && options.holdShareProbe === true;
-  const failure = options && options.shareProbeError;
-  // Each held read's settler, oldest first.
-  const held: Array<(code: string | undefined) => void> = [];
-  const settle = (code: string | undefined): Promise<unknown> => {
-    if (code === undefined) {
-      return Promise.resolve({ close: (): Promise<void> => Promise.resolve() });
-    }
-    const error: NodeJS.ErrnoException = new Error(code + ': the share did not answer');
-    error.code = code;
-    return Promise.reject(error);
-  };
+  const runs: ShareCheckRun[] = [];
+  const killed: ShareCheckRun[] = [];
+  const hold = options !== undefined && options.holdShareCheck === true;
+  const startError = options && options.shareCheckStartError;
+  const exit = options && options.shareCheckExit;
+  // Each held run's exit, oldest first.
+  const held: Array<(exitCode: number) => void> = [];
   const module = {
-    opendir(path: string): Promise<unknown> {
-      paths.push(path);
-      if (!hold) {
-        return settle(failure);
+    spawn(file: string, args: string[], spawnOptions: Record<string, unknown>): unknown {
+      const run: ShareCheckRun = {
+        file,
+        args,
+        windowsHide: spawnOptions.windowsHide,
+        stdio: spawnOptions.stdio,
+      };
+      runs.push(run);
+      const child = new events.EventEmitter();
+      const exits = (exitCode: number): void => {
+        queueMicrotask(() => child.emit('close', exitCode));
+      };
+      if (hold) {
+        held.push(exits);
+      } else if (startError !== undefined) {
+        queueMicrotask(() => child.emit('error', new Error(startError)));
+      } else {
+        exits(exit === undefined ? 0 : exit);
       }
-      return new Promise((resolve, reject) => {
-        held.push((code) => {
-          settle(code).then(resolve, reject);
-        });
+      return Object.assign(child, {
+        kill(): boolean {
+          killed.push(run);
+          return true;
+        },
       });
     },
   };
-  const handle: ShareProbeRecorder = {
-    paths,
-    answer(code?: string): void {
+  const handle: ShareCheckRecorder = {
+    runs,
+    killed,
+    answer(exitCode: number): void {
       const pending = held.shift();
       if (pending === undefined) {
-        throw new Error('no share probe is being held');
+        throw new Error('no share check is being held');
       }
-      pending(code);
+      pending(exitCode);
     },
   };
   return { module, handle };
@@ -313,8 +340,9 @@ export interface Harness {
   // The window's global storage, as a real directory: what the self-update downloads a VSIX into,
   // and what a test reads the downloaded file back out of. Removed by `close()`.
   storageDir: string;
-  // The Windows share probe: what the entry point read, and the handle that answers a held read.
-  shareProbe: ShareProbeRecorder;
+  // The Windows share check: what the entry point ran and killed, and the handle that settles a
+  // held run.
+  shareCheck: ShareCheckRecorder;
   // Invokes a contributed command the way the palette does, and resolves when it is done.
   invoke(commandId: string, ...args: unknown[]): Promise<unknown>;
   // Disposes every subscription activation pushed, drops this harness's module copy and shuts the
@@ -512,11 +540,11 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     installedVersion: options && options.installedVersion,
     globalStorageDir: storageDir,
   });
-  const shareProbe = createShareProbe(options);
+  const shareCheck = createShareCheck(options);
   const clock = createClock();
   const overrides: Record<string, unknown> = {
     vscode: createFakeVscode(host),
-    'node:fs/promises': shareProbe.module,
+    'node:child_process': shareCheck.module,
     './lib/clock': clock.module,
   };
   const platform = options && options.platform;
@@ -544,7 +572,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     controller,
     clock: clock.handle,
     storageDir,
-    shareProbe: shareProbe.handle,
+    shareCheck: shareCheck.handle,
     invoke(commandId: string, ...args: unknown[]): Promise<unknown> {
       const recorded = host.commands.find((entry) => entry.id === commandId);
       if (recorded === undefined) {

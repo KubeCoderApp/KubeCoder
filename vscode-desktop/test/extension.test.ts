@@ -29,6 +29,7 @@ import {
   OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
   OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
   OPEN_HELP_COMMAND_ID,
+  PROBE_SHARE_BEFORE_OPEN_SETTING,
   RENAME_ENVIRONMENT_COMMAND_ID,
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
@@ -2261,8 +2262,10 @@ async function fleetHarness(
     inputBoxAnswers?: Array<string | undefined>;
     openExternalAnswers?: boolean[];
     platform?: NodeJS.Platform;
-    shareProbeError?: string;
-    holdShareProbe?: boolean;
+    settings?: Record<string, unknown>;
+    shareCheckExit?: number;
+    shareCheckStartError?: string;
+    holdShareCheck?: boolean;
   }
 ): Promise<Harness> {
   const harness = await startHarness({
@@ -2273,8 +2276,10 @@ async function fleetHarness(
     inputBoxAnswers: options && options.inputBoxAnswers,
     openExternalAnswers: options && options.openExternalAnswers,
     platform: options && options.platform,
-    shareProbeError: options && options.shareProbeError,
-    holdShareProbe: options && options.holdShareProbe,
+    settings: options && options.settings,
+    shareCheckExit: options && options.shareCheckExit,
+    shareCheckStartError: options && options.shareCheckStartError,
+    holdShareCheck: options && options.holdShareCheck,
   });
   await rowsSettle(harness, fleet.length);
   return harness;
@@ -2641,7 +2646,7 @@ test('the folder button opens the share over the desktop URL handler', async () 
     await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
 
     assert.deepStrictEqual(harness.host.openedExternally, ['smb://env-a.home/work']);
-    assert.deepStrictEqual(harness.shareProbe.paths, []);
+    assert.deepStrictEqual(harness.shareCheck.runs, []);
     assert.deepStrictEqual(verbCalls(harness), []);
     assert.deepStrictEqual(harness.host.errors, []);
   } finally {
@@ -2649,16 +2654,28 @@ test('the folder button opens the share over the desktop URL handler', async () 
   }
 });
 
-// #808: on Windows the UNC path is READ before anything is opened, and a share that answers opens
-// through the same opener Linux's URL goes through. A share that answers promptly draws nothing on
-// screen — the notice belongs to a wait, not to a press. What the operating system then does with
-// the URL is the operator's check on a real Windows machine (R44).
-test('the folder button probes the share and opens it on Windows', async () => {
+// #829: on Windows the share is checked by running Windows' OWN `dir` of the UNC path, before
+// anything is opened — the extension host cannot read that path itself, so the check leaves the
+// process. Exit 0 is the whole of "reachable", and the share then opens through the same opener
+// Linux's URL goes through. A share that answers promptly draws nothing on screen — the notice
+// belongs to a wait, not to a press. What the operating system then does with the URL is the
+// operator's check on a real Windows machine (R44).
+test('the folder button checks the share with cmd and opens it on Windows', async () => {
   const harness = await fleetHarness([shareable()], { platform: 'win32' });
   try {
     await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
 
-    assert.deepStrictEqual(harness.shareProbe.paths, ['\\\\env-a.home\\work']);
+    assert.deepStrictEqual(harness.shareCheck.runs, [
+      {
+        file: 'cmd.exe',
+        args: ['/c', 'dir', '\\\\env-a.home\\work'],
+        // No console window on the operator's screen, and no pipe the command's own output could
+        // fill and stall the check on.
+        windowsHide: true,
+        stdio: 'ignore',
+      },
+    ]);
+    assert.deepStrictEqual(harness.shareCheck.killed, []);
     assert.deepStrictEqual(harness.host.openedExternally, ['file://env-a.home/work']);
     assert.deepStrictEqual(harness.host.progresses, []);
     assert.deepStrictEqual(harness.host.warnings, []);
@@ -2669,13 +2686,13 @@ test('the folder button probes the share and opens it on Windows', async () => {
   }
 });
 
-// A probe that failed opens NOTHING: the opener is what swallowed the failure in #751, so the
-// operator gets the path and the route that works by hand instead. The code rides the message
-// as-is — nothing here classifies it — and the button puts the path on the clipboard.
-test('a share the probe could not reach is instructed, not opened', async () => {
+// A check that failed opens NOTHING: the opener is what swallowed the failure in #751, so the
+// operator gets the path and the route that works by hand instead. The message carries no token of
+// its own — every non-zero exit reads the same — and the button puts the path on the clipboard.
+test('a share the check could not reach is instructed, not opened', async () => {
   const harness = await fleetHarness([shareable()], {
     platform: 'win32',
-    shareProbeError: 'ENOENT',
+    shareCheckExit: 1,
     warningAnswers: ['Copy path'],
   });
   try {
@@ -2686,8 +2703,8 @@ test('a share the probe could not reach is instructed, not opened', async () => 
     assert.deepStrictEqual(harness.host.warnings, [
       {
         message:
-          'KubeCoder: could not reach \\\\env-a.home\\work — ENOENT. Open Explorer and paste the' +
-          ' path into its address bar.',
+          'KubeCoder: could not reach \\\\env-a.home\\work. Open Explorer and paste the path into' +
+          ' its address bar.',
         modal: false,
         detail: undefined,
         items: ['Copy path'],
@@ -2699,11 +2716,33 @@ test('a share the probe could not reach is instructed, not opened', async () => 
   }
 });
 
+// A command that could not be STARTED is a failure like any other: the press instructs over the
+// same message and settles, rather than leaving the press unresolved.
+test('a check that could not be started instructs like any other failure', async () => {
+  const harness = await fleetHarness([shareable()], {
+    platform: 'win32',
+    shareCheckStartError: 'spawn cmd.exe ENOENT',
+  });
+  try {
+    await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+    assert.deepStrictEqual(harness.host.openedExternally, []);
+    assert.deepStrictEqual(harness.host.errors, []);
+    assert.strictEqual(
+      harness.host.warnings[0].message,
+      'KubeCoder: could not reach \\\\env-a.home\\work. Open Explorer and paste the path into its' +
+        ' address bar.'
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
 // The message is dismissible: a copy nobody asked for is not made.
 test('a dismissed copy-path message copies nothing', async () => {
   const harness = await fleetHarness([shareable()], {
     platform: 'win32',
-    shareProbeError: 'ETIMEDOUT',
+    shareCheckExit: 1,
   });
   try {
     await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
@@ -2716,12 +2755,42 @@ test('a dismissed copy-path message copies nothing', async () => {
   }
 });
 
+// The check runs unless it is switched off. Off, the press hands the share straight to the opener:
+// nothing is spawned, nothing is drawn and nothing can refuse it — which is the point, for an
+// operator who has aligned their own Windows credentials with the share's. The switch defaults ON,
+// which every other Windows test here asserts by naming no setting at all.
+test('the share check has an off switch that opens the share directly', async () => {
+  for (const on of [true, false]) {
+    const harness = await fleetHarness([shareable()], {
+      platform: 'win32',
+      settings: { [CONFIG_SECTION + '.' + PROBE_SHARE_BEFORE_OPEN_SETTING]: on },
+      // A check this share would fail, so the two arms cannot be confused: on, the press instructs;
+      // off, the share opens anyway because nothing ran.
+      shareCheckExit: 1,
+    });
+    try {
+      await harness.invoke(OPEN_ENVIRONMENT_FILES_COMMAND_ID, environmentRow(harness, 'env-a'));
+
+      assert.strictEqual(harness.shareCheck.runs.length, on ? 1 : 0, String(on));
+      assert.deepStrictEqual(
+        harness.host.openedExternally,
+        on ? [] : ['file://env-a.home/work'],
+        String(on)
+      );
+      assert.strictEqual(harness.host.warnings.length, on ? 1 : 0, String(on));
+      assert.deepStrictEqual(harness.host.progresses, []);
+    } finally {
+      await harness.close();
+    }
+  }
+});
+
 // The wait is visible and interruptible from two seconds in, and a share that answers while the
 // notice is up opens as if it had answered at once — the notice is a wait, never a verdict.
-test('a slow probe raises a cancellable notice and still opens the share', async () => {
+test('a slow check raises a cancellable notice and still opens the share', async () => {
   const harness = await fleetHarness([shareable()], {
     platform: 'win32',
-    holdShareProbe: true,
+    holdShareCheck: true,
   });
   try {
     const pressed = harness.invoke(
@@ -2737,23 +2806,25 @@ test('a slow probe raises a cancellable notice and still opens the share', async
     assert.strictEqual(harness.host.progresses[0].cancellable, true);
     assert.match(harness.host.progresses[0].title || '', /connecting to \\\\env-a\.home\\work/);
 
-    harness.shareProbe.answer();
+    harness.shareCheck.answer(0);
     await pressed;
 
     assert.deepStrictEqual(harness.host.openedExternally, ['file://env-a.home/work']);
     assert.deepStrictEqual(harness.host.warnings, []);
+    assert.deepStrictEqual(harness.shareCheck.killed, [], 'a check that answered was not killed');
     assert.strictEqual(harness.clock.pending(), 0);
   } finally {
     await harness.close();
   }
 });
 
-// The ceiling ends a wait nobody is watching, and it is a failure with no code: nothing was
-// raised, the share simply never answered.
-test('a probe that never answers ends at the ceiling with the path to copy', async () => {
+// The ceiling ends a wait nobody is watching, and it says so rather than blaming the share: nothing
+// refused, the share simply never answered. The command is KILLED on the way out, so no work of an
+// abandoned press outlives it.
+test('a check that never answers is killed at the ceiling, with the path to copy', async () => {
   const harness = await fleetHarness([shareable()], {
     platform: 'win32',
-    holdShareProbe: true,
+    holdShareCheck: true,
   });
   try {
     const pressed = harness.invoke(
@@ -2764,6 +2835,7 @@ test('a probe that never answers ends at the ceiling with the path to copy', asy
     await harness.clock.advance(SHARE_PROBE_CEILING_MS);
     await pressed;
 
+    assert.deepStrictEqual(harness.shareCheck.killed, harness.shareCheck.runs);
     assert.deepStrictEqual(harness.host.openedExternally, []);
     assert.strictEqual(
       harness.host.warnings[0].message,
@@ -2777,12 +2849,12 @@ test('a probe that never answers ends at the ceiling with the path to copy', asy
   }
 });
 
-// Cancel ends the press, not just the notice: the read is left to settle on its own and its answer
-// is dropped, so a share that turns up afterwards opens nothing.
-test('a cancelled wait instructs and opens nothing when the share answers later', async () => {
+// Cancel ends the press, not just the notice: the command is killed and its answer is dropped, so a
+// share that turns up afterwards opens nothing.
+test('a cancelled wait kills the check and opens nothing when the share answers later', async () => {
   const harness = await fleetHarness([shareable()], {
     platform: 'win32',
-    holdShareProbe: true,
+    holdShareCheck: true,
   });
   try {
     const pressed = harness.invoke(
@@ -2794,6 +2866,7 @@ test('a cancelled wait instructs and opens nothing when the share answers later'
     harness.host.progresses[0].cancel();
     await pressed;
 
+    assert.deepStrictEqual(harness.shareCheck.killed, harness.shareCheck.runs);
     assert.strictEqual(
       harness.host.warnings[0].message,
       'KubeCoder: stopped waiting for \\\\env-a.home\\work — it was still connecting. Open' +
@@ -2801,7 +2874,7 @@ test('a cancelled wait instructs and opens nothing when the share answers later'
     );
     assert.deepStrictEqual(harness.host.openedExternally, []);
 
-    harness.shareProbe.answer();
+    harness.shareCheck.answer(0);
     await settle();
 
     assert.deepStrictEqual(harness.host.openedExternally, []);
@@ -2841,7 +2914,7 @@ test('a share press the state has outrun opens nothing', async () => {
       await settle();
 
       assert.deepStrictEqual(harness.host.openedExternally, [], platform);
-      assert.deepStrictEqual(harness.shareProbe.paths, [], platform);
+      assert.deepStrictEqual(harness.shareCheck.runs, [], platform);
       assert.deepStrictEqual(harness.host.errors, [
         'KubeCoder: alpha is stopped now — its file share is no longer offered.',
       ]);

@@ -25,6 +25,7 @@ import {
   OPEN_ENVIRONMENT_TUNNEL_COMMAND_ID,
   OPEN_ENVIRONMENT_TUNNEL_NEW_WINDOW_COMMAND_ID,
   OPEN_HELP_COMMAND_ID,
+  PROBE_SHARE_BEFORE_OPEN_SETTING,
   RENAME_ENVIRONMENT_COMMAND_ID,
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
@@ -483,6 +484,24 @@ test('contributes the update manifest url as an application-scoped setting', () 
   assert.ok(setting !== undefined, key + ' is not contributed');
   assert.strictEqual(setting.type, 'string');
   assert.strictEqual(setting.scope, 'application');
+});
+
+// #829's off switch for the Windows share check is UNDECLARED, which is the whole of what makes it
+// undocumented: a key with no `contributes.configuration` entry is in no Settings UI and completes
+// nowhere, while VS Code still reads it out of settings.json. It has no manifest default either, so
+// its default-on lives at the read site (extension.ts). The key is spelled out here because it is
+// deliberately in no doc — this and P1's done-record are the only route back to it.
+test('contributes no entry for the share check switch, and nothing else', () => {
+  assert.strictEqual(
+    CONFIG_SECTION + '.' + PROBE_SHARE_BEFORE_OPEN_SETTING,
+    'kubecoderDesktop.probeShareBeforeOpen'
+  );
+  assert.deepStrictEqual(Object.keys(manifest.contributes.configuration.properties).sort(), [
+    CONFIG_SECTION + '.' + CONTROLLER_URL_SETTING,
+    CONFIG_SECTION + '.' + SHOW_SSH_ACTIONS_SETTING,
+    CONFIG_SECTION + '.' + SHOW_TUNNEL_ACTIONS_SETTING,
+    CONFIG_SECTION + '.' + UPDATE_MANIFEST_URL_SETTING,
+  ].sort());
 });
 
 // R16: what an environment row offers, and where. The host draws row buttons for the `inline`

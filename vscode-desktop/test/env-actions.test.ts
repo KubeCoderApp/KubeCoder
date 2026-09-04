@@ -326,19 +326,16 @@ test('a reachable share opens', () => {
   assert.deepStrictEqual(shareAccess(UNC, { outcome: 'reachable' }), { action: 'open' });
 });
 
-// The failure is NOT classified: which code means "reachable but not authenticated" could not be
-// established from any environment here, so every failure carries its own code into the same
-// instructions.
-test('a failed probe names the path, the code and the way in by hand', () => {
-  for (const code of ['ENOENT', 'ETIMEDOUT', 'EACCES']) {
-    const access = shareAccess(UNC, { outcome: 'failed', code });
-    assert.strictEqual(access.action, 'instruct');
-    assert.strictEqual(
-      access.action === 'instruct' ? access.message : '',
-      'KubeCoder: could not reach \\\\env-a.home\\work — ' + code +
-        '. Open Explorer and paste the path into its address bar.'
-    );
-  }
+// The failure is NOT classified and carries no token of its own: which exit means "reachable but
+// not authenticated" could not be established from any environment here, and the command's own
+// output is locale-dependent — so every failure reads the same and takes the same instructions.
+test('a failed probe names the path and the way in by hand, and nothing else', () => {
+  assert.deepStrictEqual(shareAccess(UNC, { outcome: 'failed' }), {
+    action: 'instruct',
+    message:
+      'KubeCoder: could not reach \\\\env-a.home\\work.' +
+      ' Open Explorer and paste the path into its address bar.',
+  });
 });
 
 // The ceiling's reason slot carries the wait rather than a code, since no error was raised — the

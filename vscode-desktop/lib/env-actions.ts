@@ -180,12 +180,12 @@ export const SHARE_PROBE_CEILING_MS = 60000;
 // The one label the copy-path message carries, and the answer that means it was pressed.
 export const COPY_SHARE_PATH = 'Copy path';
 
-// What the probe of the UNC path came to. `failed` carries the operating system's own error code
-// and nothing is classified from it: which code means "reachable but not authenticated" is not
-// established here, so every failure gets the same instructions.
+// What the probe of the UNC path came to. The probe classifies on the command's exit code alone
+// and nothing is classified beyond reachable-or-not: which exit means "reachable but not
+// authenticated" is not established here, so every failure gets the same instructions.
 export type ShareProbe =
   | { outcome: 'reachable' }
-  | { outcome: 'failed'; code: string }
+  | { outcome: 'failed' }
   | { outcome: 'timed-out' }
   | { outcome: 'cancelled' };
 
@@ -206,7 +206,7 @@ export function shareAccess(uncPath: string, probe: ShareProbe): ShareAccess {
           ' seconds'
       );
     case 'failed':
-      return instruct('could not reach ' + uncPath + ' — ' + probe.code);
+      return instruct('could not reach ' + uncPath);
   }
 }
 

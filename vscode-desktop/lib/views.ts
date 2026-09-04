@@ -56,6 +56,12 @@ export const SHOW_TUNNEL_ACTIONS_SETTING = 'showTunnelActions';
 // Emptying it is what turns the check off; there is no second flag for that.
 export const UPDATE_MANIFEST_URL_SETTING = 'updateManifestUrl';
 
+// The Windows share check's off switch (#829). Unlike the four settings above it carries no
+// `contributes.configuration` entry (package.json), which is what keeps it out of the Settings UI
+// and out of its completions while VS Code still reads it from settings.json. An undeclared key
+// has no manifest default, so the default-on lives at the read site (extension.ts).
+export const PROBE_SHARE_BEFORE_OPEN_SETTING = 'probeShareBeforeOpen';
+
 // The context key the environment view's welcome contents are gated on. Its values are
 // lib/credential.ts's CredentialState, published with `setContext` on every change; a view
 // whose key was never published renders no welcome contents at all, so activation publishes
