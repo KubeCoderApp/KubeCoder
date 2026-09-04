@@ -12,7 +12,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 GATES = [
-    ("ruff", ["uv", "run", "ruff", "check", "."], REPO_ROOT),
+    ("ruff check", ["uv", "run", "ruff", "check", "."], REPO_ROOT),
+    ("ruff format", ["uv", "run", "ruff", "format", "--check", "."], REPO_ROOT),
     ("pytest (workspace)", ["uv", "run", "--all-packages", "pytest"], REPO_ROOT),
     (
         "mkdocs --strict",

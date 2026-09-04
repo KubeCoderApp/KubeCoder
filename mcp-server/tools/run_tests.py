@@ -12,7 +12,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 GATES = [
-    ("ruff", ["uv", "run", "ruff", "check", "."], REPO_ROOT),
+    ("ruff check", ["uv", "run", "ruff", "check", "."], REPO_ROOT),
+    ("ruff format", ["uv", "run", "ruff", "format", "--check", "."], REPO_ROOT),
     ("pytest mcp-server", ["uv", "run", "--all-packages", "pytest", "mcp-server"], REPO_ROOT),
 ]
 
