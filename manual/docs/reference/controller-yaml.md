@@ -125,9 +125,10 @@ start — logging the problem and exiting — when:
 - [`github`](#github)'s `cloneHost` is not a bare host name: a scheme, a path or a space in the
   value refuses startup rather than leaving every clone token-less and every shared repository URL
   refused;
-- [`sshd`](#sshd) carries a `stepCa` block without the provisioner password in the controller's
-  environment, which would leave every environment permanently reporting an uncertified host key
-  and nothing pointing at the missing password;
+- [`sshd`](#sshd) carries a `stepCa` block without both halves of the signing call in the
+  controller's environment — the provisioner password, and a `KUBECODER_STEP_CA_ROOT` naming a CA
+  root certificate the controller can read. Missing either one would leave every environment
+  permanently reporting an uncertified host key, with nothing pointing at which half is absent;
 - the file is missing, is not valid YAML, or is not a YAML mapping.
 
 Everything else — including `timezone` — is taken at face value.
@@ -354,7 +355,7 @@ sshd:
     - ssh-ed25519 AAAA… you@workstation
   stepCa:                             # OPTIONAL; absent = a bare host key, so every
     caUrl: https://ca.home            # client answers one host-key prompt per environment
-    provisioner: kubecoder-jwk        # the provisioner PASSWORD is an env var, not a key here
+    provisioner: kubecoder-jwk        # the PASSWORD and the CA ROOT PATH are env vars, not keys
 
 # OPTIONAL. Enabled = every environment gets a VS Code tunnel, attaching a local
 # VS Code to its pod. An absent block is exactly `enabled: false`.
@@ -986,10 +987,11 @@ block is exactly `enabled: false` and no environment gets one.
   host-key prompt and no `known_hosts` entry per environment. The certificate carries the
   environment's own address, `<env-id>.<dnsSuffix>` (see [`exposure`](#exposure)), so the name you
   SSH to is a name it is signed for. Without it, environments serve bare host keys: connections
-  still work, and each client answers one unknown-host prompt per environment. The provisioner
-  **password** is not a key here — it reaches the controller as the
-  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` environment variable, and a `stepCa` block without it
-  refuses startup.
+  still work, and each client answers one unknown-host prompt per environment. Two inputs the
+  signing needs are not keys here: the provisioner **password**, which reaches the controller as
+  the `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` environment variable, and the CA's **root
+  certificate**, whose path reaches it as `KUBECODER_STEP_CA_ROOT` and must name a file the
+  controller can read. A `stepCa` block missing either refuses startup.
 - **A CA that cannot be reached costs certificates first, and access only if it stays that way.**
   An environment that has no certificate yet comes up on its bare host key, says so as a warning on
   its card, and takes the certificate when the CA answers again — without dropping the sessions that
