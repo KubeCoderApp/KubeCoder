@@ -33,7 +33,7 @@ between them — each has its own lockfile, its own `node_modules` and its own c
   themselves pressed — a refused rename, a failed start, a destructive confirmation, an
   enrollment's verification code, a credential verb's wait on a locked keychain, the cancellable
   notice a slow share probe raises and the copy-path message that ends a probe which did not reach
-  the share ([row-actions.md](row-actions.md)) — is not notification delivery and stays. Away-time
+  the share ([samba-open.md](samba-open.md)) — is not notification delivery and stays. Away-time
   delivery is not this extension's job at all.
 - **No refresh affordance**, anywhere, in any view. The fleet is pushed, environments and their
   session sets alike ([fleet-state.md](fleet-state.md), [sessions.md](sessions.md)), and the one

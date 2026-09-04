@@ -37,10 +37,13 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 - [row-actions.md](row-actions.md) — the `contextValue`-of-tokens mechanism and the reserved
   button order, D232's rule that status decides what the row offers, the lifecycle slot per status
   with its two-button `error` state, the context menu gated verb for verb as the bot's is, the
-  stale-press re-check, the confirmations and what each names, the Samba open's three gates, the URL
-  each platform's opener takes and the Windows probe in front of it with its copy-path fallback and
-  its two bounds (D249), the create picker, and the view title's three actions with the help verb's
-  controller-derived URL.
+  stale-press re-check, the confirmations and what each names, the create picker, and the view
+  title's three actions with the help verb's controller-derived URL.
+- [samba-open.md](samba-open.md) — the folder button's three gates, the URL each platform's opener
+  takes and the one place the platform is branched on, the Windows probe in front of it and why the
+  opener cannot report the failure itself (D249), the copy-path message an unreachable share gets
+  and why its three failures are not told apart, and the notice at 2 s, the ceiling at 60 s and the
+  read that is never cancelled.
 - [open-transports.md](open-transports.md) — one open pair per configured transport, on a `running`
   row and none other, the two settings that gate them and the whole pair the attached row drops,
   reading the `307` rather than following it and why the URI is never composed locally, the tunnel

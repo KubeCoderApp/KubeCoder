@@ -64,7 +64,7 @@ check all record the delay they asked for and return. The enrollment and tunnel 
 in **polls**, not clocks, for the same reason.
 
 Two waits are measured against a real clock — the capacity panel's cadence and the share probe's
-notice and ceiling ([row-actions.md](row-actions.md)) — so the clock is a module of its own
+notice and ceiling ([samba-open.md](samba-open.md)) — so the clock is a module of its own
 (`lib/clock.ts`, a `now()` and one cancellable `after()`) and the harness overrides it on **every**
 run with one that starts at zero and moves only when a test calls `advance()`. A five-minute tick,
 the ten-second floor under it and both of the probe's bounds are therefore stepped in milliseconds,
@@ -93,31 +93,30 @@ things a plain comparison would not:
 Nothing here has been run in a real VS Code, and nothing has reached the deployed origin. Host
 behaviour is operator-owed, and what is settled is settled by a hand install, not by the suite.
 
-**Operator-attested on a Windows desktop** (2026-08-30, slice 181's hand pass): the container
-renders and capacity stays pinned under the tree, and its collapsed state survives a restart; the
-status icons, the connecting spinner and the attached-environment badge read right, and the badge
-lands on the row of the environment the window is attached to; that row drops the attached
-transport's in-window arrow (all the rule dropped when this was attested — slice 188 widened it to
-the transport's whole pair); a typed query in the create picker keeps the controller's ranking, so
-`alwaysShow` really bypasses the QuickPick filter; the in-window half of an open pair lands in this
-window and the new-window half in a new one; the session attach crosses the two extension hosts and
-attaches the tmux session; and HTTPS to `kubecoder.home` needs no certificate work.
+**Operator-attested on a Windows desktop**: the container renders and capacity stays pinned under
+the tree, and its collapsed state survives a restart; the status icons, the connecting spinner and
+the attached-environment badge read right, and the badge lands on the row of the environment the
+window is attached to; that row drops the attached transport's in-window arrow — the arrow alone is
+what was attested, the rule having since widened to the transport's whole pair; a typed query in the
+create picker keeps the controller's ranking, so `alwaysShow` really bypasses the QuickPick filter;
+the in-window half of an open pair lands in this window and the new-window half in a new one; the
+session attach crosses the two extension hosts and attaches the tmux session; and HTTPS to
+`kubecoder.home` needs no certificate work.
 
 **Still unattested**: that the help icon renders to the right of the `+` in the environment view's
-title, which is the host's reading of the `navigation@` ordinals
-([row-actions.md](row-actions.md)), and that `openExternal` reaches the operator's own browser on the
-manual's URL; the attach pressed on a session whose panel is hidden, which the in-pod extension's
-own [live check](../../vscode-extension/docs/live-verification.md) covers from the other side; the
-twistie drawn on content alone and the muted session rows — the headless
-block and a stopped environment's lingering ones — which are host-rendering facts the harness cannot
-see; the tunnel start flow and its device-login prompt; that an install self-updates and prompts to
-reload; that the attached row drops the **whole** pair for the transport this window is attached
-over — the rule [open-transports.md](open-transports.md) states, which slice 188 widened out of the
-arrow-only drop the 2026-08-30 pass saw; and the whole of Open Files on a real desktop — that
-Windows' directory read of `\\<host>\work` answers for a share the machine has authenticated to
-and fails or hangs for one it has not, that the `file:` and `smb:` URLs each reach their platform's
-file manager, and what that file manager then draws. The suite reaches both platform branches
-wherever it runs, the platform being the harness's rather than the runner's — the platform read, the
-share probe and the opener call all cross it — which settles which form of the path each platform
-gets and what the press does with each probe answer, and nothing about what the operating system
-makes of either.
+title, which is the host's reading of the `navigation@` ordinals ([row-actions.md](row-actions.md)),
+and that `openExternal` reaches the operator's own browser on the manual's URL; the attach pressed
+on a session whose panel is hidden, which the in-pod extension's own
+[live check](../../vscode-extension/docs/live-verification.md) covers from the other side; the
+twistie drawn on content alone and the muted session rows — the headless block and a stopped
+environment's lingering ones — which are host-rendering facts the harness cannot see; the tunnel
+start flow and its device-login prompt; that an install self-updates and prompts to reload; that the
+attached row drops the **whole** pair for the transport this window is attached over — the rule
+[open-transports.md](open-transports.md) states, wider than the arrow-only drop the attested pass
+saw; and the whole of Open Files on a real desktop — that Windows' directory read of `\\<host>\work`
+answers for a share the machine has authenticated to and fails or hangs for one it has not, that the
+`file:` and `smb:` URLs each reach their platform's file manager, and what that file manager then
+draws. The suite reaches both platform branches wherever it runs, the platform being the harness's
+rather than the runner's — the platform read, the share probe and the opener call all cross it —
+which settles which form of the path each platform gets and what the press does with each probe
+answer, and nothing about what the operating system makes of either.

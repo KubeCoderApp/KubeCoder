@@ -393,7 +393,7 @@ name what it could not project. Also how the bot reconciles after downtime
   retryable: a later list may carry the same env under `items`. An env with **no** record on the
   share is in neither key — that one is genuinely gone.
 - A client deriving departures by diffing what it holds against `items` — the bot's reconnect
-  seed — **subtracts this set**. `gone` frames never replay, so a departure taken from a one-shot
+  seed and the desktop panel's — **subtracts this set**. `gone` frames never replay, so a departure taken from a one-shot
   read fault is a deletion nothing afterwards corrects. An `unprojectable` env the client does not
   already hold is skipped rather than adopted: there is no projection to adopt.
 - Neither `status` nor `repo` narrows the set — an env that did not project carries no field either

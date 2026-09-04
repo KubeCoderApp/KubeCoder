@@ -52,7 +52,7 @@ the same facts, under the same gates, in the same order.
 
 Three deliberate departures from the bot's card:
 
-- **No SMB line.** The row carries a button that opens the share ([row-actions.md](row-actions.md)),
+- **No SMB line.** The row carries a button that opens the share ([samba-open.md](samba-open.md)),
   so the hover does not repeat its address; the bot has no such button and keeps its line.
 - **No length budgets anywhere.** Every clamp, cap and `… and N more` on the bot exists for
   Telegram's message ceiling; a hover has none.
