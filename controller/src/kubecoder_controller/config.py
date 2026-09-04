@@ -40,7 +40,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from string import Formatter
 from typing import Any
 
 import yaml
@@ -57,6 +56,7 @@ from pydantic.alias_generators import to_camel
 from kubecoder_contracts import (
     PLATFORM_ENV_PREFIX,
     GithubLevel,
+    ManifestCapabilities,
     ManifestEnv,
     PortType,
     is_platform_env_name,
@@ -307,16 +307,63 @@ class PlacementConfig(ConfigModel):
     tolerations: list[PlacementToleration] = Field(default_factory=list)
 
 
-# A dotted DNS name in lowercase RFC 1123 labels, carrying no leading or trailing dot. Enforcing it
-# on ``exposure.dnsSuffix`` is what makes ``<env-id>.<suffix>`` a valid DNS name for every naming
-# site that joins the two, the env-id already being DNS-label-safe by construction (D027).
+# A DNS-1123 *label*: lowercase alphanumerics and ``-``, starting and ending alphanumeric. The
+# pattern is unbounded, so every caller pairs it with its own ``len <= 63``. ``podcomposer`` uses it
+# for the Kubernetes object and volume names it derives.
+DNS1123_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?")
+
+# A dotted DNS name in lowercase RFC 1123 labels, carrying no leading or trailing dot — the alphabet
+# and dot placement, nothing else. RFC 1123's length bounds are no part of a character class, so
+# :func:`_dns_subdomain_problem` applies them beside it. Together they bound what a deployment
+# authors as ``exposure.dnsSuffix``; the ``<env-id>.<suffix>`` a naming site joins is longer than
+# either and is not bounded here (``naming.offload_host``).
 _DNS_SUFFIX = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*")
+
+# The name half of a Kubernetes qualified name — an annotation key's part after the optional
+# ``<dns-subdomain>/`` prefix: alphanumerics, ``-``, ``_`` and ``.``, starting and ending
+# alphanumeric. Unbounded like the label above; the ≤63 bound is applied beside it.
+_QUALIFIED_NAME = re.compile(r"[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?")
+
+
+def _dns_subdomain_problem(value: str) -> str | None:
+    """``None`` if ``value`` is an RFC 1123 DNS subdomain, else the phrase naming what is wrong."""
+    if not _DNS_SUFFIX.fullmatch(value):
+        return "must be a lowercase dotted DNS name with no leading or trailing dot"
+    if len(value) > 253:
+        return f"is {len(value)} characters, over the 253-character limit on a DNS name"
+    for label in value.split("."):
+        if len(label) > 63:
+            return (
+                f"has a {len(label)}-character label {label!r}, over the 63-character limit on a "
+                "DNS label"
+            )
+    return None
+
+
+def _annotation_key_problem(key: str) -> str | None:
+    """``None`` if ``key`` is a Kubernetes qualified name — what the API server requires of an
+    annotation key — else the phrase naming what is wrong."""
+    prefix, slash, name = key.rpartition("/")
+    if slash:
+        problem = _dns_subdomain_problem(prefix)
+        if problem is not None:
+            return f"has a prefix that {problem}"
+    if not name or len(name) > 63:
+        return f"has a {len(name)}-character name part, outside the 1..63 a qualified name allows"
+    if not _QUALIFIED_NAME.fullmatch(name):
+        return (
+            "has a name part that is not alphanumerics, '-', '_' and '.' starting and ending "
+            "alphanumeric"
+        )
+    return None
 
 
 # The placeholders an exposure annotation template may name, substituted at compose time
 # (``podcomposer``): ``{host}`` is the Service's own DNS name, ``{port}`` the offloaded port
-# number, which only a front Service has. Enforced at load, so a template naming anything else
-# fails the deploy instead of every pod composition.
+# number, which only a front Service has. Each map's templates are trial-rendered against its own
+# set at load, so any template that cannot render — an unknown placeholder, a replacement field
+# nested in a format spec, an unbalanced brace — fails the deploy instead of every pod
+# composition.
 _SERVICE_ANNOTATION_PLACEHOLDERS = frozenset({"host"})
 _FRONT_SERVICE_ANNOTATION_PLACEHOLDERS = frozenset({"host", "port"})
 
@@ -332,21 +379,34 @@ _HOMELAB_FRONT_SERVICE_ANNOTATIONS = {
 }
 
 
+# The stand-in every placeholder is bound to for the load-time trial render. Non-empty and
+# alphabetic, matching the strings ``_render_annotations`` actually substitutes (a port arrives as
+# ``str(p.port)``), so a template that renders here renders at compose time.
+_ANNOTATION_RENDER_SENTINEL = "x"
+
+
 def _validate_annotation_templates(
     templates: dict[str, str], key: str, placeholders: frozenset[str]
 ) -> dict[str, str]:
+    available = ", ".join(f"{{{p}}}" for p in sorted(placeholders)) or "(none)"
     for name, template in templates.items():
-        try:
-            fields = {field for _, field, _, _ in Formatter().parse(template) if field is not None}
-        except ValueError as exc:
-            raise ValueError(f"exposure.{key} template for {name!r} is malformed: {exc}") from exc
-        unknown = sorted(fields - placeholders)
-        if unknown:
+        problem = _annotation_key_problem(name)
+        if problem is not None:
             raise ValueError(
-                f"exposure.{key} template for {name!r} names unknown placeholder(s) "
-                f"{', '.join(repr(u) for u in unknown)}; available: "
-                f"{', '.join(sorted(placeholders))}"
+                f"exposure.{key} key {name!r} {problem}; a Kubernetes annotation key is an "
+                "optional DNS-subdomain prefix and a '/', then a name of alphanumerics, '-', '_' "
+                "and '.'"
             )
+        # Rendered, not parsed: ``Formatter().parse`` reports a replacement field nested in a
+        # format spec as part of the spec, so ``{host:{port}}`` reads as naming ``host`` alone and
+        # then raises at compose time. A trial render is what the composer does.
+        try:
+            template.format(**dict.fromkeys(placeholders, _ANNOTATION_RENDER_SENTINEL))
+        except (LookupError, ValueError, TypeError, AttributeError) as exc:
+            raise ValueError(
+                f"exposure.{key} template for {name!r} does not render: {template!r} "
+                f"({type(exc).__name__}: {exc}); available placeholder(s): {available}"
+            ) from exc
     return templates
 
 
@@ -374,13 +434,11 @@ class ExposureConfig(ConfigModel):
     def _validate_dns_suffix(cls, value: str) -> str:
         # Validated like external_base_url rather than passed through like timezone: the suffix
         # reaches SSH host-certificate principals and edge hostnames, so a value carrying the
-        # joining dot itself (".home"), or one that is no DNS name at all, mints names that fail
-        # at TLS/SSH time on a cluster rather than at deploy.
-        if not _DNS_SUFFIX.fullmatch(value):
-            raise ValueError(
-                "exposure.dnsSuffix must be a lowercase dotted DNS name with no leading or "
-                f"trailing dot (e.g. home); got {value!r}"
-            )
+        # joining dot itself (".home"), one that is no DNS name at all, or one past RFC 1123's
+        # length bounds mints names that fail at TLS/SSH time on a cluster rather than at deploy.
+        problem = _dns_subdomain_problem(value)
+        if problem is not None:
+            raise ValueError(f"exposure.dnsSuffix {problem} (e.g. home); got {value!r}")
         return value
 
     @field_validator("service_annotations")
@@ -584,6 +642,14 @@ class CodeTunnelConfig(ConfigModel):
     auto_start: bool = False
 
 
+# The grant names ``kubeconfigs`` may not use: the fields ``ManifestCapabilities`` declares itself,
+# which its ``extra="allow"`` free-form grant keys can therefore never carry. Derived from the model
+# so a field added there tomorrow is reserved here with no edit.
+_RESERVED_GRANT_NAMES = frozenset(
+    field.alias or name for name, field in ManifestCapabilities.model_fields.items()
+)
+
+
 class KubeconfigGrantConfig(ConfigModel):
     """The grant an env's manifest opts in or out of for one kubeconfig file (D085).
 
@@ -701,12 +767,27 @@ class ControllerConfig(ConfigModel):
     def _validate_kubeconfigs(cls, value: list[KubeconfigConfig]) -> list[KubeconfigConfig]:
         # Each entry becomes a pod volume named after its catalog key and a subPath mount at
         # ``~/.kube/<file>``, so a repeated key or file name composes a pod the API server refuses,
-        # and a ``file`` carrying a path separator mounts outside ~/.kube. Refused at load, where
-        # the deployment's own declaration is the thing at fault.
+        # a catalog key that is no Kubernetes volume name composes one it refuses on every env, and
+        # a ``file`` carrying a path separator mounts outside ~/.kube. A grant naming a field the
+        # manifest's own ``capabilities`` declares can never be authored as a grant — the manifest
+        # parses it as that field — so the entry would sit on its deployment default forever.
+        # Refused at load, where the deployment's own declaration is the thing at fault.
         problems: list[str] = []
         for entry in value:
             if "/" in entry.file or entry.file in {"", ".", ".."}:
                 problems.append(f"file {entry.file!r} is not a bare file name")
+            if not (len(entry.catalog_key) <= 63 and DNS1123_LABEL.fullmatch(entry.catalog_key)):
+                problems.append(
+                    f"catalogKey {entry.catalog_key!r} is no Kubernetes volume name (a DNS-1123 "
+                    "label: lowercase alphanumerics and '-', starting and ending alphanumeric, "
+                    "≤63 chars)"
+                )
+            if entry.grant is not None and entry.grant.name in _RESERVED_GRANT_NAMES:
+                problems.append(
+                    f"grant name {entry.grant.name!r} is reserved by the manifest's own "
+                    f"capabilities ({', '.join(sorted(_RESERVED_GRANT_NAMES))}) and could never "
+                    "be overridden by an env"
+                )
         declared = (
             ("file", [e.file for e in value]),
             ("catalogKey", [e.catalog_key for e in value]),

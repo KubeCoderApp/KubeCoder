@@ -8,8 +8,9 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from kubecoder_contracts import PortType
+from kubecoder_contracts import ManifestCapabilities, PortType
 from kubecoder_controller.config import (
+    _RESERVED_GRANT_NAMES,
     CLIENT_TOKEN_ENV_PREFIX,
     DEPLOYMENT_ID_ENV,
     STEP_CA_PROVISIONER_PASSWORD_ENV,
@@ -774,6 +775,53 @@ def test_kubeconfigs_reject_a_repeated_file_or_catalog_key() -> None:
     assert "more than one entry" in str(exc.value)
 
 
+# --- slice 209: the kubeconfigs entry's catalogKey and grant name ----------------------
+
+
+@pytest.mark.parametrize(
+    "catalog_key", ["kube_config.Prod", "-kubeconfig", "kube/config", "", "k" * 64]
+)
+def test_kubeconfigs_reject_a_catalog_key_that_is_no_volume_name(catalog_key: str) -> None:
+    # The catalog key becomes the pod volume name verbatim (``_kubeconfig_projections``), so a key
+    # that is no DNS-1123 label fails pod create on EVERY env in the deployment. Refused where the
+    # deployment authored it, naming the key and the value.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kubeconfigs"][0]["catalogKey"] = catalog_key
+    with pytest.raises(ValidationError) as exc:
+        ControllerConfig.model_validate(data)
+    assert "catalogKey" in str(exc.value) and repr(catalog_key) in str(exc.value)
+
+
+def test_kubeconfigs_accept_the_catalog_keys_a_deployment_writes() -> None:
+    # The rule bounds catalog keys only: a grant name is a manifest capability key and is
+    # legitimately camelCase, so SAMPLE_CONFIG's ``kubeDevWrite`` must survive it.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert [e.catalog_key for e in config.kubeconfigs] == [
+        "kubeconfig",
+        "kubeconfig-dev-write",
+        "kubeconfig-prd-write",
+    ]
+    assert config.kubeconfigs[1].grant is not None
+    assert config.kubeconfigs[1].grant.name == "kubeDevWrite"
+
+
+def test_kubeconfigs_reject_a_grant_named_after_a_manifest_capability_field() -> None:
+    # ``ManifestCapabilities`` declares ``github`` as a field, so its free-form ``grants`` can never
+    # carry that key: the projection lookup would read the deployment default forever and no env
+    # could flip it. Refused at load instead.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kubeconfigs"][1]["grant"] = {"name": "github"}
+    with pytest.raises(ValidationError) as exc:
+        ControllerConfig.model_validate(data)
+    assert "'github'" in str(exc.value) and "reserved" in str(exc.value)
+
+
+def test_the_reserved_grant_names_are_derived_from_the_manifest_model() -> None:
+    # The point of the rule: a field added to ``ManifestCapabilities`` tomorrow is reserved here
+    # with no edit to the controller's config module.
+    assert _RESERVED_GRANT_NAMES == frozenset(ManifestCapabilities.model_fields)
+
+
 # --- slice 202: github.cloneHost -------------------------------------------------------
 
 
@@ -1366,11 +1414,15 @@ def test_dns_suffix_honored_when_set(tmp_path: Path) -> None:
     assert config.exposure.dns_suffix == "envs.example.test"
 
 
-@pytest.mark.parametrize("suffix", ["", ".home", "home.", "HOME", "ho me", "a..b"])
+@pytest.mark.parametrize(
+    "suffix",
+    ["", ".home", "home.", "HOME", "ho me", "a..b", "a" * 64, ".".join(["a" * 62] * 5)],
+)
 def test_malformed_dns_suffix_refuses_start(tmp_path: Path, suffix: str) -> None:
     # The externalBaseUrl posture, not the timezone one: the suffix reaches SSH host-certificate
-    # principals and edge hostnames, so a value that is no DNS name — or one carrying the joining
-    # dot itself — fails the deploy rather than minting names that break at TLS/SSH time.
+    # principals and edge hostnames, so a value that is no DNS name — one carrying the joining dot
+    # itself, an over-63 label, or an over-253 whole suffix — fails the deploy rather than minting
+    # names that break at TLS/SSH time.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["exposure"] = {"dnsSuffix": suffix}
     with pytest.raises(ConfigError, match="dnsSuffix"):
@@ -1440,3 +1492,66 @@ def test_port_placeholder_is_rejected_on_the_env_service(tmp_path: Path) -> None
     data["exposure"] = {"serviceAnnotations": {"dns/hostname": "{host}:{port}"}}
     with pytest.raises(ConfigError, match="serviceAnnotations"):
         load_config(_write(tmp_path, data))
+
+
+# --- slice 209: annotation templates that do not render, and annotation keys -------------
+
+
+@pytest.mark.parametrize(
+    "template", ["{host:{port}}", "{host", "host}", "{0}", "{host!z}", "{host.nope}"]
+)
+def test_a_template_that_cannot_render_refuses_start(tmp_path: Path, template: str) -> None:
+    # Validated by rendering, not by parsing placeholders out: ``Formatter().parse`` reports a
+    # replacement field nested in a format spec as part of the spec, so ``{host:{port}}`` passed a
+    # parse-based check and then raised ``KeyError`` inside ``_render_annotations`` on EVERY env
+    # bring-up. A trial render catches that shape and every other one in the same rule.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {"serviceAnnotations": {"dns/hostname": template}}
+    with pytest.raises(ConfigError, match="serviceAnnotations"):
+        load_config(_write(tmp_path, data))
+
+
+def test_the_refusal_names_the_key_and_the_template(tmp_path: Path) -> None:
+    # A deployment fixes its own file from the message: the annotation key at fault, the template
+    # that broke, and the placeholders that were available.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {"serviceAnnotations": {"dns/hostname": "{host:{port}}"}}
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write(tmp_path, data))
+    message = str(exc.value)
+    assert "'dns/hostname'" in message
+    assert "'{host:{port}}'" in message
+    assert "{host}" in message
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "Bad Key",
+        "-hostname",
+        "dns.webathome.org/",
+        "a/b/hostname",
+        "DNS.Example.COM/hostname",
+        "k" * 64,
+    ],
+)
+@pytest.mark.parametrize("map_key", ["serviceAnnotations", "frontServiceAnnotations"])
+def test_an_annotation_key_that_is_no_qualified_name_refuses_start(
+    tmp_path: Path, map_key: str, key: str
+) -> None:
+    # Today such a key starts the controller clean and is refused by the API server at Service
+    # create — on every env. Both maps are covered; they are the only two that exist.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {map_key: {key: "{host}"}}
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write(tmp_path, data))
+    assert map_key in str(exc.value) and repr(key) in str(exc.value)
+
+
+@pytest.mark.parametrize("key", ["hostname", "dns.webathome.org/hostname", "k8s.io/a_b.c-d"])
+def test_legal_annotation_keys_are_accepted(tmp_path: Path, key: str) -> None:
+    # A prefix-less key, a prefixed one, and a name part using every character a qualified name
+    # allows — the rule bounds the API server's shape, nothing narrower.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["exposure"] = {"serviceAnnotations": {key: "{host}"}}
+    assert load_config(_write(tmp_path, data)).exposure.service_annotations == {key: "{host}"}

@@ -76,7 +76,6 @@ The env home is split into **three storage tiers** mounted over a single shared 
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -100,6 +99,7 @@ from kubecoder_contracts import (
 
 from . import layout, naming
 from .config import (
+    DNS1123_LABEL,
     ControllerConfig,
     ImageBuilderConfig,
     ProfileConfig,
@@ -382,11 +382,6 @@ def short_tunnel_name(env_id: str) -> str:
     return f"kubecoder-{env_id.rsplit('-', 1)[-1]}"[:20]
 
 
-# A DNS-1123 *label*: lowercase alphanumerics and ``-``, starting and ending alphanumeric. The
-# derived overlay volume name (``home-<dir>``) must satisfy this (it becomes a k8s object name).
-_DNS1123_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
-
-
 def persistent_overlay_dirs(manifest: Manifest, config: ControllerConfig) -> list[str]:
     """The env's per-env persistent overlay dirs (D096/D115): the controller system list, then each
     ``manifest.home_overlays`` entry, then every selected toolchain's ``home_overlays`` (in
@@ -468,7 +463,7 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
     seen_vol: dict[str, str] = {}  # derived vol -> the source/entry that first produced it
     for overlay, source in candidates:
         vol = _overlay_volume(overlay)
-        if not (len(vol) <= 63 and _DNS1123_LABEL.match(vol)):
+        if not (len(vol) <= 63 and DNS1123_LABEL.fullmatch(vol)):
             raise ManifestInvalid(
                 f"{source} home overlay {overlay!r} derives an invalid Kubernetes volume name "
                 f"{vol!r} (must be a DNS-1123 label: lowercase alphanumerics and '-', ≤63 chars)"
@@ -514,7 +509,7 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
             slug = repo_slug(extra.url, config.github.clone_host)
         except ValueError as exc:
             raise ManifestInvalid(str(exc)) from exc
-        if not (len(slug) <= 63 and _DNS1123_LABEL.match(slug)):
+        if not (len(slug) <= 63 and DNS1123_LABEL.fullmatch(slug)):
             raise ManifestInvalid(
                 f"shared repo url {extra.url!r} derives an unsafe clone folder name {slug!r} "
                 "(must be a DNS-1123 label: lowercase alphanumerics and '-', ≤63 chars)"
@@ -2242,8 +2237,8 @@ class PodComposer:
 
 def _render_annotations(templates: dict[str, str], **values: str) -> dict[str, str]:
     """Substitute an exposure annotation map's placeholders (``{host}``, and ``{port}`` on a front
-    Service). ``load_config`` rejects a template naming a placeholder outside the map's own set, so
-    every ``format`` here has its substitution in hand."""
+    Service). ``load_config`` trial-renders every template against this same placeholder set, so
+    each ``format`` here has its substitutions in hand."""
     return {key: template.format(**values) for key, template in templates.items()}
 
 
