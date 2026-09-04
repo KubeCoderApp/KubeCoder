@@ -1,6 +1,7 @@
 package clitext
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -99,5 +100,39 @@ func TestFoldMeasuresRunes(t *testing.T) {
 func TestFoldEmpty(t *testing.T) {
 	if got := Fold(""); !reflect.DeepEqual(got, []string{""}) {
 		t.Errorf("Fold(\"\") = %q, want one empty line", got)
+	}
+}
+
+// The fold packs to exactly 80 columns: not a column less, not a column more. The tests above pin
+// the threshold and an upper bound, both of which a fold packing at any narrower width still
+// satisfies — this one pins the number itself, from both sides.
+func TestFoldPacksToExactly80(t *testing.T) {
+	// 27 words of 8 runes: a greedy pack at 80 takes exactly 9 per line (9*8 + 8 spaces = 80), so
+	// the output is three lines of exactly 80 columns. Packing at anything under 80 takes 8 or
+	// fewer and the lines below stop matching.
+	words := make([]string, 27)
+	for i := range words {
+		words[i] = fmt.Sprintf("word%04d", i)
+	}
+	want := []string{
+		strings.Join(words[0:9], " "),
+		strings.Join(words[9:18], " "),
+		strings.Join(words[18:27], " "),
+	}
+	for _, line := range want {
+		if n := utf8.RuneCountInString(line); n != 80 {
+			t.Fatalf("fixture line is %d runes, want 80: %q", n, line)
+		}
+	}
+	if got := Fold(strings.Join(words, " ")); !reflect.DeepEqual(got, want) {
+		t.Errorf("folded pieces must be packed to 80 columns; got %q, want %q", got, want)
+	}
+
+	// 41 one-rune words: the widths a greedy pack can land on here are odd, so a fold one column
+	// wider than 80 would emit the whole 81-rune line as a single piece instead of breaking at 79.
+	ones := strings.Fields(strings.Repeat("a ", 41))
+	wantOnes := []string{strings.Join(ones[:40], " "), "a"}
+	if got := Fold(strings.Join(ones, " ")); !reflect.DeepEqual(got, wantOnes) {
+		t.Errorf("a piece must never pass 80 columns; got %q, want %q", got, wantOnes)
 	}
 }
