@@ -143,12 +143,14 @@ posture is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md)
 The fixed names (`worker`, `vsix`, `env-config`, `work`, `state`, `run-kubecoder`, `etc-claude-code`,
 `sshd`, `home`, `shared-tmp`, `run-user`, `samba-config`) and the derived prefixes
 (`home-`, `svc-`, `shm-`, `sharedrepo-`, and `execsock-` for the image builder's socket volume)
-cannot collide, because each derived name is built from an already-unique service name,
-container name, overlay dirname or repo slug. No admission guard is needed against a collision among
-them. Their *shape* is the separate question, guarded wherever a name traces back to an input rather
-than to something already unique: the home-overlay dirname an author writes
-([home-and-overlays.md](home-and-overlays.md)), the clone folder a shared repo's url is slugged
-into, and the kubeconfig `catalogKey` a deployment declares.
+cannot collide across families — the prefixes are disjoint. Within one, a name built from a dict
+key (a service name, a container name) is unique by construction; one *derived* from an
+author-written string is not, and an admission guard is what makes it so: `validate_home_overlays`
+refuses two entries deriving one `home-` volume, and `validate_shared_repos` two shared repos
+deriving one clone folder ([manifest-guards.md](../lifecycle/manifest-guards.md), and the
+shared-repo half above). Their *shape* is the separate question, checked at three seams: the
+home-overlay dirname an author writes ([home-and-overlays.md](home-and-overlays.md)), the clone
+folder a shared repo's url is slugged into, and the kubeconfig `catalogKey` a deployment declares.
 
 Beside them sits one volume per configured kubeconfig entry, each named after that entry's
 `catalogKey` **verbatim** — the deployment's own name rather than a derived one, which is why the

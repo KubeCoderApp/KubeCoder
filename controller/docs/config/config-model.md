@@ -239,11 +239,11 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
 - **`exposure` is validated on the model itself** — `dnsSuffix` must be a lowercase dotted DNS name
   carrying no leading or trailing dot, within RFC 1123's length bounds (≤63 per label, ≤253 whole);
   each annotation map's keys must be Kubernetes qualified names; and each template must **render**
-  against the placeholders its own map owns, trial-rendered at load rather than parsed. Rendering is
-  the stricter test: it refuses an unknown placeholder and every other shape that cannot substitute,
-  `{host:{port}}` included, which a parse reads as naming `host` alone. Any offence refuses startup
-  rather than minting unreachable names, an annotation the API server rejects, or a failing
-  substitution, for every environment composed after it
+  against the placeholders its own map owns, trial-rendered at load rather than parsed. Rendering
+  refuses an unknown placeholder and every other shape that cannot substitute, `{host:{port}}`
+  included, which a parse reads as naming `host` alone. Any offence refuses startup rather than
+  minting unreachable names, an annotation the API server rejects, or a failing substitution, for
+  every environment composed after it
   ([env-exposure.md](../kubernetes/env-exposure.md)).
 - **Per-toolchain field validation** runs on the model itself ([catalogs.md](catalogs.md)).
 

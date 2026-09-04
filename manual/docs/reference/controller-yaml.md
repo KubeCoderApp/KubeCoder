@@ -112,8 +112,8 @@ start — logging the problem and exiting — when:
   element is blank, or a `container.env` that is not a list of entries each carrying a non-empty
   `name`;
 - [`exposure`](#exposure)'s `dnsSuffix` is not a lowercase dotted DNS name, carries a leading or
-  trailing dot, or breaks a DNS name's length limits — over 63 characters between two dots, or over
-  253 in all;
+  trailing dot, or breaks a DNS name's length limits — over 63 characters in any one dot-separated
+  label, or over 253 in all;
 - an `exposure` annotation template does not render. KubeCoder fills each one in at start-up with
   the placeholders that map offers — `{host}` on `serviceAnnotations`, `{host}` and `{port}` on
   `frontServiceAnnotations` — and refuses any template that raises: one naming a placeholder the map
@@ -740,7 +740,7 @@ exposure:
   host certificate, so the name you SSH to is the name the certificate is signed for. Write the
   suffix **without** a leading dot, as a lowercase DNS name — `home`, `envs.example.com`; anything
   else **refuses startup**, as does one that breaks a DNS name's length limits: at most 63
-  characters between two dots, and 253 in all. Default `home`.
+  characters in any one dot-separated label, and 253 in all. Default `home`.
 - **`serviceAnnotations`** — the annotations stamped on the one LoadBalancer Service each
   environment gets. This is what publishes the environment's DNS name, so the keys are your DNS
   provider's, not KubeCoder's: the default is the key the homelab's own dnsmasq controller watches,
@@ -976,8 +976,9 @@ them in every environment.
 **Every `catalogKey` listed here is required of the secret catalog**, whether or not any environment
 is currently granted the file — see [what this file defines](#what-this-file-defines-and-what-selects-it).
 
-**What start-up checks about this block.** Two shape rules: a `catalogKey` must be a DNS-1123 label,
-because it becomes the name of the pod volume the file is mounted from, and a `grant.name` may not be
+**What start-up checks about this block.** Three shape rules: a `file` must be a bare file name, so
+that it lands in `~/.kube` and nowhere else; a `catalogKey` must be a DNS-1123 label, because it
+becomes the name of the pod volume the file is mounted from; and a `grant.name` may not be
 `github` — a repository parses that as its own
 [`capabilities.github`](config-yaml.md#capabilitiesgithub), so an entry behind it could never be
 granted or refused by one and would sit on its `default` forever. And two uniqueness rules: no two
