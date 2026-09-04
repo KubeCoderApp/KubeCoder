@@ -70,6 +70,13 @@ between steps 3 and 4; on remove, prd runs without whatever the key fed between 
 are behaviour intervals, and prd really does run on the default during one of them — so the default
 has to be a **safe resting value**, not a placeholder written to satisfy the model.
 
+And it vouches for the key's **presence**, never its value. The models validate what they accept —
+`exposure.dnsSuffix` against RFC 1123, each annotation map's keys and value templates, each
+`kubeconfigs` entry ([config-model.md](../../controller/docs/config/config-model.md#startup-guards))
+— so a key that defaults still refuses startup on a value they reject, in every stage whose ConfigMap
+the push renders it into. Ordering closes nothing there; the render-load check before the push does
+([cross-repo-tasks.md](../conventions/cross-repo-tasks.md)).
+
 ### When the default is already the value
 
 A key whose model default *is* what a stage should run needs only step 1. From the moment an image

@@ -77,9 +77,11 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
   password is one secret behind two stage-pathed leaves
   (`eso/prd/kubecoder/<stage>/step-ca-provisioner-password`) rather than two credentials. The value
   reaches the controller container as an environment variable, so it is read at pod start and a
-  rotation lands only once both stages' controllers have rolled. The provisioner itself lives in the
-  `ca.json` of the separate step-ca release, which KubeCoder's chart does not deploy
-  ([secrets.md](../conventions/secrets.md)).
+  rotation lands only once both stages' controllers have rolled. Its root certificate is shared the
+  same way and is no leaf at all — the chart ships one file and mounts it into both stages'
+  controller pods — and a configured `stepCa` refuses startup without either half. The provisioner
+  itself lives in the `ca.json` of the separate step-ca release, which KubeCoder's chart does not
+  deploy ([secrets.md](../conventions/secrets.md)).
 
 ## Adding a leaf to a stage
 

@@ -36,7 +36,10 @@ Two shapes of entry:
   `KUBECODER_STEP_CA_PROVISIONER_PASSWORD`), and `samba-users`. That last one is deliberately
   **not** stage-pathed: it reads the shared `shared/samba/users#pvginkel` credential, which has no
   dev twin. The step-ca one is stage-pathed but not stage-*split* — one provisioner serves both
-  stages, so the two leaves carry a single value ([stages.md](../operations/stages.md)).
+  stages, so the two leaves carry a single value ([stages.md](../operations/stages.md)). It is also
+  only half of what a configured `sshd.stepCa` needs: the CA root certificate the controller reads
+  beside it is a chart-shipped ConfigMap rather than a leaf
+  ([controller-pod-containers.md](../platform/controller-pod-containers.md#the-pods-volume-set)).
 
 A control-plane entry that also carries **`clientName: <name>`** is a surface-① client credential.
 The controller Deployment ranges over the same values map and renders a

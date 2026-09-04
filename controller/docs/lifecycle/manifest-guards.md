@@ -123,7 +123,8 @@ as its `secrets` ([secrets.md](../../../docs/conventions/secrets.md), D176). A `
 names no key and reaches nothing.
 
 **A `capabilities` grant name is the deployment's**, declared by a `controllerConfig.kubeconfigs`
-entry ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). That set lives where
+entry and never one of `ManifestCapabilities`' own fields, which the config load refuses as a grant
+name ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). That set lives where
 the contracts package cannot see it, so `capabilities` is the one manifest model left open and a
 typo'd grant name is caught here rather than at parse — refused with the names this deployment does
 declare listed, or `none` where it declares no grant at all. Silently ignoring an unknown key is what

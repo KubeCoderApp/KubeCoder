@@ -58,11 +58,12 @@ a code change — which is the whole reason the vocabulary is a template map rat
 keys in the composer.
 
 Each map is **validated at load by trial-rendering it**: every key must be a Kubernetes qualified
-name — an optional DNS-subdomain prefix and a `/`, then a 1..63-character name — and every template
-must `format` against the placeholders its own map owns, each bound to a sentinel. A template that
-does not render refuses startup, `{port}` on the env Service map included, since that Service
-publishes every port the environment exposes and has no single one to substitute. Rendering rather
-than parsing the placeholders out is what catches the shapes a parse reads as well-formed:
+name — an optional DNS-subdomain prefix and a `/`, then a 1..63-character name of alphanumerics,
+`-`, `_` and `.`, starting and ending alphanumeric — and every template must `format` against the
+placeholders its own map owns, each bound to a sentinel. A template that does not render refuses
+startup, `{port}` on the env Service map included, since that Service publishes every port the
+environment exposes and has no single one to substitute. Rendering rather than parsing the
+placeholders out is what catches the shapes a parse reads as well-formed:
 `Formatter().parse` reports a replacement field nested in a format spec as part of the spec, so it
 sees `{host:{port}}` as naming `host` alone. A mis-authored template or key therefore costs one
 deploy rather than every composition from then on. An empty map is legal and means the controller

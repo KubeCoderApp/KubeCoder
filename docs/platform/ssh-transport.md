@@ -67,9 +67,13 @@ Three things bound it, and nothing else does:
 
 Host authenticity runs the other way and is the controller's: each env's host key is signed into a
 host certificate by the deployment's step-ca, so one `@cert-authority` line on the operator's
-workstation trusts every environment there will ever be, and a pod recreate prompts nobody. Without a `stepCa`
-block, or where nothing on the signing path can produce a certificate at all, sshd runs on the bare
-key and the operator answers one unknown-host prompt per env — a prompt, not a failure
+workstation trusts every environment there will ever be, and a pod recreate prompts nobody. Omitting
+the `stepCa` block is how a deployment runs no host CA at all; a configured one is all-or-nothing,
+because the controller refuses to start unless the deployment also hands it both inputs to the
+signing call — the provisioner password and a readable CA root certificate
+([settings.md](../../controller/docs/config/settings.md)). So the bare key is where an env lands
+with no block configured, or where nothing on the signing path can produce a certificate: the
+operator answers one unknown-host prompt per env — a prompt, not a failure
 ([ssh-host-identity.md](../../controller/docs/state/ssh-host-identity.md)).
 
 The one state that *is* a failure is a certificate that lapses while the env still holds it: a

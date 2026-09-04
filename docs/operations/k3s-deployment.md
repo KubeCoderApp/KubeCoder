@@ -46,7 +46,7 @@ with a `volumes[].image` source and an `ls` of the mount is enough; empty means 
 ## 3. Storage
 
 One directory on the data disk — say `/srv/kubecoder` — owned `1000:1000` (the controller's `homeUid`,
-`config.py:325`). Everything KubeCoder persists lives under it: per-env `work/` and `state/`, home
+`config.py:476`). Everything KubeCoder persists lives under it: per-env `work/` and `state/`, home
 overlays, sidecar data, and the shared home at `<share>/system/home`. The requirement is a set of
 guarantees, not a filesystem product — [storage-requirements.md](../platform/storage-requirements.md)
 states them; ZFS, ext4 and xfs on a local disk all qualify. The chart creates a local PersistentVolume
@@ -91,7 +91,7 @@ default.
 | Client token, mcp | `KUBECODER_CLIENT_TOKEN_MCP` (controller) + `KUBECODER_CLIENT_TOKEN` (mcp) |
 | MCP bearer token | `KUBECODER_MCP_AUTH_TOKEN` (mcp) |
 | GitHub PAT | `KUBECODER_GITHUB_TOKEN` (controller) |
-| step-ca provisioner password | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` — only with `sshd.stepCa` |
+| step-ca provisioner password | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` — only with `sshd.stepCa`, which also needs the CA root as a mounted file (step 9) |
 | The **catalog** Secret | named by `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog` |
 
 The catalog is validated at bring-up: a missing required key fails the environment, not just a feature.
@@ -165,6 +165,13 @@ mcp: { enabled: true }                                           # Gap 1 — `en
 
 Every `controllerConfig` key above exists today and is rendered verbatim into the controller's config
 file; `storage.hostPath`, `github.token`, `bot.enabled` and `mcp.enabled` do not.
+
+The controller validates that whole block as it parses it, so a bad value refuses the controller's
+start at deploy rather than surfacing on the first environment that would have hit it: an
+`exposure.dnsSuffix` that is no DNS name, an annotation key the API server would reject or a value
+template that does not render, a `kubeconfigs` entry whose `catalogKey` is no legal volume name or
+whose `grant.name` an environment could never override. Each offence names the key and the value;
+the full list is [config-model.md](../../controller/docs/config/config-model.md#startup-guards).
 
 > **Gap 10** — an empty `placement` does not work today: `CapacityService.target_node()` resolves
 > the node from the placement labels and raises when they match nothing (`capacity.py:93-111`), so a

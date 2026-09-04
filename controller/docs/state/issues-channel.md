@@ -145,7 +145,9 @@ working sshd where none was asked for. They split the certificate's two bad stat
 exclusively, so the at-most-one property survives:
 
 - **no `certificateNotAfter` at all** — the env is on a bare key, which costs an unknown-host prompt
-  and not access, so the entry says connections still work.
+  and not access, so the entry says connections still work. It names no cause, because an absent
+  certificate tells none of the signing path's failures apart
+  ([ssh-host-identity.md](ssh-host-identity.md)); it points at the controller's logs, which name it.
 - **a `certificateNotAfter` under 24h away, an expiry already past included** — that text stops
   being true, so this state gets its own title and detail rather than a reword. Renewal fires at 48h
   remaining and re-runs every minute ([ssh-host-identity.md](ssh-host-identity.md)), so a healthy env

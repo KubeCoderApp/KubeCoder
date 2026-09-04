@@ -141,7 +141,8 @@ homelab step-ca, without it sshd runs on a bare key and clients TOFU once per en
 environment instead: the root certificate as a *path* the deployment mounts and names
 (`KUBECODER_STEP_CA_ROOT`), so rotating the CA is a deployment change and no certificate is baked
 into the image, and the provisioner password ESO-backed, because a plain ConfigMap is no place for a
-secret ([settings.md](settings.md)).
+secret ([settings.md](settings.md)). A configured block **requires both**, the root naming a file
+the controller can read — the startup guard below is where a block missing either is refused.
 
 ## The code-tunnel block (D219)
 
@@ -192,13 +193,16 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   name (D167, [pod-env.md](../kubernetes/pod-env.md)). Offenders accumulate per rule, so an operator
   fixing chart values gets every offending entry at once, not one more per redeploy.
 - **`assert_sshd_config`** — an `sshd` block with `enabled: true` and an empty `authorizedKeys`
-  (a listener nobody can authenticate to), and an `sshd.stepCa` block with no
-  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` in the pod environment. Both offences accumulate into one
-  error. The second is why `load_config` takes an `environ` mapping at all: it is the one guard that
-  reads outside the file, because a `stepCa` with no password would otherwise fall back to the
-  bare-key path that exists for a **CA outage** — the operator would see a working transport and
-  never learn the certificate was never requested. A disabled block with no keys is the resting
-  default and refuses nothing.
+  (a listener nobody can authenticate to), and an `sshd.stepCa` block not matched by **both**
+  `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` and a `KUBECODER_STEP_CA_ROOT` naming a file the
+  controller can read ([settings.md](settings.md)). Every offence accumulates into one error. The
+  `stepCa` clauses are why `load_config` takes an `environ` mapping at all — no other guard reads
+  outside the file — and the root one reads the filesystem besides, because a chart that
+  renders the variable empty is byte-identical to a deliberate unset, so only the file itself
+  separates a deployment that named its CA from one that did not. Refused rather than degraded
+  because a `stepCa` missing either half would fall back to the bare-key path that exists for a
+  **CA outage** — the operator would see a working transport and never learn the certificate was
+  never requested. A disabled block with no keys is the resting default and refuses nothing.
 - **`assert_service_secret_env_names`** — a catalog service's `secrets` key becomes its sidecar's
   env-var name verbatim, so it must be a valid POSIX environment-variable name and must not repeat a
   name that entry's own `container.env` already declares ([catalogs.md](catalogs.md), D196). The
@@ -221,16 +225,18 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   cannot dial.
 - **A `kubeconfigs` entry names one file, one volume and no reserved grant** (D085) — each `file`
   must be a bare name (no `/`, and neither `""`, `.` nor `..`), each `catalogKey` a DNS-1123 label of
-  at most 63 characters, no two entries may repeat a `file` or a `catalogKey`, and a `grant.name` may
-  not be one of the fields `ManifestCapabilities` declares (`github` today; the reserved set is
-  derived from the model rather than written out). Every offence in the list accumulates into one
-  message. The rules are what composition and the manifest need of the list: an entry becomes a pod
-  volume named after its catalog key **verbatim** and a subPath mount at `~/.kube/<file>`, so a
-  repeat or a key that is no legal volume name composes a pod the API server refuses on every
-  environment, and a separator in `file` mounts outside `~/.kube`; and a manifest writing
-  `capabilities.github` sets that declared field rather than a free-form grant, so an entry granted
-  under a reserved name could never be overridden and would sit on its deployment `default` forever
-  — refused at load, where the deployment's own declaration is at fault
+  at most 63 characters — `DNS1123_LABEL`, the one shared shape `podcomposer` also checks its own
+  derived names against, unbounded in itself so each caller pairs it with its own ≤63
+  ([mounts.md](../kubernetes/mounts.md)) — no two entries may repeat a `file` or a `catalogKey`, and
+  a `grant.name` may not be one of the fields `ManifestCapabilities` declares (`github` today; the
+  reserved set is derived from the model rather than written out). Every offence in the list
+  accumulates into one message. The rules are what composition and the manifest need of the list:
+  an entry becomes a pod volume named after its catalog key **verbatim** and a subPath mount at
+  `~/.kube/<file>`, so a repeat or a key that is no legal volume name composes a pod the API server
+  refuses on every environment, and a separator in `file` mounts outside `~/.kube`; and a manifest
+  writing `capabilities.github` sets that declared field rather than a free-form grant, so an entry
+  granted under a reserved name could never be overridden and would sit on its deployment `default`
+  forever — refused at load, where the deployment's own declaration is at fault
   ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
 - **`github.cloneHost` is a bare host name** (D135) — a scheme, a path separator or whitespace
   refuses startup. Every reader concatenates it into `https://<host>/`, so a value carrying any of

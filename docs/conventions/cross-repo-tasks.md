@@ -96,8 +96,10 @@ provisioner password and without a `KUBECODER_STEP_CA_ROOT` naming a readable fi
 read — the guard checks that the path is a readable file, nothing more — so an empty stand-in file
 is enough, and a run that omits them fails on the guard rather than on the render under test.
 
-That load is the real gate: the config models forbid extra keys and `load_config` runs the startup
-guards, so a malformed catalog fails here exactly as it would fail the rollout (the guards:
+That load is the real gate: the config models forbid extra keys and validate the values they do
+accept — the exposure suffix, every annotation key and value template, every `kubeconfigs` entry —
+and `load_config` runs the startup guards on top, so a config the rollout would refuse fails here
+instead (the guards:
 [controller/docs/config/config-model.md](../../controller/docs/config/config-model.md#startup-guards)).
 Assert on the loaded objects, never on the YAML text. For a change that should be narrow, diff a
 before/after render — first normalising the `deployment:` pod annotation, which moves on **every**

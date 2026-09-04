@@ -1020,14 +1020,15 @@ block is exactly `enabled: false` and no environment gets one.
   the `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` environment variable, and the CA's **root
   certificate**, whose path reaches it as `KUBECODER_STEP_CA_ROOT` and must name a file the
   controller can read. A `stepCa` block missing either refuses startup.
-- **A CA that cannot be reached costs certificates first, and access only if it stays that way.**
-  An environment that has no certificate yet comes up on its bare host key, says so as a warning on
-  its card, and takes the certificate when the CA answers again — without dropping the sessions that
-  are already connected. An environment that already *has* one keeps it, and KubeCoder re-signs it
-  well before it runs out; but a signing path that stays broken past that point lets the certificate
-  lapse, and a client trusting the CA then refuses the connection outright. The card carries its own
-  warning for that from a day ahead onwards — [when you cannot get
-  in](../behavior/ssh.md#when-you-cannot-get-in) is the operator's side of it.
+- **Signing that produces no certificate costs certificates first, and access only if it stays that
+  way.** An environment with no certificate yet comes up on its bare host key and says so as a
+  warning on its card; the controller's log names what the signing failed on, and a certificate
+  signed later is applied without dropping the sessions that are already connected. An environment
+  that already *has* one keeps it, and KubeCoder re-signs it well before it runs out; but a signing
+  path that stays broken past that point lets the certificate lapse, and a client trusting the CA
+  then refuses the connection outright. The card carries its own warning for that from a day ahead
+  onwards — [when you cannot get in](../behavior/ssh.md#when-you-cannot-get-in) is the operator's
+  side of it.
 
 ### `codeTunnel`
 

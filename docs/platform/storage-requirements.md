@@ -78,7 +78,7 @@ Three separate things pin the deployment to one node. Two are storage; the third
   pins nothing on its own. It is not optional even on a single node: with an empty `nodeAffinity`
   the label match yields no node and `CapacityService.target_node()` raises rather than defaulting
   to the only one (`capacity.py:93-108`).
-- **Admission is capped per node** by `nodes.<node>.maxEnvironments` (D140, `config.py:424,544`), and
+- **Admission is capped per node** by `nodes.<node>.maxEnvironments` (D140, `config.py:594,749`), and
   the node it counts against is resolved from those same placement labels. A node with no entry
   refuses every create and start.
 
@@ -90,7 +90,7 @@ The **controller** mounts the whole share through an RWO PVC that pre-binds the 
 same dataset, all `DirectoryOrCreate`, with **no `subPath` on any hostPath volume and no
 `mountPropagation` anywhere** — the inventory is
 [mounts.md](../../controller/docs/kubernetes/mounts.md). The controller runs as root and is the only
-thing that creates tree entries and `chown`s them to `homeUid` (default 1000, `config.py:325`), which
+thing that creates tree entries and `chown`s them to `homeUid` (default 1000, `config.py:476`), which
 is also every env pod's `runAsUser` and `fsGroup` (`podcomposer.py:1273`).
 
 The shared home's chown is deliberately **top-directory-only** — it reconciles on every bring-up,
@@ -101,7 +101,7 @@ never recurse into the operator-seeded content the home holds (`storage.py:147-1
 
 Replacing the env pods' hostPath mounts with PVCs is what would let a non-local storage class back
 the share, and it is a real change rather than a values edit: it touches the storage config
-(`config.py:310-340`), the layout derivation (`layout.py`), the composer's volume and mount builders
+(`config.py:461-491`), the layout derivation (`layout.py`), the composer's volume and mount builders
 (`podcomposer.py:1595-1748`, `_host_path` at `2413`), the env store, and the chart's storage block
 and PVC template. Three hazards are structural, not incidental:
 

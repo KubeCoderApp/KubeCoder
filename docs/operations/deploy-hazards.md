@@ -121,19 +121,24 @@ is the whole subject of [config-key-rollout.md](config-key-rollout.md).
 
 The missing-key rule above is about pydantic. A **startup guard** is a second gate, and it can refuse
 a config every model accepted ([config-model.md](../../controller/docs/config/config-model.md)). One
-of them reads *outside* the config file: `sshd.stepCa` requires
-`KUBECODER_STEP_CA_PROVISIONER_PASSWORD` in the controller's environment, which is an ESO leaf, not a
-chart value in the same tree.
+of them reads *outside* the config file: `sshd.stepCa` requires two things the deployment supplies
+rather than the values tree — `KUBECODER_STEP_CA_PROVISIONER_PASSWORD`, which is an ESO leaf, and
+`KUBECODER_STEP_CA_ROOT`, which must name a CA root certificate the controller can read on its own
+filesystem, so the mount carrying that file is the other half of the pair
+([controller-pod-containers.md](../platform/controller-pod-containers.md#the-pods-volume-set)).
 
 That makes a **third** axis a coupled change can be half-landed on. `sshd` itself defaults, so the
 key is safe to add in either order — but landing the ConfigMap half of `stepCa` before the ESO leaf
 has materialised crashloops the controller under `Recreate` exactly as a half-deploy does, with the
 same green build over it. The ESO half is also the slowest to observe: a leaf reaches the namespace
-Secret on ESO's refresh, not on a push.
+Secret on ESO's refresh, not on a push; the root's mount, by contrast, rides the same chart push as
+the block that requires it.
 
-So when a `controllerConfig` change names a secret, the playbook below gains a step before the chart
-push: **confirm the Secret carries the key in that stage's namespace.** A guard that reads only the
-file needs no such step.
+So when a `controllerConfig` change names a secret, the playbook above gains a step before the chart
+push: **confirm the Secret carries the key in that stage's namespace.** A guard that reads nothing
+but the config file needs no such step; one that stats a path — `stepCa`'s root — adds a second
+thing to confirm, that the pod template mounts a readable file at exactly the path it hands the
+controller.
 
 ## Concurrent slice sessions share dev
 

@@ -64,7 +64,7 @@ The chart declares four volumes and five mounts, every one of them on `kubecoder
 | `/zfs` | `zfs-share`, PVC `kubecoder-<stage>-zfs-pvc` | `kubecoder-controller` | the env-storage share, read-write |
 | `/vscode-cli-shared/token.json` | `zfs-share`, `subPath` `system/home/.vscode-cli-shared/token.json` | `tunnel-reclaim` | the shared VS Code account login, read-only |
 | `/etc/kubecoder` | `config`, ConfigMap `kubecoder-controller-config` | `kubecoder-controller` | the rendered `controller.yaml` `KUBECODER_CONFIG` names, read-only |
-| `/etc/ssl/homelab` | `ca`, ConfigMap `kubecoder-controller-ca` | `kubecoder-controller` | the step-ca root certificate `KUBECODER_STEP_CA_ROOT` names, read-only |
+| `/etc/ssl/homelab` | `ca`, ConfigMap `kubecoder-controller-ca` | `kubecoder-controller` | the step-ca root certificate `KUBECODER_STEP_CA_ROOT` names, read-only — a configured `sshd.stepCa` refuses startup unless the controller can read a file there |
 | `/run/kubecoder` | `run-kubecoder`, `emptyDir` with `medium: Memory` and `sizeLimit: 10Mi` | `kubecoder-controller` | writable scratch for secret material handed to a subprocess as a file |
 
 A fifth volume is not the chart's: the pod runs under `serviceAccountName: kubecoder-controller`

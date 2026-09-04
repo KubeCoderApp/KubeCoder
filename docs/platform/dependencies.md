@@ -41,7 +41,7 @@ them one by one is [k3s-deployment.md](../operations/k3s-deployment.md).
 | Dependency | Category | Switch / seam | Where |
 | --- | --- | --- | --- |
 | A filesystem meeting the G1–G11 guarantees | Required | any local storage that meets them | [storage-requirements.md](storage-requirements.md) |
-| `controllerConfig.storage.zfsHostPath` — the node path env pods mount | Required, no default | config key | `config.py:319` |
+| `controllerConfig.storage.zfsHostPath` — the node path env pods mount | Required, no default | config key | `config.py:470` |
 | One node — RWO local PV with hostname affinity, the env `placement.nodeAffinity` stamp, and a per-node admission cap | Required today | none | [storage-requirements.md](storage-requirements.md#the-single-node-coupling); *gap* |
 | ZFS specifically | **not a dependency** | no `zfs`/`zpool` call exists | [storage-requirements.md](storage-requirements.md) |
 
@@ -72,25 +72,25 @@ OpenBao identity (D031). Only the chart's `externalSecrets.*` block couples to E
 
 | Dependency | Category | Switch / seam | Where |
 | --- | --- | --- | --- |
-| A Secret holding every catalog key the deployment's `controllerConfig.kubeconfigs` declares — missing any is `CatalogUnavailable`; `github-rw` is required only of an env whose manifest asks for `github: rw` | Required | name from `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog`; **the required key set is configuration** — `controllerConfig.kubeconfigs`, one entry per file under `~/.kube` | `podcomposer.py:556-569`, `config.py:594-620,1189` |
+| A Secret holding every catalog key the deployment's `controllerConfig.kubeconfigs` declares — missing any is `CatalogUnavailable`; `github-rw` is required only of an env whose manifest asks for `github: rw` | Required | name from `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog`; **the required key set is configuration** — `controllerConfig.kubeconfigs`, one entry per file under `~/.kube` | `podcomposer.py:556-569`, `config.py:656-682,1189` |
 | The named Secrets the deployment supplies — bot token, the surface-① client tokens, the MCP auth token, the GitHub token, the step-ca provisioner password, the samba credential | Required (each with its feature) | by name | [secrets.md](../conventions/secrets.md) |
-| Per-client tokens `KUBECODER_CLIENT_TOKEN_<NAME>` | Optional | the only `optional: true` ref in the chart | `config.py:75,953` |
+| Per-client tokens `KUBECODER_CLIENT_TOKEN_<NAME>` | Optional | the only `optional: true` ref in the chart | `config.py:77,1208` |
 | **ESO + OpenBao** | Pluggable, **seam: yes** — homelab-bound | plain Secrets authored from `values.yaml` work unchanged | chart `values.yaml:651-656` |
 
 ## External services
 
 | Dependency | Category | Switch / seam | Where |
 | --- | --- | --- | --- |
-| An OCI registry the node can pull from | Required | all refs come from chart values | `config.py:347-359` |
+| An OCI registry the node can pull from | Required | all refs come from chart values | `config.py:517-529` |
 | **Telegram** — the bot is the only enrollment-approval UI | Required today | no `bot.enabled` key exists; a token-less boot and `replicas: 0` both work | `bot/src/kubecoder_bot/app.py:78` — *gap*: it should become optional |
 | MCP consumers of the adapter | Optional | the static bearer `KUBECODER_MCP_AUTH_TOKEN`, a JWT from the row below, or neither; the adapter refuses to start without `KUBECODER_CLIENT_TOKEN` | `mcp-server/src/kubecoder_mcp/server.py:59-73`, `main.py:32-34` |
 | **An OAuth 2.1 authorization server** for the adapter's north leg — any product issuing JWT access tokens | Optional | chart `mcp.oidc.*` — **five values, all-or-nothing**: issuer, key set, audience, the adapter's public URL, and the one scope it advertises and requires. Unset by default, and unset keeps the static-bearer gate; a partial set is a startup failure naming what is missing | chart `values.yaml:48-63`, `mcp-server/src/kubecoder_mcp/config.py:107-122`, `token_verifier.py` |
-| **Microsoft dev-tunnel relay** — `code tunnel`, shared device login (D110) | Optional | `codeTunnel.enabled`, default **off** (D219) | `config.py:471`, `worker/internal/capability/codetunnel.go:558` |
-| **VS Code Remote-SSH** server download from Microsoft | Optional | `sshd.enabled` | `config.py:455` |
+| **Microsoft dev-tunnel relay** — `code tunnel`, shared device login (D110) | Optional | `codeTunnel.enabled`, default **off** (D219) | `config.py:642`, `worker/internal/capability/codetunnel.go:558` |
+| **VS Code Remote-SSH** server download from Microsoft | Optional | `sshd.enabled` | `config.py:626` |
 | **step-ca** — signs each env's SSH host certificate; absent means clients fall back to TOFU | Optional, smallstep-specific | `sshd.stepCa`; the CA's root certificate arrives by path in `KUBECODER_STEP_CA_ROOT`, which a configured block requires and startup refuses unless it names a readable file | `config.py:597,1106`, `ssh_identity.py:153-172` |
-| **Headlamp** — the pod-log deep link | Optional | `headlampLogsUrl` | `config.py:511,670` |
+| **Headlamp** — the pod-log deep link | Optional | `headlampLogsUrl` | `config.py:711,901` |
 | Public registry egress — only for catalog services and the kaniko executor image | Optional | follows the catalog and `kaniko` block | chart `controllerConfig.services` / `kaniko` |
-| **GitHub** — repo enumeration over the API, HTTPS clones, a classic PAT | Required; Pluggable, seam: aspirational | **the controller's host is configuration, not a literal**: `github.apiBaseUrl` retargets enumeration and `github.cloneHost` (a bare host name, default `github.com`) the clone, so a GitHub Enterprise deployment sets both; the PAT is embedded only for `https://<cloneHost>/` and every other host is refused. The worker's in-pod credential store is not configurable — *gap*: it writes a literal `github.com` entry, so an env pod's own git authenticates against github.com whatever the controller cloned from. Generic git hosting is what remains aspirational | `repos.py:59,74-158`, `config.py:442,448`, `gitclient.py:35,61,123`; `worker/internal/setup/github.go:124` |
+| **GitHub** — repo enumeration over the API, HTTPS clones, a classic PAT | Required; Pluggable, seam: aspirational | **the controller's host is configuration, not a literal**: `github.apiBaseUrl` retargets enumeration and `github.cloneHost` (a bare host name, default `github.com`) the clone, so a GitHub Enterprise deployment sets both; the PAT is embedded only for `https://<cloneHost>/` and every other host is refused. The worker's in-pod credential store is not configurable — *gap*: it writes a literal `github.com` entry, so an env pod's own git authenticates against github.com whatever the controller cloned from. Generic git hosting is what remains aspirational | `repos.py:59,74-158`, `config.py:495,501`, `gitclient.py:35,61,123`; `worker/internal/setup/github.go:124` |
 | **Anthropic / Claude Code** — the agent itself | Required; Pluggable, seam: aspirational | none | `worker/internal/headless/process.go:66`; the credential is seeded by hand into the shared home |
 
 **Those last two rows are deliberately last.** Making the agent pluggable (an LLM seam) and making

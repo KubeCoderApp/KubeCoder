@@ -112,7 +112,7 @@ Code and product conventions:
 - [platform/controller-pod-containers.md](platform/controller-pod-containers.md) — the four
   containers in the controller pod, which three sit on the Service path, the loopback-only
   tunnel-reclaim actuator, and the pod's own volume set (the `/zfs` share, the config ConfigMap, the
-  memory-backed `/run/kubecoder` scratch).
+  CA root a configured `stepCa` requires, the memory-backed `/run/kubecoder` scratch).
 - [platform/shared-home.md](platform/shared-home.md) — one durable ZFS home for every env pod (D061),
   the per-project pool layout (D122), and the three home tiers with what falls through to shared.
 - [platform/operator-skills.md](platform/operator-skills.md) — Agent Skills arrive as operator content
@@ -165,7 +165,8 @@ Code and product conventions:
   coupling in both directions, and the rollout skew window between independently-rolling Deployments.
 - [operations/config-key-rollout.md](operations/config-key-rollout.md) — sequencing a coupled
   `controllerConfig` key change across the two repos and the two stages: the add and remove orderings
-  a defaulting key allows (D191), what they close, and the residual prd window a required key pays.
+  a defaulting key allows (D191), what they close and what they leave to the value's own
+  validation, and the residual prd window a required key pays.
 - [operations/slice-test-plan.md](operations/slice-test-plan.md) — the run loop's test phase: the
   driver-held devlock (D179), the push-and-validate steps on dev, and the generation bar findings
   route through.

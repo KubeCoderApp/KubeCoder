@@ -174,7 +174,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   credentials.
 - [state/ssh-host-identity.md](state/ssh-host-identity.md) — the controller-owned SSH host key and
   its step-ca certificate (D218): where the pair lives beside `metadata.json` and why the key raises
-  where the certificate re-signs, the `step` call and the password that leaves with its scratch dir,
+  where the certificate re-signs, the `step` call with the root the deployment must name and the
+  password that leaves with its scratch dir,
   the pod-start poke and the renewal tick that share one path, and what each failure costs.
 - [state/shared-home-provisioning.md](state/shared-home-provisioning.md) — what the controller
   creates and owns in `<zfs>/system/home`: the reconciling top-directory chown, the per-env overlay
@@ -251,7 +252,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
   projected by reference, never minted (D031/D018), the one per-env token read under its two
   postures (only an absence mints; an unreadable Secret fails the bring-up), and the kubeconfig
-  files the deployment declares, with their tri-state grants (D085).
+  files the deployment declares, with their tri-state grants (D085) and what the config load
+  refuses about a declaration.
 - [kubernetes/env-exposure.md](kubernetes/env-exposure.md) — how an environment is named and
   exposed: the `exposure` block's DNS suffix and its two annotation-template maps with their homelab
   defaults (D245), the load-time validation that refuses an out-of-bounds suffix, a malformed
