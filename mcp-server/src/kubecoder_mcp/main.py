@@ -45,7 +45,7 @@ def main() -> None:
         "oidc-scope=%s, static-bearer=%s, bind=%s:%d",
         settings.controller_url,
         select_north_gate(settings).value,
-        (settings.oidc.scope if settings.oidc else None) or "unset",
+        settings.oidc.scope if settings.oidc else "unset",
         "set" if settings.mcp_auth_token else "unset",
         settings.mcp_host,
         settings.mcp_port,

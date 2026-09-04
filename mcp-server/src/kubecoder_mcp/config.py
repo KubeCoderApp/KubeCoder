@@ -17,24 +17,22 @@ Everything below is provided by the chart's deployment tail (the same shape the 
   drive an interactive browser flow. Unset ⇒ no static bearer is accepted — and with no OIDC
   configured either, the adapter installs no gate at all and admits every request.
 - ``KUBECODER_MCP_OIDC_ISSUER_URL`` / ``KUBECODER_MCP_OIDC_JWKS_URL`` /
-  ``KUBECODER_MCP_OIDC_AUDIENCE`` / ``KUBECODER_MCP_PUBLIC_URL`` — the north leg's OAuth 2.1
-  resource-server inputs: the issuer whose tokens are accepted, the signing keys to validate them
-  against, the audience every accepted token must carry, and the adapter's own public URL (the
-  with-path form the client dials, which is also the resource the audience identifies — never a
-  client id). Which authorization server sits behind those URLs, and how a client is registered in
-  it, is operator configuration the adapter does not own.
-- ``KUBECODER_MCP_OIDC_SCOPE`` — **optional** beside the four: one scope the adapter advertises as
-  its protected-resource metadata's ``scopes_supported`` and requires on every JWT. A hosted MCP
+  ``KUBECODER_MCP_OIDC_AUDIENCE`` / ``KUBECODER_MCP_PUBLIC_URL`` / ``KUBECODER_MCP_OIDC_SCOPE`` —
+  the north leg's OAuth 2.1 resource-server inputs: the issuer whose tokens are accepted, the
+  signing keys to validate them against, the audience every accepted token must carry, the
+  adapter's own public URL (the with-path form the client dials, which is also the resource the
+  audience identifies — never a client id), and the one scope the adapter advertises as its
+  protected-resource metadata's ``scopes_supported`` and requires on every JWT. A hosted MCP
   connector requests the scopes the resource advertises, and one told none falls back to every
-  scope the authorization server lists — a request most servers refuse before any login. Blank
-  counts as unset here, unlike the four: a missing scope breaks a connector's sign-in, never the
-  boundary. The static bearer carries the scope by construction.
+  scope the authorization server lists — a request most servers refuse before any login. The
+  static bearer carries the scope by construction. Which authorization server sits behind those
+  URLs, and how a client is registered in it, is operator configuration the adapter does not own.
 - ``KUBECODER_MCP_ALLOWED_SUBJECTS`` — CSV of ``sub`` claims admitted on a validated JWT, the
   adapter's mirror of the bot's ``KUBECODER_ALLOWED_CHAT_IDS`` (D040). Empty — absent or blank —
   is a valid configuration that refuses every JWT (fail closed). The static bearer is a different
   principal and is not subject to it.
 
-The four OIDC values are **all-or-nothing**: all four ⇒ ``Settings.oidc``; none ⇒ ``None``;
+The five OIDC values are **all-or-nothing**: all five ⇒ ``Settings.oidc``; none ⇒ ``None``;
 anything between is a startup failure naming the offending variables. **Blank is not unset** —
 a variable present with an empty value counts as missing, not as absent, so a misrendered chart
 fails loud instead of silently downgrading an authorization boundary to the bearer-only shape
@@ -59,8 +57,8 @@ OIDC_ENV_VARS = (
     "KUBECODER_MCP_OIDC_JWKS_URL",
     "KUBECODER_MCP_OIDC_AUDIENCE",
     "KUBECODER_MCP_PUBLIC_URL",
+    "KUBECODER_MCP_OIDC_SCOPE",
 )
-OIDC_SCOPE_ENV_VAR = "KUBECODER_MCP_OIDC_SCOPE"
 
 
 class PartialOidcConfigError(RuntimeError):
@@ -84,7 +82,7 @@ class OidcSettings:
     jwks_url: str  # where the issuer publishes its signing keys
     audience: str  # the ``aud`` every accepted token must carry (a resource, not a client id)
     public_url: str  # the adapter's own URL the client dials — the with-path form
-    scope: str | None = None  # advertised as ``scopes_supported`` and required on every JWT
+    scope: str  # advertised as ``scopes_supported`` and required on every JWT
 
 
 @dataclass(frozen=True)
@@ -107,7 +105,7 @@ def _parse_port(value: str | None, default: int) -> int:
 
 
 def _parse_oidc(environ: Mapping[str, str]) -> OidcSettings | None:
-    """The four OIDC values, all or none — a partial set raises. A variable present with a blank
+    """The five OIDC values, all or none — a partial set raises. A variable present with a blank
     value counts as missing, so only an entirely absent set yields ``None``."""
     if not any(name in environ for name in OIDC_ENV_VARS):
         return None
@@ -120,7 +118,7 @@ def _parse_oidc(environ: Mapping[str, str]) -> OidcSettings | None:
         jwks_url=values["KUBECODER_MCP_OIDC_JWKS_URL"],
         audience=values["KUBECODER_MCP_OIDC_AUDIENCE"],
         public_url=values["KUBECODER_MCP_PUBLIC_URL"],
-        scope=(environ.get(OIDC_SCOPE_ENV_VAR) or "").strip() or None,
+        scope=values["KUBECODER_MCP_OIDC_SCOPE"],
     )
 
 

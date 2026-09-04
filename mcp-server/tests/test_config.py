@@ -58,13 +58,14 @@ def test_require_client_token_passes_when_set() -> None:
     _require_client_token(load_settings({"KUBECODER_CLIENT_TOKEN": "tok"}))  # no raise
 
 
-# --- the north leg's OIDC values: all four or none ---------------------------------------
+# --- the north leg's OIDC values: all five or none ---------------------------------------
 
 OIDC_ENV = {
     "KUBECODER_MCP_OIDC_ISSUER_URL": "https://issuer.example",
     "KUBECODER_MCP_OIDC_JWKS_URL": "https://issuer.example/keys",
     "KUBECODER_MCP_OIDC_AUDIENCE": "https://mcp.example/mcp",
     "KUBECODER_MCP_PUBLIC_URL": "https://mcp.example/mcp",
+    "KUBECODER_MCP_OIDC_SCOPE": "kubecoder-mcp",
 }
 
 
@@ -77,6 +78,7 @@ def test_reads_the_oidc_set_and_the_subject_allowlist() -> None:
         jwks_url="https://issuer.example/keys",
         audience="https://mcp.example/mcp",
         public_url="https://mcp.example/mcp",  # the with-path form the client dials
+        scope="kubecoder-mcp",
     )
     assert settings.allowed_subjects == frozenset({"sub-a", "sub-b", "sub-c"})
 
@@ -101,7 +103,7 @@ def test_present_but_empty_oidc_value_refused_naming_it(blanked: str) -> None:
 
 @pytest.mark.parametrize("blanked", OIDC_ENV_VARS)
 def test_one_blank_oidc_value_alone_refused(blanked: str) -> None:
-    """A single blank value with the other three absent is still a partial set — all four are
+    """A single blank value with the other four absent is still a partial set — all five are
     reported missing, none of them counted as unset."""
     with pytest.raises(PartialOidcConfigError) as excinfo:
         load_settings({blanked: ""})
@@ -113,26 +115,33 @@ def test_blank_allowlist_parses_to_an_empty_fail_closed_set(value: str) -> None:
     assert load_settings({"KUBECODER_MCP_ALLOWED_SUBJECTS": value}).allowed_subjects == frozenset()
 
 
-# --- the optional scope beside the four ---------------------------------------------------
+# --- the scope as the fifth member ---------------------------------------------------------
 
 
-def test_reads_the_optional_oidc_scope() -> None:
+def test_reads_the_oidc_scope_stripped() -> None:
     settings = load_settings({**OIDC_ENV, "KUBECODER_MCP_OIDC_SCOPE": " kubecoder-mcp "})
     assert settings.oidc is not None
     assert settings.oidc.scope == "kubecoder-mcp"
 
 
 @pytest.mark.parametrize("value", [None, "", "   "])
-def test_an_absent_or_blank_scope_is_unset_not_partial(value: str | None) -> None:
-    """Unlike the four, blank is unset here: a missing scope breaks a connector's sign-in, not the
-    boundary, so it never fails startup."""
-    environ = dict(OIDC_ENV)
+def test_an_absent_or_blank_scope_is_a_partial_set(value: str | None) -> None:
+    """The scope is a member of the set, not an extra beside it: with the other four configured,
+    absent or blank fails startup naming it."""
+    environ = {
+        name: env_value
+        for name, env_value in OIDC_ENV.items()
+        if name != "KUBECODER_MCP_OIDC_SCOPE"
+    }
     if value is not None:
         environ["KUBECODER_MCP_OIDC_SCOPE"] = value
-    settings = load_settings(environ)
-    assert settings.oidc is not None
-    assert settings.oidc.scope is None
+    with pytest.raises(PartialOidcConfigError) as excinfo:
+        load_settings(environ)
+    assert excinfo.value.missing == ("KUBECODER_MCP_OIDC_SCOPE",)
 
 
-def test_a_scope_without_the_four_configures_no_oidc() -> None:
-    assert load_settings({"KUBECODER_MCP_OIDC_SCOPE": "kubecoder-mcp"}).oidc is None
+def test_a_scope_without_the_other_four_is_a_partial_set() -> None:
+    """A scope alone is a partial set, not a configuration with no OIDC at all."""
+    with pytest.raises(PartialOidcConfigError) as excinfo:
+        load_settings({"KUBECODER_MCP_OIDC_SCOPE": "kubecoder-mcp"})
+    assert set(excinfo.value.missing) == set(OIDC_ENV_VARS) - {"KUBECODER_MCP_OIDC_SCOPE"}

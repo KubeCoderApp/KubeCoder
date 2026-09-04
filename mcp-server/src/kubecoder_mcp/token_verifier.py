@@ -189,8 +189,9 @@ class InboundTokenVerifier:
             )
             # The SDK's gate requires the configured scope of every principal. Nobody issues the
             # static bearer, so it carries the scope by construction rather than by grant.
-            scopes = [self._oidc.scope] if self._oidc.scope else []
-            return AccessToken(token=token, client_id=STATIC_BEARER_CLIENT_ID, scopes=scopes)
+            return AccessToken(
+                token=token, client_id=STATIC_BEARER_CLIENT_ID, scopes=[self._oidc.scope]
+            )
         return await self._verify_jwt(token)
 
     async def _verify_jwt(self, token: str) -> AccessToken | None:

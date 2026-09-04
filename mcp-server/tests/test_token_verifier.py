@@ -16,7 +16,6 @@ import hmac
 import json
 import logging
 import time
-from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -42,8 +41,11 @@ JWKS_URL = "https://issuer.test/tokens/keys"
 AUDIENCE = "https://kubecoder-mcp.test/mcp"
 SUBJECT = "operator-subject"
 KID = "signing-key-1"
+SCOPE = "kubecoder-mcp"
 
-OIDC = OidcSettings(issuer_url=ISSUER, jwks_url=JWKS_URL, audience=AUDIENCE, public_url=AUDIENCE)
+OIDC = OidcSettings(
+    issuer_url=ISSUER, jwks_url=JWKS_URL, audience=AUDIENCE, public_url=AUDIENCE, scope=SCOPE
+)
 
 _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -318,7 +320,6 @@ def test_admits_the_static_bearer_without_touching_the_key_set() -> None:
 
     assert admitted is not None
     assert admitted.client_id == STATIC_BEARER_CLIENT_ID
-    assert admitted.scopes == []
     assert admitted.subject is None
     assert endpoint.fetches == 0
 
@@ -326,12 +327,12 @@ def test_admits_the_static_bearer_without_touching_the_key_set() -> None:
 def test_the_static_bearer_carries_the_configured_scope() -> None:
     """The SDK's gate requires the configured scope of every principal; nobody issues the static
     bearer, so the verifier stamps the scope on it by construction."""
-    verifier, _ = make_verifier(oidc=replace(OIDC, scope="kubecoder-mcp"), static_token="s3cret")
+    verifier, _ = make_verifier(static_token="s3cret")
 
     admitted = verify(verifier, "s3cret")
 
     assert admitted is not None
-    assert admitted.scopes == ["kubecoder-mcp"]
+    assert admitted.scopes == [SCOPE]
 
 
 def test_the_static_bearer_survives_an_unreachable_issuer() -> None:

@@ -135,7 +135,6 @@ def _build_resource_server_app(context: AdapterContext, oidc: OidcSettings) -> S
         # The one scope the metadata advertises as `scopes_supported` and the SDK's gate requires
         # on every token. A hosted connector requests what the resource advertises; told nothing,
         # it asks the authorization server for every scope it lists, which most servers refuse.
-        # None keeps the metadata scopeless (docs/authorization.md).
-        required_scopes=[oidc.scope] if oidc.scope else None,
+        required_scopes=[oidc.scope],
     )
     return build_server(context, auth=auth, token_verifier=verifier).streamable_http_app()
