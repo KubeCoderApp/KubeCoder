@@ -23,7 +23,9 @@ Transport shape (deliberate, documented in ``docs/transport.md``):
   unauthenticated. The static bearer, when one is configured, rides this gate as the verifier's
   short-circuit rather than a second middleware.
 - :attr:`NorthGate.STATIC_BEARER` — :class:`~kubecoder_mcp.auth.BearerAuthMiddleware` over every
-  request, the shape a deployment without an authorization server runs.
+  request, the shape a deployment without an authorization server runs. It is handed
+  :data:`~kubecoder_mcp.branding.PUBLIC_PATHS` so the logo and the root page answer the same way
+  here as under the other two gates.
 - :attr:`NorthGate.NONE` — no gate; the operator relies on a NetworkPolicy.
 """
 
@@ -38,6 +40,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 
 from .auth import BearerAuthMiddleware
+from .branding import PUBLIC_PATHS, SERVER_ICON, register_public_routes
 from .config import OidcSettings, Settings
 from .context import AdapterContext
 from .token_verifier import InboundTokenVerifier, build_jwks_http_client
@@ -84,6 +87,7 @@ def build_server(
     mcp = FastMCP(
         SERVER_NAME,
         instructions=SERVER_INSTRUCTIONS,
+        icons=[SERVER_ICON],
         token_verifier=token_verifier,
         host=context.settings.mcp_host,
         port=context.settings.mcp_port,
@@ -96,6 +100,7 @@ def build_server(
     register_env_tools(mcp, context)
     register_project_tools(mcp, context)
     register_session_tools(mcp, context)
+    register_public_routes(mcp)
     return mcp
 
 
@@ -107,7 +112,9 @@ def build_app(context: AdapterContext) -> Starlette:
             return _build_resource_server_app(context, settings.oidc)
         case NorthGate.STATIC_BEARER:
             app = build_server(context).streamable_http_app()
-            app.add_middleware(BearerAuthMiddleware, token=settings.mcp_auth_token)
+            app.add_middleware(
+                BearerAuthMiddleware, token=settings.mcp_auth_token, public=PUBLIC_PATHS
+            )
             return app
         case NorthGate.NONE:
             return build_server(context).streamable_http_app()

@@ -23,5 +23,14 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/kubecoder_mcp"]
 
+# The logo is committed once, at the repo root, and reaches the package through a relative symlink
+# under `assets/`. The wheel target dereferences it; an sdist cannot carry a link escaping its own
+# root, so the sdist drops the link and force-includes the real file at the same path.
+[tool.hatch.build.targets.sdist]
+exclude = ["src/kubecoder_mcp/assets"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../assets/kubecoder.png" = "src/kubecoder_mcp/assets/kubecoder.png"
+
 [tool.uv.sources]
 kubecoder-contracts = { workspace = true }

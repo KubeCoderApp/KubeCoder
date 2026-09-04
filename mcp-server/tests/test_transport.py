@@ -17,10 +17,20 @@ import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.types import InitializeResult
 from starlette.applications import Starlette
 
 from kubecoder_mcp import server
 from kubecoder_mcp.auth import BearerAuthMiddleware
+from kubecoder_mcp.branding import (
+    FAVICON_PATHS,
+    LOGO_BYTES,
+    LOGO_MEDIA_TYPE,
+    PUBLIC_PATHS,
+    ROOT_PATH,
+)
 from kubecoder_mcp.config import OidcSettings
 from kubecoder_mcp.context import AdapterContext
 from kubecoder_mcp.server import NorthGate, build_app, select_north_gate
@@ -62,8 +72,8 @@ def _echo_app():
     return app
 
 
-def _request(app, headers: list[tuple[bytes, bytes]]) -> int:
-    scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": headers}
+def _request(app, headers: list[tuple[bytes, bytes]], path: str = "/mcp") -> int:
+    scope = {"type": "http", "method": "POST", "path": path, "headers": headers}
     sent: dict = {}
 
     async def receive():
@@ -78,30 +88,38 @@ def _request(app, headers: list[tuple[bytes, bytes]]) -> int:
 
 
 def test_bearer_gate_rejects_missing_token() -> None:
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret")
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
     assert _request(app, headers=[]) == 401
 
 
 def test_bearer_gate_rejects_wrong_token() -> None:
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret")
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
     assert _request(app, headers=[(b"authorization", b"Bearer nope")]) == 401
 
 
 def test_bearer_gate_admits_correct_token() -> None:
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret")
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
     assert _request(app, headers=[(b"authorization", b"Bearer s3cret")]) == 200
 
 
 def test_bearer_gate_rejects_non_ascii_header() -> None:
     """An internet-facing listener is sent arbitrary header bytes; a comparison on ``str`` would
     raise ``TypeError`` here (a 500) instead of refusing."""
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret")
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
     assert _request(app, headers=[(b"authorization", "Bearer s3crét".encode())]) == 401
 
 
 def test_bearer_gate_rejects_invalid_utf8_header() -> None:
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret")
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
     assert _request(app, headers=[(b"authorization", b"Bearer \xff\xfe")]) == 401
+
+
+def test_bearer_gate_admits_the_public_paths_without_a_credential() -> None:
+    """The logo and the root page are public under every gate; this middleware wraps the whole app,
+    so here that has to be said out loud."""
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
+    for path in PUBLIC_PATHS:
+        assert _request(app, headers=[], path=path) == 200, path
 
 
 def test_build_app_installs_gate_when_token_set() -> None:
@@ -384,3 +402,75 @@ def test_the_jwks_client_is_closed_with_the_context(monkeypatch) -> None:
     assert len(context.http_clients) == 4  # the three controller clients + the key-set client
     asyncio.run(context.aclose())
     assert all(client.is_closed for client in context.http_clients)
+
+
+# --- the adapter's public face (the logo, the favicons, the root page) -------------------
+
+
+def _app_per_gate(monkeypatch) -> dict[NorthGate, Starlette]:
+    """One built app per gate :func:`select_north_gate` can pick."""
+    oidc_context, _ = _oidc_context(monkeypatch)
+    unauthenticated = make_context(lambda request: httpx.Response(200, json=env_json()))
+    static = make_context(
+        lambda request: httpx.Response(200, json=env_json()),
+        settings=make_settings(mcp_auth_token="s3cret"),
+    )
+    return {
+        NorthGate.OIDC: build_app(oidc_context),
+        NorthGate.STATIC_BEARER: build_app(static),
+        NorthGate.NONE: build_app(unauthenticated),
+    }
+
+
+def _handshake(context: AdapterContext) -> InitializeResult:
+    """The real Streamable-HTTP handshake, returning what the server answered — the same exchange
+    ``http_mcp_session`` performs, which keeps the session rather than its result."""
+
+    async def _run() -> InitializeResult:
+        app = build_app(context)
+        http_client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://mcp.test"
+        )
+        try:
+            async with app.router.lifespan_context(app):
+                async with streamable_http_client(
+                    "http://mcp.test/mcp", http_client=http_client
+                ) as (read, write, _):
+                    async with ClientSession(read, write) as session:
+                        return await session.initialize()
+        finally:
+            await http_client.aclose()
+
+    return asyncio.run(_run())
+
+
+def test_the_handshake_carries_the_logo_as_an_inline_icon() -> None:
+    """Inline rather than a link: the adapter knows its own public address only under the OIDC
+    gate, and this is the one code path that serves all three."""
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+
+    icons = _handshake(context).serverInfo.icons
+
+    assert icons is not None
+    [icon] = icons
+    assert icon.mimeType == LOGO_MEDIA_TYPE
+    assert icon.src.startswith(f"data:{LOGO_MEDIA_TYPE};base64,")
+
+
+def test_both_favicon_paths_serve_the_logo_under_every_gate(monkeypatch) -> None:
+    for gate, app in _app_per_gate(monkeypatch).items():
+        for path in FAVICON_PATHS:
+            response = _http(app, "GET", path)
+
+            assert response.status_code == 200, (gate, path)
+            assert response.headers["content-type"] == LOGO_MEDIA_TYPE, (gate, path)
+            assert response.content == LOGO_BYTES, (gate, path)
+
+
+def test_the_root_page_answers_under_every_gate_and_links_the_favicon(monkeypatch) -> None:
+    for gate, app in _app_per_gate(monkeypatch).items():
+        response = _http(app, "GET", ROOT_PATH)
+
+        assert response.status_code == 200, gate
+        assert '<link rel="icon" type="image/png" href="favicon.png" />' in response.text, gate
+        assert "KubeCoder MCP connector" in response.text, gate
