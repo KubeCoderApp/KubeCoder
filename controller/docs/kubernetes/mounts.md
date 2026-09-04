@@ -144,11 +144,15 @@ The fixed names (`worker`, `vsix`, `env-config`, `work`, `state`, `run-kubecoder
 `sshd`, `home`, `shared-tmp`, `run-user`, `samba-config`) and the derived prefixes
 (`home-`, `svc-`, `shm-`, `sharedrepo-`, and `execsock-` for the image builder's socket volume)
 cannot collide, because each derived name is built from an already-unique service name,
-container name, overlay dirname or repo slug. No admission guard is needed for them — only the
-home-overlay derivation, whose input is author-supplied, is validated
-([home-and-overlays.md](home-and-overlays.md)).
+container name, overlay dirname or repo slug. No admission guard is needed against a collision among
+them. Their *shape* is the separate question, guarded wherever a name traces back to an input rather
+than to something already unique: the home-overlay dirname an author writes
+([home-and-overlays.md](home-and-overlays.md)), the clone folder a shared repo's url is slugged
+into, and the kubeconfig `catalogKey` a deployment declares.
 
 Beside them sits one volume per configured kubeconfig entry, each named after that entry's
-`catalogKey` — the deployment's own name rather than a derived one, which is why the config load is
-where a repeated key is refused ([config-model.md](../config/config-model.md),
+`catalogKey` **verbatim** — the deployment's own name rather than a derived one, which is why the
+config load is where both a repeated key and a key that is no legal volume name are refused. It is
+the same `DNS1123_LABEL` shape the overlay derivation is checked against
+([config-model.md](../config/config-model.md),
 [secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)).

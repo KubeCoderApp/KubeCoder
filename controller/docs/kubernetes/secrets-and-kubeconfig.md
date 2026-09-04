@@ -66,11 +66,14 @@ env vars. Which files exist, what they are called and what they grant is the **d
 declaration — `controllerConfig.kubeconfigs`, a list with one entry per file:
 
 - **`file`** — the bare name it lands as under `~/.kube`;
-- **`catalogKey`** — the ESO catalog key holding it;
+- **`catalogKey`** — the ESO catalog key holding it, and the pod volume name it becomes verbatim,
+  so it must be a DNS-1123 label of at most 63 characters;
 - **`description`** — the deployment's own words about what the file grants, passed to the worker
   verbatim and rendered into the env's CLAUDE.md ([env-configmap.md](env-configmap.md));
 - **`grant`** — optional `{name, default}`: the `capabilities.<name>` key an env's manifest opts in
-  or out of, and what an env that says nothing gets.
+  or out of, and what an env that says nothing gets. The name may not be one the manifest's
+  `capabilities` declares as a field of its own (`github` today) — a manifest writing that key sets
+  the field, so no env could ever override the grant.
 
 The controller names no file, no catalog key and no cluster of its own (D217,
 [toolchain-scope.md](../../../docs/conventions/toolchain-scope.md)), and the list defaults to

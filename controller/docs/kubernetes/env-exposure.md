@@ -25,12 +25,14 @@ into both annotation maps below, the `dnsName` and the per-port `url` on the rea
 principal of the env's SSH host certificate
 ([ssh-host-identity.md](../state/ssh-host-identity.md)).
 
-The env-id is DNS-label-safe by construction, so a suffix that is itself a DNS name makes every one
-of those joins a valid name. That is why the suffix is **validated at load** rather than passed
-through verbatim like `timezone`: lowercase RFC 1123 labels, dotted, with no leading or trailing dot
-of its own. It reaches SSH certificate principals and edge hostnames, where a bad value — one
-carrying the joining dot, or no DNS name at all — would surface as a failed TLS or SSH handshake on
-a live cluster rather than as a refused deploy.
+The suffix is what every one of those joins is built on, so it is **validated at load** rather than
+passed through verbatim like `timezone`: lowercase RFC 1123 labels, dotted, with no leading or
+trailing dot of its own, and within RFC 1123's length bounds — no label over 63 characters, nothing
+over 253 whole. Those bounds are on **what the deployment authors**; the `<env-id>.<suffix>` a
+naming site joins is longer than the suffix and is bounded nowhere (`naming.offload_host`). The
+suffix reaches SSH certificate principals and edge hostnames, where a bad value — one carrying the
+joining dot, no DNS name at all, or a label longer than a resolver accepts — would surface as a
+failed TLS or SSH handshake on a live cluster rather than as a refused deploy.
 
 ## Two annotation maps, one per Service kind
 
@@ -55,11 +57,16 @@ Pointing an install at external-dns, at a different edge, or at neither is a con
 a code change — which is the whole reason the vocabulary is a template map rather than three literal
 keys in the composer.
 
-Each map is **validated at load against its own placeholder set**, and a template naming anything
-outside it refuses startup — `{port}` on the env Service map included, since that Service publishes
-every port the environment exposes and has no single one to substitute. So a mis-authored template
-costs one deploy rather than every composition from then on. An empty map is legal and means the
-controller stamps nothing of its own on that kind.
+Each map is **validated at load by trial-rendering it**: every key must be a Kubernetes qualified
+name — an optional DNS-subdomain prefix and a `/`, then a 1..63-character name — and every template
+must `format` against the placeholders its own map owns, each bound to a sentinel. A template that
+does not render refuses startup, `{port}` on the env Service map included, since that Service
+publishes every port the environment exposes and has no single one to substitute. Rendering rather
+than parsing the placeholders out is what catches the shapes a parse reads as well-formed:
+`Formatter().parse` reports a replacement field nested in a format spec as part of the spec, so it
+sees `{host:{port}}` as naming `host` alone. A mis-authored template or key therefore costs one
+deploy rather than every composition from then on. An empty map is legal and means the controller
+stamps nothing of its own on that kind.
 
 ## Stamped by merge, on every reconcile
 

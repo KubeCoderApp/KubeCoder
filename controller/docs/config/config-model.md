@@ -219,21 +219,31 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   and a path are fine and the value is never mutated, but an empty, scheme-less or host-less one
   refuses startup rather than minting an untappable tunnel link or handing the env pod a base URL it
   cannot dial.
-- **A `kubeconfigs` entry is one file, named once** (D085) — each `file` must be a bare name (no
-  `/`, and neither `""`, `.` nor `..`), and no two entries may repeat a `file` or a `catalogKey`.
-  Every offence in the list accumulates into one message. The rule is what composition needs of the
-  list: an entry becomes a pod volume named after its catalog key and a subPath mount at
-  `~/.kube/<file>`, so a repeat composes a pod the API server refuses and a separator in `file`
-  mounts outside `~/.kube` — refused at load, where the deployment's own declaration is at fault
+- **A `kubeconfigs` entry names one file, one volume and no reserved grant** (D085) — each `file`
+  must be a bare name (no `/`, and neither `""`, `.` nor `..`), each `catalogKey` a DNS-1123 label of
+  at most 63 characters, no two entries may repeat a `file` or a `catalogKey`, and a `grant.name` may
+  not be one of the fields `ManifestCapabilities` declares (`github` today; the reserved set is
+  derived from the model rather than written out). Every offence in the list accumulates into one
+  message. The rules are what composition and the manifest need of the list: an entry becomes a pod
+  volume named after its catalog key **verbatim** and a subPath mount at `~/.kube/<file>`, so a
+  repeat or a key that is no legal volume name composes a pod the API server refuses on every
+  environment, and a separator in `file` mounts outside `~/.kube`; and a manifest writing
+  `capabilities.github` sets that declared field rather than a free-form grant, so an entry granted
+  under a reserved name could never be overridden and would sit on its deployment `default` forever
+  — refused at load, where the deployment's own declaration is at fault
   ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
 - **`github.cloneHost` is a bare host name** (D135) — a scheme, a path separator or whitespace
   refuses startup. Every reader concatenates it into `https://<host>/`, so a value carrying any of
   them builds a prefix no URL can match, and the clone would silently run token-less while every
   shared-repo URL was refused ([provisioning.md](../lifecycle/provisioning.md)).
-- **`exposure` is validated on the model itself** — `dnsSuffix` must be a lowercase dotted DNS
-  name carrying no leading or trailing dot, and each annotation template may name only the
-  placeholders its own map owns. Either offence refuses startup rather than minting unreachable
-  names, or a failing substitution, for every environment composed after it
+- **`exposure` is validated on the model itself** — `dnsSuffix` must be a lowercase dotted DNS name
+  carrying no leading or trailing dot, within RFC 1123's length bounds (≤63 per label, ≤253 whole);
+  each annotation map's keys must be Kubernetes qualified names; and each template must **render**
+  against the placeholders its own map owns, trial-rendered at load rather than parsed. Rendering is
+  the stricter test: it refuses an unknown placeholder and every other shape that cannot substitute,
+  `{host:{port}}` included, which a parse reads as naming `host` alone. Any offence refuses startup
+  rather than minting unreachable names, an annotation the API server rejects, or a failing
+  substitution, for every environment composed after it
   ([env-exposure.md](../kubernetes/env-exposure.md)).
 - **Per-toolchain field validation** runs on the model itself ([catalogs.md](catalogs.md)).
 

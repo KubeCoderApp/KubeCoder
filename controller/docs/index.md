@@ -254,9 +254,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   files the deployment declares, with their tri-state grants (D085).
 - [kubernetes/env-exposure.md](kubernetes/env-exposure.md) — how an environment is named and
   exposed: the `exposure` block's DNS suffix and its two annotation-template maps with their homelab
-  defaults (D245), the load-time validation that refuses a bad suffix or an unknown placeholder, why
-  both Service kinds are re-stamped by **merge** on every reconcile (D246), and why the read model's
-  `dnsName` is derived and never read back off a live object.
+  defaults (D245), the load-time validation that refuses an out-of-bounds suffix, a malformed
+  annotation key or a template that does not render, why both Service kinds are re-stamped by
+  **merge** on every reconcile (D246), and why the read model's `dnsName` is derived and never read
+  back off a live object.
 - [kubernetes/https-offload.md](kubernetes/https-offload.md) — the per-port HTTP→HTTPS edge-offload
   front Services (D086): the marker label, and why they are reconciled as a set, by bring-up alone.
 
