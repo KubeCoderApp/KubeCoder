@@ -24,6 +24,11 @@ site_url: !ENV [KUBECODER_MANUAL_URL, 'https://kubecoder.home/help/']
 
 theme:
   name: material
+  # Material resolves both paths inside docs_dir, and manual/docs/assets/kubecoder.png is a symlink
+  # to the repo-root assets/kubecoder.png — one committed copy of the logo, pulled into the site by
+  # the build.
+  logo: assets/kubecoder.png
+  favicon: assets/kubecoder.png
   features:
     - navigation.top
     - navigation.sections
