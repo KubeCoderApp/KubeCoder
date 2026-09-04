@@ -170,10 +170,10 @@ repo — which is a different act from a north caller invoking a verb over surfa
   body carries a `project` component selector (absent = **all** components in all repos), decoded
   **forgivingly** like the other ③ write routes. The run fans out over the env's repos, fail-fast
   across them, and captures the terse init.d-style transcript + exit code. The captured `output` is
-  always the **no-TTY** layout — the fixed four-space gap before `[  OK  ]`/`[FAILED]`, never the
-  terminal-width-aligned one `kc project` prints on a real terminal (see
+  always the **no-TTY, uncoloured** layout — the fixed four-space gap before `[  OK  ]`/`[FAILED]`,
+  never the terminal-width-aligned or colour-marked one `kc project` prints on a real terminal (see
   [../project.md](../project.md#terse-initd-style-output)). That is a property of **construction**:
-  the fan-out's `projectcli.Deps` carries no width, so this wire payload cannot drift with whatever
-  terminal the daemon happens to have been started with. **A command that runs but fails is a normal
-  `200` `{ok:false, exitCode:<nonzero>, output}` — not an HTTP error.** A `project` selector present in
+  the fan-out's `projectcli.Deps` carries neither a width nor a colour decision, so this wire payload
+  cannot drift with whatever terminal the daemon happens to have been started with. **A command that
+  runs but fails is a normal `200` `{ok:false, exitCode:<nonzero>, output}` — not an HTTP error.** A `project` selector present in
   **no** repo is a **404**; a malformed manifest a **500**.

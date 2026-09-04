@@ -20,8 +20,10 @@ the root [`docs/`](../../docs/index.md).
   why none is silent, the per-command code map, and the words the six controller-talking verbs
   share: the three-arm summary, the media type that decides whether an answer is a problem document
   at all, and why a document-less `503` is unreachable rather than a refusal (D212).
-- [cli-output.md](cli-output.md) — the two tree-wide output conventions: `--output`'s five carriers,
-  its accepted set and its exit-2 rejection (D194), and the rune-counted hand-rolled column widths.
+- [cli-output.md](cli-output.md) — the three tree-wide output conventions: `--output`'s five
+  carriers, its accepted set and its exit-2 rejection (D194); the rune-counted hand-rolled column
+  widths and what each verb does with its unmeasured free-text column; and the fixed 80-column fold
+  `internal/clitext` gives the two verbs that print text KubeCoder does not own (D253).
 - [config-input.md](config-input.md) — the declarative input: strict-on-unknown-keys `env.json`, the
   pod-env overlay, why required-ness is a per-command precondition, and the three path seams.
 - [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join rule, its five call
@@ -57,11 +59,12 @@ the root [`docs/`](../../docs/index.md).
   and skip-parity flag, their off-codegen delivery channel, the always-`bash` login shell, and the
   on-connect preflight (D117).
 - [project.md](project.md) — the pure-local `kc project` runner over `.kubecoder/project.yaml`: the
-  hand-written Go mirror, fail-fast terse output, `--project` selection, and the config.yaml boundary.
+  hand-written Go mirror, fail-fast terse output with its width-aligned, colour-marked status lines,
+  `--project` selection, and the config.yaml boundary.
 - [project-introspection.md](project-introspection.md) — `kc project list` / `info`: what each prints,
   the JSON shape, and how they diverge on an absent manifest.
 - [env-describe.md](env-describe.md) — `kc env describe`: the local D147 instruction feeds joined with
-  the controller env self-read (D186).
+  the controller env self-read (D186), folded at 80 columns except an issue's detail.
 - [vscode-extension.md](vscode-extension.md) — the `.vsix` as an image file resolved relative to the
   executable (never Go-embedded), the two ways it reaches a VS Code server (the tunnel's argv flag and
   the Remote-SSH install the worker spends once per pod, on the newest non-staging server tree), and
@@ -149,7 +152,8 @@ the root [`docs/`](../../docs/index.md).
   a session opens, routing-aware deliverability, the two not-deliverable causes, the launch id that
   turns `--attach`'s emit back on, and the short bound that emit alone runs under (D103/D201).
 - [sessions/session-list-cli.md](sessions/session-list-cli.md) — the read-only cross-kind
-  `kc session list` and why it filters nothing.
+  `kc session list`, why it filters nothing, and the one thing it does shorten: the trailing title,
+  cut to the terminal width above a 20-column floor (D254).
 - [sessions/cwd-flag.md](sessions/cwd-flag.md) — `kc session --cwd`: local not persistent, resolved
   against the caller's pwd, and the deliberate `--cwd ""` asymmetry.
 - [sessions/headless-cli.md](sessions/headless-cli.md) — the headless-drive verbs

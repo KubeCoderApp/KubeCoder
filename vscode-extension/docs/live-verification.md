@@ -6,9 +6,9 @@ claim any of it as sandbox-verified.
 
 The general boundary: real `createTerminal`, the sparkle icon, focus over the tunnel, the
 `shellPath` launch actually starting `kc session attach`, real palette entries appearing under `F1`,
-real notifications and their buttons, and the serialization plus per-create re-read behaving under a
-live reload. Below are the residuals specific enough to be worth naming, each with the check that
-settles it.
+real notifications and their buttons, and what a live **reload** does to the serialization and the
+per-create re-read. Below are the residuals specific enough to be worth naming, each with the check
+that settles it.
 
 ## The panel identity
 

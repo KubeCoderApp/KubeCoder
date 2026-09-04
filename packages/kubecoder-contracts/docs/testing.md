@@ -70,8 +70,8 @@ with no traceable requirement is the one that gets deleted by mistake later.
 ## The tests that read outside the package
 
 Two placements reach outside this package on purpose, both so that a drift the package's own gate
-(`tools/run_tests.py` — ruff plus `pytest packages/kubecoder-contracts`, and nothing else) would
-otherwise miss fails inside it:
+(`tools/run_tests.py` — `ruff check`, `ruff format --check` and
+`pytest packages/kubecoder-contracts`, and nothing else) would otherwise miss fails inside it:
 
 - A single test in `test_contracts.py` reads the committed
   `worker/internal/contracts/contracts_gen.go` as text, to assert a `ProblemType` slug reached the Go

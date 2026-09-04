@@ -53,8 +53,8 @@ a validator on a parent carrying no `Run`/`RunE` is never consulted. So bare `kc
 success. Cobra's own `help` and `completion` are materialised on execute and appear in the root
 listing.
 
-The five `[--output=json]` rows above share one accepted value set and one rejection, and the human
-renders share one column-width convention — [cli-output.md](cli-output.md).
+The five `[--output=json]` rows above share one accepted value set and one rejection, and their human
+renders follow the tree's shared width and folding conventions — [cli-output.md](cli-output.md).
 
 ## Which commands leave the pod
 

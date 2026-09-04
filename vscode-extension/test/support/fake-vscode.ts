@@ -1,7 +1,9 @@
 // The fake VS Code host the extension.ts wiring harness drives the real `activate()`
 // against (slice 131, R4). It is a RECORDER, not a simulator: every host call the
 // extension makes is captured as plain data, and every value handed back is scripted
-// by the test.
+// by the test. A test can also make it ACT where a real window would — put a terminal
+// into the live set the extension never created, or react to a create — which drives
+// the extension rather than answering it, and is still the test's own script.
 //
 // That is the whole boundary, and it is the ruled one — WIRING. What a real terminal,
 // shell or tmux attach then does belongs to the host and stays live-verification only
@@ -197,8 +199,8 @@ export interface FakeWorkspaceFile {
   path: string;
 }
 
-// Everything the suite asserts over: what the extension asked the host for, and the
-// answers the test scripted for it.
+// Everything the suite asserts over: what the extension asked the host for, the answers
+// the test scripted for it, and the few members a test drives the extension through.
 export interface FakeHost {
   outputChannels: FakeOutputChannel[];
   commandRegistrations: CommandRegistration[];

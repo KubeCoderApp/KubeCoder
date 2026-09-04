@@ -71,10 +71,12 @@ There is no per-member ruff or pytest section to keep in sync:
 
 **`ruff format` owns wrapping and layout (D240).** It runs over the whole Python tree at ruff's own
 defaults under the `line-length` above, and `ruff format --check .` is a gate everywhere
-`ruff check .` is — the root project's `lint:` and CI's validate stage
-([ci-gates.md](../operations/ci-gates.md)) — so layout drift reds a build instead of accumulating.
-Neither gate rewrites anything; `ruff format .` is the fix. The empty `[tool.ruff.format]` section is
-stated rather than left absent, so the config records that the tree is machine-formatted rather than
+`ruff check .` is — the root project's `lint:`, CI's validate stage
+([ci-gates.md](../operations/ci-gates.md)) and the five Python `tools/run_tests.py` scripts, the
+root sweep plus one per workspace member — so layout drift reds a build instead of accumulating.
+Those scripts name the two ruff gates separately, so a red says which of them failed. Neither gate
+rewrites anything; `ruff format .` is the fix. The empty `[tool.ruff.format]` section is stated
+rather than left absent, so the config records that the tree is machine-formatted rather than
 leaving that to be inferred from silence.
 
 A layout worth keeping is pinned **in the source**, not defended by hand-wrapping the formatter

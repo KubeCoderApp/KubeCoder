@@ -24,8 +24,8 @@ the part worth protecting:
 **Never edit anything under `internal/contracts/`** — it is generated and drift-gated in CI.
 
 Use the right library for the job. There is no stdlib-only constraint: cobra, Bubble Tea,
-`golang.org/x/sys`, `golang.org/x/term` and the MCP SDK are all here, each pinned with a comment when
-the pin is load-bearing.
+`golang.org/x/sys`, `golang.org/x/term`, `charmbracelet/colorprofile` and the MCP SDK are all direct
+requires, each pinned with a comment when the pin is load-bearing.
 
 ## Types + state
 
@@ -66,7 +66,9 @@ the code's *mode*, not by its package:
   uses `log/slog` with structured key/value pairs, never `fmt.Print`.
 - **CLI-reachable code** — `sessioncli`, `projectcli`, `lifecyclecli`, `renamecli`, `statuscli`,
   `catalogcli`, `envdescribecli`, `cexec` — **prints**, to an **injected** `io.Writer`, never `slog`
-  and never the process globals directly, so the output is testable.
+  and never the process globals directly, so the output is testable. A leaf reached only from those —
+  `clitext`, which shapes text for two of them — writes to nothing at all: it **returns** the lines
+  its caller prints, which satisfies the same rule without needing a writer.
 - **Shared code reached from both** — the `internal/exec` runner — logs. It is the daemon's line, and
   it disappears by itself under the CLI's dead handler.
 
@@ -78,6 +80,6 @@ secrets** — log "credential store wired", never the token.
 
 Every package under `internal/` opens with a `// Package X` doc comment stating what it does; only the
 generated `contracts` package lacks one. Where a package implements a recorded decision, the comment
-cites it — `internal/cexec`, `internal/manual` and `internal/clidocs` are the live exemplars. Keep the
+cites it — `internal/cexec`, `internal/clitext` and `internal/clidocs` among others. Keep the
 convention: a new package's comment should say what it owns and, when there is one, name the decision
 it implements.

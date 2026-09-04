@@ -170,16 +170,19 @@ consequences as separate stories. `pushOnRestart` delivers what a restart does t
 a **frame**, not as the POST's answer, which is how production behaves.
 
 Every other controller request lands in `otherRequests` and is answered `404`. Asserting that list
-empty is the pin that no one-shot state read creeps back beside the stream. Queued responses take an
-optional `delayMs`, which is what puts a second invocation inside a running flow.
+empty is the pin that no one-shot state read creeps back beside the stream.
 
 Four properties of it are deliberate:
 
 - **The fake host is a recorder, not a simulator.** Every host call is captured as plain data and
   every value handed back is scripted by the test, so an assertion says what the extension **asked
-  the host for** — never what the host did with it. Whether a task terminal outlives its command,
-  whether a tab closes when its process exits, whether a real `Terminal` hands the injected `env`
-  back: none of that is reachable from here, and all of it stays in
+  the host for** — never what the host did with it. A test can also make the fake **act** where a
+  real window would: `addForeignTerminal` and `addSessionTerminal` put a terminal the extension
+  never created into the live set, and `onCreateTerminal` runs a test's own reaction the moment a
+  create is recorded. Those drive the extension rather than answering it, and what they inject is
+  still the test's script rather than a host's behaviour. Whether a task terminal outlives its
+  command, whether a tab closes when its process exits, whether a real `Terminal` hands the
+  injected `env` back: none of that is reachable from here, and all of it stays in
   [live-verification.md](live-verification.md). The fake's `executeTask` resolving unconditionally is
   correct for a recorder, and is exactly why a green gate says nothing about the host states that
   page names.
@@ -210,12 +213,16 @@ Four properties of it are deliberate:
   too: two listening servers under a runner with no default timeout would otherwise hang the run on a
   broken `extension.ts` rather than reddening it.
 
-The two module-level in-flight guards are pinned by **racing** them — the harness can delay the
-worker's session read and the controller's restart answer, which is what puts a second invocation inside a
-running flow. `openPanel`'s own re-read is the one guard that stays unpinnable from here: the planners
-dedupe against the same identity list first and nothing between that snapshot and the create is async,
-so the interleaving it answers cannot be provoked. What the re-run assertions pin is that dedup
-reaching the create path through the real command.
+The two module-level in-flight guards are pinned by **racing** them — the harness holds the worker's
+session read and the controller's restart answer open on a delay, which is what puts a second
+invocation inside a running flow. `openPanel`'s own re-read takes a different seam, because nothing
+in production provokes the interleaving it answers: the planners dedupe against the same identity
+list before it, the attach never reaches it for a session that already has a panel, and nothing
+between that snapshot and the create is async ([panel-lifecycle.md](panel-lifecycle.md)). So the
+test scripts the **host** rather than the extension — `onCreateTerminal` is a one-shot reaction the
+fake runs the moment it records a create, and it puts a panel carrying a planned session's identity
+into the live set, which is the window that guard is there for. What the re-run assertions pin,
+separately, is the planners' dedup reaching the create path through the real command.
 
 ## What "covered" means
 

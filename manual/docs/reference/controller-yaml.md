@@ -516,7 +516,7 @@ none to select.
 | `dataPath` | the in-container path this service's data folder is mounted at. Absent = the sidecar is **ephemeral** |
 | `ports` | a list of `{port, type}` records. Default: empty |
 | `secrets` | `ENV_VAR: <catalog key>` pairs handed to this sidecar as environment variables. Default: empty |
-| `description` | a one-line catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
+| `description` | a short catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
 | `instructions` | free text describing the service to the agent. Default: `""` |
 
 **`secrets` is how a service gets credentials of its own.** Each entry maps an environment-variable
@@ -551,11 +551,15 @@ Four things to know before writing one:
   refusal above rather than a deploy that will not come up.
 
 **`description` and `instructions` are different surfaces, and it is worth writing both.**
-`description` is the one-line answer to *"what is this thing?"* that an operator sees when they run
+`description` is the short answer to *"what is this thing?"* that an operator sees when they run
 `kc catalog` to find out what they may select — it never reaches an environment pod.
 `instructions` is the guidance an agent already *inside* an environment reads with
 [`kc env describe`](cli/kc-env-describe.md). An entry with no `description` shows up blank in the
 catalog listing, which is the one thing making a curated catalog hard to shop from.
+
+**Keep a `description` to one line if you can.** `kc catalog` wraps one longer than 80 characters
+onto further lines, indented under the description column so the entry still reads as one block —
+but a listing is easiest to shop from when every entry is a line.
 
 **`dataPath` is what makes a service's data survive.** Every service in a repository's list gets a
 data folder in that environment's storage, named after the service's own catalog name, but the
@@ -573,7 +577,10 @@ in every environment that selects it — an agent runs that command to read it. 
 templating and no substitution — and comes from the catalog, so the same blurb appears everywhere.
 Empty (the default) contributes nothing. This is the right place for the connection details an agent
 otherwise has no way to discover — a sidecar's own environment variables are not visible from the dev
-container, and KubeCoder disables Kubernetes' service-link variables.
+container, and KubeCoder disables Kubernetes' service-link variables. `kc env describe` wraps a line
+longer than 80 characters and prints every shorter line exactly as you wrote it, so text you wrapped
+yourself renders as authored; a long word is never broken, which is what keeps a URL or a credential
+written into a blurb copy-pasteable.
 
 ### `toolchains`
 
@@ -587,7 +594,7 @@ Like `services`, the block is **optional** and defaults to empty.
 | Key | Meaning |
 | --- | --- |
 | `container` | the sidecar as a **raw Kubernetes container spec**. **Required**; must carry `resources.limits.memory`, and must **not** carry `command` or `args` |
-| `description` | a one-line catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
+| `description` | a short catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
 | `instructions` | free text describing the toolchain to the agent. Default: `""` |
 | `homeOverlays` | home directories this toolchain needs persisted. Default: empty |
 | `ports` | a list of `{port, type}` records, as for a service. Default: empty |
@@ -651,7 +658,8 @@ path *inside the toolchain image* — it is not sourced, and a blank first eleme
 **`shmSize`**, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
 
 **`instructions`** behaves exactly as it does on a service: catalog-sourced, static, empty by
-default, surfaced by [`kc env describe`](cli/kc-env-describe.md) in every selecting environment.
+default, surfaced by [`kc env describe`](cli/kc-env-describe.md) in every selecting environment and
+wrapped there at 80 characters, leaving shorter lines as you wrote them.
 
 **A container-image builder is not a toolchain.** It has its own block, [`kaniko`](#kaniko), and a
 repository opts in with a top-level key rather than a `tools:` selector — so a `tools:` entry naming

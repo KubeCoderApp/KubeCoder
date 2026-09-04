@@ -670,7 +670,9 @@ preamble:
 Free text about the environment, surfaced by [`kc env describe`](cli/kc-env-describe.md) — the
 per-environment rundown an agent runs to learn where it is. Use it for the things a newcomer would
 need to be told: which service is on which port, which commands to prefer, what not to touch. Static
-text — no templating, no substitution.
+text — no templating, no substitution. `kc env describe` wraps a line longer than 80 characters and
+prints every shorter line exactly as you wrote it, so your own line breaks survive and an indented
+line keeps its indent. A long word is never broken, so a URL you put here stays copy-pasteable.
 
 Default: empty. **Read when the pod is built.**
 

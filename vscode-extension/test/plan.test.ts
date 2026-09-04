@@ -651,9 +651,10 @@ test('planAttach refuses an unusable name', () => {
   assert.strictEqual(planAttach({ name: 'claude' }, [session()]), null);
 });
 
-// The dedup is deliberately NOT here: openPanel re-reads the live panels and skips a session
-// that already has one, and keeping that the single guard is what leaves the already-open
-// case as it behaves today (slice 181, R28).
+// The dedup is deliberately NOT here: the caller answers a session that already has a panel
+// with that panel and reveals it, before any create is considered, and openPanel's own live
+// re-read is the guard behind that (docs/panel-lifecycle.md). The descriptor is what that
+// branch reads the name off, so refusing one here would cost the reveal, not a create.
 test('planAttach does not dedupe against open panels', () => {
   assert.strictEqual(openedPanel(planAttach('claude', [session()])).name, 'claude');
 });

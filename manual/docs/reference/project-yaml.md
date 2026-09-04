@@ -135,7 +135,13 @@ kc project lint --project frontend,backend    # several
 ```
 
 The output is deliberately terse — one status line per statement, `[  OK  ]` or `[FAILED]`, and on
-failure the failing command's output. Full flag reference:
+failure the failing command's output. On a colour-capable terminal the two markers are **coloured**,
+green and red. Nothing else moves with the colour: the marker sits in the same column either way,
+and without it the line is exactly the text it always was. KubeCoder makes no colour decision of
+its own here — it follows the usual terminal conventions, so `NO_COLOR` turns colour off everywhere,
+`TERM=dumb` counts as no colour, and `CLICOLOR_FORCE` turns it on even where the output is not a
+terminal. The transcript the [remote project tools](../using/automation.md#the-tools) hand back is
+plain text regardless, whatever the environment sets. Full flag reference:
 [`kc project`](cli/kc-project.md).
 
 ### `cwd`

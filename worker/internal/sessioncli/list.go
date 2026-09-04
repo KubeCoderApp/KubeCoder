@@ -104,8 +104,9 @@ var listHeader = []string{"Session", "Mode", "State", "Directory", "Last activit
 // length and shape it was written. Hence the title is the trailing column and the only unmeasured
 // one, exactly as `kc project list` trails its free-text description: an unbounded value in any
 // earlier column would widen that column on every row, while trailing it costs no other column
-// anything. On a terminal a title wider than the columns left over is CUT so the row ends at the
-// width (truncateTitle); with no usable width it runs past the other lines' ends verbatim. A title
+// anything. A title wider than the columns left over is CUT so the row ends at the width, unless too
+// few of them are left for a cut to still name a session — which is also every non-terminal writer's
+// case, and leaves the title running past the other lines' ends verbatim (truncateTitle). A title
 // carrying a newline splits its row across output lines, and nothing here re-flows or escapes it.
 // Every line but a cut one is TrimRight'd, so no padding ever trails the final column.
 func renderList(w io.Writer, views []contracts.SessionView, now time.Time, width int) {

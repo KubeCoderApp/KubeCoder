@@ -18,8 +18,8 @@ read straight from the mounted `env.json`:
   the projection lives in the controller's
   [pod-composition doc](../../controller/docs/kubernetes/pod-composition.md).
 
-The text is **verbatim** — static, with no parameterisation or templating, because ports and commands
-are fixed. Instruction text lives only on the shared catalog entry or an inline tool, never on the
+The text is **static** — no parameterisation and no templating, because ports and commands are
+fixed. Instruction text lives only on the shared catalog entry or an inline tool, never on the
 per-repo selectors, and changing it is **not** a restart trigger.
 
 These fields do not reach the eager preamble; the preamble carries a short pointer instead
@@ -64,6 +64,13 @@ The three joined
 sections — tool/service blurbs, services with their state, application ports. The issues block sits
 directly under the header, ahead of the rundown it explains, and renders `(none)` when the channel is
 empty, like every other section.
+
+Every instruction blurb — the env-level one and each section's — is **folded at the shared fixed 80
+columns** on the way out ([cli-output.md](cli-output.md)): a line the author already wrapped renders
+byte-identical, a longer one is broken at whitespace under the same indent, and a URL or a
+blurb-carried credential is never cut across the break. An issue's `detail` is the one body here that
+is **not** folded: it is the controller's own refusal text and prints whole. `--output=json` carries
+the source of both, folded by nothing.
 
 `--output=json` emits **kc's own projected view**, not the raw controller `Environment` — a
 deliberately narrower shape that excludes the repo dirs and packages, and that carries `mode` and

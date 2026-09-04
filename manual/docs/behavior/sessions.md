@@ -66,9 +66,18 @@ recently active first:
 | Last activity | how long ago it was last active (`5 minutes ago`) |
 | Title | what the conversation is about — [the session's title](#titles), on either kind |
 
-Unlike the picker, it **hides nothing**: headless sessions are listed beside interactive ones, which
-makes it the one place you see everything `status`, `send` and `end` can act on. That is what the
-`Mode` column is for — it is on every row precisely so the two kinds are never confused.
+Unlike the picker, it **hides no session**: headless sessions are listed beside interactive ones,
+which makes it the one place you see everything `status`, `send` and `end` can act on. That is what
+the `Mode` column is for — it is on every row precisely so the two kinds are never confused.
+
+**`Title` is the last column, and on a terminal it is shortened to fit.** A title too long for the
+space left on the line is cut so the row ends at the right-hand edge of your screen, with a `…`
+marking where the rest was. Only the text on screen is shortened — no row is dropped, no other
+column is touched, and the session is not renamed. Two cases print the title whole anyway: a window
+so narrow that fewer than 20 columns are left over for the title (the row then runs past the edge,
+rather than showing a stub that names no session), and output going anywhere but a terminal — a
+pipe, a redirect, a file. `--output=json` is never shortened either: its `title` field is always the
+whole title.
 
 With no sessions at all it prints `no sessions` — and `--output=json` prints `[]` — exiting **0**
 either way, because an empty environment is not an error. In a script, prefer `--output=json`: it
@@ -163,7 +172,7 @@ Two things about the **Reconnect** tab. It spans **every folder** in the environ
 one you are standing in, so it is how you get back to a session you left in another repository. And
 it only ever offers **live** sessions — a **stopped** one never appears there, because nothing on
 that path can bring a dead session back. Stopped sessions are still in `kc session list`, which
-hides nothing; that is where to look for one.
+lists every session there is; that is where to look for one.
 
 The picker takes over the terminal while it is open and hands the screen back when it closes —
 whatever was scrolled up behind it is still there afterwards, and the picker leaves nothing of its

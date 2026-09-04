@@ -82,9 +82,9 @@ When the change touches a model in either projection's closure, regenerate and c
 projection first; the CI drift gate re-emits and fails on any difference
 ([ci-gates.md](../../../docs/operations/ci-gates.md)).
 
-`tools/run_tests.py` in this package is the package's own deterministic pass/fail gate. It runs ruff
-plus `pytest packages/kubecoder-contracts` and **nothing else** — narrower than either command above,
-and not sufficient on its own for a change that reaches a consumer.
+`tools/run_tests.py` in this package is the package's own deterministic pass/fail gate. It runs
+`ruff check`, `ruff format --check` and `pytest packages/kubecoder-contracts` — **nothing else**,
+narrower than either half above, and not sufficient on its own for a change that reaches a consumer.
 
 ## The one consumer no gate covers
 

@@ -127,7 +127,9 @@ problem in it, while the environment carries on running.
 The four run verbs **block until the command finishes** — minutes, for a slow build — and then
 return the result. A command that ran and **failed** is a normal result with `ok: false`, not a
 tool error; only infrastructure problems (environment not running, an unknown component) surface
-as errors.
+as errors. The result's `output` is the same terse `[  OK  ]` / `[FAILED]` transcript
+[`kc project`](../reference/cli/kc-project.md) prints, and it is always plain text: the colour and
+the screen-width alignment a terminal gets are never in it, whatever the environment is running.
 
 **Sessions** — the lifecycle both kinds share, plus the headless drive:
 
@@ -253,7 +255,8 @@ rule](../behavior/sessions.md#seeing-what-is-there).
 [`list`](../reference/cli/kc-session-list.md) enumerates the environment's sessions — both kinds,
 every row carrying its mode and its title — and changes nothing. `--output=json` emits a JSON array
 (`[]` when there are none, never `null`), which is what a script should branch on rather than the
-columns; `title` is a field on it, so a script can read it without parsing the `Title` column.
+columns; `title` is a field on it, so a script can read it without parsing the `Title` column —
+which on a terminal is shortened to fit the screen, while the JSON field is always the whole title.
 
 Everywhere `--output` appears — on `session list`, `session status`, `env describe`, `catalog` and
 `project list` — it takes exactly two values: **`json`**, or **`human`**, which is also what you get

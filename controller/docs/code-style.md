@@ -32,8 +32,9 @@ against it. Deleting one silently is deleting an argument.
 ## No type checker is configured
 
 Nothing in the workspace declares mypy or pyright: not the root `dev` dependency group, not
-`controller/pyproject.toml`, not `uv.lock`, and no tool section anywhere. CI's validate stage runs
-`ruff check`, `ruff format --check` and `pytest`, nothing else. An ad-hoc `mypy` run is possible and
+`controller/pyproject.toml`, not `uv.lock`, and no tool section anywhere. Neither CI's validate
+stage nor `controller/tools/run_tests.py` runs one — both gate on `ruff check`,
+`ruff format --check` and `pytest`, nothing else. An ad-hoc `mypy` run is possible and
 leaves a gitignored `controller/.mypy_cache/` behind, but nothing pins its version, settings or
 ignore list — its output is a private signal to whoever ran it, never a gate, and a session is not
 expected to make it clean.

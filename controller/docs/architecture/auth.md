@@ -133,9 +133,11 @@ does is guarded.
 both fixes (env-scoping the URL, or a global-read allowlist) cost more than the route is worth. The
 payload carries names, one-line descriptions and ports: **no credential**. The secret *names* it
 lists are the catalog Secret's keys (keys-only, D031), already LAN-visible under the same names.
-Being open, it also accepts one keys-only cluster read per anonymous request, and degrades an
-unreadable catalog to an empty `secrets` list while still answering `200` — `/catalog` never returns
-an error status. The principal model and the whitelist are untouched by it.
+Being open, it also accepts one keys-only cluster read per anonymous request, and degrades a catalog
+it cannot use — unreadable, or read fine but missing a key the deployment declares for itself
+([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)) — to an empty `secrets` list,
+never a partial one, while still answering `200`: `/catalog` never returns an error status. The
+principal model and the whitelist are untouched by it.
 
 Those eight are **not the whole unauthenticated surface**, and an audit must not stop there. FastAPI
 serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc`, and the app factory overrides

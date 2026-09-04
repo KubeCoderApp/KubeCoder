@@ -3,7 +3,11 @@
 KubeCoder's user-facing manual: an MkDocs (Material) site, served by the controller pod's `manual`
 sidecar under `/help/` — <https://kubecoder.home/help/> on this deployment.
 
-Pages live under `docs/`; the site is configured in `mkdocs.yml`. This is **not** design
+Pages live under `docs/`; the site is configured in `mkdocs.yml`. The header logo and the favicon
+are both `docs/assets/kubecoder.png`, a **symlink** to the repository's own `assets/kubecoder.png`
+— one committed copy of the logo, pulled into the site because MkDocs resolves `theme.logo` and
+`theme.favicon` inside `docs/`. Moving or deleting the file at the top of the repository leaves a
+dangling symlink here, and the build no longer has a logo to copy. This is **not** design
 documentation — that is `../docs/`, which states every fact exactly once. The manual is
 task-oriented and restates freely. The rules, and the maintenance rule that keeps it true, are in
 [`../docs/conventions/operator-manual.md`](../docs/conventions/operator-manual.md).

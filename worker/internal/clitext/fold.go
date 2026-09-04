@@ -1,8 +1,8 @@
 // Package clitext shapes operator-authored free text for `kc`'s human output. Its one job is the
 // 80-column fold shared by the two commands that print text KubeCoder does not own — `kc env
-// describe`'s instruction blurbs and `kc catalog`'s entry descriptions. The width
-// is a fixed policy, not a measurement: the fold does not follow the terminal, so a blurb reads the
-// same however wide the window is and whether or not the writer is one.
+// describe`'s instruction blurbs and `kc catalog`'s entry descriptions. The width is a fixed policy,
+// not a measurement (D253): the fold consults no terminal and no environment, so a blurb reads the same
+// however wide the window is and whether or not the writer is a terminal at all.
 package clitext
 
 import (
@@ -28,9 +28,11 @@ func Fold(text string) []string {
 }
 
 // foldLine breaks one over-long line at whitespace, carrying its leading indent onto every piece so
-// an indented bullet keeps its shape. A word that does not fit the width takes a line of its own
-// rather than being cut: a URL or a blurb-carried credential (D147, Option A) must survive the fold
-// intact and stay copy-pasteable.
+// an indented bullet keeps its shape, and collapsing the runs of whitespace it splits on to single
+// spaces. Both only ever touch a line that was going to be rewritten anyway: one that fits is
+// returned as it arrived. A word that does not fit the width takes a line of its own rather than
+// being cut: a URL or a blurb-carried credential (D147, Option A) must survive the fold intact and
+// stay copy-pasteable.
 func foldLine(line string, width int) []string {
 	if utf8.RuneCountInString(line) <= width {
 		return []string{line}

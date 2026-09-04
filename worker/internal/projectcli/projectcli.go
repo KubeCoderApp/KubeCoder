@@ -55,8 +55,8 @@ type statusTag struct {
 }
 
 // The basic-ANSI (16-colour) SGR sequences the markers carry. Basic ANSI is the weakest profile
-// colorprofile reports as colour-capable, so a writer Deps.Color is true for renders these without
-// any downsampling step.
+// colorprofile reports as colour-capable, so any writer Deps.Color is true for renders these as
+// written — there is no downsampling step anywhere on the path.
 const (
 	sgrGreen = "\x1b[32m"
 	sgrRed   = "\x1b[31m"
