@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
@@ -459,5 +461,136 @@ func TestPreconditionNamesEachMissingPiece(t *testing.T) {
 	}
 	if strings.Contains(msg, "tok") {
 		t.Errorf("the message must never print the token value; got %q", msg)
+	}
+}
+
+// sectionBody returns the indented blurb lines rendered under the named `tools & services` section,
+// excluding that section's `ports:` line.
+func sectionBody(t *testing.T, rundown, name string) []string {
+	t.Helper()
+	lines := strings.Split(rundown, "\n")
+	for i, ln := range lines {
+		if ln != "  "+name {
+			continue
+		}
+		var body []string
+		for _, next := range lines[i+1:] {
+			if !strings.HasPrefix(next, "    ") || strings.HasPrefix(next, "    ports:") {
+				break
+			}
+			body = append(body, next)
+		}
+		return body
+	}
+	t.Fatalf("no `tools & services` entry for %q in:\n%s", name, rundown)
+	return nil
+}
+
+// Card #819: a blurb authored as ONE long line — the shape a `>-` chart scalar produces — folds at 80
+// columns under the section's indent, breaking at word boundaries and losing no text. The width is a
+// fixed policy, not a measurement: this writer is a buffer, not a terminal, and it folds all the same.
+func TestBlurbFoldsLongLinesAt80(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("PostgreSQL 18 runs as a sidecar in this pod. ", 8))
+	d, _, out, _ := depsFor(fullEnv(), "", []contracts.InstructionSection{
+		{Name: "postgres", Instructions: long},
+	})
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+
+	body := sectionBody(t, out.String(), "postgres")
+	if len(body) < 2 {
+		t.Fatalf("a %d-column blurb must fold; got %q", utf8.RuneCountInString(long), body)
+	}
+	var pieces []string
+	for _, line := range body {
+		piece := strings.TrimPrefix(line, "    ")
+		if n := utf8.RuneCountInString(piece); n > 80 {
+			t.Errorf("folded blurb line is %d columns, want <= 80: %q", n, piece)
+		}
+		pieces = append(pieces, piece)
+	}
+	if joined := strings.Join(pieces, " "); joined != long {
+		t.Errorf("the fold must preserve the blurb's words in order; got %q", joined)
+	}
+}
+
+// Card #819's ruling — "only fold lines longer than 80": a blurb already wrapped by hand in the chart
+// renders byte-identical to its source, including a line of exactly 80 columns. Nothing is re-flowed.
+func TestBlurbAlreadyWrappedRendersUnchanged(t *testing.T) {
+	exactly80 := strings.Repeat("ab ", 26) + "cd"
+	if utf8.RuneCountInString(exactly80) != 80 {
+		t.Fatalf("fixture is %d runes, want 80", utf8.RuneCountInString(exactly80))
+	}
+	blurb := "Postgres 16, reachable at localhost:5432.\n" + exactly80 + "\nConnect as `postgres`."
+
+	d, _, out, _ := depsFor(fullEnv(), "", []contracts.InstructionSection{
+		{Name: "postgres", Instructions: blurb},
+	})
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+
+	var want []string
+	for _, line := range strings.Split(blurb, "\n") {
+		want = append(want, "    "+line)
+	}
+	if got := sectionBody(t, out.String(), "postgres"); !reflect.DeepEqual(got, want) {
+		t.Errorf("a hand-wrapped blurb must render unchanged;\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// The env-level instructions fold under their own two-space indent, on the same policy as the
+// sections.
+func TestEnvInstructionsFold(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("this environment builds the backend. ", 8))
+	d, _, out, _ := depsFor(fullEnv(), long, nil)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+
+	var body []string
+	lines := strings.Split(out.String(), "\n")
+	for i, line := range lines {
+		if line != "instructions:" {
+			continue
+		}
+		for _, next := range lines[i+1:] {
+			if !strings.HasPrefix(next, "  ") {
+				break
+			}
+			body = append(body, strings.TrimPrefix(next, "  "))
+		}
+		break
+	}
+	if len(body) < 2 {
+		t.Fatalf("the env-level instructions must fold into several lines; got %q", body)
+	}
+	for _, line := range body {
+		if n := utf8.RuneCountInString(line); n > 80 {
+			t.Errorf("env instructions line is %d columns, want <= 80: %q", n, line)
+		}
+	}
+	if joined := strings.Join(body, " "); joined != long {
+		t.Errorf("the fold must preserve the words in order; got %q", joined)
+	}
+}
+
+// --output=json is untouched by the fold: the blurb is carried as its one authored string, with no
+// newline inserted.
+func TestJSONBlurbIsUnfolded(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("PostgreSQL 18 runs as a sidecar in this pod. ", 8))
+	d, _, out, _ := depsFor(fullEnv(), long, []contracts.InstructionSection{
+		{Name: "postgres", Instructions: long},
+	})
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	var view describeView
+	if err := json.Unmarshal(out.Bytes(), &view); err != nil {
+		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out.String())
+	}
+	if view.Instructions != long || len(view.Sections) != 1 || view.Sections[0].Instructions != long {
+		t.Errorf("json must carry the authored text unfolded; got %q / %+v", view.Instructions, view.Sections)
 	}
 }

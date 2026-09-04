@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
+	"github.com/pvginkel/KubeCoder/worker/internal/clitext"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
@@ -86,7 +87,10 @@ func renderHuman(out io.Writer, v controllerclient.CatalogView) {
 
 // renderEntries prints one service/toolchain section: the name column is padded to the section's
 // widest name, then the (possibly empty) description, then the ports — each present field separated
-// by two spaces, mirroring RunList's aligned columns.
+// by two spaces, mirroring RunList's aligned columns. An operator-authored description wider than
+// the shared 80-column policy folds (clitext.Fold) into continuation rows that hang under the
+// description column, with the ports trailing the last one, so the entry stays one block; a
+// description that already fits renders on one row exactly as before.
 func renderEntries(out io.Writer, heading string, entries []controllerclient.CatalogEntry) {
 	fmt.Fprintf(out, "%s:\n", heading)
 	if len(entries) == 0 {
@@ -100,14 +104,25 @@ func renderEntries(out io.Writer, heading string, entries []controllerclient.Cat
 		}
 	}
 	for _, e := range entries {
-		parts := []string{fmt.Sprintf("%-*s", nameW, e.Name)}
+		// An empty description is one empty piece: the row is the name plus whatever ports follow.
+		desc := []string{""}
 		if e.Description != "" {
-			parts = append(parts, e.Description)
+			desc = clitext.Fold(e.Description)
 		}
-		if p := formatPorts(e.Ports); p != "" {
-			parts = append(parts, p)
+		ports := formatPorts(e.Ports)
+		for i, piece := range desc {
+			parts := []string{strings.Repeat(" ", nameW)}
+			if i == 0 {
+				parts[0] = fmt.Sprintf("%-*s", nameW, e.Name)
+			}
+			if piece != "" {
+				parts = append(parts, piece)
+			}
+			if i == len(desc)-1 && ports != "" {
+				parts = append(parts, ports)
+			}
+			fmt.Fprintln(out, "  "+strings.TrimRight(strings.Join(parts, "  "), " "))
 		}
-		fmt.Fprintln(out, "  "+strings.TrimRight(strings.Join(parts, "  "), " "))
 	}
 }
 

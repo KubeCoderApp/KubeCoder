@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
+	"github.com/pvginkel/KubeCoder/worker/internal/clitext"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
@@ -259,8 +260,12 @@ func renderHuman(out io.Writer, v describeView) {
 	}
 	for _, i := range v.Issues {
 		fmt.Fprintf(out, "  [%s] %s\n", i.Severity, i.Title)
+		// The detail prints verbatim, unfolded: it is the controller's own refusal text, rendered
+		// generically and altered by nothing here (D165).
 		if i.Detail != "" {
-			renderBlurb(out, "    ", i.Detail)
+			for _, line := range strings.Split(i.Detail, "\n") {
+				fmt.Fprintf(out, "    %s\n", line)
+			}
 		}
 	}
 
@@ -314,15 +319,17 @@ func renderHuman(out io.Writer, v describeView) {
 	}
 }
 
-// renderBlurb prints a possibly-multi-line instruction body verbatim (Option A — a dev credential the
-// operator wrote into the blurb is printed unchanged), one indented line each; an empty body prints
-// `(none)`.
+// renderBlurb prints a possibly-multi-line operator-authored instruction body one indented line each,
+// folding a source line wider than the shared 80-column policy (clitext.Fold) and leaving every
+// shorter one byte-identical — a blurb the operator wrapped by hand in the chart renders as authored.
+// Option A still holds: a dev credential written into the blurb is printed unchanged, never cut
+// across the fold. An empty body prints `(none)`.
 func renderBlurb(out io.Writer, indent, text string) {
 	if strings.TrimSpace(text) == "" {
 		fmt.Fprintf(out, "%s(none)\n", indent)
 		return
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for _, line := range clitext.Fold(text) {
 		fmt.Fprintf(out, "%s%s\n", indent, line)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
@@ -314,5 +315,119 @@ func TestCatalogPreconditionIsTokenless(t *testing.T) {
 	missing := preconditionError(&config.Config{ControllerURL: ""})
 	if !strings.Contains(missing, "KUBECODER_CONTROLLER_URL") {
 		t.Errorf("a missing controller URL must name KUBECODER_CONTROLLER_URL; got %q", missing)
+	}
+}
+
+// entryBlock returns the rendered rows of one catalog entry: the row opening with its name plus the
+// continuation rows that hang under the description column.
+func entryBlock(t *testing.T, rendered, name string, nameW int) []string {
+	t.Helper()
+	lines := strings.Split(rendered, "\n")
+	for i, ln := range lines {
+		if !strings.HasPrefix(ln, "  "+name+" ") && ln != "  "+name {
+			continue
+		}
+		block := []string{ln}
+		for _, next := range lines[i+1:] {
+			if !strings.HasPrefix(next, "  "+strings.Repeat(" ", nameW)+" ") {
+				break
+			}
+			block = append(block, next)
+		}
+		return block
+	}
+	t.Fatalf("no rows for entry %q in:\n%s", name, rendered)
+	return nil
+}
+
+// Card #819: a description longer than 80 columns folds at word boundaries; its continuation rows
+// hang under the description column, and the entry's ports trail the LAST row so the entry stays one
+// block. The fold consults no terminal — this writer is a buffer.
+func TestCatalogFoldsLongDescriptions(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("an object store running as a sidecar in this pod. ", 5))
+	v := controllerclient.CatalogView{
+		Services: []controllerclient.CatalogEntry{
+			{Name: "minio", Description: long, Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}}},
+		},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+
+	const nameW = 5 // "minio"
+	block := entryBlock(t, out.String(), "minio", nameW)
+	if len(block) < 2 {
+		t.Fatalf("a %d-column description must fold; got %q", utf8.RuneCountInString(long), block)
+	}
+	descAt := 2 + nameW + 2
+	var pieces []string
+	for i, row := range block {
+		r := []rune(row)
+		if len(r) < descAt {
+			t.Fatalf("row %d is shorter than the description column: %q", i, row)
+		}
+		if i > 0 && strings.TrimSpace(string(r[:descAt])) != "" {
+			t.Errorf("continuation rows hang under the description column; got %q", row)
+		}
+		piece := string(r[descAt:])
+		if i == len(block)-1 {
+			rest, ok := strings.CutSuffix(piece, "  ports: 9000/http")
+			if !ok {
+				t.Errorf("the ports must trail the entry's last row; got %q", piece)
+			}
+			piece = rest
+		}
+		if n := utf8.RuneCountInString(piece); n > 80 {
+			t.Errorf("folded description row is %d columns, want <= 80: %q", n, piece)
+		}
+		pieces = append(pieces, piece)
+	}
+	if joined := strings.Join(pieces, " "); joined != long {
+		t.Errorf("the fold must preserve the description's words in order; got %q", joined)
+	}
+}
+
+// Card #819's ruling — "only fold lines longer than 80": a description of exactly 80 columns stays on
+// its entry row, ports and all, exactly as it renders today.
+func TestCatalogShortDescriptionRowUnchanged(t *testing.T) {
+	exactly80 := strings.Repeat("ab ", 26) + "cd"
+	if utf8.RuneCountInString(exactly80) != 80 {
+		t.Fatalf("fixture is %d runes, want 80", utf8.RuneCountInString(exactly80))
+	}
+	v := controllerclient.CatalogView{
+		Services: []controllerclient.CatalogEntry{
+			{Name: "minio", Description: exactly80, Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}}},
+		},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	want := "  minio  " + exactly80 + "  ports: 9000/http"
+	if got := entryLine(t, out.String(), "minio"); got != want {
+		t.Errorf("an 80-column description must render on one row;\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// --output=json is untouched by the fold: the description is carried as its one authored string.
+func TestCatalogJSONDescriptionIsUnfolded(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("an object store running as a sidecar in this pod. ", 5))
+	v := controllerclient.CatalogView{
+		Services: []controllerclient.CatalogEntry{{Name: "minio", Description: long}},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	var got controllerclient.CatalogView
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("json output does not decode: %v\n%s", err, out.String())
+	}
+	if got.Services[0].Description != long {
+		t.Errorf("json must carry the authored description unfolded; got %q", got.Services[0].Description)
 	}
 }
