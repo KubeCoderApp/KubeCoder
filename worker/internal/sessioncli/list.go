@@ -23,11 +23,11 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 )
 
-// ListDeps are the injectable seams `kc session list` depends on — exactly the four a read-only
-// render verb needs and nothing more: the localhost client, the two writers, and the reference
-// instant for the relative last-activity render. Contrast Deps (the connect verbs), which also carry
-// a TTY detector, a tmux-attach exec, and a picker runner: `list` opens nothing, so it takes none of
-// them. Production wires NewListDeps; tests inject a fake client + buffers.
+// ListDeps are the injectable seams `kc session list` depends on — exactly the five a read-only
+// render verb needs and nothing more: the localhost client, the two writers, the reference instant
+// for the relative last-activity render, and the terminal width the title is cut at. Contrast Deps
+// (the connect verbs), which also carry a tmux-attach exec and a picker runner: `list` opens
+// nothing, so it takes neither. Production wires NewListDeps; tests inject a fake client + buffers.
 type ListDeps struct {
 	// Client is the localhost sub-path client; List reads the unified list (most-recently-active
 	// first).
@@ -38,6 +38,10 @@ type ListDeps struct {
 	// Now is the reference instant the relative last-activity renders against (injected so tests are
 	// deterministic). Production wires time.Now.
 	Now func() time.Time
+	// Width is the terminal width in columns the trailing Title column is cut at (#818). 0 is the
+	// "no usable width" signal — a pipe, a redirect, a test buffer — and leaves every title verbatim,
+	// so off a terminal the render is what it was before truncation existed.
+	Width int
 }
 
 // List renders every tracked session, both kinds (CT-10/11). jsonOutput (--output=json) swaps the
@@ -81,7 +85,7 @@ func List(d ListDeps, jsonOutput bool) int {
 		fmt.Fprintln(d.Out, "no sessions")
 		return 0
 	}
-	renderList(d.Out, resp.Sessions, d.Now())
+	renderList(d.Out, resp.Sessions, d.Now(), d.Width)
 	return 0
 }
 
@@ -100,10 +104,11 @@ var listHeader = []string{"Session", "Mode", "State", "Directory", "Last activit
 // length and shape it was written. Hence the title is the trailing column and the only unmeasured
 // one, exactly as `kc project list` trails its free-text description: an unbounded value in any
 // earlier column would widen that column on every row, while trailing it costs no other column
-// anything. A long title simply runs past the other lines' ends; a title carrying a newline splits
-// its row across output lines, and nothing here re-flows or escapes it. Each line is TrimRight'd,
-// so no padding ever trails the final column.
-func renderList(w io.Writer, views []contracts.SessionView, now time.Time) {
+// anything. On a terminal a title wider than the columns left over is CUT so the row ends at the
+// width (truncateTitle); with no usable width it runs past the other lines' ends verbatim. A title
+// carrying a newline splits its row across output lines, and nothing here re-flows or escapes it.
+// Every line but a cut one is TrimRight'd, so no padding ever trails the final column.
+func renderList(w io.Writer, views []contracts.SessionView, now time.Time, width int) {
 	rows := make([][]string, 0, len(views)+1)
 	rows = append(rows, listHeader)
 	for _, v := range views {
@@ -129,12 +134,44 @@ func renderList(w io.Writer, views []contracts.SessionView, now time.Time) {
 		}
 	}
 
+	// The columns left for the title: the width minus every measured column and its two-space
+	// separator. Off a terminal (width 0) this is negative, which lands on truncateTitle's floor.
+	avail := width
+	for _, n := range widths {
+		avail -= n + 2
+	}
+
 	for _, r := range rows {
 		var b strings.Builder
 		for i := range widths {
 			fmt.Fprintf(&b, "%-*s  ", widths[i], r[i])
 		}
-		b.WriteString(r[len(r)-1])
+		title := r[len(r)-1]
+		if cut, ok := truncateTitle(title, avail); ok {
+			// A cut title ends in a deliberate trailing space, so this line is NOT trimmed.
+			b.WriteString(cut)
+			fmt.Fprintln(w, b.String())
+			continue
+		}
+		b.WriteString(title)
 		fmt.Fprintln(w, strings.TrimRight(b.String(), " "))
 	}
+}
+
+// minTitleWidth is the narrow-terminal floor (#818, operator ruling 2026-09-04): below this many
+// columns left for the title, nothing is cut and the row overflows the terminal, because a title
+// stubbed to a handful of columns names no session.
+const minTitleWidth = 20
+
+// truncateTitle cuts title to exactly avail runes — the first avail-2 followed by "… " — so the row
+// ends AT the terminal width with the ellipsis and one trailing space the operator asked for. It
+// reports false, leaving the title verbatim, on the two cases that must render as they did before
+// truncation existed: avail below minTitleWidth (which includes every non-terminal writer, where
+// avail is 0 or negative) and a title that already fits. Runes, not display cells — the same measure
+// the columns beside it are padded by.
+func truncateTitle(title string, avail int) (string, bool) {
+	if avail < minTitleWidth || utf8.RuneCountInString(title) <= avail {
+		return "", false
+	}
+	return string([]rune(title)[:avail-2]) + "… ", true
 }

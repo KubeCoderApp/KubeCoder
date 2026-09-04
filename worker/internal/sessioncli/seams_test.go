@@ -53,6 +53,37 @@ func TestNewDepsWiresASeparateEmitClient(t *testing.T) {
 	}
 }
 
+// #818 (V04): `kc session list` takes its title-cut width from the real terminal — asserted through
+// the resolver seam, so the test needs no TTY.
+func TestNewListDepsWiresTheTerminalWidth(t *testing.T) {
+	orig := stdoutWidth
+	t.Cleanup(func() { stdoutWidth = orig })
+	stdoutWidth = func() int { return 120 }
+
+	if got := NewListDeps().Width; got != 120 {
+		t.Errorf("NewListDeps().Width = %d, want 120 (the resolved terminal width)", got)
+	}
+}
+
+// #818 (V04): a non-terminal sink — a redirect to a regular file, a pipe-like /dev/null — has no
+// usable width ⇒ 0, the signal that leaves every title verbatim.
+func TestTerminalWidthOfANonTerminalIsZero(t *testing.T) {
+	regular := filepath.Join(t.TempDir(), "out.txt")
+	if err := os.WriteFile(regular, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	for _, path := range []string{regular, os.DevNull} {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatalf("Open(%s): %v", path, err)
+		}
+		if got := terminalWidth(f); got != 0 {
+			t.Errorf("terminalWidth(%s) = %d, want 0 (not a terminal)", path, got)
+		}
+		f.Close()
+	}
+}
+
 // TS-03-01 (WK-03): an opened /dev/null classifies non-interactive (false). Before the
 // term.IsTerminal fix the os.ModeCharDevice idiom mis-read /dev/null (a char device) as a TTY, so
 // `kc session </dev/null` dead-ended; now it takes the no-TTY create-in-cwd arm.

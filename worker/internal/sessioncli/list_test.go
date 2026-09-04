@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
@@ -227,6 +228,97 @@ func TestListHumanTitleTrailsUnpadded(t *testing.T) {
 	}
 }
 
+// #818 (V01): on a terminal the title is CUT so the row ends exactly AT the width, in the ellipsis
+// and one trailing space the operator asked for, with everything before the title untouched. The
+// second row's title is short enough to fit, so it is left alone — truncation is per row, not a
+// column-wide cut.
+func TestListHumanTitleTruncatesAtTheTerminalWidth(t *testing.T) {
+	const width = 100
+	long := strings.Repeat("a very long transcript-derived title ", 5)
+	resp := bothKinds()
+	resp.Sessions[0].Title = long
+
+	d, out, _ := listDepsFor(&fakeClient{listResp: resp})
+	d.Width = width
+	List(d, false)
+	got := out.String()
+
+	row := []rune(rowFor(t, got, "claude-1"))
+	if len(row) != width {
+		t.Errorf("a cut row must end AT the terminal width: len = %d runes, want %d; row = %q",
+			len(row), width, string(row))
+	}
+	if !strings.HasSuffix(string(row), "\u2026 ") {
+		t.Errorf("a cut title must end in an ellipsis and one trailing space; row = %q", string(row))
+	}
+	// What survives the cut is the title's own leading text, at the Title column's offset.
+	at := titleOffset(t, got)
+	if kept := string(row[at : len(row)-2]); !strings.HasPrefix(long, kept) {
+		t.Errorf("the kept text must be the title's own prefix; got %q", kept)
+	}
+	if other := rowFor(t, got, "claude-headless-2"); !strings.HasSuffix(other, "claude-headless-2") {
+		t.Errorf("a title that fits must be left verbatim and unpadded; row = %q", other)
+	}
+}
+
+// #818 (V02), the narrow-terminal floor the operator ruled on: below twenty columns left for
+// the title nothing is cut and the row overflows. Both widths are derived from the render itself
+// (the Title column's offset plus 19 / plus 20), so this pins the floor at exactly 20 — one column
+// narrower renders byte-identically to no terminal at all, one column wider cuts.
+func TestListHumanTitleFloorIsTwentyColumns(t *testing.T) {
+	// The literal, not the production constant: a test written against minTitleWidth would follow it
+	// wherever it moved and pin nothing.
+	const floor = 20
+	resp := bothKinds()
+	resp.Sessions[0].Title = strings.Repeat("a very long transcript-derived title ", 5)
+
+	d, out, _ := listDepsFor(&fakeClient{listResp: resp})
+	List(d, false)
+	verbatim := out.String()
+	at := titleOffset(t, verbatim)
+
+	dBelow, outBelow, _ := listDepsFor(&fakeClient{listResp: resp})
+	dBelow.Width = at + floor - 1
+	List(dBelow, false)
+	if outBelow.String() != verbatim {
+		t.Errorf("with %d columns left for the title (below the floor) the render must be untouched;\ngot:\n%s\nwant:\n%s",
+			floor-1, outBelow.String(), verbatim)
+	}
+
+	dAt, outAt, _ := listDepsFor(&fakeClient{listResp: resp})
+	dAt.Width = at + floor
+	List(dAt, false)
+	if row := rowFor(t, outAt.String(), "claude-1"); !strings.HasSuffix(row, "\u2026 ") {
+		t.Errorf("with exactly %d columns left for the title the row must be cut; row = %q", floor, row)
+	}
+}
+
+// #818 (V03): off a terminal — a pipe, a redirect, any capture buffer — Width is 0 and BOTH formats
+// are what they were before truncation existed: the human render carries the whole title with no
+// ellipsis, and --output=json is untouched at any width.
+func TestListTitleIsVerbatimOffATerminal(t *testing.T) {
+	long := strings.Repeat("a very long transcript-derived title ", 5)
+	resp := bothKinds()
+	resp.Sessions[0].Title = long
+
+	d, out, _ := listDepsFor(&fakeClient{listResp: resp})
+	List(d, false)
+	row := rowFor(t, out.String(), "claude-1")
+	if !strings.HasSuffix(row, strings.TrimRight(long, " ")) || strings.Contains(row, "\u2026") {
+		t.Errorf("with no usable width the title must render verbatim and uncut; row = %q", row)
+	}
+
+	dJSON, outJSON, _ := listDepsFor(&fakeClient{listResp: resp})
+	List(dJSON, true)
+	dJSONWide, outJSONWide, _ := listDepsFor(&fakeClient{listResp: resp})
+	dJSONWide.Width = 100
+	List(dJSONWide, true)
+	if outJSONWide.String() != outJSON.String() {
+		t.Errorf("--output=json must not depend on the terminal width;\nwidth 100:\n%s\nwidth 0:\n%s",
+			outJSONWide.String(), outJSON.String())
+	}
+}
+
 // CT-12 (json): --output=json emits a BARE, indented JSON array — both kinds present, each with its
 // mode — and never the human header/columns.
 func TestListJSONIsBareIndentedArrayCrossKind(t *testing.T) {
@@ -318,6 +410,19 @@ func TestListFailurePrintsAndExitsNonZero(t *testing.T) {
 			t.Errorf("List(json=%v) stdout = %q, want nothing on the failure path", jsonOutput, out.String())
 		}
 	}
+}
+
+// titleOffset returns the rune offset the Title column starts at, read off the rendered header — the
+// width every measured column and its separator consume, which is what a width test must add its own
+// title budget to.
+func titleOffset(t *testing.T, rendered string) int {
+	t.Helper()
+	header := strings.Split(rendered, "\n")[0]
+	at := strings.Index(header, "Title")
+	if at < 0 {
+		t.Fatalf("header %q missing the Title column", header)
+	}
+	return utf8.RuneCountInString(header[:at])
 }
 
 // rowFor returns the single rendered line naming the given session, failing the test when absent.

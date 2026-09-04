@@ -102,16 +102,36 @@ func NewConnectDeps(transport Transport, cwd string, cwdSet, omitCurrentFolder b
 }
 
 // NewListDeps wires the production seams for `kc session list` (slice 087): the real localhost
-// client, stdio, and time.Now for the relative last-activity render. It carries NOTHING else — list
-// is a read-only render verb, so unlike NewDeps it wires no TTY detector, no tmux attach, and no
-// picker runner; there is nothing for it to open.
+// client, stdio, time.Now for the relative last-activity render, and the real terminal width the
+// trailing Title column is cut at (#818). It carries NOTHING else — list is a read-only render verb,
+// so unlike NewDeps it wires no tmux attach and no picker runner; there is nothing for it to open.
 func NewListDeps() ListDeps {
 	return ListDeps{
 		Client: localclient.New(),
 		Out:    os.Stdout,
 		Err:    os.Stderr,
 		Now:    time.Now,
+		Width:  stdoutWidth(),
 	}
+}
+
+// stdoutWidth resolves the width NewListDeps carries. It is a var so a test can assert the
+// constructor takes its width from the real terminal WITHOUT needing one (the projectcli
+// stdoutWidth precedent); production always resolves the real os.Stdout terminal.
+var stdoutWidth = func() int { return terminalWidth(os.Stdout) }
+
+// terminalWidth returns f's width in columns, or 0 — the "no usable width" signal that leaves the
+// title verbatim — when f is not a terminal (a pipe, a redirect, a capture buffer) or its size
+// cannot be read. `kc session list` is a one-shot render, so the width is read ONCE at construction:
+// there is no resize handling. Pure over its argument so it is unit-testable against a non-terminal
+// file without swapping the os.Stdout global, exactly like fileIsTerminal below; term.GetSize is the
+// same call projectcli's terminalWidth and cexec's currentSize use.
+func terminalWidth(f *os.File) int {
+	w, _, err := term.GetSize(int(f.Fd()))
+	if err != nil {
+		return 0
+	}
+	return w
 }
 
 // NewDriveDeps wires the production seams for the headless-drive subcommands (create-headless /
