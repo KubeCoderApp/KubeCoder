@@ -567,9 +567,9 @@ def _assert_no_present_null_or_empty_list(node: Any, ctx: str) -> None:
 
 
 def test_minimal_fixture_models_mirror_full_fixture_models() -> None:
-    # TS-05-01: one minimal instance per full-fixture key (33<->33) — uniform coverage.
+    # TS-05-01: one minimal instance per full-fixture key (34<->34) — uniform coverage.
     assert set(MINIMAL_FIXTURE_MODELS) == set(FIXTURE_MODELS)
-    assert len(MINIMAL_FIXTURE_MODELS) == 33
+    assert len(MINIMAL_FIXTURE_MODELS) == 34
 
 
 def test_minimal_fixtures_written_one_per_model(tmp_path: Path) -> None:
