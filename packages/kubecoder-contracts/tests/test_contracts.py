@@ -3062,7 +3062,7 @@ def test_notification_tool_arg_schema_carries_html_note_and_no_title() -> None:
 
 def test_problem_type_secret_catalog_unavailable_wire_value() -> None:
     # CT-32/CT-33: the distinct type for a secret catalog the controller cannot read, or that
-    # is missing one of its controller-enumerated keys. The slug names the CATALOG, never
+    # is missing a key the deployment declares for itself. The slug names the CATALOG, never
     # `.kubecoder/config.yaml` — in both conditions the operator's manifest is fine, so
     # `validation-error` would send them to fix a correct file (slice 099 qa_log Q10).
     assert ProblemType.secret_catalog_unavailable == "secret-catalog-unavailable"

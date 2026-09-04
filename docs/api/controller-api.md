@@ -337,17 +337,18 @@ one is healthy-looking and broken on every request, so it refuses alike), the ca
 deployment ([D176](../../../KubeCoderSpecs/decisions.md#d176)) — and every `capabilities` grant
 name, checked against the grant names the deployment's `controllerConfig.kubeconfigs` entries
 declare and refused with that declared set listed. A single refusal names **every** miss, so a
-config with three dangling names is fixed in one edit rather than one restart per name. Nothing is substituted, nothing is dropped, and no `warning` is filed for an unresolved
-name: an environment in `normal` mode is composed from exactly its config.
+config with three dangling names is fixed in one edit rather than one restart per name. Nothing is
+substituted, nothing is dropped, and no `warning` is filed for an unresolved name: an environment in
+`normal` mode is composed from exactly its config.
 
 Where the refusal lands depends on the path, and both destinations already exist. A **running** env's
 `POST …/restart` gets `422 validation-error` before it stops, pod untouched (below). Every **cold**
 path — create, `start`, reset's re-bring-up, the boot upgrade roll, and restart's own start half —
 brings the env up on the **recovery floor** with the refusal as its one `error` entry, exactly as
-the paragraph above. A missing catalog **key** is one of these names, not an upstream failure: it
-refuses as `422`/recovery like the rest and never as `503 secret-catalog-unavailable`, which stays
-reserved for a catalog Secret the controller cannot read at all — a Secret that reads fine without
-the key is the missing-key case, not the unreadable one.
+the paragraph above. A catalog **key the manifest names** is one of these names, not an upstream
+failure: a catalog that does not hold it refuses as `422`/recovery like the rest, never as
+`503 secret-catalog-unavailable` — that code answers for the keys the *deployment* declares for
+itself (below).
 
 `Environment` re-derives `profile`, the `memoryLimit` that follows it and `services` from the
 manifest **as read at that moment** ([D045](../../../KubeCoderSpecs/decisions.md#d045)), not from what the pod was
@@ -502,9 +503,9 @@ gone:
   requires no key and this arm cannot fire for it at all. `github-rw` is not one of them: it is
   required of the env whose manifest **asks** for `github: rw`, and refused per name as `422` like
   every other manifest-named key. An **upstream dependency** failure, not unprocessable input —
-  neither the request nor the operator's `.kubecoder/config.yaml` is at fault. Fleet-wide when it happens. A key the *manifest* names and
-  the catalog does not hold is **not** this: the operator's file is at fault there, and it refuses
-  as `422` with the other dangling names.
+  neither the request nor the operator's `.kubecoder/config.yaml` is at fault. Fleet-wide when it
+  happens. A key the *manifest* names and the catalog does not hold is **not** this: the operator's
+  file is at fault there, and it refuses as `422` with the other dangling names.
 - `409 conflict` → the env's status is not `running`. `404 not-found` → unknown env.
   `403 forbidden` → a recognized self-action principal for a **different** env (cross-env);
   `401 unauthenticated` → absent / unparseable / unknown / non-matching bearer.

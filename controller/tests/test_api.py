@@ -1404,7 +1404,7 @@ def test_restart_catalog_missing_an_enumerated_key_is_503_through_the_route(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # The second fatal condition reaches the same 503 (CT-32): a catalog that reads fine but omits
-    # one of the controller's own four keys is a deployment fault, not unprocessable input.
+    # a key the deployment declares for itself is a deployment fault, not unprocessable input.
     client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
     seed_secret_catalog(
         core, [k for k in SAMPLE_CATALOG_KEYS if k != "kubeconfig"], name=CATALOG_SECRET_NAME

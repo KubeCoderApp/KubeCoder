@@ -699,7 +699,7 @@ def validate_catalog_names(
     resolves ``name or default_profile``, so the check below is FALSY-gated to agree with it.
 
     The two conditions that stay fatal are not here: a catalog that cannot be read at all, and one
-    missing a controller-enumerated key, both raise :class:`CatalogUnavailable` out of
+    missing a key the deployment declares for itself, both raise :class:`CatalogUnavailable` out of
     :meth:`SecretCatalog.names` while ``catalog_names`` is being resolved — the ``503`` line, where
     the operator's file is blameless. A manifest name unknown *because* the catalog is unusable
     therefore never reaches this function."""
