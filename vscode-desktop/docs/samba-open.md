@@ -1,7 +1,7 @@
 # Open Files over SMB
 
 The folder button on an environment row, the URL each platform hands its own file manager, and
-the read that goes in front of the Windows one. The row's other verbs are
+the check that goes in front of the Windows one. The row's other verbs are
 [row-actions.md](row-actions.md).
 
 The folder button is on a row under three gates, the same three the bot's card runs for its SMB
@@ -15,13 +15,13 @@ and whether anything runs before the open:
 
 | Platform | The URL the opener takes | Before the open |
 | --- | --- | --- |
-| Windows | `file://<dnsName>/work`, which *is* the UNC path `\\<dnsName>\work` | the UNC path is read — a read that did not reach the share opens nothing |
+| Windows | `file://<dnsName>/work`, which *is* the UNC path `\\<dnsName>\work` | the share is checked — a check that did not reach it opens nothing |
 | everything else | `smb://<dnsName>/work` — gvfs's and KIO's scheme | nothing |
 
 The platform is branched on **once**, in `sambaTarget`, which answers the URL and — on Windows
 alone — the UNC path beside it. Carrying that path *is* "probe first": what the press branches on
 afterwards is the path's presence, never the platform again, and off Windows there is nothing to
-read and nothing probes.
+check and nothing probes.
 
 ## Why Windows is probed (D249)
 
@@ -32,9 +32,14 @@ share the machine has not authenticated to is legible only to something that loo
 The other half is that the `file:` URL does open a share the machine has already authenticated to —
 with the probe in front of it, the unauthenticated case never reaches the opener at all.
 
-The probe is a **directory read** of the UNC path — `opendir` and an immediate close, because
-reachability is the whole question and a share's entries are never wanted. It comes to one of four
-answers: reachable, failed, timed out, or cancelled. Only the first opens anything.
+The probe **spawns a command**: `cmd.exe /c dir <uncPath>`. It has to leave the extension host,
+because VS Code's UNC gate refuses an in-process read of a UNC path before that read reaches the
+network — so nothing done inside the host answers anything about the share. It is spawned
+`windowsHide`, so a press never flashes a console window, and with `stdio: 'ignore'`, so a long
+listing has no pipe to fill and cannot stall the check. **The exit code is the whole
+classification**: `0` is reachable, every other exit is a failure, and so is a command that could
+not be started at all. The probe comes to one of four answers: reachable, failed, timed out, or
+cancelled. Only the first opens anything.
 
 ## A probe that did not reach the share
 
@@ -43,11 +48,12 @@ Explorer and paste it into the address bar, and carries one `Copy path` button t
 path on the clipboard — the route into the share that works by hand. A dismissed message copies
 nothing.
 
-**Failures are not classified.** Which error code means "reachable but not authenticated" is not
-established here, so every one of the three gets the same instructions and they differ only in what
-they say about the wait: a failed read carries the operating system's own code as-is, the ceiling
-says how long it waited, and a cancel says the share was still connecting and carries no code at
-all.
+**Failures are not classified.** Which exit code means "reachable but not authenticated" is not
+established here, and the command's own output is locale-dependent and so is never shown — so
+every one of the three carries the same instructions and no error token of any kind, and they
+differ only in what they say about the wait: a failure says the path could not be reached and
+nothing more, the ceiling says how long it waited, and a cancel says the share was still
+connecting.
 
 ## The wait is bounded twice and visible once
 
@@ -59,9 +65,9 @@ falls a full ceiling after the press — and it is that generous because an unau
 sits unanswered for a long time before Windows admits it. A probe that answers while the notice is
 up dismisses it and opens; a cancel ends the press with the copy-path message.
 
-**The read itself is never cancelled**: Node offers no abort for it, so a probe the ceiling or the
-operator ended is left to settle on its own and its answer is dropped — a share that turns up after
-the cancel opens nothing.
+**A check the ceiling or the operator ended is killed** — that it is a spawned command rather
+than something running in the extension host is what makes it killable at all — and its answer is
+dropped either way, so a share that turns up after the cancel opens nothing.
 
 The opener's own answer is still read on both platforms and a `false` reported, though a share it
 reached and could not bind is never one of them — that is what the probe is in front of. What the

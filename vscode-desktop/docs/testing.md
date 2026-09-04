@@ -35,10 +35,13 @@ which button a status offers, what a frame does to the fleet, whether a version 
 testable at all.
 
 **The wiring harness.** `test/support/harness.ts` loads a **fresh** copy of the compiled entry
-point with `vscode` supplied by the recorder in `test/support/fake-vscode.ts`, `node:fs/promises` by
-a share probe that reads no directory, and — where a test names one — `node:os` by a module
-answering that platform, and drives the real `activate()`. What it asserts is the wiring: what was
-registered, published, stored, opened, probed, copied to the clipboard and disposed.
+point with `vscode` supplied by the recorder in `test/support/fake-vscode.ts`,
+`node:child_process` by a share check that spawns nothing, and — where a test names one — `node:os`
+by a module answering that platform, and drives the real `activate()`. What it asserts is the
+wiring: what was registered, published, stored, opened, probed, copied to the clipboard and
+disposed. The share check records what each press asked to run and which of those runs the
+extension killed, and it can hold a run unanswered — which is the only way to be inside the check's
+own wait while the clock moves.
 
 Two things make it work:
 
@@ -113,10 +116,11 @@ environment's lingering ones — which are host-rendering facts the harness cann
 start flow and its device-login prompt; that an install self-updates and prompts to reload; that the
 attached row drops the **whole** pair for the transport this window is attached over — the rule
 [open-transports.md](open-transports.md) states, wider than the arrow-only drop the attested pass
-saw; and the whole of Open Files on a real desktop — that Windows' directory read of `\\<host>\work`
-answers for a share the machine has authenticated to and fails or hangs for one it has not, that the
-`file:` and `smb:` URLs each reach their platform's file manager, and what that file manager then
-draws. The suite reaches both platform branches wherever it runs, the platform being the harness's
-rather than the runner's — the platform read, the share probe and the opener call all cross it —
-which settles which form of the path each platform gets and what the press does with each probe
-answer, and nothing about what the operating system makes of either.
+saw; and the whole of Open Files on a real desktop — that the command Windows runs against
+`\\<host>\work` exits zero for a share the machine has authenticated to and non-zero or not at all
+for one it has not, that the `file:` and `smb:` URLs each reach their platform's file manager, and
+what that file manager then draws. The suite reaches both platform branches wherever it runs, the
+platform being the harness's rather than the runner's — the platform read, the share check and the
+opener call all cross it — which settles which form of the path each platform gets and what the
+press does with each of the check's answers, and nothing about what the operating system makes of
+the command or of either URL.
