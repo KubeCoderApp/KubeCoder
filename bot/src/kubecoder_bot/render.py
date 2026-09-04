@@ -1083,7 +1083,7 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
 def delete_confirm(env_id: str, label: str) -> RenderedMessage:
     text = (
         f"Delete <b>{esc(label)}</b>?\n"
-        "This removes the pod, the env storage, the LB IP and <code>.home</code> DNS. "
+        "This removes the pod, the env storage, the LB IP and its DNS. "
         "The shared home is kept."
     )
     buttons = [

@@ -523,7 +523,7 @@ running when the controller rolls keeps calling `/sync` until its pod is recreat
 independently of the controller's.
 
 ### `DELETE /environments/{envId}`
-Removes everything: pod, env-tier Service (LB IP + `.home` DNS), per-env
+Removes everything: pod, env-tier Service (LB IP + DNS name), per-env
 Secret/ConfigMap, and the env's storage folder (`rm -rf`). The shared ZFS home
 (`/home/<user>`) is **untouched** — it is shared across all envs ([D061](../../../KubeCoderSpecs/decisions.md#d061)).
 - `202` → `Environment` (`deleting`). Event `environment.deleted` when gone.
@@ -535,7 +535,7 @@ the checkout, the worker-private state, the per-env persistent home overlays and
 subfolders all go — then re-runs the bring-up `/start` uses (same `start` op, no new status, ending
 in a **running** pod through the existing `environment.starting`/`.started` events), re-cloning the
 checkout from the on-disk manifest and re-provisioning, **empty**, only what that freshly-read
-manifest declares. The env-id, Service, LB IP, `.home` DNS, `metadata.json` and the shared ZFS home
+manifest declares. The env-id, Service, LB IP, DNS name, `metadata.json` and the shared ZFS home
 (`/home/<user>`, a different tree) survive
 ([D061](../../../KubeCoderSpecs/decisions.md#d061)/[D090](../../../KubeCoderSpecs/decisions.md#d090)), as does the project's shared-clone pool
 — a **sibling** of the env folder, never in reach. The env's code-tunnel reservation is unregistered

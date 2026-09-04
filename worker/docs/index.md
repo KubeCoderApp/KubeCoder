@@ -23,7 +23,7 @@ the root [`docs/`](../../docs/index.md).
 - [cli-output.md](cli-output.md) — the two tree-wide output conventions: `--output`'s five carriers,
   its accepted set and its exit-2 rejection (D194), and the rune-counted hand-rolled column widths.
 - [config-input.md](config-input.md) — the declarative input: strict-on-unknown-keys `env.json`, the
-  pod-env overlay, why required-ness is a per-command precondition, and the two path seams.
+  pod-env overlay, why required-ness is a per-command precondition, and the three path seams.
 - [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join rule, its five call
   sites, what the CLI sends, and the tmux-only missing-dir fallback.
 - [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
