@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/charmbracelet/colorprofile"
 	"golang.org/x/term"
 
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
@@ -20,9 +21,10 @@ const DefaultProjectYAML = ".kubecoder/project.yaml"
 const ProjectYAMLEnvOverride = "KUBECODER_PROJECT_YAML"
 
 // NewDeps wires the production seams: the on-disk byte source, the real subprocess runner, the
-// process working directory as the repo root, os.Stdout/os.Stderr, and the real terminal width the
-// status markers are right-aligned at. This is the only file that touches the real filesystem or
-// terminal — the reader and runner logic are pure over the Deps seams.
+// process working directory as the repo root, os.Stdout/os.Stderr, the real terminal width the
+// status markers are right-aligned at, and whether os.Stdout renders colour. This is the only file
+// that touches the real filesystem, terminal, or environment — the reader and runner logic are pure
+// over the Deps seams.
 func NewDeps() Deps {
 	return Deps{
 		Source: readProjectYAML,
@@ -31,6 +33,7 @@ func NewDeps() Deps {
 		Out:    os.Stdout,
 		Err:    os.Stderr,
 		Width:  stdoutWidth(),
+		Color:  stdoutColor(),
 	}
 }
 
@@ -53,6 +56,20 @@ func terminalWidth(f *os.File) int {
 	return w
 }
 
+// stdoutColor resolves whether Deps.Color is set on the CLI path. It is a var for the same reason
+// stdoutWidth is: a test asserts the CLI constructor consults the real os.Stdout without needing a
+// terminal.
+var stdoutColor = func() bool { return colorEnabled(os.Stdout, os.Environ()) }
+
+// colorEnabled reports whether w renders colour, delegating the WHOLE decision to
+// colorprofile.Detect — NO_COLOR, CLICOLOR/CLICOLOR_FORCE, TERM (including `dumb`), terminfo and
+// isatty in one call, with no hand-rolled detection here. Profiles at or below ASCII carry no
+// colour; ANSI and above do. Pure over its arguments (the terminalWidth precedent), so a test drives
+// every rule against a non-terminal file and a literal environment.
+func colorEnabled(w io.Writer, env []string) bool {
+	return colorprofile.Detect(w, env) > colorprofile.ASCII
+}
+
 // NewDepsForRepo wires the production seams for a SPECIFIC repo root rather than the process cwd:
 // the on-disk byte source at <repoRoot>/.kubecoder/project.yaml, the real subprocess runner, the
 // repo root as Pwd, and the caller-supplied Out/Err sinks (the env-wide project endpoints capture
@@ -62,10 +79,10 @@ func terminalWidth(f *os.File) int {
 // repo by absolute path); a missing/unreadable file collapses to ok=false, the "not set up" signal
 // the fan-out skips — same as readProjectYAML.
 //
-// It deliberately leaves Deps.Width at its zero value: the fan-out's transcript is captured into a
-// buffer and returned as the surface-③ POST /projects/{verb} body, a WIRE payload — so it renders
-// the fixed-gap no-TTY layout ALWAYS, by construction, and can never become dependent on whatever
-// terminal (if any) the daemon happens to have been started with.
+// It deliberately leaves Deps.Width and Deps.Color at their zero values: the fan-out's transcript is
+// captured into a buffer and returned as the surface-③ POST /projects/{verb} body, a WIRE payload —
+// so it renders the fixed-gap no-TTY layout, uncoloured, ALWAYS, by construction, and can never
+// become dependent on whatever terminal (if any) the daemon happens to have been started with.
 func NewDepsForRepo(repoRoot string, out, errW io.Writer) Deps {
 	path := filepath.Join(repoRoot, DefaultProjectYAML)
 	return Deps{

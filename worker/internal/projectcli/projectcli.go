@@ -47,11 +47,36 @@ func IsExecVerb(verb string) bool {
 	return false
 }
 
-// Terse init.d-style status tags (WK-04). The two tags are the same length, so one padding rule
-// column-aligns both.
+// statusTag is one status marker: the literal text, plus the SGR sequence it is wrapped in on a
+// colour-capable writer. Colour never enters the layout — statusLine measures text alone.
+type statusTag struct {
+	text  string
+	color string
+}
+
+// The basic-ANSI (16-colour) SGR sequences the markers carry. Basic ANSI is the weakest profile
+// colorprofile reports as colour-capable, so a writer Deps.Color is true for renders these without
+// any downsampling step.
 const (
-	statusOK     = "[  OK  ]"
-	statusFailed = "[FAILED]"
+	sgrGreen = "\x1b[32m"
+	sgrRed   = "\x1b[31m"
+	sgrReset = "\x1b[0m"
+)
+
+// render returns the marker as written: the bare text, or the text wrapped in its colour and the
+// reset when the writer renders colour.
+func (t statusTag) render(color bool) string {
+	if !color {
+		return t.text
+	}
+	return t.color + t.text + sgrReset
+}
+
+// Terse init.d-style status tags (WK-04). The two tag texts are the same length, so one padding
+// rule column-aligns both.
+var (
+	statusOK     = statusTag{text: "[  OK  ]", color: sgrGreen}
+	statusFailed = statusTag{text: "[FAILED]", color: sgrRed}
 )
 
 // The status-line layout constants (WK-04):
@@ -111,6 +136,13 @@ type Deps struct {
 	// wire payload and must never become terminal-width-dependent) never sets it, and neither does a
 	// test's Deps literal.
 	Width int
+	// Color is true when Out renders colour, and is the ONLY input to whether the status markers are
+	// coloured. Like Width it is resolved ONCE, at construction (NewDeps, through colorprofile) — the
+	// render path never inspects a terminal or the environment. Its zero value is uncoloured, so
+	// every non-terminal caller keeps the historical bytes for free: NewDepsForRepo (the remote
+	// /projects fan-out, whose transcript is a wire payload) never sets it, and neither does a test's
+	// Deps literal.
+	Color bool
 }
 
 // Load reads and strict-parses the manifest. It returns (manifest, found, err): found=false means
@@ -185,11 +217,11 @@ func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 		for _, stmt := range stmts {
 			out, err := d.Runner.Run(wexec.Spec{Args: []string{stmt}, Cwd: cwd, Shell: true})
 			if err != nil {
-				writeStatus(d.Out, d.Width, c.Name, stmt, statusFailed)
+				writeStatus(d, c.Name, stmt, statusFailed)
 				writeOutput(d.Out, out)
 				return exitError
 			}
-			writeStatus(d.Out, d.Width, c.Name, stmt, statusOK)
+			writeStatus(d, c.Name, stmt, statusOK)
 			if verbose {
 				writeOutput(d.Out, out)
 			}
@@ -262,10 +294,10 @@ func ResolveCwd(repoRoot string, c Component) string {
 	return filepath.Join(repoRoot, c.Name)
 }
 
-// writeStatus prints one terse init.d status line (WK-04). width is the caller's terminal width
-// (Deps.Width) — see statusLine for the two layouts.
-func writeStatus(w io.Writer, width int, name, stmt, status string) {
-	io.WriteString(w, statusLine(width, name, stmt, status)+"\n")
+// writeStatus prints one terse init.d status line (WK-04) to d.Out, at the caller's terminal width
+// and colour capability (Deps.Width, Deps.Color) — see statusLine for the two layouts.
+func writeStatus(d Deps, name, stmt string, tag statusTag) {
+	io.WriteString(d.Out, statusLine(d.Width, d.Color, name, stmt, tag)+"\n")
 }
 
 // statusLine renders one status line `<component>: <statement>` + gap + tag, init.d-style. With a
@@ -274,19 +306,23 @@ func writeStatus(w io.Writer, width int, name, stmt, status string) {
 // tags, whatever the statement's length — in the same column. Without one (width 0, a degenerate
 // width, or a prefix too long for even statusMinGap to fit) the fixed statusGap layout is used
 // verbatim: the statement is never truncated and the padding is never negative; the marker simply
-// runs past the right edge and the terminal wraps it. It is pure over its arguments — the width
-// arrives from Deps, resolved by the constructor, never read from a terminal here.
+// runs past the right edge and the terminal wraps it. It is pure over its arguments — the width and
+// the colour decision arrive from Deps, resolved by the constructor, never read from a terminal here.
+//
+// color wraps the tag in its SGR pair and changes nothing else: the padding is computed over the
+// tag's TEXT, so a coloured line and an uncoloured one place the marker in the same column and an
+// uncoloured line is byte-for-byte what it was.
 //
 // width is a terminal COLUMN count, so the prefix and the tag are measured in runes — a statement
 // straight from the user's project.yaml may hold multi-byte runes. Rune count, not display width:
 // East-Asian wide characters and combining marks count as one column each.
-func statusLine(width int, name, stmt, status string) string {
+func statusLine(width int, color bool, name, stmt string, tag statusTag) string {
 	prefix := name + ": " + stmt
-	pad := width - statusTrailing - utf8.RuneCountInString(status) - utf8.RuneCountInString(prefix)
+	pad := width - statusTrailing - utf8.RuneCountInString(tag.text) - utf8.RuneCountInString(prefix)
 	if pad < statusMinGap {
-		return prefix + statusGap + status
+		return prefix + statusGap + tag.render(color)
 	}
-	return prefix + strings.Repeat(" ", pad) + status + strings.Repeat(" ", statusTrailing)
+	return prefix + strings.Repeat(" ", pad) + tag.render(color) + strings.Repeat(" ", statusTrailing)
 }
 
 // writeOutput dumps a command's captured combined output verbatim, guaranteeing a trailing newline

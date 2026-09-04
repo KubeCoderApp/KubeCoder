@@ -12,6 +12,7 @@ require (
 require golang.org/x/term v0.45.0
 
 require (
+	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/moby/patternmatcher v0.6.1
 	github.com/spf13/cobra v1.9.1
 	golang.org/x/crypto v0.55.0
@@ -21,7 +22,6 @@ require (
 
 require (
 	github.com/aymanbagabas/go-udiff v0.4.1 // indirect
-	github.com/charmbracelet/colorprofile v0.4.3 // indirect
 	github.com/charmbracelet/ultraviolet v0.0.0-20260703014108-f5a850f9c2b7 // indirect
 	github.com/charmbracelet/x/ansi v0.11.7 // indirect
 	github.com/charmbracelet/x/exp/golden v0.0.0-20251109135125-8916d276318f // indirect

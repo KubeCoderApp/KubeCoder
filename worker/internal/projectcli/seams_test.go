@@ -41,3 +41,53 @@ func TestTerminalWidthOfANonTerminalIsZero(t *testing.T) {
 		f.Close()
 	}
 }
+
+// The CLI constructor takes its colour decision from the real os.Stdout — asserted through the
+// resolver seam, so the test needs no terminal. The fan-out constructor deliberately does NOT: its
+// transcript is a wire payload (surface-③ POST /projects/{verb}) and must never carry escapes.
+func TestNewDepsWiresTheColorDecisionAndNewDepsForRepoDoesNot(t *testing.T) {
+	orig := stdoutColor
+	t.Cleanup(func() { stdoutColor = orig })
+	stdoutColor = func() bool { return true }
+
+	if !NewDeps().Color {
+		t.Error("NewDeps().Color = false, want the resolved colour decision (true)")
+	}
+	if NewDepsForRepo("/repo", io.Discard, io.Discard).Color {
+		t.Error("NewDepsForRepo().Color = true — the fan-out must never colour, or the remote " +
+			"/projects transcript carries escapes into a wire payload")
+	}
+}
+
+// colorEnabled hands the whole decision to colorprofile: NO_COLOR, CLICOLOR_FORCE, TERM and isatty
+// are all honoured, against a non-terminal file so the rules are testable without a terminal.
+func TestColorEnabledHonoursTheColorEnvironment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.txt")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { f.Close() })
+
+	cases := []struct {
+		name string
+		env  []string
+		want bool
+	}{
+		{"no environment at all", nil, false},
+		{"a colour TERM but not a terminal (a pipe, a redirect)", []string{"TERM=xterm-256color"}, false},
+		{"CLICOLOR_FORCE overrides the absent terminal", []string{"TERM=xterm-256color", "CLICOLOR_FORCE=1"}, true},
+		{"NO_COLOR wins over a terminal", []string{"TERM=xterm-256color", "TTY_FORCE=1", "NO_COLOR=1"}, false},
+		{"TERM=dumb is not colour-capable", []string{"TERM=dumb", "TTY_FORCE=1"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := colorEnabled(f, c.env); got != c.want {
+				t.Errorf("colorEnabled(%v) = %v, want %v", c.env, got, c.want)
+			}
+		})
+	}
+}

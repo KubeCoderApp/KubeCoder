@@ -1,6 +1,7 @@
 package projectcli
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -17,20 +18,20 @@ func TestStatusLineRightAligned(t *testing.T) {
 	cases := []struct {
 		comp string
 		stmt string
-		tag  string
+		tag  statusTag
 		want string
 	}{
 		// width(20) - trailing(1) - tag(8) - len("a: b")(4) = 7 spaces of padding.
-		{"a", "b", statusOK, "a: b" + sp(7) + statusOK + " "},
-		{"a", "b", statusFailed, "a: b" + sp(7) + statusFailed + " "},
+		{"a", "b", statusOK, "a: b" + sp(7) + statusOK.text + " "},
+		{"a", "b", statusFailed, "a: b" + sp(7) + statusFailed.text + " "},
 		{"root", "x", statusOK, "root: x    [  OK  ] "}, // fully literal: 4 spaces of padding
 		// Exact fit: the prefix (10 cols) is exactly long enough to leave the minimum one-space gap.
-		{"a", "1234567", statusOK, "a: 1234567 " + statusOK + " "},
+		{"a", "1234567", statusOK, "a: 1234567 " + statusOK.text + " "},
 	}
 	for _, c := range cases {
-		got := statusLine(width, c.comp, c.stmt, c.tag)
+		got := statusLine(width, false, c.comp, c.stmt, c.tag)
 		if got != c.want {
-			t.Errorf("statusLine(%d, %q, %q, %q) = %q, want %q", width, c.comp, c.stmt, c.tag, got, c.want)
+			t.Errorf("statusLine(%d, %q, %q, %q) = %q, want %q", width, c.comp, c.stmt, c.tag.text, got, c.want)
 		}
 		if len(got) != width {
 			t.Errorf("line %q has length %d, want the full width %d", got, len(got), width)
@@ -48,8 +49,8 @@ func TestStatusLineRightAligned(t *testing.T) {
 func TestStatusLineMeasuresRunesNotBytes(t *testing.T) {
 	const width = 20
 	// width(20) - trailing(1) - tag(8) - "a: café"(7 runes) = 4 spaces of padding.
-	want := "a: café" + sp(4) + statusOK + " "
-	got := statusLine(width, "a", "café", statusOK)
+	want := "a: café" + sp(4) + statusOK.text + " "
+	got := statusLine(width, false, "a", "café", statusOK)
 	if got != want {
 		t.Fatalf("statusLine(%d, %q, %q) = %q, want %q", width, "a", "café", got, want)
 	}
@@ -78,7 +79,7 @@ func TestStatusLineFallbacks(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := statusLine(c.width, c.comp, c.stmt, statusOK)
+			got := statusLine(c.width, false, c.comp, c.stmt, statusOK)
 			if got != c.want {
 				t.Errorf("statusLine(%d, %q, %q) = %q, want the fixed-gap fallback %q", c.width, c.comp, c.stmt, got, c.want)
 			}
@@ -116,9 +117,9 @@ func TestRunVerbAlignsMarkersAtInjectedWidth(t *testing.T) {
 	if code := RunVerb(d, VerbBuild, nil, false); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
-	want := "alpha: a1" + sp(22) + statusOK + " \n" +
-		"alpha: a-much-longer-statement" + sp(1) + statusOK + " \n" +
-		"beta: b1" + sp(23) + statusOK + " \n"
+	want := "alpha: a1" + sp(22) + statusOK.text + " \n" +
+		"alpha: a-much-longer-statement" + sp(1) + statusOK.text + " \n" +
+		"beta: b1" + sp(23) + statusOK.text + " \n"
 	if out.String() != want {
 		t.Fatalf("transcript =\n%q\nwant\n%q", out.String(), want)
 	}
@@ -142,8 +143,8 @@ func TestRunVerbAlignsFailedMarker(t *testing.T) {
 	if code := RunVerb(d, VerbBuild, nil, false); code != exitError {
 		t.Fatalf("exit = %d, want %d", code, exitError)
 	}
-	want := "alpha: a1" + sp(22) + statusOK + " \n" +
-		"alpha: a-much-longer-statement" + sp(1) + statusFailed + " \n" +
+	want := "alpha: a1" + sp(22) + statusOK.text + " \n" +
+		"alpha: a-much-longer-statement" + sp(1) + statusFailed.text + " \n" +
 		"boom-trace\n"
 	if out.String() != want {
 		t.Fatalf("transcript =\n%q\nwant\n%q", out.String(), want)
@@ -164,5 +165,90 @@ func TestRunVerbWithoutWidthIsByteIdenticalToTheFixedGapLayout(t *testing.T) {
 		"beta: b1    [  OK  ]\n"
 	if out.String() != want {
 		t.Fatalf("transcript =\n%q\nwant\n%q", out.String(), want)
+	}
+}
+
+// stripSGR removes every SGR escape sequence from s, so a coloured line can be compared against the
+// uncoloured one it must lay out identically.
+var sgrPattern = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+func stripSGR(s string) string { return sgrPattern.ReplaceAllString(s, "") }
+
+// Colour wraps the tag and touches nothing else: at the same width the padding is byte-identical to
+// the uncoloured line, so stripping the escapes gives that line back exactly.
+func TestStatusLineColorsTheTagWithoutRelayout(t *testing.T) {
+	const width = 20
+	cases := []struct {
+		tag  statusTag
+		want string
+	}{
+		{statusOK, "a: b" + sp(7) + sgrGreen + "[  OK  ]" + sgrReset + " "},
+		{statusFailed, "a: b" + sp(7) + sgrRed + "[FAILED]" + sgrReset + " "},
+	}
+	for _, c := range cases {
+		got := statusLine(width, true, "a", "b", c.tag)
+		if got != c.want {
+			t.Errorf("statusLine(%d, true, %q, %q, %q) = %q, want %q", width, "a", "b", c.tag.text, got, c.want)
+		}
+		if plain, uncoloured := stripSGR(got), statusLine(width, false, "a", "b", c.tag); plain != uncoloured {
+			t.Errorf("stripped line %q, want the uncoloured line %q", plain, uncoloured)
+		}
+	}
+}
+
+// The fixed-gap fallback colours the tag too — colour is a property of the writer, not of the layout
+// that was selected.
+func TestStatusLineColorsTheFallbackLayout(t *testing.T) {
+	got := statusLine(0, true, "alpha", "a1", statusFailed)
+	want := "alpha: a1" + statusGap + sgrRed + "[FAILED]" + sgrReset
+	if got != want {
+		t.Fatalf("statusLine(0, true, ...) = %q, want %q", got, want)
+	}
+}
+
+// End-to-end through the runner with a colour-capable Deps: both markers are coloured, and stripping
+// the escapes from the transcript leaves the uncoloured transcript byte-for-byte.
+func TestRunVerbColorsMarkersWhenDepsCarriesColor(t *testing.T) {
+	r := &fakeRunner{
+		fail: map[string]bool{"a-much-longer-statement": true},
+		out:  map[string]string{"a-much-longer-statement": "boom-trace\n"},
+	}
+	d, out, _ := depsFor(raggedYAML, r)
+	d.Width = alignWidth
+	d.Color = true
+
+	if code := RunVerb(d, VerbBuild, nil, false); code != exitError {
+		t.Fatalf("exit = %d, want %d", code, exitError)
+	}
+	want := "alpha: a1" + sp(22) + sgrGreen + statusOK.text + sgrReset + " \n" +
+		"alpha: a-much-longer-statement" + sp(1) + sgrRed + statusFailed.text + sgrReset + " \n" +
+		"boom-trace\n"
+	if out.String() != want {
+		t.Fatalf("transcript =\n%q\nwant\n%q", out.String(), want)
+	}
+
+	uncoloured, plainOut, _ := depsFor(raggedYAML, &fakeRunner{
+		fail: map[string]bool{"a-much-longer-statement": true},
+		out:  map[string]string{"a-much-longer-statement": "boom-trace\n"},
+	})
+	uncoloured.Width = alignWidth
+	RunVerb(uncoloured, VerbBuild, nil, false)
+	if got := stripSGR(out.String()); got != plainOut.String() {
+		t.Fatalf("stripped transcript =\n%q\nwant the uncoloured transcript\n%q", got, plainOut.String())
+	}
+}
+
+// A Deps that carries no colour — a pipe, a redirect, the remote fan-out's capture buffer, every test
+// literal — emits not one escape byte, at either layout.
+func TestRunVerbWithoutColorEmitsNoEscapes(t *testing.T) {
+	for _, width := range []int{0, alignWidth} {
+		r := &fakeRunner{fail: map[string]bool{"a-much-longer-statement": true}}
+		d, out, _ := depsFor(raggedYAML, r)
+		d.Width = width
+
+		RunVerb(d, VerbBuild, nil, false)
+		if strings.ContainsRune(out.String(), 0x1b) {
+			t.Errorf("width %d: transcript %q carries an escape byte", width, out.String())
+		}
 	}
 }
