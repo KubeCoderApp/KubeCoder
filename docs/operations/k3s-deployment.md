@@ -181,6 +181,14 @@ identity** (`GIT_USER_NAME` / `GIT_USER_EMAIL` in the profile's `env:`, or a `.g
 `controllerConfig.codeTunnel.enabled`, the **VS Code tunnel device login**: a one-time device flow
 whose token lands in `.vscode-cli-shared/` and is shared by every tunnel.
 
+`~/.claude` carries Claude Code's **settings** beside that credential, and neither is a per-env
+overlay — both are shared. A session in **any** environment therefore runs as that Claude account and
+auto-fetches the **claude.ai connectors** enabled on it, so whatever you have connected there is a
+tool in every agent's hands, KubeCoder's own MCP adapter included — aimed at whichever instance the
+connector names rather than the one the agent is running in. `disableClaudeAiConnectors: true` in
+this same `.claude/settings.json` turns that fetch off for the whole deployment at once; worth a
+decision here rather than after the first environment, and it changes nothing on claude.ai itself.
+
 ## 9. Optional pieces
 
 Each is a `controllerConfig` block; absent means the feature is absent.
