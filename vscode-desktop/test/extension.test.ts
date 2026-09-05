@@ -760,6 +760,7 @@ function snapshot(envId: string, overrides: Partial<Environment> = {}): Environm
     setupRunning: false,
     capabilities: {
       codeTunnel: { enabled: false },
+      fleetAdmin: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: false },
       sshd: { enabled: false },

@@ -37,6 +37,7 @@ from kubecoder_contracts import (
     EnvMode,
     EnvStatus,
     ExposedPort,
+    FleetAdminCapability,
     GithubCapability,
     GithubLevel,
     IssueSeverity,
@@ -795,12 +796,12 @@ class EnvironmentBuilder:
         )
         # The same pair for fleet reach (slice 213), read where both are already in hand — the
         # deployment half is a settings value rather than a config block, because the chart passes
-        # it as a Deployment variable (`Settings.fleet_adapter`).
-        fleet_admin_unavailable = (
-            manifest is not None
-            and manifest.capabilities.fleet_admin
-            and self._settings.fleet_adapter is None
-        )
+        # it as a Deployment variable (`Settings.fleet_adapter`). Splitting the env's ask out first
+        # is what makes the capability leaf below and the gap warning mutually exclusive by
+        # construction rather than by two expressions agreeing.
+        fleet_admin_asked = manifest is not None and manifest.capabilities.fleet_admin
+        fleet_admin = fleet_admin_asked and self._settings.fleet_adapter is not None
+        fleet_admin_unavailable = fleet_admin_asked and self._settings.fleet_adapter is None
 
         # Derived, never read back off the live Service (slice 201/R3): the same value is stamped
         # onto the Service on every reconcile, so an env with no Service yet and a running one
@@ -839,6 +840,10 @@ class EnvironmentBuilder:
                     else None
                 ),
             ),
+            # The resolved two-half answer computed above, not the manifest key: an env that asked
+            # on a deployment that cannot provide reads false here and carries the gap warning.
+            # Manifest-less is false on `github_level`'s footing beside it.
+            fleet_admin=FleetAdminCapability(enabled=fleet_admin),
             github=GithubCapability(level=github_level),
             # Deployment-wide (D170 surfaces D139's switch): the sidecar is composed into every
             # env pod iff the ``controllerConfig.samba`` block is present, so the presence of that

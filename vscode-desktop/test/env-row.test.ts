@@ -16,6 +16,7 @@ function environment(overrides: Partial<Environment> = {}): Environment {
     setupRunning: false,
     capabilities: {
       codeTunnel: { enabled: false },
+      fleetAdmin: { enabled: false },
       github: { level: 'rw' },
       samba: { enabled: false },
       sshd: { enabled: false },

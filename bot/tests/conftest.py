@@ -58,6 +58,7 @@ from kubecoder_contracts import (
     EnvIssue,
     EnvMode,
     EnvStatus,
+    FleetAdminCapability,
     GithubCapability,
     GithubLevel,
     IssueSeverity,
@@ -457,6 +458,7 @@ def make_env(
             code_tunnel=CodeTunnelCapability(
                 enabled=tunnel_enabled, state=tunnel_state, url=tunnel_url
             ),
+            fleet_admin=FleetAdminCapability(enabled=False),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=samba_enabled),
             sshd=SshdCapability(enabled=sshd_enabled, state=sshd_state, url=sshd_url),

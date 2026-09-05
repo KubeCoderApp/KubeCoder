@@ -2661,6 +2661,81 @@ def test_a_stopped_env_still_carries_the_fleet_gap_warning(
     assert _fleet_gap_warning(env) is not None
 
 
+# --- the fleetAdmin capability on the snapshot (slice 213) -----------------------------
+# The positive form of the gap above, from the same two halves — so the leaf and the warning are
+# mutually exclusive by construction, and `GET /environments/{envId}` reports the RESOLVED fact
+# rather than the manifest key.
+
+
+def test_fleet_reach_is_reported_only_when_both_halves_hold(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # One env record read through the two deployments: the ask alone buys nothing, and the pair is
+    # what the snapshot reports. The warning is the exact complement on both reads.
+    env_id = "e-fleet-leaf"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_FLEET_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    lacking = store.get(env_id)
+    assert lacking.capabilities.fleet_admin.enabled is False
+    assert _fleet_gap_warning(lacking) is not None
+
+    provided = make_store(
+        config,
+        replace(settings, fleet_adapter=_FLEET_ADAPTER),
+        metadata_store,
+        cache,
+        WorkerStatusCache(),
+    ).get(env_id)
+    assert provided.capabilities.fleet_admin.enabled is True
+    assert _fleet_gap_warning(provided) is None
+    # On the wire, beside the other capabilities rather than as a bare bool.
+    assert provided.model_dump(by_alias=True)["capabilities"]["fleetAdmin"] == {"enabled": True}
+
+
+def test_an_env_that_never_asked_reports_no_fleet_reach(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Off by default, and a deployment that CAN provide does not grant it to an env that did not
+    # ask — the ruling's whole point ("I don't want to give all environments access"). Both silent
+    # shapes: the key absent, and the key explicitly false.
+    store, cache, _wsc = _store(
+        config, replace(settings, fleet_adapter=_FLEET_ADAPTER), metadata_store
+    )
+    for env_id, manifest in (
+        ("e-fleet-silent", SAMPLE_MANIFEST),
+        (
+            "e-fleet-false",
+            {**SAMPLE_MANIFEST, "capabilities": {**SAMPLE_MANIFEST["capabilities"], "fleetAdmin": False}},
+        ),
+    ):
+        write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
+        cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+        env = store.get(env_id)
+        assert env.capabilities.fleet_admin.enabled is False
+        assert _fleet_gap_warning(env) is None
+
+
+def test_a_manifest_less_env_reports_no_fleet_reach(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `github.level`'s footing beside it (D045): recovery, a `config.yaml` deleted after compose
+    # and one gone invalid after compose all read false, because nothing records the grant the
+    # running pod was composed with. Read on a deployment that CAN provide, so what is asserted is
+    # the manifest-less rule and not the missing half.
+    store, cache, _wsc = _store(
+        config, replace(settings, fleet_adapter=_FLEET_ADAPTER), metadata_store
+    )
+    _write_recovery_env(metadata_store, "e-fleet-recovery", manifest=_FLEET_MANIFEST)
+    write_env(metadata_store, "e-fleet-deleted", "pvginkel/DA")  # no config.yaml on disk
+    write_env(metadata_store, "e-fleet-broken", "pvginkel/DA", manifest=_INVALID_MANIFEST)
+
+    for env_id in ("e-fleet-recovery", "e-fleet-deleted", "e-fleet-broken"):
+        cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+        assert store.get(env_id).capabilities.fleet_admin.enabled is False
+
+
 # --- recovery mode (slice 151, D205) ---------------------------------------------------
 # An env whose own `.kubecoder/config.yaml` the controller REFUSED runs the constant floor instead
 # of not at all, and its DECLARED mode — written by the bring-up that composed the floor — is what

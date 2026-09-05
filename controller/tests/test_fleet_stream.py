@@ -24,6 +24,7 @@ from kubecoder_contracts import (
     Environment,
     EnvMode,
     EnvStatus,
+    FleetAdminCapability,
     GithubCapability,
     GithubLevel,
     SambaCapability,
@@ -64,6 +65,7 @@ def _env(
         setup_running=False,
         capabilities=Capabilities(
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
+            fleet_admin=FleetAdminCapability(enabled=False),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=False),
             sshd=SshdCapability(enabled=False),

@@ -103,6 +103,7 @@ def env_json(
         "mode": mode,
         "capabilities": {
             "codeTunnel": {"enabled": True, "state": "inactive"},
+            "fleetAdmin": {"enabled": False},
             "github": {"level": "rw"},
             "samba": {"enabled": True},
             "sshd": {"enabled": False, "state": "disabled"},

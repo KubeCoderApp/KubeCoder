@@ -80,6 +80,7 @@ type issueView struct {
 
 type capabilitiesView struct {
 	Github     string       `json:"github"`
+	FleetAdmin bool         `json:"fleetAdmin"`
 	CodeTunnel stateURLView `json:"codeTunnel"`
 	Samba      bool         `json:"samba"`
 	Sshd       stateURLView `json:"sshd"`
@@ -206,6 +207,7 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		Issues:      issues,
 		Capabilities: capabilitiesView{
 			Github:     env.Capabilities.Github.Level,
+			FleetAdmin: env.Capabilities.FleetAdmin.Enabled,
 			CodeTunnel: stateURLView{State: env.Capabilities.CodeTunnel.State, URL: env.Capabilities.CodeTunnel.URL},
 			Samba:      env.Capabilities.Samba.Enabled,
 			Sshd:       stateURLView{State: env.Capabilities.Sshd.State, URL: env.Capabilities.Sshd.URL},
@@ -272,6 +274,7 @@ func renderHuman(out io.Writer, v describeView) {
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "capabilities:")
 	fmt.Fprintf(out, "  github:       %s\n", orNone(v.Capabilities.Github))
+	fmt.Fprintf(out, "  fleet-admin:  %s\n", enabledDisabled(v.Capabilities.FleetAdmin))
 	fmt.Fprintf(out, "  code-tunnel:  %s\n", stateURLLine(v.Capabilities.CodeTunnel))
 	fmt.Fprintf(out, "  samba:        %s\n", enabledDisabled(v.Capabilities.Samba))
 	fmt.Fprintf(out, "  sshd:         %s\n", stateURLLine(v.Capabilities.Sshd))

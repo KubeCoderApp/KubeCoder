@@ -37,6 +37,7 @@ from kubecoder_contracts import (
     EnvStatus,
     ExposedPort,
     ExtraRepo,
+    FleetAdminCapability,
     GithubCapability,
     GithubLevel,
     HeadlessCreateRequest,
@@ -115,6 +116,7 @@ def _sample_environment() -> Environment:
         mode=EnvMode.normal,
         capabilities=Capabilities(
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
+            fleet_admin=FleetAdminCapability(enabled=False),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=True),
             sshd=SshdCapability(enabled=True, state=SshdState.running),
@@ -176,7 +178,7 @@ def test_capabilities_wire_shape_carries_no_claude_code_block() -> None:
     env.capabilities.code_tunnel.url = "https://kubecoder.home/environments/env-1/tunnel/open"
     caps = env.model_dump(by_alias=True)["capabilities"]
 
-    assert set(caps) == {"codeTunnel", "github", "samba", "sshd"}
+    assert set(caps) == {"codeTunnel", "fleetAdmin", "github", "samba", "sshd"}
 
     assert caps["codeTunnel"] == {
         "enabled": True,
@@ -184,6 +186,7 @@ def test_capabilities_wire_shape_carries_no_claude_code_block() -> None:
         "state": "inactive",
         "url": "https://kubecoder.home/environments/env-1/tunnel/open",
     }
+    assert caps["fleetAdmin"] == {"enabled": False}
     assert caps["github"] == {"level": "rw"}
 
 

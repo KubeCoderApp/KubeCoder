@@ -11,6 +11,7 @@
 
 export interface Capabilities {
   codeTunnel: CodeTunnelCapability;
+  fleetAdmin: FleetAdminCapability;
   github: GithubCapability;
   samba: SambaCapability;
   sshd: SshdCapability;
@@ -217,6 +218,22 @@ export interface ExposedPort {
   port: number;
   type: PortType;
   url?: string | null;
+}
+
+/**
+ * Whether the Claude in this env reaches the whole fleet through KubeCoder's north MCP
+ * adapter, rather than only its own env (slice 213).
+ *
+ * ``enabled`` is the **resolved** answer, not the repository's ask: the manifest's
+ * ``capabilities.fleetAdmin`` and the adapter reference this deployment was handed must both
+ * hold. An env that asked on a deployment that can hand it no adapter reads false here and
+ * carries the gap warning on ``issues`` instead (D199) — the two are mutually exclusive by
+ * construction. A manifest-less env (recovery, or a ``config.yaml`` deleted or gone invalid
+ * after compose) reads false on :class:`GithubCapability`'s footing beside it: nothing records
+ * the grant its running pod was composed with (D045).
+ */
+export interface FleetAdminCapability {
+  enabled: boolean;
 }
 
 export interface GithubCapability {

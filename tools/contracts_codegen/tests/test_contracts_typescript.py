@@ -50,6 +50,7 @@ EXPECTED_TS_DEFS = {
     "EnvironmentListResponse",
     "EnvironmentSessions",
     "ExposedPort",
+    "FleetAdminCapability",
     "GithubCapability",
     "GithubLevel",
     "InstructionSection",

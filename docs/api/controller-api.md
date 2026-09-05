@@ -112,6 +112,8 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
                     "autoStart": false,        // that same block's `autoStart`, not a per-repo or per-profile setting
                     "state": "active",
                     "url": "https://kubecoder.home/environments/pvginkel-designassistant-a3efb1/tunnel/open" },
+    "fleetAdmin": { "enabled": false },        // may the Claude in this env act on the WHOLE fleet, through KubeCoder's
+                                               // own north MCP adapter? RESOLVED, not the repository's ask — see the note below
     "github":     { "level": "rw" },           // none | rw
     "samba":      { "enabled": true },         // is the Samba /work sidecar composed into env pods? (D170; switch is D139)
                                                // DEPLOYMENT-WIDE: mirrors the presence of the controller's `samba`
@@ -213,6 +215,16 @@ nor a profile can ask for a tunnel. `state` and `url` are worker-derived, gated 
 worker-status-cache presence: an env the controller holds no status for (stopped, unreachable) reads
 `inactive` with no `url`, and so does every env once `enabled` is false — from the pod's next roll,
 since an env keeps the input it was composed with until then.
+
+**Fleet reach (`capabilities.fleetAdmin`):** `enabled` is the **resolved** answer to a two-half
+switch, not the repository's ask: the env's `capabilities.fleetAdmin` and the MCP adapter reference
+this controller was handed must **both** hold. An env that asks on a deployment that can hand it no
+adapter reads `false` here and carries a warning on `issues` naming the deployment as the missing
+half ([D199](../../../KubeCoderSpecs/decisions.md#d199)) — the two are mutually exclusive by construction, and the env
+starts either way. A manifest-less env (recovery, or a `config.yaml` deleted or gone invalid after
+compose) reads `false` on `github.level`'s footing beside it: nothing records the grant its running
+pod was composed with ([D045](../../../KubeCoderSpecs/decisions.md#d045)). Per-env, unlike `samba` and `sshd` —
+two envs on one deployment differ.
 
 **SSH transport (`capabilities.sshd`):** `enabled` is **deployment-wide** — it mirrors
 `controllerConfig.sshd.enabled`, so it is identical on every env in a snapshot and says the sshd is

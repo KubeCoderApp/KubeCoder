@@ -256,13 +256,21 @@ type Endpoints struct {
 	DNSName string `json:"dnsName"`
 }
 
-// TunnelCapability, GithubCapability, SambaCapability, SshdCapability, and Capabilities are the
-// TOLERANT subset of the env capability block `kc env describe` renders: the GitHub grant level, the
-// code-tunnel state/url, whether the Samba /work sidecar is composed, and the SSH transport's
-// state/url.
+// TunnelCapability, FleetAdminCapability, GithubCapability, SambaCapability, SshdCapability, and
+// Capabilities are the TOLERANT subset of the env capability block `kc env describe` renders: the
+// GitHub grant level, whether this env's Claude reaches the whole fleet, the code-tunnel state/url,
+// whether the Samba /work sidecar is composed, and the SSH transport's state/url.
 type TunnelCapability struct {
 	State string `json:"state"`
 	URL   string `json:"url"`
+}
+
+// FleetAdminCapability carries the controller's RESOLVED answer on fleet reach — the repository's
+// `capabilities.fleetAdmin` ask AND the adapter reference the deployment was handed, already met.
+// An env that asked on a deployment that cannot provide arrives false here and carries the gap
+// warning on `issues`, which the rundown renders like any other entry.
+type FleetAdminCapability struct {
+	Enabled bool `json:"enabled"`
 }
 
 type GithubCapability struct {
@@ -283,10 +291,11 @@ type SshdCapability struct {
 }
 
 type Capabilities struct {
-	CodeTunnel TunnelCapability `json:"codeTunnel"`
-	Github     GithubCapability `json:"github"`
-	Samba      SambaCapability  `json:"samba"`
-	Sshd       SshdCapability   `json:"sshd"`
+	CodeTunnel TunnelCapability     `json:"codeTunnel"`
+	FleetAdmin FleetAdminCapability `json:"fleetAdmin"`
+	Github     GithubCapability     `json:"github"`
+	Samba      SambaCapability      `json:"samba"`
+	Sshd       SshdCapability       `json:"sshd"`
 }
 
 // Issue is the worker-local decode of one entry in the env's single error/warning channel (D165).

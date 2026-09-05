@@ -250,6 +250,50 @@ func TestSshdTransportRendersFromTheSnapshot(t *testing.T) {
 	}
 }
 
+// Fleet reach renders beside github in BOTH forms, from the snapshot's RESOLVED leaf — this command
+// is one of the two places the ruling puts the fact in front of the agent (slice 213). An env that
+// asked on a deployment that cannot provide arrives false and must read `disabled` here, so the
+// rundown never claims reach the pod does not have.
+func TestFleetAdminRendersFromTheSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		enabled  bool
+		wantLine string
+	}{
+		{"granted", true, "  fleet-admin:  enabled\n"},
+		{"not granted", false, "  fleet-admin:  disabled\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := fullEnv()
+			env.Capabilities.FleetAdmin = controllerclient.FleetAdminCapability{Enabled: tc.enabled}
+			d, _, out, _ := depsFor(env, "", nil)
+			if code := Run(d, false); code != 0 {
+				t.Fatalf("human exit = %d, want 0", code)
+			}
+			if !strings.Contains(out.String(), tc.wantLine) {
+				t.Errorf("human capabilities block missing %q; got:\n%s", tc.wantLine, out.String())
+			}
+
+			d2, _, out2, _ := depsFor(env, "", nil)
+			if code := Run(d2, true); code != 0 {
+				t.Fatalf("json exit = %d, want 0", code)
+			}
+			// The projection flattens to a bare bool, on `samba`'s footing.
+			var view struct {
+				Capabilities struct {
+					FleetAdmin bool `json:"fleetAdmin"`
+				} `json:"capabilities"`
+			}
+			if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
+				t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
+			}
+			if view.Capabilities.FleetAdmin != tc.enabled {
+				t.Errorf("projected fleetAdmin = %v, want %v", view.Capabilities.FleetAdmin, tc.enabled)
+			}
+		})
+	}
+}
+
 // A D147 blurb carrying an operator-authored dev credential appears VERBATIM (Option A), in both human
 // and JSON, and nothing ESO-sourced is introduced.
 func TestBlurbCredentialAppearsVerbatim(t *testing.T) {

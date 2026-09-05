@@ -39,6 +39,12 @@
       }
     },
     {
+      "wirePath": "fleetAdmin.enabled",
+      "sample": true,
+      "disposition": "rendered",
+      "describe": { "json": "fleetAdmin", "textLabel": "fleet-admin", "textFragment": "enabled" }
+    },
+    {
       "wirePath": "github.level",
       "sample": "rw",
       "disposition": "rendered",
