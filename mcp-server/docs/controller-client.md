@@ -19,8 +19,9 @@ in. That is what makes the tool return schemas free: FastMCP derives them from t
 
 Request bodies are built the same way, from the contracts request models via
 `model_dump(by_alias=True)`, never hand-written dicts. A body is omitted entirely rather than sent
-with nulls when the ① call takes no arguments — `start_session` sends no body when there is no
-`cwd`, and the bodyless POSTs (`stop`, `kill`, `start`, `reset`, `repos/cleanup`, `interrupt`) send
+with nulls when the ① call takes no arguments — `start_session` dumps its request model and sends the
+result only if some field survived, so a start with neither a `cwd` nor a first instruction carries
+no body, and the bodyless POSTs (`stop`, `kill`, `start`, `reset`, `repos/cleanup`, `interrupt`) send
 none at all.
 
 ## Every failure becomes one exception type

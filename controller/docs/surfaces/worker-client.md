@@ -50,10 +50,14 @@ present, so a bodyless op stays byte-for-byte the wire the worker's no-body path
 
 The session proxy mirrors the worker's session ops one-for-one, including the launch-cwd read
 (`GET /sessions/cwds`, the candidates and the env's configured launch folder, forwarded unchanged)
-and session start. Start carries the operator's chosen launch `cwd` as a
-pure passthrough (D104): a chosen cwd rides as a `{"cwd": …}` body, otherwise the call sends no body
-at all. The controller does no cwd validation or normalisation — resolution is the worker's single
-rule (D091). The tunnel proxy is the same shape; the `url` the worker reports is rewritten into the
+and session start. Start is a **whole-model** passthrough: the parsed `SessionStartRequest` is dumped
+by alias with its unset fields dropped and posted as it stands, so nothing on the way down enumerates
+a field and a body the route accepted reaches the worker verbatim. A start given no body sends none;
+one given an empty body sends an empty body. The controller validates neither half of it — the
+operator's chosen launch `cwd` resolves by the worker's single rule (D091, D104), and the first
+instruction is the worker's to hand the launched session
+([first-instruction.md](../../../worker/docs/sessions/first-instruction.md)). The tunnel proxy is
+the same shape; the `url` the worker reports is rewritten into the
 https redirect link at the route layer, not here (D089,
 [redirect-routes.md](../architecture/redirect-routes.md)).
 

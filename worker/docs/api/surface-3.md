@@ -27,7 +27,7 @@ the same fixture. Add a route there, not only here.
 | `GET\|POST\|POST /capabilities/code-tunnel[/start\|/stop]` | bearer | tunnel status / start / stop |
 | `GET /capabilities/sshd` | bearer | the sshd capability's `SshdStatus` |
 | `PUT /capabilities/sshd/host-identity` | bearer | the controller's host key + certificate push → 204 |
-| `POST /sessions` | bearer | start an interactive session at an optional `cwd` |
+| `POST /sessions` | bearer | start an interactive session at an optional `cwd`, with an optional first instruction |
 | `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) — the same set `/status` carries |
 | `GET /sessions/{name}` | bearer | the **unified** status snapshot (either kind); optional wake-on-idle `waitMs` |
 | `DELETE /sessions/{name}` | bearer | the **unified** end (kind-aware: headless teardown or tmux stop); idempotent 204 |
@@ -62,10 +62,13 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
   surface-③ consumer reads an absent list key as the empty list: **never** `null`, never `[]`.
   `{"sessions": []}` is what surface ① carries, because the controller re-serializes the proxied
   read through models that never drop an unset field (D083).
-- **Surface-③ start carries an optional cwd.** `POST /sessions` decodes the generated
-  `SessionStartRequest{Cwd}` **forgivingly** — a present `cwd` launches (and records, D081) the
-  session in that directory through the single rule (D091); an absent/empty/malformed/extra-field
-  body defaults to the env's cwd and never 4xxs (D104). The candidate cwds come from the
+- **Surface-③ start carries an optional cwd and an optional first instruction.** `POST /sessions`
+  decodes the generated `SessionStartRequest{Cwd, InitialPrompt}` **forgivingly** — a present `cwd`
+  launches (and records, D081) the session in that directory through the single rule (D091), and a
+  present `initialPrompt` reaches the launched Claude as that session's first user turn
+  ([../sessions/first-instruction.md](../sessions/first-instruction.md)); an
+  absent/empty/malformed/extra-field body defaults to the env's cwd, seeds nothing and never 4xxs
+  (D104). The candidate cwds come from the
   [launch-cwd discovery routine](../sessions/launch-cwd-discovery.md). Its **response** is the pure
   session result with `deliverable` stripped — that field belongs to the localhost create, whose caller
   has a window to route to ([localhost-subpath.md](localhost-subpath.md)); the controller has none.

@@ -106,10 +106,12 @@ would poke per tool call.
 
 `BuildClaudeCommand` builds the tmux command: it exports `$KUBECODER_SESSION_NAME`, `cd`s to the
 resolved absolute cwd (verbatim — already resolved, see [../cwd-resolution.md](../cwd-resolution.md)),
-and `exec`s `claude` — with `--resume <id>` when an id is given, fresh otherwise. A resume the boot
-restore selected a nudge for gets one more token: that nudge's wording, as the positional prompt
-Claude submits as that session's next turn
-([../sessions/restore-nudge.md](../sessions/restore-nudge.md)).
+and `exec`s `claude` — with `--resume <id>` when an id is given, fresh otherwise. Either form may get
+one more token, the **positional prompt** Claude submits as that session's next turn: on a resume the
+boot restore selected a nudge for, that nudge's wording
+([../sessions/restore-nudge.md](../sessions/restore-nudge.md)); on a fresh launch, the create's own
+first instruction ([../sessions/first-instruction.md](../sessions/first-instruction.md)). The two
+sources are the branch's two arms, so an argv carries one of them or neither.
 
 It also **configures the session's tmux to pass Claude's terminal title through** (WK-02): the argv
 chains two `;`-delimited tmux commands after the inner `bash -lc` command — `set-option -g set-titles

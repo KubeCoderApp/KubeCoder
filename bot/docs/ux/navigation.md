@@ -22,7 +22,7 @@ back to the intro; and the action bar is always one tap away.
 The entry surface is a **persistent reply-keyboard action bar** plus guidance-only intro text.
 
 **The action bar** — `action_keyboard()` builds a `ReplyKeyboardMarkup` of one row, three plain-text
-buttons in order: **Create**, **Envs**, **Capacity**. No emoji (the rule in
+buttons in order: **Create**, **Envs**, **Home**. No emoji (the rule in
 [button-rows.md](button-rows.md) covers reply-keyboard labels too) and **no Help button** — `/start`
 and `/help` stay typed commands. It is `is_persistent=True` + `resize_keyboard=True`, so once shown it
 stays for the chat and is the primary way to act.
@@ -33,13 +33,24 @@ intro and the two typed-input placeholders. It first appears on the first such s
 `/help`, or idle text) and persists; the placeholders are what bring it back after a flow that could
 only edit.
 
-Each label drives the same code path as the command of that name — Create → the `/create` flow,
-Envs → `/ls`, Capacity → `/capacity` — and the labels are routed by dedicated handlers so a tap is
-never swallowed by the fuzzy search or captured as a display name
-([../runtime/handler-topology.md](../runtime/handler-topology.md)). Mid-workflow, `Envs` and
-`Capacity` abandon the half-finished create or rename and run the hub action; `Create` re-enters the
-create flow. A repo literally named `Create` / `Envs` / `Capacity` is therefore unsearchable
-mid-create — an accepted edge.
+Create and Envs drive the same code path as the command of that name — the `/create` flow and `/ls`;
+Home has no command of its own and opens the hub below. The labels are routed by dedicated handlers
+so a tap is never swallowed by the fuzzy search or captured as a display name
+([../runtime/handler-topology.md](../runtime/handler-topology.md)). Mid-workflow, `Envs` and `Home`
+abandon the half-finished create or rename and run the hub action; `Create` re-enters the create
+flow. A repo literally named `Create` / `Envs` / `Home` is therefore unsearchable mid-create — an
+accepted edge.
+
+**The Home hub** — `home()` is a short orienting line over four inline buttons: **Create**,
+**Environments**, **Capacity**, **Clients**. It is what the bar's third slot opens, and what the
+three top-level screens back out to.
+
+It is a screen of its own rather than four buttons added to the intro because one message carries one
+`reply_markup` ([../runtime/message-path.md](../runtime/message-path.md)): the intro carries the
+action bar, so it cannot also carry these. Two screens give the chat both — the bar rides every intro
+and placeholder send, the four routes ride the hub — and the clients screen gains a tapped way in
+where it had only `/clients`. `Environments` and the bar's `Envs` are the same screen (`m:ls`) under
+two labels: the bar's is shortened to fit its row, the hub's spells it out.
 
 **The intro** — `intro()` is **guidance text only**: it carries the action bar and **no inline
 buttons at all**. Its copy reads as a friendly introduction rather than a command reference — it says
@@ -74,16 +85,18 @@ Every back or cancel control renders the **word** `« Back`: a `«` chevron, a s
 never a bare `«` glyph. A lone chevron is a guessable-but-unlabelled affordance; one labelled standard
 makes the control unambiguous and identical across every view, so the operator learns it once.
 
-It is a **label** standard, not a target standard. The shared `_BACK` constant routes to the env list
-(`cb(CB_MENU, "ls")`); every other view reuses the same label pointing somewhere else. One target is
+It is a **label** standard, not a target standard. Two shared constants carry the common targets —
+`_HOME_BACK` to the hub (`cb(CB_MENU, "home")`) and `_BACK` to the env list (`cb(CB_MENU, "ls")`) —
+and every other view reuses the same label pointing somewhere else. One target is
 not fixed at all: a session detail and its stop confirm back out to whichever of the two session
 screens the row came from, read off the row's ref
 ([../runtime/callback-data.md](../runtime/callback-data.md)):
 
 | View                                          | `« Back` routes to              |
 | --------------------------------------------- | ------------------------------- |
+| Env list / capacity view / clients list (the shared `_HOME_BACK`) | the **Home hub** |
 | Env detail (the shared `_BACK`)               | the env list                    |
-| Repo picker / capacity view                   | the intro (`m:help`)            |
+| Repo picker                                   | the intro (`m:help`)            |
 | Repo-create confirm                           | the picker generation it came from |
 | Delete / reset / stop / kill / restart confirm | that env's detail             |
 | Rename prompt, and its retired form           | that env's detail               |
@@ -101,7 +114,7 @@ into ([confirmations.md](confirmations.md)) — the request is settled, so there
 to — and the stale-tap recovery `view_expired()`, whose one control is labelled **Envs** rather than
 `« Back` because it resolves to no env to go back to. A superseded **clients** tap lands on that same
 terminal, its generation token resolving to no env either; the operator's way back to the screen is
-`/clients`.
+`/clients` or the hub's `Clients` button.
 The `deleted` line is button-less when a `gone` frame renders it, and the handler's own already-gone
 path wraps it with a `« Back` to the env list.
 

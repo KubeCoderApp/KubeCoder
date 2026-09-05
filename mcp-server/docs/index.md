@@ -23,7 +23,8 @@ doc — read the entry for the area you are changing.
   the two deliberate output shapings.
 - [session-tools.md](session-tools.md) — the family that actually translates: the name-not-UUID
   handle, the two meanings of `status`, `project`/`cwd` collapsed to one launch directory, the
-  headless-only guard, and the long-poll that delivers a turn.
+  interactive start's first-turn seed, the headless-only guard, and the long-poll that delivers a
+  turn.
 - [error-mapping.md](error-mapping.md) — every attributable failure reaches the caller as a tool
   error carrying the problem `type` slug; what is deliberately *not* an error; where a tool refuses
   before calling ①.

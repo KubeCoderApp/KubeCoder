@@ -57,7 +57,9 @@ no second registry/tmux implementation.
   **forgivingly**: an empty/absent/malformed body yields cwd `""` (default to the env cwd) and both
   ids `""`, never a 4xx — the localhost surface is the CLI's own trusted in-pod client
   (`StartRequest` is a worker-local, non-contract shape, D082, so carrying these fields needs no wire
-  change). The body also carries an optional
+  change). It carries **no first instruction** — that field is surface ③'s alone
+  ([../sessions/first-instruction.md](../sessions/first-instruction.md)), so an in-pod create always
+  launches bare. The body also carries an optional
   `suppressEmit` boolean: `true` (the CLI's `--attach` path when the invocation carries no launch id)
   creates **without** emitting an open-session signal, so a connected extension does not *also* open a
   transient terminal — and two optional ids, each **omitted when empty**: **`windowId`**, the id of
@@ -172,7 +174,7 @@ open-session signal so a connected extension opens its terminal panel; the boot 
 session's name, the **recorded** registry cwd (so the terminal opens in the right directory), the
 **originating window id** and the **launch id**. The Telegram path passes neither id — the bot has no
 VS Code window and no panel, so its signal is unscoped and opens everywhere, and
-`contracts.SessionStartRequest` gains no field.
+`contracts.SessionStartRequest` carries no id field.
 
 The two ids do different jobs and only one of them is routing. The **launch id** names the single
 extension-launched panel whose own process the emitting `kc` is, and it tells the window that minted

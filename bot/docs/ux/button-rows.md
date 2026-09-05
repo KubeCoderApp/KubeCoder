@@ -93,10 +93,13 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
 
 ## The other keyboards
 
+- **Home hub** (`home`): the four routes the action bar has no slot for, two rows of two —
+  `[Create, Environments]` / `[Capacity, Clients]`. It carries no `« Back`: it *is* the top level the
+  three screens below back out to ([navigation.md](navigation.md)).
 - **Env list** (`env_list`): one button per env labelled `{icon} {display label} · {status}`, then a
-  trailing `[Create]` row — the icon being `_env_icon`, the same one that env's card header carries
-  ([status-formatting.md](status-formatting.md)). With no envs at all, the text says so over a single
-  `[Create]` button.
+  trailing `[Create, « Back]` row — the icon being `_env_icon`, the same one that env's card header
+  carries ([status-formatting.md](status-formatting.md)). With no envs at all, the text says so over
+  that same pair.
   The text takes one more line when the *fetch* behind the render withheld an env (D248)
   ([../runtime/event-rendering.md](../runtime/event-rendering.md)): under the header, `⚠️ Not shown:`
   and the withheld ids, sorted and `<code>`-wrapped, closing on "the next listing retries". It rides
@@ -149,8 +152,8 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
 - **Clients list** (`clients_view`): one single-button row per named client, labelled
   `{name} · {source}` — the wire's own word for where its credential comes from, beside the name the
   way an env row carries its status, so which clients can be revoked is legible before the operator
-  taps — then `[Refresh]`. No `« Back`: the screen is a top level of its own, reached only by
-  `/clients`. With no clients the rows drop and the text says so over `[Refresh]`.
+  taps — then `[Refresh, « Back]`, the same pairing the env list's bottom row takes. With no clients
+  the rows drop and the text says so over that pair.
 - **Client detail** (`client_detail`): `[Revoke, « Back]` for a **minted** client, `[« Back]` alone
   for a chart-provisioned one — the controller would refuse a revoke there, so the copy says how it
   *is* revoked instead of offering a control that cannot work

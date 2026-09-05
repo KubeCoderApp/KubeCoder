@@ -17,13 +17,15 @@ it as "something was running", not as a live progress bar.
 
 ## Getting around
 
-Three plain buttons sit under the message box — **Create**, **Envs**, **Capacity** — and they are
+Three plain buttons sit under the message box — **Create**, **Envs**, **Home** — and they are
 the primary way in. The bar appears with the bot's intro message and then stays for the chat:
 
 - **Create** — make a new environment (the flow below);
 - **Envs** — the environment list;
-- **Capacity** — how full the node is: its memory usage against what it has, and a line per
-  environment ([the view below](#the-capacity-view)).
+- **Home** — a screen of its own carrying the four buttons the bar has no room for: **Create**,
+  **Environments** (the same list **Envs** opens), **Capacity** — how full the node is: its memory
+  usage against what it has, and a line per environment ([the view below](#the-capacity-view)) — and
+  **Clients** ([the clients that hold a credential](#clients-that-hold-a-credential)).
 
 The typed commands do the same jobs, and this is all of them:
 
@@ -41,13 +43,13 @@ command menu — the action bar is the menu.)
 
 Back controls are always labelled exactly **« Back**, and take you one step up: from an
 environment's card to the list, from a session's screen to the list that screen was opened from,
-from a confirm dialog back to the screen that raised it, from a picker to where you came from. Not
-every screen needs
-one — the environment list, for one, has no back button; the action bar is always there to move on
-with.
+from a confirm dialog back to the screen that raised it, from a picker to where you came from. The
+three screens with nothing above them — the environment list, the capacity view and the clients list
+— go back to **Home**. Not every screen needs one: Home itself has none, and the action bar is
+always there to move on with.
 
 And you cannot get trapped: the action bar keeps working even in the middle of a flow. Tapping
-**Create** mid-create starts the flow over; **Envs** or **Capacity** abandon it and do their job.
+**Create** mid-create starts the flow over; **Envs** or **Home** abandon it and do their job.
 
 ## Creating an environment
 
@@ -77,8 +79,8 @@ deployment change rather than anything you can do from the chat.
 ## The environment list and the card
 
 **Envs** lists your environments as buttons — status icon, name, status, and `· recovery` when the
-environment is in [recovery mode](../behavior/recovery-mode.md) — plus a **Create** button at the
-bottom. Tap one to open its **card**.
+environment is in [recovery mode](../behavior/recovery-mode.md) — over a bottom row of **Create** and
+**« Back**. Tap one to open its **card**.
 
 The icon on a row is the one that environment's card carries at the top, so a **running**
 environment reporting a warning lists as ⚠️ rather than with the green tick — a problem you would
@@ -275,10 +277,10 @@ has a card on screen already: that card is edited in place, and no new message a
 
 ## The capacity view
 
-**Capacity** answers one question — how full is the node your environments run on — and opens with
-the answer: the node's name, a **Memory usage** line giving its memory usage against the memory the
-node has to give, as a figure and a percentage, and a **Running environments** line giving the count
-that decides whether the node will take another one.
+**Capacity**, one of the four buttons on **Home**, answers one question — how full is the node your
+environments run on — and opens with the answer: the node's name, a **Memory usage** line giving its
+memory usage against the memory the node has to give, as a figure and a percentage, and a
+**Running environments** line giving the count that decides whether the node will take another one.
 
 That usage is the **whole node's**: everything running on it, not only your environments. It
 therefore sits above what the environment lines further down add up to, and the difference is
@@ -340,8 +342,8 @@ answering.
 
 Anything that drives KubeCoder from outside holds a credential of its own — the Telegram bot itself,
 the [automation adapter](automation.md), and any machine you have enrolled, such as one running
-[the desktop VS Code extension](vscode-desktop.md). `/clients` is where you
-see them and where you take one away.
+[the desktop VS Code extension](vscode-desktop.md). **Clients** on the **Home** screen — or
+`/clients` — is where you see them and where you take one away.
 
 The list names every client, and says where its credential came from:
 

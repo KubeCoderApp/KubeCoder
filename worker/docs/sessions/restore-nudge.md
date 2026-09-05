@@ -113,7 +113,9 @@ honours it on a `--resume` alone ([../setup/claude-launch.md](../setup/claude-la
 makes "never on a fresh launch" structural rather than a call-site convention. Two paths are
 therefore un-nudged by construction:
 
-- **a fresh create**, which opens a conversation there is nothing to carry on;
+- **a fresh create**, which opens a conversation there is nothing to carry on — its own optional
+  first instruction ([first-instruction.md](first-instruction.md)) rides the same positional slot,
+  but it is the caller's wording and never a nudge;
 - **the resume→fresh fallback** (D049), where a `--resume` that did not survive relaunches fresh
   keeping the slot: that session has no transcript to continue.
 

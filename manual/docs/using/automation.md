@@ -143,7 +143,7 @@ the screen-width alignment a terminal gets are never in it, whatever the environ
 
 | Tool | Does |
 | --- | --- |
-| `start_session` | start an **interactive** session — the kind Telegram and `kc session` show |
+| `start_session` | start an **interactive** session — the kind Telegram and `kc session` show — optionally already working on a first instruction |
 | `start_headless_session` | start a **headless** session — the drivable kind |
 | `list_sessions` | both kinds: `{session_id, title, cwd, status, mode}` per session |
 | `get_session` | one session's state in that same shape, with an optional wake-on-idle wait (`wait_ms`, **capped at 10 s**) |
@@ -172,7 +172,14 @@ Conventions for writing a session client:
   name and resolves it to that component's folder; a name shared by several components (`root`, in
   a multi-repo environment) is refused with a request for an explicit `cwd`. Passing neither
   launches in the environment's root, and passing both is refused outright.
-- **The start tools take only `env`, `project` and `cwd`.** Unlike
+- **`initial_prompt` gives an interactive session its first instruction.** The environment hands it
+  to Claude at launch as the session's opening turn, so the session comes up already working instead
+  of sitting idle until someone types into it from Telegram or from a terminal in the pod — which is
+  the only other way it gets one, since the drive tools below refuse an interactive session. It is
+  one-shot: consumed at launch and never sent again, so a session that later restarts resumes the
+  conversation it began but is not given the instruction a second time. `start_headless_session`
+  takes no such argument — a headless client creates the session and then sends it a message.
+- **Otherwise the start tools take only `env`, `project` and `cwd`.** Unlike
   [`kc session create-headless`](../reference/cli/kc-session-create-headless.md), there is no
   `resume`, no agent or model selector, no environment-variable pass-through and no way to hand
   Claude flags of its own here. A session that needs any of those has to be created from inside the

@@ -14,8 +14,9 @@ The family is **layered**:
 
 The two start verbs are deliberately **two verbs, not one with an `interactive` flag**: they produce
 sessions with different capabilities, so a boolean would hide the branch that actually matters. The
-suite pins this by asserting the start tools' argument schema is exactly `{env, project, cwd}`
-(`tests/test_session_tools.py:189-196`).
+suite pins both that split and the seed's asymmetry by asserting the two schemas by equality —
+`{env, project, cwd, initial_prompt}` interactive, `{env, project, cwd}` headless
+(`tests/test_session_tools.py:210-229`).
 
 ## The handle is the name, never a UUID
 
@@ -52,8 +53,8 @@ several. Omitting it is honest; a fabricated null would not be.
 
 ## `project` or `cwd`, collapsed to one `cwd`
 
-The ① start bodies accept only `cwd`, so the start verbs collapse their two optional arguments
-(`_resolve_cwd`):
+The ① start bodies name a launch directory with `cwd` alone, so the start verbs collapse their two
+optional arguments (`_resolve_cwd`):
 
 | Given | Sent to ① |
 | --- | --- |
@@ -65,6 +66,18 @@ The ① start bodies accept only `cwd`, so the start verbs collapse their two op
 A `project` matching nothing is refused as unknown, with a pointer to `list_projects`. A `project`
 matching **more than one** component is refused as ambiguous with a request for an explicit `cwd` —
 this is not a corner case, since a multi-repo environment normally has one `root` per repo.
+
+## The interactive start seeds the first turn
+
+`start_session` takes `initial_prompt?` and sends it as the ① body's `initialPrompt`; the worker
+hands it to the launched Claude as that session's opening user turn
+([the create's first instruction](../../worker/docs/sessions/first-instruction.md)). It is the only
+work this adapter can give an interactive session at all — the drive tools below refuse one, and
+surface ① carries no send route for that kind — so an unseeded start leaves a session idle until
+someone types into it from Telegram or a terminal in the pod.
+
+`start_headless_session` deliberately takes none: a headless client creates and then sends, so a seed
+there would be a second way to do what `send_session_message` already does.
 
 ## The drive tools check the kind first
 

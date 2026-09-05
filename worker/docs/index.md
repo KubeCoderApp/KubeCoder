@@ -129,6 +129,9 @@ the root [`docs/`](../../docs/index.md).
   SIGTERM flip and the shutdown mark that makes it the pod's last registry mutation, the boot
   restore's pre-relaunch write of crash-path rows, the reaper's in-lock re-check, and its second
   caller, the launch-survival watch.
+- [sessions/first-instruction.md](sessions/first-instruction.md) — the create's optional first user
+  turn: the positional-prompt argv it rides, why it is one-shot and cannot be replayed by a resume or
+  a boot restore, and which create paths carry none (D257).
 - [sessions/restore-nudge.md](sessions/restore-nudge.md) — the two prompts a resumed session can
   come back with: Claude's private status file as the was-working evidence, the `{busy, shell}`
   allowlist, the capture points and the crash-path persist that precedes the first relaunch, the

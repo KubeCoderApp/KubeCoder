@@ -19,7 +19,7 @@ controller.
 - [runtime/handler-topology.md](runtime/handler-topology.md) — the registration order and why it is
   load-bearing: the group `-1` auth gate, the single merged create+rename `ConversationHandler`, the
   callback dispatcher's five verb shapes, the ack / refuse / last-resort-error trio, and where each
-  entry point — including the `/clients` screen's single one — sends the operator.
+  entry point — the bar, the Home hub and the typed commands alike — sends the operator.
 - [runtime/callback-data.md](runtime/callback-data.md) — the three `callback_data` addressing forms
   under Telegram's 64-byte cap (D146): the target's own id inline (an env, or an enrollment request
   whose width the wire contract settles), the message-scoped `envtok` stash for env sub-items with the
@@ -60,8 +60,8 @@ controller.
 How messages and buttons read to the operator.
 
 - [ux/navigation.md](ux/navigation.md) — the click-first model (D040), the entry surface — persistent
-  reply-keyboard action bar plus guidance-only intro, and **no** native slash-command menu (D093) —
-  and the `« Back` word standard with its per-view routing table (D094).
+  reply-keyboard action bar, the Home hub its third slot opens, guidance-only intro, and **no** native
+  slash-command menu (D093) — and the `« Back` word standard with its per-view routing table (D094).
 - [ux/typed-input.md](ux/typed-input.md) — the two typed flows (D173): the bar-carrying placeholder
   sent before the controller call, and the consume-vs-keep-navigation rule for the message it
   supersedes, including why the tracking must move first.

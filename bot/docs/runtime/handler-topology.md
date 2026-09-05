@@ -13,7 +13,7 @@ lowest-first and, within a group, tries handlers in registration order.
    never pass.
 2. **The merged create + rename `ConversationHandler`** (below).
 3. **The commands** `/start`, `/help` (both → `show_intro`), `/ls`, `/capacity`, `/clients`.
-4. **The idle action-bar hub taps** — `MessageHandler(Regex("^(Envs|Capacity)$"))` → `action_hub`,
+4. **The idle action-bar hub taps** — `MessageHandler(Regex("^(Envs|Home)$"))` → `action_hub`,
    registered *before* the idle-text catch-all so a label routes to its hub action instead of
    re-dumping the intro. `Create` from idle is claimed by the conversation's entry point instead.
 5. **The catch-all `CallbackQueryHandler(on_callback)`** — every per-env button and the remaining
@@ -40,11 +40,11 @@ constraint between two handlers.
 The entry points are the `/create` command, the `m:create` tap, the `Create` action-bar label, and
 the `ren:` Rename tap. The fallbacks are shared by both states: `/start` and `/help` (and the
 `m:help` « Back) run `workflow_cancel`, which drops **both** workflow stashes and re-shows the intro;
-`Regex("^(Envs|Capacity)$")` runs `action_hub_abandon`, which drops both stashes, runs the hub action
+`Regex("^(Envs|Home)$")` runs `action_hub_abandon`, which drops both stashes, runs the hub action
 and ends the conversation — no "are you sure".
 
 Both typed-text handlers exclude the three action-bar labels from their filter
-(`TEXT & ~COMMAND & ~Regex("^(Create|Envs|Capacity)$")`), so a tap is never swallowed as a repo query
+(`TEXT & ~COMMAND & ~Regex("^(Create|Envs|Home)$")`), so a tap is never swallowed as a repo query
 or captured as a display name. `per_message=False` is correct for a conversation mixing message and
 callback handlers; PTB's warning about it is suppressed inside a `warnings.catch_warnings()` block at
 registration.
@@ -103,13 +103,14 @@ Five shapes recur in that ladder and are worth naming, because a new verb should
 
 ## Where each entry point sends the operator
 
-`/ls`, the `Envs` label and `m:ls` all reach `_show_env_list`; `/capacity`, `Capacity` and `m:cap`
-all reach `_show_capacity`. The action bar is not a second implementation of the commands — it routes
-into the same two functions, which is why the two surfaces can never drift apart.
+`/ls`, the `Envs` label and `m:ls` all reach `_show_env_list`; `/capacity` and the hub's `m:cap` both
+reach `_show_capacity`; `/clients` and the hub's `Clients` button both reach `_show_clients`. Neither
+the action bar nor the hub is a second implementation of the commands — every route lands in the same
+function, which is why the surfaces can never drift apart. The `cl` verb serves the hub's tap, the
+clients screen's Refresh and every « Back into it alike.
 
 `_show_capacity` additionally lists environments, because a `CapacityEnvironment` carries no name and
 the view needs an `env_id → label` map.
 
-`/clients` is the exception with only one way in: it has no action-bar label — the bar is the three
-everyday actions and credential administration is not one — and no menu tap either. The `cl` verb
-re-enters the same `_show_clients` for the screen's Refresh and for every « Back into it.
+`_show_home` is the one hub action that cannot refuse: it renders a fixed screen and calls no
+controller, so `action_hub`'s `except ControllerError` covers the `Envs` half alone.
