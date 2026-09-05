@@ -4,10 +4,11 @@
 #
 # Why the four Python subprojects are NOT separate components: they are members of
 # one uv workspace under one pytest config, whose `testpaths` already covers every
-# member plus the tools/ suites. Splitting them into components would make a full
-# `kc project test` run the same suite five times over — so `root` owns the whole
-# Python gate, exactly as tools/run_tests.py does today. To run one app's tests
-# alone, use the command its own CLAUDE.md documents (`uv run pytest controller`).
+# member plus the tools/ contracts-codegen suite. Splitting them into components
+# would make a full `kc project test` run the same suite five times over — so
+# `root` owns the whole Python gate, exactly as tools/run_tests.py does today. To
+# run one app's tests alone, use the command its own CLAUDE.md documents
+# (`uv run pytest controller`).
 #
 # Toolchain commands carry their `cexec` prefix here and only here. The scripts
 # these verbs call (the two package-extension.sh scripts) stay cexec-free, because

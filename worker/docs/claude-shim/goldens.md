@@ -55,12 +55,12 @@ the scrub maps survived the scrub, and it rewrites `provenance.json` on every ru
 ## When a re-capture is owed
 
 Nothing in this repo pins the binary the captures came from: an environment's `claude` arrives in the
-local-home image and follows upstream's release cadence rather than anything KubeCoder declares, so
-the goldens go stale silently. What ties an upstream bump to re-capturing them is a **standing chore
-on the issue tracker**, deliberately not a gate: the capture needs a dev container and a logged-in
-credential, which no gate step has, and upstream releases often enough that a check on it would sit
-red. Re-capturing is cheap — re-run `capture.sh`, read the diff, commit what the binary now emits —
-and `provenance.json`'s `claudeVersion` says which binary the captures in the tree answer for.
+local-home image, so the goldens go stale silently whenever the binary that image carries moves.
+What ties an upstream bump to re-capturing them is a **standing chore on the issue tracker**,
+deliberately not a gate: the capture needs a logged-in credential as well as the dev container
+above, and upstream moves often enough that a check on it would sit red. Re-capturing is cheap —
+re-run `capture.sh`, read the diff, commit what the binary now emits — and `provenance.json`'s
+`claudeVersion` says which binary the captures in the tree answer for.
 
 ## The scrub
 

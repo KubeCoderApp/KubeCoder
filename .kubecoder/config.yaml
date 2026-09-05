@@ -44,7 +44,8 @@ services: []
 
 tools:
   # The uv workspace — controller, bot, mcp-server, packages/kubecoder-contracts,
-  # the tools/ suites and the manual's MkDocs group. The dev container has no uv.
+  # the tools/ contracts-codegen suite and the manual's MkDocs group. The dev
+  # container has no uv.
   - use: python
   # The worker: a standalone Go module outside the uv workspace.
   - use: go
