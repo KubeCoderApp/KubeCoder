@@ -618,7 +618,15 @@ def test_top_level_screens_back_out_to_the_hub(controller) -> None:  # 211 V01/V
             await d.message(opener)
             assert cb(render.CB_MENU, "home") in d.rec.last_callback_data(), opener
             await d.tap(cb(render.CB_MENU, "home"), message_id=SENT_MESSAGE_ID)
-            assert "Home" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"], opener
+            landed = _edits_on(d, SENT_MESSAGE_ID)[-1]
+            # the hub itself, not the intro `m:` falls through to: the intro's text names Home
+            # too, so only the four inline routes tell the two screens apart.
+            assert _callback_data(landed) == [
+                cb(render.CB_MENU, "create"),
+                cb(render.CB_MENU, "ls"),
+                cb(render.CB_MENU, "cap"),
+                cb(render.CB_CLIENTS),
+            ], opener
 
     drive(controller, body)
 
