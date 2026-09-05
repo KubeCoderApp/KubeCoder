@@ -12,7 +12,7 @@ composer declares it as a Kubernetes **ImageVolume** whose `reference` is `image
 there at runtime: there is **no worker-staging init container**.
 
 **The image root *is* the binaries directory**, so mounting the image is mounting `bin`. It carries
-six entries and nothing else:
+five entries and nothing else, every one of them the Go binary or a link to it:
 
 - **`worker`** — the single static Go binary. The dev container's `args` invoke it by absolute path
   with no subcommand; the binary dispatches on `basename(argv[0])`, so the invocation name *is* the
@@ -24,11 +24,6 @@ six entries and nothing else:
 - **`kanikod`** — the same trick for the build daemon the image-builder sidecar runs as its command
   ([sidecars.md](sidecars.md)).
 - **`kc`** — the same relative symlink trick for the in-pod user CLI.
-- **`track_build.py`** — the Jenkins build-tracking tool, the one entry that is not the Go binary or
-  a link to it. It is copied in at build time from `tools/ai_workflow/` (the Dockerfile's context is
-  the workspace root), so there is exactly one copy in git and nothing is vendored. The image ships
-  no interpreter and is never executed, so its `#!/usr/bin/env python3` shebang resolves against
-  whatever container runs it — a sidecar without `python3` gets the file and cannot run it.
 
 Plus one subdirectory, `imagebuilder/`, holding the single symlink **`kaniko`** — the image builder's
 client. It is the one dispatch name that cannot sit at the image root, because this image is itself

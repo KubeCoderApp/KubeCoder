@@ -49,13 +49,11 @@ and `uv run --no-sync pytest`.
   though, and uv pins a single version per package across the whole tree — groups included — so a
   docs-only dependency's ceiling can move a version every app image gets. Separation, not isolation:
   a group that will not co-resolve with the apps is a lock conflict, not a private environment.
-- **`tools/`** — repo-root tooling (the contracts codegen, the `track_build.py` CI-wait tool). Not
+- **`tools/`** — repo-root tooling: the contracts codegen and the root `run_tests.py` sweep. Not
   a member either, but `pythonpath = ["."]` puts the workspace root on `sys.path`
-  and `testpaths` names the `tools/` suites, so one `uv run pytest` covers them alongside
-  `packages`, `controller`, `bot` and `mcp-server`. One path here is load-bearing outside Python:
-  `worker/Dockerfile` copies `tools/ai_workflow/track_build.py` into the worker image out of the
-  workspace-root build context, so moving that file breaks the image build
-  ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)).
+  and `testpaths` names the codegen's suite, so one `uv run pytest` covers it alongside
+  `packages`, `controller`, `bot` and `mcp-server`. No image build names a path inside it — the app
+  images take the workspace root whole — so a file moved here breaks an import and nothing else.
 - **`assets/`** — the repo's one committed copy of the logo, `kubecoder.png`. Nothing imports it and
   it is on no package path, yet two builds elsewhere in the tree reach it, each through a committed
   relative symlink rather than a second copy: `manual/docs/assets/kubecoder.png`, which MkDocs copies
@@ -65,8 +63,8 @@ and `uv run --no-sync pytest`.
   escaping its own root, so `mcp-server/pyproject.toml` excludes that path from the sdist and
   force-includes `../assets/kubecoder.png` at the same place. The adapter reads it through
   `importlib.resources`, never a path relative to the repo root, so the editable workspace install
-  the suite runs against and the wheel-installed image resolve it identically. As with
-  `track_build.py` above, moving this file breaks a build rather than an import.
+  the suite runs against and the wheel-installed image resolve it identically. This is the one path
+  outside `tools/` where moving a file breaks a build rather than an import.
 
 ## Shared config is set once, at the root
 

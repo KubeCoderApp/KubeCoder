@@ -159,14 +159,17 @@ What stays faked is what sits *above* those binaries, or outside the pod:
 
 ## Goldens
 
-Three golden families, all refreshed with `-update` and **never** hand-edited:
+Three golden families:
 
-- the rendered `CLAUDE.md` ([setup/claude-md-template.md](setup/claude-md-template.md));
-- both generated Claude Code hook scripts — the SessionStart reporter and the turn-boundary
-  signaller;
-- the generated `kc` CLI reference, where the golden is the *manual* itself and the `-update` command
+- the rendered `CLAUDE.md` ([setup/claude-md-template.md](setup/claude-md-template.md)), refreshed
+  with `go test ./internal/claudemd -update` and **never** hand-edited;
+- the generated `kc` CLI reference, where the golden is the *manual* itself and its `-update` command
   **is** the generator the CI drift gate runs
-  ([binary-modes.md](binary-modes.md#the-generated-cli-reference)).
+  ([binary-modes.md](binary-modes.md#the-generated-cli-reference));
+- both generated Claude Code hook scripts — the SessionStart reporter and the turn-boundary
+  signaller. This family has **no** `-update`: `internal/setup` compares each script against its
+  golden byte-for-byte and offers no way to rewrite one, so a deliberate change to a script is
+  applied to its golden by hand in the same edit.
 
 The contracts fixtures under `internal/contracts/testdata` are goldens in effect, produced by the
 Python emitter and checked by a byte-equal round-trip.

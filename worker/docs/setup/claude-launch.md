@@ -57,7 +57,7 @@ fsync + rename, at 0644) and is deliberately **not** lock-gated: Claude Code hol
 
 The hook script (`hookScript`, reproduced byte-for-byte) **POSTs a started-session report** — the
 session name (`$KUBECODER_SESSION_NAME`, the name the worker injects at launch), the session id, cwd,
-source, and resumedFrom — to the worker's **localhost report endpoint** on every startup/resume. There
+source and a timestamp — to the worker's **localhost report endpoint** on every startup/resume. There
 are no marker files: the worker is the **sole writer** of the registry, and it folds the report's
 authoritative id + cwd + last-activity into the registry regardless of report arrival order (see
 [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md) and

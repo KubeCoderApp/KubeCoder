@@ -24,7 +24,7 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | `microk8s helm` where the binary exists, plain `helm` otherwise | Optional — homelab-bound | `/work/HelmCharts/tools/deploy/deploy_cli/helmops.py:28` |
 | GitHub — the push to `main` is the only build trigger | Required by the Jenkins path | [deploy-operations.md](deploy-operations.md) |
 | The devlock — a cooperative `flock` lease serialising the sessions that roll `kubecoder@dev` (D179) | Required by the run loop | `../KubeCoderSpecs/scripts/devlock.sh`, `.aiworkflowrc:16-17` |
-| `track_build.py` + `$JENKINS_TOKEN` — waits for a pushed build and the pipeline it triggers | Optional | `tools/ai_workflow/track_build.py`, shipped by `worker/Dockerfile:70` |
+| `track_build.py` + `$JENKINS_TOKEN` — waits for a pushed build and the pipeline it triggers | Optional | `/work/DockerImages/kube-coder-dev-local-home/track_build.py`, which reaches `PATH` through that image |
 | The architecture validator (`architecture.webathome.org`) — validates the hand-authored model and archives it; builds and deploys nothing | Optional — homelab-bound | `Jenkinsfile.architecture:26`, `scripts/arch-validate.py` |
 
 ## Pinned toolchains

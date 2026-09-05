@@ -215,8 +215,8 @@ the root [`docs/`](../../docs/index.md).
   protecting, the map-merge carve-out, the single error path, and the mode-decided logging rule.
 - [testing.md](testing.md) — which binaries the suite drives for real (tmux through the `tmuxtest`
   throwaway-server harness, the `claude` shim, git, the cexec transport and its pty) and what stays
-  faked above them, the `internaltest` factories, `httptest` for the API, the three `-update` golden
-  families and the shim's captures beside them, and what "covered" means.
+  faked above them, the `internaltest` factories, `httptest` for the API, the three golden families
+  and which of them `-update` refreshes, the shim's captures beside them, and what "covered" means.
 
 ## Maintaining this index
 

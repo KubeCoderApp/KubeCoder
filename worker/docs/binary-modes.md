@@ -117,13 +117,10 @@ is a mount of `bin`. Its whole layout:
 | `cexecd` | a **relative** symlink to `worker`, baked at build time |
 | `kanikod` | a **relative** symlink to `worker`, baked at build time |
 | `kc` | a **relative** symlink to `worker`, baked at build time |
-| `track_build.py` | the Jenkins build-tracking tool, copied from `tools/ai_workflow/` at build time |
 | `imagebuilder/kaniko` | a **relative** symlink to `../worker` — the one mode that cannot sit at the root |
 
-`track_build.py` is the one entry that is neither the binary nor a link to it. It rides here purely
-to reach the env pod's `PATH`, and it is copied straight out of the repo rather than vendored,
-because the Dockerfile's build context is the workspace root. Its `COPY` is staged **after** the
-symlink step, so editing the script rebuilds that layer alone and never the Go build.
+Every entry is the binary or a link to it: the image carries no script, no interpreter and nothing
+that is not this Go module's own output.
 
 Every symlink target is a **bare relative path** — `worker`, or `../worker` for the one entry a
 directory down — never an absolute one, so the links are mount-path-agnostic and a tree `COPY` into

@@ -362,8 +362,8 @@ func TestWaitingOnWork(t *testing.T) {
 // (D186), not the preamble, so the render no longer varies on them. Enumerating either axis would
 // only produce byte-identical golden PAIRS whose names assert a distinction the render does not make.
 // The coverage those axes carried moves to TestTrimmedReferenceMaterialAbsent (the trimmed prose
-// stays gone over an autostart-true context) and TestToolingSection (the ## Tooling pointer renders
-// in every case). The manual pointer is not an axis here either: all three goldens carry a stamped
+// stays gone over an autostart-true context) and TestToolingSection (the block's fixed command lines
+// render in every case). The manual pointer is not an axis here either: all three goldens carry a stamped
 // address, and the unstamped render — an absence a golden cannot express — is byte-checked in
 // TestManualPointerReplacesSkillPointer.
 func TestGoldenByteEqual(t *testing.T) {

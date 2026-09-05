@@ -60,10 +60,9 @@ track_build.py KubeCoder/Build-Main --hash "$(git rev-parse HEAD)"
 ```
 
 It needs `$JENKINS_TOKEN`, follows the downstream deploy pipeline the build triggers, and takes
-`--diagnose` for the failure tail on a red build. The bare name resolves because it ships in the
-worker binaries image, which mounts at the head of every env pod's `PATH`
-([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)); the single tracked copy
-stays at `tools/ai_workflow/track_build.py`.
+`--diagnose` for the failure tail on a red build. The script is **not this repo's** — it is
+maintained in the sibling image repo, `/work/DockerImages/kube-coder-dev-local-home/`, and reaches
+this environment's `PATH` through the local-home image built there.
 
 ## Path 2 — `Deploy-PRD` promotes a dev build to prd
 

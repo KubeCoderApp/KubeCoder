@@ -46,8 +46,7 @@ to the worker's localhost endpoint (see [../setup/claude-launch.md](../setup/cla
 last-activity + cwd into the registry under its own write (`FoldReport`), **regardless of report
 arrival order** (before or after the manager's own launch/restore bookkeeping). Folding the report's
 absolute cwd lets a row track a mid-session `cd` and self-heal on a registry rebuild (the cwd is folded
-verbatim, never re-joined). The report's `resumedFrom` is not folded — the registry has no such
-field.
+verbatim, never re-joined).
 
 ## Naming & the manager
 

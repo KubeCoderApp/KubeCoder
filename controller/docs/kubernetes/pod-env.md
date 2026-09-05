@@ -12,8 +12,8 @@ is a literal there. It emits, in order:
 
 - `HOME`, the projected `TZ`, and a `PATH` that leads with `/opt/kubecoder/bin` and its
   `imagebuilder` subdirectory, so everything the worker ImageVolume carries — `worker`, `cexec`,
-  `kc`, `track_build.py`, and the `kaniko` client that cannot sit at the image root — resolves by
-  bare name ([worker-delivery.md](worker-delivery.md));
+  `kc`, and the `kaniko` client that cannot sit at the image root — resolves by bare name
+  ([worker-delivery.md](worker-delivery.md));
 - `KUBECODER_ENVIRONMENT_ID`, `KUBECODER_CONTROL_PORT`, `KUBECODER_WORK_ROOT`,
   `KUBECODER_CONTROLLER_URL`, `KUBECODER_MANUAL_URL` — the operator manual's public address,
   `<externalBaseUrl>/help/`, derived rather than configured, so no deployment carries a key of its
@@ -102,7 +102,8 @@ construction**: baked into the pod spec it can never learn a rename, and no work
 sidecar to refresh it, so projecting it would put a knowingly-wrong value right beside the live
 source — the worker-maintained `/run/kubecoder/env-name` file (D113), which every parity sidecar
 mounts read-only ([mounts.md](mounts.md)). `KUBECODER_MANUAL_URL` is left out on absence-tolerant
-terms of its own: the `kc` help footer it feeds is omitted where the variable is unset, so a sidecar
+terms of its own: of its two readers only one exists in a sidecar — the per-env preamble renders in
+the dev container alone — and `kc`'s help footer is omitted where the variable is unset, so a sidecar
 that never sees it loses a pointer rather than an ability.
 
 ### How an existing env picks the block up

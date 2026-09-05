@@ -44,7 +44,6 @@ patch code or a chart template rather than set a value — the concrete list a p
 | The registry host as a template literal rather than a value | chart `controller-deployment.yaml:44`, `bot-deployment.yaml:28`, `mcp-deployment.yaml:24` |
 | The exact-match toleration key in the chart template (D215) | chart `controller-deployment.yaml:38` |
 | The homelab root certificate, shipped and mounted unconditionally (the SSH host-certificate CA row above) — a step-ca rooted anywhere else means swapping the chart's own certificate file or editing the templates, not setting a value; running no host CA at all *is* a value, `controllerConfig.sshd.stepCa` left out | chart `files/ca/homelab-root.crt`, `controller-ca-configmap.yaml`, `controller-deployment.yaml:56-57,144-146,224-226` |
-| The two-cluster `dev`/`prd` paragraph baked unconditionally into every env's Claude preamble | `worker/internal/claudemd/templates/CLAUDE.md.tmpl:26-28` |
 
 The default git author `kubecoder@homelab.local` (`worker/internal/setup/github.go:20`) is a homelab
 literal too, but it already reads `GIT_USER_EMAIL` first (`github.go:92`), so it is the shape the

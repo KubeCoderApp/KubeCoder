@@ -74,7 +74,7 @@ no second registry/tmux implementation.
   deliverability rule below).
 - `POST /local/sessions/started` — the Claude `SessionStart` hook's **started-session report** (the
   hook's loopback POST; see [../setup/claude-launch.md](../setup/claude-launch.md)). The body is a
-  worker-local, **non-contract** shape `{ name, sessionId, cwd, source, resumedFrom, lastActivityAt }`
+  worker-local, **non-contract** shape `{ name, sessionId, cwd, source, lastActivityAt }`
   (no wire change / no drift-gate impact, D082), decoded **forgivingly** — an empty/absent/malformed
   body folds nothing/zero, never a 4xx (the localhost surface is the trusted in-pod client). The daemon
   folds the report into the registry under the manager mutex (arrival-order-independent); the response

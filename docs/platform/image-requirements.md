@@ -38,7 +38,7 @@ The one image the agent itself runs in. Each requirement is unconditional unless
 narrowing is not available.
 
 The two ship images an env pod mounts are **KubeCoder's own**, not operator configuration: the
-worker image is `scratch` plus a static Go binary (`worker/Dockerfile:73`), and the vsix image holds
+worker image is `scratch` plus a static Go binary (`worker/Dockerfile:64`), and the vsix image holds
 `extension.vsix` alone. This repo builds a third that no environment mounts by default — a `scratch`
 image whose root satisfies the `images.localHome` row above with a stand-in `claude`, built for CI
 environments rather than for an operator's
