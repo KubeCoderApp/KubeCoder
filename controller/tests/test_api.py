@@ -22,6 +22,9 @@ from kubecoder_contracts import (
     ProjectListResponse,
     ProjectView,
     RepoItem,
+    SessionOpResult,
+    SessionStartRequest,
+    SessionState,
     TunnelState,
     TunnelStatus,
 )
@@ -1173,6 +1176,35 @@ def test_start_session_body_is_optional(
 
     cwds = client.get("/environments/pvginkel-da-abc/sessions/cwds", headers=AUTH)
     assert cwds.status_code == 409 and cwds.json()["type"] == "conflict"
+
+
+def test_start_session_route_hands_the_service_the_parsed_body(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The route forwards the parsed SessionStartRequest itself and never rebuilds it per field,
+    # so a first instruction reaches the service with or without a cwd beside it.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    seen: list[SessionStartRequest | None] = []
+
+    async def _start(_env_id: str, request: SessionStartRequest | None = None) -> SessionOpResult:
+        seen.append(request)
+        return SessionOpResult(name="claude-2", state=SessionState.running, session_id="8c1f")
+
+    context.session_service.start = _start
+    url = "/environments/pvginkel-da-abc/sessions"
+
+    for body in ({"initialPrompt": "Run the tests."}, {"cwd": "DA/docs", "initialPrompt": "Go."}):
+        assert client.post(url, headers=AUTH, json=body).status_code == 200
+    assert client.post(url, headers=AUTH).status_code == 200
+
+    assert seen == [
+        SessionStartRequest(initial_prompt="Run the tests."),
+        SessionStartRequest(cwd="DA/docs", initial_prompt="Go."),
+        None,
+    ]
 
 
 def test_session_routes_require_auth(
