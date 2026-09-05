@@ -968,10 +968,16 @@ directory is rebuilt with the pod and holds exactly the projected set.
 
 **`description` is copied into the environment verbatim**, as the entry for `~/.kube/<file>` in the
 guidance file the agent reads, so write it as a sentence with its own full stop and let it say only
-what *this* file grants. The mechanics around it — that `config` is what `kubectl` reads with no
-`--kubeconfig`, that no other file is merged into `KUBECONFIG`, that the files are mounted
-identically in every tool container — KubeCoder writes for you; repeating them here only duplicates
-them in every environment.
+what *this* file grants. The mechanics around it — which of the files a command with no
+`--kubeconfig` reads and that no other is merged into `KUBECONFIG`, that they are mounted identically
+in every tool container — KubeCoder writes for you, from the entries you declared; repeating them
+here only duplicates them in every environment.
+
+**The advised setup is to declare an entry whose `file` is `config`.** `~/.kube/config` is what a
+command with no `--kubeconfig` flag reads, so with one declared every such command lands on it, in
+the dev container and in every tool container alike; make it the least-privileged kubeconfig you
+project. Nothing requires it — declare no `config` and the guidance file tells the agent that none
+of the files it has is the default and each must be named with `--kubeconfig` on every call.
 
 **Every `catalogKey` listed here is required of the secret catalog**, whether or not any environment
 is currently granted the file — see [what this file defines](#what-this-file-defines-and-what-selects-it).
