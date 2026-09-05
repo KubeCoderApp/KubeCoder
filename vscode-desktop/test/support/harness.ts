@@ -384,7 +384,9 @@ function listen(handler: RequestListener): Promise<{ server: Server; port: numbe
 // state it publishes lands a tick or two later; nothing here can await a promise the extension
 // did not hand back.
 export function waitFor(predicate: () => boolean, description: string): Promise<void> {
-  const deadline = Date.now() + 2000;
+  // A resource-constrained CI agent can stretch a tick well past what a dev machine needs, so the
+  // deadline is generous; nothing here waits anywhere near this long once the predicate is true.
+  const deadline = Date.now() + 10000;
   return new Promise((resolve, reject) => {
     function poll(): void {
       if (predicate()) {
