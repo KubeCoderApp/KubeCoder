@@ -93,7 +93,7 @@ func TestSpawnSessionFallsBackToWorkRoot(t *testing.T) {
 	run := &captureRunner{}
 	l := NewLauncher(cfg, run)
 	l.tmuxAlive = func(string) bool { return false }
-	if err := l.SpawnSession("claude", missing); err != nil {
+	if err := l.SpawnSession("claude", missing, ""); err != nil {
 		t.Fatalf("SpawnSession: %v", err)
 	}
 	if len(run.calls) != 1 {

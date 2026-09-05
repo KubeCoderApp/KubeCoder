@@ -591,7 +591,7 @@ func innerCommand(args []string) string {
 func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{}) // cwd proj, work_root /work
 
-	fresh := BuildClaudeCommand("claude", "", cfg.LaunchCwd(), session.NudgeNone)
+	fresh := BuildClaudeCommand("claude", "", cfg.LaunchCwd(), session.NudgeNone, "")
 	if got := fresh[:5]; got[0] != "tmux" || got[1] != "new-session" || got[2] != "-d" || got[3] != "-s" || got[4] != "claude" {
 		t.Errorf("fresh prefix = %v", got)
 	}
@@ -606,7 +606,7 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 		t.Errorf("fresh inner should not resume: %q", innerFresh)
 	}
 
-	resume := BuildClaudeCommand("claude-2", "8c1f-abc", cfg.LaunchCwd(), session.NudgeNone)
+	resume := BuildClaudeCommand("claude-2", "8c1f-abc", cfg.LaunchCwd(), session.NudgeNone, "")
 	if resume[4] != "claude-2" {
 		t.Errorf("resume tmux name = %q, want claude-2", resume[4])
 	}
@@ -618,7 +618,7 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 
 // TS-04-01 (WK-04): BuildClaudeCommand cd's to the given cwd VERBATIM (no WorkRoot join).
 func TestBuildClaudeCommandCdsToCwdVerbatim(t *testing.T) {
-	cmd := BuildClaudeCommand("claude", "", "/work/DesignAssistant", session.NudgeNone)
+	cmd := BuildClaudeCommand("claude", "", "/work/DesignAssistant", session.NudgeNone, "")
 	inner := innerCommand(cmd)
 	if !strings.Contains(inner, "cd /work/DesignAssistant") {
 		t.Errorf("inner = %q, want cd /work/DesignAssistant verbatim", inner)
@@ -627,7 +627,7 @@ func TestBuildClaudeCommandCdsToCwdVerbatim(t *testing.T) {
 
 // TS-04-02 (RE-06): a non-/work cwd cd's verbatim — never /work/home/me.
 func TestBuildClaudeCommandCdsToNonWorkCwd(t *testing.T) {
-	cmd := BuildClaudeCommand("claude", "", "/home/me", session.NudgeNone)
+	cmd := BuildClaudeCommand("claude", "", "/home/me", session.NudgeNone, "")
 	inner := innerCommand(cmd)
 	if !strings.Contains(inner, "cd /home/me") {
 		t.Errorf("inner = %q, want cd /home/me verbatim", inner)
@@ -647,7 +647,7 @@ func TestBuildClaudeCommandCdsToNonWorkCwd(t *testing.T) {
 func TestBuildClaudeCommandExportsSessionName(t *testing.T) { // WK-02
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 
-	cmd := BuildClaudeCommand("claude-2", "", cfg.LaunchCwd(), session.NudgeNone)
+	cmd := BuildClaudeCommand("claude-2", "", cfg.LaunchCwd(), session.NudgeNone, "")
 	inner := innerCommand(cmd)
 	want := "export " + session.EnvVarSessionName + "=" + shellQuote("claude-2")
 	if !strings.Contains(inner, want) {
@@ -859,7 +859,7 @@ func TestSpawnSessionLaunchesFreshWithoutPolling(t *testing.T) {
 		return true
 	}
 
-	if err := l.SpawnSession("claude-2", cfg.LaunchCwd()); err != nil {
+	if err := l.SpawnSession("claude-2", cfg.LaunchCwd(), ""); err != nil {
 		t.Fatalf("SpawnSession: %v", err)
 	}
 	if len(run.calls) != 1 {
@@ -882,7 +882,7 @@ func TestSpawnSessionPropagatesSpawnFailure(t *testing.T) {
 	l := NewLauncher(cfg, run)
 	l.tmuxAlive = func(string) bool { return false }
 
-	if err := l.SpawnSession("claude", cfg.LaunchCwd()); err == nil {
+	if err := l.SpawnSession("claude", cfg.LaunchCwd(), ""); err == nil {
 		t.Fatalf("SpawnSession must return the tmux spawn error")
 	}
 	if run.calls != 1 {
@@ -897,7 +897,7 @@ func TestSpawnSessionSkipsWhenAlreadyRunning(t *testing.T) {
 	l := NewLauncher(cfg, run)
 	l.tmuxAlive = func(string) bool { return true }
 
-	if err := l.SpawnSession("claude", cfg.LaunchCwd()); err != nil {
+	if err := l.SpawnSession("claude", cfg.LaunchCwd(), ""); err != nil {
 		t.Fatalf("SpawnSession: %v", err)
 	}
 	if len(run.calls) != 0 {
@@ -915,7 +915,7 @@ func TestSpawnSessionSeedsChosenCwdTrust(t *testing.T) {
 	l := NewLauncher(cfg, run)
 	l.tmuxAlive = func(string) bool { return false }
 
-	if err := l.SpawnSession("claude", chosen); err != nil {
+	if err := l.SpawnSession("claude", chosen, ""); err != nil {
 		t.Fatalf("SpawnSession: %v", err)
 	}
 	projects := readJSON(t, filepath.Join(home, ".claude.json"))["projects"].(map[string]any)

@@ -678,3 +678,36 @@ func TestLocalSessionsCwds_NotOnSurface3Mux_Is404(t *testing.T) {
 		t.Errorf("status = %d, want 404 (localhost route not on the surface-③ mux)", rec.Code)
 	}
 }
+
+// The surface-③ create forwards the body's first instruction to the manager seam verbatim — the
+// session comes up already carrying it (V08).
+func TestPostSessions_WithInitialPrompt_ForwardsToStart(t *testing.T) {
+	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning}}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := doBodyToken(t, h, "POST", "/sessions", authToken, `{"cwd":"/work/Repo","initialPrompt":"Run slice 211"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if len(fake.StartPrompts) != 1 || fake.StartPrompts[0] != "Run slice 211" {
+		t.Errorf("Start prompts = %v, want [Run slice 211]", fake.StartPrompts)
+	}
+	if len(fake.StartCwds) != 1 || fake.StartCwds[0] != "/work/Repo" {
+		t.Errorf("Start cwds = %v, want [/work/Repo] (an instruction changes no cwd semantics)", fake.StartCwds)
+	}
+}
+
+// Every body that names no instruction — absent, explicitly null, or unparseable — starts with none,
+// on the same forgiving terms cwd has (no 4xx).
+func TestPostSessions_WithoutInitialPrompt_StartsUnseeded(t *testing.T) {
+	for _, body := range []string{`{"cwd":"/work/Repo"}`, `{"initialPrompt":null}`, `not json at all`, ``} {
+		fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning}}
+		h := server.New(readyRuntimeWith(defaultOpts(), fake))
+		rec := doBodyToken(t, h, "POST", "/sessions", authToken, body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("body %q status = %d, want 200 (no 4xx)", body, rec.Code)
+		}
+		if len(fake.StartPrompts) != 1 || fake.StartPrompts[0] != "" {
+			t.Errorf("body %q Start prompts = %v, want [\"\"]", body, fake.StartPrompts)
+		}
+	}
+}

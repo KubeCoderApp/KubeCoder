@@ -276,11 +276,20 @@ surface ①.
 ([D104](../../../KubeCoderSpecs/decisions.md#d104)) — a **`/work`-relative or absolute** path the worker resolves through
 its single rule (D091) and records as the session's cwd (D081); absent ⇒ the env's configured cwd.
 The body carries no name — every create allocates the lowest free `claude`, `claude-2`, … over the
-live cross-kind union. `cwd` **only**: `suppressEmit` is the worker-LOCAL localhost create field,
-never on this surface-③ contract.
+live cross-kind union.
+
+`initialPrompt` is the session's **first user turn**: the worker hands it to the launched `claude` at
+spawn, so a created session comes up already working on it. It is **one-shot at launch** — nothing
+records it on the session, so a resume, a boot restore or any other later relaunch of that session
+carries none — and it is **not** a channel to a running session. Absent (or empty) ⇒ the session comes
+up with no first turn. It changes no `cwd` semantics: the launch directory resolves exactly as it does
+without one.
+
+`cwd` and `initialPrompt` **only**: `suppressEmit` is the worker-LOCAL localhost create field, never
+on this surface-③ contract.
 ```jsonc
-// request body (optional) — absent ⇒ launch in the env's configured cwd
-{ "cwd": "DesignAssistant/docs" }
+// request body (optional) — absent ⇒ launch in the env's configured cwd with no first turn
+{ "cwd": "DesignAssistant/docs", "initialPrompt": "Run the slice's test phase." }
 ```
 `200` → a **session op result**. The create is **optimistic** (D157): the worker persists the row,
 emits the open-session signal and answers as soon as tmux has spawned Claude — *before* the

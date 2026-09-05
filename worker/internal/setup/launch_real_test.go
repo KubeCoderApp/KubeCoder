@@ -290,7 +290,7 @@ func TestSpawnSessionLaunchChainAgainstRealTmux(t *testing.T) {
 
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
 	l := NewLauncher(cfg, wexec.OSRunner{})
-	if err := l.SpawnSession("claude-2", cwd); err != nil {
+	if err := l.SpawnSession("claude-2", cwd, ""); err != nil {
 		t.Fatalf("SpawnSession: %v", err)
 	}
 
@@ -359,7 +359,7 @@ func TestLaunchTmuxResumeArgvReachesTheRealClaude(t *testing.T) {
 
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
 	l := NewLauncher(cfg, wexec.OSRunner{})
-	if err := l.launchTmux("claude-2", "8c1f-abc", cwd, session.NudgeNone); err != nil {
+	if err := l.launchTmux("claude-2", "8c1f-abc", cwd, session.NudgeNone, ""); err != nil {
 		t.Fatalf("launchTmux: %v", err)
 	}
 

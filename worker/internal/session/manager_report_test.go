@@ -16,7 +16,7 @@ func TestReportStartedFoldsIntoExistingEntry(t *testing.T) {
 	m, _, _ := newManager(t, l)
 
 	// Launch records the entry with NO report yet (defined empty id, seeded cwd).
-	out, err := m.Start("/work/proj", "", "", false)
+	out, err := m.Start("/work/proj", "", "", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestReportStartedDuringLockedLaunchConvergesVia1b(t *testing.T) {
 	// NB: reportOnLaunch is deliberately NOT set for claude, so the only path to "during-id" in the
 	// registry is the post-lock PATH 1b — proving 2c saw an empty holder under the lock.
 
-	out, err := m.Start("/work/start", "", "", false)
+	out, err := m.Start("/work/start", "", "", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

@@ -47,7 +47,9 @@ type launcher interface {
 	// as tmux has spawned it: everything LaunchSession does before the survival poll, none of the
 	// waiting. An error means the tmux SPAWN itself failed. It is the create path's optimistic half —
 	// the manager persists + emits on its success and hands survival to a background watch.
-	SpawnSession(name, cwd string) error
+	// A non-empty initialPrompt is the created session's first user turn, handed to the launched
+	// process at spawn; nothing records it, so no later relaunch of that session can carry it.
+	SpawnSession(name, cwd, initialPrompt string) error
 	// AwaitSurvival blocks the launch-settle window and reports whether the named session is still
 	// alive at the end of it (bailing the moment it dies) — SpawnSession's survival half, driven by
 	// the manager's background watch, never by a request path.
@@ -300,8 +302,12 @@ func (m *Manager) resolveCwd(requested string) string {
 // under the manager lock; Forward is non-blocking so it cannot stall the lock. The row is persisted
 // BEFORE the SessionStart hook has reported, so the result's sessionId is typically empty; it
 // converges when ReportStarted folds the real id into the existing row (PATH 1b).
-func (m *Manager) Start(cwd, windowId, launchId string, suppressEmit bool) (runtime.StartOutcome, error) {
-	out, name, err := m.startLocked(cwd, windowId, launchId, suppressEmit)
+//
+// initialPrompt is the create's optional first instruction: it reaches the launched process as its
+// first user turn and is never persisted on the row, so a resume, a boot restore or any other later
+// relaunch of the session carries none.
+func (m *Manager) Start(cwd, windowId, launchId, initialPrompt string, suppressEmit bool) (runtime.StartOutcome, error) {
+	out, name, err := m.startLocked(cwd, windowId, launchId, initialPrompt, suppressEmit)
 	if err != nil {
 		return runtime.StartOutcome{}, err
 	}
@@ -316,7 +322,7 @@ func (m *Manager) Start(cwd, windowId, launchId string, suppressEmit bool) (runt
 // allocated name alongside the outcome so Start can dispatch the survival watch for it once the lock
 // is released. Everything it does is unchanged from the blocking era EXCEPT that the persist no longer
 // waits for survival.
-func (m *Manager) startLocked(cwd, windowId, launchId string, suppressEmit bool) (runtime.StartOutcome, string, error) {
+func (m *Manager) startLocked(cwd, windowId, launchId, initialPrompt string, suppressEmit bool) (runtime.StartOutcome, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -327,7 +333,7 @@ func (m *Manager) startLocked(cwd, windowId, launchId string, suppressEmit bool)
 	// runs before m.mu.Unlock (LIFO), inside the same critical section that persisted the row.
 	name := m.authority.Allocate(contracts.SessionModeInteractive)
 	defer m.authority.Release(name)
-	result, recordedCwd, err := m.spawnAndRecord(name, m.resolveCwd(cwd))
+	result, recordedCwd, err := m.spawnAndRecord(name, m.resolveCwd(cwd), initialPrompt)
 	if err != nil {
 		return runtime.StartOutcome{}, "", err // NO emit, no row (WK-04)
 	}
@@ -467,10 +473,11 @@ func (m *Manager) Stop(name string) error {
 
 // spawnAndRecord is the create path's launch step: clear the holder, SPAWN the session fresh (no
 // survival wait — the background watch decides that), then persist + fold. A failing spawn persists
-// nothing. Caller must hold the mutex.
-func (m *Manager) spawnAndRecord(name, cwd string) (contracts.SessionOpResult, string, error) {
+// nothing. The initialPrompt is handed to the spawn and goes no further: the record step below writes
+// the row without it. Caller must hold the mutex.
+func (m *Manager) spawnAndRecord(name, cwd, initialPrompt string) (contracts.SessionOpResult, string, error) {
 	m.holder.Clear(name)
-	if err := m.launcher.SpawnSession(name, cwd); err != nil {
+	if err := m.launcher.SpawnSession(name, cwd, initialPrompt); err != nil {
 		return contracts.SessionOpResult{}, "", err
 	}
 	return m.record(name, cwd)

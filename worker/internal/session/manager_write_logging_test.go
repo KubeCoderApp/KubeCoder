@@ -132,7 +132,7 @@ func TestStartRegistryWriteFailureLoggedOnce(t *testing.T) {
 	h := captureLogs(t)
 	breakRegistryWrites(t)
 
-	if _, err := m.Start("", "", "", false); err == nil {
+	if _, err := m.Start("", "", "", "", false); err == nil {
 		t.Fatal("Start must still return the registry-write error (behaviour unchanged)")
 	}
 	assertOneWriteFailureLogged(t, h, "launch", "claude")
@@ -149,7 +149,7 @@ func TestStartRegistryWriteFailureLoggedOnce(t *testing.T) {
 func TestStopRegistryWriteFailureLoggedOnce(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	if _, err := m.Start("", "", "", false); err != nil {
+	if _, err := m.Start("", "", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	h := captureLogs(t)
@@ -186,7 +186,7 @@ func TestRestoreRegistryWriteFailureLoggedOnce(t *testing.T) {
 func TestReapDeadRegistryWriteFailureLoggedOnce(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	if _, err := m.Start("", "", "", false); err != nil {
+	if _, err := m.Start("", "", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	l.setAlive("claude", false) // the session ended in tmux -> the next tick reaps it
@@ -207,7 +207,7 @@ func TestReapDeadRegistryWriteFailureLoggedOnce(t *testing.T) {
 func TestReportStartedRegistryWriteFailureLoggedOnce(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	if _, err := m.Start("", "", "", false); err != nil {
+	if _, err := m.Start("", "", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	h := captureLogs(t)
@@ -229,7 +229,7 @@ func TestReportStartedRegistryWriteFailureLoggedOnce(t *testing.T) {
 func TestFlipRunningToWasRunningWriteFailureLoggedOnce(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	if _, err := m.Start("", "", "", false); err != nil {
+	if _, err := m.Start("", "", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	h := captureLogs(t)
@@ -247,7 +247,7 @@ func TestSuccessfulWriteLogsNoError(t *testing.T) {
 	m, _, _ := newManager(t, l)
 	h := captureLogs(t)
 
-	if _, err := m.Start("", "", "", false); err != nil {
+	if _, err := m.Start("", "", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if err := m.Stop("claude"); err != nil {

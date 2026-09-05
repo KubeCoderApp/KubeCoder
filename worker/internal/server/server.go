@@ -141,13 +141,21 @@ func New(rt *runtime.Runtime) http.Handler {
 		// no field for either: the bot has no VS Code window and no panel, and an empty window id is
 		// accepted by every subscriber — so a Telegram create keeps opening a panel in every connected
 		// window, exactly as before.
+		//
+		// A present `initialPrompt` is the session's FIRST USER TURN: the worker hands it to the
+		// launched Claude at spawn and records it nowhere, so no resume or boot restore replays it.
+		// Absent (or empty, or unparseable — the same forgiving terms as cwd) ⇒ no first turn.
 		var req contracts.SessionStartRequest
-		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves cwd ""
+		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves cwd + prompt ""
 		cwd := ""
 		if req.Cwd != nil {
 			cwd = *req.Cwd
 		}
-		outcome, err := rt.Sessions.Start(cwd, "", "", false)
+		initialPrompt := ""
+		if req.InitialPrompt != nil {
+			initialPrompt = *req.InitialPrompt
+		}
+		outcome, err := rt.Sessions.Start(cwd, "", "", initialPrompt, false)
 		if err != nil {
 			writeInternal(w, "failed to start session")
 			return

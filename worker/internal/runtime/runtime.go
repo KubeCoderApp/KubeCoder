@@ -175,7 +175,10 @@ type Sessions interface {
 	// this `kc` is the process of, empty when there is none. It returns the wire result PLUS whether
 	// that signal was deliverable (D103). A non-surviving launch returns a plain error (surface ③ /
 	// localhost map it to 500) with no emit.
-	Start(cwd, windowId, launchId string, suppressEmit bool) (StartOutcome, error)
+	// initialPrompt is the optional first instruction the created session comes up carrying — handed
+	// to the launched process as its first user turn, empty when there is none. It is one-shot: it is
+	// never persisted on the session row and no later relaunch replays it.
+	Start(cwd, windowId, launchId, initialPrompt string, suppressEmit bool) (StartOutcome, error)
 	Stop(name string) error
 	// OpenExisting requests the extension open an EXISTING session by name (signal-only — creates no
 	// session): it emits one open-session signal carrying the name, the registry's recorded cwd,

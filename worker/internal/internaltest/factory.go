@@ -200,6 +200,9 @@ type FakeSessions struct {
 	StartCwds []string
 	// StartSuppress records the suppressEmit flag each Start call received (the --attach path).
 	StartSuppress []bool
+	// StartPrompts records the initialPrompt each Start call received (the surface-③ seed; "" on the
+	// localhost create, whose body has no such field).
+	StartPrompts []string
 	// StartWindowIds records the originating VS Code window id each Start call received, so a route
 	// test asserts the decoded windowId reached the manager seam (empty = no originating window);
 	// StartLaunchIds does the same for the extension-launched panel id.
@@ -236,8 +239,9 @@ func (f *FakeSessions) Status(name string) (contracts.StatusSnapshot, error) {
 	return f.StatusView, nil
 }
 
-func (f *FakeSessions) Start(cwd, windowId, launchId string, suppressEmit bool) (runtime.StartOutcome, error) {
+func (f *FakeSessions) Start(cwd, windowId, launchId, initialPrompt string, suppressEmit bool) (runtime.StartOutcome, error) {
 	f.StartCwds = append(f.StartCwds, cwd)
+	f.StartPrompts = append(f.StartPrompts, initialPrompt)
 	f.StartSuppress = append(f.StartSuppress, suppressEmit)
 	f.StartWindowIds = append(f.StartWindowIds, windowId)
 	f.StartLaunchIds = append(f.StartLaunchIds, launchId)

@@ -51,11 +51,12 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 	// emits one open-session signal carrying that windowId and launchId (the emit lives in
 	// Manager.Start); suppressEmit=true (the --attach path without a launch id) creates WITHOUT
 	// emitting so a connected extension does not double-open. The response is the worker-local
-	// StartResponse (SessionOpResult + deliverable).
+	// StartResponse (SessionOpResult + deliverable). It seeds no first instruction: the worker-local
+	// body carries no initialPrompt field (that one is surface ③'s), so an in-pod create launches bare.
 	mux.HandleFunc("POST /local/sessions", func(w http.ResponseWriter, r *http.Request) {
 		var req localclient.StartRequest
 		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves cwd + both ids ""
-		outcome, err := rt.Sessions.Start(req.Cwd, req.WindowId, req.LaunchId, req.SuppressEmit)
+		outcome, err := rt.Sessions.Start(req.Cwd, req.WindowId, req.LaunchId, "", req.SuppressEmit)
 		if err != nil {
 			writeInternal(w, "failed to start session")
 			return

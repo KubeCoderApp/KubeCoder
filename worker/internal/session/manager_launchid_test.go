@@ -13,7 +13,7 @@ func TestEmitCarriesLaunchIdOnBothPaths(t *testing.T) {
 		sig := &fakeOpenSignaler{declared: []string{"win-a"}}
 		m.openSignaler = sig
 
-		if _, err := m.Start("/work/DesignAssistant", "win-a", "launch-1", false); err != nil {
+		if _, err := m.Start("/work/DesignAssistant", "win-a", "launch-1", "", false); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		forwards := sig.snapshot()
@@ -60,7 +60,7 @@ func TestLaunchIdDoesNotAffectDeliverability(t *testing.T) {
 		sig := &fakeOpenSignaler{declared: []string{"win-b"}}
 		m.openSignaler = sig
 
-		out, err := m.Start("", "win-a", "launch-1", false)
+		out, err := m.Start("", "win-a", "launch-1", "", false)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -75,7 +75,7 @@ func TestLaunchIdDoesNotAffectDeliverability(t *testing.T) {
 		sig := &fakeOpenSignaler{declared: []string{"win-a"}}
 		m.openSignaler = sig
 
-		out, err := m.Start("", "win-a", "launch-1", false)
+		out, err := m.Start("", "win-a", "launch-1", "", false)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -93,7 +93,7 @@ func TestSuppressEmitWinsOverLaunchId(t *testing.T) {
 	sig := &fakeOpenSignaler{declared: []string{"win-a"}}
 	m.openSignaler = sig
 
-	if _, err := m.Start("", "win-a", "launch-1", true); err != nil {
+	if _, err := m.Start("", "win-a", "launch-1", "", true); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := len(sig.snapshot()); got != 0 {

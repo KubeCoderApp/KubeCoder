@@ -106,7 +106,7 @@ func TestRestoreRereadsTheRegistryForEveryRow(t *testing.T) {
 	}
 
 	// The gap: an operator starts one session and stops another while the restore is between rows.
-	if _, err := m.Start("", "", "", false); err != nil {
+	if _, err := m.Start("", "", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if err := m.Stop("claude-2"); err != nil {

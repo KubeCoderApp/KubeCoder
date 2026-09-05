@@ -397,3 +397,16 @@ func TestLocalRouteServedNoToken(t *testing.T) {
 		t.Fatalf("/local/sessions on localhost mux without a token = %d, want 200", rec.Code)
 	}
 }
+
+// The worker-local create seeds nothing: initialPrompt is surface ③'s field alone, so the localhost
+// body has none and a key by that name is ignored like any other extra field.
+func TestLocalStartSeedsNoInitialPrompt(t *testing.T) {
+	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning}}
+	rec := doBody(t, localHandler(fake), "POST", "/local/sessions", `{"cwd":"/home/me","initialPrompt":"seed me"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if len(fake.StartPrompts) != 1 || fake.StartPrompts[0] != "" {
+		t.Errorf("Start prompts = %v, want one empty (the localhost create carries no instruction)", fake.StartPrompts)
+	}
+}

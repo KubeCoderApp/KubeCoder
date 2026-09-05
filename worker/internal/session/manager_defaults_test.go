@@ -68,7 +68,7 @@ func TestNewManagerWiresWallClockNow(t *testing.T) {
 	m := newManagerAllDefaults(t, newFakeLauncher())
 
 	before := time.Now().UTC()
-	if _, err := m.Start("", "", "", false); err != nil {
+	if _, err := m.Start("", "", "", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	after := time.Now().UTC()
@@ -92,7 +92,7 @@ func TestNewManagerWiresNoopOpenSignaler(t *testing.T) {
 		t.Fatalf("NewManager openSignaler = %T, want noopSignaler", m.openSignaler)
 	}
 
-	out, err := m.Start("", "win-1", "launch-1", false) // emits through the default
+	out, err := m.Start("", "win-1", "launch-1", "", false) // emits through the default
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestNewManagerWiresInertStatusSignal(t *testing.T) {
 		t.Fatal("NewManager left statusSignal nil; every registry write pokes through it")
 	}
 
-	if _, err := m.Start("", "", "", false); err != nil { // persists through the default poke
+	if _, err := m.Start("", "", "", "", false); err != nil { // persists through the default poke
 		t.Fatalf("Start: %v", err)
 	}
 	if got := ReadRegistry().Sessions; len(got) != 1 {

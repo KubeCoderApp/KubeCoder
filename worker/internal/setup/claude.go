@@ -389,13 +389,20 @@ func nudgeText(nudge session.Nudge) string {
 // nudge appends its wording (nudgeText) as the resumed session's positional prompt, which Claude
 // SUBMITS as a user turn (measured) rather than leaving in the composer — so the model reads it as
 // its next turn. It is honoured on a RESUME only: a fresh launch has no transcript to carry on from.
-func BuildClaudeCommand(name, sessionID, cwd string, nudge session.Nudge) []string {
+//
+// initialPrompt is the create path's mirror image: a caller-supplied first instruction, appended as
+// that SAME positional prompt so the model reads it as the session's first user turn. It is honoured
+// on a FRESH launch only — a resume's positional prompt is the nudge's — so the two can never both
+// reach one argv. Empty means no prompt, on either path.
+func BuildClaudeCommand(name, sessionID, cwd string, nudge session.Nudge, initialPrompt string) []string {
 	claude := "claude --dangerously-skip-permissions"
 	if sessionID != "" {
 		claude = fmt.Sprintf("claude --resume %s --dangerously-skip-permissions", shellQuote(sessionID))
 		if text := nudgeText(nudge); text != "" {
 			claude += " " + shellQuote(text)
 		}
+	} else if initialPrompt != "" {
+		claude += " " + shellQuote(initialPrompt)
 	}
 	inner := fmt.Sprintf("export %s=%s && cd %s && exec %s",
 		session.EnvVarSessionName, shellQuote(name), shellQuote(cwd), claude)
