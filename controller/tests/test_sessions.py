@@ -17,6 +17,7 @@ from kubecoder_contracts import (
     SessionLogResponse,
     SessionMode,
     SessionOpResult,
+    SessionStartRequest,
     SessionState,
     SessionView,
     StatusSnapshot,
@@ -66,7 +67,7 @@ class FakeWorker:
         self.unreachable = unreachable
         self.http_status = http_status
         self.calls: list[tuple[str, str, str, str | None]] = []
-        self.start_cwds: list[str | None] = []
+        self.start_requests: list[SessionStartRequest | None] = []
         self.create_requests: list[HeadlessCreateRequest | None] = []
         self.messages: list[str] = []
         self.log_args: list[tuple[int | None, int | None]] = []
@@ -92,9 +93,9 @@ class FakeWorker:
         return SessionCwdsResponse(cwds=["DA", "DA/packages", "Other"], configured_cwd="DA")
 
     async def start_session(
-        self, pod_ip: str, token: str, cwd: str | None = None
+        self, pod_ip: str, token: str, request: SessionStartRequest | None = None
     ) -> SessionOpResult:
-        self.start_cwds.append(cwd)
+        self.start_requests.append(request)
         self._do("start", pod_ip, token, None)
         return SessionOpResult(name="claude-2", state=SessionState.running, session_id="8c1f")
 
@@ -226,19 +227,27 @@ def test_list_cwds_proxies_to_worker(
     assert worker.calls == [("cwds", "10.0.0.7", TOKEN, None)]
 
 
-def test_start_forwards_chosen_cwd(
+def test_start_forwards_the_body_to_the_worker(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
+    # The controller is a proxy on this route: the chosen cwd AND the first instruction ride to the
+    # worker untouched, together or alone.
     worker = FakeWorker()
     svc = _service(config, settings, metadata_store, worker)
 
-    asyncio.run(svc.start(ENV_ID, "DA/packages"))
+    asyncio.run(svc.start(ENV_ID, SessionStartRequest(cwd="DA/packages")))
+    asyncio.run(svc.start(ENV_ID, SessionStartRequest(initial_prompt="Run the tests.")))
+    asyncio.run(svc.start(ENV_ID, SessionStartRequest(cwd="DA", initial_prompt="Run the tests.")))
 
-    assert worker.start_cwds == ["DA/packages"]
-    assert worker.calls == [("start", "10.0.0.7", TOKEN, None)]
+    assert worker.start_requests == [
+        SessionStartRequest(cwd="DA/packages"),
+        SessionStartRequest(initial_prompt="Run the tests."),
+        SessionStartRequest(cwd="DA", initial_prompt="Run the tests."),
+    ]
+    assert worker.calls == [("start", "10.0.0.7", TOKEN, None)] * 3
 
 
-def test_start_without_cwd_carries_none(
+def test_start_without_a_body_carries_none(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     worker = FakeWorker()
@@ -246,7 +255,7 @@ def test_start_without_cwd_carries_none(
 
     asyncio.run(svc.start(ENV_ID))
 
-    assert worker.start_cwds == [None]
+    assert worker.start_requests == [None]
     assert worker.calls == [("start", "10.0.0.7", TOKEN, None)]
 
 

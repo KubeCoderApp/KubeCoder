@@ -5,6 +5,9 @@ family adds **no** controller/worker surface. It is **layered** (`slice.md:127-1
 
 - **Shared lifecycle** (both kinds): ``start_session`` (interactive) / ``start_headless_session``
   (headless) — **two verbs, not a boolean** — ``list_sessions`` / ``get_session`` / ``end_session``.
+  ``start_session`` alone takes ``initial_prompt?``, the launched session's first user turn: an
+  interactive session takes no *later* message from here (the drive tools are headless-only), so
+  the seed is the one way to give one work. A headless client needs none — it creates, then sends.
 - **Headless-only drive** (error on an interactive session — CT-17): ``send_session_message`` /
   ``get_session_response`` (the long-poll delivery path) / ``get_session_log`` (condensed only) /
   ``interrupt_session``.
@@ -79,6 +82,17 @@ StartCwd = Annotated[
     Field(
         description="Optional explicit `/work`-relative or absolute launch directory. Mutually "
         "exclusive with `project`."
+    ),
+]
+StartInitialPrompt = Annotated[
+    str | None,
+    Field(
+        description="Optional first instruction for the session — the worker hands it to Claude at "
+        "launch as the session's opening user turn, so the session comes up already working on it. "
+        "Use it to dispatch work the operator then follows from Telegram, instead of leaving a "
+        "started session idle until someone types the first message. One-shot: it is consumed at "
+        "launch and never replayed, and there is no follow-up channel — an interactive session "
+        "takes no further messages from this adapter. Absent ⇒ no first turn."
     ),
 ]
 
@@ -197,13 +211,18 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
 
     @mcp.tool()
     async def start_session(
-        env: Env, project: StartProject = None, cwd: StartCwd = None
+        env: Env,
+        project: StartProject = None,
+        cwd: StartCwd = None,
+        initial_prompt: StartInitialPrompt = None,
     ) -> StartResult:
         """Launch an **interactive** Claude session in a dev environment (the Telegram-drivable
         one). Give `project` (a list_projects name → its cwd) OR `cwd` to pick the launch directory,
-        or neither for the env's root; passing both is an error. Returns the session handle."""
+        or neither for the env's root; passing both is an error. Give `initial_prompt` to hand the
+        session its first instruction at launch, so it starts working immediately instead of waiting
+        for a Telegram message. Returns the session handle."""
         resolved = await _resolve_cwd(controller, env, project, cwd)
-        result = await call_controller(controller.start_session(env, resolved))
+        result = await call_controller(controller.start_session(env, resolved, initial_prompt))
         return StartResult(session_id=result.name)
 
     @mcp.tool()

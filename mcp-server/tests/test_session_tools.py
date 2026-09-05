@@ -6,8 +6,9 @@ drive tools (send/response/log/interrupt). Asserts the M1 **identity** invariant
 **status/mode bridge** (coarse on the list, fine ``HeadlessStatus`` on a headless ``get_session``,
 coarse-not-``None`` on an interactive one), the **display title** carried verbatim onto both
 readers' one shape, the M2 **start-cwd resolution**
-(project/cwd/neither/both), the **headless-only guard** (the drive tools reject an interactive
-session), and the **long-poll
+(project/cwd/neither/both), the interactive-only **first-instruction seed** (its own body field,
+alone or beside a resolved cwd; the headless verb takes none), the **headless-only guard** (the
+drive tools reject an interactive session), and the **long-poll
 streaming consumer** (SSE ``log``* → ``result`` → ``{turn, state, text}``; ``incomplete`` → running;
 a large ``waitMs`` forwarded; the dedicated streaming client, not the buffered one). Polling-only:
 no notification tool is registered.
@@ -213,7 +214,19 @@ def test_two_distinct_start_verbs_no_interactive_boolean() -> None:  # the two-v
     for verb in ("start_session", "start_headless_session"):
         props = _tool_input_schema(context, verb)["properties"]
         assert "interactive" not in props, verb  # split into two verbs, not a boolean
-        assert set(props) == {"env", "project", "cwd"}, verb
+    # The seed is interactive-only (slice 211): a headless client creates, then sends, so its verb
+    # stays bare.
+    assert set(_tool_input_schema(context, "start_session")["properties"]) == {
+        "env",
+        "project",
+        "cwd",
+        "initial_prompt",
+    }
+    assert set(_tool_input_schema(context, "start_headless_session")["properties"]) == {
+        "env",
+        "project",
+        "cwd",
+    }
 
 
 # --- identity (M1) ---------------------------------------------------------------------
@@ -401,6 +414,48 @@ def test_start_cwd_only_passes_verbatim() -> None:
     call_tool(context, "start_session", {"env": ENV, "cwd": "App/docs"})
 
     assert json.loads(seen[-1]["body"]) == {"cwd": "App/docs"}
+
+
+def test_start_initial_prompt_only_widens_the_no_body_guard() -> None:
+    # slice 211: a start seeds an instruction without choosing a cwd, so the body is no longer
+    # gated on cwd alone — and `exclude_none` keeps the absent cwd off the wire.
+    seen: list = []
+    handler = _route(
+        seen,
+        {("POST", f"/environments/{ENV}/sessions"): httpx.Response(200, json=op_result_json())},
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "start_session", {"env": ENV, "initial_prompt": "Run the tests."})
+
+    assert result.isError is False
+    assert json.loads(seen[-1]["body"]) == {"initialPrompt": "Run the tests."}
+
+
+def test_start_cwd_and_initial_prompt_ride_the_same_body() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", f"/environments/{ENV}/projects"): httpx.Response(200, json=PROJECT_LIST),
+            ("POST", f"/environments/{ENV}/sessions"): httpx.Response(200, json=op_result_json()),
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context,
+        "start_session",
+        {"env": ENV, "project": "backend", "initial_prompt": "Run the tests."},
+    )
+
+    assert result.isError is False
+    start_req = [r for r in seen if r["method"] == "POST"][-1]
+    # The instruction changes nothing about how `project` resolves to the launch cwd.
+    assert json.loads(start_req["body"]) == {
+        "cwd": "backend",
+        "initialPrompt": "Run the tests.",
+    }
 
 
 def test_start_project_only_resolves_to_component_cwd() -> None:

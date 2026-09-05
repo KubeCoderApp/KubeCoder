@@ -30,6 +30,7 @@ from kubecoder_contracts import (
     RepoItem,
     SessionCwdsResponse,
     SessionOpResult,
+    SessionStartRequest,
     SessionState,
     TunnelState,
     TunnelStatus,
@@ -271,17 +272,18 @@ def test_list_session_cwds_round_trip(tmp_path: Path) -> None:
 def test_start_session_round_trip(tmp_path: Path) -> None:
     built = build_controller_app(root=tmp_path)
     write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
-    seen: dict[str, str | None] = {}
+    seen: dict[str, SessionStartRequest | None] = {}
 
-    async def _start(_env_id: str, cwd: str | None = None) -> SessionOpResult:
-        seen["cwd"] = cwd
+    async def _start(_env_id: str, request: SessionStartRequest | None = None) -> SessionOpResult:
+        seen["request"] = request
         return SessionOpResult(name="claude-2", state=SessionState.running, session_id="8c1f")
 
     built.context.session_service.start = _start
     result = _drive(built, lambda c: c.start_session(ENV_ID, cwd="DesignAssistant/docs"))
     assert result.name == "claude-2" and result.session_id == "8c1f"
-    # the chosen cwd forwards verbatim through the route to the service
-    assert seen["cwd"] == "DesignAssistant/docs"
+    # the chosen cwd forwards verbatim through the route to the service; the bot seeds no first
+    # instruction, so the parsed body carries none
+    assert seen["request"] == SessionStartRequest(cwd="DesignAssistant/docs")
 
 
 def test_stop_session_round_trip(tmp_path: Path) -> None:

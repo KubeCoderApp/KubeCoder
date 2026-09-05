@@ -1142,9 +1142,10 @@ def test_a_repo_cleanup_reaches_the_state_stream_as_it_lands(
 def test_start_session_body_is_optional(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-02 / Q2: a body-less POST and a POST carrying a cwd both pass validation (reaching the
-    # service → 409 here since the env is not running), never a 422. A junk field is rejected by
-    # the model's extra="forbid". The /sessions/cwds GET route is not shadowed by /sessions/{name}.
+    # CT-02 / Q2: a body-less POST, a POST carrying a cwd and a POST carrying only the first
+    # instruction all pass validation (reaching the service → 409 here since the env is not
+    # running), never a 422. A junk field is rejected by the model's extra="forbid". The
+    # /sessions/cwds GET route is not shadowed by /sessions/{name}.
     write_env(
         metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
     )
@@ -1157,6 +1158,13 @@ def test_start_session_body_is_optional(
         "/environments/pvginkel-da-abc/sessions", headers=AUTH, json={"cwd": "DA/packages"}
     )
     assert with_cwd.status_code == 409
+
+    with_prompt = client.post(
+        "/environments/pvginkel-da-abc/sessions",
+        headers=AUTH,
+        json={"initialPrompt": "Run the slice's test phase."},
+    )
+    assert with_prompt.status_code == 409
 
     # TS-CT-02-02: an extra body field (extra="forbid") → problem+json validation-error, not the
     # default {"detail": [...]} shape.

@@ -242,17 +242,19 @@ class ControllerClient:
         resp = await self._request("GET", f"/environments/{env_id}/sessions")
         return SessionListResponse.model_validate(resp.json())
 
-    async def start_session(self, env_id: str, cwd: str | None) -> SessionOpResult:
+    async def start_session(
+        self, env_id: str, cwd: str | None, initial_prompt: str | None
+    ) -> SessionOpResult:
         """Start an **interactive** session (surface ① ``POST .../sessions``). ``cwd`` — already
-        resolved from the tool's ``project?``/``cwd?`` — rides as ``{"cwd": …}``; absent ⇒ no body
-        (the worker launches in the env's configured cwd). The usable handle is the returned
-        ``name`` (NOT the interactive-UUID ``session_id`` field)."""
-        body = (
-            SessionStartRequest(cwd=cwd).model_dump(by_alias=True, exclude_none=True)
-            if cwd is not None
-            else None
+        resolved from the tool's ``project?``/``cwd?`` — and ``initial_prompt``, the first user turn
+        the worker hands the launched session, ride as the camelCase body; with neither set the call
+        carries no body at all (the worker launches in the env's configured cwd with no first turn).
+        The usable handle is the returned ``name`` (NOT the interactive-UUID ``session_id``
+        field)."""
+        body = SessionStartRequest(cwd=cwd, initial_prompt=initial_prompt).model_dump(
+            by_alias=True, exclude_none=True
         )
-        resp = await self._request("POST", f"/environments/{env_id}/sessions", json=body)
+        resp = await self._request("POST", f"/environments/{env_id}/sessions", json=body or None)
         return SessionOpResult.model_validate(resp.json())
 
     async def create_headless_session(self, env_id: str, cwd: str | None) -> StatusSnapshot:

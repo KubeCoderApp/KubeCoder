@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from kubecoder_contracts import HeadlessCreateRequest, SshdHostIdentity
+from kubecoder_contracts import HeadlessCreateRequest, SessionStartRequest, SshdHostIdentity
 from kubecoder_controller.worker_client import WorkerClient, WorkerUnreachable
 
 
@@ -161,12 +161,45 @@ def test_start_session_sends_cwd_body_when_given() -> None:
             200, json={"name": "claude-2", "state": "running", "sessionId": "8c1f"}
         )
 
-    result = asyncio.run(_client(handler).start_session("10.2.0.9", "env-token", "DA/packages"))
+    result = asyncio.run(
+        _client(handler).start_session(
+            "10.2.0.9", "env-token", SessionStartRequest(cwd="DA/packages")
+        )
+    )
 
     assert seen["url"] == "http://10.2.0.9:44555/sessions"
     assert seen["method"] == "POST"
     assert seen["json"] == {"cwd": "DA/packages"}
     assert result.name == "claude-2"
+
+
+def test_start_session_forwards_the_start_body_verbatim() -> None:
+    # slice 211: the start body is a verbatim camelCase dump, so the first instruction reaches the
+    # worker unread by the controller. `exclude_none` drops the unset half — an instruction-only
+    # start posts no `cwd` key at all, not an explicit null the worker would have to tolerate.
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(
+            200, json={"name": "claude-2", "state": "running", "sessionId": "8c1f"}
+        )
+
+    asyncio.run(
+        _client(handler).start_session(
+            "10.2.0.9", "env-token", SessionStartRequest(initial_prompt="Run the tests.")
+        )
+    )
+    assert seen["json"] == {"initialPrompt": "Run the tests."}
+
+    asyncio.run(
+        _client(handler).start_session(
+            "10.2.0.9",
+            "env-token",
+            SessionStartRequest(cwd="DA/packages", initial_prompt="Run the tests."),
+        )
+    )
+    assert seen["json"] == {"cwd": "DA/packages", "initialPrompt": "Run the tests."}
 
 
 def test_create_headless_sends_the_create_fields_as_the_camelcase_body() -> None:

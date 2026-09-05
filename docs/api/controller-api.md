@@ -873,13 +873,19 @@ surface drops it.
 
 ### `POST /environments/{envId}/sessions` — start a session
 **Optional** request body carrying the operator's chosen launch `cwd`
-([D104](../../../KubeCoderSpecs/decisions.md#d104)); absent ⇒ the cwd-less behaviour (the worker auto-assigns the name
-and launches in the env's configured cwd). `cwd` is a **`/work`-relative or absolute** path the
-controller forwards verbatim for the worker to resolve through its single rule (D091) and record as
-the session's cwd (D081).
+([D104](../../../KubeCoderSpecs/decisions.md#d104)) and the session's first instruction; absent ⇒
+the bare behaviour (the worker auto-assigns the name and launches in the env's configured cwd with
+no first turn). `cwd` is a **`/work`-relative or absolute** path the controller forwards verbatim
+for the worker to resolve through its single rule (D091) and record as the session's cwd (D081).
+
+`initialPrompt` is the launched session's **first user turn**, forwarded verbatim and validated
+nowhere in the controller — the worker hands it to `claude` at spawn, so the session comes up
+already working on it. It is **one-shot at launch**: nothing records it, so a later resume or boot
+restore of that session carries none, and it is **not** a channel to a running session (surface ①
+has none for interactive sessions). It changes no `cwd` semantics.
 ```jsonc
-// request body (optional) — absent ⇒ launch in the env's configured cwd
-{ "cwd": "DesignAssistant/docs" }
+// request body (optional) — absent ⇒ launch in the env's configured cwd with no first turn
+{ "cwd": "DesignAssistant/docs", "initialPrompt": "Run the slice's test phase." }
 ```
 `200` → a **session op result**, proxied verbatim from the worker. The worker's create path is
 **optimistic** (D157) — it answers as soon as tmux has spawned Claude, before Claude's `SessionStart`

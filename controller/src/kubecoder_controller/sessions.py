@@ -43,6 +43,7 @@ from kubecoder_contracts import (
     SessionListResponse,
     SessionLogResponse,
     SessionOpResult,
+    SessionStartRequest,
     StatusSnapshot,
 )
 
@@ -126,9 +127,11 @@ class SessionService:
     async def list_cwds(self, env_id: str) -> SessionCwdsResponse:
         return await self._proxy(env_id, self._worker.list_cwds)
 
-    async def start(self, env_id: str, cwd: str | None = None) -> SessionOpResult:
+    async def start(
+        self, env_id: str, request: SessionStartRequest | None = None
+    ) -> SessionOpResult:
         return await self._proxy(
-            env_id, lambda pod_ip, token: self._worker.start_session(pod_ip, token, cwd)
+            env_id, lambda pod_ip, token: self._worker.start_session(pod_ip, token, request)
         )
 
     async def stop(self, env_id: str, name: str) -> None:

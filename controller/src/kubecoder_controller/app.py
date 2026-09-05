@@ -542,9 +542,10 @@ def create_app(context: ControllerContext) -> FastAPI:
         env_id: str, body: SessionStartRequest | None = None
     ) -> SessionOpResult:
         # The body is fully optional (a body-less POST must not 422 — today's callers + the
-        # bot's empty-set fallback rely on it). The chosen launch cwd, when sent, forwards
-        # verbatim; the controller does no cwd validation (the worker owns that rule, D091).
-        return await context.session_service.start(env_id, body.cwd if body else None)
+        # bot's empty-set fallback rely on it). It forwards verbatim: the controller validates
+        # neither the chosen launch cwd (the worker owns that rule, D091) nor the first
+        # instruction, which the worker hands the launched session as its opening user turn.
+        return await context.session_service.start(env_id, body)
 
     @app.delete(
         "/environments/{env_id}/sessions/{name}", status_code=204, dependencies=operator_only

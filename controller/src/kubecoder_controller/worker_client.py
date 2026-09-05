@@ -24,6 +24,7 @@ from kubecoder_contracts import (
     SessionListResponse,
     SessionLogResponse,
     SessionOpResult,
+    SessionStartRequest,
     SshdHostIdentity,
     StatusSnapshot,
     TunnelStatus,
@@ -97,11 +98,12 @@ class WorkerClient:
         return SessionCwdsResponse.model_validate(resp.json())
 
     async def start_session(
-        self, pod_ip: str, token: str, cwd: str | None = None
+        self, pod_ip: str, token: str, request: SessionStartRequest | None = None
     ) -> SessionOpResult:
-        # Pure passthrough (D091): a chosen launch cwd rides as ``{"cwd": value}``; with none
-        # chosen the call carries no body, leaving cwd resolution to the worker's single rule.
-        body = {"cwd": cwd} if cwd is not None else None
+        # Pure passthrough (D091): the start body rides as its verbatim camelCase dump, so a field
+        # the controller knows nothing about still reaches the worker; with no body the call carries
+        # none, leaving cwd resolution to the worker's single rule.
+        body = request.model_dump(by_alias=True, exclude_none=True) if request is not None else None
         resp = await self._request("POST", pod_ip, "/sessions", token, json_body=body)
         return SessionOpResult.model_validate(resp.json())
 
