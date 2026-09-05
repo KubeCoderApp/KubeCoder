@@ -7,7 +7,14 @@ new behaviour.
 
 Do not confuse it with the **in-pod** MCP server under `worker/internal/mcp` (D074), which faces
 south on loopback inside an env pod and serves the Claude running *in* that pod. This one faces
-north, runs as its own Deployment, and serves a client *outside* every environment. See
+north, runs as its own Deployment, and serves whoever presents a credential its
+[north gate](authorization.md) admits — what separates the two is the leg and the credential, not
+where the caller sits. One of those callers is itself in a pod: an environment granted the
+`fleetAdmin` capability is handed this adapter's endpoint and its static shared bearer, and the
+Claude the worker launches there calls this surface, over the network and for the whole fleet,
+beside the loopback server it still has. That reach is the bearer's, not the pod's — the per-env
+self-action token the same pod holds stays bounded to its own environment
+([topology.md](../../docs/architecture/topology.md), D101). See
 [the worker's in-pod surface](../../worker/docs/api/mcp-server.md).
 
 ## The three rules that keep it thin

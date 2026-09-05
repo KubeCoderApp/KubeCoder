@@ -144,6 +144,19 @@ This refines the rule above rather than breaking it: the action still crosses th
 boundary (D043) instead of mutating cluster state from inside the pod, and the server half stays
 pull-only. A **daemon**-path controller call would be the design change.
 
+An in-pod client can hold a **second** principal, and it is not surface ① at all. An environment
+granted the `fleetAdmin` capability carries the north MCP adapter's endpoint and its static shared
+bearer on its dev container, and the Claude the worker launches there calls the adapter with them
+([adapter-shape.md](../../mcp-server/docs/adapter-shape.md), D151) — fleet-wide reach, everything
+that adapter's tool surface exposes on any environment, because its north gate admits a token rather
+than an environment ([authorization.md](../../mcp-server/docs/authorization.md), D242).
+The two credentials are separate and neither widens the other: the self-action token keeps the
+whitelist above (D102/D184), and an environment without the capability is handed no adapter bearer —
+the gate is what an ungranted pod meets, there being no NetworkPolicy doing that job. The daemon
+holds neither credential and dials neither (D002); the fleet caller is the Claude process, the same
+one the loopback worker MCP server serves (D074). The adapter it calls still reaches nothing but ①
+(D043), so a fleet action crosses the same single boundary a self-action does.
+
 ## The worker daemon's on-disk state is private (D099)
 
 The daemon's durable state — the session registry `runtime-state.json` — lives under the
