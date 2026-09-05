@@ -56,8 +56,9 @@ The navigation on the left is the complete list of what exists today. It is orga
   [how a command reaches a tool container](behavior/cexec.md).
 - **Using KubeCoder** — driving environments from Telegram or from
   [a panel in your own VS Code](using/vscode-desktop.md), reaching their files from your desktop,
-  completing `kc` in a pod shell, automation, and
-  [setting up an OAuth sign-in for the MCP adapter](using/mcp-oauth.md).
+  completing `kc` in a pod shell, automation,
+  [setting up an OAuth sign-in for the MCP adapter](using/mcp-oauth.md), and
+  [the two instances KubeCoder runs as](using/instances.md).
 
 ## For agents
 

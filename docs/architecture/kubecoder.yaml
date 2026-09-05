@@ -107,9 +107,11 @@ applicationServices:
   - id: svc:kubecoder-mcp-api,704619ac-11c1-4fe6-8245-66b5d12e8784
     label: KubeCoder MCP API
     summary: >-
-      The north MCP adapter's Streamable-HTTP MCP surface (path /mcp, port 8080,
-      cluster-internal) exposing environment, project and Claude-session tools to
-      an autonomous MCP client.
+      The north MCP adapter's Streamable-HTTP MCP surface (path /mcp, port 8080)
+      exposing environment, project and Claude-session tools to an autonomous MCP
+      client. Cluster-internal by default; where the chart's service.mcpPublic is
+      set — as prd sets it — a second Service publishes the same pod on the
+      internet, behind the adapter's own north gate.
     introduced: 2026-07-11
     lifecycle: active
 
