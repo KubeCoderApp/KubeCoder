@@ -21,12 +21,18 @@ func render(t *testing.T, ctx Context) string {
 	return out
 }
 
+// testManualURL is deliberately NOT the homelab's address: TestTrimmedReferenceMaterialAbsent bans
+// that literal, so a pointer hard-coded in the template instead of fed from the pod's stamped
+// KUBECODER_MANUAL_URL fails the ban list rather than passing on a render that happens to match.
+const testManualURL = "https://kubecoder.example/help/"
+
 func baseCtx() Context {
 	return Context{
 		EnvId:       "pvginkel-designassistant-a3efb1",
 		Cwd:         "DesignAssistant",
 		GithubLevel: "rw",
 		Kubeconfigs: homelabKubeconfigs(),
+		ManualURL:   testManualURL,
 	}
 }
 
@@ -87,10 +93,10 @@ func TestGithubLevelConditionals(t *testing.T) {
 }
 
 // TestToolingSection covers the static ## Tooling pointer block (D187), which replaced the removed
-// "what this environment can do" region: it renders unconditionally in every env pod, names the
-// commands that wrap the environment, and points past them at the lazily-loaded
-// /kubecoder:kubecoder-env skill. The instruction fields the old region rendered now feed
-// `kc env describe` (D186), not the preamble.
+// "what this environment can do" region: it renders unconditionally in every env pod and names the
+// commands that wrap the environment. The instruction fields the old region rendered now feed
+// `kc env describe` (D186), not the preamble. The pointer that closes the block is conditional and
+// has its own test (TestManualPointerReplacesSkillPointer).
 func TestToolingSection(t *testing.T) {
 	for _, ctx := range matrixCases() {
 		out := render(t, ctx)
@@ -101,14 +107,45 @@ func TestToolingSection(t *testing.T) {
 			"a full rundown of",
 			"run a command in a sibling tool container, in your",
 			"Arguments are passed\n  exactly as given, like `kubectl exec`",
-			// track_build.py ships in the worker binaries image, so it resolves by bare name on
-			// PATH in every env pod; the preamble is what tells the agent it is there at all.
-			"**`track_build.py`** is on PATH",
-			"/kubecoder:kubecoder-env",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("Tooling block missing %q (ctx %+v)", want, ctx)
 			}
+		}
+	}
+}
+
+// TestManualPointerReplacesSkillPointer covers both branches of the pointer that closes ## Tooling.
+// The address is the one the controller stamped on this pod, so a pod carrying none gets no pointer
+// at all rather than one without a target — the absence behaviour `kc` help's footer already has.
+//
+// What it replaced named the /kubecoder:kubecoder-env skill, which lives outside the product
+// (docs/platform/operator-skills.md): the agent harness lists every installed skill with its
+// description regardless of what the preamble says, so the pointer added nothing where the skill is
+// installed and dangled where it is not. Nothing rendered into an environment names a plugin
+// KubeCoder does not ship — the goldens cannot say that: `-update` would bless its return.
+func TestManualPointerReplacesSkillPointer(t *testing.T) {
+	out := render(t, baseCtx())
+	if !strings.Contains(out, "read the operator manual at "+testManualURL) {
+		t.Errorf("manual pointer missing or not fed from the stamped address:\n%s", out)
+	}
+
+	off := baseCtx()
+	off.ManualURL = ""
+	unstamped := render(t, off)
+	for _, banned := range []string{"operator manual", "For anything past this"} {
+		if strings.Contains(unstamped, banned) {
+			t.Errorf("pointer rendered without a target (%q) for a pod carrying no manual address", banned)
+		}
+	}
+	// The omission is byte-clean: no trailing blank lines left where the paragraph was.
+	if !strings.HasSuffix(unstamped, "`cexec <tool> sh -c 'cd web && npm run build'`.\n") {
+		t.Errorf("## Tooling does not end cleanly with the pointer omitted:\n%q", unstamped)
+	}
+
+	for _, ctx := range matrixCases() {
+		if strings.Contains(render(t, ctx), "kubecoder:kubecoder-env") {
+			t.Errorf("the preamble names an operator skill KubeCoder does not ship (ctx %+v)", ctx)
 		}
 	}
 }
@@ -138,9 +175,12 @@ func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
 		{"tunnel narration (## Connectivity)", []string{
 			"## Connectivity", "started automatically", "on demand", "VS Code tunnel",
 		}},
-		// The manual section, pointer and all: the eager line aimed the agent at the 124 KB
-		// llms-full.txt dump, while a lazily-loaded skill can aim it at the cheap index.
-		{"the manual section", []string{
+		// The manual section slice 096 removed: its eager line aimed the agent at the 124 KB
+		// llms-full.txt dump. The pointer is back as one line under ## Tooling
+		// (TestManualPointerReplacesSkillPointer), aimed at the manual's own front page — so the
+		// dump stays banned, and so does the homelab literal, which is what keeps the address fed
+		// from the pod's KUBECODER_MANUAL_URL rather than hard-coded in the template.
+		{"the eagerly-loaded manual dump", []string{
 			"## The KubeCoder manual", "llms-full.txt", "llms.txt", "https://kubecoder.home/help/",
 		}},
 		// The two boards, their ids and card conventions -> the /trello-usage skill.
@@ -168,7 +208,8 @@ func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
 }
 
 // matrixCases is the capability matrix the unconditional sections must survive: every GithubLevel,
-// both tunnel modes, and both sides of the kubeconfig conditional (entries projected / none).
+// both tunnel modes, both sides of the kubeconfig conditional (entries projected / none), and both
+// sides of the manual pointer's — baseCtx carries a stamped address, the bare contexts none.
 //
 // The CodeTunnelAutoStart: true case below is load-bearing beyond its own name: it is the ONLY
 // autostart-true context left in the package once the goldens drop that axis, and thus the only
@@ -296,7 +337,7 @@ func TestWaitingOnWork(t *testing.T) {
 			}
 		}
 		// The hand-waited case: without it the ban stands alone and the agent invents a waiter.
-		for _, want := range []string{"track_build.py", "kill -0 <pid>"} {
+		for _, want := range []string{"a purpose-built waiter", "kill -0 <pid>"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("hand-waiting guidance missing %q (ctx %+v)", want, ctx)
 			}
@@ -322,7 +363,9 @@ func TestWaitingOnWork(t *testing.T) {
 // only produce byte-identical golden PAIRS whose names assert a distinction the render does not make.
 // The coverage those axes carried moves to TestTrimmedReferenceMaterialAbsent (the trimmed prose
 // stays gone over an autostart-true context) and TestToolingSection (the ## Tooling pointer renders
-// in every case).
+// in every case). The manual pointer is not an axis here either: all three goldens carry a stamped
+// address, and the unstamped render — an absence a golden cannot express — is byte-checked in
+// TestManualPointerReplacesSkillPointer.
 func TestGoldenByteEqual(t *testing.T) {
 	cases := []struct {
 		name string
@@ -330,15 +373,15 @@ func TestGoldenByteEqual(t *testing.T) {
 	}{
 		{"claude_md_rw.golden", Context{
 			EnvId: "pvginkel-designassistant-a3efb1", Cwd: "DesignAssistant",
-			GithubLevel: "rw", Kubeconfigs: homelabKubeconfigs(),
+			GithubLevel: "rw", Kubeconfigs: homelabKubeconfigs(), ManualURL: testManualURL,
 		}},
 		{"claude_md_none.golden", Context{
 			EnvId: "pvginkel-designassistant-a3efb1", Cwd: "DesignAssistant",
-			GithubLevel: "none", Kubeconfigs: homelabKubeconfigs(),
+			GithubLevel: "none", Kubeconfigs: homelabKubeconfigs(), ManualURL: testManualURL,
 		}},
 		{"claude_md_nokube.golden", Context{
 			EnvId: "pvginkel-designassistant-a3efb1", Cwd: "DesignAssistant",
-			GithubLevel: "rw",
+			GithubLevel: "rw", ManualURL: testManualURL,
 		}},
 	}
 	for _, tc := range cases {
@@ -386,6 +429,40 @@ func TestKubeconfigEntriesRendered(t *testing.T) {
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("mechanism prose missing %q", want)
+		}
+	}
+}
+
+// TestKubeconfigDefaultOnlyWhereDeclared covers both branches of the default-file sentence.
+// `config` is kubectl's default file name, but only a deployment that declared an entry by that
+// name has a default at all: the homelab does, and an env whose files are named otherwise must not
+// be told its default is a file its pod does not carry (D217). The second render is that
+// deployment; what it gets instead is true of the files it does have.
+func TestKubeconfigDefaultOnlyWhereDeclared(t *testing.T) {
+	declared := kubeSection(t, render(t, baseCtx()))
+	if !strings.Contains(declared, "`~/.kube/config` is the **default** kubeconfig") {
+		t.Errorf("default-file sentence missing where an entry named `config` was declared:\n%s", declared)
+	}
+	if strings.Contains(declared, "No file here is the **default**") {
+		t.Errorf("both branches rendered:\n%s", declared)
+	}
+
+	ctx := baseCtx()
+	ctx.Kubeconfigs = []Kubeconfig{
+		{File: "alpha", Description: "the only file."},
+		{File: "beta", Description: "the other one."},
+	}
+	section := kubeSection(t, render(t, ctx))
+	if strings.Contains(section, "`~/.kube/config`") {
+		t.Errorf("a deployment that declared no file named `config` is told one is its default:\n%s", section)
+	}
+	for _, want := range []string{
+		"- `~/.kube/alpha` — the only file.",
+		"- `~/.kube/beta` — the other one.",
+		"No file here is the **default** kubeconfig: none is merged into `KUBECONFIG`, so each is used\nonly by passing `--kubeconfig` explicitly.",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("paragraph not true of the files this deployment has, missing %q:\n%s", want, section)
 		}
 	}
 }
@@ -440,9 +517,17 @@ func TestKubeconfigSectionAssertsNoClusterOfItsOwn(t *testing.T) {
 // The Kubernetes-access section is the kubeconfig inventory and nothing else: what an environment's
 // kube tooling is comes from `kc env describe` (D147), and `cexec` is documented once, under
 // `## Tooling`.
+//
+// A command on PATH is the same class of claim as a toolchain: it comes from images the deployment
+// configures. track_build.py ships in the local-home image the image repo builds, which KubeCoder
+// does not own, so the preamble asserts nothing about it — a deployment that does not add it would
+// otherwise be told it has a tool its pods do not carry.
 func TestNoToolchainNamedInShippedPreamble(t *testing.T) {
 	for _, ctx := range matrixCases() {
 		out := render(t, ctx)
+		if strings.Contains(out, "track_build.py") {
+			t.Errorf("the preamble asserts a tool KubeCoder does not ship (ctx %+v)", ctx)
+		}
 		for i := 0; ; {
 			at := strings.Index(out[i:], "cexec ")
 			if at < 0 {

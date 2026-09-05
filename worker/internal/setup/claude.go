@@ -9,6 +9,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/claudemd"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
@@ -120,6 +121,9 @@ exit 0
 `, activityURL)
 }
 
+// claudeMdContext maps the loaded config onto the template's variables. The manual's address is
+// not among them: KUBECODER_MANUAL_URL is no mode's `Config` field (docs/config-input.md), so the
+// preamble reads it here, where it renders, as the `kc` help footer's renderers do.
 func claudeMdContext(cfg *config.Config) claudemd.Context {
 	autoStart := cfg.Env.CodeTunnel != nil && cfg.Env.CodeTunnel.AutoStart
 	kubeconfigs := make([]claudemd.Kubeconfig, len(cfg.Env.Kubeconfigs))
@@ -133,6 +137,7 @@ func claudeMdContext(cfg *config.Config) claudemd.Context {
 		CodeTunnelAutoStart: autoStart,
 		Kubeconfigs:         kubeconfigs,
 		ImageBuilder:        cfg.Env.ImageBuilder,
+		ManualURL:           os.Getenv(manual.EnvVar),
 	}
 }
 

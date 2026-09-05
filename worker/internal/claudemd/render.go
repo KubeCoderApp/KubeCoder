@@ -38,6 +38,12 @@ type Context struct {
 	// through a catalog `instructions` field is a deliberate departure from the D147 split, on the
 	// operator's instruction — not drift to be tidied back.
 	ImageBuilder bool
+	// ManualURL is the operator manual's address as the controller stamped it on this pod
+	// (manual.EnvVar). It is empty on a pod composed by a deployment that stamps none, and the
+	// template then omits the pointer rather than rendering it without a target — the same absence
+	// behaviour `kc` help's footer already has. It is never a literal in the template: the two live
+	// stages serve their manuals at different hosts, so a hard-coded address is false on one of them.
+	ManualURL string
 }
 
 // Kubeconfig is one projected kubeconfig file. Description is the deployment's own prose about the
@@ -45,6 +51,23 @@ type Context struct {
 type Kubeconfig struct {
 	File        string
 	Description string
+}
+
+// defaultKubeconfigFile is kubectl's own default file name — the one file it reads when no
+// --kubeconfig flag is passed.
+const defaultKubeconfigFile = "config"
+
+// DefaultKubeconfigDeclared reports whether the projected entries include kubectl's default file.
+// The template gates the default-file sentence on it: telling an env that ~/.kube/config is its
+// default where the deployment declared no entry by that name would name a file the pod does not
+// carry (D217).
+func (c Context) DefaultKubeconfigDeclared() bool {
+	for _, entry := range c.Kubeconfigs {
+		if entry.File == defaultKubeconfigFile {
+			return true
+		}
+	}
+	return false
 }
 
 var tmpl = template.Must(template.New("CLAUDE.md").Parse(templateSource))

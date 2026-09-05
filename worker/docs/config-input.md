@@ -54,8 +54,9 @@ The `cexecd` exec daemon loads nothing at all: its socket path is its single arg
 
 One pod variable belongs to no mode's config at all. `KUBECODER_MANUAL_URL` — the operator manual's
 address, which the controller stamps on the dev container — is not a `Config` field and no path
-passes it through `Load`; each of the three renderers of the `kc` help footer reads it where it
-renders ([cli-tree.md](cli-tree.md#help)).
+passes it through `Load`; each of its renderers reads it where it renders — the three that render
+the `kc` help footer ([cli-tree.md](cli-tree.md#help)) and the per-env preamble's manual pointer
+([setup/claude-md-template.md](setup/claude-md-template.md)).
 
 ## Path seams, not env vars
 

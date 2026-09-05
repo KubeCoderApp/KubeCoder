@@ -25,9 +25,14 @@ tool container:
 - `~/.kube/{{ .File }}` — {{ .Description }}
 {{- end }}
 
+{{ if .DefaultKubeconfigDeclared -}}
 `~/.kube/config` is the **default** kubeconfig, read when no `--kubeconfig` flag is passed.
 Any other file is **not** merged into `KUBECONFIG` and is used only by passing
 `--kubeconfig` explicitly.
+{{- else -}}
+No file here is the **default** kubeconfig: none is merged into `KUBECONFIG`, so each is used
+only by passing `--kubeconfig` explicitly.
+{{- end }}
 {{ end }}
 ## Commits & notifications
 
@@ -84,10 +89,10 @@ condition that may never come — parks the session until whoever is waiting on 
 headless, that is the dispatching script's cap, an hour or more later. Run anything that can
 hang under `timeout(1)` sized for it, so a hang becomes an exit and the notification still comes.
 
-Only work the harness cannot notify you about is waited on by hand: a purpose-built waiter
-(`track_build.py` below), or `kill -0 <pid>` on a pid you captured at launch. Never poll
-`pgrep -f` with a pattern that appears in your own command line — the guard matches the polling
-shell itself, can never go false, and spins forever.
+Only work the harness cannot notify you about is waited on by hand: a purpose-built waiter, or
+`kill -0 <pid>` on a pid you captured at launch. Never poll `pgrep -f` with a pattern that appears
+in your own command line — the guard matches the polling shell itself, can never go false, and
+spins forever.
 
 ## Tooling
 
@@ -110,13 +115,9 @@ These commands wrap this environment:
   Dockerfile reads must live under `--context`, and a `.dockerignore` is what keeps a
   fat context from being slow. Builds run one at a time; `kaniko -h` has the rest.
 {{- end }}
-
-**`track_build.py`** is on PATH: it waits for a pushed Jenkins build, and the pipeline
-that build triggers, to finish — `track_build.py <job> --hash <sha>`, needs
-`$JENKINS_TOKEN`. `<job>` is the Jenkins job path (slash-separated per folder), which is
-project-defined and does not follow from the repo name: some jobs are top-level
-(`DockerImages`), others are grouped (`KubeCoder/Build-Main`, `IaC/HelmCharts`).
+{{- if .ManualURL }}
 
 For anything past this — configuring the environment, `config.yaml` / `project.yaml`,
-sync and lifecycle — **load the `/kubecoder:kubecoder-env` skill** rather than working
-it out yourself.
+sync and lifecycle — read the operator manual at {{ .ManualURL }} rather than
+working it out yourself.
+{{- end }}

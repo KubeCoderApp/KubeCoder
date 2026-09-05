@@ -793,9 +793,10 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   arrive via the surface-③ `POST /env-name` route above, not by re-reading this var.
 - `KUBECODER_MANUAL_URL` — the operator manual's public address, `<externalBaseUrl>/help/`, derived
   by the controller from its own required config (no key of its own) and stamped on the **dev
-  container** of every env pod. The worker renders its `kc` help footer from it and **omits the
-  footer entirely when the variable is absent** — which is a tool sidecar, whose platform env block
-  excludes it deliberately, or a pod composed by an older controller.
+  container** of every env pod. The worker renders its `kc` help footer and the per-env `CLAUDE.md`
+  preamble's manual pointer from it, and **omits either entirely when the variable is absent** —
+  which is a tool sidecar, whose platform env block excludes it deliberately, or a pod composed by
+  an older controller.
 - **`HOME` (`/home/<user>`) *is* the single shared ZFS home** mounted into every env pod
   ([D061](../../../KubeCoderSpecs/decisions.md#d061)) — `~/.claude` (the one shared claude.ai credential + transcripts)
   and `~/.claude.json` (incl. the operator's MCP config) live there, durable across pods, with no
