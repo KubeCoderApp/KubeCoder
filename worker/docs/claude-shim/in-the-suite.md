@@ -11,8 +11,8 @@ about the real binary's behaviour. The operator ruled the risk of not exercising
 instance accepted but undesirable. Two things carry it: the shapes the shim emits are the real
 binary's, captured rather than imagined ([goldens.md](goldens.md)), and `kubecoder@dev` keeps rolling
 the real binary, so the interactive path stays exercised by use. `capture.sh` plus `provenance.json`
-records which binary the goldens came from; no procedure ties a Claude Code bump to re-capturing
-them.
+records which binary the goldens came from, and a standing chore on the issue tracker is what ties an
+upstream bump to re-capturing them ([goldens.md](goldens.md#when-a-re-capture-is-owed)).
 
 ## Around the headless engine
 

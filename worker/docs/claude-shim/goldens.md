@@ -50,8 +50,17 @@ from the child environment; with them set the binary refuses or misreports the s
 
 The script **needs a dev container** — the Go toolchain sidecar has no `claude` — so it is never a
 gate step. It is self-verifying instead: it fails if a golden does not parse or if a value of a shape
-the scrub maps survived the scrub, and it rewrites `provenance.json` on every run. Re-capturing after
-a Claude Code bump is this one command plus reading the diff.
+the scrub maps survived the scrub, and it rewrites `provenance.json` on every run.
+
+## When a re-capture is owed
+
+Nothing in this repo pins the binary the captures came from: an environment's `claude` arrives in the
+local-home image and follows upstream's release cadence rather than anything KubeCoder declares, so
+the goldens go stale silently. What ties an upstream bump to re-capturing them is a **standing chore
+on the issue tracker**, deliberately not a gate: the capture needs a dev container and a logged-in
+credential, which no gate step has, and upstream releases often enough that a check on it would sit
+red. Re-capturing is cheap — re-run `capture.sh`, read the diff, commit what the binary now emits —
+and `provenance.json`'s `claudeVersion` says which binary the captures in the tree answer for.
 
 ## The scrub
 
