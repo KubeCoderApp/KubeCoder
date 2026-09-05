@@ -125,18 +125,18 @@ its `aud` claim. Keycloak does not read the authorization request's `resource` p
 adapter's URL, *Add to access token* **on**, *Add to ID token* off. Other audiences beside it, such
 as the realm's own `account`, do no harm.
 
-Such a mapper can hang off the client's own dedicated scope (**Client scopes** tab →
-`kubecoder-mcp-dedicated` → **Add mapper → By configuration → Audience**) or off the shared client
-scope from the next step. **Which of the two the working setup ended up with was never recorded** —
-your own console is the authority for where the mapper lives. What matters is the outcome: a token
-issued to the client comes out with the adapter's URL in `aud`. Without that, the sign-in completes
-at Keycloak and the adapter still answers `401`.
+Put it on the client's own dedicated scope: on client `kubecoder-mcp`, **Client scopes** tab →
+`kubecoder-mcp-dedicated` → **Add mapper → By configuration → Audience**. It can equally hang off
+the shared client scope from the next step; what matters is the outcome, a token issued to the
+client coming out with the adapter's URL in `aud`. Without that, the sign-in completes at Keycloak
+and the adapter still answers `401`.
 
 ### 3. Create the client scope and assign it
 
-Create a client scope named **exactly** `kubecoder-mcp` — protocol **OpenID Connect**,
-**Type: None**, **"Include in token scope" on**. Then, on client `kubecoder-mcp`, open
-**Client scopes → Add client scope**, pick `kubecoder-mcp`, and add it as **Default**.
+In the realm's left menu, **Client scopes → Create client scope**, named **exactly**
+`kubecoder-mcp` — protocol **OpenID Connect**, **Type: None**, **"Include in token scope" on**.
+Then, on client `kubecoder-mcp`, open its own **Client scopes → Add client scope**, pick
+`kubecoder-mcp`, and add it as **Default**.
 
 The name is the same string as `mcp.oidc.scope`. The adapter advertises it and requires it on every
 token; the client scope with *Include in token scope* on is what puts it in the token. Skip this
