@@ -16,6 +16,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
@@ -108,6 +109,46 @@ func TestRenderCarriesProjectedKubeconfigsIntoClaudeMd(t *testing.T) {
 	}
 	if second < first {
 		t.Errorf("entries rendered out of projection order: first=%d second=%d", first, second)
+	}
+}
+
+// testManualURL stands in for the address the controller stamps on the pod (manual.EnvVar). It is
+// deliberately not the homelab's own address: a template that hard-coded one would still pass a
+// render asserted against it.
+const testManualURL = "https://kubecoder.example/help/"
+
+// The seam between the address the controller stamps on the pod and the pointer the preamble
+// carries: claudeMdContext reads KUBECODER_MANUAL_URL from the process environment (no Config field
+// passes it through Load), so every claudemd render test builds its Context on the far side of this
+// read. Both branches, because the absence is a behaviour too — a pod composed by a deployment that
+// stamps no address gets no pointer at all rather than one without a target.
+func TestRenderCarriesStampedManualURLIntoClaudeMd(t *testing.T) {
+	t.Setenv(manual.EnvVar, testManualURL)
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: managedDir})
+	if err := RenderAndInstallClaude(cfg); err != nil {
+		t.Fatalf("RenderAndInstallClaude: %v", err)
+	}
+	md, err := os.ReadFile(filepath.Join(managedDir, "CLAUDE.md"))
+	if err != nil {
+		t.Fatalf("CLAUDE.md not at managed dir: %v", err)
+	}
+	if !strings.Contains(string(md), "read the operator manual at "+testManualURL) {
+		t.Errorf("the stamped manual address did not reach the rendered preamble:\n%s", md)
+	}
+
+	unsetEnv(t, manual.EnvVar)
+	unstampedDir := t.TempDir()
+	unstamped := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), ManagedClaudeMdDir: unstampedDir})
+	if err := RenderAndInstallClaude(unstamped); err != nil {
+		t.Fatalf("RenderAndInstallClaude (unstamped): %v", err)
+	}
+	md, err = os.ReadFile(filepath.Join(unstampedDir, "CLAUDE.md"))
+	if err != nil {
+		t.Fatalf("CLAUDE.md not at managed dir: %v", err)
+	}
+	if strings.Contains(string(md), "operator manual") {
+		t.Errorf("a pod carrying no manual address rendered a pointer anyway:\n%s", md)
 	}
 }
 
