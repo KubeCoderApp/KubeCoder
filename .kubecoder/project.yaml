@@ -31,9 +31,8 @@ projects:
   root:
     description: >-
       The uv workspace — the FastAPI controller, the Telegram bot, the MCP adapter,
-      the shared kubecoder-contracts package, and the tools/ suites (contracts
-      codegen, the CI build tracker). One ruff config and
-      one pytest config cover the whole Python tree.
+      the shared kubecoder-contracts package, and the tools/ contracts-codegen
+      suite. One ruff config and one pytest config cover the whole Python tree.
     jenkins: KubeCoder/Build-Main
     # --all-packages: the workspace root is package = false, so a plain `uv sync`
     # installs only the root dev group and none of the members.

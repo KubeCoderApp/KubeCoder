@@ -25,11 +25,6 @@
 #             (WORKER_IMAGE_BUILDER_BIN_DIR in controller/src/kubecoder_controller/podcomposer.py).
 #   kc      — a RELATIVE symlink → worker, baked in at build time (basename dispatch routes it to
 #             the connect/exec CLI; the env server runs under the `worker` invocation name only).
-#   track_build.py
-#           — the Jenkins build-tracking tool, copied in from tools/ai_workflow/ at build time so
-#             there is one canonical copy and nothing is vendored. The image ships no interpreter
-#             and is never executed, so its `#!/usr/bin/env python3` shebang resolves against
-#             whatever container runs it; a sidecar without python3 gets the file and cannot run it.
 #
 # The packaged VS Code extension does NOT ride in this image: it is its own scratch ship image
 # (vscode-extension/Dockerfile), mounted as the `share` sibling of this one, where the worker
@@ -64,10 +59,6 @@ RUN cd /out && ln -s worker cexec && ln -s worker cexecd && ln -s worker kanikod
 # name from the ship stage's COPY. `../worker` is deliberately dangling in this stage: it is written
 # for where the link lands, one directory below the image root.
 RUN mkdir /imagebuilder && ln -s ../worker /imagebuilder/client
-
-# Staged last: an edit to the script re-runs only this layer, never the Go build above. COPY
-# preserves the source mode, and the file is 100755 in git, so it lands executable.
-COPY tools/ai_workflow/track_build.py /out/track_build.py
 
 # ---- ship: a self-contained scratch ImageVolume ---------------------------------------
 FROM scratch

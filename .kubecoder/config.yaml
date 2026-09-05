@@ -64,9 +64,10 @@ tools:
 imageBuilder: true
 
 secrets:
-  # tools/ai_workflow/track_build.py reads this to follow a build after a push,
-  # which docs/operations/deploy-operations.md makes the required alternative to
-  # hand-polling Jenkins.
+  # track_build.py reads this to follow a build after a push, which
+  # docs/operations/deploy-operations.md makes the required alternative to
+  # hand-polling Jenkins. The script is not this repo's: it reaches PATH from the
+  # kube-coder-dev-local-home image.
   JENKINS_TOKEN: jenkins-token
 
 packages: []

@@ -3,10 +3,9 @@
 The worker runs a **second session kind** beside the tmux/interactive registry (`session.Manager`): a
 **headless** session drives a `claude` subprocess over **stream-json stdin** and holds session state
 across calls, so autonomous maintenance can drive a Claude conversation with **no human attached**
-(D149). It is a Go reimplementation of the retired `tools/ai_workflow/claude_session.py`'s core
-(last in-tree at commit `8e6514b`) — a genuinely
-different I/O model from tmux (stream-json vs a TTY), so the two kinds share lifecycle bookkeeping but
-**not** the driven process.
+(D149). It is a Go reimplementation of the core of `claude_session.py`, a retired Python session
+driver last in-tree at commit `8e6514b` — a genuinely different I/O model from tmux (stream-json vs a
+TTY), so the two kinds share lifecycle bookkeeping but **not** the driven process.
 
 The engine lives in **`internal/headless`** (`Engine`) — a pure, in-process package that wires no HTTP
 routes itself. Its front doors reach it through the cross-kind Drive coordinator (`internal/drive`,
