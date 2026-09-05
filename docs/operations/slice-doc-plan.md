@@ -1,19 +1,18 @@
 # Slice doc plan — the doc phase's procedure
 
 KubeCoder's documentation pass. The run loop's **doc phase** executes this doc: after the test
-phase completes, the driver dispatches one doc-writer session — the coordinator — whose
-instruction is "read this doc and execute it"; it packages the writing into units it dispatches
-as `dev:doc-unit` sub-agents and reconciles after them. This is the slice's **only** prose-doc
-pass — the executors were told to write none — so every doc surface the slice's behavior touches
-is updated here, once, with the whole shipped behavior in view.
+phase completes, the driver dispatches one doc-writer session whose instruction is "read this doc
+and execute it". This is the slice's **only** prose-doc writer — the executors were told to write
+none — so every doc surface the slice's behavior touches is updated here, once, with the whole
+shipped behavior in view.
 
 ## 1. Inputs
 
 - **The slice's diff** — the dispatch names it on disk, one file per repo
-  (`<slice>/doc_phase/<repo>.diff`: `git diff --stat` on top, then the diff over
-  `<slice-base>..<base branch>`); read hunks by path from the file rather than re-running
-  `git diff`. The diff is the work list: docs are written from what actually shipped, never
-  from the plan's intent.
+  (`<slice>/doc_phase/<repo>.diff`: a section per merged phase — `git diff --stat` on top, then
+  that phase's own diff over its landed range); read hunks by path from the file rather than
+  re-running `git diff`. The diff is the work list: docs are written from what actually shipped,
+  never from the plan's intent.
 - **The plan doc** — its done-records say what settled beyond the plan's text; its
   requirements/rulings section carries the operator's decisions worth lodging. Both ride the
   dispatch as a digest; open the plan itself only where a record points. **That is all
@@ -23,13 +22,10 @@ is updated here, once, with the whole shipped behavior in view.
 - **`verification.json`** — checked off by the test phase; a criterion's evidence often names the
   behavior a page must describe.
 
-## 2. The pass — one unit per scope, whole-slice view
+## 2. The pass — one writer, whole-slice view
 
-Walk the diff and collect every affected doc surface, then package the writing. **A unit is one
-documentation scope** as [documentation-model.md](../documentation-model.md) lays them out — the
-root `docs/`, each subproject's `docs/` together with its README, and the manual — merged into a
-neighbouring unit when a scope has fewer than about three pages to touch. The indexes and item 3
-are the coordinator's own, after the units. The surfaces:
+Walk the diff and collect every affected doc surface, then update them all in a single pass; the
+indexes and item 3 come last, in the reconcile over the whole tree before the gates. The surfaces:
 
 1. **The user-facing manual** (`manual/`, D158). The binding rule is
    [operator-manual.md](../conventions/operator-manual.md): a slice that changed user-visible
@@ -60,8 +56,8 @@ are the coordinator's own, after the units. The surfaces:
    verdict, not silent repair work: the correction was owed to a phase, and the gap must surface.
 7. **Doc-comments in the diff's own files.** A module comment, a docstring, a test's comment, a
    Jenkinsfile comment, a `CLAUDE.md` line that the diff falsified in a file the slice touched
-   belongs to the unit whose scope holds the file, the same as that scope's pages — these are the
-   doc-comment surfaces the components' gates cover (§ 3).
+   is this pass's work, the same as that scope's pages — these are the doc-comment surfaces the
+   components' gates cover (§ 3).
 
 ## 3. Gates
 
