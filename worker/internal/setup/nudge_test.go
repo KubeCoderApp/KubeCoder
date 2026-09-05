@@ -20,7 +20,7 @@ const nudgeWording = "Automated platform notice: your environment was restarted 
 // A nudged resume carries the wording as the positional prompt Claude submits as a user turn, quoted
 // into a single token behind --dangerously-skip-permissions.
 func TestBuildClaudeCommandResumeCarriesNudge(t *testing.T) {
-	cmd := BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeInterrupted, "")
+	cmd := BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeInterrupted, "", "")
 	inner := innerCommand(cmd)
 	want := "claude --resume 8c1f-abc --dangerously-skip-permissions '" + nudgeWording + "'"
 	if !strings.Contains(inner, want) {
@@ -30,7 +30,7 @@ func TestBuildClaudeCommandResumeCarriesNudge(t *testing.T) {
 
 // An un-nudged resume is the plain resume it always was — the prompt is added, never a placeholder.
 func TestBuildClaudeCommandResumeWithoutNudgeCarriesNoPrompt(t *testing.T) {
-	inner := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeNone, ""))
+	inner := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeNone, "", ""))
 	if !strings.HasSuffix(inner, "claude --resume 8c1f-abc --dangerously-skip-permissions") {
 		t.Errorf("un-nudged resume inner = %q, want it to end at --dangerously-skip-permissions", inner)
 	}
@@ -39,7 +39,7 @@ func TestBuildClaudeCommandResumeWithoutNudgeCarriesNoPrompt(t *testing.T) {
 // A fresh launch never carries a nudge even when asked: it has no transcript to continue.
 func TestBuildClaudeCommandFreshNeverCarriesNudge(t *testing.T) {
 	for _, nudge := range []session.Nudge{session.NudgeInterrupted, session.NudgeQueued} {
-		inner := innerCommand(BuildClaudeCommand("claude", "", "/work/proj", nudge, ""))
+		inner := innerCommand(BuildClaudeCommand("claude", "", "/work/proj", nudge, "", ""))
 		if strings.Contains(inner, "Automated platform notice") {
 			t.Errorf("fresh inner for the %q nudge = %q, must carry none", nudge, inner)
 		}
@@ -53,7 +53,7 @@ const queuedWording = "Automated platform notice: the environment restart you qu
 
 // The queued case is delivered with its OWN wording, quoted into a single token like the other.
 func TestBuildClaudeCommandResumeCarriesTheQueuedNudge(t *testing.T) {
-	inner := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeQueued, ""))
+	inner := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeQueued, "", ""))
 	want := "claude --resume 8c1f-abc --dangerously-skip-permissions '" + queuedWording + "'"
 	if !strings.Contains(inner, want) {
 		t.Errorf("queued-nudge resume inner = %q, want it to carry %q", inner, want)

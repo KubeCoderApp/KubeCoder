@@ -38,6 +38,11 @@ type Context struct {
 	// through a catalog `instructions` field is a deliberate departure from the D147 split, on the
 	// operator's instruction — not drift to be tidied back.
 	ImageBuilder bool
+	// FleetAdmin gates the fleet-access section. It is `env.json`'s resolved `fleetAdmin` flag — the
+	// repository's ask AND the adapter reference the controller's deployment carries — so the section
+	// renders exactly where the pod holds the endpoint and bearer that make the tools answer, and the
+	// preamble and `kc env describe` can never disagree.
+	FleetAdmin bool
 	// ManualURL is the operator manual's address as the controller stamped it on this pod
 	// (manual.EnvVar). It is empty on a pod composed by a deployment that stamps none, and the
 	// template then omits the pointer rather than rendering it without a target — the same absence

@@ -9,6 +9,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/claudemd"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -136,6 +137,7 @@ func claudeMdContext(cfg *config.Config) claudemd.Context {
 		CodeTunnelAutoStart: autoStart,
 		Kubeconfigs:         kubeconfigs,
 		ImageBuilder:        cfg.Env.ImageBuilder,
+		FleetAdmin:          cfg.Env.FleetAdmin,
 		ManualURL:           os.Getenv(manual.EnvVar),
 	}
 }
@@ -159,6 +161,19 @@ func writeManagedSettings(path, hookPath, activityPath string) error {
 		hooks[event] = hookRegistration(activityPath)
 	}
 	return atomicWriteJSON(path, map[string]any{"hooks": hooks}, 0o644)
+}
+
+// writeFleetMCPConfig writes the `fleetAdmin` registration into the container-local managed dir —
+// whole, like the managed settings beside it, and only in an environment the controller granted the
+// capability. The endpoint is read from the pod variable the controller projects, which is set
+// exactly where the flag this write is gated on is true; the bearer stays a ${VAR} reference the
+// file never resolves.
+func writeFleetMCPConfig(cfg *config.Config) error {
+	path := fleetmcp.ConfigPath(cfg)
+	if path == "" {
+		return nil
+	}
+	return atomicWriteJSON(path, fleetmcp.Registration(os.Getenv(fleetmcp.URLEnvVar)), 0o644)
 }
 
 // writeClaudeSettings writes ~/.claude/settings.json: the skipDangerousModePermissionPrompt flag,
@@ -306,9 +321,10 @@ func SeedProjectTrust(cfg *config.Config, cwd string) {
 // RenderAndInstallClaude seeds the launcher config (best-effort — D138), renders the per-env preamble
 // to the container-local Managed-memory path /etc/claude-code/CLAUDE.md (D137), writes both hook
 // scripts (0755) under ~/.claude — the SessionStart reporter and the turn-boundary signaller —
-// registers all three hooks in the container-local managed settings beside that preamble, and
-// merges ~/.claude/settings.json. The seed is best-effort and never gates readiness; the
-// render/hook/settings writes still gate /readyz (worker-owned pod-local writes).
+// registers all three hooks in the container-local managed settings beside that preamble, writes the
+// `fleetAdmin` MCP registration there in a granted environment, and merges ~/.claude/settings.json.
+// The seed is best-effort and never gates readiness; the render/hook/settings writes still gate
+// /readyz (worker-owned pod-local writes).
 func RenderAndInstallClaude(cfg *config.Config) error {
 	SeedLauncherConfig(cfg)
 
@@ -348,6 +364,10 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 
 	managedSettings := filepath.Join(cfg.ManagedClaudeMdDir, managedSettingsFile)
 	if err := writeManagedSettings(managedSettings, hookPath, activityPath); err != nil {
+		return err
+	}
+
+	if err := writeFleetMCPConfig(cfg); err != nil {
 		return err
 	}
 
@@ -398,10 +418,19 @@ func nudgeText(nudge session.Nudge) string {
 // that SAME positional prompt so the model reads it as the session's first user turn. It is honoured
 // on a FRESH launch only — a resume's positional prompt is the nudge's — so the two can never both
 // reach one argv. Empty means no prompt, on either path.
-func BuildClaudeCommand(name, sessionID, cwd string, nudge session.Nudge, initialPrompt string) []string {
-	claude := "claude --dangerously-skip-permissions"
+//
+// mcpConfig is the `fleetAdmin` registration a granted environment launches with (fleetmcp.ConfigPath),
+// empty everywhere else. It leads the flags, with `--dangerously-skip-permissions` immediately behind
+// it: `--mcp-config` is variadic, so a following argv entry that is not a flag is swallowed as a
+// second config — which is what the positional prompt this line can end with would be.
+func BuildClaudeCommand(name, sessionID, cwd string, nudge session.Nudge, initialPrompt, mcpConfig string) []string {
+	fleet := ""
+	if mcpConfig != "" {
+		fleet = "--mcp-config " + shellQuote(mcpConfig) + " "
+	}
+	claude := "claude " + fleet + "--dangerously-skip-permissions"
 	if sessionID != "" {
-		claude = fmt.Sprintf("claude --resume %s --dangerously-skip-permissions", shellQuote(sessionID))
+		claude = fmt.Sprintf("claude %s--resume %s --dangerously-skip-permissions", fleet, shellQuote(sessionID))
 		if text := nudgeText(nudge); text != "" {
 			claude += " " + shellQuote(text)
 		}

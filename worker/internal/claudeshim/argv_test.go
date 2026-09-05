@@ -6,7 +6,8 @@ import (
 )
 
 // TestArgvTablesAccepted pins the two tables the worker emits today: the interactive launch line
-// (BuildClaudeCommand, worker/internal/setup/claude.go) in its three forms, and buildArgv's list
+// (BuildClaudeCommand, worker/internal/setup/claude.go) in every form it takes — fresh, resumed,
+// nudged, and carrying a granted environment's fleet MCP registration — and buildArgv's list
 // (worker/internal/headless/process.go) with every knob a create field can add.
 func TestArgvTablesAccepted(t *testing.T) {
 	cases := []struct {
@@ -30,6 +31,18 @@ func TestArgvTablesAccepted(t *testing.T) {
 		{
 			name:      "interactive resume with the nudge",
 			argv:      []string{"claude", "--resume", "sid-1", "--dangerously-skip-permissions", "carry on"},
+			mode:      modeInteractive,
+			sessionID: "sid-1",
+			prompt:    "carry on",
+		},
+		{
+			name: "interactive launch with the fleet registration",
+			argv: []string{"claude", "--mcp-config", "/etc/claude-code/fleet-mcp.json", "--dangerously-skip-permissions"},
+			mode: modeInteractive,
+		},
+		{
+			name:      "interactive resume with the fleet registration and the nudge",
+			argv:      []string{"claude", "--mcp-config", "/etc/claude-code/fleet-mcp.json", "--resume", "sid-1", "--dangerously-skip-permissions", "carry on"},
 			mode:      modeInteractive,
 			sessionID: "sid-1",
 			prompt:    "carry on",

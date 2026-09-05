@@ -13,7 +13,7 @@ import (
 // A seeded fresh launch carries the caller's instruction as the positional prompt Claude submits as
 // the session's FIRST user turn, quoted into one token behind --dangerously-skip-permissions.
 func TestBuildClaudeCommandFreshCarriesInitialPrompt(t *testing.T) {
-	inner := innerCommand(BuildClaudeCommand("claude", "", "/work/proj", session.NudgeNone, "run the migration slice"))
+	inner := innerCommand(BuildClaudeCommand("claude", "", "/work/proj", session.NudgeNone, "run the migration slice", ""))
 	want := "claude --dangerously-skip-permissions 'run the migration slice'"
 	if !strings.HasSuffix(inner, want) {
 		t.Errorf("seeded fresh inner = %q, want it to end with %q", inner, want)
@@ -23,7 +23,7 @@ func TestBuildClaudeCommandFreshCarriesInitialPrompt(t *testing.T) {
 // An unseeded fresh launch is byte-for-byte the launch it always was — the prompt is added, never a
 // placeholder.
 func TestBuildClaudeCommandFreshWithoutInitialPromptCarriesNone(t *testing.T) {
-	inner := innerCommand(BuildClaudeCommand("claude", "", "/work/proj", session.NudgeNone, ""))
+	inner := innerCommand(BuildClaudeCommand("claude", "", "/work/proj", session.NudgeNone, "", ""))
 	if !strings.HasSuffix(inner, "exec claude --dangerously-skip-permissions") {
 		t.Errorf("unseeded fresh inner = %q, want it to end at --dangerously-skip-permissions", inner)
 	}
@@ -33,12 +33,12 @@ func TestBuildClaudeCommandFreshWithoutInitialPromptCarriesNone(t *testing.T) {
 // nudge's alone, so a seed and a nudge can never both reach one argv.
 func TestBuildClaudeCommandResumeNeverCarriesInitialPrompt(t *testing.T) {
 	for _, nudge := range []session.Nudge{session.NudgeNone, session.NudgeInterrupted, session.NudgeQueued} {
-		inner := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", nudge, "run the migration slice"))
+		inner := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", nudge, "run the migration slice", ""))
 		if strings.Contains(inner, "run the migration slice") {
 			t.Errorf("resume inner for the %q nudge = %q, must carry no initial prompt", nudge, inner)
 		}
 	}
-	nudged := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeInterrupted, "run the migration slice"))
+	nudged := innerCommand(BuildClaudeCommand("claude", "8c1f-abc", "/work/proj", session.NudgeInterrupted, "run the migration slice", ""))
 	if !strings.Contains(nudged, "Automated platform notice") {
 		t.Errorf("a seeded call must not cost the resume its nudge: %q", nudged)
 	}

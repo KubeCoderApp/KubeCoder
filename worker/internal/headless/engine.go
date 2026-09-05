@@ -12,6 +12,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
@@ -268,7 +269,7 @@ func (e *Engine) Send(name, message string) error {
 		disableSlashCommands:        s.disableSlashCommands,
 		strictMCPConfig:             s.strictMCPConfig,
 		enableCrossSessionMessaging: s.enableCrossSessionMessaging,
-		mcpConfig:                   s.mcpConfig,
+		mcpConfig:                   e.turnMCPConfig(s),
 	})
 	cwd := s.cwd
 	passthroughEnv := s.env
@@ -277,6 +278,19 @@ func (e *Engine) Send(name, message string) error {
 
 	go e.runTurn(s, turnCtx, argv, cwd, passthroughEnv, message)
 	return nil
+}
+
+// turnMCPConfig is the `--mcp-config` list a turn carries: in a granted environment the `fleetAdmin`
+// registration leads the create-supplied values, so a headless session reaches the fleet exactly as
+// an interactive one does. A session created with strictMCPConfig gets none of it — a caller that
+// asked for a closed set gets one, mirroring how strict already drops the worker's loopback server,
+// which lives in the shared ~/.claude.json rather than in this list.
+func (e *Engine) turnMCPConfig(s *sessionState) []string {
+	fleet := fleetmcp.ConfigPath(e.cfg)
+	if fleet == "" || s.strictMCPConfig {
+		return s.mcpConfig
+	}
+	return append([]string{fleet}, s.mcpConfig...)
 }
 
 // runTurn drives one turn: spawn claude, stream stdout → condense → append to the log, detect the

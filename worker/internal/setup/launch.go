@@ -9,6 +9,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	"github.com/pvginkel/KubeCoder/worker/internal/fleetmcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
@@ -73,7 +74,8 @@ func (l *Launcher) TmuxAttached(name string) bool { return l.tmuxAttached()[name
 
 func (l *Launcher) launchTmux(name, sessionID, cwd string, nudge session.Nudge, initialPrompt string) error {
 	env := withHomeOverride(os.Environ(), l.cfg.Home)
-	_, err := l.run.Run(wexec.Spec{Args: BuildClaudeCommand(name, sessionID, cwd, nudge, initialPrompt), Env: env})
+	args := BuildClaudeCommand(name, sessionID, cwd, nudge, initialPrompt, fleetmcp.ConfigPath(l.cfg))
+	_, err := l.run.Run(wexec.Spec{Args: args, Env: env})
 	return err
 }
 

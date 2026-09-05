@@ -48,7 +48,7 @@ var argvTable = map[string]argvFlag{
 	"--disable-slash-commands":       {headless: true},
 	"--strict-mcp-config":            {headless: true},
 	"--settings":                     {value: true, headless: true},
-	"--mcp-config":                   {value: true, headless: true},
+	"--mcp-config":                   {value: true, interactive: true, headless: true},
 }
 
 // parseArgv parses one argv (argv[0] included) against argvTable. An unknown flag, a value flag

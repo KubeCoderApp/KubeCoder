@@ -63,6 +63,9 @@ type SettingsOpts struct {
 	// MUST set this to a t.TempDir() path — otherwise MkdirAll("/etc/claude-code") is permission-denied
 	// under the uid-1000 CI golang stage (green as root, red in CI).
 	ManagedClaudeMdDir string
+	// FleetAdmin seeds Config.Env.FleetAdmin — the granted `fleetAdmin` capability the worker writes
+	// the fleet MCP registration for and both launchers pass to Claude.
+	FleetAdmin bool
 	// Sshd composes the env's sshd block (the capability-enabled flag both sshd routes gate on).
 	Sshd bool
 	// SshdHost / SshdKeys override the composed block's host and authorized keys; SshdDir OVERRIDES
@@ -118,6 +121,7 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		Packages:    opts.Packages,
 		Setup:       opts.Setup,
 		ControlPort: 9000,
+		FleetAdmin:  opts.FleetAdmin,
 	}
 	if opts.Tunnel {
 		env.CodeTunnel = &contracts.WorkerCodeTunnel{AutoStart: opts.AutoStart, TunnelName: opts.TunnelName}

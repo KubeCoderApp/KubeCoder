@@ -222,6 +222,7 @@ func matrixCases() []Context {
 		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true},
 		{EnvId: "e", Cwd: "c", GithubLevel: "none", Kubeconfigs: homelabKubeconfigs()},
 		{EnvId: "e", Cwd: "c", GithubLevel: "rw", ImageBuilder: true},
+		{EnvId: "e", Cwd: "c", GithubLevel: "rw", FleetAdmin: true},
 	}
 }
 
@@ -252,6 +253,34 @@ func TestImageBuilderGuidance(t *testing.T) {
 	off := render(t, baseCtx())
 	if strings.Contains(off, "kaniko") {
 		t.Errorf("kaniko guidance rendered for an environment with no image builder")
+	}
+}
+
+// TestFleetAccessSection covers the `fleetAdmin` block with Contains-style assertions rather than a
+// golden per state (the image-builder shape).
+//
+// The section is what tells the agent its MCP tools reach every environment rather than this one:
+// nothing else in the pod says so at the moment a session starts, and an agent that does not know
+// its reach is fleet-wide names no environment on a call that needs one. `kc env describe` carries
+// the same resolved fact on demand.
+func TestFleetAccessSection(t *testing.T) {
+	on := render(t, Context{EnvId: "e", Cwd: "c", GithubLevel: "rw", FleetAdmin: true})
+	for _, want := range []string{
+		"## KubeCoder fleet access",
+		"**`fleetAdmin`**",
+		"**whole fleet**",
+		"name the environment you mean",
+	} {
+		if !strings.Contains(on, want) {
+			t.Errorf("fleet access section missing %q", want)
+		}
+	}
+	// An environment with no fleet reach is not told it has any — and gets no empty section header.
+	off := render(t, baseCtx())
+	for _, banned := range []string{"fleet", "Fleet"} {
+		if strings.Contains(off, banned) {
+			t.Errorf("fleet prose rendered for an environment without the capability (%q)", banned)
+		}
 	}
 }
 

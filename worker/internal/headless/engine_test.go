@@ -135,8 +135,15 @@ func (s *fakeSpawner) lastCall(t *testing.T) spawnCall {
 
 func newTestEngine(t *testing.T) (*Engine, *fakeSpawner) {
 	t.Helper()
+	return newTestEngineWith(t, testConfig())
+}
+
+// newTestEngineWith is newTestEngine over a caller-built config — what a test that varies the
+// environment's own capabilities (rather than the create request) needs.
+func newTestEngineWith(t *testing.T, cfg *config.Config) (*Engine, *fakeSpawner) {
+	t.Helper()
 	useStateDir(t)
-	e := NewEngine(testConfig(), session.NewNameAuthority())
+	e := NewEngine(cfg, session.NewNameAuthority())
 	sp := newFakeSpawner()
 	e.spawn = sp.fn
 	return e, sp
