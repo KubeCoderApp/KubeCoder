@@ -121,4 +121,10 @@ class WorkerEnvConfig(CamelModel):
     # The worker uses it only to decide whether the rendered CLAUDE.md teaches the `kaniko`
     # client — declarative, no fetch and no stat (D003).
     image_builder: bool = False
+    # Present-flag: whether this env's pod carries fleet reach — the manifest's `fleetAdmin` opt-in
+    # resolved by the controller against the adapter endpoint and bearer reference its deployment
+    # was handed. True iff the dev container also carries the two adapter variables, so the worker
+    # registers the adapter with Claude exactly where the credential to reach it exists — never off
+    # the manifest key alone, and with no fetch and no stat (D003).
+    fleet_admin: bool = False
     control_port: int = 44555

@@ -849,6 +849,11 @@
           "title": "Envid",
           "type": "string"
         },
+        "fleetAdmin": {
+          "default": false,
+          "title": "Fleetadmin",
+          "type": "boolean"
+        },
         "github": {
           "$ref": "#/$defs/WorkerGithub"
         },

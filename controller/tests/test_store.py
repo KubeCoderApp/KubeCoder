@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,7 +25,7 @@ from kubecoder_controller import live as live_module
 from kubecoder_controller import naming
 from kubecoder_controller import status as status_module
 from kubecoder_controller import store as store_module
-from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.config import ControllerConfig, FleetAdapter, Settings
 from kubecoder_controller.live import LiveCache, LivePod, LiveService, WorkerStatusCache
 from kubecoder_controller.metadata import (
     QUARANTINE_FILENAME,
@@ -2556,6 +2557,108 @@ def test_a_stopped_env_still_carries_the_image_builder_gap_warning(
     env = store.get(env_id)
     assert env.status == EnvStatus.stopped
     assert _builder_gap_warning(env) is not None
+
+
+# --- the fleetAdmin gap warning (slice 213, D199) --------------------------------------
+# `capabilities.fleetAdmin: true` is half a switch — the adapter endpoint and bearer reference this
+# controller's deployment was handed is the other half. A manifest asking for fleet reach the
+# deployment cannot provide composes none, and this entry is the only thing that names the gap — on
+# the DEPLOYMENT side, never sending the dev back to a manifest key they already set. The `settings`
+# fixture carries no adapter, so it IS the "cannot provide" deployment.
+_FLEET_MANIFEST: dict[str, Any] = {
+    **SAMPLE_MANIFEST,
+    "capabilities": {**SAMPLE_MANIFEST["capabilities"], "fleetAdmin": True},
+}
+_FLEET_ADAPTER = FleetAdapter(
+    url="http://kubecoder-mcp:8080/mcp", secret_name="kubecoder-mcp-auth-token"
+)
+
+
+def _fleet_gap_warning(env: Any) -> EnvIssue | None:
+    return next(
+        (i for i in env.issues if i.title == store_module._FLEET_ADMIN_UNAVAILABLE_TITLE),
+        None,
+    )
+
+
+def test_an_env_asking_for_fleet_reach_this_deployment_lacks_warns(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `warning`, never `error` — the env starts, runs and serves with only its fleet reach missing,
+    # which is D199's shape and never D208's refusal — and live, so it stores nothing and
+    # `has_error` stays False.
+    env_id = "e-fleet-gap"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_FLEET_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running", ready=True, node_name="srvk8s4", deployment_id=SAMPLE_DEPLOYMENT_ID
+        ),
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert not metadata_store.read(env_id).has_error
+    assert [i.title for i in env.issues] == [store_module._FLEET_ADMIN_UNAVAILABLE_TITLE]
+    warning = env.issues[0]
+    assert warning.severity == IssueSeverity.warning
+    assert warning.time is None  # live re-derived, so no timestamp
+    assert warning.detail == store_module._FLEET_ADMIN_UNAVAILABLE_DETAIL
+    # The prose the ruling exists for: the DEPLOYMENT is named as the half that cannot provide, and
+    # the dev is not sent to a manifest key they already set.
+    assert "deployment" in warning.detail
+    assert "Fix .kubecoder/config.yaml" not in warning.detail
+    assert store.get(env_id).issues == env.issues  # stable across reads on identical state
+
+
+def test_a_deployment_with_an_adapter_files_no_fleet_gap_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The other half of the switch present ⇒ the env gets the fleet reach it asked for and there is
+    # nothing to report. Same record, read through settings that carry the adapter: the entry is
+    # derived on every read, so a deployment that gains the values clears it with no stored state.
+    env_id = "e-fleet-present"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_FLEET_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    assert _fleet_gap_warning(store.get(env_id)) is not None
+
+    provided = make_store(
+        config,
+        replace(settings, fleet_adapter=_FLEET_ADAPTER),
+        metadata_store,
+        cache,
+        WorkerStatusCache(),
+    )
+    assert _fleet_gap_warning(provided.get(env_id)) is None
+
+
+def test_an_env_asking_for_no_fleet_reach_files_no_gap_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The default population, on the same adapterless deployment: a manifest that never set the key
+    # gets no fleet reach by design, which is not a fault and files nothing.
+    env_id = "e-no-fleet-asked"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    assert _fleet_gap_warning(store.get(env_id)) is None
+
+
+def test_a_stopped_env_still_carries_the_fleet_gap_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # NO status gate, for the image-builder gap's reason: the fault is a property of the manifest
+    # (which survives a stop, D099) and of the deployment, and the entry claims nothing about a pod.
+    env_id = "e-fleet-gap-stopped"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=_FLEET_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.stopped
+    assert _fleet_gap_warning(env) is not None
 
 
 # --- recovery mode (slice 151, D205) ---------------------------------------------------

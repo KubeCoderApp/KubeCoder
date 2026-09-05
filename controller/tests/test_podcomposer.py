@@ -11,7 +11,12 @@ import pytest
 
 from kubecoder_contracts import Manifest, is_platform_env_name
 from kubecoder_controller import naming
-from kubecoder_controller.config import ControllerConfig
+from kubecoder_controller.config import (
+    FLEET_ADAPTER_SECRET_KEY,
+    FLEET_ADAPTER_URL_ENV,
+    ControllerConfig,
+    FleetAdapter,
+)
 from kubecoder_controller.constants import (
     DEPLOYMENT_ID_ANNOTATION,
     LABEL_ENV_ID,
@@ -26,6 +31,7 @@ from kubecoder_controller.podcomposer import (
     CATALOG_UNAVAILABLE_TITLE,
     CONTROL_PORT,
     EXEC_DAEMON_BINARY,
+    FLEET_ADAPTER_TOKEN_ENV_VAR,
     HOME_SEED_NAME,
     IMAGE_BUILDER_CONTAINER_NAME,
     IMAGE_BUILDER_SOCKET_ENV_VAR,
@@ -102,9 +108,11 @@ def _compose():
     )
 
 
-def _compose_manifest(manifest_dict, *, config_dict=None, catalog=None):
+def _compose_manifest(manifest_dict, *, config_dict=None, catalog=None, fleet_adapter=None):
     """Compose ``manifest_dict``. ``catalog`` overrides the live admissible-name source — pass a
-    ``fake_secret_catalog(...)`` to model a catalog that is missing a key, empty, or unreadable."""
+    ``fake_secret_catalog(...)`` to model a catalog that is missing a key, empty, or unreadable.
+    ``fleet_adapter`` is the deployment half of the ``fleetAdmin`` switch; the default None models
+    a deployment that was handed no adapter endpoint or bearer reference."""
     config = ControllerConfig.model_validate(config_dict or SAMPLE_CONFIG)
     manifest = Manifest.model_validate(manifest_dict)
     composer = PodComposer(
@@ -112,6 +120,7 @@ def _compose_manifest(manifest_dict, *, config_dict=None, catalog=None):
         "kubecoder-prd",
         catalog if catalog is not None else fake_secret_catalog(),
         SAMPLE_DEPLOYMENT_ID,
+        fleet_adapter,
     )
     return composer.compose(
         ENV_ID,
@@ -5039,3 +5048,112 @@ def test_empty_annotation_maps_mint_annotation_free_services() -> None:
     assert composed.service["metadata"]["annotations"] == {}
     assert len(composed.front_services) == 1
     assert composed.front_services[0]["metadata"]["annotations"] == {}
+
+
+# --- slice 213: the fleetAdmin capability (R1) -------------------------------------------
+#
+# The two-key switch on the image builder's footing: the DEPLOYMENT half is what the chart passed
+# the controller (`Settings.fleet_adapter`), the manifest half is `capabilities.fleetAdmin`. Every
+# assertion below is written against one half or the other so neither can quietly become the whole
+# gate.
+
+_FLEET_MANIFEST = {
+    **SAMPLE_MANIFEST,
+    "capabilities": {**SAMPLE_MANIFEST["capabilities"], "fleetAdmin": True},
+}
+_FLEET_ADAPTER = FleetAdapter(
+    url="http://kubecoder-mcp:8080/mcp", secret_name="kubecoder-mcp-auth-token"
+)
+
+
+def _compose_fleet(manifest_dict=None):
+    """Compose an environment that gets fleet reach: both halves, because either alone gets none."""
+    return _compose_manifest(
+        manifest_dict if manifest_dict is not None else _FLEET_MANIFEST,
+        fleet_adapter=_FLEET_ADAPTER,
+    )
+
+
+def test_fleet_admin_is_a_built_in_not_a_deployment_grant() -> None:
+    # SAMPLE_CONFIG declares its kubeconfigs grants under other names entirely, and an undeclared
+    # grant name is refused (the test above) — yet this key composes. That is what "built-in"
+    # means: no deployment declaration stands behind it, because the field is the manifest model's
+    # own and so never reaches the free-form grant set the controller checks against `kubeconfigs`.
+    manifest = Manifest.model_validate(_FLEET_MANIFEST)
+    assert manifest.capabilities.fleet_admin is True
+    assert "fleetAdmin" not in manifest.capabilities.grants
+    assert _compose_manifest(_FLEET_MANIFEST).config_map is not None
+
+
+def test_fleet_admin_is_off_by_default() -> None:
+    # A repository that says nothing about the capability asks for nothing.
+    assert Manifest.model_validate(SAMPLE_MANIFEST).capabilities.fleet_admin is False
+
+
+def test_fleet_reach_puts_the_endpoint_and_the_bearer_on_the_dev_container() -> None:
+    # The endpoint as a PLAIN value and the bearer by `secretKeyRef` against the adapter's own
+    # Secret under the key both repos hold constant — never the catalog Secret, and never the
+    # bearer's value in the pod spec.
+    env = _dev_env_map(_compose_fleet())
+    assert env[FLEET_ADAPTER_URL_ENV] == {
+        "name": FLEET_ADAPTER_URL_ENV,
+        "value": "http://kubecoder-mcp:8080/mcp",
+    }
+    assert env[FLEET_ADAPTER_TOKEN_ENV_VAR]["valueFrom"]["secretKeyRef"] == {
+        "name": "kubecoder-mcp-auth-token",
+        "key": FLEET_ADAPTER_SECRET_KEY,
+    }
+    assert "value" not in env[FLEET_ADAPTER_TOKEN_ENV_VAR]
+
+
+def test_fleet_reach_is_the_dev_containers_alone() -> None:
+    # D136: Claude runs only in the dev container, so no tool and no service sidecar carries either
+    # variable — the credential's blast radius is one container.
+    composed = _compose_fleet(
+        {**_FLEET_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]},
+    )
+    fleet_vars = {FLEET_ADAPTER_URL_ENV, FLEET_ADAPTER_TOKEN_ENV_VAR}
+    assert fleet_vars <= set(_dev_env_names(composed))
+    for name in ("esp-idf-tool", "esp-idf", "minio", "postgres"):
+        env_names = {e["name"] for e in _sidecar(composed, name).get("env", [])}
+        assert env_names.isdisjoint(fleet_vars), name
+
+
+def test_fleet_admin_worker_flag_follows_the_composed_variables() -> None:
+    # The worker gates its adapter registration off this flag, so it must be true exactly where the
+    # dev container carries the credential to reach the adapter.
+    env = json.loads(_compose_fleet().config_map["data"]["env.json"])
+    assert env["fleetAdmin"] is True
+
+
+@pytest.mark.parametrize(
+    ("manifest_dict", "fleet_adapter", "why"),
+    [
+        (_FLEET_MANIFEST, None, "the deployment cannot provide"),
+        (SAMPLE_MANIFEST, _FLEET_ADAPTER, "the environment did not ask"),
+        (
+            {
+                **SAMPLE_MANIFEST,
+                "capabilities": {**SAMPLE_MANIFEST["capabilities"], "fleetAdmin": False},
+            },
+            _FLEET_ADAPTER,
+            "the environment said false",
+        ),
+        (SAMPLE_MANIFEST, None, "neither half"),
+    ],
+)
+def test_no_fleet_reach_unless_both_halves_are_present(manifest_dict, fleet_adapter, why) -> None:
+    # Either half alone is the same "no fleet reach" story as neither: no endpoint, no bearer and a
+    # false present-flag, so the worker registers nothing rather than an adapter it cannot dial.
+    composed = _compose_manifest(manifest_dict, fleet_adapter=fleet_adapter)
+    assert FLEET_ADAPTER_URL_ENV not in _dev_env_names(composed), why
+    assert FLEET_ADAPTER_TOKEN_ENV_VAR not in _dev_env_names(composed), why
+    assert json.loads(composed.config_map["data"]["env.json"]).get("fleetAdmin") is not True, why
+
+
+def test_fleet_reach_refuses_nothing() -> None:
+    # D199, not D208: an environment asking for a capability this deployment cannot provide still
+    # COMPOSES — the refusal shape a missing `github-rw` takes is deliberately not taken here. The
+    # warning that names the deployment lives on the projection (see test_store.py).
+    composed = _compose_manifest(_FLEET_MANIFEST, fleet_adapter=None)
+    assert composed.pod["spec"]["containers"][0]["args"] == ["/opt/kubecoder/bin/worker"]

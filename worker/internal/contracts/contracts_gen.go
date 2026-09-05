@@ -681,6 +681,9 @@ type WorkerEnvConfig struct {
 	// EnvId corresponds to the JSON schema field "envId".
 	EnvId string `json:"envId"`
 
+	// FleetAdmin corresponds to the JSON schema field "fleetAdmin".
+	FleetAdmin bool `json:"fleetAdmin,omitempty"`
+
 	// Github corresponds to the JSON schema field "github".
 	Github WorkerGithub `json:"github"`
 

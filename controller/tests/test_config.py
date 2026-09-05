@@ -14,10 +14,13 @@ from kubecoder_controller.config import (
     _RESERVED_GRANT_NAMES,
     CLIENT_TOKEN_ENV_PREFIX,
     DEPLOYMENT_ID_ENV,
+    FLEET_ADAPTER_SECRET_ENV,
+    FLEET_ADAPTER_URL_ENV,
     STEP_CA_PROVISIONER_PASSWORD_ENV,
     STEP_CA_ROOT_ENV,
     ConfigError,
     ControllerConfig,
+    FleetAdapter,
     ImageBuilderConfig,
     SambaConfig,
     ServicePort,
@@ -806,21 +809,25 @@ def test_kubeconfigs_accept_the_catalog_keys_a_deployment_writes() -> None:
     assert config.kubeconfigs[1].grant.name == "kubeDevWrite"
 
 
-def test_kubeconfigs_reject_a_grant_named_after_a_manifest_capability_field() -> None:
-    # ``ManifestCapabilities`` declares ``github`` as a field, so its free-form ``grants`` can never
-    # carry that key: the projection lookup would read the deployment default forever and no env
-    # could flip it. Refused at load instead.
+@pytest.mark.parametrize("built_in", ["github", "fleetAdmin"])
+def test_kubeconfigs_reject_a_grant_named_after_a_manifest_capability_field(built_in: str) -> None:
+    # ``ManifestCapabilities`` declares ``github`` and ``fleetAdmin`` as fields, so its free-form
+    # ``grants`` can never carry either key: the projection lookup would read the deployment
+    # default forever and no env could flip it. Refused at load instead — which is also what makes
+    # ``fleetAdmin`` a KubeCoder BUILT-IN rather than something a deployment could redefine.
     data = copy.deepcopy(SAMPLE_CONFIG)
-    data["kubeconfigs"][1]["grant"] = {"name": "github"}
+    data["kubeconfigs"][1]["grant"] = {"name": built_in}
     with pytest.raises(ValidationError) as exc:
         ControllerConfig.model_validate(data)
-    assert "'github'" in str(exc.value) and "reserved" in str(exc.value)
+    assert repr(built_in) in str(exc.value) and "reserved" in str(exc.value)
 
 
 def test_the_reserved_grant_names_are_derived_from_the_manifest_model() -> None:
     # The point of the rule: a field added to ``ManifestCapabilities`` tomorrow is reserved here
-    # with no edit to the controller's config module.
-    assert _RESERVED_GRANT_NAMES == frozenset(ManifestCapabilities.model_fields)
+    # with no edit to the controller's config module — under the key an env AUTHORS, so a built-in
+    # whose Python name is multi-word reserves its camelCase alias and not the field name.
+    assert _RESERVED_GRANT_NAMES == {"github", "fleetAdmin"}
+    assert set(ManifestCapabilities.model_fields) == {"github", "fleet_admin"}
 
 
 # --- slice 202: github.cloneHost -------------------------------------------------------
@@ -1314,6 +1321,49 @@ def test_step_ca_root_is_carried_on_settings() -> None:
     assert wired.step_ca_root == "/etc/ssl/homelab/homelab-root.crt"
     assert load_settings({}).step_ca_root is None
     assert load_settings({STEP_CA_ROOT_ENV: "  "}).step_ca_root is None
+
+
+# --- slice 213: the fleetAdmin capability's deployment half -----------------------------
+
+
+def test_the_fleet_adapter_is_carried_on_settings_when_both_variables_are_set() -> None:
+    # The chart's half of the capability arrives as two Deployment env vars rather than as
+    # `controllerConfig` keys, and settings resolve them ONCE into the single value every site
+    # reads. Both values are carried verbatim — an endpoint and a Secret name are opaque here.
+    settings = load_settings(
+        {
+            FLEET_ADAPTER_URL_ENV: "http://kubecoder-mcp:8080/mcp",
+            FLEET_ADAPTER_SECRET_ENV: "kubecoder-mcp-auth-token",
+        }
+    )
+    assert settings.fleet_adapter == FleetAdapter(
+        url="http://kubecoder-mcp:8080/mcp", secret_name="kubecoder-mcp-auth-token"
+    )
+
+
+@pytest.mark.parametrize(
+    ("environ", "why"),
+    [
+        ({}, "a stage whose chart predates the values"),
+        ({FLEET_ADAPTER_URL_ENV: "http://kubecoder-mcp:8080/mcp"}, "no bearer reference"),
+        ({FLEET_ADAPTER_SECRET_ENV: "kubecoder-mcp-auth-token"}, "no endpoint"),
+        (
+            {FLEET_ADAPTER_URL_ENV: "  ", FLEET_ADAPTER_SECRET_ENV: "kubecoder-mcp-auth-token"},
+            "an endpoint rendered from an empty chart value",
+        ),
+        (
+            {FLEET_ADAPTER_URL_ENV: "http://kubecoder-mcp:8080/mcp", FLEET_ADAPTER_SECRET_ENV: ""},
+            "a Secret name rendered from an empty chart value",
+        ),
+    ],
+)
+def test_a_deployment_missing_either_half_carries_no_fleet_adapter(
+    environ: dict[str, str], why: str
+) -> None:
+    # None is "this deployment cannot provide the capability" — never a startup failure: an env
+    # that asks starts anyway, warned (D199). Blank reads exactly like unset, because a
+    # `secretKeyRef` composed against "" would fail the pod at apply.
+    assert load_settings(environ).fleet_adapter is None, why
 
 
 # --- slice 171: the codeTunnel configuration surface, the tunnel's only authoring level ---

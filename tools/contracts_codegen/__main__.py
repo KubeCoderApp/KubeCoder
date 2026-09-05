@@ -291,6 +291,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             WorkerKubeconfig(file="config", description="read-only on the dev and prd clusters"),
         ],
         image_builder=True,
+        fleet_admin=True,
         control_port=44555,
     ),
     # NON-ZERO everywhere: a non-`running`, non-empty enum slug (`succeeded`/`failed`) on each

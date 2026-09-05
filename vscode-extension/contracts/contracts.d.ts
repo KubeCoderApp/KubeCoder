@@ -495,6 +495,7 @@ export interface WorkerEnvConfig {
   repoDirs?: string[];
   kubeconfigs?: WorkerKubeconfig[];
   imageBuilder?: boolean;
+  fleetAdmin?: boolean;
   controlPort?: number;
 }
 

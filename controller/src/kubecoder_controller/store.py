@@ -284,6 +284,24 @@ _IMAGE_BUILDER_UNAVAILABLE_DETAIL = (
     "in it. The environment's own configuration is right — the image builder is the deployment's "
     "to provide."
 )
+# The fleetAdmin gap warning (slice 213), on the image-builder pair's exact footing: the manifest
+# half of the two-key switch is set (`capabilities.fleetAdmin: true`) and the DEPLOYMENT half is
+# absent (no adapter endpoint or bearer reference was passed to this controller), so
+# `podcomposer._fleet_admin` resolves to None, the dev container carries neither variable and the
+# worker registers nothing. `warning`, not `error`: the environment starts, runs and serves with
+# only its fleet reach missing — D165's warning side, and never the refusal a missing `github-rw`
+# gives (D208), because a missing adapter is not the operator's file being wrong.
+#
+# The prose names the DEPLOYMENT as the half that cannot provide and does NOT send the dev to
+# `.kubecoder/config.yaml` — that file is already right. It asserts nothing about a pod, which is
+# what lets the entry ride an env in any status.
+_FLEET_ADMIN_UNAVAILABLE_TITLE = "This deployment cannot provide fleet reach"
+_FLEET_ADMIN_UNAVAILABLE_DETAIL = (
+    "The environment asks for fleet reach (fleetAdmin: true), but this KubeCoder deployment was "
+    "given no MCP adapter endpoint or bearer, so the environment gets none and Claude in it can "
+    "act only on this environment. The environment's own configuration is right — the adapter is "
+    "the deployment's to provide."
+)
 # The recovery-mode error (slice 151, D205): an env whose own `.kubecoder/config.yaml` the
 # controller REFUSED runs the constant floor rather than not at all, and this entry is the only
 # thing that says WHY. `error`, unlike the warning above, and the two are mutually exclusive by
@@ -494,6 +512,7 @@ def _assemble_issues(
     status: EnvStatus,
     manifest_invalid: bool,
     image_builder_unavailable: bool,
+    fleet_admin_unavailable: bool,
     dead_weight_copies: list[DeadWeightCopy],
     deployment_id: str,
     setup: SetupStatus | None,
@@ -676,6 +695,18 @@ def _assemble_issues(
             )
         )
 
+    # The fleetAdmin gap, beside the image-builder one and gated the same way — no status gate, for
+    # the same reason: the two halves it reads are the on-disk manifest and what this deployment was
+    # handed, neither of which a stopped env loses.
+    if fleet_admin_unavailable:
+        live.append(
+            EnvIssue(
+                severity=IssueSeverity.warning,
+                title=_FLEET_ADMIN_UNAVAILABLE_TITLE,
+                detail=_FLEET_ADMIN_UNAVAILABLE_DETAIL,
+            )
+        )
+
     # The stale-worker warning, gated on `running` (a running env's pod is present and Ready, so
     # `pod is not None` here is a type-narrowing guard, never a live case). A `None` stamp — a pod
     # composed before the deployment-id stamp existed — differs too and is stale by the same rule:
@@ -761,6 +792,14 @@ class EnvironmentBuilder:
         # composes a builder for the env that asks.
         image_builder_unavailable = (
             manifest is not None and manifest.image_builder and self._config.kaniko is None
+        )
+        # The same pair for fleet reach (slice 213), read where both are already in hand — the
+        # deployment half is a settings value rather than a config block, because the chart passes
+        # it as a Deployment variable (`Settings.fleet_adapter`).
+        fleet_admin_unavailable = (
+            manifest is not None
+            and manifest.capabilities.fleet_admin
+            and self._settings.fleet_adapter is None
         )
 
         # Derived, never read back off the live Service (slice 201/R3): the same value is stamped
@@ -898,6 +937,7 @@ class EnvironmentBuilder:
                 status,
                 manifest_invalid,
                 image_builder_unavailable,
+                fleet_admin_unavailable,
                 dead_weight_copies,
                 self._settings.deployment_id,
                 setup,

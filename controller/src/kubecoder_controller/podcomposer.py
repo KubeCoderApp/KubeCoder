@@ -100,7 +100,10 @@ from kubecoder_contracts import (
 from . import layout, naming
 from .config import (
     DNS1123_LABEL,
+    FLEET_ADAPTER_SECRET_KEY,
+    FLEET_ADAPTER_URL_ENV,
     ControllerConfig,
+    FleetAdapter,
     ImageBuilderConfig,
     ProfileConfig,
     ToolchainConfig,
@@ -140,6 +143,13 @@ VSIX_MOUNT_PATH = f"{WORKER_MOUNT_ROOT}/share"
 # container open (there is no keep-alive any more).
 EXEC_DAEMON_BINARY = f"{WORKER_BIN_DIR}/cexecd"
 GITHUB_CATALOG_KEY = {GithubLevel.rw: "github-rw"}
+
+# The dev container's half of the `fleetAdmin` capability (slice 213). The endpoint keeps the
+# controller Deployment's own variable name (`FLEET_ADAPTER_URL_ENV`) — one name for one fact on
+# both hops — while the bearer's name is minted here, because what the controller reads is the
+# Secret's NAME and what the pod gets is its VALUE. Both are `KUBECODER_`-prefixed, so a manifest
+# can never author either (D106).
+FLEET_ADAPTER_TOKEN_ENV_VAR = "KUBECODER_MCP_TOKEN"
 
 # A per-pod writable emptyDir mounted at /run/kubecoder on the dev container so the worker can
 # create /run/kubecoder/env-name there (slice 052): /run is root-owned 0755 and the dev container
@@ -836,6 +846,7 @@ class PodComposer:
         namespace: str,
         catalog: SecretCatalog,
         deployment_id: str,
+        fleet_adapter: FleetAdapter | None = None,
     ) -> None:
         # ``deployment_id`` is this controller deployment's identity (``Settings.deployment_id``,
         # D156) — a per-process constant like the namespace and the catalog Secret name, so it is
@@ -847,11 +858,18 @@ class PodComposer:
         # Secret's NAME is a per-process constant, so the reader that owns it is one too. It carries
         # that name, so the composer has a single source for both what it ADMITS (the key set, read
         # per composition) and what it REFERENCES (``secretKeyRef.name``) — they cannot drift.
+        #
+        # ``fleet_adapter`` is ``Settings.fleet_adapter`` — what the chart handed this deployment
+        # for the ``fleetAdmin`` capability. It DOES default, unlike the two above, because None is
+        # a real deployment state rather than an unset one: a stage whose chart predates the values
+        # composes every env exactly as it always did, and an env that asks is warned by the
+        # projection. Both composition roots pass it.
         self._config = config
         self._namespace = namespace
         self._catalog = catalog
         self._catalog_secret_name = catalog.secret_name
         self._deployment_id = deployment_id
+        self._fleet_adapter = fleet_adapter
 
     def catalog_names(self) -> frozenset[str]:
         """Resolve the live admissible catalog key set — a cluster read, not a free call. Raises
@@ -1010,6 +1028,10 @@ class PodComposer:
             # rendered CLAUDE.md keys its builder guidance off is true exactly where a builder
             # container exists — never off the manifest key alone.
             image_builder=self._image_builder(manifest) is not None,
+            # The same two-key gate the pod shape reads (slice 213), so the flag the worker keys
+            # its adapter registration off is true exactly where the dev container carries the
+            # endpoint and the bearer — never off the manifest key alone.
+            fleet_admin=self._fleet_admin(manifest) is not None,
             control_port=CONTROL_PORT,
         )
 
@@ -1455,6 +1477,22 @@ class PodComposer:
         # empty-string value — so the worker leaves the runtime name file absent (CT-06).
         if name is not None:
             env.append({"name": "KUBECODER_ENVIRONMENT_NAME", "value": name})
+        # Fleet reach (slice 213): the adapter's endpoint as a plain value and its static bearer by
+        # reference, on the dev container ONLY — Claude runs nowhere else, and no tool or service
+        # sidecar carries either (D136). The bearer is NOT a catalog key: it is the adapter's own
+        # Secret, referenced by name, which resolves because env pods are composed into the
+        # controller's own namespace. OMITTED entirely when the environment gets no fleet reach, so
+        # the registration the worker writes can never reference a variable the pod lacks.
+        fleet_adapter = self._fleet_admin(manifest)
+        if fleet_adapter is not None:
+            env.append({"name": FLEET_ADAPTER_URL_ENV, "value": fleet_adapter.url})
+            env.append(
+                self._secret_ref(
+                    FLEET_ADAPTER_TOKEN_ENV_VAR,
+                    fleet_adapter.secret_name,
+                    FLEET_ADAPTER_SECRET_KEY,
+                )
+            )
         # GH_TOKEN by github level, projected from the ESO catalog (D031).
         catalog_key = GITHUB_CATALOG_KEY.get(manifest.capabilities.github)
         if catalog_key is not None:
@@ -1930,6 +1968,16 @@ class PodComposer:
         chart block says the deployment can build, the manifest key says this environment does.
         Either alone is the same "no image builder" story as neither."""
         return self._config.kaniko if manifest.image_builder else None
+
+    def _fleet_admin(self, manifest: Manifest) -> FleetAdapter | None:
+        """The north MCP adapter this environment is composed against, or ``None`` when it gets
+        none — the ONE gate every ``fleetAdmin`` site reads (the dev container's two variables and
+        the worker's registration flag), on :meth:`_image_builder`'s footing. Both halves must
+        hold: the deployment was handed an endpoint and a bearer reference, and the manifest key
+        says this environment wants fleet reach. Either alone is the same "no fleet reach" story
+        as neither — the deployment-side gap additionally warns (``store``), because the
+        environment's own file is right."""
+        return self._fleet_adapter if manifest.capabilities.fleet_admin else None
 
     def _image_builder_sidecar(self, builder: ImageBuilderConfig) -> dict[str, Any]:
         """The image-builder sidecar (slice 140) — a native sidecar (init container with

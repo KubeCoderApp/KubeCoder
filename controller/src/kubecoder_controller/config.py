@@ -92,6 +92,19 @@ STEP_CA_PROVISIONER_PASSWORD_ENV = "KUBECODER_STEP_CA_PROVISIONER_PASSWORD"
 # :func:`assert_sshd_config` refuses startup otherwise.
 STEP_CA_ROOT_ENV = "KUBECODER_STEP_CA_ROOT"
 
+# The `fleetAdmin` capability's DEPLOYMENT half (slice 213): the in-cluster endpoint of KubeCoder's
+# own north MCP adapter, and the NAME of the Secret holding the static bearer that adapter's north
+# gate accepts. Both arrive as plain environment variables on the controller Deployment rather than
+# as `controllerConfig` keys — `ControllerConfig` forbids extras, so a new key is the four-step,
+# two-repo sequence of `docs/operations/config-key-rollout.md`, whereas an env var an older image
+# ignores is inert on every stage in either push order. Either one absent or blank is a deployment
+# that cannot provide the capability.
+FLEET_ADAPTER_URL_ENV = "KUBECODER_MCP_URL"
+FLEET_ADAPTER_SECRET_ENV = "KUBECODER_MCP_AUTH_SECRET"
+# The key inside that Secret — the one the adapter's own Deployment reads. A constant on both sides
+# of the repo boundary, not a third variable.
+FLEET_ADAPTER_SECRET_KEY = "token"
+
 # Pool layout (D061/D122): the pool root holds one per-project `<slug>/` dir (each nesting
 # env-unique `envs/<hash>/` + env-shared `repos/<repo-slug>/`) plus `system/` (the shared home
 # at `<zfs>/system/home`, the recents MRU). Keeping all system/shared state under `system/`
@@ -1178,6 +1191,20 @@ def load_config(
 
 
 @dataclass(frozen=True)
+class FleetAdapter:
+    """The north MCP adapter reference a ``fleetAdmin`` environment is composed against (slice 213).
+
+    Resolved once at settings load from the two Deployment variables above, so every site reads one
+    answer: the composer, which projects ``url`` as a plain value and ``secret_name`` as a
+    ``secretKeyRef`` onto the dev container, and the projection, which warns the environment that
+    asked when there is nothing here to hand it."""
+
+    url: str  # the adapter's in-cluster MCP endpoint, carried verbatim
+    # The Secret holding the adapter's static bearer, under :data:`FLEET_ADAPTER_SECRET_KEY`.
+    secret_name: str
+
+
+@dataclass(frozen=True)
 class Settings:
     """Operational settings from the pod environment (secret-backed where sensitive)."""
 
@@ -1203,6 +1230,12 @@ class Settings:
     # startup when that is paired with a configured ``sshd.stepCa``, so the None case here is a
     # transport with no CA configured at all.
     step_ca_root: str | None = None
+    # The north MCP adapter this deployment can hand a ``fleetAdmin`` environment, or None when it
+    # was given no endpoint or no bearer reference. None is the deployment half of the two-key
+    # switch reading "cannot provide": an environment that asks still starts, without fleet reach
+    # and carrying the warning that names the deployment as the missing half (D199), which is why
+    # this resolves to None rather than refusing startup.
+    fleet_adapter: FleetAdapter | None = None
 
 
 def _load_client_registry(environ: Mapping[str, str]) -> ClientRegistry:
@@ -1276,6 +1309,31 @@ def _resolve_deployment_id(environ: Mapping[str, str]) -> str:
     return fallback
 
 
+def _resolve_fleet_adapter(environ: Mapping[str, str]) -> FleetAdapter | None:
+    """The adapter reference this deployment carries, or None when it carries none.
+
+    Both variables must hold a non-blank value. Blank is not a defensive case: a chart that renders
+    either from an empty value hands over ``""``, which names no endpoint and no Secret, and a
+    ``secretKeyRef`` composed against ``""`` would fail the pod at apply — so an emptied variable
+    reads as the deployment half being absent, exactly like an unset one.
+
+    Absent is a legitimate deployment, not an error: it is a stage whose chart predates the values,
+    and every environment on it composes as it always did. The log line is what makes the state
+    visible before an environment asks for the capability and gets the warning instead."""
+    url = environ.get(FLEET_ADAPTER_URL_ENV, "").strip()
+    secret_name = environ.get(FLEET_ADAPTER_SECRET_ENV, "").strip()
+    if not url or not secret_name:
+        logger.info(
+            "%s / %s are not both set — this deployment cannot provide the fleetAdmin capability, "
+            "and an environment asking for it starts without fleet reach",
+            FLEET_ADAPTER_URL_ENV,
+            FLEET_ADAPTER_SECRET_ENV,
+        )
+        return None
+    logger.info("fleetAdmin adapter %s, bearer from Secret %r", url, secret_name)
+    return FleetAdapter(url=url, secret_name=secret_name)
+
+
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     environ = os.environ if environ is None else environ
     return Settings(
@@ -1291,4 +1349,5 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         # which names no file. Both are refused beside a configured `sshd.stepCa`
         # (`assert_sshd_config`), which is what makes an emptied variable a deploy-time failure.
         step_ca_root=environ.get(STEP_CA_ROOT_ENV, "").strip() or None,
+        fleet_adapter=_resolve_fleet_adapter(environ),
     )

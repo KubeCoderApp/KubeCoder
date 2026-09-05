@@ -725,6 +725,7 @@ implementer's call; this fixes the *content*.
     { "file": "config", "description": "contexts dev and prd (current prd), read-only on both clusters" }
   ],
   "imageBuilder": false,                    // present-flag: true iff this env's pod carries the image builder (the manifest's `imageBuilder` opt-in, resolved against the deployment's builder block). Read only to decide whether the rendered CLAUDE.md teaches the `kaniko` client. default false
+  "fleetAdmin": false,                      // present-flag: true iff this env's pod carries fleet reach — the manifest's `capabilities.fleetAdmin` opt-in, resolved against the MCP adapter endpoint + bearer reference the controller's own deployment was handed. True is exactly the case where `KUBECODER_MCP_URL` and `KUBECODER_MCP_TOKEN` are set on the dev container (below), so the worker registers the adapter with Claude only where the credential to reach it exists. default false
   "controlPort": 44555
 }
 ```
@@ -783,6 +784,13 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   (e.g. `http://kubecoder-controller.<ns>.svc.cluster.local:<port>`), the surface-① origin an in-pod
   client dials with `KUBECODER_ENV_TOKEN`. Sourced from the controller's required `internalBaseUrl`
   config field ([D102](../../../KubeCoderSpecs/decisions.md#d102)).
+- `KUBECODER_MCP_URL` / `KUBECODER_MCP_TOKEN` — the `fleetAdmin` pair: KubeCoder's own north MCP
+  adapter endpoint as a **plain** value, and the adapter's static bearer via `secretKeyRef` from the
+  Secret the controller's deployment named. **Both present or both absent**, on the **dev container
+  only** — they are set exactly when `env.json`'s `fleetAdmin` is true, and their absence is what an
+  environment without fleet reach has. The bearer is the adapter's existing shared static token
+  ([D242](../../../KubeCoderSpecs/decisions.md#d242)), not a per-env credential, and it is never written into any file
+  the pod carries: the worker's MCP registration references the variable, not its value.
 - `KUBECODER_ENVIRONMENT_ID` (the env-id, set on every env pod so an in-env agent can introspect
   which environment it is — [#53 / D085](../../../KubeCoderSpecs/decisions.md#d085); single `KUBECODER_` prefix per
   [D106](../../../KubeCoderSpecs/decisions.md#d106)), `KUBECODER_CONTROL_PORT`.

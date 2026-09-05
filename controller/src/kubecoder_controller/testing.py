@@ -977,6 +977,7 @@ def make_context(
         settings.namespace,
         SecretCatalog(k8s, settings.catalog_secret_name),
         settings.deployment_id,
+        settings.fleet_adapter,
     )
     git_client = git or RecordingGit()
     # 105 — tunnel reservation reclaim over a RECORDING sidecar stub (no network), wired exactly as
