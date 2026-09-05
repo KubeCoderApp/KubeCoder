@@ -525,10 +525,14 @@
     },
     "SessionStartRequest": {
       "additionalProperties": false,
-      "description": "The optional create-op input \u2014 the operator's chosen launch cwd (D104 amends D4).\n\n``cwd`` is a ``/work``-relative or absolute path the worker resolves through its single\nrule (D091) and records as the session's cwd (D081). Absent \u21d2 today's cwd-less behaviour\n(launch in the env's configured cwd). ``cwd`` ONLY \u2014 the worker-local localhost create\nbody's ``suppressEmit`` is localhost-only and is rejected here by ``extra=\"forbid\"``.",
+      "description": "The optional create-op input \u2014 the operator's chosen launch cwd (D104 amends D4) and the\noptional first instruction the launched session carries.\n\n``cwd`` is a ``/work``-relative or absolute path the worker resolves through its single\nrule (D091) and records as the session's cwd (D081). Absent \u21d2 today's cwd-less behaviour\n(launch in the env's configured cwd).\n\n``initial_prompt`` is a one-shot instruction the worker hands the launched process as the\nsession's first user turn. Absent \u21d2 the session comes up with no first turn. It is **not**\na channel to a running session: it is consumed at launch, never recorded on the session and\nnever replayed by a resume or a boot restore.\n\n``cwd`` and ``initialPrompt`` ONLY \u2014 the worker-local localhost create body's\n``suppressEmit`` is localhost-only and is rejected here by ``extra=\"forbid\"``.",
       "properties": {
         "cwd": {
           "title": "Cwd",
+          "type": "string"
+        },
+        "initialPrompt": {
+          "title": "Initialprompt",
           "type": "string"
         }
       },

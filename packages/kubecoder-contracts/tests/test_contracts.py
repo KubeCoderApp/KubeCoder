@@ -2571,6 +2571,25 @@ def test_session_start_request_rejects_suppress_emit() -> None:
         SessionStartRequest.model_validate({"suppressEmit": True})
 
 
+def test_session_start_request_initial_prompt_camel_alias_round_trips() -> None:
+    # slice 211: the first instruction serializes to the camelCase `initialPrompt` wire name and
+    # round-trips back equal, alongside cwd.
+    req = SessionStartRequest(cwd="DesignAssistant/docs", initial_prompt="run the test suite")
+    wire = req.model_dump(by_alias=True)
+    assert wire == {"cwd": "DesignAssistant/docs", "initialPrompt": "run the test suite"}
+    assert SessionStartRequest.model_validate(wire) == req
+
+
+def test_session_start_request_initial_prompt_absent_is_none() -> None:
+    # slice 211: absent ⇒ None — a start with no instruction is the pre-slice behaviour, and the
+    # two optionals are independent (a cwd-only body still parses).
+    assert SessionStartRequest.model_validate({}).initial_prompt is None
+    cwd_only = SessionStartRequest.model_validate({"cwd": "DesignAssistant"})
+    assert cwd_only.initial_prompt is None and cwd_only.cwd == "DesignAssistant"
+    prompt_only = SessionStartRequest.model_validate({"initialPrompt": "run the test suite"})
+    assert prompt_only.cwd is None and prompt_only.initial_prompt == "run the test suite"
+
+
 # --- slice 075: headless session-drive wire shapes ---------------------------------------
 
 

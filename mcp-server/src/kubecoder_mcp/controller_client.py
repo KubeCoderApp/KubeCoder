@@ -247,7 +247,11 @@ class ControllerClient:
         resolved from the tool's ``project?``/``cwd?`` — rides as ``{"cwd": …}``; absent ⇒ no body
         (the worker launches in the env's configured cwd). The usable handle is the returned
         ``name`` (NOT the interactive-UUID ``session_id`` field)."""
-        body = SessionStartRequest(cwd=cwd).model_dump(by_alias=True) if cwd is not None else None
+        body = (
+            SessionStartRequest(cwd=cwd).model_dump(by_alias=True, exclude_none=True)
+            if cwd is not None
+            else None
+        )
         resp = await self._request("POST", f"/environments/{env_id}/sessions", json=body)
         return SessionOpResult.model_validate(resp.json())
 

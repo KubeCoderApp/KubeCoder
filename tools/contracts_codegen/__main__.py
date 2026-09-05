@@ -372,10 +372,13 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         state=SessionState.running,
         session_id="sess-new",
     ),
-    # `cwd` MUST be a non-empty string: a None would serialize to a Go zero leaf the
+    # Every field MUST be a non-empty string: a None would serialize to a Go zero leaf the
     # `_assert_no_zero_values` guard rejects (and `*string,omitempty` would drop on remarshal).
-    # The cwd-absent ⇒ None case lives only in the pytest test (test_contracts.py), never here.
-    "SessionStartRequest": SessionStartRequest(cwd="DesignAssistant/docs"),
+    # The absent ⇒ None cases live only in the pytest tests (test_contracts.py), never here.
+    "SessionStartRequest": SessionStartRequest(
+        cwd="DesignAssistant/docs",
+        initial_prompt="run the test suite and report what fails",
+    ),
     # A non-empty list of non-empty plain-ASCII /work-relative dir names (no `<`/`>`/`&`): an
     # empty list would be a zero leaf the guard rejects and break the Go byte-equal remarshal.
     # `configured_cwd` is required, so its value rides both fixture sets.

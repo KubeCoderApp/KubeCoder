@@ -11,9 +11,10 @@ two are deliberately disjoint closed sets (D2): ``was-running`` must never surfa
 live list. The shared ``SessionView`` is reused by both the surface-③ list and the
 localhost list/connect-info; its required ``title`` is the
 worker-derived display label a session is named by (slice 126). The ops are mostly
-path-parameterized and response-only, but the **create** op now carries an optional
-``cwd`` request input (``SessionStartRequest``) — the launch-cwd-picker widening of the
-original response-only stance (D104 amends D4); the other ops stay path-parameterized.
+path-parameterized and response-only, but the **create** op now carries a request input
+(``SessionStartRequest``) — the launch-cwd-picker widening of the original response-only
+stance (D104 amends D4), plus the optional ``initialPrompt`` first instruction the launched
+session carries; the other ops stay path-parameterized.
 
 Slice 075 adds a second **session kind** alongside the interactive tmux sessions: a
 **headless** drive surface (create / send / response-stream / log / status / end). The
@@ -153,15 +154,24 @@ class SessionOpResult(CamelModel):
 
 
 class SessionStartRequest(CamelModel):
-    """The optional create-op input — the operator's chosen launch cwd (D104 amends D4).
+    """The optional create-op input — the operator's chosen launch cwd (D104 amends D4) and the
+    optional first instruction the launched session carries.
 
     ``cwd`` is a ``/work``-relative or absolute path the worker resolves through its single
     rule (D091) and records as the session's cwd (D081). Absent ⇒ today's cwd-less behaviour
-    (launch in the env's configured cwd). ``cwd`` ONLY — the worker-local localhost create
-    body's ``suppressEmit`` is localhost-only and is rejected here by ``extra="forbid"``.
+    (launch in the env's configured cwd).
+
+    ``initial_prompt`` is a one-shot instruction the worker hands the launched process as the
+    session's first user turn. Absent ⇒ the session comes up with no first turn. It is **not**
+    a channel to a running session: it is consumed at launch, never recorded on the session and
+    never replayed by a resume or a boot restore.
+
+    ``cwd`` and ``initialPrompt`` ONLY — the worker-local localhost create body's
+    ``suppressEmit`` is localhost-only and is rejected here by ``extra="forbid"``.
     """
 
     cwd: str | None = None
+    initial_prompt: str | None = None
 
 
 class SessionCwdsResponse(CamelModel):

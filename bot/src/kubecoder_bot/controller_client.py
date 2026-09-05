@@ -230,7 +230,11 @@ class ControllerClient:
         """Start a new session. ``cwd=None`` sends no body (launch in the env's configured cwd,
         byte-for-byte today's cwd-less behaviour); a chosen ``cwd`` is sent as the
         :class:`SessionStartRequest` body so the worker launches the session there (D104)."""
-        body = SessionStartRequest(cwd=cwd).model_dump(by_alias=True) if cwd is not None else None
+        body = (
+            SessionStartRequest(cwd=cwd).model_dump(by_alias=True, exclude_none=True)
+            if cwd is not None
+            else None
+        )
         resp = await self._request("POST", f"/environments/{env_id}/sessions", json=body)
         return SessionOpResult.model_validate(resp.json())
 

@@ -369,15 +369,24 @@ export interface SessionOpResult {
 }
 
 /**
- * The optional create-op input — the operator's chosen launch cwd (D104 amends D4).
+ * The optional create-op input — the operator's chosen launch cwd (D104 amends D4) and the
+ * optional first instruction the launched session carries.
  *
  * ``cwd`` is a ``/work``-relative or absolute path the worker resolves through its single
  * rule (D091) and records as the session's cwd (D081). Absent ⇒ today's cwd-less behaviour
- * (launch in the env's configured cwd). ``cwd`` ONLY — the worker-local localhost create
- * body's ``suppressEmit`` is localhost-only and is rejected here by ``extra="forbid"``.
+ * (launch in the env's configured cwd).
+ *
+ * ``initial_prompt`` is a one-shot instruction the worker hands the launched process as the
+ * session's first user turn. Absent ⇒ the session comes up with no first turn. It is **not**
+ * a channel to a running session: it is consumed at launch, never recorded on the session and
+ * never replayed by a resume or a boot restore.
+ *
+ * ``cwd`` and ``initialPrompt`` ONLY — the worker-local localhost create body's
+ * ``suppressEmit`` is localhost-only and is rejected here by ``extra="forbid"``.
  */
 export interface SessionStartRequest {
   cwd?: string | null;
+  initialPrompt?: string | null;
 }
 
 /**
