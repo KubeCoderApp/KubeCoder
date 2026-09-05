@@ -363,7 +363,11 @@ carry the same-named `claude` flags into the spawned argv. The two booleans defa
 which means "do not pass the flag" — unlike the knobs above they have no env-configured default
 behind them; `mcpConfig` is an **ordered** list emitted as one `--mcp-config <value>` argv pair per
 entry, each value a path or inline JSON, never comma-split and validated nowhere below `claude`
-itself (order and duplicates preserved), and absent/empty adds no `--mcp-config` flags.
+itself (order and duplicates preserved), and absent/empty adds no `--mcp-config` flags of its
+own. On a `fleetAdmin` environment (`env.json` below) the worker **prepends** its own registration,
+`/etc/claude-code/fleet-mcp.json`, to that list on every turn — so a create that sent no
+`mcpConfig` still spawns one pair — and `strictMcpConfig: true` suppresses it, which makes that
+flag the one way a caller gives up the granted environment's fleet tools.
 
 `enableCrossSessionMessaging` is the same shape with the polarity **inverted**: `false` — the
 default, and what an absent field means — is the value that makes the worker emit something. Every
