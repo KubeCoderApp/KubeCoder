@@ -35,7 +35,7 @@ _BOT_DESCRIPTION = (
     "KubeCoder runs a dedicated development environment in Kubernetes for each of your "
     "projects. Use this bot to create new environments, open and manage the ones you have, "
     "and check cluster capacity — straight from the action bar. Tap Create to start one, "
-    "Envs to see yours, or Capacity to check headroom."
+    "Envs to see yours, or Home for everything else."
 )
 _BOT_SHORT_DESCRIPTION = (
     "Control surface for KubeCoder — your per-project dev environments running in Kubernetes."

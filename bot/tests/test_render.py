@@ -186,7 +186,7 @@ def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-
     assert msg.reply_keyboard is render_action_keyboard_shape(msg)
     # the body states the action bar is the primary way to act, and names its three buttons
     assert "action bar" in msg.text
-    assert "Create" in msg.text and "Envs" in msg.text and "Capacity" in msg.text
+    assert "Create" in msg.text and "Envs" in msg.text and "Home" in msg.text
     # The manual is reachable from the intro as an HTML anchor in the TEXT (CT-20). It must stay a
     # text anchor and never become a url_button(): the assertions above are the point — the reply
     # keyboard wins over inline buttons in send_or_edit, so a button here would be dropped and the
@@ -224,11 +224,73 @@ def test_intro_reads_as_an_introduction_not_a_command_reference() -> None:  # sl
     assert "/create" not in text and "/ls" not in text and "/capacity" not in text
 
 
+def test_home_hub_carries_the_four_routes_and_no_reply_keyboard() -> None:  # 211 V02/V03
+    # The hub is a screen of its own precisely because Telegram permits one reply_markup per
+    # message: it carries the four inline routes the action bar has no room for, and NO reply
+    # keyboard — one set here would win over the buttons in send_or_edit and drop them.
+    msg = render.home()
+    assert "Home" in msg.text
+    assert msg.reply_keyboard is None
+    assert _flat_text(msg) == ["Create", "Environments", "Capacity", "Clients"]
+    assert _flat_data(msg) == [
+        cb(render.CB_MENU, "create"),
+        cb(render.CB_MENU, "ls"),
+        cb(render.CB_MENU, "cap"),
+        cb(render.CB_CLIENTS),
+    ]
+
+
+def test_home_spells_out_what_the_action_bar_shortens() -> None:  # 211 V03
+    # The bar keeps "Envs" to fit its row; the hub's button reads "Environments". Both land on the
+    # same screen, so the two labels must not become two destinations.
+    bar = [b.text for row in render.action_keyboard().keyboard for b in row]
+    assert bar == ["Create", "Envs", "Home"]
+    hub = dict(zip(_flat_text(render.home()), _flat_data(render.home()), strict=True))
+    assert hub["Environments"] == cb(render.CB_MENU, "ls")
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        render.env_list([make_env("e-1")]),
+        render.env_list([]),
+        render.clients_view([make_client("vscode-laptop")], token="ab12cd34"),
+        render.clients_view([], token="ab12cd34"),
+    ],
+)
+def test_top_level_screens_back_out_to_home(msg: render.RenderedMessage) -> None:  # 211 V01/V04
+    # Each of the top-level screens ends on a « Back to the hub, so none of them is a dead end.
+    assert msg.buttons[-1][-1].text == "« Back"
+    assert msg.buttons[-1][-1].callback_data == cb(render.CB_MENU, "home")
+
+
+def test_capacity_view_backs_out_to_home_not_the_intro() -> None:  # 211 V04
+    cap = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        committed_memory="8Gi",
+        running_environments=1,
+        max_environments=5,
+        environments=[],
+    )
+    assert _flat_data(render.capacity_view(cap, {})) == [cb(render.CB_MENU, "home")]
+
+
+def test_repo_picker_back_still_exits_the_workflow_to_the_intro() -> None:  # 211 V06
+    # The hub takes the three TOP-LEVEL screens only: the /create picker's « Back keeps exiting the
+    # workflow (m:help — the conversation's own cancel fallback), which the hub cannot stand in for.
+    msg = render.repo_picker([repo_item("a/b")], title="Recents", token="gen1")
+    assert msg.buttons[-1][-1].callback_data == cb(render.CB_MENU, "help")
+    assert render.repo_picker([], title="Recents", token="gen1").buttons[-1][-1].callback_data == (
+        cb(render.CB_MENU, "help")
+    )
+
+
 def render_action_keyboard_shape(msg: render.RenderedMessage):
     """Assert the intro's reply keyboard IS the action keyboard and return it for identity use."""
     kb = msg.reply_keyboard
     assert kb is not None
-    assert [[b.text for b in row] for row in kb.keyboard] == [["Create", "Envs", "Capacity"]]
+    assert [[b.text for b in row] for row in kb.keyboard] == [["Create", "Envs", "Home"]]
     assert kb.is_persistent is True
     assert kb.resize_keyboard is True
     return kb
@@ -251,7 +313,7 @@ def test_typed_input_placeholder_carries_only_the_reply_keyboard(
     assert msg.buttons == []
     kb = msg.reply_keyboard
     assert kb is not None
-    assert [[b.text for b in row] for row in kb.keyboard] == [["Create", "Envs", "Capacity"]]
+    assert [[b.text for b in row] for row in kb.keyboard] == [["Create", "Envs", "Home"]]
     assert kb.is_persistent is True
 
 
@@ -295,7 +357,7 @@ def test_action_keyboard_shape_persistence_no_emoji_no_help() -> None:  # TS-01-
 
     assert isinstance(kb, ReplyKeyboardMarkup)
     labels = [[b.text for b in row] for row in kb.keyboard]
-    assert labels == [["Create", "Envs", "Capacity"]]  # exact order, single row
+    assert labels == [["Create", "Envs", "Home"]]  # exact order, single row
     assert kb.is_persistent is True
     assert kb.resize_keyboard is True
     assert "Help" not in [b.text for row in kb.keyboard for b in row]  # no Help button (#35)
@@ -311,7 +373,7 @@ def test_action_keyboard_labels_carry_no_emoji() -> None:  # TS-01-03 / BT-01
 
     kb = render.action_keyboard()
     labels = [b.text for row in kb.keyboard for b in row]
-    assert labels == ["Create", "Envs", "Capacity"]
+    assert labels == ["Create", "Envs", "Home"]
     for label in labels:
         assert _glyphs(label) <= allowed, label
 
@@ -337,7 +399,7 @@ def test_search_scored_repos_render_as_buttons() -> None:
 
 def test_env_list_empty_offers_create() -> None:
     msg = render.env_list([])
-    assert _flat_data(msg) == [cb(render.CB_MENU, "create")]
+    assert _flat_data(msg) == [cb(render.CB_MENU, "create"), cb(render.CB_MENU, "home")]
 
 
 def test_env_list_one_button_per_env() -> None:
@@ -356,7 +418,7 @@ def test_env_list_sorts_by_visible_name_case_insensitively_and_naturally() -> No
     assert _flat_data(msg) == [
         cb(render.CB_ENV, env_id)
         for env_id in ["aRepo", "env", "env2", "env10", "envx", "Repo", "repo", "Zed"]
-    ] + [cb(render.CB_MENU, "create")]
+    ] + [cb(render.CB_MENU, "create"), cb(render.CB_MENU, "home")]
 
 
 def test_env_list_sorts_by_the_display_name_not_the_env_id() -> None:  # V18
@@ -375,7 +437,11 @@ def test_env_list_names_the_environments_the_fetch_withheld() -> None:  # V03
     assert "<code>e-2</code>, <code>e-3</code>" in msg.text  # named in one line, id-ordered
     assert "record unreadable" in msg.text
     # named, not rendered as a row: the fetch carries no state to build one from
-    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1"), cb(render.CB_MENU, "create")]
+    assert _flat_data(msg) == [
+        cb(render.CB_ENV, "e-1"),
+        cb(render.CB_MENU, "create"),
+        cb(render.CB_MENU, "home"),
+    ]
 
 
 def test_env_list_with_nothing_withheld_renders_as_it_did() -> None:  # V03
@@ -2613,7 +2679,7 @@ def test_intro_reply_keyboard_labels_are_plain_text() -> None:  # TS-01-03 / BT-
     # The intro's labels are now the reply-keyboard's, and they are plain text (no emoji).
     kb = render.intro(MANUAL_URL).reply_keyboard
     assert kb is not None
-    assert [b.text for row in kb.keyboard for b in row] == ["Create", "Envs", "Capacity"]
+    assert [b.text for row in kb.keyboard for b in row] == ["Create", "Envs", "Home"]
 
 
 def test_delete_confirm_yes_and_cancel() -> None:
@@ -3259,7 +3325,7 @@ def test_capacity_rows_read_in_the_env_lists_order() -> None:  # #643
         "• Zed — running — 8.0Gi",
     ]
     listed = render.env_list([make_env(env_id, name=name) for env_id, name in labels.items()])
-    assert _flat_text(listed)[:-1] == [  # the trailing row is [Create]
+    assert _flat_text(listed)[:-2] == [  # the trailing row is [Create, « Back]
         f"✅ {name} · running" for name in ("aRepo", "env2", "env10", "Zed")
     ]
 
@@ -3576,10 +3642,10 @@ def test_client_callback_data_never_carries_the_name() -> None:  # 187 P4 / D146
     assert all(len(d.encode("utf-8")) <= render.CALLBACK_DATA_MAX for d in data)
 
 
-def test_clients_view_empty_offers_only_refresh() -> None:
+def test_clients_view_empty_offers_refresh_and_the_way_home() -> None:
     msg = render.clients_view([], token="ab12cd34")
     assert "No clients" in msg.text
-    assert _flat_data(msg) == [cb(render.CB_CLIENTS)]
+    assert _flat_data(msg) == [cb(render.CB_CLIENTS), cb(render.CB_MENU, "home")]
 
 
 def test_client_detail_minted_offers_revoke() -> None:  # 187 V08

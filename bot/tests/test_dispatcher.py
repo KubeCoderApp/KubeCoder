@@ -59,7 +59,7 @@ from .conftest import (
 )
 
 # The serialized action-bar reply keyboard a fresh intro send carries (BT-01).
-_ACTION_BAR_ROW = [{"text": "Create"}, {"text": "Envs"}, {"text": "Capacity"}]
+_ACTION_BAR_ROW = [{"text": "Create"}, {"text": "Envs"}, {"text": "Home"}]
 
 
 def _edits_on(d, message_id: int) -> list[dict]:
@@ -517,13 +517,18 @@ def test_action_bar_envs_when_idle_lists_envs(controller) -> None:  # TS-02-02
     drive(controller, body)
 
 
-def test_action_bar_capacity_when_idle_shows_capacity(controller) -> None:  # TS-02-03
-    controller.capacity_view = _capacity_view()
-
+def test_action_bar_home_when_idle_shows_the_hub(controller) -> None:  # TS-02-03
     async def body(d) -> None:
-        await d.message("Capacity")
-        assert ("capacity",) in controller.calls  # the capacity view (= /capacity)
-        assert "Capacity" in d.rec.last_text()
+        await d.message("Home")
+        assert "Home" in d.rec.last_text()
+        # the hub's four routes, in order — Capacity and Clients live here now, not on the bar
+        assert d.rec.last_callback_data() == [
+            cb(render.CB_MENU, "create"),
+            cb(render.CB_MENU, "ls"),
+            cb(render.CB_MENU, "cap"),
+            cb(render.CB_CLIENTS),
+        ]
+        assert controller.calls == []  # render-only: the hub reaches no controller
         assert not any(c[0] == "search_repos" for c in controller.calls)
 
     drive(controller, body)
@@ -545,17 +550,75 @@ def test_action_bar_envs_mid_create_abandons_and_lists(controller) -> None:  # T
     drive(controller, body)
 
 
-def test_action_bar_capacity_mid_create_abandons_and_shows_capacity(controller) -> None:  # TS-02-05
+def test_action_bar_home_mid_create_abandons_and_shows_the_hub(controller) -> None:  # TS-02-05
     controller.recents = [repo_item("a/b")]
-    controller.capacity_view = _capacity_view()
 
     async def body(d) -> None:
         await d.message("/create")
-        await d.message("Capacity")
-        assert ("capacity",) in controller.calls
-        assert "Capacity" in d.rec.last_text()
+        await d.message("Home")
+        assert "Home" in d.rec.last_text()
+        assert cb(render.CB_CLIENTS) in d.rec.last_callback_data()
         await d.message("desinassist")
         assert not any(c[0] == "search_repos" for c in controller.calls)  # create abandoned
+
+    drive(controller, body)
+
+
+def test_home_label_mid_rename_abandons_and_shows_the_hub(controller) -> None:  # 211 V06
+    # A Home tap mid-rename behaves exactly as a Capacity tap did: the label is never captured as
+    # a name, the hub renders, and the rename really ended.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.message("Home")
+        assert "Home" in d.rec.last_text()
+        assert not any(c == ("rename_environment", "e-1", "Home") for c in controller.calls)
+        await d.message("late name")
+        assert not any(c == ("rename_environment", "e-1", "late name") for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_home_capacity_button_opens_the_capacity_view(controller) -> None:  # 211 V03
+    # Capacity left the action bar and survives as a hub button — the tap is the same view.
+    controller.capacity_view = _capacity_view()
+
+    async def body(d) -> None:
+        await d.message("Home")
+        await d.tap(cb(render.CB_MENU, "cap"), message_id=SENT_MESSAGE_ID)
+        assert ("capacity",) in controller.calls
+        assert "Capacity" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]
+
+    drive(controller, body)
+
+
+def test_home_clients_button_opens_the_clients_screen(controller) -> None:  # 211 V02
+    # The clients screen is reachable from the keyboard now: Home on the bar, Clients on the hub.
+    controller.clients = [make_client("vscode-laptop")]
+
+    async def body(d) -> None:
+        await d.message("Home")
+        await d.tap(cb(render.CB_CLIENTS), message_id=SENT_MESSAGE_ID)
+        assert ("list_clients",) in controller.calls
+        assert "vscode-laptop · minted" in d.rec.last_button_text()
+
+    drive(controller, body)
+
+
+def test_top_level_screens_back_out_to_the_hub(controller) -> None:  # 211 V01/V04
+    # The env list, the clients list and the capacity view each carry a « Back to the hub, and the
+    # tap rewrites the screen it was raised on rather than sending a new message.
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+    controller.capacity_view = _capacity_view()
+    controller.clients = [make_client("vscode-laptop")]
+
+    async def body(d) -> None:
+        for opener in ("/ls", "/clients", "/capacity"):
+            await d.message(opener)
+            assert cb(render.CB_MENU, "home") in d.rec.last_callback_data(), opener
+            await d.tap(cb(render.CB_MENU, "home"), message_id=SENT_MESSAGE_ID)
+            assert "Home" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"], opener
 
     drive(controller, body)
 
@@ -3181,7 +3244,7 @@ def test_rename_other_refusal_renders_and_ends(controller) -> None:  # TS-06-03
 
 
 def test_rename_action_label_not_captured_as_name(controller) -> None:  # TS-07-01
-    # An Envs / Capacity tap mid-rename is NOT captured as a name; the hub action runs, rename ends.
+    # An Envs / Home tap mid-rename is NOT captured as a name; the hub action runs, rename ends.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.list_result = [make_env("e-1", status=EnvStatus.running)]
     controller.capacity_view = _capacity_view()
@@ -3553,7 +3616,7 @@ def test_capacity_labels_named_env_and_falls_back_for_missing(controller) -> Non
     )
 
     async def body(d) -> None:
-        await d.message("Capacity")
+        await d.message("/capacity")
         assert ("capacity",) in controller.calls
         assert ("list_environments",) in controller.calls  # also lists to build the label map
         text = d.rec.last_text()
@@ -3581,7 +3644,7 @@ def test_capacity_usage_unavailable_still_reaches_the_operator(controller) -> No
     )
 
     async def body(d) -> None:
-        await d.message("Capacity")
+        await d.message("/capacity")
         text = d.rec.last_text()
         assert "Memory usage: unavailable · total <b>60.0Gi</b>" in text
         assert "Running environments: <b>1</b> / <b>5</b>" in text  # the gate's pair is not metrics
@@ -4095,17 +4158,6 @@ def test_action_hub_envs_controller_down_surfaces_feedback(controller) -> None: 
     drive(controller, body)
 
 
-def test_action_hub_capacity_controller_down_surfaces_feedback(controller) -> None:  # R1
-    controller.raise_on["capacity"] = controller_down_error()
-
-    async def body(d) -> None:
-        await d.message("Capacity")
-        refusal = d.rec.of("sendMessage")[-1]
-        assert "Controller unreachable" in refusal["text"]
-
-    drive(controller, body)
-
-
 def test_callback_controller_down_renders_inline(controller) -> None:  # R1 (callback path)
     # The env-detail callback path (on_callback) already catches ControllerError; a controller-down
     # (503) renders inline the same as any other refusal.
@@ -4549,7 +4601,7 @@ def _clients_token(d) -> str:
 
 
 def test_clients_command_lists_every_named_client(controller) -> None:  # 187 V08
-    # /clients is the screen's entry point and it lists BOTH halves — the chart-provisioned static
+    # /clients is a typed entry point and it lists BOTH halves — the chart-provisioned static
     # clients and the store-minted ones — each row saying which it is and opening its detail.
     controller.clients = [
         make_client("bot", source=ClientSource.static),

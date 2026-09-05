@@ -83,9 +83,9 @@ AWAITING_NAME = 2
 # never swallowed as a query. Kept in sync with render.action_keyboard().
 ACTION_CREATE = "Create"
 ACTION_ENVS = "Envs"
-ACTION_CAPACITY = "Capacity"
-_ACTION_LABELS_RE = f"^({ACTION_CREATE}|{ACTION_ENVS}|{ACTION_CAPACITY})$"
-_HUB_LABELS_RE = f"^({ACTION_ENVS}|{ACTION_CAPACITY})$"
+ACTION_HOME = "Home"
+_ACTION_LABELS_RE = f"^({ACTION_CREATE}|{ACTION_ENVS}|{ACTION_HOME})$"
+_HUB_LABELS_RE = f"^({ACTION_ENVS}|{ACTION_HOME})$"
 
 # bot_data keys for the shared services.
 _CONTROLLER = "controller"
@@ -476,9 +476,10 @@ async def cmd_capacity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 @with_typing
 async def cmd_clients(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """The clients screen's only entry point (187): which named clients hold a surface-① credential,
-    and the way to revoke a minted one. A typed command like ``/capacity`` rather than an action-bar
-    label — credential administration is rare and the bar is the three everyday actions (BT-01)."""
+    """The clients screen's typed entry point (187): which named clients hold a surface-①
+    credential, and the way to revoke a minted one. A typed command like ``/capacity`` rather than
+    an action-bar label — the bar's three slots are the everyday actions (BT-01); the Home hub's
+    ``Clients`` button is the tapped route to the same screen."""
     chat_id = update.effective_chat.id
     try:
         await _show_clients(context, chat_id)
@@ -491,13 +492,13 @@ async def cmd_clients(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 @with_typing
 async def action_hub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Route a top-level (idle) ``Envs`` / ``Capacity`` action-bar tap to its hub action — the
-    same view as ``/ls`` / ``/capacity``. ``Create`` is not routed here: it is a conversation
+    """Route a top-level (idle) ``Envs`` / ``Home`` action-bar tap to its hub action — the env
+    list (the ``/ls`` view) or the Home hub. ``Create`` is not routed here: it is a conversation
     entry_point (``create_entry``) so a tap enters the ``/create`` flow."""
     chat_id = update.effective_chat.id
     try:
-        if (update.message.text or "").strip() == ACTION_CAPACITY:
-            await _show_capacity(context, chat_id)
+        if (update.message.text or "").strip() == ACTION_HOME:
+            await _show_home(context, chat_id)
         else:
             await _show_env_list(context, chat_id)
     except ControllerError as exc:  # controller down / refusal → operator-visible feedback (R1)
@@ -505,7 +506,7 @@ async def action_hub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """An ``Envs`` / ``Capacity`` action-bar tap mid-workflow (BT-02): abandon the half-finished
+    """An ``Envs`` / ``Home`` action-bar tap mid-workflow (BT-02): abandon the half-finished
     create OR rename (drop both workflow stashes) and run the hub action, then end the merged
     conversation — no "are you sure". Only the hub labels reach here; a ``Create`` tap mid-workflow
     re-enters ``create_entry`` instead via the entry_point + ``allow_reentry``."""
@@ -578,7 +579,7 @@ async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     stash and re-show the env detail, then END so a later typed text is never captured as a name.
     The « Back carries ``cb(CB_ENV, env_id)``, so it re-renders the detail like any other navigation
     back. (The ``/start`` / ``/help`` exit routes to :func:`workflow_cancel`, the merged
-    conversation's shared cancel; a mid-rename ``Create`` / ``Envs`` / ``Capacity`` tap routes to
+    conversation's shared cancel; a mid-rename ``Create`` / ``Envs`` / ``Home`` tap routes to
     the Create entry_point / :func:`action_hub_abandon` — so this handler only ever sees the
     callback « Back.)"""
     context.chat_data.pop(_RENAME_ENV, None)
@@ -771,8 +772,18 @@ async def _menu(
         await _show_env_list(context, chat_id, message_id)
     elif arg == "cap":
         await _show_capacity(context, chat_id, message_id)
+    elif arg == "home":
+        await _show_home(context, chat_id, message_id)
     else:  # "help" (and any stray menu arg) → the intro
         await send_or_edit(context.bot, chat_id, render.intro(_manual_url(context)), message_id)
+
+
+async def _show_home(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None = None
+) -> None:
+    """The Home hub — what the action bar's third slot and the three top-level screens' ``« Back``
+    (``m:home``) both land on."""
+    await send_or_edit(context.bot, chat_id, render.home(), message_id)
 
 
 # --- env list / detail / lifecycle ------------------------------------------------------
@@ -1307,7 +1318,7 @@ def register_handlers(application) -> None:
         # entry_point: with allow_reentry, PTB checks the entry_points before the current state's
         # handlers, so ^Create$ claims the tap, ENDs the rename, and enters AWAITING_REPO — no
         # cross-conversation state poke and no registration-order constraint (create_entry drops
-        # the rename stash). Envs/Capacity mid-workflow hit the shared abandon fallback;
+        # the rename stash). Envs/Home mid-workflow hit the shared abandon fallback;
         # /start,/help hit the shared cancel fallback.
         conversation = ConversationHandler(
             entry_points=[
@@ -1323,7 +1334,7 @@ def register_handlers(application) -> None:
                 AWAITING_REPO: [
                     # The action-bar labels arrive as ordinary text; exclude them from the fuzzy
                     # search so a tap is never swallowed as a query (Create re-enters via the
-                    # entry_point, Envs/Capacity hit the abandon fallback).
+                    # entry_point, Envs/Home hit the abandon fallback).
                     MessageHandler(
                         filters.TEXT & ~filters.COMMAND & ~filters.Regex(_ACTION_LABELS_RE),
                         search_repos,
@@ -1334,8 +1345,8 @@ def register_handlers(application) -> None:
                 ],
                 AWAITING_NAME: [
                     # The typed new name. Exclude the action-bar labels (identical guard to
-                    # AWAITING_REPO) so a Create/Envs/Capacity tap is never captured as a name — a
-                    # Create tap falls through to the entry_point (reentry), Envs/Capacity to the
+                    # AWAITING_REPO) so a Create/Envs/Home tap is never captured as a name — a
+                    # Create tap falls through to the entry_point (reentry), Envs/Home to the
                     # abandon fallback.
                     MessageHandler(
                         filters.TEXT & ~filters.COMMAND & ~filters.Regex(_ACTION_LABELS_RE),
@@ -1351,7 +1362,7 @@ def register_handlers(application) -> None:
                 # /start,/help exit either state to the intro, dropping both workflow stashes.
                 CommandHandler(["start", "help"], workflow_cancel),
                 CallbackQueryHandler(workflow_cancel, pattern="^m:help$"),
-                # Envs/Capacity mid-workflow abandon the create/rename and run the hub action. Only
+                # Envs/Home mid-workflow abandon the create/rename and run the hub action. Only
                 # the hub labels here — a Create tap is an entry_point (reentry), never a fallback.
                 MessageHandler(filters.Regex(_HUB_LABELS_RE), action_hub_abandon),
             ],
@@ -1364,7 +1375,7 @@ def register_handlers(application) -> None:
     application.add_handler(CommandHandler("ls", cmd_ls))
     application.add_handler(CommandHandler("capacity", cmd_capacity))
     application.add_handler(CommandHandler("clients", cmd_clients))
-    # The idle action-bar hub taps (Envs/Capacity) — registered before the idle-text catch-all so
+    # The idle action-bar hub taps (Envs/Home) — registered before the idle-text catch-all so
     # the labels route to their hub action rather than re-dumping the intro. Create from idle is
     # handled by the conversation entry_point above.
     application.add_handler(MessageHandler(filters.Regex(_HUB_LABELS_RE), action_hub))

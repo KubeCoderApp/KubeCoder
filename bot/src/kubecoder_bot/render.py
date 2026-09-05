@@ -61,7 +61,7 @@ _ENVTOK_HEX = 8
 
 # --- callback_data verbs ----------------------------------------------------------------
 
-CB_MENU = "m"  # m:create | m:ls | m:cap | m:help
+CB_MENU = "m"  # m:create | m:ls | m:cap | m:home | m:help
 CB_REPO = "r"  # r:<gentoken>:<index> — pick a repo from the picker generation `gentoken`
 CB_REPO_OK = "rok"  # rok:<gentoken>:<index> — confirmed create of a picked repo
 CB_REPO_BACK = "rbk"  # rbk:<gentoken> — back from the confirm to the picker generation it came from
@@ -254,6 +254,10 @@ _STATUS_WORD = {
 
 _BACK = button("« Back", cb(CB_MENU, "ls"))
 
+# The « Back the three top-level screens carry: the env list, the capacity view and the clients
+# list all exit to the Home hub (:func:`home`).
+_HOME_BACK = button("« Back", cb(CB_MENU, "home"))
+
 
 def _status_emoji(status: EnvStatus) -> str:
     return _STATUS_EMOJI.get(status, "•")
@@ -277,11 +281,15 @@ _RECOVERY_WORD = "Recovery mode"
 
 def action_keyboard() -> ReplyKeyboardMarkup:
     """The persistent reply-keyboard action bar (BT-01): one row of three plain-text buttons —
-    ``Create``, ``Envs``, ``Capacity`` — in that order, no emoji and no Help (the minimal-emoji
+    ``Create``, ``Envs``, ``Home`` — in that order, no emoji and no Help (the minimal-emoji
     rule applies to reply-keyboard labels too; ``/start`` / ``/help`` stay typed commands).
-    ``is_persistent`` keeps it shown across messages; ``resize_keyboard`` sizes it to one row."""
+    ``is_persistent`` keeps it shown across messages; ``resize_keyboard`` sizes it to one row.
+
+    ``Home`` opens :func:`home`, the hub that carries Capacity and Clients as inline buttons.
+    ``Envs`` stays shortened to fit the row; the hub's button for the same screen spells it
+    ``Environments``."""
     return ReplyKeyboardMarkup(
-        [["Create", "Envs", "Capacity"]], is_persistent=True, resize_keyboard=True
+        [["Create", "Envs", "Home"]], is_persistent=True, resize_keyboard=True
     )
 
 
@@ -311,12 +319,35 @@ def intro(manual_url: str | None) -> RenderedMessage:
         "<b>KubeCoder</b>\n"
         "Per-project dev environments running in Kubernetes.\n\n"
         "Use the action bar below — <b>Create</b> a new environment, <b>Envs</b> to list the "
-        "ones you have, <b>Capacity</b> to check node headroom. It is the primary way to act.\n\n"
+        "ones you have, <b>Home</b> for everything else. It is the primary way to act.\n\n"
         "/help brings this screen back whenever you want it."
     )
     if manual_url is not None:
         text += f'\n\nFull manual: <a href="{manual_url}">{manual_url}</a>'
     return RenderedMessage(text, reply_keyboard=action_keyboard())
+
+
+def home() -> RenderedMessage:
+    """The Home hub: a short orienting line plus the four inline buttons the action bar has no room
+    for — ``Create``, ``Environments``, ``Capacity``, ``Clients``.
+
+    It is its own screen rather than buttons bolted onto :func:`intro` because Telegram permits one
+    ``reply_markup`` per message: the intro carries the action bar and therefore cannot also carry
+    these. Splitting them gives the chat both — the bar on every intro/placeholder send, the four
+    routes on this screen — and gives the clients list an entry point that is not a typed command.
+
+    ``Environments`` carries the bar's own ``m:ls``, so the two labels are one screen. The three
+    top-level screens' ``« Back`` (``m:home``) returns here."""
+    text = (
+        "<b>Home</b>\n"
+        "Create an environment, open the ones you have, check node headroom, or see which "
+        "clients hold a credential."
+    )
+    rows = [
+        [button("Create", cb(CB_MENU, "create")), button("Environments", cb(CB_MENU, "ls"))],
+        [button("Capacity", cb(CB_MENU, "cap")), button("Clients", cb(CB_CLIENTS))],
+    ]
+    return RenderedMessage(text, rows)
 
 
 # --- typed-input placeholders (D173) ----------------------------------------------------
@@ -409,16 +440,14 @@ def env_list(envs: list[Environment], unprojectable: Sequence[str] = ()) -> Rend
     if unprojectable:
         ids = ", ".join(f"<code>{esc(env_id)}</code>" for env_id in sorted(unprojectable))
         withheld = f"\n⚠️ Not shown: {ids} — record unreadable; the next listing retries."
+    controls = [button("Create", cb(CB_MENU, "create")), _HOME_BACK]
     if not envs:
-        return RenderedMessage(
-            f"No environments yet.{withheld}",
-            [[button("Create", cb(CB_MENU, "create"))]],
-        )
+        return RenderedMessage(f"No environments yet.{withheld}", [controls])
     rows = [
         [button(_env_row_label(e), cb(CB_ENV, e.env_id))]
         for e in sorted(envs, key=lambda env: _visible_name_key(display_label(env)))
     ]
-    rows.append([button("Create", cb(CB_MENU, "create"))])
+    rows.append(controls)
     return RenderedMessage(f"<b>Environments</b> ({len(envs)}){withheld}", rows)
 
 
@@ -1592,14 +1621,14 @@ def clients_view(clients: list[ClientItem], *, token: str) -> RenderedMessage:
     SAW, and a tap carrying a superseded generation misses instead of resolving its index against a
     rewritten list (D146). The name never rides in the callback_data: it is proposed by the
     enrolling machine and is not bounded by anything Telegram's 64 bytes can hold."""
-    refresh = button("Refresh", cb(CB_CLIENTS))
+    controls = [button("Refresh", cb(CB_CLIENTS)), _HOME_BACK]
     if not clients:
-        return RenderedMessage("<b>No clients</b>\nNo client holds a credential.", [[refresh]])
+        return RenderedMessage("<b>No clients</b>\nNo client holds a credential.", [controls])
     rows = [
         [button(f"{c.name} · {c.source.value}", cb2(CB_CLIENT, token, str(i)))]
         for i, c in enumerate(clients)
     ]
-    rows.append([refresh])
+    rows.append(controls)
     return RenderedMessage(f"<b>Clients</b> ({len(clients)})", rows)
 
 
@@ -1855,7 +1884,7 @@ def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
             else:
                 figures = f"{esc(_to_gi(e.used_memory))} / {limits}"
             parts.append(f"• {esc(label)} — {esc(e.status.value)} — {figures}")
-    return RenderedMessage("\n".join(parts), [[button("« Back", cb(CB_MENU, "help"))]])
+    return RenderedMessage("\n".join(parts), [[_HOME_BACK]])
 
 
 # --- synchronous refusals (R6) ----------------------------------------------------------
