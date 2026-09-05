@@ -2,8 +2,7 @@
 
 The north-facing **MCP adapter**: a second client of the controller REST boundary (surface ①) that
 exposes KubeCoder's environment, project and Claude-session operations as MCP tools to an autonomous
-client outside every environment. It is the Telegram bot's structural twin — same position,
-different caller.
+client. It is the Telegram bot's structural twin — same position, different caller.
 
 Not to be confused with the *in-pod* MCP server under `worker/internal/mcp`, which faces south on
 loopback inside an env pod.
