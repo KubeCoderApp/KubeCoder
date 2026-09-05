@@ -19,14 +19,11 @@ const ReportURL = "http://127.0.0.1:44556" + ReportRoutePath
 // forgivingly) and the daemon folds into the registry. It mirrors the old on-disk marker's fields
 // minus the file encoding; it is a worker-owned, non-wire shape (the
 // localclient.StartRequest precedent, D082) — NOT a kubecoder-contracts type, so it adds no
-// contract/drift-gate change. resumedFrom is set only when Claude actually resumed
-// (source == "resume"); only sessionId + cwd + lastActivityAt fold into the registry (SessionEntry
-// has no resumedFrom field).
+// contract/drift-gate change. Only sessionId + cwd + lastActivityAt fold into the registry.
 type Report struct {
 	SessionId      string
 	Cwd            string
 	Source         string
-	ResumedFrom    string
 	LastActivityAt string
 }
 

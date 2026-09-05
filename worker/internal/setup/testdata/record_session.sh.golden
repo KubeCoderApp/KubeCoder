@@ -6,7 +6,6 @@ ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 report="$(printf '%s' "$input" | jq -c --arg name "$KUBECODER_SESSION_NAME" --arg ts "$ts" '{
   name: $name,
   sessionId: .session_id,
-  resumedFrom: (if .source == "resume" then .session_id else null end),
   cwd: .cwd,
   source: .source,
   lastActivityAt: $ts

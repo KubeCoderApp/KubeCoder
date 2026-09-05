@@ -43,18 +43,18 @@ func mergeMCPServer(data map[string]any) {
 
 // hookScript is the SessionStart hook: on every startup/resume it builds a started-session report
 // (its name from $KUBECODER_SESSION_NAME — the name the worker injects at launch — plus the
-// sessionId/cwd/source/resumedFrom Claude assigns and a timestamp) and POSTs it over loopback HTTP
-// to the worker's localhost report endpoint (reportURL), so the daemon folds the authoritative id +
-// cwd + timestamp into the registry and --resumes it after a pod restart (D041). resumedFrom is set
-// only when Claude actually resumed. The POST is best-effort with a bounded ~5s total retry (to
-// absorb a not-yet-bound listener or a transient blip): on exhaustion it logs to stderr and exits 0
-// so Claude's SessionStart is never blocked. It is also a no-op (exit 0 before reading stdin) when
-// $KUBECODER_SESSION_NAME is unset or empty: the hook is registered for every Claude run in the dev
-// container, so a run the worker did not launch — an operator's own terminal session — inherits it
-// without a session name and has nothing to report. curl carries NO tight per-attempt --max-time —
-// the handler can block on the manager mutex for up to the ~3s survival window during a launch, so
-// a sub-3s timeout would abort mid-block and pile up redundant handler goroutines; only the TOTAL
-// retry is bounded. This script is reproduced byte-for-byte (D-C).
+// sessionId/cwd/source Claude assigns and a timestamp) and POSTs it over loopback HTTP to the
+// worker's localhost report endpoint (reportURL), so the daemon folds the authoritative id + cwd +
+// timestamp into the registry and --resumes it after a pod restart (D041). The POST is best-effort
+// with a bounded ~5s total retry (to absorb a not-yet-bound listener or a transient blip): on
+// exhaustion it logs to stderr and exits 0 so Claude's SessionStart is never blocked. It is also a
+// no-op (exit 0 before reading stdin) when $KUBECODER_SESSION_NAME is unset or empty: the hook is
+// registered for every Claude run in the dev container, so a run the worker did not launch — an
+// operator's own terminal session — inherits it without a session name and has nothing to report.
+// curl carries NO tight per-attempt --max-time — the handler can block on the manager mutex for up to
+// the ~3s survival window during a launch, so a sub-3s timeout would abort mid-block and pile up
+// redundant handler goroutines; only the TOTAL retry is bounded. This script is reproduced
+// byte-for-byte (D-C).
 func hookScript(reportURL string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -64,7 +64,6 @@ ts="$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"
 report="$(printf '%%s' "$input" | jq -c --arg name "$KUBECODER_SESSION_NAME" --arg ts "$ts" '{
   name: $name,
   sessionId: .session_id,
-  resumedFrom: (if .source == "resume" then .session_id else null end),
   cwd: .cwd,
   source: .source,
   lastActivityAt: $ts

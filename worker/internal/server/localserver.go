@@ -82,7 +82,6 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 			SessionId:      body.SessionId,
 			Cwd:            body.Cwd,
 			Source:         body.Source,
-			ResumedFrom:    body.ResumedFrom,
 			LastActivityAt: body.LastActivityAt,
 		})
 		w.WriteHeader(http.StatusNoContent)
@@ -180,7 +179,6 @@ type startedReport struct {
 	SessionId      string `json:"sessionId"`
 	Cwd            string `json:"cwd"`
 	Source         string `json:"source"`
-	ResumedFrom    string `json:"resumedFrom"`
 	LastActivityAt string `json:"lastActivityAt"`
 }
 

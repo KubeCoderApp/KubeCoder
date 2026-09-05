@@ -468,10 +468,9 @@ unclaimed past a grace window; the rule and its jurisdiction fence are the worke
 ### SessionStart report ([D099](../../../KubeCoderSpecs/decisions.md#d099))
 **`POST /local/sessions/started`** — the Claude **SessionStart hook** reports a started session here
 instead of dropping a marker file (markers `sessions/<name>.json` are gone). **Worker-internal** JSON
-body `{ name, sessionId, cwd, source, resumedFrom, lastActivityAt }` — the registry slot name plus
-the authoritative id/cwd Claude assigned, `resumedFrom` only when `source == "resume"`. The daemon
-folds it into the session registry under the manager lock, arrival-order-independent of its own
-launch/restore bookkeeping. **`204`**, no body; decoded **forgivingly** (a malformed/empty body
+body `{ name, sessionId, cwd, source, lastActivityAt }` — the registry slot name plus the
+authoritative id/cwd Claude assigned. The daemon folds it into the session registry under the
+manager lock, arrival-order-independent of its own launch/restore bookkeeping. **`204`**, no body; decoded **forgivingly** (a malformed/empty body
 folds nothing — the in-pod client is trusted, so a bad body is never a `4xx`), and the hook retries
 briefly (bounded) to absorb a not-yet-bound blip. The body is **not** a `kubecoder-contracts` wire
 type, so the Go drift gate is unaffected.

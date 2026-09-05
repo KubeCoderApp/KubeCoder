@@ -144,7 +144,6 @@ type SessionReport struct {
 	SessionId      string
 	Cwd            string
 	Source         string
-	ResumedFrom    string
 	LastActivityAt string
 }
 
