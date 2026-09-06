@@ -224,7 +224,10 @@ half ([D199](../../../KubeCoderSpecs/decisions.md#d199)) — the two are mutuall
 starts either way. A manifest-less env (recovery, or a `config.yaml` deleted or gone invalid after
 compose) reads `false` on `github.level`'s footing beside it: nothing records the grant its running
 pod was composed with ([D045](../../../KubeCoderSpecs/decisions.md#d045)). Per-env, unlike `samba` and `sshd` —
-two envs on one deployment differ.
+two envs on one deployment differ. Resolved at read time, not read back off the running pod: an ask
+turned on (or an adapter the deployment gains) after a pod was composed reads `true` from the next
+read, and the pod carries the adapter from its next roll — an env keeps the input it was composed
+with until then, as `codeTunnel` above; the mirror case reads `false` over a pod still carrying one.
 
 **SSH transport (`capabilities.sshd`):** `enabled` is **deployment-wide** — it mirrors
 `controllerConfig.sshd.enabled`, so it is identical on every env in a snapshot and says the sshd is

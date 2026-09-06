@@ -84,7 +84,7 @@ controller's own parser, **from `/work/KubeCoder`**:
 ```bash
 cd /work/KubeCoder
 touch /tmp/step-ca-root.crt
-env KUBECODER_STEP_CA_PROVISIONER_PASSWORD=render-check \
+cexec python env KUBECODER_STEP_CA_PROVISIONER_PASSWORD=render-check \
   KUBECODER_STEP_CA_ROOT=/tmp/step-ca-root.crt \
   uv run --package kubecoder-controller python -c \
   'from kubecoder_controller.config import load_config; print(load_config("/tmp/controller.yaml"))'
@@ -94,7 +94,10 @@ Those two variables stand in for the deployment's environment, which this one do
 stage overlays declare `sshd.stepCa`, and `assert_sshd_config` refuses that block without a
 provisioner password and without a `KUBECODER_STEP_CA_ROOT` naming a readable file. Neither value is
 read — the guard checks that the path is a readable file, nothing more — so an empty stand-in file
-is enough, and a run that omits them fails on the guard rather than on the render under test.
+is enough, and a run that omits them fails on the guard rather than on the render under test. The
+assignment sits behind the `cexec python` prefix on purpose: `cexec` does not forward its caller's
+environment, so `env VAR=… cexec python uv run …` sets the variables in a shell nothing reads and
+reds on that same guard, looking exactly like a bad render.
 
 That load is the real gate: the config models forbid extra keys and validate the values they do
 accept — the exposure suffix, every annotation key and value template, every `kubeconfigs` entry —

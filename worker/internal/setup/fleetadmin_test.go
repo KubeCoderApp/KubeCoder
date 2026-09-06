@@ -13,10 +13,11 @@ import (
 )
 
 // testAdapterURL and testAdapterToken stand in for the pair the controller projects onto a granted
-// environment's dev container. The token is a value no other fixture carries, so the "never on disk"
-// assertion below cannot pass by accident.
+// environment's dev container. Neither is a value the chart renders or another fixture carries: the
+// token is what makes the "never on disk" assertion below real, and the URL is what proves the
+// registration's url is read from the variable rather than hard-coded to the deployed endpoint.
 const (
-	testAdapterURL   = "http://kubecoder-mcp:8080/mcp"
+	testAdapterURL   = "http://fleet-adapter.test:9137/mcp"
 	testAdapterToken = "fleet-bearer-9f2c"
 )
 

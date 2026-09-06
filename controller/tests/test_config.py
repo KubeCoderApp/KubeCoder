@@ -809,12 +809,13 @@ def test_kubeconfigs_accept_the_catalog_keys_a_deployment_writes() -> None:
     assert config.kubeconfigs[1].grant.name == "kubeDevWrite"
 
 
-@pytest.mark.parametrize("built_in", ["github", "fleetAdmin"])
+@pytest.mark.parametrize("built_in", ["github", "fleetAdmin", "fleet_admin"])
 def test_kubeconfigs_reject_a_grant_named_after_a_manifest_capability_field(built_in: str) -> None:
     # ``ManifestCapabilities`` declares ``github`` and ``fleetAdmin`` as fields, so its free-form
     # ``grants`` can never carry either key: the projection lookup would read the deployment
     # default forever and no env could flip it. Refused at load instead — which is also what makes
-    # ``fleetAdmin`` a KubeCoder BUILT-IN rather than something a deployment could redefine.
+    # ``fleetAdmin`` a KubeCoder BUILT-IN rather than something a deployment could redefine. The
+    # field's Python name is a key too (``populate_by_name``), so ``fleet_admin`` is refused alike.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["kubeconfigs"][1]["grant"] = {"name": built_in}
     with pytest.raises(ValidationError) as exc:
@@ -824,9 +825,9 @@ def test_kubeconfigs_reject_a_grant_named_after_a_manifest_capability_field(buil
 
 def test_the_reserved_grant_names_are_derived_from_the_manifest_model() -> None:
     # The point of the rule: a field added to ``ManifestCapabilities`` tomorrow is reserved here
-    # with no edit to the controller's config module — under the key an env AUTHORS, so a built-in
-    # whose Python name is multi-word reserves its camelCase alias and not the field name.
-    assert _RESERVED_GRANT_NAMES == {"github", "fleetAdmin"}
+    # with no edit to the controller's config module — under BOTH keys an env can author, so a
+    # built-in whose Python name is multi-word reserves its camelCase alias and its field name.
+    assert _RESERVED_GRANT_NAMES == {"github", "fleetAdmin", "fleet_admin"}
     assert set(ManifestCapabilities.model_fields) == {"github", "fleet_admin"}
 
 

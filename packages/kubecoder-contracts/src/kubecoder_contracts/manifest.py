@@ -255,8 +255,9 @@ class ManifestCapabilities(ManifestBase):
 
     A built-in is a DECLARED field here, and that is what separates the two kinds: the field set
     below is what the controller reserves against grant names (``_RESERVED_GRANT_NAMES``), so no
-    deployment can declare a ``kubeconfigs`` grant called ``github`` or ``fleetAdmin``, and neither
-    built-in ever reaches :attr:`grants`."""
+    deployment can declare a ``kubeconfigs`` grant called ``github`` or ``fleetAdmin`` (nor
+    ``fleet_admin`` — ``populate_by_name`` makes it the same field), and neither built-in ever
+    reaches :attr:`grants`."""
 
     model_config = ConfigDict(extra="allow")
 

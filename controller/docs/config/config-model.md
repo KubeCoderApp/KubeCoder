@@ -230,9 +230,10 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   at most 63 characters — `DNS1123_LABEL`, the one shared shape `podcomposer` also checks its own
   derived names against, unbounded in itself so each caller pairs it with its own ≤63
   ([mounts.md](../kubernetes/mounts.md)) — no two entries may repeat a `file` or a `catalogKey`, and
-  a `grant.name` may not be one of the fields `ManifestCapabilities` declares (`github` and
-  `fleetAdmin`; the reserved set is derived from the model's own aliases rather than written out, so
-  a built-in added there tomorrow is reserved here with no edit). Every offence in the list
+  a `grant.name` may not be one of the fields `ManifestCapabilities` declares (`github`, and
+  `fleetAdmin` under either spelling — the reserved set is derived from the model's own field names
+  and aliases rather than written out, so a built-in added there tomorrow is reserved here with no
+  edit). Every offence in the list
   accumulates into one message. The rules are what composition and the manifest need of the list:
   an entry becomes a pod volume named after its catalog key **verbatim** and a subPath mount at
   `~/.kube/<file>`, so a repeat or a key that is no legal volume name composes a pod the API server

@@ -228,9 +228,13 @@ export interface ExposedPort {
  * ``capabilities.fleetAdmin`` and the adapter reference this deployment was handed must both
  * hold. An env that asked on a deployment that can hand it no adapter reads false here and
  * carries the gap warning on ``issues`` instead (D199) — the two are mutually exclusive by
- * construction. A manifest-less env (recovery, or a ``config.yaml`` deleted or gone invalid
- * after compose) reads false on :class:`GithubCapability`'s footing beside it: nothing records
- * the grant its running pod was composed with (D045).
+ * construction. Resolved at read time from the CURRENT manifest and adapter reference, not read
+ * back off the running pod, so it runs ahead of the pod on either half: an ask turned on, or an
+ * adapter the deployment gains, after a pod was composed reads true here from the next read
+ * while that pod carries no adapter until its next roll — and the mirror case reads false over a
+ * pod still carrying one. A manifest-less env (recovery, or a ``config.yaml`` deleted or gone
+ * invalid after compose) reads false on :class:`GithubCapability`'s footing beside it: nothing
+ * records the grant its running pod was composed with (D045).
  */
 export interface FleetAdminCapability {
   enabled: boolean;

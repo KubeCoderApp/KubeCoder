@@ -659,10 +659,15 @@ class CodeTunnelConfig(ConfigModel):
 
 
 # The grant names ``kubeconfigs`` may not use: the fields ``ManifestCapabilities`` declares itself,
-# which its ``extra="allow"`` free-form grant keys can therefore never carry. Derived from the model
-# so a field added there tomorrow is reserved here with no edit.
+# which its ``extra="allow"`` free-form grant keys can therefore never carry — under either
+# authoring key, since ``ManifestBase`` sets ``populate_by_name`` and ``fleet_admin`` populates the
+# built-in exactly as ``fleetAdmin`` does. Derived from the model so a field added there tomorrow is
+# reserved here with no edit.
 _RESERVED_GRANT_NAMES = frozenset(
-    field.alias or name for name, field in ManifestCapabilities.model_fields.items()
+    key
+    for name, field in ManifestCapabilities.model_fields.items()
+    for key in (name, field.alias)
+    if key
 )
 
 
