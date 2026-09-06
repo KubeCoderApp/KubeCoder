@@ -121,9 +121,9 @@ func TestNoFleetRegistrationWithoutTheCapability(t *testing.T) {
 
 // The launch line of a granted environment carries the registration in all three forms a session is
 // launched in — fresh, resumed after a pod restart (with its nudge), and fresh with a first
-// instruction. `--mcp-config` leads and `--dangerously-skip-permissions` follows it immediately: the
-// flag is variadic, so a non-flag argv entry behind it would be read as a second config file, and
-// the positional prompt is exactly that.
+// instruction. `--mcp-config` leads and only flags follow it: the flag is variadic, so a non-flag
+// argv entry behind it would be read as a second config file, and the positional prompt is exactly
+// that.
 func TestLaunchLineCarriesTheFleetRegistration(t *testing.T) {
 	const path = "/etc/claude-code/fleet-mcp.json"
 	for _, tc := range []struct {

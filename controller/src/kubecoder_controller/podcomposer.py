@@ -147,8 +147,7 @@ GITHUB_CATALOG_KEY = {GithubLevel.rw: "github-rw"}
 # The dev container's half of the `fleetAdmin` capability (slice 213). The endpoint keeps the
 # controller Deployment's own variable name (`FLEET_ADAPTER_URL_ENV`) — one name for one fact on
 # both hops — while the bearer's name is minted here, because what the controller reads is the
-# Secret's NAME and what the pod gets is its VALUE. Both are `KUBECODER_`-prefixed, so a manifest
-# can never author either (D106).
+# Secret's NAME and what the pod gets is its VALUE.
 FLEET_ADAPTER_TOKEN_ENV_VAR = "KUBECODER_MCP_TOKEN"
 
 # A per-pod writable emptyDir mounted at /run/kubecoder on the dev container so the worker can

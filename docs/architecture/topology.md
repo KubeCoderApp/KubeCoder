@@ -136,8 +136,8 @@ validates, which is a separate credential travelling the other way.
 `kc catalog` presents no token at all, `GET /catalog` being an open route (D182). The controller
 resolves the bearer to an **env-scoped principal** authorized only on its own env's whitelisted
 self-actions — the in-pod verb set `restart`, `stop`, `rename`, `read` — and default-denied
-everywhere else, so what an in-pod client can reach is bounded by that guard rather than by which
-program it is
+everywhere else, so what that token reaches is bounded by that guard rather than by which program
+presents it
 ([controller auth.md](../../controller/docs/architecture/auth.md), D102/D184).
 
 This refines the rule above rather than breaking it: the action still crosses the one orchestration
@@ -153,7 +153,7 @@ than an environment ([authorization.md](../../mcp-server/docs/authorization.md),
 The two credentials are separate and neither widens the other: the self-action token keeps the
 whitelist above (D102/D184), and an environment without the capability is handed no adapter bearer —
 the gate is what an ungranted pod meets, there being no NetworkPolicy doing that job. The daemon
-holds neither credential and dials neither (D002); the fleet caller is the Claude process, the same
+uses neither credential and dials neither (D002); the fleet caller is the Claude process, the same
 one the loopback worker MCP server serves (D074). The adapter it calls still reaches nothing but ①
 (D043), so a fleet action crosses the same single boundary a self-action does.
 

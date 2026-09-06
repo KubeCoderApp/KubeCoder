@@ -420,9 +420,9 @@ func nudgeText(nudge session.Nudge) string {
 // reach one argv. Empty means no prompt, on either path.
 //
 // mcpConfig is the `fleetAdmin` registration a granted environment launches with (fleetmcp.ConfigPath),
-// empty everywhere else. It leads the flags, with `--dangerously-skip-permissions` immediately behind
-// it: `--mcp-config` is variadic, so a following argv entry that is not a flag is swallowed as a
-// second config — which is what the positional prompt this line can end with would be.
+// empty everywhere else. It leads the flags and only flags follow it: `--mcp-config` is variadic, so
+// a following argv entry that is not a flag is swallowed as a second config — which is what the
+// positional prompt this line can end with would be.
 func BuildClaudeCommand(name, sessionID, cwd string, nudge session.Nudge, initialPrompt, mcpConfig string) []string {
 	fleet := ""
 	if mcpConfig != "" {

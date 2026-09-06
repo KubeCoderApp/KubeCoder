@@ -2707,7 +2707,10 @@ def test_an_env_that_never_asked_reports_no_fleet_reach(
         ("e-fleet-silent", SAMPLE_MANIFEST),
         (
             "e-fleet-false",
-            {**SAMPLE_MANIFEST, "capabilities": {**SAMPLE_MANIFEST["capabilities"], "fleetAdmin": False}},
+            {
+                **SAMPLE_MANIFEST,
+                "capabilities": {**SAMPLE_MANIFEST["capabilities"], "fleetAdmin": False},
+            },
         ),
     ):
         write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
