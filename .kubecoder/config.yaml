@@ -39,6 +39,7 @@ capabilities:
   # any of it. kubeDevWrite stays absent on purpose: ~/.kube/config-dev addresses
   # a different homelab cluster and is never the one KubeCoder-dev lives on.
   kubePrdWrite: true
+  fleetAdmin: true
 
 services: []
 
