@@ -7,8 +7,10 @@ drive tools (send/response/log/interrupt). Asserts the M1 **identity** invariant
 coarse-not-``None`` on an interactive one), the **display title** carried verbatim onto both
 readers' one shape, the M2 **start-cwd resolution**
 (project/cwd/neither/both), the interactive-only **first-instruction seed** (its own body field,
-alone or beside a resolved cwd; the headless verb takes none), the **headless-only guard** (the
-drive tools reject an interactive session), and the **long-poll
+alone or beside a resolved cwd; the headless verb takes none), the headless-only **resume** (its own
+body field, alone or beside a resolved cwd) and the **conversation id** it round-trips with (carried
+beside the handle on both readers, null where the ① shape carries none), the **headless-only guard**
+(the drive tools reject an interactive session), and the **long-poll
 streaming consumer** (SSE ``log``* → ``result`` → ``{turn, state, text}``; ``incomplete`` → running;
 a large ``waitMs`` forwarded; the dedicated streaming client, not the buffered one). Polling-only:
 no notification tool is registered.
@@ -125,8 +127,15 @@ def snapshot_json(
     return body
 
 
-def session_view_json(name: str, state: str, mode: str, cwd: str, title: str | None = None) -> dict:
-    return {
+def session_view_json(
+    name: str,
+    state: str,
+    mode: str,
+    cwd: str,
+    title: str | None = None,
+    **extra: Any,
+) -> dict:
+    body: dict[str, Any] = {
         "name": name,
         # Required and never empty on the wire; an untitled session carries its name (R4).
         "title": title or name,
@@ -135,6 +144,8 @@ def session_view_json(name: str, state: str, mode: str, cwd: str, title: str | N
         "cwd": cwd,
         "lastActivityAt": "2026-06-16T18:40:11Z",
     }
+    body.update(extra)
+    return body
 
 
 def sse(*frames: tuple[str, Any]) -> bytes:
@@ -222,10 +233,12 @@ def test_two_distinct_start_verbs_no_interactive_boolean() -> None:  # the two-v
         "cwd",
         "initial_prompt",
     }
+    # The resume is headless-only (slice 215): an interactive session takes no `--resume`.
     assert set(_tool_input_schema(context, "start_headless_session")["properties"]) == {
         "env",
         "project",
         "cwd",
+        "resume",
     }
 
 
@@ -302,6 +315,7 @@ def test_list_sessions_reports_coarse_state_and_name_as_id() -> None:
     rows = result.structuredContent["result"]
     assert rows[0] == {
         "session_id": "claude",
+        "conversation_id": None,  # the ① view carries none; the id itself is pinned below
         "title": "claude",  # the helper's default; the title itself is pinned below
         "cwd": "/work/App",
         "status": "running",
@@ -324,6 +338,7 @@ def test_get_session_headless_surfaces_fine_status() -> None:
 
     assert result.structuredContent == {
         "session_id": "claude-2",
+        "conversation_id": None,  # the ① snapshot carries none; the id itself is pinned below
         "title": "claude-2",  # the helper's default; the title itself is pinned below
         "cwd": "/work/App",
         "status": "busy",  # the fine HeadlessStatus, surfaced directly
@@ -382,7 +397,7 @@ def test_get_session_carries_the_snapshot_title() -> None:
 
 def test_both_session_readers_emit_the_same_shape() -> None:  # one model, not two shapes
     context = make_context(lambda request: httpx.Response(200, json=env_json()))
-    expected = ["session_id", "title", "cwd", "status", "mode"]
+    expected = ["session_id", "conversation_id", "title", "cwd", "status", "mode"]
     assert _session_info_fields(context, "list_sessions") == expected
     assert _session_info_fields(context, "get_session") == expected
 
@@ -507,6 +522,102 @@ def test_start_ambiguous_multirepo_root_is_error() -> None:
     text = tool_error_text(result)
     assert "ambiguous" in text
     assert "multi-repo" in text
+
+
+# --- the resume + the conversation id (slice 215) ---------------------------------------
+
+
+def test_headless_neither_cwd_nor_resume_sends_no_body() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                200, json=snapshot_json(name="claude-3")
+            )
+        },
+    )
+    context = make_context(handler)
+
+    call_tool(context, "start_headless_session", {"env": ENV})
+
+    assert seen[-1]["body"] == b""
+
+
+def test_headless_resume_only_widens_the_no_body_guard() -> None:
+    # The create body was gated on `cwd` alone, so a resume-only create would have dropped the id
+    # silently — the same shape slice 211 hit on `initialPrompt`.
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                200, json=snapshot_json(name="claude-3", sessionId="conv-1")
+            )
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "start_headless_session", {"env": ENV, "resume": "conv-1"})
+
+    assert result.isError is False
+    body = json.loads(seen[-1]["body"])
+    assert body["resume"] == "conv-1"
+    assert "cwd" not in body  # exclude_none keeps the absent cwd off the wire
+
+
+def test_headless_cwd_and_resume_ride_the_same_body() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", f"/environments/{ENV}/projects"): httpx.Response(200, json=PROJECT_LIST),
+            ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                200, json=snapshot_json(name="claude-3", sessionId="conv-1")
+            ),
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context, "start_headless_session", {"env": ENV, "project": "backend", "resume": "conv-1"}
+    )
+
+    assert result.isError is False
+    create = [r for r in seen if r["method"] == "POST"][-1]
+    body = json.loads(create["body"])
+    # The resume changes nothing about how `project` resolves to the launch cwd.
+    assert body["cwd"] == "backend"
+    assert body["resume"] == "conv-1"
+
+
+def test_get_session_carries_the_conversation_id_beside_the_handle() -> None:
+    body = snapshot_json(name="claude-2", sessionId="4f0e-conv")
+    context = make_context(lambda request: httpx.Response(200, json=body))
+
+    result = call_tool(context, "get_session", {"env": ENV, "session_id": "claude-2"})
+
+    assert result.structuredContent["conversation_id"] == "4f0e-conv"
+    assert result.structuredContent["session_id"] == "claude-2"  # M1: the handle is still the name
+
+
+def test_list_sessions_carries_the_conversation_id_beside_the_handle() -> None:
+    body = {
+        "sessions": [
+            session_view_json(
+                "claude-2", "running", "headless", "/work/App", sessionId="4f0e-conv"
+            ),
+            session_view_json("claude", "running", "interactive", "/work/App"),
+        ]
+    }
+    context = make_context(lambda request: httpx.Response(200, json=body))
+
+    result = call_tool(context, "list_sessions", {"env": ENV})
+
+    rows = result.structuredContent["result"]
+    assert rows[0]["conversation_id"] == "4f0e-conv"
+    assert rows[0]["session_id"] == "claude-2"  # M1: the handle is still the name
+    assert rows[1]["conversation_id"] is None  # headless-only; the ① view leaves it absent
 
 
 # --- lifecycle wiring ------------------------------------------------------------------

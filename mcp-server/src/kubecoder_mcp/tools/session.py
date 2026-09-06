@@ -19,8 +19,18 @@ notification/push tool (CT-18). Reach sessions **only** via surface ① (CT-19).
 ``claude-2`` key, not a Claude UUID): every returned handle is the ① ``name`` and every incoming
 ``session_id`` is sent as the ① ``{name}`` path param. ``start_session`` returns
 ``SessionOpResult.name`` (never its interactive-UUID ``session_id`` field);
-``start_headless_session`` returns the create ``StatusSnapshot.name`` (its ``session_id`` is empty
-until the first turn); each ``list_sessions`` entry's ``session_id`` is the view's ``name``.
+``start_headless_session`` returns the create ``StatusSnapshot.name`` (never its ``session_id``,
+which is the conversation the session is bound to — the ``resume`` id when one was given, else empty
+until the first turn mints one); each ``list_sessions`` entry's ``session_id`` is the view's
+``name``.
+
+**The conversation id (slice 215).** ``list_sessions`` and ``get_session`` carry that conversation
+as ``conversation_id``, **beside** the handle and never in place of it. It is headless-only and
+absent until the session's first turn mints one, unless the create passed ``resume``, which binds it
+from create. ``start_headless_session`` takes it back as ``resume`` to carry a conversation on — the
+transcripts it resumes live on the env's persistent home, so a conversation outlives the pod that
+ran it, while the headless registry does not (D149). A ``/clear`` re-mints the id, which is why it
+is readable at any time rather than once at create.
 
 **Status / mode bridge (M1).** ``mode`` comes straight from ``SessionView.mode`` /
 ``StatusSnapshot.mode``. ``status`` in ``list_sessions`` is the **coarse** ``SessionView.state``
@@ -84,6 +94,16 @@ StartCwd = Annotated[
         "exclusive with `project`."
     ),
 ]
+StartResume = Annotated[
+    str | None,
+    Field(
+        description="Optional Claude conversation to resume — a `conversation_id` read from "
+        "`get_session` or `list_sessions`. The new session picks that conversation up with its "
+        "history intact instead of starting fresh, which is how work is carried across a pod "
+        "restart: the transcript lives on the env's persistent home, but the session registry does "
+        "not survive the restart. Absent ⇒ a fresh conversation."
+    ),
+]
 StartInitialPrompt = Annotated[
     str | None,
     Field(
@@ -111,9 +131,14 @@ class SessionInfo(BaseModel):
     075 ① shapes carry no launch-project field).
 
     ``title`` is the worker-derived display label, required and never empty on ① (slice 126), so
-    both construction sites pass it through verbatim and neither re-derives a fallback."""
+    both construction sites pass it through verbatim and neither re-derives a fallback.
+
+    ``conversation_id`` is the Claude conversation the session is bound to (slice 215) — headless
+    only, and ``None`` until the session's first turn mints one unless the create passed ``resume``.
+    It rides beside ``session_id``, which stays the ① handle (M1)."""
 
     session_id: str
+    conversation_id: str | None
     title: str
     cwd: str
     status: str
@@ -227,26 +252,37 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
 
     @mcp.tool()
     async def start_headless_session(
-        env: Env, project: StartProject = None, cwd: StartCwd = None
+        env: Env,
+        project: StartProject = None,
+        cwd: StartCwd = None,
+        resume: StartResume = None,
     ) -> StartResult:
         """Launch a **headless** (non-interactive) Claude session, driven programmatically via the
         drive tools. Give `project` OR `cwd` to pick the launch directory, or neither for the env's
-        root; passing both is an error. Returns the session handle."""
+        root; passing both is an error. Give `resume` — a `conversation_id` from `get_session` or
+        `list_sessions` — to carry that conversation on instead of starting a fresh one; that is how
+        work survives a pod restart, which drops the session but not the transcript. Returns the
+        session handle."""
         resolved = await _resolve_cwd(controller, env, project, cwd)
-        snapshot = await call_controller(controller.create_headless_session(env, resolved))
+        snapshot = await call_controller(controller.create_headless_session(env, resolved, resume))
         return StartResult(session_id=snapshot.name)
 
     @mcp.tool()
     async def list_sessions(env: Env) -> list[SessionInfo]:
         """Enumerate an environment's sessions (both kinds). Each entry is
-        `{session_id, title, cwd, status, mode}`; `title` is the session's human-readable name,
-        derived by the worker from the Claude transcript and falling back to the session name when
-        the transcript yields none; `status` is the coarse `running`/`stopped` liveness and `mode`
-        is `interactive`/`headless`."""
+        `{session_id, conversation_id, title, cwd, status, mode}`; `title` is the session's
+        human-readable name, derived by the worker from the Claude transcript and falling back to
+        the session name when the transcript yields none; `status` is the coarse `running`/`stopped`
+        liveness and `mode` is `interactive`/`headless`. `conversation_id` is the Claude
+        conversation a **headless** session is bound to — hand it to `start_headless_session` as
+        `resume` to carry that conversation on. It is null for an interactive session, and for a
+        headless one until its first turn mints an id (a session created with `resume` carries it
+        from create); re-read it whenever you need it, because a `/clear` mints a new one."""
         response = await call_controller(controller.list_sessions(env))
         return [
             SessionInfo(
                 session_id=view.name,
+                conversation_id=view.session_id,
                 title=view.title,
                 cwd=view.cwd,
                 status=view.state.value,
@@ -269,12 +305,19 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
     ) -> SessionInfo:
         """Get one session's current state, with optional wake-on-idle. `status` for a headless
         session is the fine `starting | idle | busy | interrupting | ended | error`; for an
-        interactive session it is the coarse `running`. Returns `{session_id, title, cwd, status,
-        mode}`, where `title` is the session's human-readable name, derived by the worker from the
-        Claude transcript and falling back to the session name when the transcript yields none."""
+        interactive session it is the coarse `running`. Returns
+        `{session_id, conversation_id, title, cwd, status, mode}`, where `title` is the session's
+        human-readable name, derived by the worker from the Claude transcript and falling back to
+        the session name when the transcript yields none. `conversation_id` is the Claude
+        conversation a **headless** session is bound to — hand it to `start_headless_session` as
+        `resume` to carry that conversation on. It is null for an interactive session, and for a
+        headless one until its first turn mints an id (a session created with `resume` carries it
+        from create); re-read it whenever you need it, because a `/clear` in the session mints a new
+        one."""
         snapshot = await call_controller(controller.get_session_status(env, session_id, wait_ms))
         return SessionInfo(
             session_id=snapshot.name,
+            conversation_id=snapshot.session_id,
             title=snapshot.title,
             cwd=snapshot.cwd,
             status=_snapshot_status(snapshot),

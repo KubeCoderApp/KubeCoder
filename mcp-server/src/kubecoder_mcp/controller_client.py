@@ -257,13 +257,20 @@ class ControllerClient:
         resp = await self._request("POST", f"/environments/{env_id}/sessions", json=body or None)
         return SessionOpResult.model_validate(resp.json())
 
-    async def create_headless_session(self, env_id: str, cwd: str | None) -> StatusSnapshot:
-        """Create a **headless** session (surface ① ``POST .../sessions/headless``). ``cwd`` rides
-        as ``{"cwd": …}``; absent ⇒ no body. Returns the create :class:`StatusSnapshot`; the usable
-        handle is its ``name`` (its ``session_id`` is empty until the first turn)."""
+    async def create_headless_session(
+        self, env_id: str, cwd: str | None, resume: str | None
+    ) -> StatusSnapshot:
+        """Create a **headless** session (surface ① ``POST .../sessions/headless``). ``cwd`` and
+        ``resume`` — the prior conversation id the worker hands ``claude`` as ``--resume`` — ride as
+        the camelCase body; with neither set the call carries no body at all. Returns the create
+        :class:`StatusSnapshot`; the usable handle is its ``name``, and its ``session_id`` is the
+        conversation the session is bound to — the ``resume`` id when one was given, else empty
+        until the first turn mints one."""
         body = (
-            HeadlessCreateRequest(cwd=cwd).model_dump(by_alias=True, exclude_none=True)
-            if cwd is not None
+            HeadlessCreateRequest(cwd=cwd, resume=resume).model_dump(
+                by_alias=True, exclude_none=True
+            )
+            if cwd is not None or resume is not None
             else None
         )
         resp = await self._request("POST", f"/environments/{env_id}/sessions/headless", json=body)
