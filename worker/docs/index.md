@@ -191,7 +191,7 @@ the root [`docs/`](../../docs/index.md).
 - [claude-shim/modes.md](claude-shim/modes.md) — what each mode then does: the headless turn loop
   ended by EOF and its two-prefix scripting table, the interactive start order and its never-`busy`
   status file, and the command-hook discovery both modes share.
-- [claude-shim/goldens.md](claude-shim/goldens.md) — the ten captures of the real binary, the
+- [claude-shim/goldens.md](claude-shim/goldens.md) — the twelve captures of the real binary, the
   dev-container-only `capture.sh` that takes them and the `provenance.json` that records what
   produced them, the standing chore that catches drift from the real binary, the textual per-group
   scrub and its synthetic values, and what the captures turned out to hold.

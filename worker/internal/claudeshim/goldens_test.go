@@ -1,0 +1,131 @@
+package claudeshim
+
+import "testing"
+
+// Three captures record an ordering rather than a shape: which of a turn's `result` events the
+// background work's `task_notification` falls on either side of. A re-capture in which the model
+// answered inline, waited for the task when it was told not to, or dispatched fewer sub-agents than
+// it was asked for would land a golden that no longer shows what it was taken to show, and the tests
+// reading it would go quietly vacuous. goldens/capture.sh refuses such a run at capture time; this
+// holds the same of the committed bytes.
+
+// taskEvent is one task-bookkeeping event: where it falls in the stream, and the task it names.
+type taskEvent struct {
+	at   int
+	id   string
+	kind string
+}
+
+// captureShape is a capture's task bookkeeping and the positions of its `result` events.
+type captureShape struct {
+	started  []taskEvent
+	notified []taskEvent
+	progress []taskEvent
+	results  []int
+}
+
+func readCaptureShape(t *testing.T, name string) captureShape {
+	t.Helper()
+	records, err := goldenRecords(name)
+	if err != nil {
+		t.Fatalf("reading golden %s: %v", name, err)
+	}
+	var shape captureShape
+	for at, record := range records {
+		event := taskEvent{at: at, id: recordString(record, "task_id"), kind: recordString(record, "task_type")}
+		switch recordString(record, "type") {
+		case "result":
+			shape.results = append(shape.results, at)
+		case "system":
+			switch recordString(record, "subtype") {
+			case "task_started":
+				shape.started = append(shape.started, event)
+			case "task_notification":
+				shape.notified = append(shape.notified, event)
+			case "task_progress":
+				shape.progress = append(shape.progress, event)
+			}
+		}
+	}
+	if len(shape.results) < 2 {
+		t.Fatalf("%s carries %d result events: the CLI ran no delivery turn after the model's own", name, len(shape.results))
+	}
+	return shape
+}
+
+// before and after split a capture's task events around one stream position.
+func before(events []taskEvent, at int) []taskEvent {
+	var found []taskEvent
+	for _, event := range events {
+		if event.at < at {
+			found = append(found, event)
+		}
+	}
+	return found
+}
+
+func after(events []taskEvent, at int) []taskEvent {
+	var found []taskEvent
+	for _, event := range events {
+		if event.at > at {
+			found = append(found, event)
+		}
+	}
+	return found
+}
+
+// TestCapturedTaskStreamsHoldTheirOrdering asserts each task capture still brackets its first
+// `result` the way the scenario that took it exists to record.
+func TestCapturedTaskStreamsHoldTheirOrdering(t *testing.T) {
+	t.Run("the completion outlives the turn", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessTask)
+		first := shape.results[0]
+		if len(before(shape.started, first)) == 0 {
+			t.Error("no task_started before the turn's first result: the model answered inline")
+		}
+		if len(after(shape.notified, first)) == 0 {
+			t.Error("no task_notification after the turn's first result: the task did not outlive the turn")
+		}
+	})
+
+	t.Run("the completion is delivered mid-turn", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessTaskMidTurn)
+		first := shape.results[0]
+		if len(before(shape.started, first)) == 0 {
+			t.Error("no task_started before the turn's first result: the model answered inline")
+		}
+		if len(before(shape.notified, first)) == 0 {
+			t.Error("no task_notification before the turn's first result: the model waited instead of working on")
+		}
+	})
+
+	t.Run("four sub-agents dispatched at once", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessSubagents)
+		first := shape.results[0]
+
+		dispatched := map[string]bool{}
+		for _, event := range before(shape.started, first) {
+			if event.kind == "local_agent" && event.id != "" {
+				dispatched[event.id] = true
+			}
+		}
+		if len(dispatched) < 4 {
+			t.Errorf("%d Agent sub-agents dispatched in the turn, want 4", len(dispatched))
+		}
+
+		// The heartbeat is what makes a working turn distinguishable from a silent one.
+		if len(before(shape.progress, first)) == 0 {
+			t.Error("no task_progress inside the turn: a turn with sub-agents in flight would read as silent")
+		}
+
+		delivered := map[string]bool{}
+		for _, event := range before(shape.notified, first) {
+			delivered[event.id] = true
+		}
+		for id := range dispatched {
+			if !delivered[id] {
+				t.Errorf("sub-agent %s was never notified inside the turn", id)
+			}
+		}
+	})
+}

@@ -1,17 +1,17 @@
 # The shim's goldens: captured, never authored
 
-The shim's stream, transcript, status and hook bodies are templated from ten captures of the real
+The shim's stream, transcript, status and hook bodies are templated from twelve captures of the real
 binary, taken by a committed, re-runnable script — no shape in them is an imagined one, which is what
 lets the worker's own parsers be tested against them ([in-the-suite.md](in-the-suite.md)). The one
 value the shim authors rather than replays is what a *failing* hook reports, because every captured
 hook succeeded ([modes.md](modes.md)). How a capture becomes one run's output is
 [templating.md](templating.md).
 
-`internal/claudeshim/goldens/` holds the ten captures, the `capture.sh` that produced them, and a
-`provenance.json` recording the binary, the date and each capture's argv, stdin and exit status. They
-sit **beside** the library: `goldens.go` embeds the ten and exports `Golden(name)` plus a `Golden…`
-constant per name, so a reader package's agreement test parses the raw capture through that accessor
-and the import direction stays one-way. `capture.sh` and `provenance.json` are the record, not
+`internal/claudeshim/goldens/` holds the twelve captures, the `capture.sh` that produced them, and a
+`provenance.json` recording, per capture, the binary and date it came from and its argv, stdin and
+exit status. They sit **beside** the library: `goldens.go` embeds the twelve and exports
+`Golden(name)` plus a `Golden…` constant per name, so a reader package's agreement test parses the
+raw capture through that accessor and the import direction stays one-way. `capture.sh` and `provenance.json` are the record, not
 inputs, and are not embedded.
 
 | Capture | What it holds |
@@ -19,6 +19,8 @@ inputs, and are not embedded.
 | `headless_success.jsonl` | a successful `--print` turn's whole stdout |
 | `headless_error.jsonl` | a turn naming a model the binary does not know: `init`, one assistant message, an `is_error` result, exit 1, no model called |
 | `headless_task.jsonl` | one backgrounded `Bash` call, so `task_started` / `task_notification` bracket a non-terminal result |
+| `headless_task_midturn.jsonl` | the same call with the model told to keep working: the `task_notification` lands *before* the turn's `result`, and the CLI delivers the completion in a follow-up turn of its own |
+| `headless_subagents.jsonl` | four `Agent` sub-agents dispatched in one turn and not waited for: four `local_agent` task ids, `task_progress` heartbeats, and every notification inside the turn |
 | `transcript_headless.jsonl` | the transcript that successful turn wrote |
 | `transcript_interactive.jsonl` | an interactive session's transcript after one turn |
 | `status_interactive.json` | the `~/.claude/sessions/<pid>.json` of an idle interactive session, copied while it was alive |
@@ -26,7 +28,7 @@ inputs, and are not embedded.
 
 ## What `capture.sh` does
 
-One run produces all ten, into a throwaway `HOME` under the fixed capture root
+One run produces all twelve, into a throwaway `HOME` under the fixed capture root
 `/tmp/claude-shim-capture`. Fixed rather than overridable because the captures embed it — `cwd`,
 `transcript_path`, the transcript's project directory — so a re-capture diffs only where the binary's
 output actually changed. The script owns that tree and wipes it on start.
@@ -49,8 +51,11 @@ Every nested launch runs with the `CLAUDECODE` / `CLAUDE_CODE_CHILD_SESSION` nes
 from the child environment; with them set the binary refuses or misreports the session.
 
 The script **needs a dev container** — the Go toolchain sidecar has no `claude` — so it is never a
-gate step. It is self-verifying instead: it fails if a golden does not parse or if a value of a shape
-the scrub maps survived the scrub, and it rewrites `provenance.json` on every run.
+gate step. It is self-verifying instead: it fails if a golden does not parse, if a value of a shape
+the scrub maps survived the scrub, or if a task capture's stream no longer brackets its `result` the
+way the scenario that takes it exists to record — a run the model answered differently would
+otherwise land a hollow golden and report success. `goldens_test.go` holds that last one of the
+committed bytes too. The script rewrites `provenance.json` on every run.
 
 ## When a re-capture is owed
 
@@ -59,8 +64,14 @@ local-home image, so the goldens go stale silently whenever the binary that imag
 What ties an upstream bump to re-capturing them is a **standing chore on the issue tracker**,
 deliberately not a gate: the capture needs a logged-in credential as well as the dev container
 above, and upstream moves often enough that a check on it would sit red. Re-capturing is cheap —
-re-run `capture.sh`, read the diff, commit what the binary now emits — and `provenance.json`'s
-`claudeVersion` says which binary the captures in the tree answer for.
+re-run `capture.sh`, read the diff, commit what the binary now emits — and each capture's own
+`claudeVersion` in `provenance.json` says which binary it answers for.
+
+The stamp is per capture because a golden's refresh can be held back. `status_interactive.json` and
+`transcript_interactive.jsonl` are held at 2.1.257: from 2.1.261 an interactive transcript carries a
+`prompt_snapshot` attachment holding the machine's managed policy file and the account's own details,
+which is machine-specific content the scrub has no rule for and no worker parser reads. Groups are
+independent, so the pair stays internally consistent while the rest of the set moves on.
 
 ## The scrub
 
@@ -72,7 +83,7 @@ events no worker parser reads stay in.
 
 | Shape | Synthetic value |
 | --- | --- |
-| uuid | `00000000-0000-4000-8000-<group><10 digits>`, `<group>` being `01` success, `02` error, `03` task, `04` hooks, `05` interactive |
+| uuid | `00000000-0000-4000-8000-<group><10 digits>`, `<group>` being `01` success, `02` error, `03` task, `04` hooks, `05` interactive, `06` mid-turn task, `07` sub-agents |
 | `msg_` / `req_` / `toolu_` ids | the prefix plus 24 digits |
 | task id | `t` plus 8 digits |
 | the claude.ai bridge session, in both its shapes (`cse_…`, `/code/session_…`) | 24 digits |
@@ -97,4 +108,11 @@ Taken as captured, not corrected:
 - every headless stream opens with a `hook_started` / `hook_response` pair *before* `init`, because
   the capture container had a managed hook registered;
 - `thinking_tokens`, `task_updated` and `background_tasks_changed` have no worker reader, as the
-  transcripts' bookkeeping records do not, and are replayed unchanged.
+  transcripts' bookkeeping records do not, and are replayed unchanged;
+- a sub-agent's own tool calls surface in the **parent** stream: the four `local_agent` tasks and the
+  four `local_bash` tasks they started are eight `task_started` ids in one turn, and every one of
+  them is notified there too;
+- `task_progress` arrives while a sub-agent works, so a turn with sub-agents in flight is never
+  silent;
+- the CLI delivers queued completions one follow-up turn at a time, a `system`/`init` per delivery,
+  and a turn's own `result` can be followed by four more.

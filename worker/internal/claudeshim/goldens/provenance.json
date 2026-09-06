@@ -1,7 +1,4 @@
 {
-  "capturedAt": "2026-09-03T06:17:45Z",
-  "claudeVersion": "2.1.257 (Claude Code)",
-  "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.257",
   "captureRoot": "/tmp/claude-shim-capture",
   "capturedBy": "worker/internal/claudeshim/goldens/capture.sh",
   "syntheticValues": {
@@ -17,6 +14,9 @@
   },
   "captures": [
     {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
       "golden": "headless_success.jsonl",
       "run": "success",
       "note": "A successful headless turn's whole stdout, driven with buildArgv's list and the worker's user envelope.",
@@ -38,6 +38,9 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hello from the capture\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
       "golden": "transcript_headless.jsonl",
       "run": "success",
       "note": "The transcript that same turn wrote under ~/.claude/projects/<encoded cwd>/<session id>.jsonl.",
@@ -59,6 +62,9 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hello from the capture\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
       "golden": "headless_error.jsonl",
       "run": "error",
       "note": "An error turn: a model name the binary does not know. Exits 1 with an is_error result and no model call.",
@@ -80,6 +86,9 @@
       "stdin": "{\"message\":{\"content\":\"hello\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
       "golden": "headless_task.jsonl",
       "run": "task",
       "note": "A background-task turn: one backgrounded Bash call, so task_started / task_notification bracket a non-terminal result.",
@@ -101,6 +110,57 @@
       "stdin": "{\"message\":{\"content\":\"Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Then wait for it to finish and tell me it is done. Do not use any other tool.\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
+      "golden": "headless_task_midturn.jsonl",
+      "run": "task_midturn",
+      "note": "A background task whose task_notification lands before the turn's own result, so the CLI delivers the completion in a follow-up turn.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, use the Bash tool four more times in sequence to run exactly: echo one, then echo two, then echo three, then echo four. Then reply with exactly: all five ran.\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
+      "golden": "headless_subagents.jsonl",
+      "run": "subagents",
+      "note": "Four Agent sub-agents dispatched in one turn and not waited for: distinct local_agent task ids, task_progress heartbeats into the parent stream, and every notification inside the turn.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Use the Agent tool four times in a single message to dispatch four sub-agents at once. Give the four sub-agents exactly these prompts: \\\"Run the Bash command: sleep 6; echo alpha\\\", \\\"Run the Bash command: sleep 6; echo bravo\\\", \\\"Run the Bash command: sleep 6; echo charlie\\\", \\\"Run the Bash command: sleep 6; echo delta\\\". Do not wait for any of them to finish: end your turn immediately after dispatching all four, replying with exactly: four dispatched.\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
       "golden": "hook_session_start_startup.json",
       "run": "hooks",
       "note": "SessionStart hook stdin, source=startup.",
@@ -122,6 +182,9 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hi\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
       "golden": "hook_user_prompt_submit.json",
       "run": "hooks",
       "note": "UserPromptSubmit hook stdin.",
@@ -143,6 +206,9 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hi\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
       "golden": "hook_stop.json",
       "run": "hooks",
       "note": "Stop hook stdin.",
@@ -164,6 +230,9 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hi\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
+      "capturedAt": "2026-09-06T12:02:41Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.261",
       "golden": "hook_session_start_resume.json",
       "run": "hooks_resume",
       "note": "SessionStart hook stdin, source=resume \u2014 a --resume run whose stdin is closed at once, so no model is called.",
@@ -187,6 +256,9 @@
       "stdin": null
     },
     {
+      "capturedAt": "2026-09-03T06:17:45Z",
+      "claudeVersion": "2.1.257 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.257",
       "golden": "status_interactive.json",
       "run": "interactive",
       "note": "The per-process status file ~/.claude/sessions/<pid>.json of an idle interactive session, copied while it was alive.",
@@ -210,6 +282,9 @@
       "stdin": null
     },
     {
+      "capturedAt": "2026-09-03T06:17:45Z",
+      "claudeVersion": "2.1.257 (Claude Code)",
+      "claudeBinary": "/home/ubuntu/.local/share/claude/versions/2.1.257",
       "golden": "transcript_interactive.jsonl",
       "run": "interactive",
       "note": "That interactive session's transcript after one turn.",

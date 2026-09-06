@@ -8,7 +8,7 @@
 # It must run in a dev container that HAS the binary (the Go toolchain sidecar does not), and needs
 # `claude` on PATH, a logged-in ~/.claude/.credentials.json, tmux and python3. The nested launches
 # only work with the CLAUDECODE / CLAUDE_CODE_CHILD_SESSION nesting markers stripped from the child
-# environment, which nestingUnset below does; `--model haiku` keeps the two model turns cheap.
+# environment, which nestingUnset below does; `--model haiku` keeps the model turns cheap.
 #
 # Everything is captured into a throwaway HOME under CAPTURE_ROOT so the developer's own ~/.claude
 # is never written to and so the paths the captures embed are fixed rather than machine-dependent.
@@ -117,6 +117,64 @@ for line in open(sys.argv[1]):
 PY
 }
 
+# assertShape <mode> <stream> — the ordering guard for a capture whose shape is a model decision.
+# Each of the three task captures records one sequence and holds nothing without it: a run in which
+# the model answered inline, waited for the task when it was told not to, or dispatched fewer
+# sub-agents than asked would otherwise overwrite the golden with a stream that no longer shows what
+# it exists to show, and report success. goldens_test.go asserts the same of the committed bytes.
+assertShape() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+
+mode, path = sys.argv[1], sys.argv[2]
+events = [json.loads(line) for line in open(path) if line.strip()]
+results = [i for i, e in enumerate(events) if e.get("type") == "result"]
+if not results:
+    raise SystemExit("%s: the turn emitted no result at all" % path)
+first = results[0]
+
+def taskEvents(subtype):
+    return [(i, e.get("task_id") or "", e.get("task_type") or "")
+            for i, e in enumerate(events)
+            if e.get("type") == "system" and e.get("subtype") == subtype]
+
+def fail(why):
+    raise SystemExit("%s: %s; re-run" % (path, why))
+
+started, notified, progress = taskEvents("task_started"), taskEvents("task_notification"), taskEvents("task_progress")
+
+if len(results) < 2:
+    fail("one result only, so the CLI ran no delivery turn after it")
+if not [i for i, _, _ in started if i < first]:
+    fail("no task_started before the turn's first result, so the model answered inline")
+
+if mode == "task":
+    # The completion outlives the turn: the model ended its turn to wait for it, so task_started and
+    # task_notification bracket a non-terminal result.
+    if not [i for i, _, _ in notified if i > first]:
+        fail("no task_notification after the turn's first result, so the task did not outlive the turn")
+
+elif mode == "task_midturn":
+    # The defect stream: the completion arrives while the model is still working, so nothing is
+    # pending when the turn's result lands and the CLI's own delivery turn follows that result.
+    if not [i for i, _, _ in notified if i < first]:
+        fail("no task_notification before the turn's first result, so the model waited for the task")
+
+elif mode == "subagents":
+    agents = {tid for i, tid, kind in started if kind == "local_agent" and tid and i < first}
+    if len(agents) < 4:
+        fail("%d Agent sub-agents dispatched in the turn, want 4" % len(agents))
+    if not [i for i, _, _ in progress if i < first]:
+        fail("no task_progress inside the turn, so a turn with sub-agents in flight reads as silent")
+    delivered = {tid for i, tid, _ in notified if i < first}
+    if agents - delivered:
+        fail("sub-agents %s never notified inside the turn" % sorted(agents - delivered))
+
+else:
+    raise SystemExit("assertShape: unknown mode %s" % mode)
+PY
+}
+
 # ---------------------------------------------------------------- 1. the successful headless turn
 # buildArgv's list verbatim, with the --model a session's create field supplies.
 envelope 'Reply with exactly: hello from the capture' > "$RAW/success.stdin"
@@ -146,12 +204,33 @@ runClaude task "$RAW/task.stdin" \
   --print --verbose --dangerously-skip-permissions \
   --input-format stream-json --output-format stream-json \
   --model haiku --settings "$REFUSAL_SETTINGS"
-# The one capture whose shape is a model decision: a run in which it answered inline would otherwise
-# overwrite the golden with a task-free stream and report success.
-grep -q '"subtype":"task_started"' "$RAW/task.jsonl" && grep -q '"subtype":"task_notification"' "$RAW/task.jsonl" \
-  || die "the background-task turn ran no background task (no task_started + task_notification in its stream); re-run"
+assertShape task "$RAW/task.jsonl"
 
-# ---------------------------------------------------------------- 4. the hooks' stdin JSON
+# ---------------------------------------------------------------- 4. the mid-turn notification turn
+# The same backgrounded Bash call, but the model is told to keep working rather than wait for it: the
+# task's task_notification lands BEFORE the turn's own result, so nothing is pending when that result
+# arrives and the CLI delivers the queued completion in a follow-up turn of its own. This is the
+# stream a pending-task rule reads as terminal one turn early.
+envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, use the Bash tool four more times in sequence to run exactly: echo one, then echo two, then echo three, then echo four. Then reply with exactly: all five ran.' > "$RAW/task_midturn.stdin"
+runClaude task_midturn "$RAW/task_midturn.stdin" \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$REFUSAL_SETTINGS"
+assertShape task_midturn "$RAW/task_midturn.jsonl"
+
+# ---------------------------------------------------------------- 5. the sub-agent turn
+# Four Agent sub-agents dispatched in one turn and not waited for. Each gets its own task_started
+# with a distinct id and task_type local_agent, heartbeats task_progress into the parent stream while
+# it works, and is notified before the coordinator's result — so the coordinator's turn ends with the
+# pending set empty while four sub-agents are still the reason it ended.
+envelope 'Use the Agent tool four times in a single message to dispatch four sub-agents at once. Give the four sub-agents exactly these prompts: "Run the Bash command: sleep 6; echo alpha", "Run the Bash command: sleep 6; echo bravo", "Run the Bash command: sleep 6; echo charlie", "Run the Bash command: sleep 6; echo delta". Do not wait for any of them to finish: end your turn immediately after dispatching all four, replying with exactly: four dispatched.' > "$RAW/subagents.stdin"
+runClaude subagents "$RAW/subagents.stdin" \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$REFUSAL_SETTINGS"
+assertShape subagents "$RAW/subagents.jsonl"
+
+# ---------------------------------------------------------------- 6. the hooks' stdin JSON
 # A capture hook registered through --settings fires BESIDE the managed registrations rather than
 # replacing them (`hooks` is a list-type key whose scopes merge additively), so one run yields the
 # stdin shape of all three events the worker registers. --settings carries the hook file here
@@ -185,7 +264,7 @@ runClaude hooks_resume /dev/null \
   --resume "$HOOKS_SID" --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
 mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_resume.json"
 
-# ---------------------------------------------------------------- 5. the interactive session
+# ---------------------------------------------------------------- 7. the interactive session
 # A throwaway session on a private tmux server: the per-process status file exists only while the
 # process is alive (the binary removes it at exit), so it is copied out while the session idles, and
 # the transcript after one turn has landed. KUBECODER_SESSION_NAME is deliberately NOT exported: it
@@ -221,7 +300,7 @@ waitFor 60 "grep -q '\"aiTitle\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/null"
 cp "$INTERACTIVE_TRANSCRIPT" "$RAW/interactive.transcript.jsonl"
 env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
 
-# ---------------------------------------------------------------- 6. scrub, write, verify
+# ---------------------------------------------------------------- 8. scrub, write, verify
 log "scrubbing into $GOLDENS_DIR"
 python3 - "$RAW" "$GOLDENS_DIR" "$CLAUDE_VERSION" "$CLAUDE_BINARY" "$CAPTURE_ROOT" <<'PY'
 import json, os, re, sys, datetime
@@ -242,6 +321,8 @@ GROUPS = [
             ("hook_Stop.json", "hook_stop.json")]),
     ("05", [("interactive.status.json", "status_interactive.json"),
             ("interactive.transcript.jsonl", "transcript_interactive.jsonl")]),
+    ("06", [("task_midturn.jsonl", "headless_task_midturn.jsonl")]),
+    ("07", [("subagents.jsonl", "headless_subagents.jsonl")]),
 ]
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -367,6 +448,10 @@ captures = [
      "An error turn: a model name the binary does not know. Exits 1 with an is_error result and no model call."),
     ("headless_task.jsonl", "task",
      "A background-task turn: one backgrounded Bash call, so task_started / task_notification bracket a non-terminal result."),
+    ("headless_task_midturn.jsonl", "task_midturn",
+     "A background task whose task_notification lands before the turn's own result, so the CLI delivers the completion in a follow-up turn."),
+    ("headless_subagents.jsonl", "subagents",
+     "Four Agent sub-agents dispatched in one turn and not waited for: distinct local_agent task ids, task_progress heartbeats into the parent stream, and every notification inside the turn."),
     ("hook_session_start_startup.json", "hooks", "SessionStart hook stdin, source=startup."),
     ("hook_user_prompt_submit.json", "hooks", "UserPromptSubmit hook stdin."),
     ("hook_stop.json", "hooks", "Stop hook stdin."),
@@ -378,10 +463,16 @@ captures = [
      "That interactive session's transcript after one turn."),
 ]
 
-provenance = {
+# The binary and the moment are recorded per capture, not once for the file: a golden whose refresh
+# is held back stays in the set at the binary it was actually taken from, and the record has to be
+# able to say so. A full run stamps every entry alike.
+stamp = {
     "capturedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "claudeVersion": version,
     "claudeBinary": binary,
+}
+
+provenance = {
     "captureRoot": root,
     "capturedBy": "worker/internal/claudeshim/goldens/capture.sh",
     "syntheticValues": {
@@ -396,7 +487,7 @@ provenance = {
         "tmux": SYNTHETIC_TMUX,
     },
     "captures": [
-        {"golden": g, "run": r, "note": n, "argv": argvOf(r), "exitStatus": statusOf(r), "stdin": stdinOf(r)}
+        dict(stamp, golden=g, run=r, note=n, argv=argvOf(r), exitStatus=statusOf(r), stdin=stdinOf(r))
         for g, r, n in captures
     ],
 }

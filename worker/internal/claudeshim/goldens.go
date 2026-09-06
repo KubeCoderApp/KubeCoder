@@ -9,12 +9,15 @@ import (
 	"strings"
 )
 
-// goldenFS holds the captures the shim replays. They came from Claude Code 2.1.257 through
-// goldens/capture.sh, which also records what produced them in goldens/provenance.json; the shim
-// emits their bodies rather than authored ones, so the worker's readers see the real binary's
-// shapes. capture.sh and provenance.json are the record, not inputs, and are not embedded.
+// goldenFS holds the captures of the real binary, taken by goldens/capture.sh, which records the
+// binary each one came from in goldens/provenance.json — per capture, because a golden's refresh can
+// be held back. The shim emits their bodies rather than authored ones, so the worker's readers see
+// the real binary's shapes. The two turn-accounting streams are the exception the shim does not
+// script: they are evidence about where a turn's terminal result falls, read through Golden below.
+// capture.sh and provenance.json are the record, not inputs, and are not embedded.
 //
 //go:embed goldens/headless_success.jsonl goldens/headless_error.jsonl goldens/headless_task.jsonl
+//go:embed goldens/headless_task_midturn.jsonl goldens/headless_subagents.jsonl
 //go:embed goldens/transcript_headless.jsonl goldens/transcript_interactive.jsonl
 //go:embed goldens/status_interactive.json
 //go:embed goldens/hook_session_start_startup.json goldens/hook_session_start_resume.json
@@ -28,6 +31,8 @@ const (
 	GoldenHeadlessSuccess         = "headless_success.jsonl"
 	GoldenHeadlessError           = "headless_error.jsonl"
 	GoldenHeadlessTask            = "headless_task.jsonl"
+	GoldenHeadlessTaskMidTurn     = "headless_task_midturn.jsonl"
+	GoldenHeadlessSubagents       = "headless_subagents.jsonl"
 	GoldenTranscriptHeadless      = "transcript_headless.jsonl"
 	GoldenTranscriptInteractive   = "transcript_interactive.jsonl"
 	GoldenStatusInteractive       = "status_interactive.json"
