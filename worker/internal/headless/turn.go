@@ -7,34 +7,24 @@ package headless
 // from those delivery boundaries so the engine reports the real answer and never closes stdin with a
 // completion still queued behind it.
 
-// task is one tracked background task, from its `task_started` to its terminal `task_notification`.
-type task struct {
-	// deliverable is set when this task's completion has to be handed to THIS conversation in a
-	// follow-up turn of its own, so one more `result` is still to come. Two fields the stream carries
-	// decide it. A backgrounded task's own tool_result was already answered at launch, so the
-	// completion cannot ride on it and the CLI has to wake the model with it; a foreground task's
-	// completion IS its tool_result and lands inline. And a task a sub-agent owns is delivered into
-	// that sub-agent, never into the parent turn. The captured four-sub-agent turn splits its eight
-	// task ids exactly that way — four dispatched Agents deliverable, each sub-agent's own Bash not —
-	// and its five results are the model's own plus one delivery per Agent.
-	deliverable bool
-
-	// promised is set when a `result` passed while this task was still running. That result was
-	// counted non-terminal on this task's account, so the delivery it implies is already paid for and
-	// the notification must not charge for it a second time.
-	promised bool
-}
-
 // turnTracker decides when a stream-json `result` event is the terminal (idle) one by counting the
 // results a turn still owes: one for the model's own end of turn, plus one per deliverable task
 // completion. A `result` is terminal when it errored, or when nothing is still running and the count
 // has run out. A `result` that lands while the model's own work is still running is the model
-// yielding — never terminal, and it promises every task running under it.
+// yielding, never terminal.
 type turnTracker struct {
-	// pending holds the tasks started and not yet notified; notified is every id already accounted
-	// for, because the stream re-emits `task_started` for ids it has already notified and repeats a
-	// `task_notification` for the same id.
-	pending  map[string]*task
+	// pending holds the tasks started and not yet notified, each mapped to whether its completion has
+	// to be handed to THIS conversation in a follow-up turn of its own. Two fields `task_started`
+	// carries decide that. A backgrounded task's own tool_result was already answered at launch, so
+	// the completion cannot ride on it and the CLI has to wake the model with it; a foreground task's
+	// completion IS its tool_result and lands inline. And a task a sub-agent owns is delivered into
+	// that sub-agent, never into the parent turn. The captured four-sub-agent turn splits its eight
+	// task ids exactly that way — four dispatched Agents deliverable, each sub-agent's own Bash not —
+	// and its five results are the model's own plus one delivery per Agent.
+	pending map[string]bool
+
+	// notified is every id already accounted for, because the stream re-emits `task_started` for ids
+	// it has already notified and repeats a `task_notification` for the same id.
 	notified map[string]bool
 
 	// owed is how many `result` events are still to come, and starts at one: the model's own.
@@ -46,7 +36,7 @@ type turnTracker struct {
 }
 
 func newTurnTracker() *turnTracker {
-	return &turnTracker{pending: map[string]*task{}, notified: map[string]bool{}, owed: 1}
+	return &turnTracker{pending: map[string]bool{}, notified: map[string]bool{}, owed: 1}
 }
 
 // observe feeds one parsed stream-json event and returns true iff it is a terminal `result`.
@@ -62,19 +52,19 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 		if id == "" || tracked || t.notified[id] {
 			return false // a re-emitted start would hold the turn open for work that is already over
 		}
-		t.pending[id] = &task{deliverable: getBool(obj, "is_backgrounded") && !getBool(obj, "owned_by_subagent")}
+		t.pending[id] = getBool(obj, "is_backgrounded") && !getBool(obj, "owned_by_subagent")
 
 	case typ == "system" && sub == "task_notification":
 		// task_notification is the terminal event for a (sub-agent or background-Bash) task;
 		// task_progress is the in-flight heartbeat. An id that is not running is an untracked one, or
 		// a repeat of a notification already accounted for.
-		completed, tracked := t.pending[id]
+		deliverable, tracked := t.pending[id]
 		if !tracked {
 			return false
 		}
 		delete(t.pending, id)
 		t.notified[id] = true
-		if completed.deliverable && !completed.promised {
+		if deliverable {
 			t.owed++
 		}
 
@@ -86,11 +76,10 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 			return true // an errored turn is over: nothing running or queued outlives it
 		}
 		if len(t.pending) > 0 {
-			// The model ended its turn with its own work still running. The CLI wakes it when that
-			// work finishes, and this result's non-terminality is that wake-up's account.
-			for _, running := range t.pending {
-				running.promised = true
-			}
+			// The model ended its turn with its own work still running: a yield, never the end. The
+			// CLI wakes the model once per completion, and each of those wake-ups is charged when its
+			// own task is notified — so a completion queued after this result is counted exactly as
+			// one queued before it, and N tasks running here owe N delivery turns.
 			return false
 		}
 		return t.owed == 0

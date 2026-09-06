@@ -20,9 +20,10 @@ func obj(t *testing.T, raw string) map[string]any {
 }
 
 // TestTurnTracker covers the six documented Python cases — one-shot; inline sub-agent; single
-// background task; multiple concurrent background tasks; errored result; untracked-id notification —
-// plus what the captured streams added: a completion delivered mid-turn, a sub-agent's own tasks, and
-// the repeats the stream emits.
+// background task; multiple concurrent background tasks; errored result; untracked-id notification,
+// the fourth restated where the new rule redefines its verdict — plus the cases the captured streams
+// and card #840 add: a completion delivered mid-turn, a sub-agent's own tasks, several tasks left
+// running at the yield, and the repeats the stream emits.
 func TestTurnTracker(t *testing.T) {
 	t.Run("one-shot result is terminal", func(t *testing.T) {
 		tr := newTurnTracker()
@@ -52,6 +53,9 @@ func TestTurnTracker(t *testing.T) {
 		}
 	})
 
+	// Restated against the new rule: two completions owe two delivery turns, whichever side of the
+	// model's own result each one landed on. Under the retired rule this stream ended at the first
+	// delivery, with the second still queued.
 	t.Run("multiple concurrent background tasks", func(t *testing.T) {
 		tr := newTurnTracker()
 		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":true}`))
@@ -61,8 +65,11 @@ func TestTurnTracker(t *testing.T) {
 			t.Fatal("result with one task still pending is NOT terminal")
 		}
 		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"b"}`))
+		if tr.observe(obj(t, `{"type":"result"}`)) {
+			t.Fatal("the first delivery is NOT terminal: the second completion is still queued")
+		}
 		if !tr.observe(obj(t, `{"type":"result"}`)) {
-			t.Fatal("result after both tasks complete IS terminal")
+			t.Fatal("the second delivery IS terminal")
 		}
 	})
 
@@ -117,6 +124,31 @@ func TestTurnTracker(t *testing.T) {
 		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"agent"}`))
 		if !tr.observe(obj(t, `{"type":"result"}`)) {
 			t.Fatal("result after the sub-agent completes IS terminal")
+		}
+	})
+
+	// TS-215-12 (V02): card #840's own incident — several backgrounded tasks left running when the
+	// model ends its turn. Each owes a delivery turn of its own, so counting one delivery for the
+	// whole yield closes stdin with the rest queued behind it.
+	t.Run("several tasks running at the yield owe a delivery turn each", func(t *testing.T) {
+		tr := newTurnTracker()
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":true}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"b","is_backgrounded":true}`))
+		if tr.observe(obj(t, `{"type":"result","result":"two dispatched"}`)) {
+			t.Fatal("the model yielded with both tasks running: NOT terminal")
+		}
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a"}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"b"}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+		if tr.observe(obj(t, `{"type":"result","result":"a done"}`)) {
+			t.Fatal("delivery 1 of 2 is NOT terminal: b's completion is still queued")
+		}
+		if !tr.awaitingDelivery() {
+			t.Fatal("one delivery is still outstanding and nothing is running")
+		}
+		tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+		if !tr.observe(obj(t, `{"type":"result","result":"b done"}`)) {
+			t.Fatal("delivery 2 of 2 IS terminal")
 		}
 	})
 

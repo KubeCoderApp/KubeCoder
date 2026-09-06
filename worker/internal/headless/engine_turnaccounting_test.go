@@ -10,10 +10,10 @@ import (
 )
 
 // A turn ends where the stream says the work is done. These drive runTurn over the committed
-// captures of the real binary rather than over literals, so what the engine is held to is what a
-// `claude` process actually emitted: the model's own result, then one delivery turn per background
-// completion the CLI still owes it. Ending on the wrong one closes stdin and reaps the process with
-// that completion queued behind it — the defect card #840 reported.
+// captures of the real binary wherever one holds the shape under test, so what the engine is held to
+// is what a `claude` process actually emitted: the model's own result, then one delivery turn per
+// background completion the CLI still owes it. Ending on the wrong one closes stdin and reaps the
+// process with that completion queued behind it — the defect card #840 reported.
 
 // captureLines is one committed capture's stream-json lines.
 func captureLines(t *testing.T, name string) []string {
@@ -85,6 +85,46 @@ func TestTurnOutlivesFourDispatchedSubagents(t *testing.T) {
 	if got := *result.Result; got != "Agent 4 completed: delta ✓\n\nAll four agents finished successfully." {
 		t.Errorf("result = %q, want the last sub-agent's delivery, not \"four dispatched\"", got)
 	}
+}
+
+// TS-215-13 (V02): the coordinator dispatches four sub-agents and ends its turn with all four still
+// running — the incident card #840 reported. The CLI wakes it once per completion, so the send may
+// not resolve until the fourth delivery: resolving on the first closes stdin on three sub-agents that
+// are still editing the tree. No capture holds this shape (in the committed four-sub-agent stream all
+// four completions land before the model's own result), so the stream is authored from the events
+// that one carries.
+func TestTurnOutlivesFourSubagentsLeftRunning(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, err := e.Create(contracts.HeadlessCreateRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	ids := []string{"t1", "t2", "t3", "t4"}
+	lines := []string{`{"type":"system","subtype":"init","session_id":"s"}`}
+	for _, id := range ids {
+		lines = append(lines, `{"type":"system","subtype":"task_started","task_id":"`+id+`","task_type":"local_agent","is_backgrounded":true}`)
+	}
+	// The coordinator ends its turn with all four running, and — dispatched together on comparable
+	// work — they finish together, so four completions queue before the CLI delivers any of them.
+	lines = append(lines, `{"type":"result","result":"four dispatched","session_id":"s"}`)
+	for _, id := range ids {
+		lines = append(lines, `{"type":"system","subtype":"task_notification","task_id":"`+id+`"}`)
+	}
+	for i := range ids {
+		lines = append(lines,
+			`{"type":"system","subtype":"init","session_id":"s"}`,
+			`{"type":"result","result":"agent `+string(rune('1'+i))+` delivered","session_id":"s"}`)
+	}
+
+	p, result := driveCapture(t, e, sp, snap.Name, lines)
+	if result.Result == nil {
+		t.Fatal("the turn resolved with no result text")
+	}
+	if got := *result.Result; got != "agent 4 delivered" {
+		t.Errorf("result = %q, want the fourth delivery: the turn was resolved with completions still queued", got)
+	}
+	p.waitKilled(t)
 }
 
 // TS-215-11 (V05): the fail-safe, and its whole scope. The stream goes silent right after the model's
