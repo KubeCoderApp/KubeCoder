@@ -1,0 +1,122 @@
+package headless
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/claudeshim"
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+)
+
+// A turn ends where the stream says the work is done. These drive runTurn over the committed
+// captures of the real binary rather than over literals, so what the engine is held to is what a
+// `claude` process actually emitted: the model's own result, then one delivery turn per background
+// completion the CLI still owes it. Ending on the wrong one closes stdin and reaps the process with
+// that completion queued behind it — the defect card #840 reported.
+
+// captureLines is one committed capture's stream-json lines.
+func captureLines(t *testing.T, name string) []string {
+	t.Helper()
+	body, err := claudeshim.Golden(name)
+	if err != nil {
+		t.Fatalf("reading golden %s: %v", name, err)
+	}
+	return splitStream(string(body))
+}
+
+// driveCapture runs one turn whose stdout is the given lines and returns the resolved result event.
+func driveCapture(t *testing.T, e *Engine, sp *fakeSpawner, name string, lines []string) (*fakeProcess, *contracts.ResultEvent) {
+	t.Helper()
+	if err := e.Send(name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t)
+	for _, line := range lines {
+		p.emit(line)
+	}
+	ch, err := e.StreamResponse(context.Background(), name, nil, 0)
+	if err != nil {
+		t.Fatalf("StreamResponse: %v", err)
+	}
+	_, result, _ := collect(t, ch)
+	if result == nil {
+		t.Fatal("the turn resolved without a result event")
+	}
+	return p, result
+}
+
+// TS-215-09 (V01): a completion queued while the model was mid-turn is delivered in a follow-up turn
+// of its own. The engine reports THAT turn's answer, so the completion reached the model instead of
+// dying with the reaped process.
+func TestTurnOutlivesAMidTurnCompletion(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, err := e.Create(contracts.HeadlessCreateRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	_, result := driveCapture(t, e, sp, snap.Name, captureLines(t, claudeshim.GoldenHeadlessTaskMidTurn))
+	if result.Result == nil {
+		t.Fatal("the turn resolved with no result text")
+	}
+	if got := *result.Result; got != "The background `sleep 3` command has completed successfully." {
+		t.Errorf("result = %q, want the delivery turn's answer, not the model's own", got)
+	}
+	if result.IsError != nil {
+		t.Errorf("isError = %v, want unset", result.IsError)
+	}
+}
+
+// TS-215-10 (V02, V03): the card's own incident — four `Agent` sub-agents dispatched in one turn and
+// left running. The turn is not resolved on the coordinator's own result, and the four deliveries
+// that follow it all reach the model.
+func TestTurnOutlivesFourDispatchedSubagents(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, err := e.Create(contracts.HeadlessCreateRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	_, result := driveCapture(t, e, sp, snap.Name, captureLines(t, claudeshim.GoldenHeadlessSubagents))
+	if result.Result == nil {
+		t.Fatal("the turn resolved with no result text")
+	}
+	if got := *result.Result; got != "Agent 4 completed: delta ✓\n\nAll four agents finished successfully." {
+		t.Errorf("result = %q, want the last sub-agent's delivery, not \"four dispatched\"", got)
+	}
+}
+
+// TS-215-11 (V05): the fail-safe, and its whole scope. The stream goes silent right after the model's
+// own result with a completion the CLI never delivered — the one ambiguous end — so the turn resolves
+// on the quiet window with the answer it does have rather than parking the session forever (nothing
+// else bounds a turn: stdin is held open by design, so no EOF rescues a held one).
+func TestQuietWindowResolvesADeliveryThatNeverCame(t *testing.T) {
+	e, sp := newTestEngine(t)
+	fire := make(chan time.Time, 1)
+	fire <- time.Time{}
+	e.after = func(time.Duration) <-chan time.Time { return fire }
+	snap, err := e.Create(contracts.HeadlessCreateRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// The capture, cut off after the model's own result: the delivery turn never runs.
+	lines := captureLines(t, claudeshim.GoldenHeadlessTaskMidTurn)
+	cut := 0
+	for i, line := range lines {
+		if event, ok := parseObj(line); ok && getStr(event, "type") == "result" {
+			cut = i + 1
+			break
+		}
+	}
+	if cut == 0 {
+		t.Fatal("the capture carries no result event to cut at")
+	}
+
+	p, result := driveCapture(t, e, sp, snap.Name, lines[:cut])
+	if result.Result == nil || *result.Result != "all five ran" {
+		t.Errorf("result = %v, want the model's own answer", result.Result)
+	}
+	p.waitKilled(t)
+}

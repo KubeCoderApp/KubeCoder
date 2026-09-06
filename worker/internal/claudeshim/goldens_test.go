@@ -9,11 +9,20 @@ import "testing"
 // reading it would go quietly vacuous. goldens/capture.sh refuses such a run at capture time; this
 // holds the same of the committed bytes.
 
-// taskEvent is one task-bookkeeping event: where it falls in the stream, and the task it names.
+// taskEvent is one task-bookkeeping event: where it falls in the stream, the task it names, and the
+// two flags that decide whose conversation the task's completion is delivered into.
 type taskEvent struct {
-	at   int
-	id   string
-	kind string
+	at            int
+	id            string
+	kind          string
+	backgrounded  bool
+	subagentOwned bool
+}
+
+// recordBool reads a bool field off a decoded record, or false when it is absent or another type.
+func recordBool(record map[string]any, key string) bool {
+	value, _ := record[key].(bool)
+	return value
 }
 
 // captureShape is a capture's task bookkeeping and the positions of its `result` and `init` events.
@@ -33,7 +42,13 @@ func readCaptureShape(t *testing.T, name string) captureShape {
 	}
 	var shape captureShape
 	for at, record := range records {
-		event := taskEvent{at: at, id: recordString(record, "task_id"), kind: recordString(record, "task_type")}
+		event := taskEvent{
+			at:            at,
+			id:            recordString(record, "task_id"),
+			kind:          recordString(record, "task_type"),
+			backgrounded:  recordBool(record, "is_backgrounded"),
+			subagentOwned: recordBool(record, "owned_by_subagent"),
+		}
 		switch recordString(record, "type") {
 		case "result":
 			shape.results = append(shape.results, at)
@@ -119,6 +134,25 @@ func TestCapturedTaskStreamsHoldTheirOrdering(t *testing.T) {
 		// The heartbeat is what makes a working turn distinguishable from a silent one.
 		if len(before(shape.progress, first)) == 0 {
 			t.Error("no task_progress inside the turn: a turn with sub-agents in flight would read as silent")
+		}
+
+		// The split the turn rule reads: the dispatched Agents are backgrounded and the parent's own, so
+		// each owes the parent a delivery turn; the Bash calls the sub-agents make are theirs, and are
+		// delivered into them. A capture whose tasks lost either flag would read as one undivided set.
+		var parentOwned, subagentOwned int
+		for _, event := range before(shape.started, first) {
+			switch {
+			case event.backgrounded && !event.subagentOwned:
+				parentOwned++
+			case event.subagentOwned:
+				subagentOwned++
+			}
+		}
+		if parentOwned != 4 {
+			t.Errorf("%d backgrounded tasks the turn itself owns, want the 4 dispatched Agents", parentOwned)
+		}
+		if subagentOwned == 0 {
+			t.Error("no sub-agent-owned task in the turn: the parent's tasks are indistinguishable from theirs")
 		}
 
 		delivered := map[string]bool{}

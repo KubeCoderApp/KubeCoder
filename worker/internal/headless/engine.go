@@ -24,6 +24,14 @@ const IdleTTL = time.Hour
 // cadence — lagging the 1h boundary by a minute is fine.
 const reapInterval = time.Minute
 
+// deliveryQuietWindow bounds ONE ambiguous end and nothing else: the stream has gone silent right
+// after a `result`, no task is still running, and the CLI still owes a completion it never delivered
+// (turnTracker.awaitingDelivery). It is not a turn timeout — a turn with work outstanding is never
+// resolved by it, and a turn that owes nothing resolves on its result exactly as before. The margin
+// is read off the captures: in each one a queued delivery's `system`/`init` is the next event after
+// the result it follows, and the whole delivery turn measures 1.8-8.6 s.
+const deliveryQuietWindow = 30 * time.Second
+
 // ErrUnknownSession is returned for an unknown (or non-headless) name; the HTTP layer (Task 03) maps
 // it to 404. ErrBusy is the send-to-busy rejection; Task 03 maps it to 409 session-busy (never an
 // enqueue).
@@ -304,8 +312,26 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 	var isError bool
 	terminal := false
 
-	for line := range proc.Lines() {
-		if obj, ok := parseObj(line); ok {
+	lines := proc.Lines()
+	for {
+		var line string
+		var open bool
+		if tracker.awaitingDelivery() {
+			// The turn is held open only by a completion the CLI has not delivered; resolve it if the
+			// stream stays silent through the window rather than parking the session forever.
+			select {
+			case line, open = <-lines:
+			case <-e.after(deliveryQuietWindow):
+				slog.Warn("headless turn resolved on the delivery quiet window", "name", s.name)
+				terminal = true
+			}
+		} else {
+			line, open = <-lines
+		}
+		if terminal || !open {
+			break // the window fired, or the process reached EOF without a terminal result
+		}
+		if obj, parsed := parseObj(line); parsed {
 			if sid := extractSessionID(obj); sid != "" {
 				e.setSessionID(s, sid)
 			}

@@ -119,7 +119,9 @@ key added there later would defeat it silently.
 Turn output is **condensed on disk**, not a ring buffer. The ported `streamProcessor` maps stream-json
 events to human-readable lines with elapsed stamps (`[init] Session started …`, `[tool_use: …]`,
 `[result] Done …`); the ported `turnTracker` tells a genuinely-**terminal** `result` from the
-**background-yield** boundaries one prompt emits (it accounts for outstanding `task_started` ids). The
+**background-yield** boundaries one prompt emits — it counts the results a turn still owes, the
+model's own plus one **delivery turn** per completed background task the CLI has to wake the model
+with, so a completion queued mid-turn is never reaped with the process. The
 log **accumulates across turns** so byte offsets are monotonic; the 1h reaper (and `end`) deletes it.
 
 The response is delivered as a **replayable event stream**, not a JSON return
@@ -219,7 +221,8 @@ avoid fanning headless drivers across many envs during a credential-sensitive wi
 ## Testing
 
 The engine is unit-tested by driving it directly (as `test_claude_session.py` drove the Python core):
-the condenser event→line mapping + elapsed stamps; the turn-tracker's six terminal-vs-yield cases; the
+the condenser event→line mapping + elapsed stamps; the turn-tracker's terminal-vs-yield cases, over
+the committed captures of the real binary as well as authored streams; the
 R-047 one-read regression; the status machine (synchronous busy flip, send-to-busy, interrupt→idle,
 turn increment + buffered result); the response stream (unconditional logs → terminal result, offset
 reconnect, buffered-result replay, bounded `incomplete`, ctx cancel, offsets == on-disk byte

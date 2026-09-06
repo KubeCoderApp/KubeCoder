@@ -38,8 +38,10 @@ type fakeProcess struct {
 	stdin     bool
 }
 
+// The line buffer holds the longest committed capture whole, so a test can script a turn without a
+// second goroutine racing the engine's own teardown of the channel.
 func newFakeProcess() *fakeProcess {
-	return &fakeProcess{lines: make(chan string, 64), killed: make(chan struct{})}
+	return &fakeProcess{lines: make(chan string, 256), killed: make(chan struct{})}
 }
 func (f *fakeProcess) emit(line string)     { f.lines <- line }
 func (f *fakeProcess) closeLines()          { f.closeOnce.Do(func() { close(f.lines) }) }
