@@ -150,7 +150,7 @@ setup:
 preamble:
   instructions: |
     This environment runs the acme web app. Its database is on localhost:5432.
-    Use `kc project build` and `kc project test` rather than invoking pnpm directly.
+    Use `kc project build` and `kc project test` rather than invoking the build tools directly.
 
 # Ports your code listens on, published on the environment's own address.
 ports:

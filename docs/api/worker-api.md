@@ -213,8 +213,8 @@ consumer re-declares it.
   `/work/DesignAssistant`), a truthful per-session fact (D081); this absolute output form is distinct
   from the manifest input `cwd` (always `/work`-relative; D134) below.
 - `title` — the session's **display label**, derived by the worker from the Claude transcript.
-  **Required and never empty** on every view, so a consumer renders it verbatim and derives no label
-  of its own. It rides the [status snapshot](#status-snapshot-shape-both-kinds) too.
+  **Required and never empty** on every view, so a consumer derives no label of its own. It rides
+  the [status snapshot](#status-snapshot-shape-both-kinds) too.
 - `mode` ∈ `{ interactive, headless }` — the **required**, never-defaulted kind discriminator the
   reader branches on; the list is unified across interactive (tmux-backed) and headless (a driven,
   queue-less engine; see [Headless sessions](#headless-sessions-surface-③)) sessions.
