@@ -1,6 +1,6 @@
 # The shim's goldens: captured, never authored
 
-The shim's stream, transcript, status and hook bodies are templated from twelve captures of the real
+The shim's stream, transcript, status and hook bodies are templated from captures of the real
 binary, taken by a committed, re-runnable script — no shape in them is an imagined one, which is what
 lets the worker's own parsers be tested against them ([in-the-suite.md](in-the-suite.md)). The one
 value the shim authors rather than replays is what a *failing* hook reports, because every captured

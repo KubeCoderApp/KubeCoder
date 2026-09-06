@@ -89,8 +89,8 @@ func TestTurnOutlivesFourDispatchedSubagents(t *testing.T) {
 
 // TS-215-13 (V02): the coordinator dispatches four sub-agents and ends its turn with all four still
 // running — the incident card #840 reported. The CLI wakes it once per completion, so the send may
-// not resolve until the fourth delivery: resolving on the first closes stdin on three sub-agents that
-// are still editing the tree. No capture holds this shape (in the committed four-sub-agent stream all
+// not resolve until the fourth delivery: resolving on the first closes stdin with three completions
+// still queued behind it. No capture holds this shape (in the committed four-sub-agent stream all
 // four completions land before the model's own result), so the stream is authored from the events
 // that one carries.
 func TestTurnOutlivesFourSubagentsLeftRunning(t *testing.T) {
