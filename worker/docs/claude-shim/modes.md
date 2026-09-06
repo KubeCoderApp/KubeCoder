@@ -21,8 +21,8 @@ Two prompt prefixes, selected off the prompt's first word, and nothing more:
 - **`!fail`** replays the captured error turn: a terminal `result` carrying `is_error`, and exit 1.
   It is the only turn that ends non-zero.
 - **`!task`** replays the captured background-task turn, whose `task_started` / `task_notification`
-  pair drives the turn tracker's pending-task rule and whose second, unbracketed `result` resolves
-  the turn.
+  pair makes the turn tracker charge a delivery turn, and whose second, unbracketed `result` pays it
+  off and resolves the turn.
 
 Every other prompt replays the captured successful turn with **the prompt itself echoed back** as the
 model's answer — in the assistant message's text blocks and in the `result` — so a caller reading a

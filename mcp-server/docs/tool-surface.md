@@ -11,7 +11,7 @@ calls each in turn. Adding a family is one module and one line — no transport 
 | Session | `tools/session.py` | the lifecycle and headless-drive tools — see [session tools](session-tools.md) |
 
 The full set is pinned by an **equality** assertion, not a subset check
-(`tests/test_session_tools.py:176-178`), so adding or renaming a tool is a deliberate act that fails
+(`tests/test_session_tools.py:207-213`), so adding or renaming a tool is a deliberate act that fails
 the suite until the expectation moves with it.
 
 ## Nothing about a tool is declared twice
@@ -35,8 +35,9 @@ Two things carry the human-readable half:
   commentary. It should say what the tool does, what it returns, and what makes it fail.
 - **`Annotated[T, Field(description=...)]` describes an argument.** Descriptions shared across tools
   are module-level aliases rather than repeated literals: `Env`, `Project`, and the session family's
-  `SessionId` / `StartProject` / `StartCwd`. `tools/project.py` and `tools/session.py` import `Env`
-  from `tools/environment.py`, so the env identifier is described once for all 24 tools that take it.
+  `SessionId` / `ExpectConversationId` / `StartProject` / `StartCwd` / `StartResume`.
+  `tools/project.py` and `tools/session.py` import `Env` from `tools/environment.py`, so the env
+  identifier is described once for all 24 tools that take it.
 
 The server itself also carries `instructions` (`server.py:52-55`) — the orientation the client sees
 before any tool: what the server is for, and that every tool names its environment explicitly.

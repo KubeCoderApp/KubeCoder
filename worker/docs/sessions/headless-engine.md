@@ -124,6 +124,23 @@ model's own plus one **delivery turn** per completed background task the CLI has
 with, so a completion queued mid-turn is never reaped with the process. The
 log **accumulates across turns** so byte offsets are monotonic; the 1h reaper (and `end`) deletes it.
 
+Which completions owe a turn is read off two fields `task_started` carries. A **backgrounded** task's
+tool_result was already answered at launch, so its completion cannot ride on it and the CLI has to
+wake the model with a turn of its own; a foreground task's completion **is** its tool_result and
+lands inline. And a task a **sub-agent** owns is delivered into that sub-agent, never into this turn.
+Each completion is charged when its own notification lands, on either side of the model's `result`,
+so a turn that ends with N backgrounded tasks in flight owes N delivery turns.
+
+A turn can therefore end owing a delivery the CLI never sends, and nothing else would resolve it:
+stdin is held open by design, so the process does not exit and no EOF rescues the session. `runTurn`
+bounds that **one** ambiguous end — the last event was a `result`, nothing is still running, and a
+delivery is outstanding — by resolving the turn after `deliveryQuietWindow` (30 s) of silence. It is
+**not** a turn timeout: a turn with work still running is never in that state, because a live task
+heartbeats `task_progress` into the same stream; the wait restarts on every line the process emits;
+and the delivery turn's own first event disarms the window outright. The margin comes off the
+captures, where a queued delivery's next event follows its result immediately and the whole delivery
+turn takes seconds.
+
 The response is delivered as a **replayable event stream**, not a JSON return
 (`Engine.StreamResponse(ctx, name, waitMs, offset)` → a channel of typed `Event`s the HTTP layer
 frames as SSE, D150):

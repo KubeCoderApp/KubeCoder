@@ -24,9 +24,9 @@ otherwise. It is not guaranteed to be character-for-character what `/resume` its
 the same conversation.
 
 **A session with nothing to read a title from carries its name instead** — `claude`, `claude-2`, …
-A brand-new session, and a headless one that has not been sent a prompt, both read as their own name
-until there is a conversation to name them. That is why a title is never blank, and never something
-you have to handle the absence of.
+A brand-new session, and a headless one that has neither resumed a conversation nor been sent a
+prompt, both read as their own name until there is a conversation to name them. That is why a title
+is never blank, and never something you have to handle the absence of.
 
 **The title is not a handle.** The **name** is: every `kc session` verb, every MCP tool and every
 button takes the name.
@@ -437,9 +437,11 @@ Two things make that work, and both are easy to get wrong:
 - **Do not confuse the name with the id.** The **name** (`claude-2`) is what `create-headless` prints
   and what every other `kc session` verb takes — and it is handed to the next session as soon as this
   one is gone. The **session id** is Claude's own, and it is the only thing `--resume` accepts. For a
-  headless session it shows up in `kc session status <name>` (and its `--output=json` snapshot) as
-  soon as the first turn starts producing output — a session that has never been sent a prompt has no
-  id yet. (An *interactive* session's `status` shows no id; this is a headless-only field.)
+  headless session it shows up in `kc session status <name>` and in the `--output=json` of both
+  `status` and `list` — from the moment of create if you passed `--resume`, since that is the
+  conversation it is already on, and otherwise as soon as the first turn starts producing output. A
+  session started fresh and never sent a prompt has no id yet. (An *interactive* session's `status`
+  shows no id; this is a headless-only field.)
 
 **If the pod restarted before you wrote the id down, it is not lost.** Claude keeps its transcripts
 under `~/.claude/projects/` — one directory per working directory it has ever run in, and inside it

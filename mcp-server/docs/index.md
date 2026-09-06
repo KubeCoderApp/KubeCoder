@@ -26,6 +26,9 @@ doc — read the entry for the area you are changing.
   handle, the two meanings of `status`, `project`/`cwd` collapsed to one launch directory, the
   interactive start's first-turn seed, the headless-only guard, and the long-poll that delivers a
   turn.
+- [session-conversation.md](session-conversation.md) — the second identity beside the handle (D259):
+  `conversation_id` on both readers, `resume` carrying a conversation across a pod restart, and the
+  opt-in `expect_conversation_id` assertion that refuses a handle now naming a stranger.
 - [error-mapping.md](error-mapping.md) — every attributable failure reaches the caller as a tool
   error carrying the problem `type` slug; what is deliberately *not* an error; where a tool refuses
   before calling ①.

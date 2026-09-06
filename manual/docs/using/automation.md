@@ -148,10 +148,10 @@ the screen-width alignment a terminal gets are never in it, whatever the environ
 | Tool | Does |
 | --- | --- |
 | `start_session` | start an **interactive** session — the kind Telegram and `kc session` show — optionally already working on a first instruction |
-| `start_headless_session` | start a **headless** session — the drivable kind |
-| `list_sessions` | both kinds: `{session_id, title, cwd, status, mode}` per session |
+| `start_headless_session` | start a **headless** session — the drivable kind — fresh, or carrying on a conversation you name |
+| `list_sessions` | both kinds: `{session_id, conversation_id, title, cwd, status, mode}` per session |
 | `get_session` | one session's state in that same shape, with an optional wake-on-idle wait (`wait_ms`, **capped at 10 s**) |
-| `end_session` | end either kind; idempotent |
+| `end_session` | end either kind; ending one that is already gone succeeds |
 | `send_session_message` | send a prompt to an idle headless session |
 | `get_session_response` | fetch the turn's answer (a long-poll — see below) |
 | `get_session_log` | the condensed activity log, whole or the first/last N lines |
@@ -160,12 +160,28 @@ the screen-width alignment a terminal gets are never in it, whatever the environ
 Conventions for writing a session client:
 
 - **The `session_id` is the session's name** — `claude`, `claude-2` — the same stable handle every
-  `kc session` verb takes. It is *not* Claude's own conversation id.
+  `kc session` verb takes. It is *not* Claude's own conversation id; that rides beside it as
+  `conversation_id`.
+- **`conversation_id` is Claude's own id for the conversation behind a headless session**, and it is
+  what carries work across a pod restart: the session does not survive one, the conversation does.
+  Read it from `list_sessions` or `get_session` — it is null for an interactive session, and for a
+  headless one that has neither resumed a conversation nor been sent a prompt — and hand it to
+  `start_headless_session` as `resume` to pick that conversation back up, history intact. Re-read it
+  when you need it rather than storing it once: a `/clear` in the session starts a new conversation,
+  with a new id.
+- **Say which conversation you meant, and a stale handle is caught.** Every tool that takes a
+  `session_id` also takes `expect_conversation_id`. Pass the `conversation_id` you last read, and the
+  call is refused — having done nothing — if that handle now names a different conversation, or one
+  that has none yet. It is worth passing whenever you hold a handle across time: a restart frees the
+  names, so `claude-2` goes to whichever session is created next and an old handle would otherwise
+  reach a stranger without complaint. It costs `end_session` one thing: guarded, ending a session
+  that is already gone is an error rather than a success, because there is nothing left to check the
+  handle against.
 - **`title` is what to show a human, and both session tools carry it.** `list_sessions` and
-  `get_session` return the same `{session_id, title, cwd, status, mode}` fields. `title` is the
-  worker's reading of that session's Claude transcript, and the session's own name where there is
-  nothing to read ([titles](../behavior/sessions.md#titles)) — so it is always there, from either
-  tool. Branch on the `session_id`; *display* the title.
+  `get_session` return the same `{session_id, conversation_id, title, cwd, status, mode}` fields.
+  `title` is the worker's reading of that session's Claude transcript, and the session's own name
+  where there is nothing to read ([titles](../behavior/sessions.md#titles)) — so it is always there,
+  from either tool. Branch on the `session_id`; *display* the title.
 - **`status` is the field the two do not fill the same way.** From `list_sessions` it is the coarse
   liveness — `running` or `stopped` — on every session listed. From `get_session` it is a headless
   session's own fine status, `busy` while a turn is in flight, and `running` for an interactive one
@@ -183,11 +199,10 @@ Conventions for writing a session client:
   one-shot: consumed at launch and never sent again, so a session that later restarts resumes the
   conversation it began but is not given the instruction a second time. `start_headless_session`
   takes no such argument — a headless client creates the session and then sends it a message.
-- **Otherwise the start tools take only `env`, `project` and `cwd`.** Unlike
-  [`kc session create-headless`](../reference/cli/kc-session-create-headless.md), there is no
-  `resume`, no agent or model selector, no environment-variable pass-through and no way to hand
-  Claude flags of its own here. A session that needs any of those has to be created from inside the
-  pod.
+- **Beyond those, the start tools take `env`, `project` and `cwd` — plus `resume` on the headless
+  one.** Unlike [`kc session create-headless`](../reference/cli/kc-session-create-headless.md), there
+  is no agent or model selector, no environment-variable pass-through and no way to hand Claude flags
+  of its own here. A session that needs any of those has to be created from inside the pod.
 - **The drive tools are headless-only.** `send_session_message`, `get_session_response`,
   `get_session_log` and `interrupt_session` refuse an interactive session outright.
 - **One message in flight, no queue.** `send_session_message` returns immediately, flips the
@@ -267,8 +282,9 @@ never leaves a turn running behind it.
 
 [`status`](../reference/cli/kc-session-status.md) works on both kinds of session — name, mode,
 **State**, directory, last activity and **Title** on either; for a headless one it also shows the
-status, the turn counter, the **Session ID** — Claude's own conversation id, which appears once the
-first turn starts producing output — then the agent and model. That id is what
+status, the turn counter, the **Session ID** — Claude's own conversation id, which a session created
+with `--resume` carries from the start and any other picks up once its first turn starts producing
+output — then the agent and model. That id is what
 `create-headless --resume` takes, and the thing to write down if the conversation should outlive
 the pod (see [what survives a restart](../behavior/sessions.md#what-survives-a-pod-restart)).
 `--output=json` emits the raw snapshot for parsing. Its **State** line is not the `running`/`stopped`

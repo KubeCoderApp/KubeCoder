@@ -27,8 +27,8 @@ In file order, every record contributes to a fold; the chain then resolves `cust
 → `lastPrompt` → the record-level `summary` field → the first normalized prompt (with a
 `<command-name>` capture as its first-wins fallback), an empty string at each level falling through.
 A sidechain transcript resolves nothing. When no display string resolves — an empty sessionId (the
-pre-first-report state on the optimistic create path; a headless session before its first turn), a
-missing or unreadable transcript, or a transcript resolving no string — the result is the
+pre-first-report state on the optimistic create path; a headless session bound to no conversation
+yet), a missing or unreadable transcript, or a transcript resolving no string — the result is the
 **session's registry name**, which is why the field is never empty and why the derivation never
 errors.
 

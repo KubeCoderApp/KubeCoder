@@ -14,9 +14,9 @@ The family is **layered**:
 
 The two start verbs are deliberately **two verbs, not one with an `interactive` flag**: they produce
 sessions with different capabilities, so a boolean would hide the branch that actually matters. The
-suite pins both that split and the seed's asymmetry by asserting the two schemas by equality —
-`{env, project, cwd, initial_prompt}` interactive, `{env, project, cwd}` headless
-(`tests/test_session_tools.py:210-229`).
+suite pins that split and both asymmetries by asserting the two schemas by equality —
+`{env, project, cwd, initial_prompt}` interactive, `{env, project, cwd, resume}` headless
+(`tests/test_session_tools.py:223-245`).
 
 ## The handle is the name, never a UUID
 
@@ -26,8 +26,10 @@ straight into the ① `{name}` path segment.
 
 Both start verbs have to reach past the obvious field to honour this: `start_session` returns
 `SessionOpResult.name` and **not** its `session_id` field (which holds the interactive UUID), and
-`start_headless_session` returns the create snapshot's `name` because its `session_id` is empty
-until the first turn completes. A handle that was the UUID would be unusable on the very next call.
+`start_headless_session` returns the create snapshot's `name` and not its `session_id`, which is the
+Claude conversation the session is bound to. A handle that was the UUID would be unusable on the very
+next call — and the conversation is a separate, additional field the family carries in its own right
+([session-conversation.md](session-conversation.md)).
 
 ## `status` means two different things, and never `None`
 
@@ -76,8 +78,10 @@ work this adapter can give an interactive session at all — the drive tools bel
 surface ① carries no send route for that kind — so an unseeded start leaves a session idle until
 someone types into it from Telegram or a terminal in the pod.
 
-`start_headless_session` deliberately takes none: a headless client creates and then sends, so a seed
-there would be a second way to do what `send_session_message` already does.
+`start_headless_session` takes no seed: a headless client creates and then sends, so one there would
+be a second way to do what `send_session_message` already does. Its own extra argument, `resume`,
+picks a conversation up rather than seeding a turn
+([session-conversation.md](session-conversation.md)).
 
 ## The drive tools check the kind first
 
@@ -85,7 +89,9 @@ Each of the four drive tools calls `_require_headless` before doing anything: it
 snapshot and refuses an interactive session with a message naming the four tools and pointing at
 `start_headless_session`. This costs one extra ① round-trip per drive call, bought deliberately —
 forwarding a drive call to a tmux-backed session produces a confusing failure deep in the worker,
-and the client cannot tell the kind without asking either.
+and the client cannot tell the kind without asking either. That one snapshot answers the caller's
+optional conversation assertion too, checked first
+([session-conversation.md](session-conversation.md)).
 
 ## Getting the answer back
 

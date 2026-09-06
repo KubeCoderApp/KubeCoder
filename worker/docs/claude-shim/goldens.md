@@ -111,7 +111,8 @@ Taken as captured, not corrected:
   transcripts' bookkeeping records do not, and are replayed unchanged;
 - a sub-agent's own tool calls surface in the **parent** stream: the four `local_agent` tasks and the
   four `local_bash` tasks they started are eight `task_started` ids in one turn, and every one of
-  them is notified there too;
+  them is notified there too — the four `Agent` tasks marked `is_backgrounded`, the four the
+  sub-agents started marked `owned_by_subagent`, which is the split the turn rule reads;
 - `task_progress` arrives while a sub-agent works, so a turn with sub-agents in flight is never
   silent;
 - the CLI delivers queued completions one follow-up turn at a time, and a turn's own `result` can be

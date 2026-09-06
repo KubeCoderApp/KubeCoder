@@ -138,9 +138,10 @@ the root [`docs/`](../../docs/index.md).
   session's own queued nudge and why it outranks the evidence, and the launch paths deliberately
   left un-nudged (D200).
 - [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the
-  queue-less status machine, the replayable on-disk log with its offset stream, the idle reaper,
-  pod-restart non-survival and the boot sweep (D149/D150), and why a headless turn refuses inbound
-  peer messages unless the create opted in (D241).
+  queue-less status machine, the one conversation id a session is bound to, how a turn is counted
+  terminal and the single bounded wait behind that, the replayable on-disk log with its offset
+  stream, the idle reaper, pod-restart non-survival and the boot sweep (D149/D150), and why a
+  headless turn refuses inbound peer messages unless the create opted in (D241).
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the one interactive `kc session` verb (bare /
   `--new` / `--ui`), TTY detection and the no-TTY create rule, the two-tab picker's construction, and
   the two tabs' row rules (D072/D163/D172).

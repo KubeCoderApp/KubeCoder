@@ -41,5 +41,11 @@ name the fix:
 - `project` and `cwd` both given, or a `project` that matches no component, or one whose name is
   ambiguous across the env's repos.
 - A drive tool aimed at an interactive session.
+- A handle that no longer names the conversation the caller asserted
+  ([session-conversation.md](session-conversation.md)).
 
-Both live in `tools/session.py` — see [session tools](session-tools.md).
+All three live in `tools/session.py` — see [session tools](session-tools.md). The last one carries a
+slug of its own in the same bracketed position the ① message uses,
+`adapter refused the request [conversation-mismatch]: …`, so a caller can branch on it exactly as it
+branches on a ① `type`; the wording says `adapter` rather than `controller` because nothing was
+sent.

@@ -81,9 +81,11 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
 Some assertions exist to pin design rather than behaviour, and are meant to fail when the design
 moves: the tool set is compared by **equality** so an added tool is deliberate; no tool name may
 look like a push, which pins [polling-only](adapter-shape.md); the start verbs' argument schemas are
-pinned by equality, so the two verbs never collapse into a boolean and the first-turn seed stays
-interactive-only; the three clients' timeouts are asserted
-against the constants they must clear; and the resource-server wiring is pinned where it is easy to
+pinned by equality, so the two verbs never collapse into a boolean, the first-turn seed stays
+interactive-only and `resume` stays headless-only; the conversation guard is asserted present and
+optional on every handle-taking tool and absent from both start verbs; the three clients' timeouts
+are asserted against the constants they must clear; and the resource-server wiring is pinned where
+it is easy to
 get subtly wrong — the verifier receives the issuer string as configured rather than a URL type's
 normalisation of it, the configured scope is both advertised and required and the static bearer
 satisfies it, the key-set client is registered for teardown, and the middleware is not stacked on
