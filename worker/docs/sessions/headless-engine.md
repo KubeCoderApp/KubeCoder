@@ -19,16 +19,23 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
 
 - **Status** ∈ `idle | busy | interrupting | ended | error`. (The contracts enum also carries
   `starting`, which the worker never assigns — no snapshot ever reports it.) `Create` registers a
-  session **directly as `idle`** with no subprocess spawned yet (it allocates the empty on-disk log and returns a
-  status snapshot; `sessionId` is empty until the first turn).
+  session **directly as `idle`** with no subprocess spawned yet (it allocates the empty on-disk log
+  and returns a status snapshot; `sessionId` is the conversation the session is bound to — the
+  `resume` id when the request carried one, else empty until the first turn mints one).
 - **`Send` has no queue.** A `send` to a session that is not `idle`/`error` returns `ErrBusy` (the
   HTTP layer maps it to **409 `session-busy`**) — never an enqueue. `send` flips status to `busy`
   **synchronously** before returning, then runs the turn on a goroutine (the send/response split).
-- **A turn** spawns a fresh `claude` (`--resume <id>` once an id is captured), delivers the one
-  stream-json user envelope on stdin (**left open** so the harness re-invokes the model when
-  backgrounded sub-agents/Bash finish), streams stdout through the condenser into the on-disk log,
+- **A turn** spawns a fresh `claude` (`--resume <id>` whenever the session is bound to a
+  conversation), delivers the one stream-json user envelope on stdin (**left open** so the harness
+  re-invokes the model when backgrounded sub-agents/Bash finish), streams stdout through the
+  condenser into the on-disk log,
   detects the terminal `result`, then closes stdin + reaps. The subprocess does **not** stay warm
   between sends — continuity is `--resume`.
+- **One conversation id, not a requested/observed pair.** The engine holds a single `sessionID`: the
+  create's `resume` id seeds it, and the last id a turn's stream reports overwrites it. So a create
+  that resumes is bound from the moment of create and reports that id on its snapshot and on the
+  list; a resume the binary could not honour, or a `/clear` that re-mints the conversation,
+  self-corrects on the turn that discovers the new id.
 - **`Interrupt`** kills the in-flight turn's process (`interrupting → idle`) and resolves the message
   as `interrupted` (no queue to clear); it is a no-op on an idle session.
 - Every turn resolution increments a **monotonic turn counter** and buffers the terminal **result

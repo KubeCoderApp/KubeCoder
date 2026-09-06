@@ -224,7 +224,7 @@ func TestCreateReturnsIdleSnapshot(t *testing.T) {
 		t.Errorf("status = %v, want idle", snap.Status)
 	}
 	if snap.SessionId != nil {
-		t.Errorf("sessionId = %v, want nil until the first turn", snap.SessionId)
+		t.Errorf("sessionId = %v, want nil on a create that carried no resume", snap.SessionId)
 	}
 	if snap.Turn == nil || *snap.Turn != 0 {
 		t.Errorf("turn = %v, want 0", snap.Turn)
@@ -233,6 +233,58 @@ func TestCreateReturnsIdleSnapshot(t *testing.T) {
 	if snap.Title != "claude" {
 		t.Errorf("title = %q, want the session name (no transcript yet)", snap.Title)
 	}
+}
+
+// TS-215-01 (V10): `sessionId` is the conversation a session is bound to, so a create carrying
+// `resume` reports it before any turn runs — on the create snapshot and on the unified list alike,
+// which is what lets a caller resuming after a pod restart assert the conversation on its first send.
+func TestCreateWithResumeReportsTheBoundConversation(t *testing.T) {
+	e, _ := newTestEngine(t)
+	snap, err := e.Create(contracts.HeadlessCreateRequest{Resume: ptr("prior-id")})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if snap.SessionId == nil || *snap.SessionId != "prior-id" {
+		t.Fatalf("create snapshot sessionId = %v, want the resume id", snap.SessionId)
+	}
+	views := e.ListViews()
+	if len(views) != 1 {
+		t.Fatalf("ListViews len = %d, want 1", len(views))
+	}
+	if views[0].SessionId == nil || *views[0].SessionId != "prior-id" {
+		t.Errorf("view sessionId = %v, want the resume id", views[0].SessionId)
+	}
+}
+
+// TS-215-02 (V10): the engine holds ONE id, so the id a turn's stream reports overwrites the create's
+// resume seed and the next spawn resumes what the stream last said — a resume the binary could not
+// honour, or a `/clear` that re-minted the conversation, self-corrects on the turn that discovers it.
+func TestTurnIDOverwritesTheResumeSeed(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{Resume: ptr("prior-id")})
+	runOneTurn(t, e, sp, snap.Name, "re-minted", "done")
+
+	s, _ := e.GetSession(context.Background(), snap.Name, nil)
+	if s.SessionId == nil || *s.SessionId != "re-minted" {
+		t.Fatalf("sessionId after the turn = %v, want the id the stream reported", s.SessionId)
+	}
+	if err := e.Send(snap.Name, "again"); err != nil {
+		t.Fatalf("second Send: %v", err)
+	}
+	p := sp.next(t)
+	argv := sp.lastCall(t).argv
+	resumed := ""
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "--resume" {
+			resumed = argv[i+1]
+		}
+	}
+	if resumed != "re-minted" {
+		t.Errorf("second turn resumed %q, want the id the first turn reported", resumed)
+	}
+	p.emit(`{"type":"result","result":"ok","session_id":"re-minted"}`)
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	collect(t, ch)
 }
 
 func TestSendFlipsBusySynchronously(t *testing.T) {
@@ -577,6 +629,9 @@ func TestListViewsCarryHeadlessMode(t *testing.T) {
 		}
 		if v.Title != v.Name {
 			t.Errorf("view %q title = %q, want the session name (no transcript yet)", v.Name, v.Title)
+		}
+		if v.SessionId != nil {
+			t.Errorf("view %q sessionId = %v, want nil while it is bound to no conversation", v.Name, v.SessionId)
 		}
 	}
 }

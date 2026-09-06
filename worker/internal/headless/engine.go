@@ -79,9 +79,8 @@ type sessionState struct {
 	enableCrossSessionMessaging bool
 	mcpConfig                   []string
 
-	// resumeID is the id passed to `--resume` until claude reports its own; sessionID is the
-	// captured id (empty until the first turn). resumeTarget() prefers the captured id.
-	resumeID  string
+	// sessionID is the conversation this session is bound to and the id every spawn passes to
+	// `--resume`: the create-supplied resume id, overwritten by the id each turn reports.
 	sessionID string
 
 	status contracts.HeadlessStatus
@@ -115,13 +114,6 @@ type sessionState struct {
 	// session's log and desync its offsets. The flag is set BEFORE the name is released, so no orphan
 	// write can ever land after the name is handed to a new session.
 	detached bool
-}
-
-func (s *sessionState) resumeTarget() string {
-	if s.sessionID != "" {
-		return s.sessionID
-	}
-	return s.resumeID
 }
 
 // Engine is the headless session engine (slice 075). It owns the in-memory session set, the
@@ -189,9 +181,9 @@ func (e *Engine) signal(s *sessionState) {
 }
 
 // Create registers a headless session (status starting → idle) and allocates its empty on-disk log;
-// no subprocess is spawned yet. It returns the status snapshot (the assigned name; sessionId empty
-// until the first turn). The name comes from the cross-kind authority so it never collides with a
-// tmux session.
+// no subprocess is spawned yet. It returns the status snapshot (the assigned name; sessionId the
+// `resume` id when one was given, else empty until the first turn). The name comes from the
+// cross-kind authority so it never collides with a tmux session.
 func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
 	cwd := e.cfg.LaunchCwd()
 	if req.Cwd != nil && *req.Cwd != "" {
@@ -222,7 +214,7 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 		notify:                      make(chan struct{}),
 	}
 	if req.Resume != nil {
-		s.resumeID = *req.Resume
+		s.sessionID = *req.Resume
 	}
 
 	e.mu.Lock()
@@ -262,7 +254,7 @@ func (e *Engine) Send(name, message string) error {
 	s.turnCancel = cancel
 
 	argv := buildArgv(argvOptions{
-		resume:                      s.resumeTarget(),
+		resume:                      s.sessionID,
 		agent:                       s.agent,
 		model:                       s.model,
 		effort:                      s.effort,
@@ -430,8 +422,8 @@ func (e *Engine) appendLog(s *sessionState, lines []string) {
 	e.signal(s)
 }
 
-// setSessionID captures the stream-json session id for `--resume` continuity (first non-empty wins
-// within a turn; a later turn's id updates it).
+// setSessionID captures the stream-json session id for `--resume` continuity. The last id a turn
+// reports wins, so a re-minted conversation replaces the create-supplied seed.
 func (e *Engine) setSessionID(s *sessionState, id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -646,29 +638,36 @@ func (e *Engine) End(name string) error {
 }
 
 // ListViews exposes the live headless sessions as SessionViews (mode = headless, state = running)
-// for the cross-kind merge, sorted by name for a stable order. The base views + per-session
-// transcript keys are snapshotted under e.mu; the mutex is then RELEASED and each view's title is
-// derived off it — the manager's snapshot-then-enrich shape, built here because the engine's other
-// fields are all in-memory and never needed an off-lock step. The titling runs BEFORE the sort so
-// the parallel id slice still lines up with its view.
+// for the cross-kind merge, sorted by name for a stable order. The base views are snapshotted under
+// e.mu; the mutex is then RELEASED and each view's title is derived off it — the manager's
+// snapshot-then-enrich shape, built here because the engine's other fields are all in-memory and
+// never needed an off-lock step. Each view carries every key the derivation needs (name, cwd and the
+// bound conversation id), so the enrich step reads nothing under the lock.
 func (e *Engine) ListViews() []contracts.SessionView {
 	e.mu.Lock()
 	views := make([]contracts.SessionView, 0, len(e.sessions))
-	ids := make([]string, 0, len(e.sessions))
 	for _, s := range e.sessions {
-		views = append(views, contracts.SessionView{
+		v := contracts.SessionView{
 			Name:           s.name,
 			State:          contracts.SessionStateRunning,
 			Mode:           contracts.SessionModeHeadless,
 			Cwd:            s.cwd,
 			LastActivityAt: s.lastRequest.UTC(),
-		})
-		ids = append(ids, s.sessionID)
+		}
+		if s.sessionID != "" {
+			id := s.sessionID
+			v.SessionId = &id
+		}
+		views = append(views, v)
 	}
 	e.mu.Unlock()
 
 	for i := range views {
-		views[i].Title = e.titler.Title(views[i].Name, ids[i], views[i].Cwd)
+		sessionId := ""
+		if views[i].SessionId != nil {
+			sessionId = *views[i].SessionId
+		}
+		views[i].Title = e.titler.Title(views[i].Name, sessionId, views[i].Cwd)
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i].Name < views[j].Name })
 	return views
@@ -685,8 +684,8 @@ func (e *Engine) snapshot(s *sessionState) contracts.StatusSnapshot {
 
 // titled derives and attaches the snapshot's title. Caller must NOT hold e.mu — a cold derivation
 // reads the whole transcript. The base snapshot itself carries every key the derivation needs
-// (name, cwd, and the captured Claude sessionId — nil until the first turn, which derives to the
-// name), so no producer needs a second under-lock read.
+// (name, cwd, and the bound Claude sessionId — nil on a session with no conversation yet, which
+// derives to the name), so no producer needs a second under-lock read.
 func (e *Engine) titled(snap contracts.StatusSnapshot) contracts.StatusSnapshot {
 	sessionId := ""
 	if snap.SessionId != nil {

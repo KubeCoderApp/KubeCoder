@@ -203,14 +203,18 @@ class StatusSnapshot(CamelModel):
     """The one flat cross-kind status snapshot (slice 075) — worker output.
 
     Returned by ``POST /sessions/headless`` (create, with the assigned name and the initial
-    ``starting`` → ``idle`` status, ``sessionId`` empty until the first turn) and by the
-    unified ``GET /sessions/{name}`` (both kinds). One **flat** model, not a union: unions do
-    not project to Go (the codegen ``collapse_nullables`` raises on ``anyOf`` arity). ``name``,
+    ``starting`` → ``idle`` status) and by the unified ``GET /sessions/{name}`` (both kinds).
+    One **flat** model, not a union: unions do not project to Go (the codegen
+    ``collapse_nullables`` raises on ``anyOf`` arity). ``name``,
     ``title``, ``mode``, ``cwd``, ``last_activity_at`` are present for both kinds (parity with
     ``SessionView`` so the status render has real fields); ``attached`` is interactive-only (a
     tmux client is attached) and ``status`` / ``turn`` / ``session_id`` / ``agent`` / ``model``
     are headless-only. Every kind-specific field is optional and defaults to ``None`` (a
     Go-zero nil pointer — never a non-Go-zero default, per the codegen guard).
+
+    ``session_id`` is the conversation the session is bound to — the ``resume`` id when one was
+    given, else empty until the first turn mints one (slice 215). ``SessionView`` carries the same
+    field with the same meaning, so the status path and the list path can never disagree about it.
     """
 
     name: str
@@ -221,7 +225,7 @@ class StatusSnapshot(CamelModel):
     attached: bool | None = None  # interactive-only: a tmux client is attached
     status: HeadlessStatus | None = None  # headless-only: the engine status machine
     turn: int | None = None  # headless-only: the monotonic turn number
-    session_id: str | None = None  # headless-only: empty until the first turn
+    session_id: str | None = None  # headless-only: the conversation the session is bound to
     agent: str | None = None  # headless-only: the launched agent
     model: str | None = None  # headless-only: the launched model
 

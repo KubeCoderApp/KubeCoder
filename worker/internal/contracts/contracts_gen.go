@@ -590,12 +590,10 @@ type SshdStatus struct {
 //
 // Returned by “POST /sessions/headless“ (create, with the assigned name and the
 // initial
-// “starting“ → “idle“ status, “sessionId“ empty until the first turn) and by
-// the
-// unified “GET /sessions/{name}“ (both kinds). One **flat** model, not a union:
-// unions do
-// not project to Go (the codegen “collapse_nullables“ raises on “anyOf“
-// arity). “name“,
+// “starting“ → “idle“ status) and by the unified “GET /sessions/{name}“
+// (both kinds).
+// One **flat** model, not a union: unions do not project to Go (the codegen
+// “collapse_nullables“ raises on “anyOf“ arity). “name“,
 // “title“, “mode“, “cwd“, “last_activity_at“ are present for both kinds
 // (parity with
 // “SessionView“ so the status render has real fields); “attached“ is
@@ -605,6 +603,13 @@ type SshdStatus struct {
 // are headless-only. Every kind-specific field is optional and defaults to
 // “None“ (a
 // Go-zero nil pointer — never a non-Go-zero default, per the codegen guard).
+//
+// “session_id“ is the conversation the session is bound to — the “resume“ id
+// when one was
+// given, else empty until the first turn mints one (slice 215). “SessionView“
+// carries the same
+// field with the same meaning, so the status path and the list path can never
+// disagree about it.
 type StatusSnapshot struct {
 	// Agent corresponds to the JSON schema field "agent".
 	Agent *string `json:"agent,omitempty"`

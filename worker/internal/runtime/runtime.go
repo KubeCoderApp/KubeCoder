@@ -234,7 +234,7 @@ type StreamEvent struct {
 // → 404).
 type Drive interface {
 	// Create registers a headless session and returns its status snapshot (name assigned, status
-	// starting→idle, sessionId empty until the first turn).
+	// starting→idle, sessionId the `resume` id when one was given, else empty until the first turn).
 	Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error)
 	// Send delivers one message to a headless session, flipping it busy synchronously. ErrBusy for an
 	// already-busy session; the unknown-session sentinel for an unknown/non-headless name.

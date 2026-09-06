@@ -205,8 +205,9 @@ KubeCoder tracks **many** Claude sessions per env, all restored on the next boot
 - the live view's `state` ∈ `{ running, stopped }` — derived by the worker from registry ⨝ live
   tmux. `was-running` **never** surfaces on a live list.
 
-A single **session view** shape — `name`, `title`, `state`, `mode`, `cwd`, `lastActivityAt` — is
-reused by the surface-③ list **and** the localhost list. One model only; no consumer re-declares it.
+A single **session view** shape — `name`, `title`, `state`, `mode`, `cwd`, `lastActivityAt`,
+`sessionId` — is reused by the surface-③ list **and** the localhost list. One model only; no
+consumer re-declares it.
 
 - `cwd` — the session's recorded working directory as the **absolute path under `/work`** (e.g.
   `/work/DesignAssistant`), a truthful per-session fact (D081); this absolute output form is distinct
@@ -227,6 +228,12 @@ reused by the surface-③ list **and** the localhost list. One model only; no co
   time and **not the transcript file's mtime** (D164 — Claude Code appends untimestamped bookkeeping
   records, notably on every resume). An older instant is returned **as-is, never clamped** to a
   resume; a most-recently-active-first list orders on this derived value.
+- `sessionId` — the **Claude conversation the session is bound to**: the `resume` id when the create
+  was given one, else empty until the first turn mints one. **Headless-only** — the interactive
+  projection leaves it unset. It carries exactly the meaning the
+  [status snapshot](#status-snapshot-shape-both-kinds)'s `sessionId` does, so the list and the
+  snapshot can never disagree about it, and it rides **beside** `name`, which stays the handle every
+  caller passes back.
 
 ### List sessions
 `GET /sessions` → `200` a list of session views, unified across both kinds; each carries its `mode`:
@@ -237,7 +244,7 @@ reused by the surface-③ list **and** the localhost list. One model only; no co
       "lastActivityAt": "2026-06-16T18:40:11Z" },
     { "name": "claude-2", "title": "Porting the title algorithm", "state": "stopped",
       "mode": "headless",    "cwd": "/work/DesignAssistant",
-      "lastActivityAt": "2026-06-16T18:10:02Z" }
+      "lastActivityAt": "2026-06-16T18:10:02Z", "sessionId": "8c1f…" }
   ] }
 ```
 **The empty list is a bare `{}`.** The worker's Go projection carries `omitempty` on the list field,
@@ -325,7 +332,8 @@ enqueued); `interrupting` resolves an in-flight turn back to `idle`; `ended`/`er
 The one **flat** cross-kind status shape returned by create-headless and by the unified
 `GET /sessions/{name}`. `name` / `title` / `mode` / `cwd` / `lastActivityAt` are present for **both**
 kinds; `attached` is interactive-only (a tmux client is attached); `status` / `turn` / `sessionId` /
-`agent` / `model` are headless-only (`sessionId` empty until the first turn). Kind-specific fields
+`agent` / `model` are headless-only (`sessionId` is the conversation the session is bound to — the
+`resume` id when one was given, else empty until the first turn mints one). Kind-specific fields
 are optional, and how "no value for the other kind" appears on the wire depends on which surface you
 read: **this one omits the key entirely** (the worker's Go projection), while the **controller's
 proxy on surface ① carries it present-but-`null`**, because the controller re-serializes the
@@ -380,8 +388,8 @@ messaging as it ships. `SendMessage` is **not** denied either way — the same t
 session's own resumed sub-agents — so outbound messaging stays soft: an agent that learns a peer's
 name another way can still send to it.
 
-`200` → a **status snapshot** (the assigned `name`, `status` `starting` → `idle`, `sessionId`
-empty until the first turn).
+`200` → a **status snapshot** (the assigned `name`, `status` `starting` → `idle`, `sessionId` the
+`resume` id when the body carried one, else empty until the first turn mints one).
 
 ### Send a turn
 `POST /sessions/headless/{name}/messages`:

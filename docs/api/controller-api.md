@@ -862,13 +862,15 @@ display label, forwarded verbatim:
 { "sessions": [
     { "name": "claude",   "title": "Reviewing the deploy chart",  "state": "running",
       "mode": "interactive", "cwd": "/work/DesignAssistant",
-      "lastActivityAt": "2026-06-16T18:40:11Z" },
+      "lastActivityAt": "2026-06-16T18:40:11Z", "sessionId": null },
     { "name": "claude-2", "title": "Porting the title algorithm", "state": "stopped",
       "mode": "headless",    "cwd": "/work/DesignAssistant",
-      "lastActivityAt": "2026-06-16T18:10:02Z" }
+      "lastActivityAt": "2026-06-16T18:10:02Z", "sessionId": "8c1f…" }
   ] }
 ```
-`state` ∈ `{ running, stopped }` — the worker's derived liveness. An env with no sessions answers
+`state` ∈ `{ running, stopped }` — the worker's derived liveness. `sessionId` is the Claude
+conversation the session is bound to — headless-only, and the meaning
+[`worker-api.md`](worker-api.md#status-snapshot-shape-both-kinds) states. An env with no sessions answers
 `{"sessions": []}`: the key is **always present** here, where the worker's own surface drops it from
 the empty body altogether.
 
@@ -930,7 +932,8 @@ stateless, proxy-gated and worker-origin-mapped as above. Headless-only ops live
   `enableCrossSessionMessaging`, `false`-defaulted with the polarity **inverted** — absent leaves
   the protection on, and the worker refuses inbound peer messages and denies peer discovery on
   every turn of the session); `200` → a **status snapshot** (`mode: "headless"`, `status`
-  `starting` → `idle`, `sessionId` empty until the first turn).
+  `starting` → `idle`, `sessionId` the `resume` id when the body carried one, else empty until the
+  first turn mints one).
 - **`POST /environments/{envId}/sessions/headless/{name}/messages`** — send a turn; proxies
   `POST /sessions/headless/{name}/messages`. `{ "message": "…" }`; `202` passthrough, **no body**.
   `409 session-busy` iff a turn is already in flight (never enqueued).
