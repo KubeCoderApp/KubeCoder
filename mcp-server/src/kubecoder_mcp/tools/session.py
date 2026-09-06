@@ -32,6 +32,14 @@ transcripts it resumes live on the env's persistent home, so a conversation outl
 ran it, while the headless registry does not (D149). A ``/clear`` re-mints the id, which is why it
 is readable at any time rather than once at create.
 
+**The conversation guard (slice 215).** Every handle-taking tool takes an optional
+``expect_conversation_id`` — the conversation the caller believes the handle names. It is checked
+against the session holding that name *now*, and the call is refused having done nothing when the
+two differ, including when the session holds no conversation yet. That is the stale-handle answer:
+the headless registry does not survive a pod restart (D149), so a recycled name can otherwise
+address a stranger silently. The guard is **opt-in** — a call that passes none behaves exactly as
+one made before it existed.
+
 **Status / mode bridge (M1).** ``mode`` comes straight from ``SessionView.mode`` /
 ``StatusSnapshot.mode``. ``status`` in ``list_sessions`` is the **coarse** ``SessionView.state``
 (``running | stopped`` — the fine enum is not carried on the unified list). ``status`` in
@@ -78,6 +86,19 @@ SessionId = Annotated[
         description="The session handle — the stable ① session name (e.g. `claude`, `claude-2`) "
         "returned by start_session / start_headless_session and carried as each list_sessions "
         "entry's `session_id`."
+    ),
+]
+ExpectConversationId = Annotated[
+    str | None,
+    Field(
+        description="Optional conversation guard — the `conversation_id` you last read for this "
+        "session. The call is refused, having done nothing, when the handle now names a different "
+        "conversation, or one that has no conversation yet. Pass it whenever you are holding a "
+        "handle across time: a pod restart empties the session registry and the recycled name goes "
+        "to whichever session is created next, so an old handle can otherwise address a stranger "
+        "silently. A `/clear` in the session re-mints its id too, so a refusal can mean the "
+        "conversation moved rather than the handle — re-read `conversation_id` either way. "
+        "Absent ⇒ no check."
     ),
 ]
 StartProject = Annotated[
@@ -212,11 +233,42 @@ async def _resolve_cwd(
     return matches[0].cwd
 
 
-async def _require_headless(controller: ControllerClient, env: str, session_id: str) -> None:
+def _assert_conversation(env: str, snapshot: StatusSnapshot, expected: str | None) -> None:
+    """Refuse a call whose handle no longer names the conversation the caller meant (slice 215).
+
+    Opt-in: ``expected is None`` ⇒ no check. A session bound to **no** conversation fails the
+    assertion, which is the guard's point rather than a gap in it — after a pod restart the headless
+    registry is empty (D149) and the recycled lowest-free name goes to whichever session is created
+    next, whose id stays empty until its first turn unless the create resumed one.
+
+    The message carries the ``conversation-mismatch`` slug so a calling agent can tell this refusal
+    apart from the ① ``404`` a handle that names nothing at all gets (``docs/error-mapping.md``)."""
+    if expected is None:
+        return
+    current = snapshot.session_id
+    if current == expected:
+        return
+    held = f"is bound to conversation '{current}'" if current else "has no conversation yet"
+    raise ToolError(
+        f"adapter refused the request [conversation-mismatch]: session '{snapshot.name}' in env "
+        f"'{env}' {held}, not the '{expected}' you expected — nothing was done. Either the handle "
+        "is stale and now names a different session (a pod restart drops the headless registry and "
+        "the name is recycled onto the next session created), or a `/clear` re-minted this "
+        "session's conversation id. Re-read `conversation_id` with get_session or list_sessions, "
+        "or pick your own conversation back up with start_headless_session(resume=...)."
+    )
+
+
+async def _require_headless(
+    controller: ControllerClient, env: str, session_id: str, expect_conversation_id: str | None
+) -> None:
     """Guard the headless-only drive tools (CT-17): look the session's kind up via its status
     snapshot and reject an **interactive** session with a clean tool error rather than forwarding a
-    doomed drive call."""
+    doomed drive call. The one snapshot answers the caller's optional conversation assertion too,
+    checked **first**: an interactive session under a handle the caller expected to name its own
+    headless conversation is the stale-handle case, not a wrong-kind mistake."""
     snapshot = await call_controller(controller.get_session_status(env, session_id, None))
+    _assert_conversation(env, snapshot, expect_conversation_id)
     if snapshot.mode != SessionMode.headless:
         raise ToolError(
             f"session '{session_id}' in env '{env}' is an interactive session — the drive tools "
@@ -302,6 +354,7 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 "until this elapses (worker-capped at 10s). Default 0 = return immediately."
             ),
         ] = 0,
+        expect_conversation_id: ExpectConversationId = None,
     ) -> SessionInfo:
         """Get one session's current state, with optional wake-on-idle. `status` for a headless
         session is the fine `starting | idle | busy | interrupting | ended | error`; for an
@@ -315,6 +368,7 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         from create); re-read it whenever you need it, because a `/clear` in the session mints a new
         one."""
         snapshot = await call_controller(controller.get_session_status(env, session_id, wait_ms))
+        _assert_conversation(env, snapshot, expect_conversation_id)
         return SessionInfo(
             session_id=snapshot.name,
             conversation_id=snapshot.session_id,
@@ -325,9 +379,19 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         )
 
     @mcp.tool()
-    async def end_session(env: Env, session_id: SessionId) -> dict[str, str]:
+    async def end_session(
+        env: Env,
+        session_id: SessionId,
+        expect_conversation_id: ExpectConversationId = None,
+    ) -> dict[str, str]:
         """Tear a session down (either kind). Idempotent — ending an already-gone session succeeds.
-        Returns `{}`."""
+        Returns `{}`. With `expect_conversation_id` the session is read first, so a stale handle is
+        refused instead of tearing down a stranger; a session that is already gone then errors
+        (`404`) rather than succeeding, because there is nothing left to check the handle
+        against."""
+        if expect_conversation_id is not None:
+            snapshot = await call_controller(controller.get_session_status(env, session_id, None))
+            _assert_conversation(env, snapshot, expect_conversation_id)
         await call_controller(controller.end_session(env, session_id))
         return {}
 
@@ -344,11 +408,12 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 "synchronously. Errors (`session-busy`) if the session is already busy."
             ),
         ],
+        expect_conversation_id: ExpectConversationId = None,
     ) -> dict[str, str]:
         """Send a message to an **idle** headless session; returns immediately (`{}`). Flips the
         session to `busy` synchronously and **errors if it is already busy** (`session-busy` — one
         message in flight, no queue). Headless-only; errors on an interactive session."""
-        await _require_headless(controller, env, session_id)
+        await _require_headless(controller, env, session_id, expect_conversation_id)
         await call_controller(controller.send_session_message(env, session_id, text))
         return {}
 
@@ -364,13 +429,14 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 "Defaults to a large value so one call usually returns the whole turn."
             ),
         ] = RESPONSE_WAIT_MS,
+        expect_conversation_id: ExpectConversationId = None,
     ) -> SessionResponse:
         """Fetch the response for the current message — the **sole** delivery path (polling only).
         Long-polls: with a large `wait_ms` one call returns the whole turn. Returns
         `{turn, state, text}`, `state` ∈ `running | done | error | interrupted` (`running` = the
         wait expired with no terminal result — re-poll). Headless-only; errors on an interactive
         session."""
-        await _require_headless(controller, env, session_id)
+        await _require_headless(controller, env, session_id, expect_conversation_id)
         result = await call_controller(
             stream_controller.stream_session_response(env, session_id, wait_ms, None)
         )
@@ -402,11 +468,12 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 "meaningful with `head`. Default false."
             ),
         ] = False,
+        expect_conversation_id: ExpectConversationId = None,
     ) -> SessionLog:
         """Pull the condensed activity log on demand (forensics). Returns `{text}` — the condensed
         `StreamProcessor` lines joined by newlines; **no raw-JSON option**. Headless-only; errors on
         an interactive session."""
-        await _require_headless(controller, env, session_id)
+        await _require_headless(controller, env, session_id, expect_conversation_id)
         head_count = head if not tail else None
         tail_count = head if tail else None
         response = await call_controller(
@@ -415,9 +482,13 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         return SessionLog(text="\n".join(response.lines))
 
     @mcp.tool()
-    async def interrupt_session(env: Env, session_id: SessionId) -> dict[str, str]:
+    async def interrupt_session(
+        env: Env,
+        session_id: SessionId,
+        expect_conversation_id: ExpectConversationId = None,
+    ) -> dict[str, str]:
         """Stop the in-flight work; the session stays alive and its current message resolves as
         `state: interrupted`. Returns `{}`. Headless-only; errors on an interactive session."""
-        await _require_headless(controller, env, session_id)
+        await _require_headless(controller, env, session_id, expect_conversation_id)
         await call_controller(controller.interrupt_session(env, session_id))
         return {}

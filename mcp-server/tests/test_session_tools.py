@@ -9,7 +9,9 @@ readers' one shape, the M2 **start-cwd resolution**
 (project/cwd/neither/both), the interactive-only **first-instruction seed** (its own body field,
 alone or beside a resolved cwd; the headless verb takes none), the headless-only **resume** (its own
 body field, alone or beside a resolved cwd) and the **conversation id** it round-trips with (carried
-beside the handle on both readers, null where the ① shape carries none), the **headless-only guard**
+beside the handle on both readers, null where the ① shape carries none), the opt-in **conversation
+guard** (every handle-taking tool refuses a handle that now names another conversation — or none —
+before it acts), the **headless-only guard**
 (the drive tools reject an interactive session), and the **long-poll
 streaming consumer** (SSE ``log``* → ``result`` → ``{turn, state, text}``; ``incomplete`` → running;
 a large ``waitMs`` forwarded; the dedicated streaming client, not the buffered one). Polling-only:
@@ -638,6 +640,162 @@ def test_list_sessions_carries_the_conversation_id_beside_the_handle() -> None:
     assert rows[0]["conversation_id"] == "4f0e-conv"
     assert rows[0]["session_id"] == "claude-2"  # M1: the handle is still the name
     assert rows[1]["conversation_id"] is None  # headless-only; the ① view leaves it absent
+
+
+# --- the conversation guard (R5) -------------------------------------------------------
+
+GUARDED_TOOLS: list[tuple[str, dict]] = [
+    ("get_session", {"env": ENV, "session_id": NAME}),
+    ("end_session", {"env": ENV, "session_id": NAME}),
+    ("send_session_message", {"env": ENV, "session_id": NAME, "text": "hi"}),
+    ("get_session_log", {"env": ENV, "session_id": NAME}),
+    ("interrupt_session", {"env": ENV, "session_id": NAME}),
+]
+
+
+def test_the_guard_is_on_every_handle_taking_tool_and_optional_there() -> None:
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+    for tool in (
+        "get_session",
+        "end_session",
+        "send_session_message",
+        "get_session_response",
+        "get_session_log",
+        "interrupt_session",
+    ):
+        schema = _tool_input_schema(context, tool)
+        assert "expect_conversation_id" in schema["properties"], tool
+        assert "expect_conversation_id" not in schema.get("required", []), tool  # opt-in
+    for verb in ("start_session", "start_headless_session"):
+        # The start verbs address no existing session, so there is nothing to assert against.
+        assert "expect_conversation_id" not in _tool_input_schema(context, verb)["properties"], verb
+
+
+def test_a_handle_now_naming_another_conversation_is_refused_before_acting() -> None:
+    stranger = snapshot_json(name=NAME, sessionId="conv-new")
+    for tool, args in GUARDED_TOOLS:
+        seen: list = []
+        handler = _route(seen, {("GET", STATUS_PATH): httpx.Response(200, json=stranger)})
+        context = make_context(handler)
+
+        result = call_tool(context, tool, {**args, "expect_conversation_id": "conv-old"})
+
+        text = tool_error_text(result)
+        # A stable slug the caller branches on, distinct from the ① 404 a handle naming
+        # nothing at all gets.
+        assert "conversation-mismatch" in text, tool
+        assert "controller rejected" not in text, tool
+        assert "conv-new" in text and "conv-old" in text, tool
+        assert [r["method"] for r in seen] == ["GET"], tool  # the op itself was never forwarded
+
+
+def test_a_session_with_no_conversation_yet_fails_the_assertion() -> None:
+    # The post-restart case the guard exists for: the registry is empty (D149), the recycled name
+    # goes to a fresh session, and its id stays empty until its first turn.
+    fresh = snapshot_json(name=NAME)  # the worker omits `sessionId` while it is unbound
+    handler = _route([], {("GET", STATUS_PATH): httpx.Response(200, json=fresh)})
+    context = make_context(handler)
+
+    result = call_tool(
+        context,
+        "send_session_message",
+        {"env": ENV, "session_id": NAME, "text": "hi", "expect_conversation_id": "conv-old"},
+    )
+
+    text = tool_error_text(result)
+    assert "conversation-mismatch" in text
+    assert "no conversation yet" in text
+
+
+def test_an_interactive_stranger_is_refused_as_a_mismatch_not_as_the_wrong_kind() -> None:
+    interactive = snapshot_json(name=NAME, mode="interactive", status=None, attached=False)
+    handler = _route([], {("GET", STATUS_PATH): httpx.Response(200, json=interactive)})
+    context = make_context(handler)
+
+    result = call_tool(
+        context,
+        "interrupt_session",
+        {"env": ENV, "session_id": NAME, "expect_conversation_id": "conv-old"},
+    )
+
+    assert "conversation-mismatch" in tool_error_text(result)
+
+
+def test_get_session_response_refuses_a_mismatch_without_dialing_the_stream() -> None:
+    stranger = snapshot_json(name=NAME, status="busy", sessionId="conv-new")
+    stream_seen: list = []
+    default = _route([], {("GET", STATUS_PATH): httpx.Response(200, json=stranger)})
+    context = make_context(default, stream_handler=_route(stream_seen, {}))
+
+    result = call_tool(
+        context,
+        "get_session_response",
+        {"env": ENV, "session_id": NAME, "expect_conversation_id": "conv-old"},
+    )
+
+    assert "conversation-mismatch" in tool_error_text(result)
+    assert stream_seen == []
+
+
+def test_a_matching_conversation_passes_the_guard_and_the_call_proceeds() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(sessionId="conv-1")),
+            ("POST", f"/environments/{ENV}/sessions/headless/{NAME}/messages"): httpx.Response(202),
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context,
+        "send_session_message",
+        {"env": ENV, "session_id": NAME, "text": "hi", "expect_conversation_id": "conv-1"},
+    )
+
+    assert result.isError is False
+    assert seen[-1]["method"] == "POST"
+
+
+def test_the_guard_is_opt_in_and_an_absent_one_changes_nothing() -> None:
+    # No assertion passed ⇒ the stranger is addressed exactly as it was before the guard existed,
+    # and `end_session` does not even look the session up.
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(sessionId="conv-new")),
+            ("POST", f"/environments/{ENV}/sessions/headless/{NAME}/messages"): httpx.Response(202),
+            ("DELETE", STATUS_PATH): httpx.Response(204),
+        },
+    )
+    context = make_context(handler)
+
+    sent = call_tool(context, "send_session_message", {"env": ENV, "session_id": NAME, "text": "x"})
+    ended = call_tool(context, "end_session", {"env": ENV, "session_id": NAME})
+
+    assert sent.isError is False and ended.isError is False
+    assert [r["method"] for r in seen] == ["GET", "POST", "DELETE"]  # no lookup for the teardown
+
+
+def test_a_guarded_end_session_reads_the_session_before_tearing_it_down() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(sessionId="conv-1")),
+            ("DELETE", STATUS_PATH): httpx.Response(204),
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context, "end_session", {"env": ENV, "session_id": NAME, "expect_conversation_id": "conv-1"}
+    )
+
+    assert result.isError is False
+    assert [r["method"] for r in seen] == ["GET", "DELETE"]
 
 
 # --- lifecycle wiring ------------------------------------------------------------------
