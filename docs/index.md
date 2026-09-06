@@ -151,7 +151,8 @@ Code and product conventions:
   PVC-instead-of-hostPath route.
 - [platform/image-requirements.md](platform/image-requirements.md) — what KubeCoder requires of the
   images it does not own (D217): the dev container's binaries and their switches, the toolchain
-  sidecar and local-home contracts, and the ImageVolume layout rule.
+  sidecar and local-home contracts, and the two ImageVolume rules — how one must be laid out, and
+  that no image may depend on writing into `.local`.
 - [platform/homelab-implementation.md](platform/homelab-implementation.md) — what the operator's
   estate plugs into each pluggable slot and where each is configured, plus the six places the
   product still hard-codes it. One implementation, not a requirement.

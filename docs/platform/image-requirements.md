@@ -27,7 +27,8 @@ The one image the agent itself runs in. Each requirement is unconditional unless
 
 | Image | Requirement | Where relied on |
 | --- | --- | --- |
-| Toolchain sidecar | `bash`, and nothing else. It must define **no** `command`/`args` — the composer supplies the exec daemon's ([cexec-tool-activation.md](../../worker/docs/cexec-tool-activation.md)) | [sidecars.md](../../controller/docs/kubernetes/sidecars.md) |
+| Toolchain sidecar | `bash`. It must define **no** `command`/`args` — the composer supplies the exec daemon's ([cexec-tool-activation.md](../../worker/docs/cexec-tool-activation.md)) | [sidecars.md](../../controller/docs/kubernetes/sidecars.md) |
+| Toolchain sidecar whose catalog entry declares an `activationWrapper` | an executable at that `argv[0]`, which `exec "$@"`s the command it is prepended to. One that does not resolve is a **hard error** — the command never runs, and `skipParityChecks` does not mute it | `worker/internal/cexec/cexec.go:698`, [cexec-tool-activation.md](../../worker/docs/cexec-tool-activation.md) |
 | `images.localHome` | `claude` reachable at `bin/claude` from the image root, which mounts at `$HOME/.local` (D075) | [home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md) |
 | `kaniko.image` | `/kaniko/executor` | [image-builder.md](image-builder.md) |
 | `samba.image` | an init script that reads the credential from the injected environment | `podcomposer.py:1854` |
@@ -36,6 +37,13 @@ The one image the agent itself runs in. Each requirement is unconditional unless
 **Any ImageVolume must be laid out so the image root is exactly what the mount path should contain**
 — `subPath` is silently ignored on this cluster ([cluster-quirks.md](cluster-quirks.md)), so
 narrowing is not available.
+
+**No image may depend on writing under `$HOME/.local`.** The local-home ImageVolume mounts there
+read-only — in the dev container and in every parity tool sidecar alike, whatever the pod spec says
+([cluster-quirks.md](cluster-quirks.md),
+[home-and-overlays.md](../../controller/docs/kubernetes/home-and-overlays.md)) — so a tool whose
+cache or state directory defaults into it needs that path redirected in the image: the write itself
+fails with `Read-only file system`, which surfaces as whatever that tool does with a denied write.
 
 The two ship images an env pod mounts are **KubeCoder's own**, not operator configuration: the
 worker image is `scratch` plus a static Go binary (`worker/Dockerfile:64`), and the vsix image holds

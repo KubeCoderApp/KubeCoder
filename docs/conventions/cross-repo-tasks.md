@@ -123,16 +123,27 @@ cd /work/DockerImages
 kaniko --context <image-dir> --no-push --timeout 0
 ```
 
-Nothing is pushed and no tag moves. That proves the Dockerfile is well-formed and that every step
-still resolves; comparing its step and package set against a baseline build of the unmodified image
-is what shows the intended thing changed.
+A directory carrying a `build-matrix.json` needs that entry's `args` passed as `--build-arg`s: its
+`ARG`s have no defaults, so without them the build fails on an unsubstituted value rather than on
+anything the change did.
 
-Two things a build cannot show, and they stay a static read: what the image deliberately does *not*
-bake (an overlay masks whatever sits at its path), and what an edit to a **base** image gives its
-children — `FROM registry:5000/<base>:latest` resolves to the *published* base, so a child built
-here does not yet carry what the base's edit added. Read that off the base's own package list rather
-than chasing it in the child, and never restore a removed line to make a build green. The runtime
-confirmation lands in the test phase's live checks.
+Nothing is pushed, no tag moves, and no image is left behind to inspect — the build runs in a
+builder container this one cannot read into. That proves the Dockerfile is well-formed and that every
+step still resolves; comparing its step and package set against a baseline build of the unmodified
+image is what shows the intended thing changed. Past that, a build shows what the Dockerfile
+**asserts**: a closing `RUN` that fails the build is how a claim the catalog entry rests on becomes
+witnessed rather than assumed, and it reaches even what the image deliberately does *not* bake — a
+`find`/`diff` of the home across the step is what an overlay's masking rests on.
+
+What no build shows is what an edit to a **base** image gives its children: `FROM
+registry:5000/<base>:latest` resolves to the *published* base, so a child built here does not yet
+carry what the base's edit added. Read that off the base's own package list rather than chasing it
+in the child, and never restore a removed line to make a build green.
+
+A build step also runs as the image's own `USER`, not as the pod's uid, and nothing in a build
+reaches a composed pod at all — so what the catalog entry, the exec daemon and the mounted home make
+of the image is not a build's to answer. That runtime confirmation lands in the test phase's live
+checks.
 
 Record which checks ran, and say plainly when a build was genuinely infeasible — never skip it
 silently.
