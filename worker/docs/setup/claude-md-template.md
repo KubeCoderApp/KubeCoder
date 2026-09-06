@@ -8,7 +8,8 @@ the worker only fills it — it computes none of the flags it is handed (D003).
 `//go:embed`, and `Render(ctx)` executes it against a `Context` and returns markdown. The `Context`
 carries `EnvId`, `Cwd`, `GithubLevel` (`none`/`rw`), `Kubeconfigs` — the files the controller
 projected under `~/.kube` for this env, in projection order, each a bare `File` name plus the
-deployment's own `Description` of what it grants (D085) — `ImageBuilder`, and `ManualURL`. An entry
+deployment's own `Description` of what it grants (D085) — `ImageBuilder`, `FleetAdmin`, and
+`ManualURL`. An entry
 is a `claudemd.Kubeconfig`, not the contracts type: like `GithubLevel`'s plain `string`, the package keeps
 a flat view of the wire model and maps into it at the seam (`setup.claudeMdContext`). That mapping is
 pinned by `internal/setup`'s own `TestRenderCarriesProjectedKubeconfigsIntoClaudeMd`, which drives
@@ -39,7 +40,8 @@ The directory is an injectable seam: `Config.ManagedClaudeMdDir`, defaulted from
 `DefaultManagedClaudeMdDir` const and overridden to a `t.TempDir()` in tests (mirroring `EnvNamePath`,
 see [../config-input.md](../config-input.md)). `setup.RenderAndInstallClaude` owns the write —
 `MkdirAll` the directory, then `CLAUDE.md` at `0644`. The preamble does not have the directory to
-itself — the worker's hook registrations render beside it as `managed-settings.json` (D235), while
+itself — the worker's hook registrations render beside it as `managed-settings.json` (D235), and a
+granted environment's adapter registration as `fleet-mcp.json`, while
 both generated hook scripts and the `settings.json` the worker merges one flag into stay under
 `~/.claude` (see [claude-launch.md](claude-launch.md)).
 
@@ -50,6 +52,7 @@ both generated hook scripts and the `settings.json` the worker merges one flag i
 | `# Environment: <envId>` + the `/work/<cwd>` working directory | `EnvId`, `Cwd` |
 | `## GitHub access` | `GithubLevel` — the test is `eq .GithubLevel "rw"`, so `rw` states push is allowed and **every other value** takes the else branch: no credentials, network git will fail |
 | `## Kubernetes access` | `EnvId` names `KUBECODER_ENVIRONMENT_ID`; `Kubeconfigs` gates the inventory below — one bullet per projected entry, wrapped in kubectl's mechanism prose, and nothing at all when the list is empty |
+| `## KubeCoder fleet access` | `FleetAdmin` — the whole section is present only in an environment holding the capability, and absent everywhere else ([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)) |
 | `## Commits & notifications` | nothing — fixed text |
 | `## Sub-agents` | nothing — fixed text |
 | `## Waiting on work` | nothing — fixed text |
@@ -113,7 +116,8 @@ over every context in the capability matrix. The goldens cannot express the inte
 silently bless a return.
 
 Four fixed sections survive that rule because all four are unprompted behaviour, which must not
-depend on a skill's description happening to trigger:
+depend on a skill's description happening to trigger (the conditional fleet-access section is
+unprompted behaviour on the same footing, in the environments that render it):
 
 - **`## Commits & notifications`** — the commit strategy, plus how and when to reach the operator. The
   mechanism is the worker-hosted **`notification` MCP tool** (see [../api/mcp-server.md](../api/mcp-server.md)),
@@ -159,12 +163,16 @@ manual ships with KubeCoder and covers what the pointer promises — `config.yam
 `kc` CLI and lifecycle each have a page of their own.
 
 The per-service and per-tool instruction blurbs are **not** in the preamble; they are surfaced by
-`kc env describe` ([../env-describe.md](../env-describe.md)). The **image builder** is the one
-capability taught here rather than there, and deliberately so: it is in neither catalog, so it has no
+`kc env describe` ([../env-describe.md](../env-describe.md)). Two capabilities are taught here rather
+than there, and deliberately so. The **image builder** is in neither catalog, so it has no
 `instructions` field to ride and `kc env describe` says nothing about it — this preamble is the only
 place an agent learns the `kaniko` command exists
-([image-builder-client.md](../image-builder-client.md)). That is a knowing departure from the D147 split rather
-than drift back into it, and it holds only while the builder stays out of the catalogs.
+([image-builder-client.md](../image-builder-client.md)). **Fleet access** is taught here because the
+tools themselves arrive silently, registered into the session by `--mcp-config`: the preamble is what
+tells the agent the reach is fleet-wide and that another environment is someone else's workspace.
+`kc env describe` carries the `fleet-admin` line too, but a rundown the agent may never run is not
+where an unprompted caution belongs. Both are a knowing departure from the D147 split rather than
+drift back into it, and the builder's holds only while it stays out of the catalogs.
 
 ## Goldens
 
@@ -172,9 +180,11 @@ than drift back into it, and it holds only while the builder stays out of the ca
 `testdata/claude_md_{rw,none}.golden`, both carrying the homelab deployment's three projected
 entries; the kubeconfig conditional gives `testdata/claude_md_nokube.golden`, the zero-entry render.
 The third is a case of its own rather than a variant of the populated pair, because it is the only
-golden in which the mechanism prose is absent along with the file list. The autostart dimension is
-covered by `Contains`-style assertions instead, because enumerating it would only produce
-byte-identical golden pairs whose names assert a distinction the render does not make. The manual
+golden in which the mechanism prose is absent along with the file list. The autostart and fleet-access dimensions are
+covered by `Contains`-style assertions instead — autostart because enumerating it would only produce
+byte-identical golden pairs whose names assert a distinction the render does not make, fleet access
+because what matters is the section's presence under the flag and its complete absence without it,
+which a pair of goldens states less directly than the assertion does. The manual
 pointer is not an axis either: all three goldens carry a stamped address, and the unstamped
 render — an absence a golden cannot express — is byte-checked in
 `TestManualPointerReplacesSkillPointer`, which also holds that no render in the matrix names an

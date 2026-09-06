@@ -79,6 +79,9 @@ not read at all:
   either way, a manifest refused by a validator or by `compose` parsing perfectly on the next read.
   No services, no ports and no `ref` follow from that, and the broken-manifest `warning` is
   suppressed with it ([issues-channel.md](../state/issues-channel.md)).
+- **`capabilities.fleetAdmin.enabled` is `false`**, and no gap warning rides with it: the floor pod
+  was composed from no manifest, so the env is not asking
+  ([fleet-admin.md](../../../docs/platform/fleet-admin.md)).
 - **`capabilities.github` is `none`**, the grant the floor pod was actually composed with. The
   projection's grant is **two-way, not three**: a manifest it could read answers it, and every
   manifest-less env is `none`. Nothing re-derives a level from deployment configuration, so no

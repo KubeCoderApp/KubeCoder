@@ -160,14 +160,14 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   copies left behind, the bot also posts a message of its own about them, carrying a
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a `config.yaml` that
   has gone bad since the pod was built, ownership that could not be applied, an outdated worker, a
-  setup command that failed, an image builder the deployment does not have.
+  setup command that failed, an image builder or fleet reach the deployment does not have.
   Warnings show on a running environment, which is the point of having them: the status alone would
   not.
 
   "Running" is not the same as "doing what you asked for", and the warning is the only thing that
   says so.
 
-Five warnings ask something specific of you:
+Six warnings ask something specific of you:
 
 - **the environment's manifest is invalid** — the environment was built from a `config.yaml`
   KubeCoder accepted, and the copy on disk has gone bad since, so it is reported with **no services
@@ -189,6 +189,12 @@ Five warnings ask something specific of you:
   it runs on carries no image builder at all, so the environment gets none and `kaniko` cannot build
   in it. The environment's own file is right, and editing it changes nothing here: **this one is for
   whoever runs KubeCoder**. Everything else about the environment works as usual.
+- **this deployment cannot provide fleet reach** — the environment's `.kubecoder/config.yaml` asks
+  for it with [`fleetAdmin: true`](../reference/config-yaml.md#capabilitiesfleetadmin), but this
+  KubeCoder deployment was given no MCP adapter to hand out, so the environment gets none and the
+  agent in it can act only on this environment. As with the image builder, the environment's own
+  file is right and editing it changes nothing: **this one is for whoever runs KubeCoder**.
+  Everything else about the environment works as usual.
 - **the environment's setup failed** — one of the commands the environment runs at pod start failed:
   the apt installs behind [`packages:`](../reference/config-yaml.md#packages), or a
   [`setup:`](../reference/config-yaml.md#setup) entry. The environment comes up and runs anyway, so

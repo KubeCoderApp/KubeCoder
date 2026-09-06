@@ -3,9 +3,11 @@
 Machines get their own doors into KubeCoder — three of them:
 
 - **The MCP adapter** — a network service that exposes KubeCoder's environment, project and session
-  operations as MCP tools. This is how an autonomous agent *outside* any environment drives
-  KubeCoder: creating environments, running builds and tests in them, holding Claude conversations
-  with them.
+  operations as MCP tools. This is how an autonomous agent drives KubeCoder from outside any one
+  environment: creating environments, running builds and tests in them, holding Claude conversations
+  with them. Its client is usually outside KubeCoder altogether, but it does not have to be — an
+  environment granted [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) is handed
+  the adapter too, and its agent drives the fleet through the same tools.
 - **Headless sessions from `kc`** — inside an environment, a script (or an agent) creates a Claude
   session with no terminal, sends it a prompt, and reads the answer from stdout.
 - **The in-pod MCP tools** — the two small tools an agent *inside* an environment already has: one
@@ -16,10 +18,12 @@ adapter — the same headless sessions `kc` drives from within the pod.
 
 **Two of those are MCP servers, and they are not the same thing.** The **adapter** is the one you
 point a client at: a service in the cluster, reached with a bearer token or an OAuth sign-in,
-twenty-five tools for driving environments *from outside*. The **in-pod server** is a loopback service inside each environment,
-wired into that environment's own Claude automatically, carrying two tools. You never
-configure the second, and neither one carries the other's tools — so keep them apart when reading
-anything about "KubeCoder's MCP tools".
+twenty-five tools for driving *any* environment. The **in-pod server** is a loopback service inside
+each environment, wired into that environment's own Claude automatically, carrying two tools. You
+never configure the second, and neither one carries the other's tools — so keep them apart when
+reading anything about "KubeCoder's MCP tools". What separates them is which tools they carry and
+what credential reaches them, not where the caller sits: a `fleetAdmin` environment's Claude has
+both at once.
 
 The automation surface covers environments, projects and sessions — not everything on
 [the Telegram page](telegram.md) has a counterpart here. There is no capacity view (a create that
@@ -247,6 +251,11 @@ below](#the-tools-an-agent-inside-an-environment-already-has) reach a session th
 configuration, registered in the environment for you. A session created with `--strict-mcp-config`
 and no `--mcp-config` covering that server therefore cannot notify you at all.
 
+**In a [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) environment it costs you
+the fleet tools as well.** Every session there is normally launched with the adapter registered for
+it, whether or not you passed `--mcp-config`; `--strict-mcp-config` is what suppresses that, and it
+is the only way to create a headless session in a granted environment that cannot reach the fleet.
+
 [`send`](../reference/cli/kc-session-send.md) is **synchronous**: it posts the prompt, waits
 through the whole turn, and prints the answer to stdout (or to `--response-file`). The prompt
 comes from `--prompt-file` or from stdin — piped or redirected; running it empty-handed on a
@@ -315,7 +324,11 @@ of the environment. It offers two tools.
 | `notification` | sends you a push message. Takes one `message` string; Telegram's HTML-style markup is allowed in it |
 | `queue_resume_nudge` | asks to be resumed and told to carry on when the environment next starts. Takes no arguments |
 
-Neither appears on the MCP adapter above, and the adapter's twenty-five do not appear here.
+Neither appears on the MCP adapter above. Whether the adapter's twenty-five appear *here* depends
+on one key: in an ordinary environment they do not, and in one granted
+[`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) they do — registered into every
+session the environment launches, interactive and headless alike, so the agent has both sets and can
+act on the whole fleet. Nothing about the two tools below changes; the fleet tools sit beside them.
 
 ### `notification` — reaching you
 

@@ -22,9 +22,12 @@ can reach the adapter's `/mcp` path with a credential the north gate admits wiel
 
 ## North — MCP client → adapter
 
-The client runs outside this pod — elsewhere in the cluster, or off it entirely. The in-pod worker
-MCP server can rely on a **loopback bind**, because its client is the Claude process in the same pod;
-nothing equivalent is available here, so the adapter checks an inbound credential of its own.
+The client runs outside this pod — elsewhere in the cluster, off it entirely, or in an env pod
+granted the `fleetAdmin` capability
+([fleet-admin.md](../../docs/platform/fleet-admin.md)). The in-pod worker MCP server can rely on a
+**loopback bind**, because its client is the Claude process in the *same* pod; nothing equivalent is
+available here — every client of this adapter arrives over the network, an env pod's included — so
+the adapter checks an inbound credential of its own.
 Whichever shape it runs, **one** gate makes that decision — never two stacked
 ([transport](transport.md)).
 
@@ -35,7 +38,9 @@ Two principals are admitted, and neither is a phase of the other:
   no audit trail. It is permanent rather than interim: an unattended in-cluster consumer cannot drive
   an interactive browser flow, so no OAuth shape serves it. The deployed chart always provides it,
   from an ESO-backed Secret carrying its own leaf — so on a running KubeCoder the gate is always on,
-  and there is no NetworkPolicy doing the job instead. The chart is in
+  and there is no NetworkPolicy doing the job instead. It is also what a `fleetAdmin` environment is
+  handed, by reference to that same Secret: the gate admits a **token**, not an environment, so such
+  an environment's reach is fleet-wide and indistinguishable from any other holder's. The chart is in
   `/work/HelmCharts/charts/kubecoder/`; the general secret rule is
   [secrets.md](../../docs/conventions/secrets.md).
 - **A JWT the configured authorization server issued** (D242), admitted only when its `sub` is listed

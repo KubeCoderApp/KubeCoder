@@ -36,6 +36,14 @@ renders into (D137, [claude-md-template.md](claude-md-template.md)). That direct
 `emptyDir` the worker is the sole writer of, so the file is written **whole** on every start —
 through the shared unlocked atomic-write primitive at 0644, with no read and nothing to merge.
 
+`writeFleetMCPConfig` writes a third file there on the same terms, `fleet-mcp.json`, and only in an
+environment the controller granted the `fleetAdmin` capability: the MCP registration that puts
+KubeCoder's north adapter in front of this pod's Claude, under the server key `kubecoder-fleet`. Its
+endpoint comes from the pod variable the controller projects and its bearer stays a `${VAR}`
+reference the file never resolves, so the token is never written to disk. `internal/fleetmcp` owns
+the path, the two variable names and the content; nothing else in the worker spells them
+([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)).
+
 Managed scope is what keeps a worker-owned registration out of `~/.claude/settings.json`, which is
 fleet-shared and the operator's ([../../../docs/platform/shared-home.md](../../../docs/platform/shared-home.md)).
 Nothing is lost by the move: `hooks` is a list-type settings key, so entries from every scope merge
@@ -106,7 +114,11 @@ would poke per tool call.
 
 `BuildClaudeCommand` builds the tmux command: it exports `$KUBECODER_SESSION_NAME`, `cd`s to the
 resolved absolute cwd (verbatim — already resolved, see [../cwd-resolution.md](../cwd-resolution.md)),
-and `exec`s `claude` — with `--resume <id>` when an id is given, fresh otherwise. Either form may get
+and `exec`s `claude` — with `--resume <id>` when an id is given, fresh otherwise. In a `fleetAdmin`
+environment the line **leads** with `--mcp-config <the registration>`, ahead of both `--resume` and
+`--dangerously-skip-permissions`: the flag is variadic, so any following argv entry that is not
+itself a flag is swallowed as a second config — which is exactly what the positional below would be.
+Only flags may follow it. Either form may get
 one more token, the **positional prompt** Claude submits as that session's next turn: on a resume the
 boot restore selected a nudge for, that nudge's wording
 ([../sessions/restore-nudge.md](../sessions/restore-nudge.md)); on a fresh launch, the create's own

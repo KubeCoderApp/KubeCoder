@@ -52,9 +52,10 @@ until `kc env describe` carries it.
 ## What it does not catch
 
 **Values.** Each rendered leaf is compared against its own sample, so an environment whose
-capabilities carry different values passes — only the field *set* is pinned. Today's two reshapes
-(`github.level` landing as a bare `github`, `samba.enabled` as a bare `samba`) move a value without
-transforming it; one that transformed it would red here first and grow the fixture a field.
+capabilities carry different values passes — only the field *set* is pinned. Today's three reshapes
+(`github.level` landing as a bare `github`, `samba.enabled` as a bare `samba`, `fleetAdmin.enabled`
+as a bare `fleetAdmin`) move a value without transforming it; one that transformed it would red here
+first and grow the fixture a field.
 
 Vacuity is guarded on both sides. The model half asserts both leaf sets non-empty and no duplicate
 `wirePath`, so the equality cannot be satisfied by an empty or self-shadowing set. The worker half fatals on a fixture that is

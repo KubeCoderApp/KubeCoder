@@ -110,7 +110,7 @@ the root [`docs/`](../../docs/index.md).
   shared no-op guard that keeps both inert outside a worker-launched session, the
   resume→survival→fresh dance, and the optimistic create path (D157).
 - [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded preamble template,
-  its six rendered sections, the eager-cost policy and the `## Tooling` carve-out (D054/D187).
+  its seven rendered sections, the eager-cost policy and the `## Tooling` carve-out (D054/D187).
 - [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md) — the locked, atomic,
   merge-preserving `~/.claude.json` writes that interoperate with Claude Code's directory lock (D138).
 

@@ -46,6 +46,9 @@ reaches neither node disk nor a third-party image's mount namespace.
   Service, image-builder, Samba and init containers receive none, and `cexec` forwards none either —
   its env mirror drops the whole `KUBECODER_` prefix
   ([cexec-env-mirror.md](../../worker/docs/cexec-env-mirror.md)).
+- **The `fleetAdmin` pair** — the adapter endpoint and its bearer — reaches the **dev container
+  only**, even though every tool sidecar carries the `KUBECODER_` block above: Claude runs nowhere
+  else ([fleet-admin.md](fleet-admin.md)).
 - **The manifest `secrets` and `GH_TOKEN`** reach the dev container only. A **catalog service
   sidecar** holds a different set: whatever its own catalog entry declares under `secrets:` (D196,
   [catalogs.md](../../controller/docs/config/catalogs.md)), projected by `secretKeyRef` from the same
@@ -111,7 +114,9 @@ Under the single-operator model these are documented rather than fixed:
 
 1. **`/proc/<pid>/environ`.** A compromised **root** service sidecar can read the dev container's
    process environment through the shared PID namespace and recover its secret env vars — `GH_TOKEN`,
-   the control token, the manifest `secrets`. It runs in both directions: a service sidecar's own
+   the control token, the manifest `secrets`, and in a `fleetAdmin` environment the MCP adapter's
+   shared bearer, whose reach is the whole fleet rather than this environment
+   ([fleet-admin.md](fleet-admin.md)). It runs in both directions: a service sidecar's own
    declared catalog secrets are env vars too, so any compromised co-pod container reaches them the
    same way, and the withholding in the table above buys blast-radius reduction rather than
    confinement. The same holds for a `cexec`'d command's own process

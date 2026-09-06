@@ -23,7 +23,7 @@ Seven mounts, in the order the composer emits them, plus two conditional ones be
 | `/work` | `work` hostPath | the source tree |
 | `/var/lib/kubecoder-worker` | `state` hostPath | worker-private durable state (D099) |
 | `/run/kubecoder` (writable) | per-pod `emptyDir` | the worker writes `env-name` here (D113) |
-| `/etc/claude-code` | per-pod `emptyDir` | the rendered Claude preamble and the worker's managed Claude settings (D137) |
+| `/etc/claude-code` | per-pod `emptyDir` | the rendered Claude preamble, the worker's managed Claude settings, and in a `fleetAdmin` env its MCP adapter registration (D137) |
 
 `/opt/kubecoder` itself is not a mount — it is an ordinary directory of the dev image holding those
 two ImageVolumes as siblings.

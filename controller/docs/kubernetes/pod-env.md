@@ -27,6 +27,11 @@ is a literal there. It emits, in order:
 - `KUBECODER_CONTROL_TOKEN` and `KUBECODER_ENV_TOKEN` as `secretKeyRef`s to the per-env Secret;
 - `KUBECODER_ENVIRONMENT_NAME`, **omitted entirely** when the env has no display name — never an
   empty string, because the worker keys the runtime name file on the variable's absence;
+- `KUBECODER_MCP_URL` (a plain value, keeping the controller Deployment's own name for the same
+  fact) and `KUBECODER_MCP_TOKEN` (a `secretKeyRef` to the MCP adapter's own Secret, referenced by
+  name — not a catalog key), **both or neither**: emitted only where the `fleetAdmin` capability
+  resolves, so the registration the worker writes can never name a variable the pod lacks
+  ([fleet-admin.md](../../../docs/platform/fleet-admin.md));
 - `GH_TOKEN` by GitHub level, as a `secretKeyRef` into the ESO catalog Secret
   ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)).
 

@@ -6,8 +6,9 @@ doc — read the entry for the area you are changing.
 ## The adapter
 
 - [adapter-shape.md](adapter-shape.md) — what it is and what it must never become: a second client
-  of controller surface ① (D151), the no-logic/no-state/no-worker rules, the polling-only promise,
-  and the four-constructor startup graph.
+  of controller surface ① (D151), who its callers are — including a `fleetAdmin` environment's own
+  Claude — the no-logic/no-state/no-worker rules, the polling-only promise, and the four-constructor
+  startup graph.
 - [controller-client.md](controller-client.md) — the one place HTTP-to-controller logic lives: wire
   models passed through verbatim, the three paths that produce a `ControllerError`, the SSE
   response consumer, and why it is a copy of the bot's rather than a shared one.

@@ -31,7 +31,7 @@ it is compared, belongs to the scope that enforces it.
 | named client → controller (①) | that client's **own** opaque credential — chart-provisioned for the bot and the MCP adapter, minted by the controller for anything else — resolved to a named client principal, unrestricted ([controller auth.md](../../controller/docs/architecture/auth.md)) |
 | in-pod client → controller (①) | the per-env **self-action token** ([topology.md](topology.md)) |
 | controller → worker daemon (③) | the **per-env control token**, read back from the env Secret per call ([worker auth.md](../../worker/docs/api/auth.md)) |
-| MCP client → mcp-server (`/mcp`) | a static inbound bearer, or a JWT from an optional authorization server with the subject allow-listed — one gate decides, never two ([authorization.md](../../mcp-server/docs/authorization.md)) |
+| MCP client → mcp-server (`/mcp`) | a static inbound bearer, or a JWT from an optional authorization server with the subject allow-listed — one gate decides, never two ([authorization.md](../../mcp-server/docs/authorization.md)). A `fleetAdmin` env pod's Claude is one such client, holding the static bearer ([fleet-admin.md](../platform/fleet-admin.md)) |
 | operator → bot | no token — a Telegram user-id allowlist (D040) |
 | in-pod caller → worker loopback listeners | none; the `127.0.0.1` bind is the boundary ([pod-internal-trust.md](../platform/pod-internal-trust.md)) |
 | operator → env pod's sshd | the operator's **own SSH key**, listed deployment-wide in `controllerConfig.sshd.authorizedKeys`; the host authenticates back with a controller-signed host certificate ([ssh-transport.md](../platform/ssh-transport.md)) |

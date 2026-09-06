@@ -22,7 +22,8 @@ Three ship as chart Deployments:
 - **bot** — a BotFather-style Telegram menu; a pure adapter that reconciles from the
   controller.
 - **mcp-server** — the north-facing MCP adapter; the bot's twin, exposing env,
-  project and Claude-session tools to an autonomous MCP client.
+  project and Claude-session tools to an autonomous MCP client — including the
+  agent inside an environment granted the `fleetAdmin` capability.
 
 Two ship inside the environment pod:
 

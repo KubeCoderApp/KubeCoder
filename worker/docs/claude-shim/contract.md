@@ -30,10 +30,15 @@ asserted by tests living inside the reader packages instead.
 `--print` decides the mode: the headless list carries it, the launch line does not. The accepted
 vocabulary is the two tables the worker emits and nothing else.
 
-- **Interactive** — `--dangerously-skip-permissions`, `--resume <id>`, and at most one positional.
-- **Headless** — those two plus `--print`, `--verbose`, `--input-format`, `--output-format`,
-  `--agent`, `--model`, `--effort`, `--disable-slash-commands`, `--strict-mcp-config`, `--settings`
-  and `--mcp-config`; no positional at all.
+- **Interactive** — `--dangerously-skip-permissions`, `--resume <id>`, `--mcp-config <value>`, and
+  at most one positional.
+- **Headless** — those three plus `--print`, `--verbose`, `--input-format`, `--output-format`,
+  `--agent`, `--model`, `--effort`, `--disable-slash-commands`, `--strict-mcp-config` and
+  `--settings`; no positional at all.
+
+`--mcp-config` is on both tables because both launchers emit it: a `fleetAdmin` environment's tmux
+launch line carries the adapter registration exactly as its headless turns do
+([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)).
 
 Anything else exits **2** with the reason on stderr: an unknown flag, a value flag with nothing
 following it, a flag from the other mode's table, a positional in headless mode, or a second

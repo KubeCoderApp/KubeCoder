@@ -6,7 +6,7 @@
     "`wirePath` is the dotted camelCase path inside the `capabilities` object. The set of them equals the pydantic model's leaf set exactly; a leaf added, renamed or removed there reds until this file states the new leaf's disposition.",
     "`sample` is a wire-valid value for every leaf, omitted ones included, so the whole array assembles into one complete capabilities document.",
     "`disposition` is `rendered` (the leaf reaches `kc env describe`) or `omitted` (deliberately dropped, `reason` saying why). An omission recorded here is not closed by recording it — rendering one is a decision that updates this file.",
-    "`describe.json` is the dotted path under the `capabilities` object of `kc env describe --output=json`. The projection reshapes: `github.level` lands as a bare string at `github`, `samba.enabled` as a bare bool at `samba`.",
+    "`describe.json` is the dotted path under the `capabilities` object of `kc env describe --output=json`. The projection reshapes: `github.level` lands as a bare string at `github`, `samba.enabled` as a bare bool at `samba`, `fleetAdmin.enabled` as a bare bool at `fleetAdmin`.",
     "`describe.textLabel` is the label of the line in the human `capabilities:` block that carries the leaf (several leaves share one line); `describe.textFragment` is the substring `sample` must produce on it, which is not the sample itself where the render words it (a bool becomes enabled/disabled)."
   ],
   "leaves": [

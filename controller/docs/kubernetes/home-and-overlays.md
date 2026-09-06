@@ -128,7 +128,9 @@ literal mode, is [mounts.md](mounts.md).
 The per-env Claude preamble is rendered by the worker to `/etc/claude-code/CLAUDE.md`, Claude Code's
 system-level memory path, backed by a per-pod ephemeral `emptyDir` mounted on the **dev container
 only** — Claude runs nowhere else, so no service or tool sidecar gets it. The same directory is
-Claude Code's managed-settings scope, and the worker's hook registrations render into it beside the
+Claude Code's managed-settings scope, and the worker's hook registrations — plus, in a `fleetAdmin`
+environment, the north adapter's MCP registration
+([fleet-admin.md](../../../docs/platform/fleet-admin.md)) — render into it beside the
 preamble ([claude-launch.md](../../../worker/docs/setup/claude-launch.md)); everything below holds
 for both files. The path is outside `$HOME`
 and therefore not routed through the overlay machinery above; it is a standalone `emptyDir` plus a

@@ -47,15 +47,19 @@ and nothing here re-spells it. What composition resolves rather than copies:
   ([claude-md-template.md](../../../worker/docs/setup/claude-md-template.md)).
 
 `cwd`, `github.level`, `packages`, `setup` and `controlPort` pass through from the manifest and the
-composition constants.
+composition constants. `fleetAdmin` does not: like `imageBuilder` it is a **present-flag**, true
+exactly where composition put the adapter's endpoint and bearer on the dev container, so the worker
+registers the adapter where the credential to reach it exists and never off the manifest key alone
+([fleet-admin.md](../../../docs/platform/fleet-admin.md)).
 
 ## The instruction projection (D147)
 
 Free-text guidance reaches the agent through `kc env describe`, the in-pod rundown of what this
 environment can do — **not** through the pod's CLAUDE.md, whose template carries no instruction slot
 ([env-describe.md](../../../worker/docs/env-describe.md)). Nothing authored in a catalog or a
-manifest reaches the preamble; the one capability taught there instead is the image builder, which
-has no catalog entry to carry an `instructions` field at all
+manifest reaches the preamble; the two capabilities taught there instead are the image builder,
+which has no catalog entry to carry an `instructions` field at all, and fleet reach, whose tools
+arrive silently through `--mcp-config` and whose caution has to be unprompted
 ([claude-md-template.md](../../../worker/docs/setup/claude-md-template.md)). It is fed from two
 fields:
 

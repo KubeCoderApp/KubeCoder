@@ -96,6 +96,7 @@ repos:
 
 capabilities:
   github: rw                # none | rw — `rw` projects a GitHub token into the environment
+  fleetAdmin: true          # let this environment's agent drive the whole KubeCoder fleet. Default false
   <grant-name>: true        # a kubeconfig grant your deployment declares; absent = its default
 
 # Catalog services that run alongside your code, as sidecars in the same pod.
@@ -278,9 +279,33 @@ wants and none of them writes.
 - Default: `none` (but the *auto-written* default manifest uses the deployment's configured level).
 - **Takes effect on the next restart.**
 
+#### `capabilities.fleetAdmin`
+
+`true` | `false`, default `false`. It lets the agent in this environment drive **the whole KubeCoder
+fleet** rather than only the environment it is running in: KubeCoder's own MCP tools are registered
+in every Claude session the environment launches, and through them the agent can list, create,
+start, stop and delete *other* environments, run their projects' build/test/lint commands, and hold
+sessions inside them.
+
+Turn it on for an environment whose job is operating KubeCoder itself, and leave it off everywhere
+else. It is not a sandbox: another environment is someone else's workspace, and the agent is told so
+in its guidance file, but nothing stops it acting there.
+
+Two things have to be true, exactly as for [`imageBuilder`](#imagebuilder): this key, **and** your
+deployment being set up to hand environments its MCP adapter. If it is not, the key still parses and
+the environment starts without fleet reach, carrying a **warning** that says this deployment cannot
+provide it. Your file is right in that case and nothing you change in it turns fleet reach on: take
+that one to whoever runs KubeCoder.
+
+- **Takes effect on the next restart** — it changes what the pod carries.
+- What the environment holds is the deployment's own MCP credential, shared with every other
+  `fleetAdmin` environment. There is no per-environment identity behind it, so nothing distinguishes
+  one granted environment's actions from another's.
+
 #### The kubeconfig grants
 
-Beside `github`, `capabilities` takes one key per **kubeconfig grant your deployment declares** —
+Beside `github` and `fleetAdmin`, `capabilities` takes one key per **kubeconfig grant your
+deployment declares** —
 `<grant-name>: true` or `<grant-name>: false`. The names are not KubeCoder's and this manual cannot
 list them: each is declared by a [`kubeconfigs`](controller-yaml.md#kubeconfigs) entry in the
 deployment's controller config, next to the file that grant unlocks. Read that config, or ask
@@ -825,8 +850,8 @@ The file is rejected in two places. Start here:
   another `env` name. A platform-owned name is **refused**, not quietly dropped — see [names you
   cannot use](#names-you-cannot-use).
 - `shmSize`, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
-- A [`capabilities`](#capabilities) key other than `github` is a **kubeconfig grant**, and its value
-  must be a boolean. A quoted `"true"` or a number there fails the file. *Which* names are
+- A [`capabilities`](#capabilities) key other than `github` and `fleetAdmin` is a **kubeconfig
+  grant**, and its value must be a boolean. A quoted `"true"` or a number there fails the file. *Which* names are
   admissible is your deployment's, so that part is checked later — see below.
 - `sslOffload: true` is only valid on a `type: http` port.
 - `activationWrapper`, when present, must be a non-empty argv whose first element is not blank.
@@ -895,9 +920,10 @@ gives every environment](../behavior/recovery-mode.md#what-a-recovery-environmen
 deployment's default profile. **Nothing you wrote applies** — no extra repositories, no services, no
 tool sidecars, no ports, no image builder, none of your `env`, `secrets`, `packages`, `setup` or
 `homeOverlays` — and the card reflects that, listing no services and no ports. It never
-grants **more** than you asked for either: a recovery environment's GitHub level is `none` whatever
-your file said and whatever the deployment defaults to, so [`kc env describe`](cli/kc-env-describe.md)
-never reports a token the environment is not holding. Nothing under such an environment's own `/work`
+grants **more** than you asked for either: a recovery environment's GitHub level is `none` and its
+fleet reach is off, whatever your file said and whatever the deployment defaults to, so
+[`kc env describe`](cli/kc-env-describe.md) never reports a credential the environment is not
+holding. Nothing under such an environment's own `/work`
 is offered for clean-up: with none of your `repos:` in effect, what is checked out there is what the
 environment is working in, not a leftover copy.
 

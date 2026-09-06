@@ -56,8 +56,19 @@ spawn rather than baked into the first turn's argv. `disableSlashCommands` and `
 carry `claude`'s two same-named flags, each emitting a bare flag when true and nothing when false;
 each `mcpConfig` entry emits its **own** `--mcp-config <value>` pair, in order and with duplicates
 kept, and those pairs come **last** in the argv so `claude`'s variadic parsing of that flag has no
-following entry to swallow. An empty `mcpConfig` emits no pair at all. A value is a filesystem path
-or inline JSON, and nothing below `claude` itself validates it. What `strictMcpConfig` costs the
+following entry to swallow. A value is a filesystem path or inline JSON, and nothing below `claude`
+itself validates it.
+
+In a `fleetAdmin` environment the engine **prepends** the worker's own adapter registration to that
+list on every turn, so a session created with no `mcpConfig` at all still spawns one pair and a
+headless session reaches the fleet exactly as an interactive one does
+([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)). It is computed per
+turn from `env.json`'s flag rather than held on the session, so it cannot go stale against the pod.
+An empty `mcpConfig` therefore emits no pair only where the environment holds no fleet reach.
+
+`strictMcpConfig` suppresses the prepended registration — a caller that asked for a closed set gets
+one, which mirrors what strict already does to the worker's loopback server, and makes that flag the
+only way a granted environment's session gives up the fleet tools. What `strictMcpConfig` costs the
 session's MCP reach is in [../api/mcp-server.md](../api/mcp-server.md).
 
 ### A headless session refuses inbound peer messages (D241)

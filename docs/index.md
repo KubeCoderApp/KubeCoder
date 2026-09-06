@@ -14,8 +14,9 @@ working in.
 - [architecture/topology.md](architecture/topology.md) — the seven components, the call graph, and the
   six directional rules: the worker daemon originates nothing (D002), nothing is pushed north and
   the client decides what a human is told (D225), a withheld environment is never rendered as gone
-  (D248), an in-pod client calls surface ① for its own env (D101), the daemon's on-disk state is
-  private (D099), the north adapters reach everything through ① alone.
+  (D248), an in-pod client calls surface ① for its own env (D101) — and may hold a second, fleet-wide
+  credential that is not surface ① at all (D258) — the daemon's on-disk state is private (D099), the
+  north adapters reach everything through ① alone.
 - [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the two wire surfaces (① and ③)
   split by direction × trust, the bearer on every hop, the shared REST conventions, and the in-pod
   channels that are additions to the worker surface rather than new ones.
@@ -132,6 +133,10 @@ Code and product conventions:
   the chart block plus the manifest `imageBuilder` key that both have to be set, the warning an env
   carries when it asked and the deployment cannot provide, why the builder mounts nothing of the
   environment, the streamed build context that follows from it, and the one-build-at-a-time queue.
+- [platform/fleet-admin.md](platform/fleet-admin.md) — the `fleetAdmin` capability (D258): the
+  controller-Deployment variables plus the manifest key that both have to be set, why the deployment
+  half is an env var rather than a `controllerConfig` key, the per-pod `--mcp-config` registration
+  both launchers pass, and why the bearer rather than the route is what an ungranted env lacks.
 - [platform/cluster-quirks.md](platform/cluster-quirks.md) — prd-cluster facts that constrain pod
   and manifest authoring: ImageVolume `subPath` is silently ignored, a mount nests inside an
   ImageVolume only where the mountpoint already exists, and `registry:5000` holds only the operator's

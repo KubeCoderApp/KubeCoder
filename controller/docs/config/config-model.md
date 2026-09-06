@@ -97,14 +97,16 @@ it. Two things follow:
   ([env-configmap.md](../kubernetes/env-configmap.md)): absence is the wire signal, and the worker's
   `409 capability-unavailable` is the right answer to an env config carrying no such block.
 - **The env `capabilities` object is live state and deployment switches, not a profile listing** —
-  `codeTunnel.enabled` / `autoStart` / `state` / `url`, `github.level`, `samba` (D170) and `sshd`.
+  `codeTunnel.enabled` / `autoStart` / `state` / `url`, `github.level`, `fleetAdmin.enabled`,
+  `samba` (D170) and `sshd`.
   `ProfileItem` on `GET /profiles` carries no capability array, and no
   entry here is a value-free boolean: `codeTunnel.enabled` and `sshd.enabled` mirror their
   deployment switches on samba's terms, and neither is the whole block — the worker-derived `state`
   and the projected `url` ride beside them.
 
 Two unrelated things share the word and are untouched: the **manifest's** own `capabilities` (the
-github level plus the deployment's kubeconfig grants, D085) and the **worker's** capability routes.
+github level and the `fleetAdmin` switch, plus the deployment's kubeconfig grants, D085) and the
+**worker's** capability routes.
 
 ## The Samba block (D139)
 
@@ -228,15 +230,16 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   at most 63 characters — `DNS1123_LABEL`, the one shared shape `podcomposer` also checks its own
   derived names against, unbounded in itself so each caller pairs it with its own ≤63
   ([mounts.md](../kubernetes/mounts.md)) — no two entries may repeat a `file` or a `catalogKey`, and
-  a `grant.name` may not be one of the fields `ManifestCapabilities` declares (`github` today; the
-  reserved set is derived from the model rather than written out). Every offence in the list
+  a `grant.name` may not be one of the fields `ManifestCapabilities` declares (`github` and
+  `fleetAdmin`; the reserved set is derived from the model's own aliases rather than written out, so
+  a built-in added there tomorrow is reserved here with no edit). Every offence in the list
   accumulates into one message. The rules are what composition and the manifest need of the list:
   an entry becomes a pod volume named after its catalog key **verbatim** and a subPath mount at
   `~/.kube/<file>`, so a repeat or a key that is no legal volume name composes a pod the API server
   refuses on every environment, and a separator in `file` mounts outside `~/.kube`; and a manifest
-  writing `capabilities.github` sets that declared field rather than a free-form grant, so an entry
-  granted under a reserved name could never be overridden and would sit on its deployment `default`
-  forever — refused at load, where the deployment's own declaration is at fault
+  writing `capabilities.github` or `capabilities.fleetAdmin` sets that declared field rather than a
+  free-form grant, so an entry granted under a reserved name could never be overridden and would sit
+  on its deployment `default` forever — refused at load, where the deployment's own declaration is at fault
   ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
 - **`github.cloneHost` is a bare host name** (D135) — a scheme, a path separator or whitespace
   refuses startup. Every reader concatenates it into `https://<host>/`, so a value carrying any of

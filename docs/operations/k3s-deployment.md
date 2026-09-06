@@ -89,7 +89,7 @@ default.
 | Telegram bot token | `KUBECODER_BOT_TOKEN` (bot) |
 | Client token, bot | `KUBECODER_CLIENT_TOKEN_BOT` (controller) + `KUBECODER_CLIENT_TOKEN` (bot) |
 | Client token, mcp | `KUBECODER_CLIENT_TOKEN_MCP` (controller) + `KUBECODER_CLIENT_TOKEN` (mcp) |
-| MCP bearer token | `KUBECODER_MCP_AUTH_TOKEN` (mcp) |
+| MCP bearer token | `KUBECODER_MCP_AUTH_TOKEN` (mcp); the same Secret is referenced by name for `fleetAdmin` environments (step 9) |
 | GitHub PAT | `KUBECODER_GITHUB_TOKEN` (controller) |
 | step-ca provisioner password | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` — only with `sshd.stepCa`, which also needs the CA root as a mounted file (step 9) |
 | The **catalog** Secret | named by `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog` |
@@ -211,6 +211,15 @@ Each is a `controllerConfig` block; absent means the feature is absent.
 - **`kaniko`** — the image-builder sidecar; a repo opts in too, with `imageBuilder: true`
   ([image-builder.md](../platform/image-builder.md)).
 - **`headlampLogsUrl`** — a deep link to a log viewer; unset ⇒ no log link is rendered.
+
+The `fleetAdmin` capability is the one optional feature that is **not** a `controllerConfig` block:
+its deployment half is two environment variables on the controller Deployment,
+`KUBECODER_MCP_URL` (the adapter's in-cluster endpoint, `http://kubecoder-mcp:8080/mcp` under this
+chart) and `KUBECODER_MCP_AUTH_SECRET` (the name of the Secret holding the adapter's bearer under
+key `token` — the same Secret the adapter itself reads). Set both and an environment may opt in with
+`capabilities.fleetAdmin: true`; leave either unset or blank and every environment composes as
+before, an environment that asked carrying a warning
+([fleet-admin.md](../platform/fleet-admin.md)).
 
 ## 10. First environment
 

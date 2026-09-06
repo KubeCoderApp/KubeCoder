@@ -86,6 +86,7 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | an env in [recovery mode](../lifecycle/recovery-mode.md), carrying the refusal that put it there as its `detail` | `error` | any status |
 | a present-but-invalid on-disk manifest, which projects the env degraded — no services, no ports, no `ref` | `warning` | `running` only |
 | a manifest asking for an image builder (`imageBuilder: true`) on a deployment that carries no image-builder configuration ([image-builder.md](../../../docs/platform/image-builder.md)) | `warning` | any status |
+| a manifest asking for fleet reach (`capabilities.fleetAdmin: true`) on a deployment that was handed no MCP adapter endpoint or bearer reference ([fleet-admin.md](../../../docs/platform/fleet-admin.md)) | `warning` | any status |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
 | an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
 | the [SSH transport](../../../docs/platform/ssh-transport.md) degraded — one of four, below | `warning` | a worker-status entry, plus a grace for two of them |
@@ -121,6 +122,13 @@ The output stays where it already is: the bot card's setup section and the pod l
 varies with the failed set is what keeps it safe under the whole-`Environment` change gate (D166,
 [../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)) — it moves only when a step's outcome does, so it
 adds no re-render of its own.
+
+**The fleet-reach gap entry is the image-builder one's twin**, in every respect that matters here:
+same two-half shape, same `warning` severity, same absent status gate, same prose naming the
+deployment rather than the env's own file. It is the positive form's complement by construction —
+`build()` splits the env's ask out once and feeds both the snapshot's `capabilities.fleetAdmin.enabled`
+and this entry from it, so the leaf and the warning can never both be true and never both be false
+while the env is asking.
 
 **The image-builder-gap entry takes no status gate either**, and for the plainest reason yet:
 neither half it reads is pod state. The manifest is a file in the env's checkout, which a stop leaves

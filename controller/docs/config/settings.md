@@ -20,12 +20,25 @@ config file is parsed, since it supplies that file's path. Every name takes the 
 | `KUBECODER_CATALOG_SECRET` | Name of the ESO-materialised secret catalog. Default `kubecoder-secret-catalog` ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). |
 | `KUBECODER_STEP_CA_PROVISIONER_PASSWORD` | The step-ca provisioner password `step` reads when the controller signs an env's SSH host key ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
 | `KUBECODER_STEP_CA_ROOT` | Path to the root certificate `step` is handed as `--root` when it signs an env's SSH host key — a file the deployment mounts into the controller pod, never one the image carries. A configured `sshd.stepCa` requires it, naming a readable file (below) ([ssh-host-identity.md](../state/ssh-host-identity.md)). |
+| `KUBECODER_MCP_URL` | The in-cluster endpoint of KubeCoder's own north MCP adapter — the deployment half of the `fleetAdmin` capability (below) ([fleet-admin.md](../../../docs/platform/fleet-admin.md)). |
+| `KUBECODER_MCP_AUTH_SECRET` | The **name** of the Secret holding that adapter's static bearer, under key `token`. The controller never reads the Secret; it references it (below). |
 | `KUBECODER_DEPLOYMENT_ID` | This controller deployment's identity (below). |
 
 The config path, the namespace and the catalog Secret name carry
 literal defaults; every other name resolves to `None` when unset, and the surface
 that needs it answers for itself — a client registry with nothing in it over an empty minted store
 denies every client bearer rather than opening surface ① ([auth.md](../architecture/auth.md)).
+
+**The two adapter names resolve to one value, not two.** `_resolve_fleet_adapter` folds them into
+`Settings.fleet_adapter: FleetAdapter | None` at load, so every site downstream — the composer that
+projects the pair onto a granted env's dev container, and the projection that warns an env which
+asked when there is nothing to hand it — reads one answer rather than re-deriving the pair. Either
+variable absent **or blank** is `None`: a chart rendering one from an empty value names no endpoint
+and no Secret, and a `secretKeyRef` composed against `""` would fail the pod at apply, so an emptied
+variable reads exactly like an unset one. `None` is a legitimate deployment rather than a startup
+failure — a stage whose chart predates the values composes every environment as it always did — and
+the load logs which state it is in, so the gap is visible before an environment asks for the
+capability and gets the warning instead.
 
 One `KUBECODER_*` name the controller reads is deliberately **not** in this table.
 `KUBECODER_K8S_VERIFY_SSL` never reaches `Settings`: it is read straight from the process

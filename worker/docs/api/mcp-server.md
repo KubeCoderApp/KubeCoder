@@ -28,6 +28,13 @@ others. So a headless session created with `strictMcpConfig`
 this server runs with **none** of these tools at all. Nothing in the worker compensates: it
 serves the listener either way, and only the spawned `claude` decides whether to connect.
 
+In a `fleetAdmin` environment the same flag costs a second server. The north adapter's registration
+reaches a session through `--mcp-config` rather than through `~/.claude.json`, so strict does not
+ignore it — the engine drops it deliberately instead, on the same reasoning
+([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)). The two servers are
+otherwise independent: a granted session carries both, under distinct keys
+(`kubecoder-worker` here, `kubecoder-fleet` there).
+
 A malformed or unhandled tool definition is a **startup** failure: the handler is built before any
 listener binds, so the process exits rather than serving a broken toolset.
 

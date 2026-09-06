@@ -109,7 +109,9 @@ applicationServices:
     summary: >-
       The north MCP adapter's Streamable-HTTP MCP surface (path /mcp, port 8080)
       exposing environment, project and Claude-session tools to an autonomous MCP
-      client. Cluster-internal by default; where the chart's service.mcpPublic is
+      client — including the Claude in an env pod granted the fleetAdmin
+      capability, which holds the adapter's static bearer (D258).
+      Cluster-internal by default; where the chart's service.mcpPublic is
       set — as prd sets it — a second Service publishes the same pod on the
       internet, behind the adapter's own north gate.
     introduced: 2026-07-11

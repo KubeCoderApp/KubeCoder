@@ -955,7 +955,7 @@ kubeconfigs:
 | `catalogKey` | **required** — the key of the **secret catalog** holding the file's contents. A DNS-1123 label: lowercase alphanumerics and `-`, starting and ending alphanumeric, at most 63 characters |
 | `description` | **required** — what this file grants, in your own words |
 | `grant` | optional — the capability a repository opts in or out of. Absent = every environment gets the file |
-| `grant.name` | **required** in a `grant` — the `capabilities.<name>` key a repository writes. Anything but `github`, which is a repository's own capability |
+| `grant.name` | **required** in a `grant` — the `capabilities.<name>` key a repository writes. Anything but `github` and `fleetAdmin`, which are repository capabilities of KubeCoder's own |
 | `grant.default` | what an environment that says nothing gets. Default `false` |
 
 **Who gets a file.** An entry with no `grant` is projected into every environment and nothing a
@@ -986,9 +986,10 @@ is currently granted the file — see [what this file defines](#what-this-file-d
 **What start-up checks about this block.** Three shape rules: a `file` must be a bare file name, so
 that it lands in `~/.kube` and nowhere else; a `catalogKey` must be a DNS-1123 label, because it
 becomes the name of the pod volume the file is mounted from; and a `grant.name` may not be
-`github` — a repository parses that as its own
-[`capabilities.github`](config-yaml.md#capabilitiesgithub), so an entry behind it could never be
-granted or refused by one and would sit on its `default` forever. And two uniqueness rules: no two
+`github` or `fleetAdmin` — a repository parses either as the KubeCoder capability of that name
+([`capabilities.github`](config-yaml.md#capabilitiesgithub),
+[`capabilities.fleetAdmin`](config-yaml.md#capabilitiesfleetadmin)), so an entry behind one could
+never be granted or refused by a repository and would sit on its `default` forever. And two uniqueness rules: no two
 entries may declare the same `file`, and no two may declare the same `catalogKey`. Every offending
 entry is listed at once.
 

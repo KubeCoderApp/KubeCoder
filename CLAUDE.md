@@ -111,7 +111,11 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
   the rule allows northward is a **principal**, not a binary: an in-pod client calling surface ①
   scoped to its own env (D101) — the `kc` CLI (`env restart`, `env stop`, `env rename`,
   `env describe`, `catalog`, `status`) and the VS Code extension — bearing the per-env self-action
-  token, `kc catalog` alone bearing none (D182).
+  token, `kc catalog` alone bearing none (D182). A pod granted the **`fleetAdmin`** capability
+  holds a *second* northward credential beside that one — the MCP adapter's shared static bearer,
+  fleet-wide and not surface ① at all (D258,
+  [`docs/platform/fleet-admin.md`](docs/platform/fleet-admin.md)); the self-action token and its
+  whitelist are untouched by it.
 
 ## srvk8s4 is taint-dedicated — pods must opt in
 
