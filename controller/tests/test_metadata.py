@@ -469,6 +469,7 @@ def test_the_session_list_round_trips_camel_case_on_disk(tmp_path: Path) -> None
             "mode": "interactive",
             "cwd": "DA",
             "lastActivityAt": "2026-08-31T12:00:00Z",
+            "sessionId": None,
         }
     ]
     assert store.read("e-1").sessions[0].title == "Reviewing the chart"

@@ -249,6 +249,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                 mode=SessionMode.interactive,
                 cwd="proj",
                 last_activity_at=_DT,  # type: ignore[arg-type]
+                session_id="sess-abc123",
             ),
         ],
     ),
@@ -347,7 +348,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         ],
     ),
     # The required `mode` discriminator (slice 075) and the required `title` (slice 126) are set
-    # on every SessionView projection.
+    # on every SessionView projection, and the headless-only `sessionId` (slice 215) carries a
+    # non-zero value here regardless of `mode` — the full set proves tag fidelity, not kind
+    # semantics (the same reason StatusSnapshot's full fixture sets the interactive `attached`).
     "SessionView": SessionView(
         name="claude",
         title="Investigating the failing round-trip test",
@@ -355,6 +358,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         mode=SessionMode.interactive,
         cwd="proj",
         last_activity_at=_DT,  # type: ignore[arg-type]
+        session_id="sess-abc123",
     ),
     "SessionListResponse": SessionListResponse(
         sessions=[
@@ -365,6 +369,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                 mode=SessionMode.interactive,
                 cwd="proj",
                 last_activity_at=_DT,  # type: ignore[arg-type]
+                session_id="sess-abc123",
             ),
         ],
     ),
@@ -549,6 +554,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         status=SessionRegistryStatus.was_running,
     ),
     "RuntimeState": RuntimeState(),
+    # Required-only (the headless-only `session_id` absent ⇒ omitted).
     "SessionView": SessionView(
         name="claude",
         title="Investigating the failing round-trip test",

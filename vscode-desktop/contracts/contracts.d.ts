@@ -420,6 +420,12 @@ export type SessionState = "running" | "stopped";
  *
  * ``title`` is the worker-derived display label (slice 126). It is required and never empty,
  * so a consumer renders it verbatim; the worker owns what it resolves to.
+ *
+ * ``session_id`` mirrors ``StatusSnapshot.session_id`` exactly, so the conversation is readable
+ * from the list path as well as the status path (slice 215): headless-only, and the conversation
+ * the session is bound to — the ``resume`` id when one was given, else empty until the first turn
+ * mints one. It rides **beside** the handle and never replaces it: ``name`` stays the id every
+ * caller passes back.
  */
 export interface SessionView {
   name: string;
@@ -428,6 +434,7 @@ export interface SessionView {
   mode: SessionMode;
   cwd: string;
   lastActivityAt: string;
+  sessionId?: string | null;
 }
 
 /**

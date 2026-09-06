@@ -2150,6 +2150,7 @@ def test_worker_status_carries_the_whole_session_set() -> None:
             "mode": "headless",
             "cwd": "proj",
             "lastActivityAt": "2026-06-19T12:34:56Z",
+            "sessionId": None,
         }
     ]
     assert WorkerStatus.model_validate(wire) == status
@@ -2477,6 +2478,40 @@ def test_session_view_title_is_required() -> None:
                 "lastActivityAt": "2026-06-19T12:34:56Z",
             }
         )
+
+
+def test_session_view_session_id_round_trips_camel_case() -> None:
+    # slice 215: the conversation id rides the list path under `sessionId`, beside the `name`
+    # handle rather than instead of it, and survives the parse.
+    view = _sample_session_view()
+    view.session_id = "sess-abc123"
+    wire = view.model_dump(by_alias=True)
+    assert wire["name"] == "claude"
+    assert wire["sessionId"] == "sess-abc123"
+    assert SessionView.model_validate(wire) == view
+
+
+def test_session_view_session_id_is_optional_and_defaults_absent() -> None:
+    # slice 215: the field cannot be required — a session with no conversation bound yet (and
+    # every interactive one) omits it. A payload without the key parses, and `exclude_none`
+    # drops it so the ③ shape is key-absent (D083).
+    view = _sample_session_view()
+    assert view.session_id is None
+    assert view.model_dump(by_alias=True)["sessionId"] is None
+    assert "sessionId" not in view.model_dump(by_alias=True, exclude_none=True)
+    assert (
+        SessionView.model_validate(
+            {
+                "name": "claude",
+                "title": "Investigating the failing round-trip test",
+                "state": "running",
+                "mode": "interactive",
+                "cwd": "proj",
+                "lastActivityAt": "2026-06-19T12:34:56Z",
+            }
+        ).session_id
+        is None
+    )
 
 
 def test_session_view_rejects_the_retired_summary_key() -> None:
@@ -2924,6 +2959,7 @@ def test_environment_sessions_round_trips_camel_case() -> None:
                 "mode": "interactive",
                 "cwd": "proj",
                 "lastActivityAt": "2026-06-19T12:34:56Z",
+                "sessionId": None,
             }
         ],
     }
@@ -3169,6 +3205,19 @@ def test_go_projection_carries_the_session_title_on_both_models() -> None:
         body = generated[start : generated.index("\n}\n", start)]
         assert 'Title string `json:"title"`' in body
         assert "Summary" not in body
+
+
+def test_go_projection_carries_the_conversation_id_on_both_session_models() -> None:
+    # slice 215: `sessionId` projects as an optional (pointer + omitempty) Go field on BOTH
+    # session-carrying models, which is what makes an unset id key-absent on surface ③ rather
+    # than a present-null. Same placement argument as the assertion above: only a text read of
+    # the COMMITTED projection reds on a skipped regen.
+    repo_root = Path(__file__).resolve().parents[3]
+    generated = (repo_root / "worker/internal/contracts/contracts_gen.go").read_text()
+    for model in ("SessionView", "StatusSnapshot"):
+        start = generated.index(f"type {model} struct {{")
+        body = generated[start : generated.index("\n}\n", start)]
+        assert 'SessionId *string `json:"sessionId,omitempty"`' in body
 
 
 # --- rename request (slice 052) --------------------------------------------------------
