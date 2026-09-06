@@ -12,6 +12,12 @@ A field added, renamed, retyped, or removed lands in the same commit as:
 
 1. **The matching markdown contract** — `../../../docs/api/*.md`. The code and the contract
    are one unit of change; [module-map.md](module-map.md) says which file mirrors which module.
+   When a slice splits the ripple across phases — the model moves in one, the behaviour it
+   describes lands in another — the contract edit rides the phase that **implements the
+   behaviour**, not the one that moves the model. The `docs/api` text states what a caller gets,
+   which is only true once the consumer is written; the repo rule and its verification criterion
+   are
+   [change-discipline.md](../../../docs/conventions/change-discipline.md#where-the-licence-stops).
 2. **The re-export lists** — the module, `__init__.py`, and `__all__`. Add to all three, delete from
    all three.
 3. **The three Python importers** — `controller/`, `bot/`, `mcp-server/`, including each one's test

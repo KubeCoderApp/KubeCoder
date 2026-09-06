@@ -20,8 +20,9 @@ func (s *shim) interactive() int {
 	}
 	defer s.removeStatus()
 
-	// The launch line's positional prompt is the resume nudge; a fresh launch has none and the
-	// session opens on the capture's own first turn.
+	// The launch line's positional prompt has two sources: the resume nudge on a resume, and the
+	// create's own first instruction on a fresh launch. Without one the session opens on the
+	// capture's own first turn.
 	start, turn, err := s.interactiveRecords(s.inv.prompt, time.Now())
 	if err != nil {
 		return s.fail(err)

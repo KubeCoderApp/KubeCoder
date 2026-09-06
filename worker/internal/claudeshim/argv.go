@@ -16,7 +16,8 @@ const (
 )
 
 // invocation is one parsed argv: the mode, the session id `--resume` carries (empty for a fresh
-// session) and the interactive launch line's optional positional prompt (the resume nudge).
+// session) and the interactive launch line's optional positional prompt — the resume nudge on a
+// resume, a fresh create's first instruction otherwise.
 type invocation struct {
 	mode      mode
 	sessionID string
