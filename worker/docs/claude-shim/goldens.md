@@ -114,5 +114,7 @@ Taken as captured, not corrected:
   them is notified there too;
 - `task_progress` arrives while a sub-agent works, so a turn with sub-agents in flight is never
   silent;
-- the CLI delivers queued completions one follow-up turn at a time, a `system`/`init` per delivery,
-  and a turn's own `result` can be followed by four more.
+- the CLI delivers queued completions one follow-up turn at a time, and a turn's own `result` can be
+  followed by four more — but `system`/`init` does not mark those boundaries: in
+  `headless_subagents.jsonl` one lands mid-turn at event 62, and results 84 and 85 are adjacent with
+  none between.

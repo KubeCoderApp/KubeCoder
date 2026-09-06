@@ -16,11 +16,12 @@ type taskEvent struct {
 	kind string
 }
 
-// captureShape is a capture's task bookkeeping and the positions of its `result` events.
+// captureShape is a capture's task bookkeeping and the positions of its `result` and `init` events.
 type captureShape struct {
 	started  []taskEvent
 	notified []taskEvent
 	progress []taskEvent
+	inits    []taskEvent
 	results  []int
 }
 
@@ -44,6 +45,8 @@ func readCaptureShape(t *testing.T, name string) captureShape {
 				shape.notified = append(shape.notified, event)
 			case "task_progress":
 				shape.progress = append(shape.progress, event)
+			case "init":
+				shape.inits = append(shape.inits, event)
 			}
 		}
 	}
@@ -126,6 +129,16 @@ func TestCapturedTaskStreamsHoldTheirOrdering(t *testing.T) {
 			if !delivered[id] {
 				t.Errorf("sub-agent %s was never notified inside the turn", id)
 			}
+		}
+
+		// `system`/`init` does not mark the delivery boundaries, so a rule that resets its pending
+		// set there reads this stream as terminal at the turn's own result and reaps the four
+		// deliveries that follow. Both halves of that are properties of these bytes.
+		if len(after(before(shape.inits, shape.results[1]), first)) != 0 {
+			t.Error("a system/init separates the turn's own result from the first delivery: init reads as a delivery boundary")
+		}
+		if len(after(before(shape.inits, first), shape.inits[0].at)) == 0 {
+			t.Error("no system/init inside the turn: a reset on init would not fire before the turn's own result")
 		}
 	})
 }
