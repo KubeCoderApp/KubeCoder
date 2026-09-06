@@ -185,6 +185,15 @@ cannot be rolled is [upgrade-roll-failures.md](../../controller/docs/lifecycle/u
 | `/work/DockerImages` | the root-level `DockerImages` job |
 | `/work/HelmCharts` | `IaC/HelmCharts` |
 
-The `AaC/*` jobs are architecture-model validation, never builds — tracking `AaC/DockerImages` to
-confirm an image landed watches the wrong job. When Jenkins visibility is unavailable, ask the
+**A `DockerImages` build reaches past its own row.** It triggers `IaC/HelmCharts` twice, by two
+independent paths — directly, as the upstream project, and through
+`AaC/DockerImages` → `AaC/Architecture` → `IaC/HelmCharts` — and each of those runs walks *every*
+release this Jenkins instance manages, `kubecoder@dev` and `kubecoder@prd` among some twenty
+others, one stage per release. The stages are no-ops unless a chart's committed source or a
+deployed `:latest` digest actually changed, so the usual outcome is two sweeps of empty stage
+bodies; what to weigh before pushing DockerImages unattended is that reach, not the images alone.
+
+The `AaC/*` jobs are architecture-model validation, never builds of their own — but
+`AaC/DockerImages` heads that second trigger path. Tracking it to confirm an image landed still
+watches the wrong job. When Jenkins visibility is unavailable, ask the
 registry instead: `curl -s http://registry:5000/v2/<image>/tags/list`.
