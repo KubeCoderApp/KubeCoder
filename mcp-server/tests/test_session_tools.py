@@ -284,6 +284,26 @@ def test_start_headless_returns_name_not_empty_session_id() -> None:
     assert result.structuredContent == {"session_id": "claude-3"}  # not the empty ① session_id
 
 
+def test_start_headless_returns_name_not_the_resumed_conversation_id() -> None:
+    # The empty-id case above stopped being the only one in slice 215: a resumed create's snapshot
+    # carries a real conversation id, so M1 needs pinning where the two values are both non-empty.
+    handler = _route(
+        [],
+        {
+            ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                200, json=snapshot_json(name="claude-3", sessionId="conv-42")
+            )
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "start_headless_session", {"env": ENV, "resume": "conv-42"})
+
+    assert result.isError is False
+    assert result.structuredContent == {"session_id": "claude-3"}
+    assert "conv-42" not in json.dumps(result.structuredContent)
+
+
 def test_incoming_session_id_hits_the_name_path() -> None:  # session_id → ① {name} path param
     seen: list = []
     handler = _route(
