@@ -1240,8 +1240,10 @@ this route also lists.
   ],
   "toolchains": [
     { "name": "esp-idf",                                   // config `toolchains:` map key (D115)
-      "description": "ESP-IDF firmware toolchain.",        // same three fields as a service
-      "ports": [ { "port": 8080, "type": "tcp" } ] }
+      "description": "ESP-IDF firmware toolchain.",        // a service's three fields, plus two
+      "ports": [ { "port": 8080, "type": "tcp" } ],
+      "memoryLimit": "2Gi",                                // the sidecar's resources.limits.memory; always present
+      "homeOverlays": [ ".espressif" ] }                   // env-wide persistent home paths it provides (D115)
   ],
   "secrets": [ "github-rw", "openai-api-key" ],            // LIVE ESO catalog Secret keys — names only (D031)
   "profiles": [ "claude-dev" ]                             // profile names, config order
@@ -1250,15 +1252,17 @@ this route also lists.
 
 **Unauthenticated** — one of the eight open routes this surface declares (Authentication above
 holds the set); it carries **no** auth dependency, so it answers `200` with no bearer and with an
-invalid one. The in-pod
-`kc catalog` reads it token-less to author `config.yaml`. Nothing in the payload is a credential — names, one-line descriptions, and
-ports only ([D182](../../../KubeCoderSpecs/decisions.md#d182)); the controller Service is published LAN-only
-(`isPublic: false`).
+invalid one. The in-pod `kc catalog` reads it token-less to author `config.yaml`. Nothing in the
+payload is a credential — names, one-line descriptions, ports, and a toolchain's memory ceiling and
+home paths ([D182](../../../KubeCoderSpecs/decisions.md#d182)); the controller Service is published
+LAN-only (`isPublic: false`).
 
 - **Services / toolchains / profiles** are a **pure read of the mounted controller config**
-  ([D058](../../../KubeCoderSpecs/decisions.md#d058)), emitted in config-file order. Per service/toolchain: `name`,
-  `description`, `ports` — **nothing else** (no image, container env / dev credentials, persistence
-  subfolder, or memory limit). `description` is the one-line catalog blurb
+  ([D058](../../../KubeCoderSpecs/decisions.md#d058)), emitted in config-file order. Per service:
+  `name`, `description`, `ports`; a toolchain carries those plus `memoryLimit` and `homeOverlays` —
+  the ceiling its sidecar runs under and the home paths it already provides, so a repo author can
+  tell from the catalog what selecting it supplies. **Nothing else** (no image, container env / dev
+  credentials, or persistence subfolder). `description` is the one-line catalog blurb
   ([D183](../../../KubeCoderSpecs/decisions.md#d183)), **distinct** from the `instructions` blurb `kc env describe`
   surfaces ([D147](../../../KubeCoderSpecs/decisions.md#d147)).
 - **Secrets are names only, read live** — the sorted **keys** of the ESO-materialised catalog

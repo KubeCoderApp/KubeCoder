@@ -543,6 +543,8 @@ def _sample_catalog_view() -> CatalogView:
                     CatalogPortView(port=9000, type=PortType.http),
                     CatalogPortView(port=53, type=PortType.tcp_udp),
                 ],
+                memory_limit="2Gi",
+                home_overlays=[".minio"],
             ),
         ],
         secrets=["openai-api-key", "github-rw"],
@@ -679,9 +681,35 @@ def test_catalog_toolchain_view_round_trips_from_camel_case() -> None:
         name="minio",
         description="Object storage",
         ports=[CatalogPortView(port=9000, type=PortType.http)],
+        memory_limit="2Gi",
+        home_overlays=[".espressif", ".cargo"],
     )
     wire = toolchain.model_dump(by_alias=True)
+    assert wire["memoryLimit"] == "2Gi"
+    assert wire["homeOverlays"] == [".espressif", ".cargo"]
     assert CatalogToolchainView.model_validate(wire) == toolchain
+
+
+def test_catalog_toolchain_view_requires_a_memory_limit_and_defaults_its_overlays() -> None:
+    # The ceiling is never absent — a toolchain container without one refuses controller startup,
+    # so the view models it as required rather than optional. An overlay-less toolchain still
+    # serialises `homeOverlays` as a present `[]`, so a consumer renders the field unconditionally.
+    with pytest.raises(ValidationError):
+        CatalogToolchainView.model_validate({"name": "go", "description": "The Go toolchain."})
+    bare = CatalogToolchainView(name="go", description="The Go toolchain.", memory_limit="1Gi")
+    assert bare.model_dump(by_alias=True)["homeOverlays"] == []
+
+
+def test_catalog_service_view_carries_neither_toolchain_fact() -> None:
+    # Both facts are the toolchain's — a service declares no home overlays at all, and its own
+    # ceiling stays off the open route (D182). The view rejects either rather than accepting it.
+    service = CatalogServiceView(name="postgres", description="Postgres database")
+    assert set(service.model_dump(by_alias=True)) == {"name", "description", "ports"}
+    for extra in ({"memoryLimit": "1Gi"}, {"homeOverlays": [".cache"]}):
+        with pytest.raises(ValidationError):
+            CatalogServiceView.model_validate(
+                {"name": "postgres", "description": "Postgres database", **extra}
+            )
 
 
 def test_catalog_port_view_round_trips_the_full_port_type_domain() -> None:

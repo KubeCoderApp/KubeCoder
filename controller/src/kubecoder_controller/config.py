@@ -956,6 +956,14 @@ def profile_memory_limit(profile: ProfileConfig) -> str:
     return limit
 
 
+def toolchain_memory_limit(toolchain: ToolchainConfig) -> str:
+    """The toolchain sidecar's memory limit, published on `GET /catalog`. Presence is
+    guaranteed by the startup assertion, so this never returns None for a loaded config."""
+    limit = container_memory_limit(toolchain.container)
+    assert limit is not None  # enforced by assert_memory_limits at load
+    return limit
+
+
 def assert_memory_limits(config: ControllerConfig) -> None:
     """Startup guards: every profile/service/toolchain container YAML must set
     ``resources.limits.memory``, AND no toolchain container may declare ``command`` or ``args``

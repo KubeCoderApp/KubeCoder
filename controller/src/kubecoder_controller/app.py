@@ -85,7 +85,7 @@ from .client_credentials import (
     validate_client_name,
 )
 from .client_enrollment import EnrollmentCapacityReached
-from .config import profile_memory_limit
+from .config import profile_memory_limit, toolchain_memory_limit
 from .context import ControllerContext
 from .errors import (
     ProblemException,
@@ -922,6 +922,8 @@ def create_app(context: ControllerContext) -> FastAPI:
                     name=name,
                     description=toolchain.description,
                     ports=[CatalogPortView(port=p.port, type=p.type) for p in toolchain.ports],
+                    memory_limit=toolchain_memory_limit(toolchain),
+                    home_overlays=list(toolchain.home_overlays),
                 )
                 for name, toolchain in context.config.toolchains.items()
             ],

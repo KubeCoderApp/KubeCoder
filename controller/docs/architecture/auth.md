@@ -131,7 +131,10 @@ does is guarded.
 **Why `/catalog` is open.** An env principal *cannot* authenticate on it — the route has no
 `{env_id}` path param, so the guard resolves no route env and would `403` every env principal — and
 both fixes (env-scoping the URL, or a global-read allowlist) cost more than the route is worth. The
-payload carries names, one-line descriptions and ports: **no credential**. The secret *names* it
+payload carries names, one-line descriptions, ports, and — on a toolchain — the memory ceiling its
+sidecar runs under and the home paths it provides: **no credential**. What the route excludes is
+credentials and internal layout (images, container env, the persistence subfolder), which is why a
+ceiling and a list of home paths join it without reopening the question. The secret *names* it
 lists are the catalog Secret's keys (keys-only, D031), already LAN-visible under the same names.
 Being open, it also accepts one keys-only cluster read per anonymous request, and degrades a catalog
 it cannot use — unreadable, or read fine but missing a key the deployment declares for itself

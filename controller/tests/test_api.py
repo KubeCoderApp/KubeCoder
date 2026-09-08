@@ -286,12 +286,13 @@ def test_catalog_is_open_even_with_invalid_token(
     assert resp.status_code == 200
 
 
-def test_catalog_payload_is_names_descriptions_ports_in_config_order(
+def test_catalog_payload_is_the_curated_config_read_in_config_order(
     settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Services/toolchains carry name/description/ports and NOTHING else, in config-file order; a
-    # populated description flows config → endpoint (the controller half of CT-17); profiles are
-    # names in config order; the top-level shape is exactly the four composite lists.
+    # A service carries name/description/ports and NOTHING else; a toolchain carries those plus its
+    # memory ceiling and home overlays. Config-file order throughout; a populated description flows
+    # config → endpoint (the controller half of CT-17); profiles are names in config order; the
+    # top-level shape is exactly the four composite lists.
     client, _ = _catalog_client(_catalog_config(), settings, metadata_store)
     body = client.get("/catalog").json()
 
@@ -306,11 +307,37 @@ def test_catalog_payload_is_names_descriptions_ports_in_config_order(
 
     assert [t["name"] for t in body["toolchains"]] == ["esp-idf"]
     toolchain = body["toolchains"][0]
-    assert set(toolchain) == {"name", "description", "ports"}
+    assert set(toolchain) == {"name", "description", "ports", "memoryLimit", "homeOverlays"}
     assert toolchain["description"] == "ESP-IDF firmware toolchain."
     assert toolchain["ports"] == [{"port": 8080, "type": "tcp"}]
 
     assert body["profiles"] == ["claude-dev"]  # names in config order
+
+
+def test_catalog_toolchain_carries_its_memory_ceiling_and_home_overlays(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R3: the two facts a session otherwise reads out of the sidecar's cgroup and
+    # /proc/self/mountinfo. The ceiling is the TOOLCHAIN container's own limit (2Gi), never the dev
+    # profile's (8Gi); a toolchain declaring no overlays still serves a present `[]`.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["description"] = "ESP-IDF firmware toolchain."
+    config_dict["toolchains"]["go"] = {
+        "container": {
+            "image": "registry:5000/go:latest",
+            "resources": {"limits": {"memory": "4Gi"}},
+        },
+        "description": "The Go toolchain.",
+    }
+    client, _ = _catalog_client(
+        ControllerConfig.model_validate(config_dict), settings, metadata_store
+    )
+
+    esp, go = client.get("/catalog").json()["toolchains"]
+    assert esp["memoryLimit"] == "2Gi"
+    assert esp["homeOverlays"] == [".espressif"]
+    assert go["memoryLimit"] == "4Gi"
+    assert go["homeOverlays"] == []
 
 
 def test_catalog_never_shows_a_service_its_declared_secrets(

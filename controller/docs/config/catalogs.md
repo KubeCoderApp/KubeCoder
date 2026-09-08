@@ -79,6 +79,13 @@ an inline `ManifestTool`, which is a repo-private one-off.
 per [home-and-overlays.md](../kubernetes/home-and-overlays.md). `ports` reuse `ServicePort`,
 resolved the same way, for the rare toolchain that listens.
 
+`GET /catalog` publishes `homeOverlays` and the container's `resources.limits.memory` on a toolchain
+entry, beside the three fields a service carries: both are what a repo author weighs before writing
+a `{use:}` selector — what the entry already supplies, so the repo need not declare the path itself,
+and the ceiling the sidecar will run under. Neither is a credential or an internal layout, so D182's
+exclusion list is unmoved (`CatalogServiceView` stays `name`/`description`/`ports`: both facts are
+the toolchain's).
+
 Its `container` is a raw k8s spec like a service's, with one carve-out: **a toolchain may not declare
 `command` or `args`.** The composer authors every tool sidecar's command itself — the exec daemon
 that both makes the container reachable and holds it open

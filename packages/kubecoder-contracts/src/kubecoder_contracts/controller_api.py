@@ -245,9 +245,19 @@ class CatalogServiceView(CamelModel):
 
 
 class CatalogToolchainView(CamelModel):
+    """A service's three fields plus the two a toolchain alone carries: the ceiling its sidecar
+    runs under and the home paths it already supplies, so a repo author can tell from the catalog
+    what selecting the entry brings. `GET /catalog` is unauthenticated and D182's exclusion list
+    governs credentials and internal layout — neither of these two is either.
+    """
+
     name: str
     description: str
     ports: list[CatalogPortView] = Field(default_factory=list)
+    # ``resources.limits.memory`` of the toolchain's sidecar. Never empty: a toolchain container
+    # without one refuses controller startup (``config.assert_memory_limits``).
+    memory_limit: str
+    home_overlays: list[str] = Field(default_factory=list)
 
 
 class CatalogView(CamelModel):
