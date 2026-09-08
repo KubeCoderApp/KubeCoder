@@ -274,3 +274,30 @@ func TestExtractResult(t *testing.T) {
 		t.Error("non-result should report ok=false")
 	}
 }
+
+// TS-216-02 (V10): the accumulator joins the texts it is given in order, keeps the last error flag,
+// and lets a textless result contribute nothing — a result event carries no text when the turn was
+// interrupted or the CLI reported only a duration.
+func TestTurnResultAccumulates(t *testing.T) {
+	var r turnResult
+	if !r.empty() {
+		t.Error("a fresh turnResult should be empty")
+	}
+	for _, line := range []string{
+		`{"type":"result","result":"first","is_error":true}`,
+		`{"type":"assistant"}`,
+		`{"type":"result","duration_ms":10}`,
+		`{"type":"result","result":"second"}`,
+	} {
+		r.observe(obj(t, line))
+	}
+	if got := r.text(); got != "first\n\nsecond" {
+		t.Errorf("text = %q, want the two texts joined with no empty part between them", got)
+	}
+	if r.isError {
+		t.Error("isError should be the last result's false, not the first's true")
+	}
+	if r.empty() {
+		t.Error("a turnResult holding text should not be empty")
+	}
+}

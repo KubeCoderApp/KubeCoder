@@ -1,5 +1,7 @@
 package headless
 
+import "strings"
+
 // This file ports claude_session.py's TurnTracker and _extract_result — the terminal-vs-yield
 // boundary detector and the session-id / result capture. One prompt over a stdin-open stream-json
 // session emits MULTIPLE `result` events: the CLI re-invokes the model once per completed background
@@ -110,11 +112,43 @@ func extractSessionID(obj map[string]any) string {
 }
 
 // extractResult returns (resultText, isError, true) when obj is a `result` event, else ("", false,
-// false). The engine keeps the LAST result values it sees, so a terminal result overwrites the
-// background-yield ones.
+// false). A turn emits one per background-yield boundary plus the model's own; turnResult decides
+// what the turn record keeps of them.
 func extractResult(obj map[string]any) (string, bool, bool) {
 	if getStr(obj, "type") == "result" {
 		return getStr(obj, "result"), getBool(obj, "is_error"), true
 	}
 	return "", false, false
 }
+
+// resultSeparator joins the texts of a turn's `result` events into its one reply.
+const resultSeparator = "\n\n"
+
+// turnResult accumulates a turn's `result` events into the reply its turn record carries: every
+// text, in stream order, separated by a blank line. A turn that backgrounds work spans several
+// results, and each one's text is the model's answer to a driver — a close-out written by an earlier
+// one is lost if the last overwrites it. The error flag is the last result's alone: it reports how
+// the turn ended.
+type turnResult struct {
+	texts   []string
+	isError bool
+}
+
+// observe records obj when it is a `result` event, ignoring every other event. An empty text
+// contributes nothing, so the join never opens or closes on a separator.
+func (r *turnResult) observe(obj map[string]any) {
+	text, isError, isResult := extractResult(obj)
+	if !isResult {
+		return
+	}
+	if text != "" {
+		r.texts = append(r.texts, text)
+	}
+	r.isError = isError
+}
+
+// empty reports that no result carried text.
+func (r *turnResult) empty() bool { return len(r.texts) == 0 }
+
+// text is the turn's reply: every result's text, in order.
+func (r *turnResult) text() string { return strings.Join(r.texts, resultSeparator) }

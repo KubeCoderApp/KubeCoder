@@ -2,6 +2,7 @@ package headless
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,8 +48,8 @@ func driveCapture(t *testing.T, e *Engine, sp *fakeSpawner, name string, lines [
 }
 
 // TS-215-09 (V01): a completion queued while the model was mid-turn is delivered in a follow-up turn
-// of its own. The engine reports THAT turn's answer, so the completion reached the model instead of
-// dying with the reaped process.
+// of its own. The turn's reply carries THAT turn's answer, so the completion reached the model
+// instead of dying with the reaped process — behind the model's own answer, which the reply keeps.
 func TestTurnOutlivesAMidTurnCompletion(t *testing.T) {
 	e, sp := newTestEngine(t)
 	snap, err := e.Create(contracts.HeadlessCreateRequest{})
@@ -60,8 +61,9 @@ func TestTurnOutlivesAMidTurnCompletion(t *testing.T) {
 	if result.Result == nil {
 		t.Fatal("the turn resolved with no result text")
 	}
-	if got := *result.Result; got != "The background `sleep 3` command has completed successfully." {
-		t.Errorf("result = %q, want the delivery turn's answer, not the model's own", got)
+	want := "all five ran\n\nThe background `sleep 3` command has completed successfully."
+	if got := *result.Result; got != want {
+		t.Errorf("result = %q, want the model's own answer then the delivery turn's: %q", got, want)
 	}
 	if result.IsError != nil {
 		t.Errorf("isError = %v, want unset", result.IsError)
@@ -82,8 +84,15 @@ func TestTurnOutlivesFourDispatchedSubagents(t *testing.T) {
 	if result.Result == nil {
 		t.Fatal("the turn resolved with no result text")
 	}
-	if got := *result.Result; got != "Agent 4 completed: delta ✓\n\nAll four agents finished successfully." {
-		t.Errorf("result = %q, want the last sub-agent's delivery, not \"four dispatched\"", got)
+	want := strings.Join([]string{
+		"four dispatched",
+		"Agent 1 completed: alpha ✓\n\nAgents 2, 3, and 4 (bravo, charlie, delta) are still running in the background.",
+		"Agent 2 completed: bravo ✓\n\nAgents 3 and 4 (charlie, delta) still running.",
+		"Agent 3 completed: charlie ✓\n\nAgent 4 (delta) still running.",
+		"Agent 4 completed: delta ✓\n\nAll four agents finished successfully.",
+	}, "\n\n")
+	if got := *result.Result; got != want {
+		t.Errorf("result = %q, want every delivery in order, ending on the fourth sub-agent's", got)
 	}
 }
 
@@ -121,8 +130,9 @@ func TestTurnOutlivesFourSubagentsLeftRunning(t *testing.T) {
 	if result.Result == nil {
 		t.Fatal("the turn resolved with no result text")
 	}
-	if got := *result.Result; got != "agent 4 delivered" {
-		t.Errorf("result = %q, want the fourth delivery: the turn was resolved with completions still queued", got)
+	want := "four dispatched\n\nagent 1 delivered\n\nagent 2 delivered\n\nagent 3 delivered\n\nagent 4 delivered"
+	if got := *result.Result; got != want {
+		t.Errorf("result = %q, want through the fourth delivery: the turn was resolved with completions still queued", got)
 	}
 	p.waitKilled(t)
 }

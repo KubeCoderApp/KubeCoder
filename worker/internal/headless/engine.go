@@ -308,8 +308,7 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 
 	processor := newStreamProcessor(e.now)
 	tracker := newTurnTracker()
-	var resultText string
-	var isError bool
+	var result turnResult
 	terminal := false
 
 	lines := proc.Lines()
@@ -335,9 +334,7 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 			if sid := extractSessionID(obj); sid != "" {
 				e.setSessionID(s, sid)
 			}
-			if rt, ie, isResult := extractResult(obj); isResult {
-				resultText, isError = rt, ie
-			}
+			result.observe(obj)
 			if tracker.observe(obj) {
 				terminal = true
 			}
@@ -361,12 +358,12 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		// interrupt). stdout is already drained (Lines() closed); reap and resolve as an error unless
 		// it was an interrupt (finishTurn overrides isError for an interrupt).
 		proc.Kill()
-		if resultText == "" {
-			resultText = "session ended before a terminal result"
+		if result.empty() {
+			result.texts = []string{"session ended before a terminal result"}
 		}
-		isError = true
+		result.isError = true
 	}
-	e.finishTurn(s, resultText, isError)
+	e.finishTurn(s, result.text(), result.isError)
 }
 
 // finishTurn resolves a turn under the lock: increment the monotonic turn, buffer the result event

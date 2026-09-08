@@ -1,6 +1,7 @@
 package headless
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,10 +57,19 @@ func TestCondenseToolError(t *testing.T) {
 	}
 }
 
+// TS-216-03 (V11): a successful result records its text under the same truncation the failed one
+// uses, so the log does not disagree with the reply the turn carries.
 func TestCondenseResultDoneAndFailed(t *testing.T) {
 	p := newStreamProcessor(constClock(time.Unix(1000, 0)))
-	if got := p.processLine(`{"type":"result","duration_ms":2500}`); got[0] != "[0s] [result] Done (2.5s)" {
+	if got := p.processLine(`{"type":"result","duration_ms":2500,"result":"close-out: two found"}`); got[0] != "[0s] [result] Done (2.5s): close-out: two found" {
 		t.Fatalf("result done = %v", got)
+	}
+	long := strings.Repeat("x", 100)
+	if got := p.processLine(`{"type":"result","duration_ms":2500,"result":"` + long + `"}`); got[0] != "[0s] [result] Done (2.5s): "+strings.Repeat("x", 79)+"\u2026" {
+		t.Fatalf("long result done = %v", got)
+	}
+	if got := p.processLine(`{"type":"result","duration_ms":2500}`); got[0] != "[0s] [result] Done (2.5s)" {
+		t.Fatalf("textless result done = %v", got)
 	}
 	if got := p.processLine(`{"type":"result","is_error":true,"duration_ms":800,"result":"nope"}`); got[0] != "[0s] [result] Failed (800ms): nope" {
 		t.Fatalf("result failed = %v", got)

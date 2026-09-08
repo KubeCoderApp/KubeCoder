@@ -299,7 +299,8 @@ class ResultEvent(CamelModel):
     ``event: result``.
 
     Ends an unbounded response stream. ``turn`` is the monotonic turn number (output-side
-    freshness); ``result`` is the final result text, ``is_error`` / ``interrupted`` the
+    freshness); ``result`` is the turn's whole text — every result the turn produced, in
+    order, blank-line separated — and ``is_error`` / ``interrupted`` are the
     terminal-condition flags. All three are optional and default to ``None`` (a Go-zero nil).
     """
 

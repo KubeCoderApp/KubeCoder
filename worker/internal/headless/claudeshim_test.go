@@ -36,6 +36,7 @@ func deriveVerdict(t *testing.T, stream []string) shimVerdict {
 	t.Helper()
 	processor := newStreamProcessor(constClock(time.Unix(1000, 0)))
 	tracker := newTurnTracker()
+	var result turnResult
 	verdict := shimVerdict{terminalAt: -1}
 	for i, line := range stream {
 		obj, ok := parseObj(line)
@@ -48,15 +49,14 @@ func deriveVerdict(t *testing.T, stream []string) shimVerdict {
 		if sid := extractSessionID(obj); sid != "" && verdict.sessionID == "" {
 			verdict.sessionID = sid
 		}
-		if text, isError, isResult := extractResult(obj); isResult {
-			verdict.result, verdict.isError = text, isError
-		}
+		result.observe(obj)
 		if tracker.observe(obj) && verdict.terminalAt < 0 {
 			verdict.terminalAt = len(verdict.shape)
 		}
 		verdict.shape = append(verdict.shape, eventShape(obj))
 		verdict.lines = append(verdict.lines, processor.processLine(line)...)
 	}
+	verdict.result, verdict.isError = result.text(), result.isError
 	return verdict
 }
 

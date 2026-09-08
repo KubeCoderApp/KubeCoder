@@ -406,7 +406,7 @@
     },
     "ResultEvent": {
       "additionalProperties": false,
-      "description": "The terminal turn-result SSE event (slice 075) \u2014 the ``data:`` payload for\n``event: result``.\n\nEnds an unbounded response stream. ``turn`` is the monotonic turn number (output-side\nfreshness); ``result`` is the final result text, ``is_error`` / ``interrupted`` the\nterminal-condition flags. All three are optional and default to ``None`` (a Go-zero nil).",
+      "description": "The terminal turn-result SSE event (slice 075) \u2014 the ``data:`` payload for\n``event: result``.\n\nEnds an unbounded response stream. ``turn`` is the monotonic turn number (output-side\nfreshness); ``result`` is the turn's whole text \u2014 every result the turn produced, in\norder, blank-line separated \u2014 and ``is_error`` / ``interrupted`` are the\nterminal-condition flags. All three are optional and default to ``None`` (a Go-zero nil).",
       "properties": {
         "interrupted": {
           "title": "Interrupted",

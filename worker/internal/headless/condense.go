@@ -163,11 +163,17 @@ func (p *streamProcessor) processLine(raw string) []string {
 		return nil
 
 	case typ == "result":
-		duration := formatDuration(getFloat(obj, "duration_ms"))
+		// Both outcomes carry the result's text under the same truncation, so the log does not
+		// disagree with the reply the turn carries.
+		outcome := "Done"
 		if getBool(obj, "is_error") {
-			return []string{fmt.Sprintf("%s [result] Failed (%s): %s", ts, duration, truncate(getStr(obj, "result"), 80))}
+			outcome = "Failed"
 		}
-		return []string{fmt.Sprintf("%s [result] Done (%s)", ts, duration)}
+		entry := fmt.Sprintf("%s [result] %s (%s)", ts, outcome, formatDuration(getFloat(obj, "duration_ms")))
+		if text := truncate(getStr(obj, "result"), 80); text != "" {
+			entry += ": " + text
+		}
+		return []string{entry}
 	}
 	return nil
 }
