@@ -278,6 +278,12 @@ wants and none of them writes.
 
 - Default: `none` (but the *auto-written* default manifest uses the deployment's configured level).
 - **Takes effect on the next restart.**
+- The token is the **deployment's**, one for every `rw` environment, and its scopes are set where it
+  was minted, not here. One scope is easy to miss: GitHub refuses a push that adds or changes a file
+  under `.github/workflows/` unless the token carries **`workflow`**, so a repository that runs
+  GitHub Actions needs the deployment's token minted with that scope — or its workflow edits are
+  the one thing an environment cannot push. The refusal is GitHub's, and it reads as a plain
+  permission error on the push.
 
 #### `capabilities.fleetAdmin`
 
