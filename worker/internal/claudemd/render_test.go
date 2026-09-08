@@ -284,6 +284,48 @@ func TestFleetAccessSection(t *testing.T) {
 	}
 }
 
+// TestFleetDriveGuidance covers the actionable half of the fleet section: what a granted agent must
+// do differently, which nothing else in the pod tells it at the moment a session starts. Each block
+// exists because the alternative is a wrong default — watching a pod through a sidecar's kubectl
+// instead of asking for a wait; sizing a wait for a hand-back that a sub-agent's call and a headless
+// session never get; treating an expired wait or a restarting pod as a failure. The full condition
+// list is the platform doc's (../../../docs/platform/fleet-admin.md); this is the eager half, and it
+// stays short because every granted session pays for it on every turn.
+func TestFleetDriveGuidance(t *testing.T) {
+	on := render(t, Context{EnvId: "e", Cwd: "c", GithubLevel: "rw", FleetAdmin: true})
+	for _, want := range []string{
+		// The waits: both levels, the budget, whose bring-up answers, and that expiry is normal.
+		"`wait_ms`, 15 minutes by default and clamped to 60",
+		"the worker has reported its setup sequence",
+		"the bring-up they scheduled",
+		"re-poll it, it is not a failure",
+		// The hand-back a driver here cannot count on, and the variable that buys it back.
+		"handed back at two minutes",
+		"`CLAUDE_AUTO_BACKGROUND_TASKS`",
+		"`env_vars`",
+		// The knobs a headless session is driven with, and the one call that carries setup output.
+		"`agent`, `model` and `reasoning_effort`",
+		"include_setup_output=true",
+		// The restart recipe, in the conditions the controller actually returns.
+		"`worker-unreachable` (502)",
+		"`conflict` (409)",
+		"`session-busy` 409",
+		"resume=<conversation id>",
+	} {
+		if !strings.Contains(on, want) {
+			t.Errorf("fleet drive guidance missing %q", want)
+		}
+	}
+	// The guidance is gated with the section it belongs to: an environment with no fleet reach is not
+	// told how to drive one.
+	off := render(t, baseCtx())
+	for _, banned := range []string{"`CLAUDE_AUTO_BACKGROUND_TASKS`", "include_setup_output"} {
+		if strings.Contains(off, banned) {
+			t.Errorf("fleet drive guidance rendered without the capability (%q)", banned)
+		}
+	}
+}
+
 // TestCommitAndNotificationNote asserts what survives slice 096's trim of the Trello section: the
 // commit strategy and the notification note, unconditionally. Both are UNPROMPTED behaviour — an
 // agent must commit correctly and notify at the right moment without being asked — and a skill only

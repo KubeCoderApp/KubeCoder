@@ -101,6 +101,40 @@ func TestFleetRegistrationWrittenForAGrantedEnvironment(t *testing.T) {
 	}
 }
 
+// The registration carries a per-server call timeout, which is what makes the adapter's own waits
+// reachable: Claude Code's streamable-HTTP client aborts a tool call's POST after
+// max(this, 60s) with no response headers, and the adapter holds the headers until the tool
+// returns — so without the key a fleet call waiting past ~60s failed client-side. It is
+// milliseconds, and it sits above the adapter's 60-minute wait clamp so the clamp is the rung a
+// caller ever hits.
+func TestFleetRegistrationCarriesTheCallTimeout(t *testing.T) {
+	t.Setenv(fleetmcp.URLEnvVar, testAdapterURL)
+	managedDir := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{
+		Home: t.TempDir(), ManagedClaudeMdDir: managedDir, FleetAdmin: true,
+	})
+	if err := RenderAndInstallClaude(cfg); err != nil {
+		t.Fatalf("RenderAndInstallClaude: %v", err)
+	}
+
+	path := filepath.Join(managedDir, fleetmcp.ConfigFile)
+	entry := readJSON(t, path)["mcpServers"].(map[string]any)[fleetmcp.ServerKey].(map[string]any)
+	timeout, ok := entry["timeout"].(float64)
+	if !ok {
+		t.Fatalf("timeout missing from the registration: %v", entry)
+	}
+	if timeout != float64(fleetmcp.CallTimeoutMs) {
+		t.Errorf("timeout = %v, want %d ms", timeout, fleetmcp.CallTimeoutMs)
+	}
+	// The adapter clamps a wait at 60 minutes (mcp-server waits.WAIT_MS_MAX). A registration at or
+	// below that would abort a legal maximum wait in flight instead of letting it answer.
+	const adapterWaitClampMs = 60 * 60 * 1000
+	if fleetmcp.CallTimeoutMs <= adapterWaitClampMs {
+		t.Errorf("CallTimeoutMs = %d ms, want more than the adapter's %d ms wait clamp",
+			fleetmcp.CallTimeoutMs, adapterWaitClampMs)
+	}
+}
+
 // An environment that was not granted the capability gets no registration at all — the managed dir
 // carries exactly what it carried before the capability existed.
 func TestNoFleetRegistrationWithoutTheCapability(t *testing.T) {

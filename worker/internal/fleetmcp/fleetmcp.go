@@ -32,6 +32,16 @@ const (
 // so a granted session carries both.
 const ServerKey = "kubecoder-fleet"
 
+// CallTimeoutMs is the per-server `timeout` the registration carries, in milliseconds — the client
+// reads this key as ms, ignores values under 1000, and aborts a tool call's POST after
+// max(timeout, 60s) when no response HEADERS have arrived. The north adapter answers in
+// `json_response` mode, holding the headers until the tool returns, so without this key every fleet
+// call waiting longer than ~60s died client-side (verified on Claude Code 2.1.261). 65 minutes: one
+// rung above the adapter's 60-minute wait clamp, so a caller hits the clamp's graceful
+// predicate-unmet answer and never this abort. It also floors out the client's separate 5-minute
+// idle timer.
+const CallTimeoutMs = 65 * 60 * 1000
+
 // ConfigFile is the registration's name inside the managed dir. That directory is a per-pod
 // emptyDir the worker is the only writer of, so the file is written whole on every start — no merge,
 // and nothing of it reaches the shared home.
@@ -50,13 +60,15 @@ func ConfigPath(cfg *config.Config) string {
 // Registration is the file's content: one Streamable HTTP server at the adapter's endpoint, its
 // bearer a ${VAR} reference Claude expands from the launched process's environment (verified on
 // Claude Code 2.1.261 — `${VAR}` expands in both `url` and `headers`). The token is therefore never
-// written to disk; the file names the variable, and the pod is where its value lives.
+// written to disk; the file names the variable, and the pod is where its value lives. The call
+// timeout is what makes a fleet tool's own wait usable (CallTimeoutMs).
 func Registration(url string) map[string]any {
 	return map[string]any{
 		"mcpServers": map[string]any{
 			ServerKey: map[string]any{
-				"type": "http",
-				"url":  url,
+				"type":    "http",
+				"url":     url,
+				"timeout": CallTimeoutMs,
 				"headers": map[string]any{
 					"Authorization": "Bearer ${" + TokenEnvVar + "}",
 				},
