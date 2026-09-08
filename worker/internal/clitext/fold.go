@@ -1,8 +1,8 @@
-// Package clitext shapes operator-authored free text for `kc`'s human output. Its one job is the
-// 80-column fold shared by the two commands that print text KubeCoder does not own — `kc env
-// describe`'s instruction blurbs and `kc catalog`'s entry descriptions. The width is a fixed policy,
-// not a measurement (D253): the fold consults no terminal and no environment, so a blurb reads the same
-// however wide the window is and whether or not the writer is a terminal at all.
+// Package clitext folds the bodies `kc`'s human output prints with no width bound of their own —
+// `kc env describe`'s instruction blurbs, `kc catalog`'s entry descriptions and overlay lists — at 80
+// columns as rendered (docs/cli-text-fold.md). The width is a fixed policy, not a measurement (D253):
+// the fold consults no terminal and no environment, so a blurb reads the same however wide the window
+// is and whether or not the writer is a terminal at all.
 package clitext
 
 import (

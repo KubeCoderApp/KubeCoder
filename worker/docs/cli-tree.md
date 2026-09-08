@@ -53,8 +53,9 @@ a validator on a parent carrying no `Run`/`RunE` is never consulted. So bare `kc
 success. Cobra's own `help` and `completion` are materialised on execute and appear in the root
 listing.
 
-The five `[--output=json]` rows above share one accepted value set and one rejection, and their human
-renders follow the tree's shared width and folding conventions — [cli-output.md](cli-output.md).
+The five `[--output=json]` rows above share one accepted value set and one rejection
+([cli-output-flag.md](cli-output-flag.md)), and their human renders follow the tree's shared column
+([cli-output.md](cli-output.md)) and folding ([cli-text-fold.md](cli-text-fold.md)) conventions.
 
 ## Which commands leave the pod
 
@@ -132,7 +133,7 @@ candidates of their own (`cmd/worker/completion.go`):
 | the name positional at `session attach`/`send`/`interrupt`/`status`/`end` | the sessions that verb can act on | the daemon's loopback session list ([api/localhost-subpath.md](api/localhost-subpath.md)) |
 | `kc cexec`'s first positional | this pod's tool sidecars | the activation map ([cexec-tool-activation.md](cexec-tool-activation.md)) |
 | `--project` at `setup`/`build`/`test`/`lint` | the manifest's component names | `.kubecoder/project.yaml` ([project.md](project.md)) |
-| `--output` at its five carriers | `human`, `json` | the constants the validator accepts ([cli-output.md](cli-output.md)) |
+| `--output` at its five carriers | `human`, `json` | the constants the validator accepts ([cli-output-flag.md](cli-output-flag.md)) |
 
 **Nothing off-pod is dialled, under any deadline.** A TAB press sits on the operator's keystroke path,
 so `internal/controllerclient` appears on no completion path, however cheap a given endpoint looks.

@@ -20,10 +20,15 @@ the root [`docs/`](../../docs/index.md).
   why none is silent, the per-command code map, and the words the six controller-talking verbs
   share: the three-arm summary, the media type that decides whether an answer is a problem document
   at all, and why a document-less `503` is unreachable rather than a refusal (D212).
-- [cli-output.md](cli-output.md) — the three tree-wide output conventions: `--output`'s five
-  carriers, its accepted set and its exit-2 rejection (D194); the rune-counted hand-rolled column
-  widths and what each verb does with its unmeasured free-text column; and the fixed 80-column fold
-  `internal/clitext` gives the two verbs that print text KubeCoder does not own (D253).
+- [cli-output-flag.md](cli-output-flag.md) — `--output`'s five carriers, the `human`/`json`/absent
+  accepted set, its exit-2 rejection, the completion candidates built from the same constants, and the
+  build-time gate a sixth carrier must pass (D194).
+- [cli-output.md](cli-output.md) — the hand-rolled aligned columns three verbs and `kc project`'s
+  status line compute on the spot: rune counts rather than display width, and what bounds each verb's
+  unmeasured free-text column.
+- [cli-text-fold.md](cli-text-fold.md) — the shared `internal/clitext` fold: 80 columns **as
+  rendered**, the caller's indent inside that budget, what folds and what prints whole, and the
+  unbreakable token that may still overrun (D253).
 - [config-input.md](config-input.md) — the declarative input: strict-on-unknown-keys `env.json`, the
   pod-env overlay, why required-ness is a per-command precondition, and the three path seams.
 - [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join rule, its five call
@@ -59,8 +64,11 @@ the root [`docs/`](../../docs/index.md).
   and skip-parity flag, their off-codegen delivery channel, the always-`bash` login shell, and the
   on-connect preflight (D117).
 - [project.md](project.md) — the pure-local `kc project` runner over `.kubecoder/project.yaml`: the
-  hand-written Go mirror, fail-fast terse output with its width-aligned, colour-marked status lines,
-  `--project` selection, and the config.yaml boundary.
+  hand-written Go mirror, fail-fast execution, `--project` selection, the exit-code map, and the
+  config.yaml boundary.
+- [project-output.md](project-output.md) — what a run prints: the terse init.d status line, its
+  terminal-width-aligned and fixed-gap layouts, the colour seam resolved once at construction, and
+  the discouraged `-v`.
 - [project-introspection.md](project-introspection.md) — `kc project list` / `info`: what each prints,
   the JSON shape, and how they diverge on an absent manifest.
 - [env-describe.md](env-describe.md) — `kc env describe`: the local D147 instruction feeds joined with
