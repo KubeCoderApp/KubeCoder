@@ -35,12 +35,13 @@ func newDeps(c controllerclient.CatalogClient) (Deps, *bytes.Buffer, *bytes.Buff
 
 func sampleView() controllerclient.CatalogView {
 	return controllerclient.CatalogView{
-		Services: []controllerclient.CatalogEntry{
+		Services: []controllerclient.CatalogService{
 			{Name: "postgres", Description: "Postgres 16 relational database.", Ports: []controllerclient.CatalogPort{{Port: 5432, Type: "tcp/udp"}}},
 			{Name: "minio", Description: "Object storage.", Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}}},
 		},
-		Toolchains: []controllerclient.CatalogEntry{
-			{Name: "esp-idf", Description: "ESP-IDF firmware toolchain.", Ports: []controllerclient.CatalogPort{}},
+		Toolchains: []controllerclient.CatalogToolchain{
+			{Name: "esp-idf", Description: "ESP-IDF firmware toolchain.", Ports: []controllerclient.CatalogPort{},
+				MemoryLimit: "4Gi", HomeOverlays: []string{".ccache", ".espressif"}},
 		},
 		Secrets:  []string{"github-rw", "openai-api-key"},
 		Profiles: []string{"claude-dev"},
@@ -61,6 +62,7 @@ func TestCatalogHumanRender(t *testing.T) {
 		"services:", "postgres", "Postgres 16 relational database.", "5432/tcp/udp",
 		"minio", "9000/http",
 		"toolchains:", "esp-idf", "ESP-IDF firmware toolchain.",
+		"memory limit: 4Gi", "home overlays: .ccache, .espressif",
 		"secrets:", "github-rw", "openai-api-key",
 		"profiles:", "claude-dev",
 	} {
@@ -73,7 +75,7 @@ func TestCatalogHumanRender(t *testing.T) {
 	}
 }
 
-// A toolchain with no ports renders no `ports:` row in its block (formatPorts returns "").
+// A toolchain with no ports renders no `ports:` row in its block (portRows returns none).
 func TestCatalogHumanRenderNoPorts(t *testing.T) {
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
 	d, out, _ := newDeps(fc)
@@ -89,7 +91,7 @@ func TestCatalogHumanRenderNoPorts(t *testing.T) {
 // An empty section renders `(none)` rather than a blank line.
 func TestCatalogHumanRenderEmptySections(t *testing.T) {
 	empty := controllerclient.CatalogView{
-		Services: []controllerclient.CatalogEntry{}, Toolchains: []controllerclient.CatalogEntry{},
+		Services: []controllerclient.CatalogService{}, Toolchains: []controllerclient.CatalogToolchain{},
 		Secrets: []string{}, Profiles: []string{},
 	}
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: empty}}
@@ -129,7 +131,7 @@ func TestCatalogJSONRender(t *testing.T) {
 // An empty catalog under --output=json emits `[]` for every section, never `null`.
 func TestCatalogJSONEmptyIsBrackets(t *testing.T) {
 	empty := controllerclient.CatalogView{
-		Services: []controllerclient.CatalogEntry{}, Toolchains: []controllerclient.CatalogEntry{},
+		Services: []controllerclient.CatalogService{}, Toolchains: []controllerclient.CatalogToolchain{},
 		Secrets: []string{}, Profiles: []string{},
 	}
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: empty}}
@@ -315,19 +317,85 @@ func TestCatalogEntryIsAStackedBlock(t *testing.T) {
 	}
 }
 
-// R1f, an accepted cost of the restack: a short entry takes two rows and is NOT special-cased back
-// onto one.
-func TestCatalogShortEntryIsStillTwoRows(t *testing.T) {
+// R3: a toolchain's block carries the two facts a service's does not — the memory ceiling its sidecar
+// runs under and the home paths it already supplies — stacked under the description in the same block
+// shape, so a repo author can tell from the catalog what selecting the entry brings.
+func TestCatalogToolchainCarriesItsLimitAndOverlays(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	want := []string{
+		"  esp-idf",
+		"    ESP-IDF firmware toolchain.",
+		"    memory limit: 4Gi",
+		"    home overlays: .ccache, .espressif",
+	}
+	if got := entryBlock(t, out.String(), "esp-idf"); !reflect.DeepEqual(got, want) {
+		t.Errorf("a toolchain block carries its limit and overlays;\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// A toolchain supplying no home overlay renders no overlays row, while its memory limit takes a row
+// unconditionally — the controller carries one for every toolchain.
+func TestCatalogToolchainWithoutOverlays(t *testing.T) {
 	v := controllerclient.CatalogView{
-		Toolchains: []controllerclient.CatalogEntry{{Name: "go", Description: "The Go toolchain."}},
+		Toolchains: []controllerclient.CatalogToolchain{{Name: "go", Description: "The Go toolchain.", MemoryLimit: "2Gi"}},
 	}
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
 	d, out, _ := newDeps(fc)
 	if code := Run(d, false); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
-	want := []string{"  go", "    The Go toolchain."}
+	want := []string{"  go", "    The Go toolchain.", "    memory limit: 2Gi"}
 	if got := entryBlock(t, out.String(), "go"); !reflect.DeepEqual(got, want) {
+		t.Errorf("a toolchain with no overlays renders no overlays row;\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// --output=json stays the controller's projection verbatim, which is why the two sections decode into
+// separate shapes: the toolchain-only facts appear on a toolchain and NOWHERE on a service.
+func TestCatalogJSONKeepsTheTwoSectionsApart(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	var doc struct {
+		Services   []map[string]any `json:"services"`
+		Toolchains []map[string]any `json:"toolchains"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("json output does not decode: %v\n%s", err, out.String())
+	}
+	for _, key := range []string{"memoryLimit", "homeOverlays"} {
+		if _, ok := doc.Services[0][key]; ok {
+			t.Errorf("a service must carry no %q key; got %v", key, doc.Services[0])
+		}
+		if _, ok := doc.Toolchains[0][key]; !ok {
+			t.Errorf("a toolchain must carry %q; got %v", key, doc.Toolchains[0])
+		}
+	}
+	if doc.Toolchains[0]["memoryLimit"] != "4Gi" {
+		t.Errorf("toolchain memoryLimit = %v, want the projection's own value", doc.Toolchains[0]["memoryLimit"])
+	}
+}
+
+// R1f, an accepted cost of the restack: a short entry takes two rows and is NOT special-cased back
+// onto one. Services are the section a two-row entry survives in — every toolchain carries a memory
+// limit besides.
+func TestCatalogShortEntryIsStillTwoRows(t *testing.T) {
+	v := controllerclient.CatalogView{
+		Services: []controllerclient.CatalogService{{Name: "redis", Description: "Key-value store."}},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	want := []string{"  redis", "    Key-value store."}
+	if got := entryBlock(t, out.String(), "redis"); !reflect.DeepEqual(got, want) {
 		t.Errorf("a short entry stays two rows;\ngot  %q\nwant %q", got, want)
 	}
 }
@@ -366,7 +434,7 @@ func TestCatalogSectionsAreSeparatedByABlankLine(t *testing.T) {
 func TestCatalogFoldsLongDescriptions(t *testing.T) {
 	long := strings.TrimSpace(strings.Repeat("an object store running as a sidecar in this pod. ", 5))
 	v := controllerclient.CatalogView{
-		Services: []controllerclient.CatalogEntry{
+		Services: []controllerclient.CatalogService{
 			{Name: "minio", Description: long, Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}}},
 		},
 	}
@@ -398,10 +466,16 @@ func TestCatalogFoldsLongDescriptions(t *testing.T) {
 func TestCatalogRowsFitEightyColumns(t *testing.T) {
 	long := strings.TrimSpace(strings.Repeat("an object store running as a sidecar in this pod. ", 5))
 	v := sampleView()
-	v.Services = append(v.Services, controllerclient.CatalogEntry{
+	v.Services = append(v.Services, controllerclient.CatalogService{
 		Name:        strings.Repeat("s", 63),
 		Description: long,
 		Ports:       []controllerclient.CatalogPort{{Port: 9000, Type: "http"}},
+	})
+	v.Toolchains = append(v.Toolchains, controllerclient.CatalogToolchain{
+		Name:         strings.Repeat("t", 63),
+		Description:  long,
+		MemoryLimit:  "16Gi",
+		HomeOverlays: []string{".cache/pip", ".local/share/pnpm/store", ".cargo/registry", ".gradle/caches", ".m2/repository"},
 	})
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
 	d, out, _ := newDeps(fc)
@@ -419,7 +493,7 @@ func TestCatalogRowsFitEightyColumns(t *testing.T) {
 func TestCatalogJSONDescriptionIsUnfolded(t *testing.T) {
 	long := strings.TrimSpace(strings.Repeat("an object store running as a sidecar in this pod. ", 5))
 	v := controllerclient.CatalogView{
-		Services: []controllerclient.CatalogEntry{{Name: "minio", Description: long}},
+		Services: []controllerclient.CatalogService{{Name: "minio", Description: long}},
 	}
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
 	d, out, _ := newDeps(fc)

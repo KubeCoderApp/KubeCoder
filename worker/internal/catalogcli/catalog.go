@@ -75,39 +75,78 @@ func Run(d Deps, jsonOutput bool) int {
 	}
 }
 
+// blockIndent is the column an entry's stacked rows print at, under its `  <name>` row.
+const blockIndent = "    "
+
 // renderHuman writes the four catalog sections, a blank line between each pair: a heading per
 // section, then its entries as indented blocks (renderEntries) or one name per row (renderNames),
 // `(none)` for an empty section.
 func renderHuman(out io.Writer, v controllerclient.CatalogView) {
-	renderEntries(out, "services", v.Services)
+	renderEntries(out, "services", serviceEntries(v.Services))
 	fmt.Fprintln(out)
-	renderEntries(out, "toolchains", v.Toolchains)
+	renderEntries(out, "toolchains", toolchainEntries(v.Toolchains))
 	fmt.Fprintln(out)
 	renderNames(out, "secrets", v.Secrets)
 	fmt.Fprintln(out)
 	renderNames(out, "profiles", v.Profiles)
 }
 
+// entry is the render shape of one catalog block, shared by the two sections whose wire shapes are
+// not: the name, the operator-authored description folded under it, and the detail rows stacked
+// below it — each of those already carrying blockIndent.
+type entry struct {
+	name        string
+	description string
+	details     []string
+}
+
+// serviceEntries projects the catalog's services onto the block shape. Ports are the one detail a
+// service carries.
+func serviceEntries(services []controllerclient.CatalogService) []entry {
+	entries := make([]entry, 0, len(services))
+	for _, s := range services {
+		entries = append(entries, entry{name: s.Name, description: s.Description, details: portRows(s.Ports)})
+	}
+	return entries
+}
+
+// toolchainEntries projects the catalog's toolchains onto the block shape: a service's ports plus the
+// memory ceiling the sidecar runs under and the home paths the entry already supplies, so selecting
+// it is a decision the catalog answers on its own. The memory-limit row is unconditional — the
+// controller always carries the limit — while a toolchain supplying no home overlay renders no
+// overlay row. The overlay row is folded: unlike a ports list or a Kubernetes quantity, a list of
+// authored paths has no width bound.
+func toolchainEntries(toolchains []controllerclient.CatalogToolchain) []entry {
+	entries := make([]entry, 0, len(toolchains))
+	for _, t := range toolchains {
+		details := append(portRows(t.Ports), blockIndent+"memory limit: "+t.MemoryLimit)
+		if len(t.HomeOverlays) > 0 {
+			details = append(details, clitext.Fold(blockIndent, "home overlays: "+strings.Join(t.HomeOverlays, ", "))...)
+		}
+		entries = append(entries, entry{name: t.Name, description: t.Description, details: details})
+	}
+	return entries
+}
+
 // renderEntries prints one service/toolchain section as stacked blocks — the shape `kc env
 // describe`'s `tools & services` prints: the name at two columns, then the description folded under
-// it at four (clitext.Fold bounds those rows at 80 as rendered), then the ports on a row of their
-// own. The ports row is not folded: ports are KubeCoder's own structured data, not operator prose.
-// An entry with no description or no ports simply omits that row.
-func renderEntries(out io.Writer, heading string, entries []controllerclient.CatalogEntry) {
+// it at four (clitext.Fold bounds those rows at 80 as rendered), then the entry's own details, one
+// per row. An entry with no description simply omits that row.
+func renderEntries(out io.Writer, heading string, entries []entry) {
 	fmt.Fprintf(out, "%s:\n", heading)
 	if len(entries) == 0 {
 		fmt.Fprintln(out, "  (none)")
 		return
 	}
 	for _, e := range entries {
-		fmt.Fprintf(out, "  %s\n", e.Name)
-		if e.Description != "" {
-			for _, row := range clitext.Fold("    ", e.Description) {
+		fmt.Fprintf(out, "  %s\n", e.name)
+		if e.description != "" {
+			for _, row := range clitext.Fold(blockIndent, e.description) {
 				fmt.Fprintln(out, row)
 			}
 		}
-		if ports := formatPorts(e.Ports); ports != "" {
-			fmt.Fprintf(out, "    %s\n", ports)
+		for _, row := range e.details {
+			fmt.Fprintln(out, row)
 		}
 	}
 }
@@ -125,14 +164,16 @@ func renderNames(out io.Writer, heading string, names []string) {
 	}
 }
 
-// formatPorts renders an entry's ports as `ports: <port>/<type>, …`, or "" when it exposes none.
-func formatPorts(ports []controllerclient.CatalogPort) string {
+// portRows renders an entry's ports as the single row `ports: <port>/<type>, …`, or no row at all
+// when it exposes none. That row is not folded: ports are KubeCoder's own structured data, not
+// operator prose.
+func portRows(ports []controllerclient.CatalogPort) []string {
 	if len(ports) == 0 {
-		return ""
+		return nil
 	}
 	rendered := make([]string, len(ports))
 	for i, p := range ports {
 		rendered[i] = fmt.Sprintf("%d/%s", p.Port, p.Type)
 	}
-	return "ports: " + strings.Join(rendered, ", ")
+	return []string{blockIndent + "ports: " + strings.Join(rendered, ", ")}
 }

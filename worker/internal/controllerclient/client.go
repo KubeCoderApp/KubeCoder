@@ -169,22 +169,37 @@ type CatalogPort struct {
 	Type string `json:"type"`
 }
 
-// CatalogEntry is a worker-local decode of one service/toolchain: name, the operator-facing
-// one-line description (D183; "" until the chart sets it), and its ports.
-type CatalogEntry struct {
+// CatalogService is a worker-local decode of one catalog service: name, the operator-facing one-line
+// description (D183; "" until the chart sets it), and its ports.
+type CatalogService struct {
 	Name        string        `json:"name"`
 	Description string        `json:"description"`
 	Ports       []CatalogPort `json:"ports"`
+}
+
+// CatalogToolchain is a worker-local decode of one catalog toolchain: a service's three fields plus
+// the two a toolchain alone carries — the memory ceiling its sidecar runs under and the home paths it
+// already supplies, so a repo author can tell from the catalog what selecting the entry brings. The
+// two sections decode into SEPARATE shapes rather than one shared entry because these json tags
+// double as `--output=json`'s render shape and that shape is the controller's projection verbatim: a
+// service carries neither field. MemoryLimit is always populated — a toolchain container without a
+// memory limit refuses controller startup (docs/api/controller-api.md, `GET /catalog`).
+type CatalogToolchain struct {
+	Name         string        `json:"name"`
+	Description  string        `json:"description"`
+	Ports        []CatalogPort `json:"ports"`
+	MemoryLimit  string        `json:"memoryLimit"`
+	HomeOverlays []string      `json:"homeOverlays"`
 }
 
 // CatalogView is the worker-local decode of GET /catalog (NOT a contracts type). Its json tags
 // double as `kc catalog --output=json`'s
 // own render shape, which is deliberately the controller's catalog projection verbatim.
 type CatalogView struct {
-	Services   []CatalogEntry `json:"services"`
-	Toolchains []CatalogEntry `json:"toolchains"`
-	Secrets    []string       `json:"secrets"`
-	Profiles   []string       `json:"profiles"`
+	Services   []CatalogService   `json:"services"`
+	Toolchains []CatalogToolchain `json:"toolchains"`
+	Secrets    []string           `json:"secrets"`
+	Profiles   []string           `json:"profiles"`
 }
 
 // CatalogResponse is the single typed classification Catalog returns.
