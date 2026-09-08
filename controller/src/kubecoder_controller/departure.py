@@ -1,6 +1,8 @@
-"""The env's pod is gone, or dead, and **KubeCoder did not ask for it** (slice 082, D154): an API
-eviction, a ``kubectl drain``, a plain ``kubectl delete pod`` — or a node-pressure eviction, which
-does not remove the pod at all but leaves it behind as a ``Failed`` **corpse**.
+"""The env's pod is gone, or dead, and **KubeCoder did not ask for it** (slice 082, D154): a plain
+``kubectl delete pod``, or a node-pressure eviction, which does not remove the pod at all but leaves
+it behind as a ``Failed`` **corpse** — or the Eviction API a ``kubectl drain`` calls, which
+KubeCoder did not ask for but Kubernetes *did*, and which is the one departure here that records
+nothing at all (slice 217).
 
 Two incidents, **one decision procedure**: the same gates, the same confirming read and the same
 serialised write half decide both, and they differ only in the words they record — the departure
@@ -18,12 +20,22 @@ The corpse's failure was the mirror image — *loud but mute*: ``derive_status``
 failed phase as ``error`` — the one arrival the bot announces loudly — but nothing recorded
 **why**, so the operator's error card explained nothing. Now it does.
 
-**The policy: error + notify at once, never auto-re-drive.** The env reaches ``error`` within
-seconds and the operator re-drives with the Retry they already have. The notification is the
-env's own arrival at ``error`` — already the only *loud* thing the bot announces (D107), so there
-is no contract change and no bot change. An API eviction and a manual ``kubectl delete
-pod`` are indistinguishable at the watch, so no policy branches on which one it was. **This module
-creates no pod and submits no bring-up. Ever.**
+**The policy for an UNPLANNED departure: error + notify at once, never auto-re-drive.** The env
+reaches ``error`` within seconds and the operator re-drives with the Retry they already have. The
+notification is the env's own arrival at ``error`` — already the only *loud* thing the bot announces
+(D107), so there is no contract change and no bot change.
+
+**The one departure that is planned** (slice 217, overruling D154's *"no policy here branches on
+which one it was"*): the pod carries Kubernetes' own deliberate-disruption condition
+``DisruptionTarget`` with the reason ``EvictionByEvictionAPI`` — the Eviction API a ``kubectl
+drain`` goes through, i.e. what a node roll does to every env on the node. Then **nothing is
+recorded, at any severity**, and the marker and the op are left exactly as they stand — which is
+what the stuck-env pass re-drives an env from (``stuck_env.py``). The branch keys on the **reason**,
+never on the condition: a
+node-pressure eviction carries the same condition under ``TerminationByKubelet`` and keeps the error
+verdict, and a manual ``kubectl delete pod`` carries no such condition at all. **This module creates
+no pod and submits no bring-up. Ever** — the re-drive is the stuck-env pass's, and the whole of this
+module's part in it is the error it does not write.
 
 **The invariant it rests on** (``stuck-env.md``, "the pod-alive marker"): the marker means *under
 the current op, the controller observed this env's pod alive*, and ``MetadataStore.set_op`` is its
@@ -85,8 +97,10 @@ cache is therefore only the **trigger**; one ``get_pod`` — normalised through 
 4. **the confirming read** (authoritative, rare) — the pod name is deterministic (it *is* the
    env-id), so one read settles the question: **alive** → do not fire (healthy, or freshly
    recreated — this is what neutralises every lossy-cache shape); **terminating** or **absent** →
-   record the departure; **failed** → record the eviction, naming the corpse's own reason; a
-   failed/timed-out read → do nothing, because the detector never latches on an unknown.
+   record the departure, unless the pod is still there to show the Eviction API's own
+   ``DisruptionTarget`` reason, which is a *planned* departure and records nothing; **failed** →
+   record the eviction, naming the corpse's own reason; a failed/timed-out read → do nothing,
+   because the detector never latches on an unknown.
 
 **"Exactly once" is a consequence of the invariant, not of a guard.** The corpse's message fires
 once per incident, and the two things that make that true were already here:
@@ -201,6 +215,13 @@ _DEPARTED = frozenset({PodLiveness.terminating, PodLiveness.absent})
 # words (store.py's curation contract); the log line (:func:`_log_corpse`) is where the token
 # belongs.
 _EVICTED = "Evicted"
+
+# The ``DisruptionTarget`` reason Kubernetes writes when the **Eviction API** took the pod — the
+# route a ``kubectl drain`` goes through, verified on prd (k8s v1.35.6). It is the ONE token that
+# makes a departure *planned* here, and it is read off ``LivePod.disruption_reason`` (lifted from
+# the pod-level condition, live.py). The condition itself proves nothing: a node-pressure eviction
+# carries it too, under ``TerminationByKubelet``, and stays an error.
+_EVICTION_API = "EvictionByEvictionAPI"
 
 
 def departure_error(time: datetime) -> EnvIssue:
@@ -387,7 +408,8 @@ def _suspect(meta: EnvMetadata) -> bool:
 
 
 class DepartureDetector:
-    """Records an honest ``error`` on an env whose pod went away — or died in place — uncommanded.
+    """Records an honest ``error`` on an env whose pod went away — or died in place — uncommanded,
+    and stays silent where Kubernetes says it took the pod on purpose (slice 217).
 
     Wired into the composed watch change hook, **ahead of the reconciler** in both composition
     roots — which is what makes the transition ``running → error`` in one step instead of ``running
@@ -426,7 +448,8 @@ class DepartureDetector:
 
     def check(self, env_id: str) -> None:
         """Record the honest error if ``env_id``'s pod is gone, dying, or dead under a bring-up that
-        had already seen it alive. A no-op otherwise.
+        had already seen it alive — unless the Eviction API took it, which records nothing (slice
+        217). A no-op otherwise.
 
         Never raises: it runs on the watch thread, where one env's failure — a store error, an
         apiserver blip on the confirming read — must not take the caller down. A failed
@@ -496,10 +519,10 @@ class DepartureDetector:
         # is the message. ``alive`` fires nothing — it is what neutralises every lossy-cache shape,
         # including a stale ``Failed`` snapshot handled after a Retry already replaced the corpse.
         # READ #2 (slice 082) — the single most valuable line in an eviction incident: this read
-        # decides whether a durable, LOUD error is latched on an env. Its four outcomes are logged
-        # HERE, at the call site, and not inside ``pod_snapshot_now`` — the marker's stamp takes the
-        # very same read for the opposite reason (may I write durable evidence?), and one line at
-        # the shared seam could not tell an operator which branch of this slice was even running.
+        # decides whether a durable, LOUD error is latched on an env. Its outcomes are logged HERE,
+        # at the call site, and not inside ``pod_snapshot_now`` — the marker's stamp takes the very
+        # same read for the opposite reason (may I write durable evidence?), and one line at the
+        # shared seam could not tell an operator which branch of this slice was even running.
         pod = pod_snapshot_now(self._k8s, env_id)
         liveness = pod_liveness(pod)
         if liveness is PodLiveness.failed:
@@ -511,6 +534,23 @@ class DepartureDetector:
                 failed_pod_error, pod.restart_reason, pod.death_reason
             )
         elif liveness in _DEPARTED:
+            if pod is not None and pod.disruption_reason == _EVICTION_API:
+                # PLANNED (slice 217): Kubernetes says it took this pod away on purpose, through
+                # the Eviction API a ``kubectl drain`` calls. Nothing is recorded at any severity,
+                # so the marker and the op stand — the record the stuck-env pass re-drives from
+                # (``stuck_env.py``). This log line is the only surface the incident reaches.
+                # Readable only while the pod still is: an eviction confirmed after the object is
+                # gone reads ``absent``, carries no condition to read, and keeps the error verdict.
+                logger.info(
+                    "env %s: the pod is going away under a PLANNED eviction (%s, alive at %s); "
+                    "Kubernetes gives the reason %s — recording nothing and leaving the marker, "
+                    "which is what the stuck-env pass re-drives an env from",
+                    env_id,
+                    liveness,
+                    alive_at,
+                    pod.disruption_reason,
+                )
+                return
             record = departure_error
         else:
             # "I checked, and the pod is fine" — the line an operator chasing a phantom eviction

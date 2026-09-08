@@ -77,6 +77,15 @@ class LivePod:
     # :func:`wedged_reason` below, and the operator prose is the projection's (store.py). False on
     # any pod without that exact condition — a normally-scheduling or already-scheduled pod.
     unschedulable: bool = False
+    # Why Kubernetes disrupted this pod DELIBERATELY (slice 217): the ``reason`` on the pod-level
+    # ``status.conditions[type=DisruptionTarget]``, verbatim. A reason rather than a boolean because
+    # both eviction flavours carry that same condition and only the reason tells them apart —
+    # ``EvictionByEvictionAPI`` for the Eviction API a ``kubectl drain`` goes through,
+    # ``TerminationByKubelet`` for a node-pressure eviction — and the departure detector treats only
+    # the first as planned (``departure.py``). ``None`` on a pod k8s did not deliberately disrupt,
+    # including one a plain ``kubectl delete pod`` removed: that sets no such condition. RAW, like
+    # ``unschedulable`` above — the extraction records the reason and decides nothing.
+    disruption_reason: str | None = None
     # The deployment that composed this pod (D156, slice 083): the DEPLOYMENT_ID_ANNOTATION value,
     # verbatim. ``None`` when the pod carries no stamp — a pod composed before the slice — which the
     # boot roll must be able to tell apart from "some *other* deployment's id" (both are stale, but
@@ -114,6 +123,11 @@ FAILED_PHASES = {"Failed"}
 # reports for that case (it is a pod condition, not a container waiting reason, so it cannot be a
 # member of the set below).
 UNSCHEDULABLE_REASON = "Unschedulable"
+
+# The pod-level condition Kubernetes writes when it disrupted the pod **deliberately**, whose
+# ``reason`` the extraction lifts onto ``LivePod.disruption_reason``. Observed on prd (k8s v1.35.6)
+# on every pod a ``kubectl drain`` evicts.
+DISRUPTION_TARGET_CONDITION = "DisruptionTarget"
 
 # Container `state.waiting` reasons that are definitionally terminal: none self-resolves without an
 # operator fix + a pod recreate, so deriving `error` from them cannot flicker back to healthy
@@ -514,6 +528,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         )
         for c in conditions
     )
+    disruption_reason = _get(_condition(obj, DISRUPTION_TARGET_CONDITION), "reason")
     container_statuses = _get(obj, "status", "container_statuses") or []
     restart_count = sum(int(_get(cs, "restart_count") or 0) for cs in container_statuses)
     restart_reason, restart_exit_code = _restart_reason(obj)
@@ -541,6 +556,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         waiting_reason=waiting_reason,
         waiting_image=waiting_image,
         unschedulable=unschedulable,
+        disruption_reason=disruption_reason,
         deployment_id=annotations.get(DEPLOYMENT_ID_ANNOTATION),
         container_names=_container_names(obj),
         uid=_get(obj, "metadata", "uid"),

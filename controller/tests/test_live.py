@@ -639,6 +639,82 @@ def test_unschedulable_lift_does_not_disturb_other_fields() -> None:
     assert healthy.ready is True
 
 
+# --- slice 217: the deliberate-disruption reason (#859) --------------------------------
+#
+# Kubernetes' own record that it took the pod away ON PURPOSE. Lifted as the raw REASON, because
+# both eviction flavours carry the same `DisruptionTarget` condition and only the reason tells a
+# drain (the Eviction API) from a node-pressure eviction — which is the whole of the departure
+# detector's planned branch.
+
+
+def test_the_eviction_api_reason_is_lifted_verbatim() -> None:
+    # The drain's signal, as prd writes it (v1.35.6): the condition rides the pod for the whole of
+    # its grace period, beside the deletion timestamp.
+    drained = _pod(
+        ready=False,
+        extra_conditions=[
+            {
+                "type": "DisruptionTarget",
+                "status": "True",
+                "reason": "EvictionByEvictionAPI",
+                "message": "Eviction API: evicting",
+            }
+        ],
+    )
+    assert live_pod_from_obj(drained).disruption_reason == "EvictionByEvictionAPI"
+
+
+def test_the_node_pressure_reason_rides_the_same_condition() -> None:
+    # Why this is a reason and not a boolean: the corpse a node-pressure eviction leaves carries the
+    # SAME condition, under a different reason — and it must stay an error.
+    corpse = _pod(
+        phase="Failed",
+        ready=False,
+        reason="Evicted",
+        extra_conditions=[
+            {"type": "DisruptionTarget", "status": "True", "reason": "TerminationByKubelet"}
+        ],
+    )
+    live = live_pod_from_obj(corpse)
+    assert live.disruption_reason == "TerminationByKubelet"
+    assert live.restart_reason == "Evicted"  # the pod-level token, undisturbed by the new lift
+
+
+def test_a_pod_nothing_deliberately_disrupted_carries_no_reason() -> None:
+    # A healthy pod, a pod carrying other conditions, and a pod with no status block at all: the
+    # plain `kubectl delete pod` writes no such condition, which is what makes its absence a fact.
+    assert live_pod_from_obj(_pod()).disruption_reason is None
+    gated = _pod(
+        extra_conditions=[{"type": "PodScheduled", "status": "False", "reason": "SchedulingGated"}]
+    )
+    assert live_pod_from_obj(gated).disruption_reason is None
+    assert live_pod_from_obj({"status": {"phase": "Running"}}).disruption_reason is None
+    assert live_pod_from_obj({}).disruption_reason is None
+
+
+def test_the_disruption_reason_is_lifted_from_a_model_object_shape() -> None:
+    # As with the unschedulable lift: a dict-only walk would pass the fake and read nothing at all
+    # against the cluster, where the client hands back a V1Pod.
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(annotations=None, deletion_timestamp="2026-09-06T04:17:01Z"),
+        status=SimpleNamespace(
+            phase="Running",
+            reason=None,
+            conditions=[
+                SimpleNamespace(type="Ready", status="True", reason=None),
+                SimpleNamespace(
+                    type="DisruptionTarget", status="True", reason="EvictionByEvictionAPI"
+                ),
+            ],
+            container_statuses=[],
+        ),
+        spec=SimpleNamespace(node_name="srvk8s4"),
+    )
+    live = live_pod_from_obj(as_model)
+    assert live.disruption_reason == "EvictionByEvictionAPI"
+    assert live.deleting is True  # the drain's other half, unchanged
+
+
 # --- slice 044: WorkerStatusCache (TS-01) ----------------------------------------------
 
 

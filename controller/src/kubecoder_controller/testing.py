@@ -51,7 +51,7 @@ from .constants import (
 from .context import PROJECT_COMMAND_TIMEOUT, ControllerContext
 from .dead_weight import DeadWeightDetector
 from .k8s import K8sClient
-from .live import LiveCache, WorkerStatusCache
+from .live import DISRUPTION_TARGET_CONDITION, LiveCache, WorkerStatusCache
 from .metadata import EnvOp, MetadataStore, new_metadata
 from .podcomposer import SecretCatalog
 from .repos import RepoService
@@ -273,6 +273,7 @@ def seed_pod(
     ready: bool = True,
     deleting: bool = False,
     reason: str | None = None,
+    disrupted_by: str | None = None,
     deployment_id: str | None = None,
     container_statuses: list[dict[str, Any]] | None = None,
     init_container_statuses: list[dict[str, Any]] | None = None,
@@ -289,6 +290,10 @@ def seed_pod(
     ``ready`` drive the liveness classification; ``reason`` sets the **pod-level**
     ``status.reason`` — ``Evicted`` on a node-pressure eviction, which ``live_pod_from_obj`` lifts
     into ``LivePod.restart_reason`` and the failed-pod recorder turns into its message.
+    ``disrupted_by`` adds the pod-level ``DisruptionTarget`` condition under that reason — what
+    Kubernetes writes when it disrupted the pod deliberately (``EvictionByEvictionAPI`` for the
+    Eviction API a drain calls, ``TerminationByKubelet`` for a node-pressure eviction) and what the
+    departure detector classifies a *planned* departure on.
     ``deployment_id`` stamps the composer's deployment annotation (slice 083) — that is what makes a
     seeded pod look like one composed by a *previous* deployment (any other value) or by *this* one
     (``SAMPLE_DEPLOYMENT_ID``); omit it for a pre-slice, **unstamped** pod, which the boot roll
@@ -321,6 +326,10 @@ def seed_pod(
         obj["metadata"]["deletion_timestamp"] = "2026-07-01T12:00:00Z"
     if reason is not None:
         obj["status"]["reason"] = reason
+    if disrupted_by is not None:
+        obj["status"]["conditions"].append(
+            {"type": DISRUPTION_TARGET_CONDITION, "status": "True", "reason": disrupted_by}
+        )
     if deployment_id is not None:
         obj["metadata"]["annotations"] = {DEPLOYMENT_ID_ANNOTATION: deployment_id}
     core.pods = [p for p in core.pods if pod_key(p) != naming.pod_name(env_id)] + [obj]

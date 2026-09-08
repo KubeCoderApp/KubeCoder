@@ -1990,3 +1990,94 @@ def test_the_boot_burst_still_runs_everything_else_on_the_hook(
     assert meta.restarts_at_last_ready is not None  # the last-Ready watermark
     assert fleet.transitions(ENV) == [EnvStatus.running]  # the reconcile published
     assert poked == [ENV]  # the notification poke
+
+
+# --- slice 217: the drain's eviction is PLANNED (#859) -----------------------------------
+#
+# A scheduled node roll drains srvk8s4 through the Eviction API, and the API server stamps
+# `DisruptionTarget/EvictionByEvictionAPI` on the pod before it issues the delete — so the very
+# first terminating event the detector sees already carries it (verified on prd, v1.35.6). That
+# departure is the one this module records nothing for: the record is left exactly as it stands —
+# the record the stuck-env pass re-drives an env from. The branch keys on the REASON: a
+# node-pressure eviction carries the same condition under `TerminationByKubelet` and keeps every
+# one of today's verdicts.
+
+EVICTION_API = "EvictionByEvictionAPI"
+BY_KUBELET = "TerminationByKubelet"
+
+
+def test_a_drains_eviction_records_nothing_and_leaves_the_record_untouched(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The incident, at the event it was recorded on: the pod is Terminating and says who took it.
+    # Nothing is written at ANY severity (the ruling: no message is needed — the operator knows
+    # about the roll), and the four facts the stuck-env pass re-drives on are left as they were —
+    # a bring-up op, no error, the marker, and an `op_set_at` the pass measures its grace from.
+    core = FakeCoreV1()
+    fleet = RecordingFleetHub(metadata_store.root)
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
+    _running(core, context, on_change, metadata_store, op=EnvOp.start)
+    before = metadata_store.read(ENV)
+
+    drained = seed_pod(core, ENV, deleting=True, ready=False, disrupted_by=EVICTION_API)
+    assert context.cache.get_pod(ENV) is not None
+    with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
+        context.watch.on_event("pods", {"type": "MODIFIED", "object": drained})
+
+    meta = metadata_store.read(ENV)
+    assert meta.issues == []  # no error, and no warning either
+    assert meta.pod_alive_at == before.pod_alive_at  # the marker stands
+    assert meta.op is before.op and meta.op_set_at == before.op_set_at  # so does the op
+    assert not _errored(fleet)
+    lines = _logged(caplog)
+    assert len(lines) == 1  # the log is the only surface a planned eviction reaches
+    message = lines[0].getMessage()
+    assert "PLANNED eviction" in message
+    assert EVICTION_API in message  # the raw reason, where a raw token belongs
+    assert "recording nothing and leaving the marker" in message
+    assert "recording the departure error" not in message
+
+
+def test_a_node_pressure_corpse_still_errors_though_it_carries_the_same_condition(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The other eviction flavour, with BOTH of its tokens: the pod-level `Evicted` on the corpse and
+    # the same `DisruptionTarget` condition the drain carries — under `TerminationByKubelet`. A
+    # branch keyed on the condition's presence would go silent here and leave a node that ran out of
+    # memory looking like a scheduled roll.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    corpse = seed_pod(
+        core, ENV, phase="Failed", ready=False, reason="Evicted", disrupted_by=BY_KUBELET
+    )
+    core.pods_named[naming.pod_name(ENV)] = corpse
+    context.cache.set_pod(ENV, live_pod_from_obj(corpse))
+    assert context.cache.get_pod(ENV).disruption_reason == BY_KUBELET  # lifted, as prd lifts it
+    on_change(ENV)
+
+    error = metadata_store.read(ENV).latest_error
+    assert error == failed_pod_error("Evicted", None, error.time)  # today's verdict, word for word
+    assert context.store.get(ENV).status is EnvStatus.error
+
+
+@pytest.mark.parametrize("reason", [BY_KUBELET, "PreemptionByScheduler", "DeletionByTaintManager"])
+def test_a_departing_pod_disrupted_for_any_other_reason_still_errors(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, reason: str
+) -> None:
+    # Every other `DisruptionTarget` reason keeps the departure error. Only the Eviction API's own
+    # reason is the one the operator ruled a planned action, and only it is special-cased.
+    core = FakeCoreV1()
+    context, _on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, _on_change, metadata_store)
+
+    disrupted = seed_pod(core, ENV, deleting=True, ready=False, disrupted_by=reason)
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": disrupted})
+
+    error = metadata_store.read(ENV).latest_error
+    assert error == departure_error(error.time)
+    assert context.store.get(ENV).status is EnvStatus.error
