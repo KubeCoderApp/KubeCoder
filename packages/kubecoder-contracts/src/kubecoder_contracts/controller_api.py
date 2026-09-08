@@ -192,8 +192,10 @@ class EnvWait(StrEnum):
     create/start/reset/restart and on the single-env get (slice 216).
 
     `ready` is status `running`: the worker-proxied gate is open and sessions can start.
-    `settled` is that plus `setupRunning` false, so the env's advisory setup sequence has finished
-    — succeeded or failed. `none` is the surface's own default and the behaviour every caller had
+    `settled` is that plus `setup` present with `setupRunning` false, so the worker has reported its
+    advisory setup sequence and that sequence has finished — succeeded or failed. Both fields ride
+    one presence gate, so the flag alone would read "settled" for an env whose setup has not been
+    heard from at all. `none` is the surface's own default and the behaviour every caller had
     before: the call answers its snapshot the moment the op is recorded.
     """
 

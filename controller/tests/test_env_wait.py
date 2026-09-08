@@ -23,6 +23,9 @@ from kubecoder_contracts import (
     GithubCapability,
     GithubLevel,
     SambaCapability,
+    SetupStatus,
+    SetupStep,
+    SetupStepStatus,
     SshdCapability,
     Storage,
 )
@@ -35,14 +38,30 @@ ENV_ID = "pvginkel-da-abc"
 # never reached by one asserting it answers.
 BUDGET_MS = 30_000
 
+# What the worker reports once its advisory sequence is over — the blob every projection of a
+# settled env carries, and the half `setupRunning` cannot carry alone (it is presence-derived, so an
+# env the controller holds no worker status for reads false).
+_SETUP_DONE = SetupStatus(
+    overall=SetupStepStatus.succeeded,
+    steps=[
+        SetupStep(name="apt-update", command="apt-get update", status=SetupStepStatus.succeeded)
+    ],
+)
 
-def _env(*, status: EnvStatus = EnvStatus.running, setup_running: bool = False) -> Environment:
+
+def _env(
+    *,
+    status: EnvStatus = EnvStatus.running,
+    setup: SetupStatus | None = _SETUP_DONE,
+    setup_running: bool = False,
+) -> Environment:
     return Environment(
         env_id=ENV_ID,
         repo="pvginkel/DesignAssistant",
         profile="claude-dev",
         status=status,
         mode=EnvMode.normal,
+        setup=setup,
         setup_running=setup_running,
         capabilities=Capabilities(
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
@@ -127,6 +146,41 @@ def test_settled_holds_until_the_setup_sequence_finishes() -> None:
         hub.publish(ENV_ID, _env(setup_running=False))
         answered = await held
         assert answered.setup_running is False
+
+    asyncio.run(scenario())
+
+
+def test_settled_is_not_satisfied_before_the_workers_setup_has_been_heard_from() -> None:
+    # Every bring-up's first `running` projection carries `setupRunning` false structurally: the pod
+    # is Ready (advisory setup never gates readiness) while the controller still holds no worker
+    # status for the env, and the flag is presence-derived. Reading it alone collapses `settled`
+    # into `ready` on every bring-up and answers a caller that then drives an env mid-setup.
+    async def scenario() -> None:
+        hub = EnvStateHub(_refuse)
+        hub.publish(ENV_ID, _env(setup=None))
+        waiter = EnvWaitService(hub, lambda _env_id: False)
+        held = asyncio.create_task(
+            waiter.hold(ENV_ID, _env(), EnvWait.settled, BUDGET_MS, anchored=False)
+        )
+        await _attached(hub)
+        await asyncio.sleep(0.02)
+        assert not held.done()
+        # The worker's status lands: the sequence ran and claims it is over.
+        hub.publish(ENV_ID, _env())
+        assert (await held).setup is not None
+
+    asyncio.run(scenario())
+
+
+def test_ready_answers_a_running_env_the_worker_has_not_reported_setup_for() -> None:
+    # The same projection `settled` refuses: `ready` is the worker-proxied gate opening, and it is
+    # open — nothing about the advisory sequence gates it.
+    async def scenario() -> None:
+        hub = EnvStateHub(_refuse)
+        hub.publish(ENV_ID, _env(setup=None))
+        waiter = EnvWaitService(hub, lambda _env_id: False)
+        answered = await waiter.hold(ENV_ID, _env(), EnvWait.ready, BUDGET_MS, anchored=False)
+        assert answered.status == EnvStatus.running
 
     asyncio.run(scenario())
 

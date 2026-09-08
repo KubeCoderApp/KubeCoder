@@ -741,6 +741,14 @@ def test_start_environment_returns_202(
 # from a watch thread and wakes the waiter across it.
 
 
+# The worker's terminal advisory-setup report: what a settled env's projection carries, and what
+# `setupRunning: false` alone does not distinguish from "the worker has not been heard from".
+_SETTLED_SETUP = {
+    "overall": "succeeded",
+    "steps": [{"name": "apt-update", "command": "apt-get update", "status": "succeeded"}],
+}
+
+
 def _wait_attached(context: ControllerContext) -> None:
     """Block until the held call has subscribed — its attach runs off the loop, so a test that
     published before it landed would be publishing to nobody."""
@@ -815,6 +823,9 @@ def test_restart_with_a_wait_is_not_answered_by_the_pre_bring_up_snapshot(
     context.cache.set_pod(
         "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
     )
+    seed_worker_status(
+        context.worker_status_cache, "pvginkel-da-abc", setup=_SETTLED_SETUP, setup_final=True
+    )
     client = TestClient(create_app(context))
 
     with ThreadPoolExecutor(1) as pool:
@@ -834,6 +845,49 @@ def test_restart_with_a_wait_is_not_answered_by_the_pre_bring_up_snapshot(
     assert ("pod", "pvginkel-da-abc") in core.deleted
 
 
+def test_settled_is_not_answered_before_the_workers_setup_is_known(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A bring-up's first `running` projection carries `setupRunning: false` structurally — the pod
+    # is Ready (advisory setup never gates readiness) and no worker status has been pulled yet, so
+    # the flag's presence gate answers false. `settled` must not answer from it: a driver that
+    # waited would start a session against an env whose setup sequence has not begun reporting.
+    write_env(
+        metadata_store,
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+    )
+    executor = DeferredExecutor()
+    context = make_context(config, settings, metadata_store, executor=executor)
+    client = TestClient(create_app(context))
+
+    with ThreadPoolExecutor(1) as pool:
+        held = pool.submit(
+            client.post,
+            "/environments/pvginkel-da-abc/start?wait=settled&waitMs=30000",
+            headers=AUTH,
+        )
+        _wait_attached(context)
+        executor.run_pending()
+        _publish_pod_ready(context, "pvginkel-da-abc")
+        time.sleep(0.05)
+        assert not held.done()  # running, and the worker has said nothing about its setup
+        seed_worker_status(
+            context.worker_status_cache,
+            "pvginkel-da-abc",
+            setup=_SETTLED_SETUP,
+            setup_final=True,
+        )
+        _publish_pod_ready(context, "pvginkel-da-abc")
+        resp = held.result(timeout=10)
+
+    assert resp.status_code == 200
+    assert resp.json()["setupRunning"] is False
+    assert resp.json()["setup"]["overall"] == "succeeded"
+
+
 def test_get_with_a_wait_answers_at_once_when_the_environment_is_there(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -844,6 +898,9 @@ def test_get_with_a_wait_answers_at_once_when_the_environment_is_there(
     client, context = _client_ctx(config, settings, metadata_store)
     context.cache.set_pod(
         "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
+    )
+    seed_worker_status(
+        context.worker_status_cache, "pvginkel-da-abc", setup=_SETTLED_SETUP, setup_final=True
     )
 
     resp = client.get("/environments/pvginkel-da-abc?wait=settled", headers=AUTH)

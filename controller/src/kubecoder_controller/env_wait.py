@@ -3,10 +3,11 @@
 `wait=ready|settled` + `waitMs` on create/start/reset/restart and on the single-env get: the call
 answers with the env's own snapshot once the predicate holds, so a caller no longer watches pod
 readiness from outside the API. `ready` is status `running` — the worker-proxied gate is open and
-sessions can start; `settled` is that plus `setupRunning` false. An `error` or `stopped` env is
-answered at once: nothing is coming to either without a new op, and parking the caller's whole
-budget to say "not ready" is what the wait exists to remove. An expired budget returns the snapshot
-with the predicate unmet — an answer, never an error, so the caller's move is another call.
+sessions can start; `settled` is that plus the worker's own report that its advisory setup sequence
+is over. An `error` or `stopped` env is answered at once: nothing is coming to either without a new
+op, and parking the caller's whole budget to say "not ready" is what the wait exists to remove. An
+expired budget returns the snapshot with the predicate unmet — an answer, never an error, so the
+caller's move is another call.
 
 **Subscribe; do not poll.** Both predicate fields move through one publisher already
 (``ChangeReconciler`` → :class:`~kubecoder_controller.env_state_stream.EnvStateHub`), so a wait is a
@@ -52,12 +53,22 @@ def answerable(env: Environment, wait: EnvWait) -> bool:
 
     ``error`` and ``stopped`` are that second class: a stopped env is not coming up on its own, and
     ``restart``'s own stop → start passes through a moment that reads ``stopped``, which is why an
-    op route's wait holds this behind the bring-up anchor rather than answering from it."""
+    op route's wait holds this behind the bring-up anchor rather than answering from it.
+
+    ``settled`` reads the setup **blob** beside the flag. Both ride one worker-status-cache
+    presence gate (``store.py``), so a ``running`` env the controller has pulled no status for
+    carries ``setup_running`` false with no blob at all — and that is what every bring-up publishes
+    the instant its pod goes Ready, since the advisory sequence never gates readiness and the pull
+    that seeds the entry only starts once the env reads ``running``. The flag alone would therefore
+    collapse ``settled`` into ``ready`` on every bring-up path; the blob is what separates "the
+    sequence is over" from "the worker has not been heard from"."""
     if env.status in (EnvStatus.error, EnvStatus.stopped):
         return True
     if env.status != EnvStatus.running:
         return False
-    return wait is EnvWait.ready or not env.setup_running
+    if wait is EnvWait.ready:
+        return True
+    return env.setup is not None and not env.setup_running
 
 
 class EnvWaitService:

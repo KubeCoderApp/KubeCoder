@@ -312,8 +312,11 @@ watching pod readiness from outside the API; **absent `wait`, every one of them 
 its own section describes**, answering the moment the op is recorded.
 
 - `wait=none|ready|settled`, default `none`. **`ready`** is status `running` — the worker-proxied
-  families are open and a session can start. **`settled`** is that *plus* `setupRunning` false: the
-  env's advisory setup sequence has finished, succeeded or failed.
+  families are open and a session can start. **`settled`** is that *plus* `setup` present with
+  `setupRunning` false: the worker has reported its advisory setup sequence and that sequence has
+  finished, succeeded or failed. Both of those fields ride one presence gate, so a just-Ready env the
+  controller holds no worker status for reads `setupRunning: false` with no `setup` at all — that is
+  a sequence not yet heard from, and `settled` does not answer from it.
 - `waitMs=N`, default `900000` (15 min), **capped at `3600000` (60 min)**. An ask above the cap is
   **clamped, never refused** — a wrong number costs a caller a snapshot, not a `422`.
 
