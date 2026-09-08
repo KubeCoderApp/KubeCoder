@@ -110,8 +110,10 @@ the worker-proxied gate is open and a session can start; **`settled`** is that p
 having reported its setup sequence and that sequence having finished, succeeded or failed. `wait_ms`
 defaults to 15 minutes and is clamped — never refused — at 60. The predicate is evaluated in the
 controller, so the adapter stays wiring (D151), and the four operations answer from the bring-up
-they scheduled rather than from the snapshot they started at. An expired wait comes back as the
-environment as it stands: the caller's move is another call, not a failure path.
+they scheduled rather than from the snapshot they started at. A wait ends three ways, and only the
+first says the environment is there: the predicate holds; the env reads `error` or `stopped`, both
+answered **at once** because neither is coming without a new op; or the budget expires and the env
+comes back as it stands. The last two are answers to read the `status` of, not failure paths.
 `get_session_response`'s turn long-poll shares that same budget.
 
 None of it reaches a caller by itself. Claude Code aborts a tool call's POST after
@@ -164,8 +166,10 @@ reaches the caller as `controller rejected the request [<slug>, status <N>]`, an
 the status code, is what branches it:
 
 - **`worker-unreachable` (502)** from `get_session_response` — the pod is away. Re-poll.
-- **`conflict` (409)** — the environment is not running. `get_environment` with `wait: settled`,
-  then `start_headless_session(resume=<conversation id>)`, then send `"continue"`.
+- **`conflict` (409)** — the environment is not running. `get_environment` with `wait: settled`;
+  if that answers `error` or `stopped`, the environment did not come back and the recipe ends there
+  — surface it rather than re-entering this branch. Otherwise
+  `start_headless_session(resume=<conversation id>)`, then send `"continue"`.
 - **`session-busy` (409)** — that session is mid-turn and the environment is fine, which is why a
   branch on the status code alone cannot tell this case from the one above.
 
