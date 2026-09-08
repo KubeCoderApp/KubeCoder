@@ -5,13 +5,18 @@
 //
 //   - the mounted env.json, for every COMPOSE-TIME fact — the env-level `preamble.instructions` and
 //     the per-service/tool `instructionSections` (D147), the application ports, the composed service
-//     list with the ports each publishes, the memory limit, the DNS name and the image-builder flag.
+//     list with the ports each publishes, the memory limit, the DNS name, the image-builder flag and
+//     the three composed capabilities (the github grant level, fleet reach, the Samba sidecar).
 //     That file is written only immediately before the pod that mounts it is created
 //     (worker-api.md), so what it carries is what THIS pod was composed from: a `.kubecoder/config.yaml`
 //     edit still waiting on a restart cannot reach the rundown.
 //   - the controller's env self-read (`GET /environments/{envId}`, D184) presented with the per-env
 //     self-action token, for what is genuinely LIVE — status, mode, name, the issues channel, the
-//     capability block and each composed service's readiness.
+//     code-tunnel and sshd lifecycle states, and each composed service's readiness.
+//
+// The `capabilities:` block is the one place both sources meet: the fleet-facing surfaces keep
+// reading the controller's whole capability block, so between a config edit and the restart that
+// applies it this command and an env card may disagree about a grant.
 //
 // The self-read is required either way: an unreachable controller is exit 1 with no output, even
 // though most of the rundown is local.
@@ -47,16 +52,20 @@ type Deps struct {
 	// InstructionSections are the per-service/tool blurbs (cfg.Env.InstructionSections), read locally
 	// and joined by name with Services for their ports.
 	InstructionSections []contracts.InstructionSection
-	// DNSName, MemoryLimit, Ports, Services and ImageBuilder are the compose-time half, read straight
-	// off the mounted env.json (cfg.Env): the env's DNS name, the dev container's memory limit
-	// (D030 — there is deliberately no CPU limit), the application ports the manifest declared, the
-	// service sidecars the pod carries with the ports each publishes, and whether this pod carries the
-	// image builder.
+	// DNSName, MemoryLimit, Ports, Services, ImageBuilder, Github, FleetAdmin and Samba are the
+	// compose-time half, read straight off the mounted env.json (cfg.Env): the env's DNS name, the dev
+	// container's memory limit (D030 — there is deliberately no CPU limit), the application ports the
+	// manifest declared, the service sidecars the pod carries with the ports each publishes, whether
+	// this pod carries the image builder, the github grant level this pod's token was composed for,
+	// whether it carries fleet reach, and whether the deployment composed the Samba /work sidecar.
 	DNSName      string
 	MemoryLimit  string
 	Ports        []contracts.Port
 	Services     []contracts.WorkerService
 	ImageBuilder bool
+	Github       string
+	FleetAdmin   bool
+	Samba        bool
 	// Client is the authenticated env self-read. It is nil when LoadErr != "".
 	Client controllerclient.EnvReadClient
 	// Out is the rendered-rundown sink; Err is every non-zero exit's sink.
@@ -102,6 +111,8 @@ type issueView struct {
 	Detail   string `json:"detail"`
 }
 
+// capabilitiesView is the one projection assembled from BOTH sources: Github, FleetAdmin and Samba
+// are the pod's own compose-time flags, CodeTunnel and Sshd the self-read's lifecycle states.
 type capabilitiesView struct {
 	Github     string       `json:"github"`
 	FleetAdmin bool         `json:"fleetAdmin"`
@@ -235,10 +246,10 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		DNSName:     d.DNSName,
 		Issues:      issues,
 		Capabilities: capabilitiesView{
-			Github:     env.Capabilities.Github.Level,
-			FleetAdmin: env.Capabilities.FleetAdmin.Enabled,
+			Github:     d.Github,
+			FleetAdmin: d.FleetAdmin,
 			CodeTunnel: stateURLView{State: env.Capabilities.CodeTunnel.State, URL: env.Capabilities.CodeTunnel.URL},
-			Samba:      env.Capabilities.Samba.Enabled,
+			Samba:      d.Samba,
 			Sshd:       stateURLView{State: env.Capabilities.Sshd.State, URL: env.Capabilities.Sshd.URL},
 		},
 		Instructions: d.Instructions,

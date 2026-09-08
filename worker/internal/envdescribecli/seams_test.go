@@ -14,7 +14,8 @@ import (
 
 // seamEnvJSON is a mounted env.json shaped like the one the composer writes. Its values are chosen so
 // that no field can stand in for another: the DNS name and the memory limit are not interchangeable,
-// and every port number is distinct.
+// every port number is distinct, and the three composed capabilities are all set while the scripted
+// self-read below carries none of them.
 const seamEnvJSON = `{
   "envId": "seam-env",
   "cwd": "KubeCoder",
@@ -22,6 +23,8 @@ const seamEnvJSON = `{
   "dnsName": "seam-env.home",
   "memoryLimit": "12Gi",
   "imageBuilder": true,
+  "fleetAdmin": true,
+  "samba": true,
   "preamble": {"instructions": "The seam env builds the worker."},
   "instructionSections": [{"name": "redis", "instructions": "Redis 7. Login with dev/dev123."}],
   "ports": [{"name": "api", "port": 8080, "type": "http", "url": "http://seam-env.home:8080"}],
@@ -65,6 +68,10 @@ func TestNewDepsSourcesTheComposeTimeHalfFromTheMountedEnvFile(t *testing.T) {
 	}
 	if !d.ImageBuilder {
 		t.Error("ImageBuilder = false, want true — the env file's imageBuilder flag")
+	}
+	if d.Github != "rw" || !d.FleetAdmin || !d.Samba {
+		t.Errorf("Github/FleetAdmin/Samba = %q/%v/%v, want rw/true/true (the env file's composed capabilities)",
+			d.Github, d.FleetAdmin, d.Samba)
 	}
 	if d.Instructions != "The seam env builds the worker." {
 		t.Errorf("Instructions = %q, want the preamble's blurb", d.Instructions)
@@ -110,6 +117,9 @@ func TestTheMountedEnvFileReachesTheRenderedRundown(t *testing.T) {
 		"    ports: 6379/tcp\n",
 		"  api  8080/http  http://seam-env.home:8080\n",
 		"  " + imageBuilderName + "\n",
+		"  github:       rw\n",
+		"  fleet-admin:  enabled\n",
+		"  samba:        enabled\n",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("rundown missing %q; got:\n%s", want, s)

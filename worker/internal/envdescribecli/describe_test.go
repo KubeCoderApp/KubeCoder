@@ -50,8 +50,9 @@ func modeValue(t *testing.T, rundown string) string {
 const sshOpenURL = "https://kubecoder.home/environments/env-abc/ssh/open"
 
 // fullEnv is the LIVE half of the join used across the render tests: the display name, status, mode,
-// the readiness of each composed service, and the capability block. It carries no ports, no DNS name
-// and no memory limit — those are compose-time facts the self-read no longer even decodes.
+// the readiness of each composed service, and the two lifecycle capabilities. It carries no ports, no
+// DNS name, no memory limit and no github / fleet-admin / samba leaf — those are compose-time facts
+// the self-read no longer even decodes.
 func fullEnv() controllerclient.Environment {
 	return controllerclient.Environment{
 		Name:   strptr("my-env"),
@@ -63,20 +64,22 @@ func fullEnv() controllerclient.Environment {
 		},
 		Capabilities: controllerclient.Capabilities{
 			CodeTunnel: controllerclient.TunnelCapability{State: "active", URL: "https://kubecoder.home/tunnel"},
-			Github:     controllerclient.GithubCapability{Level: "rw"},
-			Samba:      controllerclient.SambaCapability{Enabled: true},
 			Sshd:       controllerclient.SshdCapability{State: "running", URL: sshOpenURL},
 		},
 	}
 }
 
 // composedPod lays the COMPOSE-TIME half over a Deps: what this pod's own mounted env file carries —
-// its DNS name, its memory limit, one application port, and two composed service sidecars with the
-// ports each publishes (postgres, matched by an instruction section for its ports; minio, unmatched).
-// A test that needs a differently-composed pod overrides these on the Deps depsFor hands back.
+// its DNS name, its memory limit, its three composed capabilities, one application port, and two
+// composed service sidecars with the ports each publishes (postgres, matched by an instruction
+// section for its ports; minio, unmatched). A test that needs a differently-composed pod overrides
+// these on the Deps depsFor hands back.
 func composedPod(d *Deps) {
 	d.DNSName = "my-env.home"
 	d.MemoryLimit = "8Gi"
+	d.Github = "rw"
+	d.FleetAdmin = true
+	d.Samba = true
 	d.Ports = []contracts.Port{
 		{Name: "web", Port: 5000, Type: contracts.PortTypeHttp, Url: strptr("http://my-env.home:5000")},
 	}
@@ -107,8 +110,9 @@ func depsFor(env controllerclient.Environment, instructions string, sections []c
 
 // The join renders BOTH halves in one human view: the compose-time facts (the env-level instructions,
 // each section's name + verbatim blurb, the section's ports joined from the composed service of the
-// same name, the application ports, the dns name and the memory limit) plus the live ones (each
-// service's state, the capabilities, the status).
+// same name, the application ports, the dns name, the memory limit and the three composed
+// capabilities) plus the live ones (each service's state, the code-tunnel and sshd states, the
+// status).
 func TestJoinRendersBothHalvesHuman(t *testing.T) {
 	d, fc, out, _ := depsFor(fullEnv(), "This env builds the DesignAssistant backend.", []contracts.InstructionSection{
 		{Name: "postgres", Instructions: "Postgres 16. Login with dev/dev123."},
@@ -130,7 +134,7 @@ func TestJoinRendersBothHalvesHuman(t *testing.T) {
 		"minio", "ready", // composed service + its live state
 		"web", "5000/http", // application port
 		"my-env.home",                        // the env file's dnsName
-		"rw", "active", "enabled", "running", // capabilities: github / code-tunnel / samba / sshd
+		"rw", "enabled", "active", "running", // capabilities: the env file's github/fleet-admin/samba, the self-read's code-tunnel/sshd
 		"running", // status
 		"8Gi",     // memory limit
 	} {
@@ -268,11 +272,13 @@ func TestSshdTransportRendersFromTheSnapshot(t *testing.T) {
 	}
 }
 
-// Fleet reach renders beside github in BOTH forms, from the snapshot's RESOLVED leaf — this command
-// is one of the two places the ruling puts the fact in front of the agent (slice 213). An env that
-// asked on a deployment that cannot provide arrives false and must read `disabled` here, so the
-// rundown never claims reach the pod does not have.
-func TestFleetAdminRendersFromTheSnapshot(t *testing.T) {
+// Fleet reach renders beside github in BOTH forms, from the pod's OWN env file — the flag the
+// controller resolved (the manifest's ask AND the adapter reference its deployment holds) at the
+// moment this pod was composed, which is also when the dev container was or was not handed the
+// adapter variables. This command is one of the two places the ruling puts the fact in front of the
+// agent (slice 213), and a pod composed without reach must read `disabled` here, so the rundown never
+// claims reach the pod does not have.
+func TestFleetAdminRendersFromThePodsOwnEnvFile(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		enabled  bool
@@ -283,8 +289,8 @@ func TestFleetAdminRendersFromTheSnapshot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := fullEnv()
-			env.Capabilities.FleetAdmin = controllerclient.FleetAdminCapability{Enabled: tc.enabled}
 			d, _, out, _ := depsFor(env, "", nil)
+			d.FleetAdmin = tc.enabled
 			if code := Run(d, false); code != 0 {
 				t.Fatalf("human exit = %d, want 0", code)
 			}
@@ -293,6 +299,7 @@ func TestFleetAdminRendersFromTheSnapshot(t *testing.T) {
 			}
 
 			d2, _, out2, _ := depsFor(env, "", nil)
+			d2.FleetAdmin = tc.enabled
 			if code := Run(d2, true); code != 0 {
 				t.Fatalf("json exit = %d, want 0", code)
 			}
@@ -352,30 +359,42 @@ func TestMemoryInCPUOut(t *testing.T) {
 }
 
 // emptyPod strips the compose-time half back to a pod composed with no ports, no services, no DNS
-// name and no memory limit — a stopped env's, and a recovery env's floor.
+// name, no memory limit and none of the three capabilities — a stopped env's, and a recovery env's
+// floor, whose constant manifest composes `github: none` (podcomposer.recovery_manifest).
 func emptyPod(d *Deps) {
 	d.DNSName = ""
 	d.MemoryLimit = ""
 	d.Ports = nil
 	d.Services = nil
+	d.Github = "none"
+	d.FleetAdmin = false
+	d.Samba = false
 }
 
 // Card #890: every compose-time fact the rundown prints is the RUNNING pod's, read from the mounted
 // env file — the application ports, the composed services with the ports each publishes, the memory
-// limit and the DNS name. A `.kubecoder/config.yaml` edit awaiting a restart cannot reach any of
-// them, and the self-read cannot contradict them either: its tolerant decode carries none of these
-// fields at all, so this test's fixture is the only place they can come from.
+// limit, the DNS name and the github / fleet-admin / samba capabilities. A `.kubecoder/config.yaml`
+// edit awaiting a restart cannot reach any of them, and the self-read cannot contradict them either:
+// its tolerant decode carries none of these fields at all, so this test's fixture is the only place
+// they can come from.
 func TestComposeTimeFactsComeFromThePodsOwnEnvFile(t *testing.T) {
+	composed := func(d *Deps) {
+		d.DNSName = "composed.home"
+		d.MemoryLimit = "12Gi"
+		d.Github = "none"
+		d.FleetAdmin = false
+		d.Samba = false
+		d.Ports = []contracts.Port{
+			{Name: "api", Port: 8080, Type: contracts.PortTypeHttp, Url: strptr("http://composed.home:8080")},
+			{Name: "wire", Port: 6000, Type: contracts.PortTypeTcp},
+		}
+		d.Services = []contracts.WorkerService{
+			{Name: "postgres", ExposedPorts: []contracts.ExposedPort{{Port: 5432, Type: contracts.PortTypeTcp}}},
+		}
+	}
+
 	d, _, out, _ := depsFor(fullEnv(), "", nil)
-	d.DNSName = "composed.home"
-	d.MemoryLimit = "12Gi"
-	d.Ports = []contracts.Port{
-		{Name: "api", Port: 8080, Type: contracts.PortTypeHttp, Url: strptr("http://composed.home:8080")},
-		{Name: "wire", Port: 6000, Type: contracts.PortTypeTcp},
-	}
-	d.Services = []contracts.WorkerService{
-		{Name: "postgres", ExposedPorts: []contracts.ExposedPort{{Port: 5432, Type: contracts.PortTypeTcp}}},
-	}
+	composed(&d)
 
 	if code := Run(d, false); code != 0 {
 		t.Fatalf("human exit = %d, want 0", code)
@@ -388,6 +407,9 @@ func TestComposeTimeFactsComeFromThePodsOwnEnvFile(t *testing.T) {
 		"  wire  6000/tcp\n", // an L4 port carries no URL in the env file and prints none
 		"  postgres (ready)\n",
 		"    ports: 5432/tcp\n",
+		"  github:       none\n",
+		"  fleet-admin:  disabled\n",
+		"  samba:        disabled\n",
 	} {
 		if !strings.Contains(human, want) {
 			t.Errorf("human rundown missing %q; got:\n%s", want, human)
@@ -395,10 +417,7 @@ func TestComposeTimeFactsComeFromThePodsOwnEnvFile(t *testing.T) {
 	}
 
 	d2, _, out2, _ := depsFor(fullEnv(), "", nil)
-	d2.DNSName = "composed.home"
-	d2.MemoryLimit = "12Gi"
-	d2.Ports = d.Ports
-	d2.Services = d.Services
+	composed(&d2)
 	if code := Run(d2, true); code != 0 {
 		t.Fatalf("json exit = %d, want 0", code)
 	}
@@ -412,6 +431,14 @@ func TestComposeTimeFactsComeFromThePodsOwnEnvFile(t *testing.T) {
 	if len(view.Ports) != 2 || view.Ports[0].Name != "api" || view.Ports[0].URL != "http://composed.home:8080" ||
 		view.Ports[1].Name != "wire" || view.Ports[1].URL != "" {
 		t.Errorf("projected ports = %+v, want the env file's two", view.Ports)
+	}
+	if view.Capabilities.Github != "none" || view.Capabilities.FleetAdmin || view.Capabilities.Samba {
+		t.Errorf("projected compose-time capabilities = %+v, want the env file's none/false/false", view.Capabilities)
+	}
+	// The live half of the same block still comes from the self-read, so the join is a join and not a
+	// wholesale move.
+	if view.Capabilities.CodeTunnel.State != "active" || view.Capabilities.Sshd.State != "running" {
+		t.Errorf("projected live capabilities = %+v, want the self-read's", view.Capabilities)
 	}
 }
 
@@ -538,8 +565,9 @@ func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
 	}
 }
 
-// A recovery env (D205): the rundown names the mode in its header and carries the controller's
-// refusal through the issues channel (D165) — severity, title, detail verbatim, in both views.
+// A recovery env (D205): the rundown names the mode in its header, carries the controller's refusal
+// through the issues channel (D165) — severity, title, detail verbatim, in both views — and reports
+// the floor's constant `github: none` grant, which the floor pod's own env file carries.
 func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 	const refusal = "services.web.port: value is not a valid integer"
 	recovery := controllerclient.Environment{
@@ -565,6 +593,7 @@ func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 	for _, want := range []string{
 		"[error]", "The environment is in recovery mode",
 		refusal, ".kubecoder/config.yaml",
+		"  github:       none\n",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("human view missing %q; got:\n%s", want, s)

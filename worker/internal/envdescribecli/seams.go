@@ -14,8 +14,9 @@ import (
 // KUBECODER_ENV_TOKEN — the self-read is a bearer GET of this env's own snapshot). On a config.Load
 // error, or when any is empty, it sets Deps.LoadErr and leaves Client nil (nothing is dialed). On
 // success it extracts the whole compose-time half from the mounted env.json — the blurbs, the ports,
-// the composed services, the memory limit, the DNS name and the image-builder flag — and builds the
-// authenticated self-read client, wiring os.Stdout/os.Stderr. Mirrors statuscli.NewDeps.
+// the composed services, the memory limit, the DNS name, the image-builder flag and the three
+// composed capabilities — and builds the authenticated self-read client, wiring
+// os.Stdout/os.Stderr. Mirrors statuscli.NewDeps.
 func NewDeps() Deps {
 	cfg, err := config.Load(config.Environ())
 	if err != nil {
@@ -45,6 +46,9 @@ func NewDeps() Deps {
 		Ports:               cfg.Env.Ports,
 		Services:            cfg.Env.Services,
 		ImageBuilder:        cfg.Env.ImageBuilder,
+		Github:              string(cfg.Env.Github.Level),
+		FleetAdmin:          cfg.Env.FleetAdmin,
+		Samba:               cfg.Env.Samba,
 		Client:              controllerclient.New(cfg.ControllerURL, cfg.SelfActionToken),
 		Out:                 os.Stdout,
 		Err:                 os.Stderr,

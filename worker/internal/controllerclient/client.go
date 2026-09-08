@@ -233,29 +233,18 @@ type ServiceStatus struct {
 	State string `json:"state"`
 }
 
-// TunnelCapability, FleetAdminCapability, GithubCapability, SambaCapability, SshdCapability, and
-// Capabilities are the TOLERANT subset of the env capability block `kc env describe` renders: the
-// GitHub grant level, whether this env's Claude reaches the whole fleet, the code-tunnel state/url,
-// whether the Samba /work sidecar is composed, and the SSH transport's state/url.
+// TunnelCapability, SshdCapability and Capabilities are the TOLERANT subset of the env capability
+// block `kc env describe` renders FROM THE SELF-READ: the code-tunnel's state/url and the SSH
+// transport's state/url. Those two are worker-reported lifecycle facts of the running pod, which is
+// why the controller is their only source.
+//
+// The block's other three leaves — the GitHub grant level, fleet reach and whether the Samba /work
+// sidecar is composed — are deliberately NOT decoded: they are compose-time facts `kc env describe`
+// reads from the pod's own mounted env file, so a config edit still waiting on a restart cannot
+// reach the rundown. Their absence here is what makes that structural rather than a convention.
 type TunnelCapability struct {
 	State string `json:"state"`
 	URL   string `json:"url"`
-}
-
-// FleetAdminCapability carries the controller's RESOLVED answer on fleet reach — the repository's
-// `capabilities.fleetAdmin` ask AND the adapter reference the deployment was handed, already met.
-// An env that asked on a deployment that cannot provide arrives false here and carries the gap
-// warning on `issues`, which the rundown renders like any other entry.
-type FleetAdminCapability struct {
-	Enabled bool `json:"enabled"`
-}
-
-type GithubCapability struct {
-	Level string `json:"level"`
-}
-
-type SambaCapability struct {
-	Enabled bool `json:"enabled"`
 }
 
 // SshdCapability carries the worker-reported lifecycle state of the env's sshd and the controller's
@@ -268,11 +257,8 @@ type SshdCapability struct {
 }
 
 type Capabilities struct {
-	CodeTunnel TunnelCapability     `json:"codeTunnel"`
-	FleetAdmin FleetAdminCapability `json:"fleetAdmin"`
-	Github     GithubCapability     `json:"github"`
-	Samba      SambaCapability      `json:"samba"`
-	Sshd       SshdCapability       `json:"sshd"`
+	CodeTunnel TunnelCapability `json:"codeTunnel"`
+	Sshd       SshdCapability   `json:"sshd"`
 }
 
 // Issue is the worker-local decode of one entry in the env's single error/warning channel (D165).
@@ -288,14 +274,15 @@ type Issue struct {
 
 // Environment is the worker-local decode of the controller's Environment self-read (NOT a contracts
 // type). It is a TOLERANT subset: only the fields the `kc` introspection commands render. `kc status`
-// reads Name + Status + Mode + Issues; `kc env describe` additionally reads Capabilities and the
-// service states. Adding fields leaves the name+status decode `kc status` depends on unchanged.
+// reads Name + Status + Mode + Issues; `kc env describe` additionally reads the two live capability
+// leaves and the service states. Adding fields leaves the name+status decode `kc status` depends on unchanged.
 //
 // What is deliberately NOT decoded is everything the controller re-derives from the env's on-disk
-// config.yaml: the application ports, the endpoints block and the memory limit. Those are
-// compose-time facts and `kc env describe` reads them from the pod's own mounted env file instead, so
-// a config edit still waiting on a restart cannot reach the rundown. Their absence here is what makes
-// that structural rather than a convention.
+// config.yaml: the application ports, the endpoints block, the memory limit and the three
+// compose-time capability leaves (github, fleetAdmin, samba). Those are compose-time facts and
+// `kc env describe` reads them from the pod's own mounted env file instead, so a config edit still
+// waiting on a restart cannot reach the rundown. Their absence here is what makes that structural
+// rather than a convention.
 type Environment struct {
 	// Name is the env's display name (string|null on the wire); nil when unset → callers fall back
 	// to the env-id.

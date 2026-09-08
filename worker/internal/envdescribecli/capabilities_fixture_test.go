@@ -27,23 +27,41 @@ import (
 // (controllerclient.Capabilities), the capabilitiesView projection, and the hand-written human text
 // block. A field missing from the decode arrives as a zero value and fails the sample comparison; a
 // field missing from either render fails its coverage check.
+//
+// Three leaves are omitted from the self-read yet still shown, because `kc env describe` reads them
+// off the pod's own mounted env file instead. Their fixture entries carry a `composeTime` block, and
+// this gate serves the env file a DIFFERENT value than the wire — so the render carrying the env
+// file's value is what proves the source moved, and the render slot stays claimed against the
+// reverse coverage direction.
 
 // capabilityLeaf is one entry of the shared fixture's `leaves` array: the dotted camelCase wire path
 // inside the `capabilities` object, a wire-valid sample for it, and what `kc env describe` does with
-// it — `describe` for a rendered leaf, `reason` for a deliberately omitted one.
+// it — `describe` for a rendered leaf, `reason` for a deliberately omitted one, plus `composeTime`
+// on an omitted leaf whose fact the command reads off the mounted env file instead.
 type capabilityLeaf struct {
-	WirePath    string            `json:"wirePath"`
-	Sample      json.RawMessage   `json:"sample"`
-	Disposition string            `json:"disposition"`
-	Reason      string            `json:"reason"`
-	Describe    *capabilityRender `json:"describe"`
+	WirePath    string                 `json:"wirePath"`
+	Sample      json.RawMessage        `json:"sample"`
+	Disposition string                 `json:"disposition"`
+	Reason      string                 `json:"reason"`
+	Describe    *capabilityRender      `json:"describe"`
+	ComposeTime *capabilityComposeTime `json:"composeTime"`
 }
 
-// capabilityRender says where a rendered leaf lands in each form: JSON is a dotted path under the
+// capabilityComposeTime is carried by an omitted leaf whose FACT `kc env describe` still shows,
+// sourced from the pod's own mounted env file. EnvFileSample is the value that file supplies here —
+// pinned different from the leaf's wire sample, so a render carrying it can only have come from the
+// env file — and Describe is the render slot the fact occupies, claimed so a slot no leaf accounts
+// for still reds.
+type capabilityComposeTime struct {
+	EnvFileSample json.RawMessage   `json:"envFileSample"`
+	Describe      *capabilityRender `json:"describe"`
+}
+
+// capabilityRender says where a value lands in each form: JSON is a dotted path under the
 // `--output=json` `capabilities` object (the projection reshapes `github.level` to a bare `github`
 // and `samba.enabled` to a bare `samba`); TextLabel is the human `capabilities:` line that carries
-// it and TextFragment the substring the sample must produce on that line, which is not the sample
-// itself where the render words it (`samba.enabled: true` renders `enabled`).
+// it and TextFragment the substring that line must contain, which is not the value itself where the
+// render words it (`true` renders `enabled`).
 type capabilityRender struct {
 	JSON         string `json:"json"`
 	TextLabel    string `json:"textLabel"`
@@ -93,6 +111,17 @@ func loadCapabilityLeaves(t *testing.T) []capabilityLeaf {
 			if leaf.Reason == "" {
 				t.Fatalf("omitted leaf %q must carry a reason", leaf.WirePath)
 			}
+			if ct := leaf.ComposeTime; ct != nil {
+				if len(ct.EnvFileSample) == 0 || ct.Describe == nil || ct.Describe.JSON == "" ||
+					ct.Describe.TextLabel == "" || ct.Describe.TextFragment == "" {
+					t.Fatalf("compose-time leaf %q must carry composeTime.envFileSample and a complete composeTime.describe", leaf.WirePath)
+				}
+				// Anti-vacuity: same value on both sources and the render proves nothing about which
+				// one it came from.
+				if decodeJSON(t, ct.EnvFileSample) == decodeJSON(t, leaf.Sample) {
+					t.Fatalf("compose-time leaf %q: envFileSample equals the wire sample, so the render cannot tell the two sources apart", leaf.WirePath)
+				}
+			}
 			omitted++
 		default:
 			t.Fatalf("leaf %q has unknown disposition %q", leaf.WirePath, leaf.Disposition)
@@ -102,6 +131,16 @@ func loadCapabilityLeaves(t *testing.T) []capabilityLeaf {
 		t.Fatalf("fixture must carry both dispositions; got %d rendered / %d omitted", rendered, omitted)
 	}
 	return fixture.Leaves
+}
+
+// decodeJSON decodes a fixture sample to its comparable Go value (fatal on malformed JSON).
+func decodeJSON(t *testing.T, raw json.RawMessage) any {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("decode fixture sample %s: %v", raw, err)
+	}
+	return v
 }
 
 // assembleCapabilities nests every leaf's sample back into one complete wire capabilities document —
@@ -162,7 +201,7 @@ func describeFixtureCapabilities(t *testing.T, leaves []capabilityLeaf) (map[str
 	defer srv.Close()
 
 	run := func(jsonOutput bool) string {
-		d, out, errb := fixtureDeps(srv.URL)
+		d, out, errb := fixtureDeps(t, srv.URL, leaves)
 		if code := Run(d, jsonOutput); code != 0 {
 			t.Fatalf("kc env describe (json=%v) exit = %d, want 0; stderr:\n%s", jsonOutput, code, errb.String())
 		}
@@ -215,53 +254,89 @@ func capabilitiesBlock(t *testing.T, rundown string) map[string]string {
 }
 
 // fixtureDeps wires the real self-read client against the fixture server, so Run exercises decode ->
-// projection -> render rather than starting from Go structs the way describe_test.go's fake does.
-func fixtureDeps(baseURL string) (Deps, *strings.Builder, *strings.Builder) {
+// projection -> render rather than starting from Go structs the way describe_test.go's fake does. The
+// compose-time half is the fixture's too: every composeTime leaf's envFileSample lands on the Deps
+// field that stands in for the pod's mounted env file.
+func fixtureDeps(t *testing.T, baseURL string, leaves []capabilityLeaf) (Deps, *strings.Builder, *strings.Builder) {
+	t.Helper()
 	var out, errb strings.Builder
-	return Deps{
+	d := Deps{
 		EnvId:  "env-abc",
 		Client: controllerclient.New(baseURL, "env-token"),
 		Out:    &out,
 		Err:    &errb,
-	}, &out, &errb
+	}
+	for _, leaf := range leaves {
+		if leaf.ComposeTime != nil {
+			applyEnvFileSample(t, &d, leaf)
+		}
+	}
+	return d, &out, &errb
 }
 
-// renderCoverageProblems compares the fixture's rendered leaves against both forms in BOTH
-// directions: every rendered leaf must reach its declared JSON path (carrying its sample's value) and
-// its declared text line (carrying its fragment), and no path or label may appear in the render that
-// no leaf claims. The second direction is what makes the omission checks binding — a leaf dropped
-// from the fixture cannot hide behind a render that still carries it.
+// applyEnvFileSample fills the Deps field a compose-time leaf's fact is read into. The wire path ->
+// field mapping is the one thing this gate cannot derive — Deps names its compose-time fields in Go,
+// not on the wire — so an unwired path is fatal rather than silently compared against a zero value.
+func applyEnvFileSample(t *testing.T, d *Deps, leaf capabilityLeaf) {
+	t.Helper()
+	var target any
+	switch leaf.WirePath {
+	case "github.level":
+		target = &d.Github
+	case "fleetAdmin.enabled":
+		target = &d.FleetAdmin
+	case "samba.enabled":
+		target = &d.Samba
+	default:
+		t.Fatalf("compose-time leaf %q names no Deps field; wire it in applyEnvFileSample", leaf.WirePath)
+	}
+	if err := json.Unmarshal(leaf.ComposeTime.EnvFileSample, target); err != nil {
+		t.Fatalf("decode envFileSample for %q: %v", leaf.WirePath, err)
+	}
+}
+
+// renderCoverageProblems compares the fixture against both forms in BOTH directions: every leaf that
+// claims a render slot must reach its declared JSON path carrying the value its SOURCE supplies —
+// the wire sample for a rendered leaf, the env file's for a compose-time one — and its declared text
+// line carrying its fragment; and no path or label may appear in the render that no leaf claims. The
+// second direction is what makes the omission checks binding — a leaf dropped from the fixture cannot
+// hide behind a render that still carries it. For a compose-time leaf the first direction is also the
+// re-sourcing gate: the two samples differ, so the wire value reaching the render reds here.
 func renderCoverageProblems(caps map[string]any, block map[string]string, leaves []capabilityLeaf) []string {
 	var problems []string
 	claimedPaths := map[string]bool{}
 	claimedLabels := map[string]bool{}
 
 	for _, leaf := range leaves {
+		render, sample := leaf.Describe, leaf.Sample
 		if leaf.Disposition != dispositionRendered {
-			continue
+			if leaf.ComposeTime == nil {
+				continue
+			}
+			render, sample = leaf.ComposeTime.Describe, leaf.ComposeTime.EnvFileSample
 		}
-		claimedPaths[leaf.Describe.JSON] = true
-		claimedLabels[leaf.Describe.TextLabel] = true
+		claimedPaths[render.JSON] = true
+		claimedLabels[render.TextLabel] = true
 
 		var want any
-		if err := json.Unmarshal(leaf.Sample, &want); err != nil {
+		if err := json.Unmarshal(sample, &want); err != nil {
 			problems = append(problems, fmt.Sprintf("%s: sample is not valid JSON: %v", leaf.WirePath, err))
 			continue
 		}
-		got, ok := lookupJSONPath(caps, leaf.Describe.JSON)
+		got, ok := lookupJSONPath(caps, render.JSON)
 		switch {
 		case !ok:
-			problems = append(problems, fmt.Sprintf("%s: --output=json has no capabilities.%s", leaf.WirePath, leaf.Describe.JSON))
+			problems = append(problems, fmt.Sprintf("%s: --output=json has no capabilities.%s", leaf.WirePath, render.JSON))
 		case !reflect.DeepEqual(got, want):
-			problems = append(problems, fmt.Sprintf("%s: capabilities.%s = %v, want the fixture sample %v", leaf.WirePath, leaf.Describe.JSON, got, want))
+			problems = append(problems, fmt.Sprintf("%s: capabilities.%s = %v, want the fixture sample %v", leaf.WirePath, render.JSON, got, want))
 		}
 
-		line, ok := block[leaf.Describe.TextLabel]
+		line, ok := block[render.TextLabel]
 		switch {
 		case !ok:
-			problems = append(problems, fmt.Sprintf("%s: human capabilities: block has no %q line", leaf.WirePath, leaf.Describe.TextLabel))
-		case !strings.Contains(line, leaf.Describe.TextFragment):
-			problems = append(problems, fmt.Sprintf("%s: human %q line = %q, missing %q", leaf.WirePath, leaf.Describe.TextLabel, line, leaf.Describe.TextFragment))
+			problems = append(problems, fmt.Sprintf("%s: human capabilities: block has no %q line", leaf.WirePath, render.TextLabel))
+		case !strings.Contains(line, render.TextFragment):
+			problems = append(problems, fmt.Sprintf("%s: human %q line = %q, missing %q", leaf.WirePath, render.TextLabel, line, render.TextFragment))
 		}
 	}
 
@@ -281,7 +356,8 @@ func renderCoverageProblems(caps map[string]any, block map[string]string, leaves
 
 // omissionProblems holds the deliberate omissions to their record: a leaf the fixture marks omitted
 // must not appear at its wire path in the projection. Rendering one is a decision that updates the
-// fixture, not a drift.
+// fixture, not a drift. A compose-time leaf is omitted too — its own wire path stays out; what the
+// projection carries at the reshaped path beside it is the env file's value, checked above.
 func omissionProblems(caps map[string]any, leaves []capabilityLeaf) []string {
 	var problems []string
 	for _, leaf := range leaves {
@@ -381,41 +457,54 @@ func TestCapabilityCoverageRedsOnDrift(t *testing.T) {
 		if leaf.Disposition != dispositionOmitted {
 			continue
 		}
-		if problems := omissionProblems(leakOmission(t, caps, leaf), leaves); len(problems) == 0 {
+		if problems := omissionProblems(graftAt(t, caps, leaf.WirePath, leaf.Sample), leaves); len(problems) == 0 {
 			t.Errorf("omitted capability %s must red once it starts rendering", leaf.WirePath)
+		}
+	}
+
+	// A compose-time fact that went back to the self-read: the render slot carries the WIRE sample
+	// instead of the env file's. This is the re-sourcing itself under gate — the drift a rendered
+	// leaf's own check cannot see, because both sources fill the same slot.
+	for _, leaf := range leaves {
+		if leaf.ComposeTime == nil {
+			continue
+		}
+		resourced := graftAt(t, caps, leaf.ComposeTime.Describe.JSON, leaf.Sample)
+		if problems := renderCoverageProblems(resourced, block, leaves); len(problems) == 0 {
+			t.Errorf("compose-time capability %s must red once the self-read's value reaches the render", leaf.WirePath)
 		}
 	}
 }
 
-// leakOmission returns the projected capabilities with leaf's own sample grafted in at its wire path
-// — the render leaking an omission. The copy round-trips through JSON so grafting into a nested
-// object cannot reach back into caps.
-func leakOmission(t *testing.T, caps map[string]any, leaf capabilityLeaf) map[string]any {
+// graftAt returns the projected capabilities with sample grafted in at path — a render carrying a
+// value it must not. The copy round-trips through JSON so grafting into a nested object cannot reach
+// back into caps.
+func graftAt(t *testing.T, caps map[string]any, path string, sample json.RawMessage) map[string]any {
 	t.Helper()
 	raw, err := json.Marshal(caps)
 	if err != nil {
 		t.Fatalf("re-encode projected capabilities: %v", err)
 	}
-	var leaked map[string]any
-	if err := json.Unmarshal(raw, &leaked); err != nil {
+	var grafted map[string]any
+	if err := json.Unmarshal(raw, &grafted); err != nil {
 		t.Fatalf("re-decode projected capabilities: %v", err)
 	}
-	var sample any
-	if err := json.Unmarshal(leaf.Sample, &sample); err != nil {
-		t.Fatalf("decode sample for %q: %v", leaf.WirePath, err)
-	}
-	setWirePath(leaked, leaf.WirePath, sample)
-	return leaked
+	setWirePath(grafted, path, decodeJSON(t, sample))
+	return grafted
 }
 
 // A value change is not drift: the gate compares each leaf against the fixture's own sample, so an env
-// whose capabilities carry different values still passes — only the field SET is pinned here.
+// whose capabilities carry different values still passes — only the field SET is pinned here. Driving
+// it through the compose-time leaf pins the other half too: the env file's value reaches the render
+// from the fixture, so a hard-coded grant in fixtureDeps would red.
 func TestCapabilityGateComparesSamplesNotHardCodedValues(t *testing.T) {
 	leaves := loadCapabilityLeaves(t)
 	for i := range leaves {
 		if leaves[i].WirePath == "github.level" {
-			leaves[i].Sample = json.RawMessage(`"ro"`)
-			leaves[i].Describe = &capabilityRender{JSON: "github", TextLabel: "github", TextFragment: "ro"}
+			leaves[i].ComposeTime = &capabilityComposeTime{
+				EnvFileSample: json.RawMessage(`"ro"`),
+				Describe:      &capabilityRender{JSON: "github", TextLabel: "github", TextFragment: "ro"},
+			}
 		}
 	}
 	caps, block := describeFixtureCapabilities(t, leaves)

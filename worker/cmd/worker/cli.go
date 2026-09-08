@@ -616,7 +616,8 @@ func newEnvCmd() *cobra.Command {
 
 // newEnvDescribeCmd builds `kc env describe`: the read-only per-env rundown that JOINS the pod's own
 // compose-time facts (the mounted env.json — the D147 blurbs, the ports, the composed services, the
-// memory limit, the DNS name and the image-builder flag) with the controller's env self-read
+// memory limit, the DNS name, the image-builder flag and the three composed capabilities) with the
+// controller's env self-read
 // (`GET /environments/{envId}`, D184) via this env's self-action token, which supplies only what is
 // live. Like the other read-only introspection verbs (`kc project list`, `kc catalog`) it takes
 // `Args: cobra.NoArgs` — a stray positional AND an unknown flag are a cobra usage error (exit 2) —
@@ -637,8 +638,9 @@ func newEnvDescribeCmd() *cobra.Command {
 			"warnings. Everything the pod was composed with is read from the pod's own mounted env file, " +
 			"which the controller writes only just before creating the pod, so a config.yaml edit still " +
 			"waiting on a restart is never reported as live; what the controller alone knows — status, " +
-			"mode, name, issues, capabilities and each service's readiness — is self-read with this env's " +
-			"self-action token. --output=json emits kc's own projected describe view.",
+			"mode, name, issues, the code-tunnel and sshd states, and each service's readiness — is " +
+			"self-read with this env's self-action token. --output=json emits kc's own projected " +
+			"describe view.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !checkOutputValue(cmd, output) {

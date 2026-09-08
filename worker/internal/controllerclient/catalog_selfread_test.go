@@ -174,11 +174,11 @@ func TestSelfReadBearerRequestShapingAndDecode(t *testing.T) {
 }
 
 // A 200 decodes the LIVE env-facts subset `kc env describe` renders — each composed service's
-// readiness and the capability block (github / codeTunnel / samba / sshd) — from a realistic
-// Environment payload; the name+status `kc status` reads still decode alongside them. The payload's
-// compose-time keys ride along undecoded on purpose: `exposedPorts`, `ports`, `endpoints` and
-// `memoryLimit` are read from the pod's own mounted env file, and this decode is the tolerant subset
-// that proves they cost nothing here.
+// readiness and the two lifecycle capabilities (codeTunnel / sshd) — from a realistic Environment
+// payload; the name+status `kc status` reads still decode alongside them. The payload's compose-time
+// keys ride along undecoded on purpose: `exposedPorts`, `ports`, `endpoints`, `memoryLimit` and the
+// `github` / `fleetAdmin` / `samba` capability leaves are read from the pod's own mounted env file,
+// and this decode is the tolerant subset that proves they cost nothing here.
 func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -191,6 +191,7 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 			"capabilities": {
 				"codeTunnel": { "autoStart": false, "state": "active", "url": "https://kubecoder.home/tunnel" },
 				"github": { "level": "rw" },
+				"fleetAdmin": { "enabled": true },
 				"samba": { "enabled": true },
 				"sshd": { "enabled": true, "state": "running", "url": "https://kubecoder.home/environments/` + testEnvID + `/ssh/open" }
 			},
@@ -219,13 +220,17 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 	if env.Mode != "normal" || len(env.Issues) != 0 {
 		t.Errorf("mode/issues = %q/%+v, want normal with no issues", env.Mode, env.Issues)
 	}
-	if env.Capabilities.Github.Level != "rw" || env.Capabilities.CodeTunnel.State != "active" ||
-		env.Capabilities.CodeTunnel.URL == "" || !env.Capabilities.Samba.Enabled {
-		t.Errorf("capabilities decoded wrong: %+v", env.Capabilities)
+	// Deep-equal, not field-by-field: it is what witnesses that the payload's three compose-time
+	// capability leaves reach NOTHING here — the decode carries no field they could land in.
+	wantCaps := controllerclient.Capabilities{
+		CodeTunnel: controllerclient.TunnelCapability{State: "active", URL: "https://kubecoder.home/tunnel"},
+		Sshd: controllerclient.SshdCapability{
+			State: "running",
+			URL:   "https://kubecoder.home/environments/" + testEnvID + "/ssh/open",
+		},
 	}
-	if env.Capabilities.Sshd.State != "running" ||
-		env.Capabilities.Sshd.URL != "https://kubecoder.home/environments/"+testEnvID+"/ssh/open" {
-		t.Errorf("sshd capability decoded wrong: %+v", env.Capabilities.Sshd)
+	if env.Capabilities != wantCaps {
+		t.Errorf("capabilities decoded wrong: %+v, want %+v", env.Capabilities, wantCaps)
 	}
 	if len(env.Services) != 2 || env.Services[0].Name != "postgres" || env.Services[0].State != "ready" ||
 		env.Services[1].Name != "minio" {
@@ -267,8 +272,10 @@ func TestSelfReadDecodesRecoveryModeAndIssues(t *testing.T) {
 		!strings.Contains(env.Issues[0].Detail, "services.web.port") {
 		t.Fatalf("issues = %+v, want the one recovery-mode error with its refusal", env.Issues)
 	}
-	if env.Capabilities.Github.Level != "none" {
-		t.Errorf("github level = %q, want none (the floor's constant grant)", env.Capabilities.Github.Level)
+	// The floor's constant `github: none` grant rides along undecoded, like every other compose-time
+	// leaf: `kc env describe` reads the grant off the recovery pod's own env file.
+	if env.Capabilities != (controllerclient.Capabilities{}) {
+		t.Errorf("capabilities = %+v, want the zero block", env.Capabilities)
 	}
 }
 

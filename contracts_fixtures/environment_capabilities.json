@@ -6,8 +6,9 @@
     "`wirePath` is the dotted camelCase path inside the `capabilities` object. The set of them equals the pydantic model's leaf set exactly; a leaf added, renamed or removed there reds until this file states the new leaf's disposition.",
     "`sample` is a wire-valid value for every leaf, omitted ones included, so the whole array assembles into one complete capabilities document.",
     "`disposition` is `rendered` (the leaf reaches `kc env describe`) or `omitted` (deliberately dropped, `reason` saying why). An omission recorded here is not closed by recording it — rendering one is a decision that updates this file.",
-    "`describe.json` is the dotted path under the `capabilities` object of `kc env describe --output=json`. The projection reshapes: `github.level` lands as a bare string at `github`, `samba.enabled` as a bare bool at `samba`, `fleetAdmin.enabled` as a bare bool at `fleetAdmin`.",
-    "`describe.textLabel` is the label of the line in the human `capabilities:` block that carries the leaf (several leaves share one line); `describe.textFragment` is the substring `sample` must produce on it, which is not the sample itself where the render words it (a bool becomes enabled/disabled)."
+    "An omitted leaf whose FACT `kc env describe` still shows — sourced from the pod's own mounted env file rather than from the self-read — carries a `composeTime` block on top of its `reason`: `envFileSample` is the value that file supplies in the worker gate's run, deliberately different from the leaf's wire `sample` so a render carrying it is proof the source moved, and `describe` is the render slot the fact occupies, which keeps the worker gate's reverse coverage direction binding. The Python half reads none of it.",
+    "`describe` says where a leaf's value lands — on a `rendered` leaf directly, on an omitted leaf's `composeTime` block for the fact its local source supplies. `json` is the dotted path under the `capabilities` object of `kc env describe --output=json`. The projection reshapes: `github.level` lands as a bare string at `github`, `samba.enabled` as a bare bool at `samba`, `fleetAdmin.enabled` as a bare bool at `fleetAdmin`.",
+    "`describe.textLabel` is the label of the line in the human `capabilities:` block that carries the value (several leaves share one line); `describe.textFragment` is the substring that line must contain, which is not the sample itself where the render words it (a bool becomes enabled/disabled)."
   ],
   "leaves": [
     {
@@ -26,7 +27,11 @@
       "wirePath": "codeTunnel.state",
       "sample": "active",
       "disposition": "rendered",
-      "describe": { "json": "codeTunnel.state", "textLabel": "code-tunnel", "textFragment": "active" }
+      "describe": {
+        "json": "codeTunnel.state",
+        "textLabel": "code-tunnel",
+        "textFragment": "active"
+      }
     },
     {
       "wirePath": "codeTunnel.url",
@@ -40,33 +45,61 @@
     },
     {
       "wirePath": "fleetAdmin.enabled",
-      "sample": true,
-      "disposition": "rendered",
-      "describe": { "json": "fleetAdmin", "textLabel": "fleet-admin", "textFragment": "enabled" }
+      "sample": false,
+      "disposition": "omitted",
+      "reason": "Compose-time, on `github.level`'s footing: fleet reach is composed into the pod (the adapter variables the dev container carries) and `kc env describe` reads the flag off the mounted env file, not off this leaf.",
+      "composeTime": {
+        "envFileSample": true,
+        "describe": {
+          "json": "fleetAdmin",
+          "textLabel": "fleet-admin",
+          "textFragment": "enabled"
+        }
+      }
     },
     {
       "wirePath": "github.level",
-      "sample": "rw",
-      "disposition": "rendered",
-      "describe": { "json": "github", "textLabel": "github", "textFragment": "rw" }
+      "sample": "none",
+      "disposition": "omitted",
+      "reason": "Compose-time. `kc env describe` renders the github grant from the pod's own mounted env file — the snapshot the controller writes only just before creating the pod — so this leaf reaches no render; a config.yaml edit still waiting on a restart cannot arrive through it. The fleet-facing surfaces keep reading the leaf.",
+      "composeTime": {
+        "envFileSample": "rw",
+        "describe": {
+          "json": "github",
+          "textLabel": "github",
+          "textFragment": "rw"
+        }
+      }
     },
     {
       "wirePath": "samba.enabled",
-      "sample": true,
-      "disposition": "rendered",
-      "describe": { "json": "samba", "textLabel": "samba", "textFragment": "enabled" }
+      "sample": false,
+      "disposition": "omitted",
+      "reason": "Compose-time, on `github.level`'s footing: the Samba /work sidecar is composed into the pod and `kc env describe` reads the flag off the mounted env file, not off this leaf.",
+      "composeTime": {
+        "envFileSample": true,
+        "describe": {
+          "json": "samba",
+          "textLabel": "samba",
+          "textFragment": "enabled"
+        }
+      }
     },
     {
       "wirePath": "sshd.enabled",
       "sample": true,
       "disposition": "omitted",
-      "reason": "Deployment-wide switch, like the tunnel's: a pod carrying no sshd reports `state: disabled`, which is what the rundown renders (worker/internal/controllerclient/client.go:276-279)."
+      "reason": "Deployment-wide switch, like the tunnel's: a pod carrying no sshd reports `state: disabled`, which is what the rundown renders (worker/internal/controllerclient/client.go, SshdCapability)."
     },
     {
       "wirePath": "sshd.state",
       "sample": "running",
       "disposition": "rendered",
-      "describe": { "json": "sshd.state", "textLabel": "sshd", "textFragment": "running" }
+      "describe": {
+        "json": "sshd.state",
+        "textLabel": "sshd",
+        "textFragment": "running"
+      }
     },
     {
       "wirePath": "sshd.url",
