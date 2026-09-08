@@ -299,19 +299,34 @@ class ControllerClient:
         return SessionOpResult.model_validate(resp.json())
 
     async def create_headless_session(
-        self, env_id: str, cwd: str | None, resume: str | None
+        self,
+        env_id: str,
+        cwd: str | None,
+        resume: str | None,
+        agent: str | None,
+        model: str | None,
+        reasoning_effort: str | None,
+        env_vars: list[str],
     ) -> StatusSnapshot:
-        """Create a **headless** session (surface ① ``POST .../sessions/headless``). ``cwd`` and
-        ``resume`` — the prior conversation id the worker hands ``claude`` as ``--resume`` — ride as
-        the camelCase body; with neither set the call carries no body at all. Returns the create
-        :class:`StatusSnapshot`; the usable handle is its ``name``, and its ``session_id`` is the
-        conversation the session is bound to — the ``resume`` id when one was given, else empty
-        until the first turn mints one."""
+        """Create a **headless** session (surface ① ``POST .../sessions/headless``). The create
+        knobs the fleet surface exposes — ``cwd``, ``resume`` (the prior conversation id the worker
+        hands ``claude`` as ``--resume``), ``agent``, ``model``, ``reasoning_effort`` and the
+        ``NAME=VALUE`` ``env_vars`` pass-through — ride as the camelCase body; a create that asks
+        for none of them carries no body at all, so the worker launches on the env's configured
+        defaults. Returns the create :class:`StatusSnapshot`; the usable handle is its ``name``, and
+        its ``session_id`` is the conversation the session is bound to — the ``resume`` id when one
+        was given, else empty until the first turn mints one."""
+        request = HeadlessCreateRequest(
+            cwd=cwd,
+            resume=resume,
+            agent=agent,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            env=env_vars,
+        )
         body = (
-            HeadlessCreateRequest(cwd=cwd, resume=resume).model_dump(
-                by_alias=True, exclude_none=True
-            )
-            if cwd is not None or resume is not None
+            request.model_dump(by_alias=True, exclude_none=True)
+            if request != HeadlessCreateRequest()
             else None
         )
         resp = await self._request("POST", f"/environments/{env_id}/sessions/headless", json=body)

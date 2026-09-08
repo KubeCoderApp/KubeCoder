@@ -127,6 +127,37 @@ StartResume = Annotated[
         "not survive the restart. Absent ⇒ a fresh conversation."
     ),
 ]
+StartAgent = Annotated[
+    str | None,
+    Field(
+        description="Optional agent for the headless session to drive. Absent ⇒ the "
+        "environment's configured default."
+    ),
+]
+StartModel = Annotated[
+    str | None,
+    Field(
+        description="Optional model for the headless session to drive. Absent ⇒ the "
+        "environment's configured default."
+    ),
+]
+StartReasoningEffort = Annotated[
+    str | None,
+    Field(
+        description="Optional reasoning-effort level for the headless session. Absent ⇒ the "
+        "environment's configured default."
+    ),
+]
+StartEnvVars = Annotated[
+    list[str] | None,
+    Field(
+        description="Optional environment variables for the spawned `claude` process — an "
+        "ordered list of `NAME=VALUE` strings, merged onto the process environment with these "
+        "winning (order and duplicate names preserved). A malformed token, or a NAME beginning "
+        "with `KUBECODER_` (the environment's own variable namespace), is refused. It is named "
+        "`env_vars` because `env` is the environment id. Absent ⇒ no pass-through variables."
+    ),
+]
 StartInitialPrompt = Annotated[
     str | None,
     Field(
@@ -261,6 +292,32 @@ def _assert_conversation(env: str, snapshot: StatusSnapshot, expected: str | Non
     )
 
 
+RESERVED_ENV_PREFIX = "KUBECODER_"
+
+
+def _validated_env_vars(env_vars: list[str] | None) -> list[str]:
+    """Apply the in-pod CLI's two ``-e/--env`` rules to the fleet pass-through: a token is
+    ``NAME=VALUE`` with a non-empty NAME (the VALUE may be empty and may itself contain ``=``), and
+    NAME does not begin with ``KUBECODER_``, the environment's own variable namespace. That refusal
+    is the CLI's alone — the worker-side merge is unrestricted and the contract calls the field
+    already-validated (``HeadlessCreateRequest.env``) — so a fleet path that skipped it would open
+    a hole ``kc session create-headless`` closes. Refused before the ① call, naming the token."""
+    if not env_vars:
+        return []
+    for token in env_vars:
+        name, separator, _ = token.partition("=")
+        if not separator or not name:
+            raise ToolError(
+                f"invalid env_vars entry '{token}': want NAME=VALUE with a non-empty NAME."
+            )
+        if name.startswith(RESERVED_ENV_PREFIX):
+            raise ToolError(
+                f"invalid env_vars entry '{token}': NAME must not begin with "
+                f"{RESERVED_ENV_PREFIX} (reserved for the environment's own variables)."
+            )
+    return list(env_vars)
+
+
 async def _require_headless(
     controller: ControllerClient, env: str, session_id: str, expect_conversation_id: str | None
 ) -> None:
@@ -310,15 +367,25 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         project: StartProject = None,
         cwd: StartCwd = None,
         resume: StartResume = None,
+        agent: StartAgent = None,
+        model: StartModel = None,
+        reasoning_effort: StartReasoningEffort = None,
+        env_vars: StartEnvVars = None,
     ) -> StartResult:
         """Launch a **headless** (non-interactive) Claude session, driven programmatically via the
         drive tools. Give `project` OR `cwd` to pick the launch directory, or neither for the env's
         root; passing both is an error. Give `resume` — a `conversation_id` from `get_session` or
         `list_sessions` — to carry that conversation on instead of starting a fresh one; that is how
-        work survives a pod restart, which drops the session but not the transcript. Returns the
-        session handle."""
+        work survives a pod restart, which drops the session but not the transcript. Give `agent`,
+        `model` and `reasoning_effort` to choose what the session drives with, and `env_vars` to
+        hand its `claude` process environment variables; each of the four falls back to the
+        environment's configured default when absent. Returns the session handle."""
         resolved = await _resolve_cwd(controller, env, project, cwd)
-        snapshot = await call_controller(controller.create_headless_session(env, resolved, resume))
+        snapshot = await call_controller(
+            controller.create_headless_session(
+                env, resolved, resume, agent, model, reasoning_effort, _validated_env_vars(env_vars)
+            )
+        )
         return StartResult(session_id=snapshot.name)
 
     @mcp.tool()

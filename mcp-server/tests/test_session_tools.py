@@ -9,7 +9,9 @@ readers' one shape, the M2 **start-cwd resolution**
 (project/cwd/neither/both), the interactive-only **first-instruction seed** (its own body field,
 alone or beside a resolved cwd; the headless verb takes none), the headless-only **resume** (its own
 body field, alone or beside a resolved cwd) and the **conversation id** it round-trips with (carried
-beside the handle on both readers, null where the ① shape carries none), the opt-in **conversation
+beside the handle on both readers, null where the ① shape carries none), the headless **create
+knobs** the fleet exposes (agent / model / reasoning-effort and the validated ``NAME=VALUE``
+pass-through, the four unexposed ones absent from the schema), the opt-in **conversation
 guard** (every handle-taking tool refuses a handle that now names another conversation — or none —
 before it acts), the **headless-only guard**
 (the drive tools reject an interactive session), and the **long-poll
@@ -235,12 +237,17 @@ def test_two_distinct_start_verbs_no_interactive_boolean() -> None:  # the two-v
         "cwd",
         "initial_prompt",
     }
-    # The resume is headless-only (slice 215): an interactive session takes no `--resume`.
+    # The resume is headless-only (slice 215): an interactive session takes no `--resume`. The four
+    # drive knobs beside it are headless-only for the same reason (slice 216).
     assert set(_tool_input_schema(context, "start_headless_session")["properties"]) == {
         "env",
         "project",
         "cwd",
         "resume",
+        "agent",
+        "model",
+        "reasoning_effort",
+        "env_vars",
     }
 
 
@@ -611,6 +618,107 @@ def test_headless_cwd_and_resume_ride_the_same_body() -> None:
     # The resume changes nothing about how `project` resolves to the launch cwd.
     assert body["cwd"] == "backend"
     assert body["resume"] == "conv-1"
+
+
+# --- the headless create knobs (slice 216) ----------------------------------------------
+
+
+def test_headless_create_knobs_ride_the_create_body() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                200, json=snapshot_json(name="claude-3")
+            )
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context,
+        "start_headless_session",
+        {
+            "env": ENV,
+            "agent": "reviewer",
+            "model": "opus",
+            "reasoning_effort": "high",
+            "env_vars": ["A=1", "B=x=y", "C="],
+        },
+    )
+
+    assert result.isError is False
+    body = json.loads(seen[-1]["body"])
+    assert body["agent"] == "reviewer"
+    assert body["model"] == "opus"
+    assert body["reasoningEffort"] == "high"  # the contract's camelCase alias
+    # Order preserved, an `=` inside a VALUE never splits the token, an empty VALUE is legal.
+    assert body["env"] == ["A=1", "B=x=y", "C="]
+
+
+def test_headless_create_leaves_the_unexposed_knobs_unreachable() -> None:
+    # The R7-scope ruling: the fleet surface gains exactly the four the complaint names, so these
+    # four stay reachable only through the in-pod CLI.
+    context = make_context(lambda request: httpx.Response(200, json=snapshot_json()))
+
+    props = set(_tool_input_schema(context, "start_headless_session")["properties"])
+
+    assert props.isdisjoint(
+        {
+            "disable_slash_commands",
+            "strict_mcp_config",
+            "mcp_config",
+            "enable_cross_session_messaging",
+        }
+    )
+
+
+def test_headless_empty_env_vars_still_sends_no_body() -> None:
+    # The knobs widened the "asked for nothing" guard; an empty pass-through list is still nothing.
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                200, json=snapshot_json(name="claude-3")
+            )
+        },
+    )
+    context = make_context(handler)
+
+    call_tool(context, "start_headless_session", {"env": ENV, "env_vars": []})
+
+    assert seen[-1]["body"] == b""
+
+
+def test_headless_env_var_token_must_be_name_value() -> None:
+    for token in ("NOEQUALS", "=value"):
+        seen: list = []
+        context = make_context(_route(seen, {}))
+
+        result = call_tool(context, "start_headless_session", {"env": ENV, "env_vars": [token]})
+
+        text = tool_error_text(result)
+        assert token in text  # the refusal names the token that failed
+        assert "NAME=VALUE" in text
+        assert seen == []  # refused before the ① call, as the in-pod CLI refuses before its request
+
+
+def test_headless_env_var_name_refuses_the_reserved_prefix() -> None:
+    # The hole the in-pod CLI closes: KUBECODER_ is the environment's own variable namespace.
+    seen: list = []
+    context = make_context(_route(seen, {}))
+
+    result = call_tool(
+        context,
+        "start_headless_session",
+        {"env": ENV, "env_vars": ["A=1", "KUBECODER_ENV_TOKEN=stolen"]},
+    )
+
+    text = tool_error_text(result)
+    assert "KUBECODER_ENV_TOKEN=stolen" in text
+    assert "KUBECODER_" in text
+    assert seen == []
 
 
 def test_get_session_carries_the_conversation_id_beside_the_handle() -> None:
