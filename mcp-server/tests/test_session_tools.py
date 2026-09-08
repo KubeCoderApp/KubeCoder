@@ -656,6 +656,32 @@ def test_headless_create_knobs_ride_the_create_body() -> None:
     assert body["env"] == ["A=1", "B=x=y", "C="]
 
 
+def test_headless_env_vars_alone_ride_the_create_body() -> None:
+    # `env` is one of the six fields the "asked for nothing" guard compares, so a create whose only
+    # knob is the pass-through must still send a body — the shape P6/P7/P8 publish for
+    # CLAUDE_AUTO_BACKGROUND_TASKS.
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                200, json=snapshot_json(name="claude-3")
+            )
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context,
+        "start_headless_session",
+        {"env": ENV, "env_vars": ["CLAUDE_AUTO_BACKGROUND_TASKS=1"]},
+    )
+
+    assert result.isError is False
+    body = json.loads(seen[-1]["body"])
+    assert body["env"] == ["CLAUDE_AUTO_BACKGROUND_TASKS=1"]
+
+
 def test_headless_create_leaves_the_unexposed_knobs_unreachable() -> None:
     # The R7-scope ruling: the fleet surface gains exactly the four the complaint names, so these
     # four stay reachable only through the in-pod CLI.
