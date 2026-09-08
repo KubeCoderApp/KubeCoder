@@ -57,6 +57,12 @@ The mutating lifecycle operations are **asynchronous**: they validate in the req
 the work, and answer immediately. The terminal outcome reaches a subscribed client as a pushed state
 frame ([change-reconciler.md](../surfaces/change-reconciler.md)) and is always observable by polling the environment.
 
+`create`, `start`, `reset`, `restart` and the single-env `GET` additionally take an **opt-in**
+`wait=ready|settled` ([controller-api.md](../../../docs/api/controller-api.md), `env_wait.py`), which
+moves only *when* the answer is written: the validation and the scheduling are unchanged, and the
+rules below then read the post-wait snapshot — so a `/start` whose wait was satisfied answers `200`.
+An expired wait answers the route's own code carrying the current state, never a timeout status.
+
 - **`create`, `delete`, `reset` and `restart` answer a fixed `202`** with the environment in its
   pending state; `create` also sets `Location: /environments/{envId}`. `restart` has no
   already-at-target case to answer, because it always schedules a bring-up.

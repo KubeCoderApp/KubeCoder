@@ -111,10 +111,10 @@ environment — and the fan-out is per subscriber, not per env. The last subscri
 env's subscriber set with it, so a departed client leaves no bookkeeping behind.
 
 An idle stream writes a `: keepalive` comment line every 20s. The pod's nginx caps `location /` at a
-660s read timeout ([controller-ingress.md](../../../docs/platform/controller-ingress.md)), so a
-stream with no keepalive of its own would be dropped there; 20s is the interval the worker's own SSE
-channels use, which is what the in-pod reader already treats as a healthy idle stream rather than a
-drop.
+read timeout of 65 minutes ([controller-ingress.md](../../../docs/platform/controller-ingress.md)),
+so a stream with no keepalive of its own would be dropped there; 20s is the interval the worker's own
+SSE channels use, which is what the in-pod reader already treats as a healthy idle stream rather than
+a drop.
 
 ## Server-originated, unlike the passthrough route
 

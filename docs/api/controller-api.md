@@ -305,6 +305,40 @@ non-counting status — a `stopped` env, or an `error` one whose pod is gone —
 
 ## Environments
 
+### The `wait` query — holding a call until the environment is there
+Five routes take two optional query arguments — the four that schedule a bring-up (`POST
+/environments`, `…/start`, `…/restart`, `…/reset`) and the single-env `GET`. They let a caller stop
+watching pod readiness from outside the API; **absent `wait`, every one of them behaves exactly as
+its own section describes**, answering the moment the op is recorded.
+
+- `wait=none|ready|settled`, default `none`. **`ready`** is status `running` — the worker-proxied
+  families are open and a session can start. **`settled`** is that *plus* `setupRunning` false: the
+  env's advisory setup sequence has finished, succeeded or failed.
+- `waitMs=N`, default `900000` (15 min), **capped at `3600000` (60 min)**. An ask above the cap is
+  **clamped, never refused** — a wrong number costs a caller a snapshot, not a `422`.
+
+What comes back is the `Environment` **after** the wait, under each route's own status-code rule
+(only `/start`'s `200`/`202` discriminates, and it reads that post-wait snapshot). The wait ends on
+the first of:
+
+- the predicate holds — `200`/`202` with the env there;
+- the env reads `error`, or `stopped` — **at once**. Neither is coming without a new op, and parking
+  the caller's whole budget to answer "not ready" is what the wait exists to remove;
+- the budget expires — the current snapshot **with the predicate unmet**, under the same status
+  code. An expiry is an answer, never an error and never a gateway timeout: the caller's move is
+  another call, not a failure path.
+
+On the four op routes the predicate is satisfied **only by state from the bring-up that call
+scheduled**. This is not a nuance a caller can ignore on `restart`: that route answers `start`'s
+pre-bring-up snapshot, which still reads `running` with `setupRunning` false while the old pod is
+merely terminating — so an unanchored wait would return before the new pod existed and hand the
+caller the `409 conflict` it waited to avoid. `GET` scheduled no bring-up and reads the predicate
+directly.
+
+A held call is a **buffered** request — nothing on the wire until it answers — so every hop between
+a client and the controller must outlast it; the deployment's own ladder is
+[controller-ingress.md](../platform/controller-ingress.md).
+
 ### `POST /environments` — create an environment
 The **only input is a GitHub reference**; everything else (profile, branch, services, ports,
 secrets, memory) comes from the repo's `.kubecoder/config.yaml` manifest, which the controller reads
@@ -315,6 +349,9 @@ Request:
 ```jsonc
 { "repo": "pvginkel/DesignAssistant" }   // "owner/Name" — the ONLY field
 ```
+
+Query (optional): `wait`, `waitMs` — [the wait](#the-wait-query--holding-a-call-until-the-environment-is-there); the `Location`
+header is written before it, so a client that gives up on the call still holds the env-id.
 
 Synchronous validation, in order; each refuses with **no env created**:
 1. **`422 validation-error`** iff `repo` is not `owner/Name` — empty owner, empty name, or a second
@@ -416,7 +453,8 @@ name what it could not project. Also how the bot reconciles after downtime
   projected.
 
 ### `GET /environments/{envId}` — get one
-`200` → `Environment`. Also reachable in-pod by the env's own self-action principal (`read` is on
+`200` → `Environment`. Query (optional): `wait`, `waitMs` — [the wait](#the-wait-query--holding-a-call-until-the-environment-is-there), read
+directly here, since this call schedules nothing. Also reachable in-pod by the env's own self-action principal (`read` is on
 the self-action whitelist — see Authentication): a token for a **different** env →
 `403 forbidden`, an absent/garbage bearer → `401`.
 - `404 not-found` iff the share holds **no record** under that env-id. That is its whole meaning
@@ -470,8 +508,12 @@ clear — a stuck `stopping`, or a never-ready `starting`/`provisioning`. Identi
 
 ### `POST /environments/{envId}/start`
 Recreates the pod against the existing folder, reusing the env's tokens; capabilities re-apply
-(Claude `--resume` — [D041](../../../KubeCoderSpecs/decisions.md#d041)). No request body.
-- `202` → `Environment` (`starting`), or `200` unchanged when already `running` (idempotent).
+(Claude `--resume` — [D041](../../../KubeCoderSpecs/decisions.md#d041)). No request body. Query
+(optional): `wait`, `waitMs` — [the wait](#the-wait-query--holding-a-call-until-the-environment-is-there); an already-`running` env is the
+idempotent early return, so its wait reads the predicate directly.
+- `202` → `Environment` (`starting`), or `200` unchanged when already `running` (idempotent) — with
+  a `wait` that held, the same rule over the post-wait snapshot, so a satisfied `wait=ready` answers
+  `200`.
   Event `environment.started` when ready again.
 - `409 admission-blocked` at the per-node count cap, or on a target node with no cap entry;
   `409 conflict` iff `deleting`. `404 not-found`.
@@ -480,8 +522,10 @@ Recreates the pod against the existing folder, reusing the env's tokens; capabil
 The one verb that applies a `.kubecoder/config.yaml` edit: it **validates before it stops**, then
 runs the existing `stop` → `start` composite (delete the pod → recompose against the freshly-read
 manifest → recreate). No request body — there is no mode to choose, and no repo pass: bring-up
-clones every missing repo itself. Also reachable in-pod by the env's own self-action principal
-(`restart` is on the self-action whitelist — see Authentication), which is how a dev applies a
+clones every missing repo itself. Query (optional): `wait`, `waitMs` —
+[the wait](#the-wait-query--holding-a-call-until-the-environment-is-there), and this is the route it matters most on: an
+unanchored one would answer from the pre-bring-up snapshot below. Also reachable in-pod by the env's
+own self-action principal (`restart` is on the self-action whitelist — see Authentication), which is how a dev applies a
 config fix from inside their own environment; the answer is written before the teardown reaps the
 caller.
 
@@ -497,9 +541,10 @@ gone:
 4. `stop` → `start`.
 
 - `202` → `Environment` — **always**; a restart always schedules a bring-up, so it has no
-  idempotent `200`. The body is `start`'s **pre-bring-up snapshot**, whose `status` still reads
-  `running`: the old pod is only *being* deleted, and a terminating pod is a present one. The
-  transition is reported by the usual lifecycle events (②), not by this body.
+  idempotent `200`. Without a `wait` the body is `start`'s **pre-bring-up snapshot**, whose `status`
+  still reads `running`: the old pod is only *being* deleted, and a terminating pod is a present one.
+  The transition is reported by the usual lifecycle events (②), not by this body — or, with a
+  `wait`, by the post-wait snapshot, which that anchor keeps from being this one.
 - `422 validation-error` → the on-disk manifest cannot be composed: **present but invalid** (a
   mid-flight edit, a catalog-backed name the catalog does not hold, or a fault only composition
   sees — a tool name shadowing a reserved container, a Service port-name collision), or **absent**,
@@ -556,7 +601,8 @@ manifest declares. The env-id, Service, LB IP, DNS name, `metadata.json` and the
 — a **sibling** of the env folder, never in reach. The env's code-tunnel reservation is unregistered
 *before* the wipe removes the on-disk identity that names it, so a reset never leaks the old slot:
 where the deployment enabled the tunnel the re-provision takes a fresh registration, and where it
-did not it takes none. No request body.
+did not it takes none. No request body. Query (optional): `wait`, `waitMs` —
+[the wait](#the-wait-query--holding-a-call-until-the-environment-is-there).
 - `409 conflict` iff the env is not `stopped` — **every** other status, `error` included (an errored
   env is not resettable; recover it with `/start`).
 - `409 admission-blocked` on either trigger (reset adds a running slot, so it applies the same gate
@@ -1328,7 +1374,7 @@ startup until the chart delivered the value.
 | Code | When |
 |---|---|
 | `200` | read; idempotent no-op; tunnel state; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
-| `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a headless turn send, passed through with no body |
+| `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a headless turn send, passed through with no body. A `wait=ready\|settled` call answers under the same rule, over the snapshot the wait ended on — so a satisfied wait on `/start` is the `200`, and an **expired** one is still the route's own code carrying the current state, never a timeout status |
 | `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied |
 | `307` | the three open redirects: `tunnel/open` and `ssh/open` → the worker's raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |
 | `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, or a manifest on restart that is present-but-invalid **or absent from the checkout** (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value or catalog-declared service key the catalog does not hold, the `github` level's own catalog key when the manifest asks for that level, and a `capabilities` grant name the deployment's `kubeconfigs` do not declare). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |

@@ -8,6 +8,10 @@ single "this env changed" chokepoint — and observes nothing itself, so there i
 so every projected field moves a frame without a second detection path — and the fleet-wide hub runs
 the identical gate.
 
+A second consumer takes the same subscription without the SSE framing: an ① ``wait=ready|settled``
+holds its route's response open on one (:meth:`subscribe`, ``env_wait.py``), so a held call and a
+stream read the same projections from the same publisher.
+
 Each subscriber holds a **coalescing slot**, not a queue: a publish overwrites whatever that
 subscriber has not sent yet. Every frame carries the full state, so latest-wins drops no
 information — and the fan-out stays a bounded number of reference assignments plus one loop
@@ -28,7 +32,7 @@ from kubecoder_contracts import Environment
 
 logger = logging.getLogger(__name__)
 
-# The stream's own keepalive. The pod's nginx caps `location /` at a 660s read timeout
+# The stream's own keepalive. The pod's nginx caps `location /` at a 65-minute read timeout
 # (docs/platform/controller-ingress.md), so an otherwise-idle stream must write inside that window;
 # 20s matches the worker's SSE channels, the interval the in-pod reader already treats as a healthy
 # idle stream rather than a drop.
@@ -43,7 +47,7 @@ def _frame(env: Environment) -> bytes:
     return b"data: " + env.model_dump_json(by_alias=True).encode() + b"\n\n"
 
 
-class _Subscriber:
+class Subscriber:
     """One attached client: its coalescing slot plus the loop-bound event that wakes its generator.
 
     ``pending`` is written by the publishing thread and read by the generator, both under the hub's
@@ -71,7 +75,7 @@ class EnvStateHub:
         self._project = project
         self._keepalive = keepalive_seconds
         self._lock = threading.Lock()
-        self._subs: dict[str, set[_Subscriber]] = {}
+        self._subs: dict[str, set[Subscriber]] = {}
         # The last projection published per env — the connect snapshot in the steady state, and the
         # value the change gate compares against.
         self._last: dict[str, Environment] = {}
@@ -94,6 +98,16 @@ class EnvStateHub:
         for sub in subs:
             self._wake(sub)
 
+    def poke(self, env_id: str) -> None:
+        """Wake this env's subscribers with **no** projection — a fact about the env that is not
+        state (its last lifecycle job finished; ``ChangeReconciler.job_settled``). It moves no
+        change gate and publishes nothing, so a stream subscriber takes an empty slot and writes
+        nothing; the ① wait re-reads the lifecycle gate on it."""
+        with self._lock:
+            subs = list(self._subs.get(env_id, ()))
+        for sub in subs:
+            self._wake(sub)
+
     def forget(self, env_id: str) -> None:
         """Drop the env's last projection — it is gone, so nothing may serve it as a snapshot.
         Subscribers still attached are left to end with their connections."""
@@ -102,22 +116,46 @@ class EnvStateHub:
 
     # --- the route's side ---------------------------------------------------------------
 
-    async def open(self, env_id: str) -> AsyncIterator[bytes] | None:
-        """Attach a subscriber and return its SSE byte stream, or ``None`` for an env the controller
-        cannot project — in which case nothing stays registered."""
-        sub = _Subscriber(env_id, asyncio.get_running_loop())
-        attached = False
+    async def subscribe(self, env_id: str) -> tuple[Subscriber, Environment] | None:
+        """Attach a subscriber and hand back it and its connect snapshot, or ``None`` for an env the
+        controller cannot project — in which case nothing stays registered.
+
+        The registration and the snapshot are one critical section (:meth:`_attach`), so every
+        projection published after that snapshot reaches this subscriber. A caller taking the
+        subscription directly — the ① wait (``env_wait.py``), which answers with a projection
+        rather than writing frames — owns the detach (:meth:`unsubscribe`); :meth:`open`'s
+        generator does its own."""
+        sub = Subscriber(env_id, asyncio.get_running_loop())
+        snapshot = None
         try:
             snapshot = await anyio.to_thread.run_sync(self._attach, sub)
-            attached = snapshot is not None
         finally:
-            if not attached:
+            if snapshot is None:
                 self._detach(sub)
         if snapshot is None:
             return None
-        return self._frames(sub, snapshot)
+        return sub, snapshot
 
-    def _attach(self, sub: _Subscriber) -> Environment | None:
+    async def open(self, env_id: str) -> AsyncIterator[bytes] | None:
+        """The same subscription as an SSE byte stream, or ``None`` for an env the controller cannot
+        project."""
+        attached = await self.subscribe(env_id)
+        if attached is None:
+            return None
+        return self._frames(*attached)
+
+    def take(self, sub: Subscriber) -> Environment | None:
+        """Empty the subscriber's coalescing slot — the projection it has not been handed yet, or
+        ``None`` when the wake carried no new state (:meth:`poke`, or a publish already taken)."""
+        with self._lock:
+            env, sub.pending = sub.pending, None
+        return env
+
+    def unsubscribe(self, sub: Subscriber) -> None:
+        """Detach a :meth:`subscribe` subscriber. Idempotent."""
+        self._detach(sub)
+
+    def _attach(self, sub: Subscriber) -> Environment | None:
         """Register the subscriber and pick its connect snapshot.
 
         Registration and the snapshot choice happen in **one critical section**, so every projection
@@ -146,7 +184,7 @@ class EnvStateHub:
             self._subs.setdefault(sub.env_id, set()).add(sub)
             return snapshot
 
-    def _detach(self, sub: _Subscriber) -> None:
+    def _detach(self, sub: Subscriber) -> None:
         with self._lock:
             subs = self._subs.get(sub.env_id)
             if subs is None:
@@ -155,7 +193,7 @@ class EnvStateHub:
             if not subs:
                 del self._subs[sub.env_id]
 
-    async def _frames(self, sub: _Subscriber, snapshot: Environment) -> AsyncIterator[bytes]:
+    async def _frames(self, sub: Subscriber, snapshot: Environment) -> AsyncIterator[bytes]:
         try:
             yield _frame(snapshot)
             while True:
@@ -167,15 +205,14 @@ class EnvStateHub:
                 # Clear BEFORE taking the slot: a publish landing between the two re-sets both, so
                 # the next pass sends it instead of losing it.
                 sub.wake.clear()
-                with self._lock:
-                    env, sub.pending = sub.pending, None
+                env = self.take(sub)
                 if env is not None:
                     yield _frame(env)
         finally:
             self._detach(sub)
 
     @staticmethod
-    def _wake(sub: _Subscriber) -> None:
+    def _wake(sub: Subscriber) -> None:
         # The publisher is never the loop thread (the reconciler's callers are watch threads and
         # anyio worker threads), and the loop is another thread's object that can close under a
         # stream outliving the lifespan — which is the RuntimeError.

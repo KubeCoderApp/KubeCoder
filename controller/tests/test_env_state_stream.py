@@ -215,7 +215,7 @@ def test_several_windows_on_one_env_each_get_their_own_stream() -> None:
 
 
 def test_an_idle_stream_keepalives_rather_than_going_silent() -> None:
-    # The pod's nginx caps `location /` at a 660s read timeout, so a quiet stream still writes.
+    # The pod's nginx caps `location /` at a 65-minute read timeout, so a quiet stream still writes.
     async def scenario() -> None:
         hub = EnvStateHub(_refuse, keepalive_seconds=0.01)
         hub.publish(ENV_ID, _env())

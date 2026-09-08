@@ -19,6 +19,7 @@ from .config import ControllerConfig, Settings
 from .dead_weight import DeadWeightDetector
 from .departure import DepartureDetector
 from .env_state_stream import EnvStateHub
+from .env_wait import EnvWaitService
 from .environment_service import EnvironmentService
 from .fleet_stream import FleetStreamHub
 from .gitclient import GitClient
@@ -83,6 +84,9 @@ class ControllerContext:
     worker_status_cache: WorkerStatusCache
     store: EnvironmentStore
     env_state_hub: EnvStateHub
+    # 216 — ①'s held lifecycle calls (`wait=ready|settled`): a subscriber on the same hub the state
+    # stream reads, anchored on the lifecycle service's outstanding-job count.
+    env_waiter: EnvWaitService
     fleet_stream_hub: FleetStreamHub
     repo_service: RepoService
     capacity: CapacityService
@@ -217,6 +221,9 @@ def build_context(
         executor=executor,
         reservations=tunnel_reservations,
     )
+    # 216 — the wait subscribes to the pushed-state hub and anchors on the lifecycle gate's
+    # outstanding-job count; the testing.py composition root must stay identical.
+    env_waiter = EnvWaitService(env_state_hub, env_service.job_pending)
 
     worker_http_client = httpx.AsyncClient(timeout=WORKER_TIMEOUT_SECONDS)
     worker_client = WorkerClient(worker_http_client)
@@ -366,6 +373,7 @@ def build_context(
         worker_status_cache=worker_status_cache,
         store=store,
         env_state_hub=env_state_hub,
+        env_waiter=env_waiter,
         fleet_stream_hub=fleet_stream_hub,
         repo_service=repo_service,
         capacity=capacity,

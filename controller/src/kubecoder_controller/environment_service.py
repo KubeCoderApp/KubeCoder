@@ -39,9 +39,10 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Callable
 from concurrent.futures import Executor
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kubecoder_contracts import (
     Environment,
@@ -186,7 +187,10 @@ class EnvironmentService:
         self._reservations = reservations
         # The per-env lifecycle gate (D127) — in-memory, owned + private (not injected). The
         # stuck-env pass is handed only the read-only in-flight query via :meth:`job_in_flight`.
-        self._gate = EnvGate()
+        # ``on_settled`` is the ① wait's wake (slice 216): the reconciler carries it to the env's
+        # state subscribers, so a wait anchored on the bring-up this service scheduled re-reads the
+        # gate the moment that job ends, whether or not its last projection changed anything.
+        self._gate = EnvGate(on_settled=reconciler.job_settled)
 
     @property
     def gate(self) -> EnvGate:
@@ -208,7 +212,7 @@ class EnvironmentService:
         self._reconciler.reconcile(env_id)  # best-effort: publish the env's new state
         env = self._require_env(env_id)  # snapshot before the async bring-up mutates state
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
-        self._executor.submit(self._bring_up, env_id, repo, gen)
+        self._submit(self._bring_up, env_id, repo, gen)
         return env
 
     # --- stop --------------------------------------------------------------------------
@@ -280,7 +284,7 @@ class EnvironmentService:
         self._reconciler.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async recompose
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
-        self._executor.submit(self._bring_up, env_id, env.repo, gen, tunnel_warning=tunnel_warning)
+        self._submit(self._bring_up, env_id, env.repo, gen, tunnel_warning=tunnel_warning)
         return starting
 
     # --- restart -----------------------------------------------------------------------
@@ -476,7 +480,7 @@ class EnvironmentService:
         starting = self._require_env(env_id)  # snapshot before the async wipe + recompose
         logger.info("env %s reset: clearing the env folder and re-driving bring-up", env_id)
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
-        self._executor.submit(self._bring_up, env_id, env.repo, gen, reset=True)
+        self._submit(self._bring_up, env_id, env.repo, gen, reset=True)
         return starting
 
     # --- delete ------------------------------------------------------------------------
@@ -492,7 +496,7 @@ class EnvironmentService:
         self._meta.set_op(env_id, EnvOp.delete)
         self._reconciler.reconcile(env_id)
         deleting = self._require_env(env_id)  # snapshot before the async teardown removes it
-        self._executor.submit(self._teardown, env_id)
+        self._submit(self._teardown, env_id)
         return deleting
 
     # --- async execution ---------------------------------------------------------------
@@ -851,6 +855,26 @@ class EnvironmentService:
         except KeyError:  # folder raced away — nothing to clear
             return
 
+    def _submit(self, fn: Callable[..., None], env_id: str, *args: Any, **kwargs: Any) -> None:
+        """Hand one async job to the pool, counted on the gate. Every ``executor.submit`` in this
+        service goes through here: the count is what :meth:`job_pending` answers from, and a submit
+        the pool refused must not leave a job outstanding forever — the ① wait anchored on it would
+        never be answered by anything but its own expiry."""
+        self._gate.submitted(env_id)
+        try:
+            self._executor.submit(fn, env_id, *args, **kwargs)
+        except Exception:
+            self._gate.submitted(env_id, -1)
+            raise
+
+    def job_pending(self, env_id: str) -> bool:
+        """Is an async job for ``env_id`` still outstanding — queued or running (``EnvGate``'s
+        outstanding count)? Read-only, and the anchor an ① wait on an op route holds out for
+        (``env_wait.py``): the wait must never be satisfied by state that predates the bring-up its
+        own call scheduled, and on ``restart`` that pre-bring-up state reads ``running`` with
+        ``setupRunning`` false — both predicates, before the new pod exists."""
+        return not self._gate.quiescent(env_id)
+
     def job_in_flight(self, env_id: str) -> JobKind | None:
         """The kind of the async job (bring-up | teardown) currently running for ``env_id``, or
         ``None``. The read-only in-flight query the stuck-env pass consults (skip a stuck-bring-up
@@ -881,7 +905,7 @@ class EnvironmentService:
         if self._gate.in_flight(env_id) is not None:
             return  # a teardown is already running — nothing to resume
         logger.info("env %s delete-resume: re-submitting teardown", env_id)
-        self._executor.submit(self._teardown, env_id)
+        self._submit(self._teardown, env_id)
 
     def _teardown(self, env_id: str) -> None:
         """Delete every per-env object + the ZFS folder, then forget the env on both streams.

@@ -2890,6 +2890,41 @@ def test_an_entry_appended_while_the_bringup_is_queued_does_not_survive_it(
     assert h.store.get(env_id).status == EnvStatus.running  # it converges, it does not stick
 
 
+def test_job_pending_reports_the_queued_bringup_a_wait_anchors_on(tmp_path: Path) -> None:
+    # Slice 216: an ① `wait=ready|settled` on an op route may be satisfied only by state from the
+    # bring-up that call scheduled, so it needs the queued window `job_in_flight` reports nothing
+    # for. The count is bumped by the submitting op itself and dropped when the job ends.
+    executor = DeferredExecutor()
+    h, env_id = _stopped_env(tmp_path)
+    h.service._executor = executor
+    assert h.service.job_pending(env_id) is False
+
+    h.service.start(env_id)  # accepted; the bring-up is QUEUED
+
+    assert h.service.job_in_flight(env_id) is None  # …holding no slot
+    assert h.service.job_pending(env_id) is True  # …but outstanding, which is the anchor
+    executor.run_pending()
+    assert h.service.job_pending(env_id) is False
+
+
+def test_a_submit_the_pool_refuses_leaves_no_job_pending(tmp_path: Path) -> None:
+    # The submit/job pair is what the anchor rests on. A pool that refuses the handoff (the
+    # shutdown race) must not leave a job outstanding for a run that will never happen — every
+    # later wait on that env would then be answered by nothing but its own expiry.
+    h, env_id = _stopped_env(tmp_path)
+
+    class _ShutdownPool:
+        def submit(self, *_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+    h.service._executor = _ShutdownPool()  # type: ignore[assignment]
+
+    with pytest.raises(RuntimeError):
+        h.service.start(env_id)
+
+    assert h.service.job_pending(env_id) is False
+
+
 def test_a_warning_appended_while_the_bringup_is_queued_does_not_survive_it(
     tmp_path: Path,
 ) -> None:

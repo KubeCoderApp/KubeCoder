@@ -48,6 +48,7 @@ from kubecoder_contracts import (
     Environment,
     EnvironmentListResponse,
     EnvStatus,
+    EnvWait,
     HeadlessCreateRequest,
     HeadlessSendRequest,
     ListResponse,
@@ -87,6 +88,7 @@ from .client_credentials import (
 from .client_enrollment import EnrollmentCapacityReached
 from .config import profile_memory_limit, toolchain_memory_limit
 from .context import ControllerContext
+from .env_wait import DEFAULT_WAIT_MS
 from .errors import (
     ProblemException,
     problem_exception_handler,
@@ -260,6 +262,14 @@ def create_app(context: ControllerContext) -> FastAPI:
         return {"status": "ok" if ready else "not-ready", "checks": checks}
 
     # --- environments ------------------------------------------------------------------
+    # `wait=ready|settled` + `waitMs` (slice 216) hold the response until the env is there, so a
+    # caller stops watching pod readiness from outside the API; absent it every route below answers
+    # exactly as it did before, because an operator starting an env by hand does not expect the call
+    # to sit there. The four OP routes wait `anchored`: the predicate is satisfied only by state
+    # from the bring-up that call scheduled, never by the pre-call snapshot — which on `restart`
+    # reads `running` with `setupRunning` false while the old pod is merely terminating. `get`
+    # scheduled nothing and reads the predicate directly (env_wait.py). The status-code rules are
+    # unchanged; they simply read the post-wait snapshot.
 
     @app.get("/environments", response_model=EnvironmentListResponse, dependencies=operator_only)
     async def list_environments(
@@ -272,7 +282,11 @@ def create_app(context: ControllerContext) -> FastAPI:
         return EnvironmentListResponse(items=listing.items, unprojectable=listing.unprojectable)
 
     @app.get("/environments/{env_id}", response_model=Environment, dependencies=read_auth)
-    async def get_environment(env_id: str) -> Environment:
+    async def get_environment(
+        env_id: str,
+        wait: EnvWait = EnvWait.none,
+        wait_ms: int = Query(DEFAULT_WAIT_MS, alias="waitMs", ge=0),
+    ) -> Environment:
         # `read` is on the self-action whitelist (D184), so an env principal may self-read its OWN
         # env; a named client stays unrestricted and a cross-env/absent token is refused by the
         # guard before this runs.
@@ -281,7 +295,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             # The same discrimination the fleet list makes: `404` is an env with no record, and a
             # record still on the share whose read faulted is a retryable server fault instead.
             raise await _unprojectable_problem(context, env_id)
-        return env
+        return await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=False)
 
     @app.get("/environments/{env_id}/state", dependencies=read_auth)
     async def stream_environment_state(env_id: str) -> StreamingResponse:
@@ -323,10 +337,15 @@ def create_app(context: ControllerContext) -> FastAPI:
         status_code=202,
         dependencies=operator_only,
     )
-    async def create_environment(body: CreateEnvironmentRequest, response: Response) -> Environment:
+    async def create_environment(
+        body: CreateEnvironmentRequest,
+        response: Response,
+        wait: EnvWait = EnvWait.none,
+        wait_ms: int = Query(DEFAULT_WAIT_MS, alias="waitMs", ge=0),
+    ) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.create, body.repo)
         response.headers["Location"] = f"/environments/{env.env_id}"
-        return env
+        return await context.env_waiter.hold(env.env_id, env, wait, wait_ms, anchored=True)
 
     @app.post("/environments/{env_id}/stop", response_model=Environment, dependencies=stop_auth)
     async def stop_environment(env_id: str, response: Response) -> Environment:
@@ -343,8 +362,14 @@ def create_app(context: ControllerContext) -> FastAPI:
     @app.post(
         "/environments/{env_id}/start", response_model=Environment, dependencies=operator_only
     )
-    async def start_environment(env_id: str, response: Response) -> Environment:
+    async def start_environment(
+        env_id: str,
+        response: Response,
+        wait: EnvWait = EnvWait.none,
+        wait_ms: int = Query(DEFAULT_WAIT_MS, alias="waitMs", ge=0),
+    ) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.start, env_id)
+        env = await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=True)
         response.status_code = 200 if env.status == EnvStatus.running else 202
         return env
 
@@ -363,10 +388,15 @@ def create_app(context: ControllerContext) -> FastAPI:
         status_code=202,
         dependencies=operator_only,
     )
-    async def reset_environment(env_id: str) -> Environment:
+    async def reset_environment(
+        env_id: str,
+        wait: EnvWait = EnvWait.none,
+        wait_ms: int = Query(DEFAULT_WAIT_MS, alias="waitMs", ge=0),
+    ) -> Environment:
         # Reset always schedules an async bring-up against a wiped env folder, so it answers a fixed
         # 202 (like create/delete). The blocking validation + submit run off the loop.
-        return await anyio.to_thread.run_sync(context.env_service.reset, env_id)
+        env = await anyio.to_thread.run_sync(context.env_service.reset, env_id)
+        return await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=True)
 
     @app.post(
         "/environments/{env_id}/restart",
@@ -374,11 +404,16 @@ def create_app(context: ControllerContext) -> FastAPI:
         status_code=202,
         dependencies=restart_auth,
     )
-    async def restart_environment(env_id: str) -> Environment:
-        # Request-less: there is nothing to choose. Always 202 — restart validates, then always
+    async def restart_environment(
+        env_id: str,
+        wait: EnvWait = EnvWait.none,
+        wait_ms: int = Query(DEFAULT_WAIT_MS, alias="waitMs", ge=0),
+    ) -> Environment:
+        # Body-less: there is no mode to choose. Always 202 — restart validates, then always
         # schedules a bring-up, so it never has stop's already-there 200 to answer. The validation +
         # the stop are blocking (disk + k8s), so the whole thing runs off the loop.
-        return await anyio.to_thread.run_sync(context.env_service.restart, env_id)
+        env = await anyio.to_thread.run_sync(context.env_service.restart, env_id)
+        return await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=True)
 
     @app.post(
         "/environments/{env_id}/repos/cleanup",

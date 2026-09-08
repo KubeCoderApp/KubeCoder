@@ -10,7 +10,9 @@ env-id, so two jobs for one env can land on two pool threads and race the synchr
 - a per-env **generation** counter — cooperative cancellation;
 - a short per-env **critical-section lock** — makes the in-memory generation compare/bump atomic;
 - a single per-env **job slot** — a mutex held for a whole async job, so at most one bring-up **or**
-  teardown runs per env.
+  teardown runs per env;
+- a per-env **outstanding-job count** — bumped at submit on the API thread, dropped when the job
+  releases the slot, so an env with nothing queued *and* nothing running reads **quiescent**.
 
 A registry lock guards only the dict find-or-create and prune. Every method takes it, looks the entry
 up into a **local variable**, releases it, then works on that entry's own lock and slot — so one
@@ -72,8 +74,8 @@ reintroduce a metadata write under the gate lock.
 
 ## What readers outside the gate get
 
-The gate exposes two read-only queries, both through `EnvironmentService` — nothing outside it touches
-`EnvGate` directly:
+The gate exposes three read-only queries, all through `EnvironmentService` — nothing outside it
+touches `EnvGate` directly:
 
 - **`job_in_flight`** — "is a job (and which kind) in flight for env X?" [The stuck-env
   pass](stuck-env.md) uses it to skip an env whose bring-up is *actually running* (a slow clone a
@@ -82,6 +84,15 @@ The gate exposes two read-only queries, both through `EnvironmentService` — no
   on the **worker** thread, so a bring-up that has been *submitted* but is still queued reports
   nothing in flight, for an unbounded time. It is defence in depth, never a suppression argument on
   its own.
+- **`job_pending`** — "is a job for env X still outstanding — queued or running?", the complement
+  of the queued-window hole `job_in_flight` leaves, because the count is bumped by the submitting
+  op itself. It is what an ① [`wait=ready|settled`](../../../docs/api/controller-api.md) anchors on:
+  the wait on an op route may be satisfied only by state from the bring-up that call scheduled, and
+  before that job runs the pre-call snapshot can already read `running` with `setupRunning` false —
+  `restart`'s does, with the old pod merely terminating. The gate fires **`on_settled`** as the last
+  outstanding job drops, which the reconciler carries to the env's state subscribers: the waiter has
+  to re-read the gate then even when nothing was published after, or a predicate a job satisfied
+  while it still held the slot would sit unanswered until the caller's budget expired.
 - **`job_epoch`** — "how many jobs have **started** for env X?", monotonic and bumped on every slot
   acquire. The same question asked so that it survives *time passing*, which is what a caller
   deciding across slow work actually needs. `in_flight` is a **point-in-time** fact: a job can take

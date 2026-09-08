@@ -6,6 +6,8 @@ import copy
 import json
 import logging
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -50,6 +52,7 @@ from .conftest import (
     SECRET_SERVICE_BLOCK,
     SSHD_CONFIG_BLOCK,
     ControllerApp,
+    DeferredExecutor,
     FakeCoreV1,
     FakeMetricsV1,
     _api_exception,
@@ -727,6 +730,158 @@ def test_start_environment_returns_202(
     assert resp.status_code == 202
     assert resp.json()["status"] == "starting"
     assert "pvginkel-da-abc" in context.k8s.core_v1.pods_named
+
+
+# --- the ① wait (slice 216) ------------------------------------------------------------
+# The predicate, the anchor and what an expiry answers are proved a layer down in test_env_wait.py;
+# these are the route-level facts: which routes carry the two query arguments, that a held call is
+# actually held, and that the answer is the POST-wait snapshot under each route's own status rule.
+# A held request runs in the TestClient's own loop thread, so the test body drives the bring-up (and
+# the watch's publish) from outside it — the production arrangement, where the reconciler publishes
+# from a watch thread and wakes the waiter across it.
+
+
+def _wait_attached(context: ControllerContext) -> None:
+    """Block until the held call has subscribed — its attach runs off the loop, so a test that
+    published before it landed would be publishing to nobody."""
+    for _ in range(400):
+        if context.env_state_hub._subs:
+            return
+        time.sleep(0.005)
+    raise AssertionError("the held call never attached")
+
+
+def _publish_pod_ready(context: ControllerContext, env_id: str) -> None:
+    """What the pod watch does for a real env: the pod is Ready, so the reconciler's projection goes
+    out. No watch runs in the suite, so the two halves are driven here."""
+    context.cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    env = context.store.get(env_id)
+    assert env is not None
+    context.env_state_hub.publish(env_id, env)
+
+
+def test_start_with_a_wait_holds_until_the_environment_is_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The whole point of the wait: the caller stops watching pod readiness from outside the API.
+    # DeferredExecutor is the production shape — the bring-up is queued, not run inside submit.
+    write_env(
+        metadata_store,
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+    )
+    executor = DeferredExecutor()
+    context = make_context(config, settings, metadata_store, executor=executor)
+    client = TestClient(create_app(context))
+
+    with ThreadPoolExecutor(1) as pool:
+        held = pool.submit(
+            client.post,
+            "/environments/pvginkel-da-abc/start?wait=ready&waitMs=30000",
+            headers=AUTH,
+        )
+        _wait_attached(context)
+        assert not held.done()  # queued bring-up: the env reads `starting`
+        executor.run_pending()
+        assert not held.done()  # applied, but no pod has gone Ready yet
+        _publish_pod_ready(context, "pvginkel-da-abc")
+        resp = held.result(timeout=10)
+
+    # start's own 200/202 rule, read over the POST-wait snapshot.
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "running"
+
+
+def test_restart_with_a_wait_is_not_answered_by_the_pre_bring_up_snapshot(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # restart answers start's PRE-bring-up snapshot, which reads `running` with `setupRunning`
+    # false — both predicates — because the old pod is only being deleted. An unanchored wait would
+    # return at t=0 and hand the caller the 409 conflict it waited to avoid. Here the projection
+    # never changes across the bring-up (the cached pod stays Ready), so the ONLY thing that can
+    # answer this call is the gate's own settle wake.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    core = FakeCoreV1()
+    pod, service = _running_pod_service(SAMPLE_MANIFEST)
+    core.pods_named["pvginkel-da-abc"] = pod
+    if service is not None:
+        core.services_named["pvginkel-da-abc"] = service
+    executor = DeferredExecutor()
+    context = make_context(config, settings, metadata_store, core_v1=core, executor=executor)
+    context.cache.set_pod(
+        "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
+    )
+    client = TestClient(create_app(context))
+
+    with ThreadPoolExecutor(1) as pool:
+        held = pool.submit(
+            client.post,
+            "/environments/pvginkel-da-abc/restart?wait=settled&waitMs=30000",
+            headers=AUTH,
+        )
+        _wait_attached(context)
+        time.sleep(0.05)
+        assert not held.done()
+        executor.run_pending()
+        resp = held.result(timeout=10)
+
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "running"
+    assert ("pod", "pvginkel-da-abc") in core.deleted
+
+
+def test_get_with_a_wait_answers_at_once_when_the_environment_is_there(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `get` scheduled no bring-up, so it reads the predicate directly.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    context.cache.set_pod(
+        "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
+    )
+
+    resp = client.get("/environments/pvginkel-da-abc?wait=settled", headers=AUTH)
+
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "running"
+
+
+def test_an_expired_wait_answers_the_snapshot_with_the_predicate_unmet(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An expiry is an ANSWER — the caller re-polls, it does not enter a failure path. The env is
+    # running with its setup sequence still going, so `settled` is never reached inside the budget.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    context.cache.set_pod(
+        "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
+    )
+    seed_worker_status(context.worker_status_cache, "pvginkel-da-abc", setup_final=False)
+
+    resp = client.get("/environments/pvginkel-da-abc?wait=settled&waitMs=50", headers=AUTH)
+
+    assert resp.status_code == 200
+    assert resp.json()["setupRunning"] is True
+
+
+def test_an_unknown_wait_level_is_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)
+    resp = client.get("/environments/pvginkel-da-abc?wait=eventually", headers=AUTH)
+    assert resp.status_code == 422
+    assert resp.json()["type"] == "validation-error"
 
 
 def test_delete_environment_returns_202(

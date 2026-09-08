@@ -283,7 +283,7 @@ def test_every_subscriber_gets_its_own_copy_and_a_departing_one_leaves_nothing(
 
 
 def test_an_idle_stream_keepalives_rather_than_going_silent(tmp_path: Path) -> None:
-    # The pod's nginx caps `location /` at a 660s read timeout, so a quiet stream still writes.
+    # The pod's nginx caps `location /` at a 65-minute read timeout, so a quiet stream still writes.
     async def scenario() -> None:
         hub = _hub(tmp_path, keepalive_seconds=0.01)
         stream = await hub.open(BOT)

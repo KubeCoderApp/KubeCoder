@@ -17,6 +17,13 @@ between the two halves (Option D of ``design_lifecycle_serialization.md``):
   OR teardown runs per env (I2). Unlike the short lock it is *meant* to be held across slow
   work, so §6.6 does not apply to it; stop/kill never touch it (I4 — they never wait on the
   pool, preserving the D111 escape hatch).
+- a per-env **outstanding-job count** — bumped at *submit* on the API thread, dropped when the
+  job releases the slot, so an env with nothing queued and nothing running reads
+  :meth:`quiescent`. That is what an ① ``wait=ready|settled`` anchors on (slice 216,
+  ``env_wait.py``): a wait on an op route must never be satisfied by state that predates the
+  bring-up its own call scheduled. The last drop fires ``on_settled`` — the waiter's wake, since
+  a job whose final projection published *while it still held the slot* would otherwise leave a
+  satisfied predicate unanswered until the caller's budget expired.
 
 The gate is **in-memory and private to** ``EnvironmentService`` (not a DI'd singleton). The
 stuck-env pass is handed only the read-only :meth:`in_flight` query. Entries are created lazily
@@ -62,6 +69,10 @@ class _EnvEntry:
     lock: threading.Lock = field(default_factory=threading.Lock)
     slot: threading.Lock = field(default_factory=threading.Lock)
     in_flight: tuple[JobKind, int] | None = None
+    # Jobs submitted to the pool for this env and not yet finished — queued ones included, which
+    # is what ``in_flight`` cannot see. Bumped on the API thread by :meth:`submitted`, dropped by
+    # :meth:`job`'s exit; the two are one pair, so every submit path runs through the first.
+    outstanding: int = 0
     # How many async jobs have STARTED for this env — bumped on every slot acquire (slice 082).
     # ``in_flight`` answers "is one running *right now*", a point-in-time fact and therefore useless
     # to a decision taken across a network call; this answers "did one run since I looked", which is
@@ -73,7 +84,10 @@ class EnvGate:
     """A per-env-id registry of generation / short lock / single job slot. All methods are fast
     and in-memory except the blocking ``slot`` acquire in :meth:`job`."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_settled: Callable[[str], None] | None = None) -> None:
+        # Fired with NO lock held when an env's last outstanding job finishes — the ① wait's wake
+        # (``env_wait.py``, wired to the reconciler). Default None (no-op).
+        self._on_settled = on_settled
         self._registry_lock = threading.Lock()
         self._entries: dict[str, _EnvEntry] = {}
         # Seam 1 (design §7): an injectable hook fired at each safe point with NO lock held, so a
@@ -96,6 +110,22 @@ class EnvGate:
         entry = self._entry(env_id)
         with entry.lock:
             return entry.generation
+
+    def submitted(self, env_id: str, count: int = 1) -> None:
+        """Record ``count`` async jobs handed to the pool for this env (``count=-1`` takes back a
+        submit the pool refused). Called on the API thread, so a job that is merely *queued* — the
+        window ``in_flight`` reports nothing for — already reads as outstanding."""
+        entry = self._entry(env_id)
+        with entry.lock:
+            entry.outstanding += count
+
+    def quiescent(self, env_id: str) -> bool:
+        """Has every job submitted for this env finished? Read-only, and the anchor an ① wait on an
+        op route holds out for (``env_wait.py``): only then is the pod any predicate reads the one
+        that env's scheduled bring-up created."""
+        entry = self._entry(env_id)
+        with entry.lock:
+            return entry.outstanding == 0
 
     def supersede(self, env_id: str) -> None:
         """Bump the env's generation (lazily creating the entry) — cancels any in-flight bring-up
@@ -134,7 +164,11 @@ class EnvGate:
         finally:
             with entry.lock:
                 entry.in_flight = None
+                entry.outstanding -= 1
+                settled = entry.outstanding == 0
             entry.slot.release()
+            if settled and self._on_settled is not None:
+                self._on_settled(env_id)
 
     def in_flight(self, env_id: str) -> JobKind | None:
         """The kind of the job currently holding the env's slot, or ``None``. Read-only — the

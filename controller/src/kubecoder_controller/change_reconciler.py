@@ -138,6 +138,18 @@ class ChangeReconciler:
         self._state_hub.publish(env_id, env)
         self._fleet_hub.publish(env_id, env)
 
+    def job_settled(self, env_id: str) -> None:
+        """The env's last outstanding lifecycle job has finished — wake its state subscribers.
+
+        Carries no projection and moves neither hub's change gate, so it holds no lock: it is a
+        wake, not an answer to "did this env change?". The one caller is the lifecycle gate
+        (``EnvGate``'s ``on_settled``), and the one consumer is an ① wait (``env_wait.py``), whose
+        predicate is anchored on the bring-up its own call scheduled. Without it a bring-up whose
+        final projection published *while it still held the job slot* — a kept pod that was already
+        Ready, so nothing changed after — would leave that wait unanswered until its budget
+        expired."""
+        self._state_hub.poke(env_id)
+
     def publish_agent_notification(self, env_id: str, message: str) -> None:
         """Forward a worker ``notification`` onto the fleet stream's notification channel.
 

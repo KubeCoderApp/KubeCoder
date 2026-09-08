@@ -79,23 +79,28 @@ upstream* `Location`, and the snippet sets `proxy_redirect off` regardless.
 
 ## The timeout ladder
 
-The ingress's `location /` sets `proxy_read_timeout` and `proxy_send_timeout` to **660s** (deviation
-#2). Every hop is looser than the one it wraps, so the innermost bound is the one that fires and the
-error stays attributable:
+The ingress's `location /` sets `proxy_read_timeout` and `proxy_send_timeout` to **3900s** — 65
+minutes (deviation #2). Every hop is looser than the one it wraps, so the innermost bound is the one
+that fires and the error stays attributable:
 
 | Hop | Ceiling |
 | --- | --- |
 | worker run | unbounded — no worker-side run bound |
 | controller → worker | 600s (`PROJECT_COMMAND_TIMEOUT`, `controller/src/kubecoder_controller/context.py`) |
 | MCP adapter → controller Service | 630s (`PROJECT_COMMAND_TIMEOUT`, `mcp-server/src/kubecoder_mcp/controller_client.py`) |
-| ingress `location /` | **660s** — never the binding ceiling |
+| ① `wait=ready\|settled` | 3600s (`MAX_WAIT_MS`, `controller/src/kubecoder_controller/env_wait.py`) — an over-long ask is clamped there, not refused |
+| ingress `location /` | **3900s** — never the binding ceiling |
 
-Without it nginx's 60s default applies. `POST /environments/{envId}/projects/{verb}` runs `kc project
-setup|build|test|lint` in the env pod and holds the connection **idle** for that command's whole
-runtime — no heartbeat — before returning one buffered JSON body, so every project command running
-longer than a minute (a cold setup, any real test suite) would 504 here with the build still running
-in the pod. Neither SSE route is at risk either way: the session-response passthrough carries the
-worker's own 20s heartbeat, and the controller's
+Without it nginx's 60s default applies. Two request classes hold this connection **idle** — nothing
+on the wire until one buffered JSON body — for far longer than that. `POST
+/environments/{envId}/projects/{verb}` runs `kc project setup|build|test|lint` in the env pod for
+that command's whole runtime, so every project command running longer than a minute (a cold setup,
+any real test suite) would 504 here with the build still running in the pod. A lifecycle call
+carrying `wait=ready|settled` ([controller-api.md](../api/controller-api.md)) is held by the
+controller until the environment is up, for up to the hour it caps that wait at — which is the hop's
+own ceiling, five minutes clear of that cap so the controller's answer, not this proxy, is what a
+long wait meets. Neither SSE route is at risk either way: the session-response passthrough
+carries the worker's own 20s heartbeat, and the controller's
 [pushed environment state](../../controller/docs/surfaces/env-state-stream.md) writes a keepalive of
 its own on the same interval. The setting is
 scoped to `location /` on purpose — the two sidecar routes serve static files and keep the default.

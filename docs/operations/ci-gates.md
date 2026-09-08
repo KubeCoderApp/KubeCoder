@@ -182,8 +182,9 @@ reach it.
   `COPY` of `vscode-desktop/build/` is a second, cruder check on the same build: it fails outright
   where the desktop packaging stage did not run.
 - **`nginx -t`** runs in the `kubecoder-ingress` image build, and in the `kubecoder-manual` one.
-  It is a *syntax* check only and cannot see the load-bearing 660s `proxy_read_timeout` that keeps
-  long `kc project` commands from 504ing, nor whether a route reaches anything; those are only
+  It is a *syntax* check only and cannot see the load-bearing 3900s `proxy_read_timeout` that keeps
+  long `kc project` commands and held `wait=ready|settled` calls from 504ing, nor whether a route
+  reaches anything; those are only
   provable against a live instance ([controller-ingress.md](../platform/controller-ingress.md)).
 
 ## The architecture pipeline is separate

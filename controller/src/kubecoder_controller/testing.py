@@ -897,6 +897,7 @@ def make_context(
     from kubecoder_controller.dead_weight import DeadWeightDetector
     from kubecoder_controller.departure import DepartureDetector
     from kubecoder_controller.env_state_stream import EnvStateHub
+    from kubecoder_controller.env_wait import EnvWaitService
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.fleet_stream import FleetStreamHub
     from kubecoder_controller.notification_cursors import NotificationCursorStore
@@ -1004,6 +1005,8 @@ def make_context(
         executor=executor,
         reservations=tunnel_reservations,
     )
+    # 216 — ①'s held lifecycle calls, wired exactly as the production root (context.py).
+    env_waiter = EnvWaitService(env_state_hub, env_service.job_pending)
     worker_client = WorkerClient(httpx.AsyncClient())
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
     session_service = SessionService(
@@ -1129,6 +1132,7 @@ def make_context(
         worker_status_cache=worker_status_cache,
         store=store,
         env_state_hub=env_state_hub,
+        env_waiter=env_waiter,
         fleet_stream_hub=fleet_stream_hub,
         repo_service=repo_service,
         capacity=capacity,

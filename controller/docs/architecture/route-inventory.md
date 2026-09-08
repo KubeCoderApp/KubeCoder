@@ -27,16 +27,16 @@ Different surface, different table — nothing here is cross-checked against it.
 | Route | What it does | Auth | Answer |
 | --- | --- | --- | --- |
 | `GET /environments` | list, optionally filtered by `status` and `repo`, in the fleet's own envelope — `items` plus the `unprojectable` env-ids it could not project ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)) | operator | `200` |
-| `GET /environments/{envId}` | one environment snapshot | operator · env `read` (D184) | `200`, `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
+| `GET /environments/{envId}` | one environment snapshot; optional `wait=ready\|settled` + `waitMs` hold it until the env is there | operator · env `read` (D184) | `200`, `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
 | `GET /environments/{envId}/state` | that snapshot **pushed**: an SSE stream carrying the whole `Environment` on connect and on every change ([env-state-stream.md](../surfaces/env-state-stream.md)) | operator · env `read` | `200` `text/event-stream`, or before the first byte `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
 | `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `sessions` / `notification` / `enrollment` frames, no env snapshot on connect — though the enrollment and session channels are seeded ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
-| `POST /environments` | create from an `owner/Name` repo and schedule bring-up | operator | `202` + `Location` |
+| `POST /environments` | create from an `owner/Name` repo and schedule bring-up; optional `wait`, `waitMs` | operator | `202` + `Location` |
 | `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator · env `stop` | `200` if already stopped, else `202` |
 | `POST /environments/{envId}/kill` | force-tear the pod down at zero grace — the wedged-env escape hatch (D111) | operator | `200` if already stopped, else `202` |
-| `POST /environments/{envId}/start` | bring the pod back up under the existing folder | operator | `200` if already running, else `202` |
+| `POST /environments/{envId}/start` | bring the pod back up under the existing folder; optional `wait`, `waitMs` | operator | `200` if already running, else `202` |
 | `DELETE /environments/{envId}` | schedule full teardown | operator | `202` |
-| `POST /environments/{envId}/reset` | clear the env folder down to `metadata.json` and re-provision under the same env-id; `stopped` only | operator | `202` |
-| `POST /environments/{envId}/restart` | apply the env's on-disk config by recreating its pod, refusing before any mutation if it does not compose; `running` only; body-less | operator · env `restart` | `202` `Environment`, always |
+| `POST /environments/{envId}/reset` | clear the env folder down to `metadata.json` and re-provision under the same env-id; `stopped` only; optional `wait`, `waitMs` | operator | `202` |
+| `POST /environments/{envId}/restart` | apply the env's on-disk config by recreating its pod, refusing before any mutation if it does not compose; `running` only; body-less; optional `wait`, `waitMs` | operator · env `restart` | `202` `Environment`, always |
 | `POST /environments/{envId}/repos/cleanup` | delete every dead-weight repo copy the detector found; body-less | operator | `200` `Environment` |
 | `POST /environments/{envId}/rename` | set the display name, then best-effort push it to a live worker (D112) | operator · env `rename` | `200` `Environment` |
 

@@ -187,6 +187,21 @@ class RepoSort(StrEnum):
     last_activity = "last-activity"
 
 
+class EnvWait(StrEnum):
+    """How far a lifecycle call holds before it answers — the `wait` query argument on
+    create/start/reset/restart and on the single-env get (slice 216).
+
+    `ready` is status `running`: the worker-proxied gate is open and sessions can start.
+    `settled` is that plus `setupRunning` false, so the env's advisory setup sequence has finished
+    — succeeded or failed. `none` is the surface's own default and the behaviour every caller had
+    before: the call answers its snapshot the moment the op is recorded.
+    """
+
+    none = "none"
+    ready = "ready"
+    settled = "settled"
+
+
 class RepoItem(CamelModel):
     repo: str  # owner/Name
     namespace: str

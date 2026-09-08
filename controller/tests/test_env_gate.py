@@ -125,6 +125,51 @@ def test_job_epoch_counts_started_jobs_and_survives_a_job_that_came_and_went() -
     assert gate.job_epoch("env-bbb222") == 0  # strictly per env
 
 
+def test_quiescent_covers_the_queued_window_in_flight_leaves_open() -> None:
+    # Slice 216. The slot is taken on the WORKER thread, so between submit and a pool thread
+    # picking the work up `in_flight` reports nothing — for an unbounded time. An ① wait anchored
+    # on "has the bring-up I scheduled run?" cannot live in that hole, so the count is bumped by
+    # the submitting op itself and dropped when the job releases the slot.
+    gate = EnvGate()
+    assert gate.quiescent(ENV) is True  # a never-seen env has nothing outstanding
+
+    gate.submitted(ENV)
+    assert gate.in_flight(ENV) is None  # queued: the slot is not taken yet
+    assert gate.quiescent(ENV) is False  # …but the job is outstanding all the same
+
+    with gate.job(ENV, JobKind.bringup):
+        assert gate.quiescent(ENV) is False
+    assert gate.quiescent(ENV) is True
+    assert gate.quiescent("env-bbb222") is True  # strictly per env
+
+
+def test_a_submit_taken_back_leaves_nothing_outstanding() -> None:
+    # The submitted/job pair is what the anchor rests on: a submit the pool refused must not leave
+    # a job outstanding for a run that will never happen.
+    gate = EnvGate()
+    gate.submitted(ENV)
+    gate.submitted(ENV, -1)
+    assert gate.quiescent(ENV) is True
+
+
+def test_on_settled_fires_once_as_the_last_job_drops() -> None:
+    # The ① wait's wake: a job whose last projection published while it still held the slot would
+    # otherwise leave a satisfied predicate unanswered until the caller's budget expired. It fires
+    # on the LAST drop only — two queued jobs are one settle, not two.
+    settled: list[str] = []
+    gate = EnvGate(on_settled=settled.append)
+    gate.submitted(ENV)
+    gate.submitted(ENV)
+
+    with gate.job(ENV, JobKind.bringup):
+        pass
+    assert settled == []  # one still outstanding
+
+    with gate.job(ENV, JobKind.teardown):
+        pass
+    assert settled == [ENV]
+
+
 def test_job_yields_current_generation() -> None:
     gate = EnvGate()
     gate.supersede(ENV)  # generation → 1
