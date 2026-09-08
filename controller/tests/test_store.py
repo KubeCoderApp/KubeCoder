@@ -3538,6 +3538,8 @@ def test_read_model_dns_name_is_derived_not_read_back(
 # and never sees this), and the prose names the tools without carrying the count.
 _TOOL_MANIFEST: dict[str, Any] = {
     **SAMPLE_MANIFEST,
+    # Declared in an order that is neither the sorted one nor its reverse, so an assertion on the
+    # joined names pins the `tools` declaration order rather than an incidental one.
     "tools": [
         {"use": "esp-idf"},
         {
@@ -3545,6 +3547,8 @@ _TOOL_MANIFEST: dict[str, Any] = {
             "image": "registry:5000/playwright:latest",
             "resources": {"limits": {"memory": "2Gi"}},
         },
+        {"use": "arm-gcc"},
+        {"use": "go"},
     ],
 }
 
@@ -3572,7 +3576,9 @@ def _env_with_restarts(
             node_name="srvk8s4",
             deployment_id=SAMPLE_DEPLOYMENT_ID,
             container_restarts=frozenset(restarts.items()),
-            container_names=frozenset({"postgres", "minio", "esp-idf", "playwright"}),
+            container_names=frozenset(
+                {"postgres", "minio", "esp-idf", "playwright", "arm-gcc", "go"}
+            ),
         ),
     )
     return store
@@ -3591,7 +3597,7 @@ def test_a_restarted_tool_sidecar_warns_naming_the_tools(
         settings,
         metadata_store,
         env_id,
-        {"dev": 2, "postgres": 3, "esp-idf": 1, "playwright": 0},
+        {"dev": 2, "postgres": 3, "esp-idf": 1, "playwright": 4, "arm-gcc": 5, "go": 0},
     )
 
     env = store.get(env_id)
@@ -3600,9 +3606,10 @@ def test_a_restarted_tool_sidecar_warns_naming_the_tools(
     assert warning is not None
     assert warning.severity == IssueSeverity.warning  # the pod is up; every other container is fine
     assert warning.time is None  # live re-derived, so no timestamp (CT-20)
-    # Exactly the one restarted tool is named — not `playwright` (a tool at 0 restarts), not the
-    # dev container and not the `postgres` service sidecar.
-    assert warning.detail == store_module._tool_restarted_detail("esp-idf")
+    # Exactly the restarted tools are named, joined in `tools` declaration order (which here is
+    # neither the sorted order nor the pod's) — not `go` (a tool at 0 restarts), not the dev
+    # container and not the `postgres` service sidecar.
+    assert warning.detail == store_module._tool_restarted_detail("esp-idf, playwright, arm-gcc")
     # Reading only this entry, the operator learns what was lost and what puts it back.
     assert "setup installed into it is gone" in warning.detail
     assert "Restart the environment" in warning.detail
