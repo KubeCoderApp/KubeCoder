@@ -530,9 +530,10 @@ func sectionBody(t *testing.T, rundown, name string) []string {
 	return nil
 }
 
-// Card #819: a blurb authored as ONE long line — the shape a `>-` chart scalar produces — folds at 80
-// columns under the section's indent, breaking at word boundaries and losing no text. The width is a
-// fixed policy, not a measurement: this writer is a buffer, not a terminal, and it folds all the same.
+// Card #874: a blurb authored as ONE long line — the shape a `>-` chart scalar produces — folds under
+// the section's four-space indent so every RENDERED row fits 80 columns, breaking at word boundaries
+// and losing no text. The width is a fixed policy, not a measurement: this writer is a buffer, not a
+// terminal, and it folds all the same.
 func TestBlurbFoldsLongLinesAt80(t *testing.T) {
 	long := strings.TrimSpace(strings.Repeat("PostgreSQL 18 runs as a sidecar in this pod. ", 8))
 	d, _, out, _ := depsFor(fullEnv(), "", []contracts.InstructionSection{
@@ -548,25 +549,25 @@ func TestBlurbFoldsLongLinesAt80(t *testing.T) {
 	}
 	var pieces []string
 	for _, line := range body {
-		piece := strings.TrimPrefix(line, "    ")
-		if n := utf8.RuneCountInString(piece); n > 80 {
-			t.Errorf("folded blurb line is %d columns, want <= 80: %q", n, piece)
+		if n := utf8.RuneCountInString(line); n > 80 {
+			t.Errorf("rendered blurb row is %d columns, want <= 80: %q", n, line)
 		}
-		pieces = append(pieces, piece)
+		pieces = append(pieces, strings.TrimPrefix(line, "    "))
 	}
 	if joined := strings.Join(pieces, " "); joined != long {
 		t.Errorf("the fold must preserve the blurb's words in order; got %q", joined)
 	}
 }
 
-// Card #819's ruling — "only fold lines longer than 80": a blurb already wrapped by hand in the chart
-// renders byte-identical to its source, including a line of exactly 80 columns. Nothing is re-flowed.
+// R1c's one number for authors: a blurb wrapped by hand at 76 in the chart renders byte-identical to
+// its source under the deepest indent either command prints at, including a line of exactly 76
+// columns. Nothing is re-flowed.
 func TestBlurbAlreadyWrappedRendersUnchanged(t *testing.T) {
-	exactly80 := strings.Repeat("ab ", 26) + "cd"
-	if utf8.RuneCountInString(exactly80) != 80 {
-		t.Fatalf("fixture is %d runes, want 80", utf8.RuneCountInString(exactly80))
+	exactly76 := strings.Repeat("ab ", 24) + "abcd"
+	if utf8.RuneCountInString(exactly76) != 76 {
+		t.Fatalf("fixture is %d runes, want 76", utf8.RuneCountInString(exactly76))
 	}
-	blurb := "Postgres 16, reachable at localhost:5432.\n" + exactly80 + "\nConnect as `postgres`."
+	blurb := "Postgres 16, reachable at localhost:5432.\n" + exactly76 + "\nConnect as `postgres`."
 
 	d, _, out, _ := depsFor(fullEnv(), "", []contracts.InstructionSection{
 		{Name: "postgres", Instructions: blurb},
@@ -611,8 +612,8 @@ func TestEnvInstructionsFold(t *testing.T) {
 		t.Fatalf("the env-level instructions must fold into several lines; got %q", body)
 	}
 	for _, line := range body {
-		if n := utf8.RuneCountInString(line); n > 80 {
-			t.Errorf("env instructions line is %d columns, want <= 80: %q", n, line)
+		if n := utf8.RuneCountInString("  " + line); n > 80 {
+			t.Errorf("rendered env-instructions row is %d columns, want <= 80: %q", n, line)
 		}
 	}
 	if joined := strings.Join(body, " "); joined != long {

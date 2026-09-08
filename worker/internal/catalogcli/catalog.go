@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/clitext"
@@ -76,53 +75,39 @@ func Run(d Deps, jsonOutput bool) int {
 	}
 }
 
-// renderHuman writes the four catalog sections as hand-aligned columns (the `kc project list`
-// idiom): a heading per section, one indented row per entry — more when a long description folds
-// (renderEntries) — `(none)` for an empty section.
+// renderHuman writes the four catalog sections, a blank line between each pair: a heading per
+// section, then its entries as indented blocks (renderEntries) or one name per row (renderNames),
+// `(none)` for an empty section.
 func renderHuman(out io.Writer, v controllerclient.CatalogView) {
 	renderEntries(out, "services", v.Services)
+	fmt.Fprintln(out)
 	renderEntries(out, "toolchains", v.Toolchains)
+	fmt.Fprintln(out)
 	renderNames(out, "secrets", v.Secrets)
+	fmt.Fprintln(out)
 	renderNames(out, "profiles", v.Profiles)
 }
 
-// renderEntries prints one service/toolchain section: the name column is padded to the section's
-// widest name, then the (possibly empty) description, then the ports — each present field separated
-// by two spaces, mirroring RunList's aligned columns. An operator-authored description wider than
-// the shared 80-column policy folds (clitext.Fold) into continuation rows that hang under the
-// description column, with the ports trailing the last one, so the entry stays one block; a
-// description that already fits renders on one row exactly as before.
+// renderEntries prints one service/toolchain section as stacked blocks — the shape `kc env
+// describe`'s `tools & services` prints: the name at two columns, then the description folded under
+// it at four (clitext.Fold bounds those rows at 80 as rendered), then the ports on a row of their
+// own. The ports row is not folded: ports are KubeCoder's own structured data, not operator prose.
+// An entry with no description or no ports simply omits that row.
 func renderEntries(out io.Writer, heading string, entries []controllerclient.CatalogEntry) {
 	fmt.Fprintf(out, "%s:\n", heading)
 	if len(entries) == 0 {
 		fmt.Fprintln(out, "  (none)")
 		return
 	}
-	nameW := 0
 	for _, e := range entries {
-		if n := utf8.RuneCountInString(e.Name); n > nameW {
-			nameW = n
-		}
-	}
-	for _, e := range entries {
-		// An empty description is one empty piece: the row is the name plus whatever ports follow.
-		desc := []string{""}
+		fmt.Fprintf(out, "  %s\n", e.Name)
 		if e.Description != "" {
-			desc = clitext.Fold(e.Description)
+			for _, row := range clitext.Fold("    ", e.Description) {
+				fmt.Fprintln(out, row)
+			}
 		}
-		ports := formatPorts(e.Ports)
-		for i, piece := range desc {
-			parts := []string{strings.Repeat(" ", nameW)}
-			if i == 0 {
-				parts[0] = fmt.Sprintf("%-*s", nameW, e.Name)
-			}
-			if piece != "" {
-				parts = append(parts, piece)
-			}
-			if i == len(desc)-1 && ports != "" {
-				parts = append(parts, ports)
-			}
-			fmt.Fprintln(out, "  "+strings.TrimRight(strings.Join(parts, "  "), " "))
+		if ports := formatPorts(e.Ports); ports != "" {
+			fmt.Fprintf(out, "    %s\n", ports)
 		}
 	}
 }

@@ -88,20 +88,22 @@ preamble:
     service sidecars, because every suite here runs against fakes rather than a
     live backend:
 
-      cexec python    the uv workspace (controller, bot, mcp-server, contracts,
-                      tools/) and the manual's MkDocs group. There is no uv in
-                      the dev container — every Python command goes through here.
+      cexec python    the uv workspace (controller, bot, mcp-server,
+                      contracts, tools/) and the manual's MkDocs group.
+                      There is no uv in the dev container — every Python
+                      command goes through here.
       cexec go        the worker module (worker/), outside the uv workspace.
       cexec frontend  the two VS Code extensions (vscode-extension/ and
                       vscode-desktop/).
       cexec iac       kubectl, helm, terraform, bao and step-cli. The dev
-                      container ships none of them — every live check against the
-                      cluster and every chart render goes through here.
+                      container ships none of them — every live check against
+                      the cluster and every chart render goes through here.
 
     Container images build with `kaniko`, which is not a `cexec` target.
 
-    The specs repo /work/KubeCoderSpecs is a SHARED working tree: several
-    sessions commit into it at once. Stage files by name there, never `git add -A`.
+    The specs repo /work/KubeCoderSpecs is a SHARED working tree:
+    several sessions commit into it at once. Stage files by name
+    there, never `git add -A`.
 
-    Pushing to a remote and deploying to prd both require the operator's explicit
-    green light — see docs/operations/deploy-operations.md.
+    Pushing to a remote and deploying to prd both require the operator's
+    explicit green light — see docs/operations/deploy-operations.md.

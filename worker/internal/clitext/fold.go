@@ -10,19 +10,21 @@ import (
 	"unicode/utf8"
 )
 
-// foldWidth is the column count external text folds at.
-const foldWidth = 80
+// maxWidth is the column count a rendered row is bounded at, the caller's indent included.
+const maxWidth = 80
 
-// Fold splits text on newlines and returns the lines to print, folding only a line WIDER than the
-// fold width; a line that already fits comes back byte-identical, so text wrapped by hand at the
-// source renders unchanged. Width is measured over the source line alone — exclusive of whatever
-// indent the caller prints it under — in runes, the measure `kc`'s column layouts pad by
-// (docs/cli-output.md).
-func Fold(text string) []string {
+// Fold splits text on newlines and returns the rows to print, each already carrying indent: the
+// budget a line folds at is maxWidth less that indent's own width, so what is measured is the row as
+// it renders rather than the source line alone. One number therefore covers every site — a source
+// wrapped at 76 fits under the deepest indent either command prints at, four columns.
+func Fold(indent, text string) []string {
+	width := maxWidth - utf8.RuneCountInString(indent)
 	lines := strings.Split(text, "\n")
 	out := make([]string, 0, len(lines))
 	for _, line := range lines {
-		out = append(out, foldLine(line, foldWidth)...)
+		for _, piece := range foldLine(line, width) {
+			out = append(out, indent+piece)
+		}
 	}
 	return out
 }

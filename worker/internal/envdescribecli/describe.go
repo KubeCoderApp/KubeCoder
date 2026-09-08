@@ -322,9 +322,9 @@ func renderHuman(out io.Writer, v describeView) {
 	}
 }
 
-// renderBlurb prints a possibly-multi-line operator-authored instruction body one indented line each,
-// folding a source line wider than the shared 80-column policy (clitext.Fold) and leaving every
-// shorter one byte-identical — a blurb the operator wrapped by hand in the chart renders as authored.
+// renderBlurb prints a possibly-multi-line operator-authored instruction body one indented row each,
+// folding under its own indent (clitext.Fold) so every row it emits is bounded at 80 columns as
+// rendered — a blurb the operator wrapped at 76 in the chart renders as authored at either indent.
 // Option A still holds: a dev credential written into the blurb is printed unchanged, never cut
 // across the fold. An empty body prints `(none)`.
 func renderBlurb(out io.Writer, indent, text string) {
@@ -332,8 +332,8 @@ func renderBlurb(out io.Writer, indent, text string) {
 		fmt.Fprintf(out, "%s(none)\n", indent)
 		return
 	}
-	for _, line := range clitext.Fold(text) {
-		fmt.Fprintf(out, "%s%s\n", indent, line)
+	for _, row := range clitext.Fold(indent, text) {
+		fmt.Fprintln(out, row)
 	}
 }
 

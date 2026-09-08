@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -72,58 +73,17 @@ func TestCatalogHumanRender(t *testing.T) {
 	}
 }
 
-// A toolchain with no ports renders no `ports:` fragment on its line (formatPorts returns "").
+// A toolchain with no ports renders no `ports:` row in its block (formatPorts returns "").
 func TestCatalogHumanRenderNoPorts(t *testing.T) {
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
 	d, out, _ := newDeps(fc)
 	Run(d, false)
 
-	for _, ln := range strings.Split(out.String(), "\n") {
-		if strings.Contains(ln, "esp-idf") && strings.Contains(ln, "ports:") {
-			t.Errorf("esp-idf has no ports; its line must carry no `ports:` fragment; got: %q", ln)
+	for _, row := range entryBlock(t, out.String(), "esp-idf") {
+		if strings.HasPrefix(row, "    ports:") {
+			t.Errorf("esp-idf has no ports; its block must carry no ports row; got: %q", row)
 		}
 	}
-}
-
-// R2 (slice 098): the name column is measured in RUNES. `café-db` is the section's widest name at 7
-// columns but its widest at 8 bytes, so byte measurement pads the column one wider than any name
-// renders and pushes every description one column right of the offset asserted here.
-func TestCatalogHumanRenderAlignsMultiByteNames(t *testing.T) {
-	v := sampleView()
-	v.Services = []controllerclient.CatalogEntry{
-		{Name: "café-db", Description: "the multi-byte one"},
-		{Name: "pg", Description: "the ascii one"},
-	}
-	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
-	d, out, _ := newDeps(fc)
-	if code := Run(d, false); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-
-	// Two leading spaces of indent + the name column padded to `café-db` (7 runes, 8 bytes) + two.
-	const descAt = 11
-	for _, c := range []struct{ name, desc string }{
-		{"café-db", "the multi-byte one"},
-		{"pg", "the ascii one"},
-	} {
-		line := entryLine(t, out.String(), c.name)
-		row := []rune(line)
-		if len(row) < descAt || string(row[descAt:]) != c.desc {
-			t.Errorf("description must start at rune offset %d on every entry row; row %q", descAt, line)
-		}
-	}
-}
-
-// entryLine returns the single rendered line for the named catalog entry, failing when absent.
-func entryLine(t *testing.T, rendered, name string) string {
-	t.Helper()
-	for _, ln := range strings.Split(rendered, "\n") {
-		if strings.HasPrefix(ln, "  "+name) {
-			return ln
-		}
-	}
-	t.Fatalf("no line for entry %q in:\n%s", name, rendered)
-	return ""
 }
 
 // An empty section renders `(none)` rather than a blank line.
@@ -318,18 +278,18 @@ func TestCatalogPreconditionIsTokenless(t *testing.T) {
 	}
 }
 
-// entryBlock returns the rendered rows of one catalog entry: the row opening with its name plus the
-// continuation rows that hang under the description column.
-func entryBlock(t *testing.T, rendered, name string, nameW int) []string {
+// entryBlock returns the rendered rows of one catalog entry: the `  <name>` row plus the rows
+// stacked under it at four columns.
+func entryBlock(t *testing.T, rendered, name string) []string {
 	t.Helper()
 	lines := strings.Split(rendered, "\n")
 	for i, ln := range lines {
-		if !strings.HasPrefix(ln, "  "+name+" ") && ln != "  "+name {
+		if ln != "  "+name {
 			continue
 		}
 		block := []string{ln}
 		for _, next := range lines[i+1:] {
-			if !strings.HasPrefix(next, "  "+strings.Repeat(" ", nameW)+" ") {
+			if !strings.HasPrefix(next, "    ") {
 				break
 			}
 			block = append(block, next)
@@ -340,9 +300,69 @@ func entryBlock(t *testing.T, rendered, name string, nameW int) []string {
 	return nil
 }
 
-// Card #819: a description longer than 80 columns folds at word boundaries; its continuation rows
-// hang under the description column, and the entry's ports trail the LAST row so the entry stays one
-// block. The fold consults no terminal — this writer is a buffer.
+// R1a/R1b: an entry is a stacked block, not a row — `  <name>` / `    <description>` /
+// `    ports: …`, the shape `kc env describe`'s `tools & services` prints, with the ports on a row of
+// their own rather than trailing the description.
+func TestCatalogEntryIsAStackedBlock(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	want := []string{"  postgres", "    Postgres 16 relational database.", "    ports: 5432/tcp/udp"}
+	if got := entryBlock(t, out.String(), "postgres"); !reflect.DeepEqual(got, want) {
+		t.Errorf("an entry must render as a stacked block;\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// R1f, an accepted cost of the restack: a short entry takes two rows and is NOT special-cased back
+// onto one.
+func TestCatalogShortEntryIsStillTwoRows(t *testing.T) {
+	v := controllerclient.CatalogView{
+		Toolchains: []controllerclient.CatalogEntry{{Name: "go", Description: "The Go toolchain."}},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	want := []string{"  go", "    The Go toolchain."}
+	if got := entryBlock(t, out.String(), "go"); !reflect.DeepEqual(got, want) {
+		t.Errorf("a short entry stays two rows;\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// R1d: a blank line separates the four sections, as `kc env describe` has — the entries are blocks
+// now, and the sections run together without one. The first section opens the output.
+func TestCatalogSectionsAreSeparatedByABlankLine(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	if lines[0] != "services:" {
+		t.Errorf("the first section opens the output; got %q", lines[0])
+	}
+	for _, heading := range []string{"toolchains:", "secrets:", "profiles:"} {
+		at := -1
+		for i, ln := range lines {
+			if ln == heading {
+				at = i
+			}
+		}
+		if at <= 0 {
+			t.Fatalf("no %q section in:\n%s", heading, out.String())
+		}
+		if lines[at-1] != "" {
+			t.Errorf("%q must follow a blank line; the row above it is %q", heading, lines[at-1])
+		}
+	}
+}
+
+// Card #874: a description longer than the row budget folds at word boundaries into rows stacked
+// under the name, losing no text, and the ports still take the block's last row. The fold consults no
+// terminal — this writer is a buffer.
 func TestCatalogFoldsLongDescriptions(t *testing.T) {
 	long := strings.TrimSpace(strings.Repeat("an object store running as a sidecar in this pod. ", 5))
 	v := controllerclient.CatalogView{
@@ -356,59 +376,42 @@ func TestCatalogFoldsLongDescriptions(t *testing.T) {
 		t.Fatalf("exit = %d, want 0", code)
 	}
 
-	const nameW = 5 // "minio"
-	block := entryBlock(t, out.String(), "minio", nameW)
-	if len(block) < 2 {
-		t.Fatalf("a %d-column description must fold; got %q", utf8.RuneCountInString(long), block)
+	block := entryBlock(t, out.String(), "minio")
+	if len(block) < 4 {
+		t.Fatalf("a %d-column description must fold into several rows; got %q", utf8.RuneCountInString(long), block)
 	}
-	descAt := 2 + nameW + 2
+	if got := block[len(block)-1]; got != "    ports: 9000/http" {
+		t.Errorf("the ports take a row of their own under the description; got %q", got)
+	}
 	var pieces []string
-	for i, row := range block {
-		r := []rune(row)
-		if len(r) < descAt {
-			t.Fatalf("row %d is shorter than the description column: %q", i, row)
-		}
-		if i > 0 && strings.TrimSpace(string(r[:descAt])) != "" {
-			t.Errorf("continuation rows hang under the description column; got %q", row)
-		}
-		piece := string(r[descAt:])
-		if i == len(block)-1 {
-			rest, ok := strings.CutSuffix(piece, "  ports: 9000/http")
-			if !ok {
-				t.Errorf("the ports must trail the entry's last row; got %q", piece)
-			}
-			piece = rest
-		}
-		if n := utf8.RuneCountInString(piece); n > 80 {
-			t.Errorf("folded description row is %d columns, want <= 80: %q", n, piece)
-		}
-		pieces = append(pieces, piece)
+	for _, row := range block[1 : len(block)-1] {
+		pieces = append(pieces, strings.TrimPrefix(row, "    "))
 	}
 	if joined := strings.Join(pieces, " "); joined != long {
 		t.Errorf("the fold must preserve the description's words in order; got %q", joined)
 	}
 }
 
-// Card #819's ruling — "only fold lines longer than 80": a description of exactly 80 columns stays on
-// its entry row, ports and all, exactly as it renders today.
-func TestCatalogShortDescriptionRowUnchanged(t *testing.T) {
-	exactly80 := strings.Repeat("ab ", 26) + "cd"
-	if utf8.RuneCountInString(exactly80) != 80 {
-		t.Fatalf("fixture is %d runes, want 80", utf8.RuneCountInString(exactly80))
-	}
-	v := controllerclient.CatalogView{
-		Services: []controllerclient.CatalogEntry{
-			{Name: "minio", Description: exactly80, Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}}},
-		},
-	}
+// Card #874's complaint, measured where the operator reads it: every rendered row of a catalog
+// carrying a long description and a name as wide as a DNS or toolchain name may reach fits 80
+// columns.
+func TestCatalogRowsFitEightyColumns(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("an object store running as a sidecar in this pod. ", 5))
+	v := sampleView()
+	v.Services = append(v.Services, controllerclient.CatalogEntry{
+		Name:        strings.Repeat("s", 63),
+		Description: long,
+		Ports:       []controllerclient.CatalogPort{{Port: 9000, Type: "http"}},
+	})
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
 	d, out, _ := newDeps(fc)
 	if code := Run(d, false); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
-	want := "  minio  " + exactly80 + "  ports: 9000/http"
-	if got := entryLine(t, out.String(), "minio"); got != want {
-		t.Errorf("an 80-column description must render on one row;\ngot  %q\nwant %q", got, want)
+	for _, row := range strings.Split(out.String(), "\n") {
+		if n := utf8.RuneCountInString(row); n > 80 {
+			t.Errorf("rendered row is %d columns, want <= 80: %q", n, row)
+		}
 	}
 }
 
