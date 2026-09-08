@@ -53,7 +53,8 @@ predates the values composes every environment exactly as it always did.
   the per-pod managed dir beside the preamble and the managed settings, registering the server key
   `kubecoder-fleet`. The bearer stays a `${KUBECODER_MCP_TOKEN}` reference the file never resolves,
   so the token is never written to disk
-  ([claude-launch.md](../../worker/docs/setup/claude-launch.md)).
+  ([claude-launch.md](../../worker/docs/setup/claude-launch.md)). Its remaining key is a per-server
+  call `timeout`, which is what makes a held call usable — below.
 - **Both launchers passing it.** The tmux launch line and the headless engine each hand Claude
   `--mcp-config` naming that file, so an interactive session and a headless one reach the fleet
   alike. A headless session created with `strictMcpConfig` gets none of it, mirroring how strict
@@ -92,6 +93,81 @@ The consequence for the pod's trust model is that the fleet bearer joins `GH_TOK
 token in the dev container's process environment, where the shared PID namespace already puts it
 within reach of a compromised root co-pod container — the first of the accepted residuals, now with
 a fleet-wide blast radius ([pod-internal-trust.md](pod-internal-trust.md)).
+
+## Driving the fleet
+
+The tools are the north adapter's, and their argument-by-argument schema is the tool descriptions'
+([tool-surface.md](../../mcp-server/docs/tool-surface.md)); the wait's semantics are ①'s
+([controller-api.md](../api/controller-api.md), § "The `wait` query"). What is a capability fact is
+that an unattended driver in a granted pod asks the *controller* to wait instead of watching pods
+from a sidecar, and that a granted pod is configured for the long calls that follow.
+
+### Ask for a wait, and the call timeout that lets one land
+
+Five environment tools take `wait` and `wait_ms`: `create_environment`, `start_environment`,
+`restart_environment`, `reset_environment` and `get_environment`. **`ready`** is status `running` —
+the worker-proxied gate is open and a session can start; **`settled`** is that plus the worker
+having reported its setup sequence and that sequence having finished, succeeded or failed. `wait_ms`
+defaults to 15 minutes and is clamped — never refused — at 60. The predicate is evaluated in the
+controller, so the adapter stays wiring (D151), and the four operations answer from the bring-up
+they scheduled rather than from the snapshot they started at. An expired wait comes back as the
+environment as it stands: the caller's move is another call, not a failure path.
+`get_session_response`'s turn long-poll shares that same budget.
+
+None of it reaches a caller by itself. Claude Code aborts a tool call's POST after
+`max(per-server timeout, 60s)` when no response *headers* have arrived, and the adapter answers in
+`json_response` mode, which holds the headers until the tool returns — so without a registration
+timeout every fleet call waiting past roughly a minute dies client-side. The registration carries
+one: `fleetmcp.CallTimeoutMs`, **65 minutes**, a rung above the adapter's 60-minute clamp, so what
+a caller meets is the clamp's predicate-unmet answer rather than that abort (verified on Claude
+Code 2.1.261). It also floors out the client's separate 5-minute idle timer. Every hop between the
+adapter and the controller is looser again — the [ingress ladder](controller-ingress.md).
+
+### Whether a long call hands control back
+
+Claude Code hands a session's **own** still-running tool call back after
+`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` (2 minutes by default) and delivers it later as a task
+notification. Three conditions decide whether that happens, and the fleet's usual shape fails the
+first:
+
+- **A call made from a sub-agent is never handed back** — the hand-back is guarded on the call
+  carrying no agent id. Driving the fleet from a sub-agent is this repo's standing practice, so the
+  common orchestrator blocks for the whole wait, with no hand-back and no notification.
+- **An interactive session's own call is handed back**, unless background tasks are disabled — by
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, by the setting behind it, or by an IDE transport
+  (`sse-ide`, `ws-ide`); each zeroes the timer.
+- **A headless session backgrounds nothing** unless `CLAUDE_AUTO_BACKGROUND_TASKS` is set in its
+  environment. KubeCoder sets that variable nowhere; a driver that wants it passes it through
+  `start_headless_session`'s `env_vars`.
+
+So a wait is sized as though it holds the caller's turn — in the shape this project drives the fleet
+with, it does.
+
+### What comes back, and what a driven session starts with
+
+- **Setup output is off by default.** `list_environments` never carries it; `get_environment`
+  carries it only under `include_setup_output: true`. It is suppressed rather than omitted —
+  `outputTail` is a non-optional string, so a suppressed tail reads `""` beside the step's name and
+  status, and the failed-step signal survives on every call.
+- **`start_headless_session` takes `agent`, `model`, `reasoning_effort` and `env_vars`** beside
+  `cwd` and `resume`, so an unattended run chooses what its session drives with. `env_vars` is an
+  ordered list of `NAME=VALUE` strings — not `env`, which names the environment on every fleet tool
+  — and a malformed token, or a NAME under the environment's reserved `KUBECODER_` prefix, is
+  refused by the adapter before the ① call, as `kc session create-headless` refuses it in the pod.
+- **A turn's reply carries every text that turn produced**, joined in order, so a close-out written
+  before the turn backgrounded a wait is not hidden behind a later, shorter result.
+
+### When an environment restarts under a session being driven
+
+There is no resume-once-it-is-back primitive; with the wait the hand-off is mechanical. A refusal
+reaches the caller as `controller rejected the request [<slug>, status <N>]`, and the **slug**, not
+the status code, is what branches it:
+
+- **`worker-unreachable` (502)** from `get_session_response` — the pod is away. Re-poll.
+- **`conflict` (409)** — the environment is not running. `get_environment` with `wait: settled`,
+  then `start_headless_session(resume=<conversation id>)`, then send `"continue"`.
+- **`session-busy` (409)** — that session is mid-turn and the environment is fine, which is why a
+  branch on the status code alone cannot tell this case from the one above.
 
 ## Restarting on a change
 
