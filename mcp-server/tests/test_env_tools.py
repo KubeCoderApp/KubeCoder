@@ -442,3 +442,116 @@ def test_build_context_gives_the_wait_a_long_read_client() -> None:
         assert context.env_wait_controller._client is not context.controller._client
     finally:
         asyncio.run(context.aclose())
+
+
+# --- slimmer replies: setup output tails (slice 216) -------------------------------------
+
+# One failed step with a real tail — the shape a long fleet pass pays for on every call.
+SETUP_BLOB = {
+    "overall": "failed",
+    "steps": [
+        {
+            "name": "apt-install",
+            "command": "apt-get install -y postgresql-client",
+            "status": "failed",
+            "outputTail": "E: Unable to locate package postgresql-client",
+        },
+        {"name": "npm-ci", "command": "npm ci", "status": "skipped", "outputTail": ""},
+    ],
+}
+
+
+def test_get_environment_blanks_the_setup_tails_by_default() -> None:
+    # The default reply keeps every step's name, command and status — the failed-step signal — and
+    # drops only the captured output, which is what costs the context. Presentation only: the reply
+    # is still the contracts `Environment` (CT-21), the same field blanked, not a fleet-local shape.
+    context = make_context(lambda request: httpx.Response(200, json=env_json(setup=SETUP_BLOB)))
+
+    result = call_tool(context, "get_environment", {"env": "e-1"})
+
+    assert result.isError is False
+    steps = result.structuredContent["setup"]["steps"]
+    assert [step["name"] for step in steps] == ["apt-install", "npm-ci"]
+    assert [step["status"] for step in steps] == ["failed", "skipped"]
+    assert steps[0]["command"] == "apt-get install -y postgresql-client"
+    assert [step["outputTail"] for step in steps] == ["", ""]
+    assert result.structuredContent["setup"]["overall"] == "failed"
+
+
+def test_get_environment_carries_the_tails_when_asked() -> None:
+    # The one call that can produce them: a driver that saw a failed step asks for its output.
+    seen: dict = {}
+    context = make_context(_recorder(httpx.Response(200, json=env_json(setup=SETUP_BLOB)), seen))
+
+    result = call_tool(context, "get_environment", {"env": "e-1", "include_setup_output": True})
+
+    assert result.isError is False
+    assert seen["path"] == "/environments/e-1"  # ① is unchanged — nothing is asked of it
+    assert seen["params"] == {}
+    tails = [step["outputTail"] for step in result.structuredContent["setup"]["steps"]]
+    assert tails == ["E: Unable to locate package postgresql-client", ""]
+
+
+def test_get_environment_with_no_setup_status_is_unchanged() -> None:
+    # A stopped env, or one whose worker has not written a setup status yet, has no blob to blank.
+    context = make_context(lambda request: httpx.Response(200, json=env_json("e-1")))
+
+    result = call_tool(context, "get_environment", {"env": "e-1"})
+
+    assert result.isError is False
+    assert result.structuredContent["setup"] is None
+
+
+def test_list_environments_never_carries_setup_output() -> None:
+    # The fleet list is the reply a long pass makes most often, and it has no opt-in: every item's
+    # tails are blank, whatever the steps printed. The envelope's second class survives the shaping.
+    response = httpx.Response(
+        200,
+        json={
+            "items": [env_json("e-1", setup=SETUP_BLOB), env_json("e-2", setup=SETUP_BLOB)],
+            "unprojectable": ["e-3"],
+        },
+    )
+    context = make_context(_recorder(response, {}))
+
+    result = call_tool(context, "list_environments", {})
+
+    assert result.isError is False
+    for item in result.structuredContent["items"]:
+        assert [step["name"] for step in item["setup"]["steps"]] == ["apt-install", "npm-ci"]
+        assert [step["outputTail"] for step in item["setup"]["steps"]] == ["", ""]
+    assert result.structuredContent["unprojectable"] == ["e-3"]
+
+
+def test_only_get_environment_offers_the_setup_output_opt_in() -> None:
+    # `list_environments` has no switch to advertise, and no other env tool is in this business —
+    # an argument on a tool that ignored it would send a driver looking for output it cannot get.
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
+
+    for tool in EXPECTED_ENV_TOOLS:
+        properties = _tool_input_schema(context, tool)["properties"]
+        assert ("include_setup_output" in properties) is (tool == "get_environment"), tool
+
+    assert (
+        _tool_input_schema(context, "get_environment")["properties"]["include_setup_output"][
+            "default"
+        ]
+        is False
+    )
+
+
+def test_both_descriptions_say_a_blank_tail_means_suppressed() -> None:
+    # A caller cannot tell "no output" from "output suppressed" by looking at the reply, so both
+    # tool descriptions have to say which call carries the tails and how to ask for them.
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
+
+    list_description = _tool_description(context, "list_environments")
+    get_description = _tool_description(context, "get_environment")
+    opt_in = _tool_input_schema(context, "get_environment")["properties"]["include_setup_output"][
+        "description"
+    ]
+
+    assert "include_setup_output" in list_description
+    assert "include_setup_output" in get_description
+    assert "EMPTY" in list_description and "EMPTY" in get_description
+    assert "suppressed" in opt_in

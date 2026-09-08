@@ -55,6 +55,27 @@ WaitMs = Annotated[
         f"clamped down to the cap, never refused. Ignored when `wait` is `none`.",
     ),
 ]
+IncludeSetupOutput = Annotated[
+    bool,
+    Field(
+        description="Carry each setup step's captured output tail (`setup.steps[].outputTail`) in "
+        "the reply. Off by default, and off it every tail comes back EMPTY rather than absent — a "
+        "blank tail here means suppressed, not a step that printed nothing. Each step keeps its "
+        "name and status either way, so a failed step is visible without its output; ask for the "
+        "output when you need to read one. This is the only tool that carries the tails at all — "
+        "`list_environments` never does."
+    ),
+]
+
+
+def _without_setup_output(env: Environment) -> Environment:
+    """``env`` with every setup step's ``output_tail`` blanked, names and statuses untouched — they
+    are the failed-step signal. Presentation only: a copy of the same contracts ``Environment``
+    (CT-21), so the declared reply shape is what ① answers."""
+    if env.setup is None:
+        return env
+    steps = [step.model_copy(update={"output_tail": ""}) for step in env.setup.steps]
+    return env.model_copy(update={"setup": env.setup.model_copy(update={"steps": steps})})
 
 
 def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
@@ -76,19 +97,31 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
         """List the dev environments, optionally filtered by status and/or repo. Returns the fleet
         envelope: `items`, the environments that projected, beside `unprojectable`, the ids of
         environments whose record is present but could not be read on this call — they are missing
-        from `items` and are not gone. The `status`/`repo` filters never narrow `unprojectable`."""
-        return await call_controller(controller.list_environments(status=status, repo=repo))
+        from `items` and are not gone. The `status`/`repo` filters never narrow `unprojectable`.
+        Setup steps arrive with their names and statuses but an EMPTY output tail — this call never
+        carries setup output, whatever the steps printed; `get_environment` with
+        `include_setup_output` is where one environment's output comes from."""
+        response = await call_controller(controller.list_environments(status=status, repo=repo))
+        return response.model_copy(
+            update={"items": [_without_setup_output(env) for env in response.items]}
+        )
 
     @mcp.tool()
     async def get_environment(
-        env: Env, wait: Wait = EnvWait.none, wait_ms: WaitMs = WAIT_MS_DEFAULT
+        env: Env,
+        wait: Wait = EnvWait.none,
+        wait_ms: WaitMs = WAIT_MS_DEFAULT,
+        include_setup_output: IncludeSetupOutput = False,
     ) -> Environment:
         """Get one environment's full current state (status, capabilities, ports, storage, …). With
         a `wait` the call is held until the environment reaches that level — the way to join an
-        environment someone else brought up."""
-        return await call_controller(
+        environment someone else brought up. Setup steps come back with their names and statuses but
+        an EMPTY output tail unless `include_setup_output` is set, so reading a step's output is a
+        deliberate second call."""
+        environment = await call_controller(
             client_for(wait).get_environment(env, wait, clamp_wait_ms(wait_ms))
         )
+        return environment if include_setup_output else _without_setup_output(environment)
 
     @mcp.tool()
     async def create_environment(
