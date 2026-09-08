@@ -1,11 +1,20 @@
 // Package envdescribecli is the testable decision/output/exit-mapping logic for the in-pod
 // `kc env describe` command — the full rundown of THIS environment an in-pod agent reads to learn what
-// its env is and can do. It JOINS two sources the pod already has: the worker's local instruction
-// fields (the mounted env.json — the env-level `preamble.instructions` plus the per-service/tool
-// `instructionSections`, D147) and the controller's env self-read (`GET /environments/{envId}`, D184)
-// presented with the per-env self-action token. It adds NO new wire surface and NO env.json extension
-// (slice.md §3 #1): the self-read facts (services, ports, endpoints.dnsName, capabilities, status,
-// memoryLimit, the mode and the issues channel) come from what the self-read already exposes.
+// its env is and can do. It JOINS two sources the pod already has, split by NATURE rather than by
+// convenience:
+//
+//   - the mounted env.json, for every COMPOSE-TIME fact — the env-level `preamble.instructions` and
+//     the per-service/tool `instructionSections` (D147), the application ports, the composed service
+//     list with the ports each publishes, the memory limit, the DNS name and the image-builder flag.
+//     That file is written only immediately before the pod that mounts it is created
+//     (worker-api.md), so what it carries is what THIS pod was composed from: a `.kubecoder/config.yaml`
+//     edit still waiting on a restart cannot reach the rundown.
+//   - the controller's env self-read (`GET /environments/{envId}`, D184) presented with the per-env
+//     self-action token, for what is genuinely LIVE — status, mode, name, the issues channel, the
+//     capability block and each composed service's readiness.
+//
+// The self-read is required either way: an unreachable controller is exit 1 with no output, even
+// though most of the rundown is local.
 //
 // It is a short-lived foreground CLI process, off the worker server's serve path. It prints to Out/Err
 // (never slog — the CLI convention, D155) and returns a process exit code; it NEVER calls os.Exit. Dev
@@ -36,8 +45,18 @@ type Deps struct {
 	// Instructions is the env-level blurb (cfg.Env.Preamble.Instructions; "" when unset).
 	Instructions string
 	// InstructionSections are the per-service/tool blurbs (cfg.Env.InstructionSections), read locally
-	// and joined by name with the self-read's services for their ports.
+	// and joined by name with Services for their ports.
 	InstructionSections []contracts.InstructionSection
+	// DNSName, MemoryLimit, Ports, Services and ImageBuilder are the compose-time half, read straight
+	// off the mounted env.json (cfg.Env): the env's DNS name, the dev container's memory limit
+	// (D030 — there is deliberately no CPU limit), the application ports the manifest declared, the
+	// service sidecars the pod carries with the ports each publishes, and whether this pod carries the
+	// image builder.
+	DNSName      string
+	MemoryLimit  string
+	Ports        []contracts.Port
+	Services     []contracts.WorkerService
+	ImageBuilder bool
 	// Client is the authenticated env self-read. It is nil when LoadErr != "".
 	Client controllerclient.EnvReadClient
 	// Out is the rendered-rundown sink; Err is every non-zero exit's sink.
@@ -66,9 +85,14 @@ type describeView struct {
 	Issues       []issueView      `json:"issues"`
 	Capabilities capabilitiesView `json:"capabilities"`
 	Instructions string           `json:"instructions"`
-	Sections     []sectionView    `json:"sections"`
-	Services     []serviceView    `json:"services"`
-	Ports        []appPortView    `json:"ports"`
+	// ImageBuilder says whether this pod carries the image builder. It is a flag rather than a
+	// `sections` entry because `sections` holds operator-authored D147 blurbs and the builder is in
+	// neither catalog, so it has none anywhere; the human rundown names it under `tools & services`
+	// with kc's own words.
+	ImageBuilder bool          `json:"imageBuilder"`
+	Sections     []sectionView `json:"sections"`
+	Services     []serviceView `json:"services"`
+	Ports        []appPortView `json:"ports"`
 }
 
 // issueView is one entry of the env's error/warning channel (D165), projected verbatim.
@@ -162,29 +186,34 @@ func Run(d Deps, jsonOutput bool) int {
 	}
 }
 
-// buildView assembles the projected view from the local instruction fields (d) joined with the
-// self-read env facts (env). Each instruction section's ports come from the self-read service that
-// shares its name — the sole worker-side source of per-service ports (env.json carries none, F2). All
-// slices are non-nil (make with len 0) so an empty section/service/port set renders `[]` under
-// --output=json, the `kc project list` idiom.
+// buildView assembles the projected view from the pod's own compose-time facts (d) joined with the
+// live self-read (env). The composed service list is d's — a service the self-read names but the pod
+// does not carry is not this pod's — and each entry's state is the self-read's, matched by name. An
+// instruction section's ports come from the composed service that shares its name (empty for a tool
+// with no service ports). All slices are non-nil (make with len 0) so an empty section/service/port
+// set renders `[]` under --output=json, the `kc project list` idiom.
 func buildView(d Deps, env controllerclient.Environment) describeView {
 	sections := make([]sectionView, 0, len(d.InstructionSections))
 	for _, s := range d.InstructionSections {
 		sections = append(sections, sectionView{
 			Name:         s.Name,
 			Instructions: s.Instructions,
-			Ports:        exposedPortsForService(s.Name, env.Services),
+			Ports:        exposedPortsForService(s.Name, d.Services),
 		})
 	}
 
-	services := make([]serviceView, 0, len(env.Services))
-	for _, s := range env.Services {
-		services = append(services, serviceView{Name: s.Name, State: s.State, Ports: toPortViews(s.ExposedPorts)})
+	services := make([]serviceView, 0, len(d.Services))
+	for _, s := range d.Services {
+		services = append(services, serviceView{
+			Name:  s.Name,
+			State: serviceState(s.Name, env.Services),
+			Ports: toPortViews(s.ExposedPorts),
+		})
 	}
 
-	ports := make([]appPortView, 0, len(env.Ports))
-	for _, p := range env.Ports {
-		ports = append(ports, appPortView{Name: p.Name, Port: p.Port, Type: p.Type, URL: p.URL})
+	ports := make([]appPortView, 0, len(d.Ports))
+	for _, p := range d.Ports {
+		ports = append(ports, appPortView{Name: p.Name, Port: p.Port, Type: string(p.Type), URL: derefURL(p.Url)})
 	}
 
 	issues := make([]issueView, 0, len(env.Issues))
@@ -202,8 +231,8 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		Name:        name,
 		Mode:        env.Mode,
 		Status:      env.Status,
-		MemoryLimit: env.MemoryLimit,
-		DNSName:     env.Endpoints.DNSName,
+		MemoryLimit: d.MemoryLimit,
+		DNSName:     d.DNSName,
 		Issues:      issues,
 		Capabilities: capabilitiesView{
 			Github:     env.Capabilities.Github.Level,
@@ -213,15 +242,16 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 			Sshd:       stateURLView{State: env.Capabilities.Sshd.State, URL: env.Capabilities.Sshd.URL},
 		},
 		Instructions: d.Instructions,
+		ImageBuilder: d.ImageBuilder,
 		Sections:     sections,
 		Services:     services,
 		Ports:        ports,
 	}
 }
 
-// exposedPortsForService returns the exposed ports of the self-read service whose name matches the
+// exposedPortsForService returns the exposed ports of the composed service whose name matches the
 // section name (the join), or an empty non-nil slice when none matches (a tool with no service ports).
-func exposedPortsForService(name string, services []controllerclient.ServiceStatus) []portView {
+func exposedPortsForService(name string, services []contracts.WorkerService) []portView {
 	for _, s := range services {
 		if s.Name == name {
 			return toPortViews(s.ExposedPorts)
@@ -230,18 +260,40 @@ func exposedPortsForService(name string, services []controllerclient.ServiceStat
 	return []portView{}
 }
 
-func toPortViews(ports []controllerclient.ExposedPort) []portView {
+// serviceState returns the live state the self-read reports for the named composed service, or "" —
+// rendered `(none)` — when the self-read names no such service. That gap is real rather than
+// defensive: the controller re-derives its list from the env's on-disk config.yaml, so an edit
+// removing a service leaves the pod still carrying it with nothing live to say about it.
+func serviceState(name string, services []controllerclient.ServiceStatus) string {
+	for _, s := range services {
+		if s.Name == name {
+			return s.State
+		}
+	}
+	return ""
+}
+
+func toPortViews(ports []contracts.ExposedPort) []portView {
 	out := make([]portView, 0, len(ports))
 	for _, p := range ports {
-		out = append(out, portView{Port: p.Port, Type: p.Type, URL: p.URL})
+		out = append(out, portView{Port: p.Port, Type: string(p.Type), URL: derefURL(p.Url)})
 	}
 	return out
 }
 
+// derefURL flattens the env file's optional URL (absent for the L4 port types, which are addressed as
+// a bare host:port) to the empty string the views carry.
+func derefURL(u *string) string {
+	if u == nil {
+		return ""
+	}
+	return *u
+}
+
 // renderHuman writes the readable rundown: a header block (name/status/mode/memory/dns), the issues
-// channel, the capabilities, the env-level instructions, then three sections — the joined
-// tool/service blurbs, the self-read services with their state, and the application ports. An empty
-// section renders `(none)`, never an error.
+// channel, the capabilities, the env-level instructions, then three sections — the tool/service
+// blurbs (plus the image builder where the pod carries one), the composed services with their live
+// state, and the application ports. An empty section renders `(none)`, never an error.
 func renderHuman(out io.Writer, v describeView) {
 	name := v.Name
 	if name == "" {
@@ -285,7 +337,7 @@ func renderHuman(out io.Writer, v describeView) {
 
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "tools & services:")
-	if len(v.Sections) == 0 {
+	if len(v.Sections) == 0 && !v.ImageBuilder {
 		fmt.Fprintln(out, "  (none)")
 	}
 	for _, s := range v.Sections {
@@ -294,6 +346,12 @@ func renderHuman(out io.Writer, v describeView) {
 		if line := portLine(s.Ports); line != "" {
 			fmt.Fprintf(out, "    ports: %s\n", line)
 		}
+	}
+	// The builder trails the D147 blurbs rather than interleaving with them: the controller pins that
+	// list's order, and this entry is not on it.
+	if v.ImageBuilder {
+		fmt.Fprintf(out, "  %s\n", imageBuilderName)
+		renderBlurb(out, "    ", imageBuilderBlurb)
 	}
 
 	fmt.Fprintln(out)
@@ -322,7 +380,17 @@ func renderHuman(out io.Writer, v describeView) {
 	}
 }
 
-// renderBlurb prints a possibly-multi-line operator-authored instruction body one indented row each,
+// imageBuilderName and imageBuilderBlurb are the `tools & services` entry kc writes for the image
+// builder itself. It is in neither catalog and carries no `instructions` field anywhere, so this
+// text is the command's own; it folds under the section indent like any blurb.
+const (
+	imageBuilderName  = "image-builder"
+	imageBuilderBlurb = "Builds container images in this pod: kaniko --context <dir> --destination <ref>. " +
+		"The context is tarred here and streamed to a builder container that mounts nothing else; " +
+		"kaniko -h has the rest."
+)
+
+// renderBlurb prints a possibly-multi-line instruction body one indented row each,
 // folding under its own indent (clitext.Fold) so every row it emits is bounded at 80 columns as
 // rendered — a blurb the operator wrapped at 76 in the chart renders as authored at either indent.
 // Option A still holds: a dev credential written into the blurb is printed unchanged, never cut

@@ -13,7 +13,8 @@ import (
 // config and checks the THREE preconditions `kc env describe` needs (env-id, KUBECODER_CONTROLLER_URL,
 // KUBECODER_ENV_TOKEN — the self-read is a bearer GET of this env's own snapshot). On a config.Load
 // error, or when any is empty, it sets Deps.LoadErr and leaves Client nil (nothing is dialed). On
-// success it extracts the local instruction fields from the mounted env.json and builds the
+// success it extracts the whole compose-time half from the mounted env.json — the blurbs, the ports,
+// the composed services, the memory limit, the DNS name and the image-builder flag — and builds the
 // authenticated self-read client, wiring os.Stdout/os.Stderr. Mirrors statuscli.NewDeps.
 func NewDeps() Deps {
 	cfg, err := config.Load(config.Environ())
@@ -39,6 +40,11 @@ func NewDeps() Deps {
 		EnvId:               cfg.Env.EnvId,
 		Instructions:        instructions,
 		InstructionSections: cfg.Env.InstructionSections,
+		DNSName:             cfg.Env.DnsName,
+		MemoryLimit:         cfg.Env.MemoryLimit,
+		Ports:               cfg.Env.Ports,
+		Services:            cfg.Env.Services,
+		ImageBuilder:        cfg.Env.ImageBuilder,
 		Client:              controllerclient.New(cfg.ControllerURL, cfg.SelfActionToken),
 		Out:                 os.Stdout,
 		Err:                 os.Stderr,

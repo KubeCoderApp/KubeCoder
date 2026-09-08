@@ -49,31 +49,47 @@ func modeValue(t *testing.T, rundown string) string {
 // the raw vscode:// deep link behind it.
 const sshOpenURL = "https://kubecoder.home/environments/env-abc/ssh/open"
 
-// fullEnv is the self-read half of the join used across the render tests: a postgres service (matched
-// by an instruction section for its ports), an unmatched minio service, an application port, the DNS
-// name, capabilities, status, and the memory limit.
+// fullEnv is the LIVE half of the join used across the render tests: the display name, status, mode,
+// the readiness of each composed service, and the capability block. It carries no ports, no DNS name
+// and no memory limit — those are compose-time facts the self-read no longer even decodes.
 func fullEnv() controllerclient.Environment {
 	return controllerclient.Environment{
 		Name:   strptr("my-env"),
 		Status: "running",
 		Mode:   "normal",
 		Services: []controllerclient.ServiceStatus{
-			{Name: "postgres", State: "ready", ExposedPorts: []controllerclient.ExposedPort{{Port: 5432, Type: "tcp"}}},
-			{Name: "minio", State: "ready", ExposedPorts: []controllerclient.ExposedPort{{Port: 9000, Type: "http", URL: "http://my-env.home:9000"}}},
+			{Name: "postgres", State: "ready"},
+			{Name: "minio", State: "ready"},
 		},
-		Ports:     []controllerclient.Port{{Name: "web", Port: 5000, Type: "http", URL: "http://my-env.home:5000"}},
-		Endpoints: controllerclient.Endpoints{DNSName: "my-env.home"},
 		Capabilities: controllerclient.Capabilities{
 			CodeTunnel: controllerclient.TunnelCapability{State: "active", URL: "https://kubecoder.home/tunnel"},
 			Github:     controllerclient.GithubCapability{Level: "rw"},
 			Samba:      controllerclient.SambaCapability{Enabled: true},
 			Sshd:       controllerclient.SshdCapability{State: "running", URL: sshOpenURL},
 		},
-		MemoryLimit: "8Gi",
 	}
 }
 
-// depsFor builds a Deps with the env-level instructions + sections joined against the given self-read.
+// composedPod lays the COMPOSE-TIME half over a Deps: what this pod's own mounted env file carries —
+// its DNS name, its memory limit, one application port, and two composed service sidecars with the
+// ports each publishes (postgres, matched by an instruction section for its ports; minio, unmatched).
+// A test that needs a differently-composed pod overrides these on the Deps depsFor hands back.
+func composedPod(d *Deps) {
+	d.DNSName = "my-env.home"
+	d.MemoryLimit = "8Gi"
+	d.Ports = []contracts.Port{
+		{Name: "web", Port: 5000, Type: contracts.PortTypeHttp, Url: strptr("http://my-env.home:5000")},
+	}
+	d.Services = []contracts.WorkerService{
+		{Name: "postgres", ExposedPorts: []contracts.ExposedPort{{Port: 5432, Type: contracts.PortTypeTcp}}},
+		{Name: "minio", ExposedPorts: []contracts.ExposedPort{
+			{Port: 9000, Type: contracts.PortTypeHttp, Url: strptr("http://my-env.home:9000")},
+		}},
+	}
+}
+
+// depsFor builds a Deps carrying the whole compose-time half plus the env-level instructions +
+// sections, joined against the given self-read.
 func depsFor(env controllerclient.Environment, instructions string, sections []contracts.InstructionSection) (Deps, *fakeEnvReadClient, *bytes.Buffer, *bytes.Buffer) {
 	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{Status: controllerclient.EnvReadOK, Env: env}}
 	var out, errb bytes.Buffer
@@ -85,12 +101,14 @@ func depsFor(env controllerclient.Environment, instructions string, sections []c
 		Out:                 &out,
 		Err:                 &errb,
 	}
+	composedPod(&d)
 	return d, fc, &out, &errb
 }
 
-// The join renders BOTH halves in one human view: the env-level instructions, each section's name +
-// verbatim blurb, the section's ports (joined from the self-read service of the same name), plus the
-// self-read facts (services with state, application ports, dns name, capabilities, status, memory).
+// The join renders BOTH halves in one human view: the compose-time facts (the env-level instructions,
+// each section's name + verbatim blurb, the section's ports joined from the composed service of the
+// same name, the application ports, the dns name and the memory limit) plus the live ones (each
+// service's state, the capabilities, the status).
 func TestJoinRendersBothHalvesHuman(t *testing.T) {
 	d, fc, out, _ := depsFor(fullEnv(), "This env builds the DesignAssistant backend.", []contracts.InstructionSection{
 		{Name: "postgres", Instructions: "Postgres 16. Login with dev/dev123."},
@@ -107,11 +125,11 @@ func TestJoinRendersBothHalvesHuman(t *testing.T) {
 	for _, want := range []string{
 		"This env builds the DesignAssistant backend.", // env-level instructions (local half)
 		"postgres", "Postgres 16. Login with dev/dev123.", // section name + blurb
-		"5432/tcp",                               // section ports joined from the postgres service
+		"5432/tcp",                               // section ports joined from the composed postgres service
 		"esp-idf", "ESP-IDF firmware toolchain.", // a tool section with no service ports
-		"minio", "ready", // self-read service + state
+		"minio", "ready", // composed service + its live state
 		"web", "5000/http", // application port
-		"my-env.home",                        // endpoints.dnsName
+		"my-env.home",                        // the env file's dnsName
 		"rw", "active", "enabled", "running", // capabilities: github / code-tunnel / samba / sshd
 		"running", // status
 		"8Gi",     // memory limit
@@ -333,11 +351,168 @@ func TestMemoryInCPUOut(t *testing.T) {
 	}
 }
 
+// emptyPod strips the compose-time half back to a pod composed with no ports, no services, no DNS
+// name and no memory limit — a stopped env's, and a recovery env's floor.
+func emptyPod(d *Deps) {
+	d.DNSName = ""
+	d.MemoryLimit = ""
+	d.Ports = nil
+	d.Services = nil
+}
+
+// Card #890: every compose-time fact the rundown prints is the RUNNING pod's, read from the mounted
+// env file — the application ports, the composed services with the ports each publishes, the memory
+// limit and the DNS name. A `.kubecoder/config.yaml` edit awaiting a restart cannot reach any of
+// them, and the self-read cannot contradict them either: its tolerant decode carries none of these
+// fields at all, so this test's fixture is the only place they can come from.
+func TestComposeTimeFactsComeFromThePodsOwnEnvFile(t *testing.T) {
+	d, _, out, _ := depsFor(fullEnv(), "", nil)
+	d.DNSName = "composed.home"
+	d.MemoryLimit = "12Gi"
+	d.Ports = []contracts.Port{
+		{Name: "api", Port: 8080, Type: contracts.PortTypeHttp, Url: strptr("http://composed.home:8080")},
+		{Name: "wire", Port: 6000, Type: contracts.PortTypeTcp},
+	}
+	d.Services = []contracts.WorkerService{
+		{Name: "postgres", ExposedPorts: []contracts.ExposedPort{{Port: 5432, Type: contracts.PortTypeTcp}}},
+	}
+
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("human exit = %d, want 0", code)
+	}
+	human := out.String()
+	for _, want := range []string{
+		"dns name:     composed.home\n",
+		"memory limit: 12Gi\n",
+		"  api  8080/http  http://composed.home:8080\n",
+		"  wire  6000/tcp\n", // an L4 port carries no URL in the env file and prints none
+		"  postgres (ready)\n",
+		"    ports: 5432/tcp\n",
+	} {
+		if !strings.Contains(human, want) {
+			t.Errorf("human rundown missing %q; got:\n%s", want, human)
+		}
+	}
+
+	d2, _, out2, _ := depsFor(fullEnv(), "", nil)
+	d2.DNSName = "composed.home"
+	d2.MemoryLimit = "12Gi"
+	d2.Ports = d.Ports
+	d2.Services = d.Services
+	if code := Run(d2, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0", code)
+	}
+	var view describeView
+	if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
+		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
+	}
+	if view.DNSName != "composed.home" || view.MemoryLimit != "12Gi" {
+		t.Errorf("projected dnsName/memoryLimit = %q/%q, want the env file's", view.DNSName, view.MemoryLimit)
+	}
+	if len(view.Ports) != 2 || view.Ports[0].Name != "api" || view.Ports[0].URL != "http://composed.home:8080" ||
+		view.Ports[1].Name != "wire" || view.Ports[1].URL != "" {
+		t.Errorf("projected ports = %+v, want the env file's two", view.Ports)
+	}
+}
+
+// The composed list is the POD's and only the readiness on it is the controller's: a service the env
+// file carries that the self-read does not name still renders (with no state to report), and a
+// service only the self-read names is not this pod's and is rendered nowhere.
+func TestServiceListIsComposedAndOnlyItsStateIsLive(t *testing.T) {
+	env := fullEnv()
+	env.Services = []controllerclient.ServiceStatus{
+		{Name: "postgres", State: "ready"},
+		{Name: "redis", State: "ready"}, // named by the controller's re-read of config.yaml, not composed here
+	}
+	d, _, out, _ := depsFor(env, "", nil)
+	d.Services = []contracts.WorkerService{
+		{Name: "postgres", ExposedPorts: []contracts.ExposedPort{{Port: 5432, Type: contracts.PortTypeTcp}}},
+		{Name: "minio"}, // composed, but the self-read has nothing live to say about it
+	}
+
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	s := out.String()
+	if !strings.Contains(s, "  postgres (ready)\n") {
+		t.Errorf("a composed service must carry the self-read's state; got:\n%s", s)
+	}
+	if !strings.Contains(s, "  minio ((none))\n") {
+		t.Errorf("a composed service the self-read does not name must still render; got:\n%s", s)
+	}
+	if strings.Contains(s, "redis") {
+		t.Errorf("a service only the self-read names is not this pod's and must not render; got:\n%s", s)
+	}
+}
+
+// Card #890: the rundown NAMES the image builder under `tools & services` where the pod carries one —
+// before this it named it nowhere and a session concluded the builder was absent. The flag is the
+// mounted env file's, and it rides `--output=json` as a flag rather than as a blurb.
+func TestImageBuilderIsNamedWhereThePodCarriesOne(t *testing.T) {
+	sections := []contracts.InstructionSection{{Name: "postgres", Instructions: "Postgres 16."}}
+
+	d, _, out, _ := depsFor(fullEnv(), "", sections)
+	d.ImageBuilder = true
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	s := out.String()
+	if !strings.Contains(s, "\n  image-builder\n") {
+		t.Errorf("the builder must be named under tools & services; got:\n%s", s)
+	}
+	if !strings.Contains(s, "kaniko") {
+		t.Errorf("the builder entry must name the command that drives it; got:\n%s", s)
+	}
+	for _, line := range sectionBody(t, s, "image-builder") {
+		if n := utf8.RuneCountInString(line); n > 80 {
+			t.Errorf("the builder blurb renders a %d-column row, want <= 80: %q", n, line)
+		}
+	}
+
+	d2, _, out2, _ := depsFor(fullEnv(), "", sections)
+	d2.ImageBuilder = true
+	if code := Run(d2, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0", code)
+	}
+	var view describeView
+	if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
+		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
+	}
+	if !view.ImageBuilder {
+		t.Errorf("--output=json must carry imageBuilder; got:\n%s", out2.String())
+	}
+	if len(view.Sections) != 1 {
+		t.Errorf("the builder must not be projected as an operator blurb; sections = %+v", view.Sections)
+	}
+}
+
+// An env with no builder names it nowhere, and a builder that is the section block's ONLY entry keeps
+// that block off `(none)`.
+func TestImageBuilderAbsentAndSoleEntry(t *testing.T) {
+	d, _, out, _ := depsFor(fullEnv(), "", []contracts.InstructionSection{{Name: "postgres", Instructions: "Postgres 16."}})
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if strings.Contains(out.String(), "image-builder") || strings.Contains(out.String(), "kaniko") {
+		t.Errorf("an env with no builder must name it nowhere; got:\n%s", out.String())
+	}
+
+	d2, _, out2, _ := depsFor(fullEnv(), "", nil)
+	d2.ImageBuilder = true
+	if code := Run(d2, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if strings.Contains(out2.String(), "tools & services:\n  (none)") {
+		t.Errorf("a builder-only section block must not read (none); got:\n%s", out2.String())
+	}
+}
+
 // An env with no instructions and empty services/ports/issues renders empty sections, not errors:
 // human prints `(none)`, JSON emits `[]` (non-nil slices), exit 0.
 func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
 	empty := controllerclient.Environment{Name: nil, Status: "stopped", Mode: "normal"}
 	d, _, out, _ := depsFor(empty, "", nil)
+	emptyPod(&d)
 	if code := Run(d, false); code != 0 {
 		t.Fatalf("human exit = %d, want 0", code)
 	}
@@ -353,6 +528,7 @@ func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
 	}
 
 	d2, _, out2, _ := depsFor(empty, "", nil)
+	emptyPod(&d2)
 	if code := Run(d2, true); code != 0 {
 		t.Fatalf("json exit = %d, want 0", code)
 	}
@@ -378,6 +554,7 @@ func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 	}
 
 	d, _, out, _ := depsFor(recovery, "", nil)
+	emptyPod(&d)
 	if code := Run(d, false); code != 0 {
 		t.Fatalf("human exit = %d, want 0", code)
 	}
@@ -395,6 +572,7 @@ func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 	}
 
 	d2, _, out2, _ := depsFor(recovery, "", nil)
+	emptyPod(&d2)
 	if code := Run(d2, true); code != 0 {
 		t.Fatalf("json exit = %d, want 0", code)
 	}

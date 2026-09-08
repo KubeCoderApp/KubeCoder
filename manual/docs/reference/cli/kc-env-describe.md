@@ -4,7 +4,7 @@
 # kc env describe
 
 ```text
-describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs (what each tool or service is for, including any operator-authored dev credentials the blurb carries) joined with the controller's live env facts — service and application ports, the env DNS name, capabilities (github / fleet-admin / code-tunnel / samba / sshd), status, the environment's mode (normal or recovery), its outstanding errors and warnings, and the memory limit. It reads the local env.json fields and self-reads the controller with this env's self-action token, adding no new wire surface. --output=json emits kc's own projected describe view.
+describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs (what each tool or service is for, including any operator-authored dev credentials the blurb carries), the service and application ports, the env DNS name, the memory limit, the image builder where this pod carries one, capabilities (github / fleet-admin / code-tunnel / samba / sshd), status, the environment's mode (normal or recovery), and its outstanding errors and warnings. Everything the pod was composed with is read from the pod's own mounted env file, which the controller writes only just before creating the pod, so a config.yaml edit still waiting on a restart is never reported as live; what the controller alone knows — status, mode, name, issues, capabilities and each service's readiness — is self-read with this env's self-action token. --output=json emits kc's own projected describe view.
 
 Usage:
   kc env describe [flags]

@@ -224,36 +224,13 @@ const (
 	EnvReadTransport
 )
 
-// ExposedPort is the worker-local decode of one service exposed port. Its type is the D084 five-member
-// enum (http|https|tcp|udp|tcp/udp); URL is empty (wire null) for the L4 types (tcp/udp), which are
-// addressed as a bare host:port.
-type ExposedPort struct {
-	Port int    `json:"port"`
-	Type string `json:"type"`
-	URL  string `json:"url"`
-}
-
-// ServiceStatus is the worker-local decode of one composed sidecar service (D029): its name, lifecycle
-// state, and the ports it opts into the env LoadBalancer Service (empty when it exposes none).
+// ServiceStatus is the worker-local decode of one composed sidecar service (D029): its name and its
+// lifecycle state. The ports it publishes are NOT decoded here — they are a compose-time fact `kc env
+// describe` reads from the pod's own mounted env file, so the only thing this carries beyond the join
+// key is what the controller alone can know, the service's readiness.
 type ServiceStatus struct {
-	Name         string        `json:"name"`
-	State        string        `json:"state"`
-	ExposedPorts []ExposedPort `json:"exposedPorts"`
-}
-
-// Port is the worker-local decode of one application port the repo exposes. Like ExposedPort its type
-// is the D084 five-member enum and only http/https carry a URL.
-type Port struct {
-	Name string `json:"name"`
-	Port int    `json:"port"`
-	Type string `json:"type"`
-	URL  string `json:"url"`
-}
-
-// Endpoints is the worker-local decode of the env's addressing block; `kc env describe` reads only the
-// DNS name (the other members — loadBalancerIP — are not in its field set).
-type Endpoints struct {
-	DNSName string `json:"dnsName"`
+	Name  string `json:"name"`
+	State string `json:"state"`
 }
 
 // TunnelCapability, FleetAdminCapability, GithubCapability, SambaCapability, SshdCapability, and
@@ -310,10 +287,15 @@ type Issue struct {
 }
 
 // Environment is the worker-local decode of the controller's Environment self-read (NOT a contracts
-// type). It is a TOLERANT subset: only the fields the `kc` introspection
-// commands render. `kc status` reads Name + Status + Mode + Issues; `kc env describe` additionally
-// reads Services, Ports, Endpoints, Capabilities, and MemoryLimit. Adding fields leaves the
-// name+status decode `kc status` depends on unchanged.
+// type). It is a TOLERANT subset: only the fields the `kc` introspection commands render. `kc status`
+// reads Name + Status + Mode + Issues; `kc env describe` additionally reads Capabilities and the
+// service states. Adding fields leaves the name+status decode `kc status` depends on unchanged.
+//
+// What is deliberately NOT decoded is everything the controller re-derives from the env's on-disk
+// config.yaml: the application ports, the endpoints block and the memory limit. Those are
+// compose-time facts and `kc env describe` reads them from the pod's own mounted env file instead, so
+// a config edit still waiting on a restart cannot reach the rundown. Their absence here is what makes
+// that structural rather than a convention.
 type Environment struct {
 	// Name is the env's display name (string|null on the wire); nil when unset → callers fall back
 	// to the env-id.
@@ -326,12 +308,7 @@ type Environment struct {
 	Mode         string          `json:"mode"`
 	Issues       []Issue         `json:"issues"`
 	Services     []ServiceStatus `json:"services"`
-	Ports        []Port          `json:"ports"`
-	Endpoints    Endpoints       `json:"endpoints"`
 	Capabilities Capabilities    `json:"capabilities"`
-	// MemoryLimit is the dev container's memory limit read from the main-container YAML (D030),
-	// e.g. "8Gi". There is deliberately no CPU limit (slice.md §3 #4).
-	MemoryLimit string `json:"memoryLimit"`
 }
 
 // EnvResponse is the single typed classification SelfRead returns.

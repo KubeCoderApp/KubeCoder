@@ -173,10 +173,12 @@ func TestSelfReadBearerRequestShapingAndDecode(t *testing.T) {
 	}
 }
 
-// A 200 decodes the full env-facts subset `kc env describe` renders — services (state + exposed
-// ports), application ports, endpoints.dnsName, capabilities (github / codeTunnel / samba), and the
-// memory limit — from a realistic Environment payload; the name+status `kc status` reads still decode
-// alongside them.
+// A 200 decodes the LIVE env-facts subset `kc env describe` renders — each composed service's
+// readiness and the capability block (github / codeTunnel / samba / sshd) — from a realistic
+// Environment payload; the name+status `kc status` reads still decode alongside them. The payload's
+// compose-time keys ride along undecoded on purpose: `exposedPorts`, `ports`, `endpoints` and
+// `memoryLimit` are read from the pod's own mounted env file, and this decode is the tolerant subset
+// that proves they cost nothing here.
 func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -217,12 +219,6 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 	if env.Mode != "normal" || len(env.Issues) != 0 {
 		t.Errorf("mode/issues = %q/%+v, want normal with no issues", env.Mode, env.Issues)
 	}
-	if env.MemoryLimit != "8Gi" {
-		t.Errorf("memoryLimit = %q, want 8Gi", env.MemoryLimit)
-	}
-	if env.Endpoints.DNSName != testEnvID+".home" {
-		t.Errorf("endpoints.dnsName = %q, want %s.home", env.Endpoints.DNSName, testEnvID)
-	}
 	if env.Capabilities.Github.Level != "rw" || env.Capabilities.CodeTunnel.State != "active" ||
 		env.Capabilities.CodeTunnel.URL == "" || !env.Capabilities.Samba.Enabled {
 		t.Errorf("capabilities decoded wrong: %+v", env.Capabilities)
@@ -231,15 +227,9 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 		env.Capabilities.Sshd.URL != "https://kubecoder.home/environments/"+testEnvID+"/ssh/open" {
 		t.Errorf("sshd capability decoded wrong: %+v", env.Capabilities.Sshd)
 	}
-	if len(env.Services) != 2 || env.Services[0].Name != "postgres" || env.Services[0].State != "ready" {
-		t.Fatalf("services = %+v, want postgres+minio", env.Services)
-	}
-	if len(env.Services[1].ExposedPorts) != 1 || env.Services[1].ExposedPorts[0].Port != 9000 ||
-		env.Services[1].ExposedPorts[0].Type != "http" {
-		t.Errorf("minio exposedPorts = %+v, want [9000 http]", env.Services[1].ExposedPorts)
-	}
-	if len(env.Ports) != 1 || env.Ports[0].Name != "web" || env.Ports[0].Port != 5000 {
-		t.Errorf("ports = %+v, want one web:5000", env.Ports)
+	if len(env.Services) != 2 || env.Services[0].Name != "postgres" || env.Services[0].State != "ready" ||
+		env.Services[1].Name != "minio" {
+		t.Fatalf("services = %+v, want postgres+minio with their states", env.Services)
 	}
 }
 

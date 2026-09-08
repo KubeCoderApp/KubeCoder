@@ -614,13 +614,14 @@ func newEnvCmd() *cobra.Command {
 	return env
 }
 
-// newEnvDescribeCmd builds `kc env describe`: the read-only per-env rundown that JOINS the worker's
-// local instruction fields (the mounted env.json — env-level `preamble.instructions` + per-service/tool
-// `instructionSections`, D147) with the controller's env self-read (`GET /environments/{envId}`, D184)
-// via this env's self-action token. It adds no new wire surface. Like the other read-only
-// introspection verbs (`kc project list`, `kc catalog`) it takes `Args: cobra.NoArgs` — a stray
-// positional AND an unknown flag are a cobra usage error (exit 2) — and owns its exit code via the
-// `exit` seam (0 on render / 1 on a precondition / transport / auth / unexpected-status failure).
+// newEnvDescribeCmd builds `kc env describe`: the read-only per-env rundown that JOINS the pod's own
+// compose-time facts (the mounted env.json — the D147 blurbs, the ports, the composed services, the
+// memory limit, the DNS name and the image-builder flag) with the controller's env self-read
+// (`GET /environments/{envId}`, D184) via this env's self-action token, which supplies only what is
+// live. Like the other read-only introspection verbs (`kc project list`, `kc catalog`) it takes
+// `Args: cobra.NoArgs` — a stray positional AND an unknown flag are a cobra usage error (exit 2) —
+// and owns its exit code via the `exit` seam (0 on render / 1 on a precondition / transport / auth /
+// unexpected-status failure).
 // `--output=json` swaps the human rundown for kc's own projected describe view (D186); the flag absent
 // ⇒ the human rundown; an unrecognised value is its own exit-2 rejection via checkOutputValue.
 func newEnvDescribeCmd() *cobra.Command {
@@ -630,11 +631,14 @@ func newEnvDescribeCmd() *cobra.Command {
 		Short: "Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, mode, issues, and memory limit; --output=json emits the projected view",
 		Long: "describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs " +
 			"(what each tool or service is for, including any operator-authored dev credentials the blurb " +
-			"carries) joined with the controller's live env facts — service and application ports, the env " +
-			"DNS name, capabilities (github / fleet-admin / code-tunnel / samba / sshd), status, the environment's mode (normal or " +
-			"recovery), its outstanding errors and warnings, and the memory limit. It reads the " +
-			"local env.json fields and self-reads the controller with this env's self-action token, adding no " +
-			"new wire surface. --output=json emits kc's own projected describe view.",
+			"carries), the service and application ports, the env DNS name, the memory limit, the image " +
+			"builder where this pod carries one, capabilities (github / fleet-admin / code-tunnel / samba / " +
+			"sshd), status, the environment's mode (normal or recovery), and its outstanding errors and " +
+			"warnings. Everything the pod was composed with is read from the pod's own mounted env file, " +
+			"which the controller writes only just before creating the pod, so a config.yaml edit still " +
+			"waiting on a restart is never reported as live; what the controller alone knows — status, " +
+			"mode, name, issues, capabilities and each service's readiness — is self-read with this env's " +
+			"self-action token. --output=json emits kc's own projected describe view.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !checkOutputValue(cmd, output) {
