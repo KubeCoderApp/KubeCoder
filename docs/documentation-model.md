@@ -23,9 +23,9 @@ everywhere; only the *content* differs. There is no rigid per-document template 
   it. No prose that belongs in the topic docs; no entry without a doc; no doc missing from the index.
 - **Separate folders and documents.** Organize topics into folders by area; don't pile everything
   into one file. Reach for subfolders once a scope grows past a handful of docs.
-- **Small, targeted topic docs.** One subject per doc. **Split rather than grow** — when a doc starts
-  covering two subjects, cut it in two and index both. Small docs keep a reading list cheap to load.
-  100 lines is big; a doc that size is usually several topics wearing one title.
+- **Small, targeted topic docs.** One subject per doc, and keep it short — a long doc is usually
+  several topics wearing one title. **Split rather than grow** — when a doc starts covering two
+  subjects, cut it in two and index both. Small docs keep a reading list cheap to load.
 - **State every fact exactly once.** No recap or summary sentences, no restating another doc's
   content (link it), no re-explaining what the previous paragraph established. Every doc is re-read
   by every session whose reading list includes it — each redundant line is paid for indefinitely.
