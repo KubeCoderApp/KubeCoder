@@ -3528,3 +3528,141 @@ def test_read_model_dns_name_is_derived_not_read_back(
     assert env is not None
     assert env.endpoints.dns_name == f"{env_id}.envs.example.test"
     assert env.endpoints.load_balancer_ip == "10.2.1.44"
+
+
+# --- the tool-restart warning (slice 218, #894) -----------------------------------------
+# A tool sidecar that restarts — an OOMKill is the plausible cause — comes back from its image, and
+# the advisory setup sequence that apt-installed into it runs once per pod. So the setup product is
+# gone while every other surface still reads healthy. Report only, on the one error/warning channel:
+# the count is the whole signal (the crash-loop verdict needs a never-Ready pod plus three restarts,
+# and never sees this), and the prose names the tools without carrying the count.
+_TOOL_MANIFEST: dict[str, Any] = {
+    **SAMPLE_MANIFEST,
+    "tools": [
+        {"use": "esp-idf"},
+        {
+            "name": "playwright",
+            "image": "registry:5000/playwright:latest",
+            "resources": {"limits": {"memory": "2Gi"}},
+        },
+    ],
+}
+
+
+def _tool_restart_warning(env: Any) -> EnvIssue | None:
+    return next((i for i in env.issues if i.title == store_module._TOOL_RESTARTED_TITLE), None)
+
+
+def _env_with_restarts(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    env_id: str,
+    restarts: dict[str, int],
+) -> EnvironmentStore:
+    """A running env declaring both tool shapes (a catalog selector and an inline tool), its pod
+    carrying ``restarts`` as its per-container counters."""
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_TOOL_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            node_name="srvk8s4",
+            deployment_id=SAMPLE_DEPLOYMENT_ID,
+            container_restarts=frozenset(restarts.items()),
+            container_names=frozenset({"postgres", "minio", "esp-idf", "playwright"}),
+        ),
+    )
+    return store
+
+
+def test_a_restarted_tool_sidecar_warns_naming_the_tools(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The whole producer: both tool shapes are named from the manifest (a `use:` selector by its
+    # `use`, an inline tool by its `name` — what the composer calls the container), and only the
+    # tools are — the dev container's own restarts and a service sidecar's are somebody else's
+    # subject, and a tool at 0 restarts has lost nothing.
+    env_id = "e-tool-restart"
+    store = _env_with_restarts(
+        config,
+        settings,
+        metadata_store,
+        env_id,
+        {"dev": 2, "postgres": 3, "esp-idf": 1, "playwright": 0},
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running  # additive surfacing — the warning derives no status
+    warning = _tool_restart_warning(env)
+    assert warning is not None
+    assert warning.severity == IssueSeverity.warning  # the pod is up; every other container is fine
+    assert warning.time is None  # live re-derived, so no timestamp (CT-20)
+    # Exactly the one restarted tool is named — not `playwright` (a tool at 0 restarts), not the
+    # dev container and not the `postgres` service sidecar.
+    assert warning.detail == store_module._tool_restarted_detail("esp-idf")
+    # Reading only this entry, the operator learns what was lost and what puts it back.
+    assert "setup installed into it is gone" in warning.detail
+    assert "Restart the environment" in warning.detail
+
+
+def test_a_healthy_pod_and_a_pod_less_env_carry_no_tool_restart_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The common case, and the one either half of the read is missing: no counter above zero, and a
+    # stopped env whose pod is gone (nothing to intersect the manifest's tool names with).
+    healthy = _env_with_restarts(
+        config, settings, metadata_store, "e-tool-healthy", {"dev": 0, "esp-idf": 0}
+    )
+    assert _tool_restart_warning(healthy.get("e-tool-healthy")) is None
+
+    write_env(metadata_store, "e-tool-stopped", "pvginkel/DA", manifest=_TOOL_MANIFEST)
+    stopped, _cache, _wsc = _store(config, settings, metadata_store)
+    assert _tool_restart_warning(stopped.get("e-tool-stopped")) is None
+
+
+def test_the_tool_restart_warning_carries_no_count(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `events._detail_for` compares this assembled prose to decide whether to re-render the
+    # operator's card, so an entry embedding the count would push a frame to every subscriber on
+    # every restart. One restart and nine read identically, and neither prose carries a digit.
+    once = _env_with_restarts(config, settings, metadata_store, "e-tool-once", {"esp-idf": 1})
+    nine = _env_with_restarts(config, settings, metadata_store, "e-tool-nine", {"esp-idf": 9})
+
+    first = _tool_restart_warning(once.get("e-tool-once"))
+    later = _tool_restart_warning(nine.get("e-tool-nine"))
+    assert first is not None and later is not None
+    assert first.detail == later.detail
+    assert first.detail is not None and not any(char.isdigit() for char in first.detail)
+
+
+def test_the_tool_restart_warning_holds_a_fixed_slot_among_the_live_warnings(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Ordering (CT-34): a `warning`, so it sits in the warning partition, and it holds a
+    # deterministic slot — last of the pod-derived warnings, ahead of the setup failure.
+    env_id = "e-tool-restart-order"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_TOOL_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, setup=_SETUP_FAILED_BLOB)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            deployment_id=_STALE_DEPLOYMENT_ID,
+            container_restarts=frozenset({("esp-idf", 1)}),
+            container_names=frozenset({"postgres", "minio", "esp-idf"}),
+        ),
+    )
+
+    env = store.get(env_id)
+    assert [i.title for i in env.issues] == [
+        store_module._STALE_WORKER_TITLE,
+        store_module._TOOL_RESTARTED_TITLE,
+        store_module._SETUP_FAILED_TITLE,
+    ]
+    assert store.get(env_id).issues == env.issues  # stable across reads on identical state

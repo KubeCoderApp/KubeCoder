@@ -16,10 +16,10 @@ What the two budgets guarantee is different, so each gets its own measurement:
   budget counts RENDERED ones, so a quote-dense cause escapes past the cap and pushes two of them
   over 400 (measured in ``upgrade_roll._start_refused_error``'s docstring). What reaches the
   operator then is what the overrun measurement pins below. For a producer whose variable part is
-  unbounded (a joined command list, a refusal, a list of repo names) "worst case" is its fixed
-  prose, and what is pinned is the headroom that prose leaves the variable part — plus, past that
-  headroom, that the two-ended cut still puts the **lead and the remedy** on the card and takes
-  the middle.
+  unbounded (a joined command list, a refusal, a list of repo names, a list of tool names) "worst
+  case" is its fixed prose, and what is pinned is the headroom that prose leaves the variable part
+  — plus, past that headroom, that the two-ended cut still puts the **lead and the remedy** on the
+  card and takes the middle.
 * :data:`render._STATUS_REASON_BUDGET` (200) — a stored ``error``'s detail is promoted onto the
   header rider (``store._curated_status_reason``), where nothing keeps a 400-char detail whole.
   What must survive there is the **closing sentence**: the control the operator reaches for.
@@ -67,7 +67,7 @@ _CONSTRUCTION_SITES = {
     "departure.py": 4,
     "environment_service.py": 3,
     "metadata.py": 1,
-    "store.py": 14,
+    "store.py": 15,
     "stuck_env.py": 2,
     "tunnel_reservations.py": 1,
     "upgrade_roll.py": 2,
@@ -96,7 +96,7 @@ class DetailCase:
 
 
 DETAIL_CASES: list[DetailCase] = [
-    # --- store.py: the thirteen live producers of `_assemble_issues` --------------------
+    # --- store.py: the live producers of `_assemble_issues` ----------------------------
     *(
         DetailCase(f"store._WEDGED_POD_DETAILS[{reason}]", detail)
         for reason, detail in store._WEDGED_POD_DETAILS.items()
@@ -113,6 +113,7 @@ DETAIL_CASES: list[DetailCase] = [
     DetailCase("store._FLEET_ADMIN_UNAVAILABLE_DETAIL", store._FLEET_ADMIN_UNAVAILABLE_DETAIL),
     DetailCase("store._STALE_WORKER_DETAIL", store._STALE_WORKER_DETAIL),
     DetailCase("store._setup_failed_detail", store._setup_failed_detail([]), headroom=225),
+    DetailCase("store._tool_restarted_detail", store._tool_restarted_detail(""), headroom=176),
     DetailCase("store._SSHD_DOWN_DETAIL", store._SSHD_DOWN_DETAIL),
     DetailCase("store._SSHD_NO_IDENTITY_DETAIL", store._SSHD_NO_IDENTITY_DETAIL),
     DetailCase("store._SSHD_NO_CERT_DETAIL", store._SSHD_NO_CERT_DETAIL),
@@ -229,7 +230,7 @@ DETAIL_CASES: list[DetailCase] = [
 
 @dataclass(frozen=True)
 class OverrunCase:
-    """One of the three unbounded producers, entered with a variable part that overruns the budget.
+    """One of the unbounded producers, entered with a variable part that overruns the budget.
 
     ``lead`` and ``remedy`` are spelled out here rather than sliced off ``detail``: the failure this
     guards against is a producer moving its instruction out of the closing sentence, and an
@@ -244,7 +245,9 @@ class OverrunCase:
 
 # Variable parts at the size their own callers really reach: a D208 multi-fault catalog refusal
 # (`podcomposer.validate_catalog_names` joins every miss into one message), a config's expanded
-# `packages:` + `setup:` steps, and the repo set an env dropped from its config.
+# `packages:` + `setup:` steps, the repo set an env dropped from its config, and the whole `tools:`
+# block of a fat env — node pressure OOM-kills sidecars together, so the restarted set is the
+# declared set.
 _MULTI_FAULT_REFUSAL = (
     "profile 'ml' is not in the catalog; service 'postgres' is not in the catalog; "
     "service 'redis' needs the catalog key 'redis/password', which the catalog does not hold; "
@@ -281,6 +284,27 @@ _DEAD_WEIGHT_REPOS = ", ".join(
     )
 )
 
+_RESTARTED_TOOLS = ", ".join(
+    (
+        "python",
+        "go",
+        "node",
+        "iac",
+        "dotnet",
+        "rust-nightly",
+        "java-graalvm",
+        "playwright",
+        "esp-idf",
+        "cuda-toolkit",
+        "android-sdk",
+        "flutter",
+        "postgres-client",
+        "playwright-firefox",
+        "matlab-runtime",
+        "verilator",
+    )
+)
+
 OVERRUN_CASES: list[OverrunCase] = [
     OverrunCase(
         "store._recovery_mode_detail",
@@ -302,6 +326,12 @@ OVERRUN_CASES: list[OverrunCase] = [
         store._dead_weight_detail(_DEAD_WEIGHT_REPOS),
         lead="Left over and no longer used:",
         remedy="Cleaning up this environment removes them.",
+    ),
+    OverrunCase(
+        "store._tool_restarted_detail",
+        store._tool_restarted_detail(_RESTARTED_TOOLS),
+        lead="Restarted since this environment's pod started:",
+        remedy="Restart the environment to run setup again.",
     ),
 ]
 
@@ -359,7 +389,7 @@ def test_an_overrunning_detail_still_delivers_its_lead_and_its_remedy(case: Over
 
 
 def test_every_unbounded_producer_is_measured_past_its_headroom() -> None:
-    # The two lists name the same three producers and nothing above says so. A non-zero `headroom`
+    # The two lists name the same producers and nothing above says so. A non-zero `headroom`
     # is this file's marker for a variable part nothing caps, and that is exactly the producer whose
     # clamped regime `OVERRUN_CASES` pins — a fourth one added with a headroom and no overrun case
     # would leave that regime unmeasured for it while this file stayed green.

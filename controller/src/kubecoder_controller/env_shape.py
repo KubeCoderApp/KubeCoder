@@ -1,4 +1,5 @@
-"""The env's composed shape — the services its manifest declares and the ports it publishes.
+"""The env's composed shape — the services and tools its manifest declares, and the ports it
+publishes.
 
 Derived ONCE for the two places that state it: the env file the composer bakes into the pod
 (``podcomposer._worker_env``) and the env card the store projects
@@ -10,7 +11,14 @@ pod carries of its own ports and the one the fleet reads cannot disagree.
 
 from __future__ import annotations
 
-from kubecoder_contracts import ExposedPort, Manifest, Port, PortType, ServiceSelector
+from kubecoder_contracts import (
+    ExposedPort,
+    Manifest,
+    Port,
+    PortType,
+    ServiceSelector,
+    ToolchainSelector,
+)
 
 from . import naming
 from .config import ServiceConfig
@@ -25,6 +33,25 @@ def normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
             result.append((entry.use, list(entry.expose)))
         else:
             result.append((entry, []))
+    return result
+
+
+def normalized_tools(manifest: Manifest) -> list[tuple[str, list[int], bool]]:
+    """Fold every composed ``tools`` entry to ``(effective name, exposed ports, is selector)`` —
+    the toolchain counterpart of :func:`normalized_services`.
+
+    The effective name is the name the composer gives the sidecar's container and the one ``cexec``
+    targets: a ``ToolchainSelector``'s ``use`` (whose expose is the selector's; it IS a selector) or
+    an inline ``ManifestTool``'s ``name`` (no expose; NOT a selector). Callers that need only the
+    catalog selectors filter on the flag; callers that need every effective container name (the
+    reserved-name check, the annotation, the store's restarted-tool read) walk the whole list. A
+    bare-selector entry (no ``.name``/``.image``) never reaches a ManifestTool-shaped read."""
+    result: list[tuple[str, list[int], bool]] = []
+    for entry in manifest.tools:
+        if isinstance(entry, ToolchainSelector):
+            result.append((entry.use, list(entry.expose), True))
+        else:
+            result.append((entry.name, [], False))
     return result
 
 

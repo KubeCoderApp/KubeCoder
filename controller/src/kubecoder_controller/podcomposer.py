@@ -110,7 +110,12 @@ from .config import (
     profile_memory_limit,
 )
 from .constants import DEPLOYMENT_ID_ANNOTATION, env_labels, front_service_labels
-from .env_shape import application_ports, normalized_services, service_exposed_ports
+from .env_shape import (
+    application_ports,
+    normalized_services,
+    normalized_tools,
+    service_exposed_ports,
+)
 from .gitclient import repo_slug
 from .k8s import K8sClient
 from .manifest_reader import ManifestInvalid, is_primary_checkout_dir, repo_dir_name
@@ -1117,7 +1122,7 @@ class PodComposer:
         """The per-tool activation map (D117/A2, IC-02): one OBJECT per inline tool / selected
         toolchain, keyed by the k8s container name the worker's ``cexec`` targets — an inline
         ``ManifestTool`` by ``.name``, a toolchain selector by ``.use`` (the same effective-name
-        convention ``_normalized_tools`` uses). Every entry ALWAYS carries ``execSocket`` (where
+        convention ``normalized_tools`` uses). Every entry ALWAYS carries ``execSocket`` (where
         that container's exec daemon listens, as the DEV container sees it) + ``skipParityChecks``
         (the run property, defaulting to ``False``); ``activationWrapper`` is added ONLY when the
         tool declares one (omitted entirely otherwise — never ``null``, never ``[]``). Written for
@@ -1176,7 +1181,7 @@ class PodComposer:
         # the type read from the toolchain catalog's ``ports`` (default tcp). A toolchain exposing
         # nothing adds nothing.
         selected = dict(_selected_toolchains(manifest, self._config))
-        for name, expose, is_selector in _normalized_tools(manifest):
+        for name, expose, is_selector in normalized_tools(manifest):
             if not is_selector:
                 continue
             port_types = {sp.port: sp.type for sp in selected[name].ports}
@@ -1385,7 +1390,7 @@ class PodComposer:
         # selector, which now names nothing.
         if self._image_builder(manifest) is not None:
             reserved.add(IMAGE_BUILDER_CONTAINER_NAME)
-        for name, _expose, _is_selector in _normalized_tools(manifest):
+        for name, _expose, _is_selector in normalized_tools(manifest):
             if name in reserved:
                 raise ManifestInvalid(f"tool name {name!r} collides with a reserved container name")
 
@@ -2352,25 +2357,6 @@ def _reject_colliding_service_ports(ports: list[dict[str, Any]]) -> None:
                 "(check the tcp/udp split entries and the <service>-<port> service-port names)"
             )
         seen.add(name)
-
-
-def _normalized_tools(manifest: Manifest) -> list[tuple[str, list[int], bool]]:
-    """Fold every composed ``tools`` entry to ``(effective_name, expose, is_selector)`` — the
-    toolchain counterpart of :func:`normalized_services` (slice 054).
-
-    A ``ToolchainSelector``'s effective name is its ``use`` (its expose is the selector's; it IS a
-    selector); an inline ``ManifestTool``'s effective name is its ``name`` (no expose; NOT a
-    selector). Callers that need only the catalog selectors filter on the ``is_selector`` flag;
-    callers that need every effective pod-container name (the reserved-name check, the annotation)
-    walk the whole list. A bare-selector entry (no ``.name``/``.image``) never reaches a
-    ManifestTool-shaped read."""
-    result: list[tuple[str, list[int], bool]] = []
-    for entry in manifest.tools:
-        if isinstance(entry, ToolchainSelector):
-            result.append((entry.use, list(entry.expose), True))
-        else:
-            result.append((entry.name, [], False))
-    return result
 
 
 def _selected_toolchains(

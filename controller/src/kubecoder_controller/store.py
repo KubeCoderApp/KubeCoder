@@ -58,7 +58,12 @@ from kubecoder_contracts import (
 from . import layout, naming
 from .config import ControllerConfig, Settings, SshdConfig, profile_memory_limit
 from .dead_weight import DeadWeightDetector, ProjectShare
-from .env_shape import application_ports, normalized_services, service_exposed_ports
+from .env_shape import (
+    application_ports,
+    normalized_services,
+    normalized_tools,
+    service_exposed_ports,
+)
 from .live import (
     UNSCHEDULABLE_REASON,
     CrashLoop,
@@ -329,6 +334,33 @@ _STALE_WORKER_DETAIL = (
     "then start it again to move it onto the current one."
 )
 
+# The tool-restart warning (slice 218, #894): a tool sidecar that has restarted came back from its
+# image, so whatever the advisory setup sequence apt-installed into it is gone — and nothing puts it
+# back, because setup runs once per pod (`RunAdvisorySetup` launches at worker start) and this
+# producer is report-only. `warning`, never `error`: the pod is up and every other container is
+# untouched, so D165's "can't start" demarcation does not apply. Keyed on the RESTART COUNT rather
+# than on a termination reason — the count catches every cause, and it is clear of the crash-loop
+# verdict, which needs a pod that has never been Ready plus `CRASH_LOOP_RESTART_THRESHOLD` restarts
+# and so never fires for a single OOMKill on a healthy pod. No status gate: the signal is the live
+# pod's own counter, so the entry rides exactly as long as the pod carrying it and clears when the
+# env is recreated.
+_TOOL_RESTARTED_TITLE = "A tool container in this environment restarted"
+
+
+def _tool_restarted_detail(names: str) -> str:
+    """The tool-restart warning's prose, naming the tool containers that restarted.
+
+    Names, never counts: ``events._detail_for`` compares this assembled prose to decide whether to
+    re-render the operator's card, so an entry carrying the count (or an age, or a timestamp) would
+    push a frame to every subscriber on every restart. The name set moves only when a different tool
+    restarts."""
+    return (
+        f"Restarted since this environment's pod started: {names}. A tool container that restarts "
+        "comes back from its image, so anything the environment's setup installed into it is gone. "
+        "Restart the environment to run setup again."
+    )
+
+
 # The setup-failure warning (slice 155, #439): the advisory setup sequence reaches the wire on
 # `Environment.setup`, which the VS Code extension never reads — its warning surface renders
 # `env.issues` and nothing else. So the failure also becomes an entry on the one error/warning
@@ -487,6 +519,7 @@ def _assemble_issues(
     deployment_id: str,
     setup: SetupStatus | None,
     sshd_issue: EnvIssue | None,
+    restarted_tools: list[str],
 ) -> list[EnvIssue]:
     """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
 
@@ -537,6 +570,11 @@ def _assemble_issues(
     the stamp, it catches any stale pod and self-clears the moment the pod is recreated under the
     current id (Stop → Start, or the next roll). Gated on ``running`` so the pod is present and
     Ready and its "still running…" prose is true.
+
+    A **tool-restart warning** joins them for an env whose live pod has a tool sidecar with a
+    restart count above zero (``restarted_tools``, slice 218): that container came back from its
+    image and the setup product inside it went with the old one. Report only — nothing re-runs
+    setup — and no status gate, because the counter it reads is the pod's own.
 
     A **setup-failure warning** joins them for an env whose ``setup`` blob — the same value the
     projection puts on ``Environment.setup``, and its whole input here — holds a failed step (slice
@@ -691,7 +729,19 @@ def _assemble_issues(
             )
         )
 
-    # The setup-failure warning, after the two pod-derived warnings and before dead weight. Read off
+    # The tool-restart warning, last of the pod-derived warnings. `restarted_tools` is already the
+    # intersection of the manifest's tool names with the pod's own restart counters, so this site
+    # only places it in the fixed order.
+    if restarted_tools:
+        live.append(
+            EnvIssue(
+                severity=IssueSeverity.warning,
+                title=_TOOL_RESTARTED_TITLE,
+                detail=_tool_restarted_detail(", ".join(restarted_tools)),
+            )
+        )
+
+    # The setup-failure warning, after the pod-derived warnings and before dead weight. Read off
     # the STEPS, so an entry can never claim a failure it cannot name; that set is also the only
     # per-read-varying thing in the prose, and it moves only when a step's outcome does — the
     # `events._detail_for` gate compares this assembled prose, so a value that changed every read
@@ -730,6 +780,22 @@ def _assemble_issues(
     return [i for i in entries if i.severity is IssueSeverity.error] + [
         i for i in entries if i.severity is not IssueSeverity.error
     ]
+
+
+def _restarted_tools(manifest: Manifest | None, pod: LivePod | None) -> list[str]:
+    """The env's tool sidecars whose restart counter has moved, in ``tools`` declaration order.
+
+    WHICH containers are the tool ones comes off the manifest: nothing on the pod marks them (no
+    annotation lists them), and the composer names a tool sidecar after the tool
+    (:func:`normalized_tools`) — so intersecting the declared names with the pod's own per-container
+    counters is what separates a tool sidecar's restart from the dev container's, a service's or the
+    samba one's. A declared tool the pod does not carry (a ``tools:`` entry added after compose)
+    contributes nothing, the same divergence rule :meth:`EnvironmentBuilder._build_services`
+    applies to a service."""
+    if manifest is None or pod is None:
+        return []
+    restarted = {name for name, count in pod.container_restarts if count > 0}
+    return [name for name, _expose, _is_selector in normalized_tools(manifest) if name in restarted]
 
 
 class EnvironmentBuilder:
@@ -916,6 +982,7 @@ class EnvironmentBuilder:
                 self._settings.deployment_id,
                 setup,
                 _sshd_issue(self._config.sshd, ws, pod),
+                _restarted_tools(manifest, pod),
             ),
             cleanup_pending=bool(dead_weight_copies),
             setup=setup,
