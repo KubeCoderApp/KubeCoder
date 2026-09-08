@@ -149,6 +149,65 @@ def test_env_config_map_is_worker_contract() -> None:
     assert env["controlPort"] == 44555
 
 
+def test_env_config_map_carries_the_pods_dns_name_and_memory_limit() -> None:
+    # The env's DNS name and the limit the PROFILE this compose sized the dev container with, so
+    # the file states what the pod runs under rather than what its manifest asks for today.
+    env = json.loads(_compose().config_map["data"]["env.json"])
+    assert env["dnsName"] == naming.dns_name(ENV_ID, dns_suffix="home")
+    assert env["memoryLimit"] == "8Gi"
+
+
+def test_env_config_map_carries_the_composed_ports_and_services() -> None:
+    # The manifest's application ports and its service sidecars, each with the ports it publishes
+    # typed from the catalog entry — a service exposing nothing carries an empty list.
+    env = json.loads(_compose().config_map["data"]["env.json"])
+    assert env["ports"] == [
+        {
+            "name": "web",
+            "port": 5000,
+            "type": "http",
+            "url": f"http://{ENV_ID}.home:5000",
+        }
+    ]
+    assert env["services"] == [
+        {
+            "name": "minio",
+            "exposedPorts": [{"port": 9000, "type": "http", "url": f"http://{ENV_ID}.home:9000"}],
+        },
+        {"name": "postgres", "exposedPorts": []},
+    ]
+
+
+def test_env_config_map_port_urls_come_from_the_projections_derivation() -> None:
+    # One derivation for the file the pod reads and the env card the fleet reads (D134): an
+    # offloaded http port's URL is the https edge host with no :port, byte-for-byte the
+    # front-Service server-name, and a raw L4 port has no URL at all.
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http", "sslOffload": True},
+            {"name": "raw", "port": 6000, "type": "tcp"},
+        ],
+    }
+    env = json.loads(_compose_manifest(manifest_dict).config_map["data"]["env.json"])
+    by_name = {p["name"]: p for p in env["ports"]}
+    assert (
+        by_name["web"]["url"] == f"https://{naming.offload_host(ENV_ID, 'web', dns_suffix='home')}"
+    )
+    assert by_name["raw"]["url"] is None
+
+
+def test_env_config_map_samba_flag_follows_the_deployment_block() -> None:
+    # Deployment-wide (D139): the flag is true exactly where the block that composes the sidecar
+    # is present, so an env file never claims a share its pod does not carry.
+    assert json.loads(_compose().config_map["data"]["env.json"])["samba"] is False
+    composed = _compose_manifest(
+        SAMPLE_MANIFEST,
+        config_dict={**copy.deepcopy(SAMPLE_CONFIG), "samba": SAMBA_CONFIG_BLOCK},
+    )
+    assert json.loads(composed.config_map["data"]["env.json"])["samba"] is True
+
+
 def test_env_config_map_carries_no_tunnel_where_the_deployment_disabled_it() -> None:
     # Slice 171: with `controllerConfig.codeTunnel.enabled` false — the default SAMPLE_CONFIG runs
     # on — no `codeTunnel` block is composed. The absent block is the wire signal the worker reads

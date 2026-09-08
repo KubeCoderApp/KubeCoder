@@ -1,1 +1,1 @@
-{"cwd":"proj","envId":"ns-proj-abc123","github":{"level":"rw"}}
+{"cwd":"proj","dnsName":"ns-proj-abc123.home","envId":"ns-proj-abc123","github":{"level":"rw"},"memoryLimit":"9Gi"}

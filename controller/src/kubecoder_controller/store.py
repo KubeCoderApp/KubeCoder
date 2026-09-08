@@ -36,7 +36,6 @@ from kubecoder_contracts import (
     EnvIssue,
     EnvMode,
     EnvStatus,
-    ExposedPort,
     FleetAdminCapability,
     GithubCapability,
     GithubLevel,
@@ -44,9 +43,7 @@ from kubecoder_contracts import (
     Manifest,
     PodInfo,
     Port,
-    PortType,
     SambaCapability,
-    ServiceSelector,
     ServiceStatus,
     SessionView,
     SetupStatus,
@@ -61,6 +58,7 @@ from kubecoder_contracts import (
 from . import layout, naming
 from .config import ControllerConfig, Settings, SshdConfig, profile_memory_limit
 from .dead_weight import DeadWeightDetector, ProjectShare
+from .env_shape import application_ports, normalized_services, service_exposed_ports
 from .live import (
     UNSCHEDULABLE_REASON,
     CrashLoop,
@@ -96,35 +94,6 @@ _STARTING_POD_PHRASE = "Starting pod"
 def _max_dt(*values: datetime | None) -> datetime | None:
     present = [v for v in values if v is not None]
     return max(present) if present else None
-
-
-def _port_url(
-    dns: str | None, port: int, type_: PortType, offload_host: str | None = None
-) -> str | None:
-    if dns is None:
-        return None
-    # HTTPS edge offload (D086, slice 026): an offloaded http port's URL is the https edge
-    # hostname with NO ``:port`` — a NEW branch that shares only the ``if dns is None`` presence
-    # guard above (C2), never the ``:{port}`` formatter below. ``offload_host`` is supplied only
-    # by _build_ports for an offloaded port; it defaults None so the _build_services catalog
-    # call site (catalog exposed ports are never offloadable) is unaffected.
-    if offload_host is not None:
-        return f"https://{offload_host}"
-    if type_ == PortType.http:
-        return f"http://{dns}:{port}"
-    if type_ == PortType.https:
-        return f"https://{dns}:{port}"
-    return None  # tcp / udp / tcp/udp (e.g. raw TCP like postgres) are not URL-addressable
-
-
-def _normalize_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
-    result: list[tuple[str, list[int]]] = []
-    for entry in manifest.services:
-        if isinstance(entry, ServiceSelector):
-            result.append((entry.use, list(entry.expose)))
-        else:
-            result.append((entry, []))
-    return result
 
 
 def _composed_profile_name(manifest: Manifest | None, config: ControllerConfig) -> str:
@@ -867,7 +836,7 @@ class EnvironmentBuilder:
         )
 
         services = self._build_services(manifest, pod, dns_name)
-        ports = self._build_ports(manifest, dns_name, meta.env_id)
+        ports = self._build_ports(manifest, meta.env_id)
 
         memory_limit = profile_memory_limit(profile_cfg)
 
@@ -978,51 +947,26 @@ class EnvironmentBuilder:
             return []
         state = "ready" if (pod is not None and pod.ready) else "pending"
         result: list[ServiceStatus] = []
-        for name, expose in _normalize_services(manifest):
+        for name, expose in normalized_services(manifest):
             catalog = self._config.services.get(name)
             if catalog is None:
                 continue
             composed_name = catalog.container.get("name", name)
             if pod is not None and composed_name not in pod.container_names:
                 continue
-            port_types = {p.port: p.type for p in catalog.ports}
-            exposed = [
-                ExposedPort(
-                    port=port,
-                    type=port_types.get(port, PortType.tcp),
-                    url=_port_url(dns_name, port, port_types.get(port, PortType.tcp)),
+            result.append(
+                ServiceStatus(
+                    name=name,
+                    state=state,
+                    exposed_ports=service_exposed_ports(catalog, expose, dns_name),
                 )
-                for port in expose
-            ]
-            result.append(ServiceStatus(name=name, state=state, exposed_ports=exposed))
+            )
         return result
 
-    def _build_ports(self, manifest: Manifest | None, dns_name: str, env_id: str) -> list[Port]:
+    def _build_ports(self, manifest: Manifest | None, env_id: str) -> list[Port]:
         if manifest is None:
             return []
-        return [
-            Port(
-                name=p.name,
-                port=p.port,
-                type=p.type,
-                # An offloaded http port's URL is the https edge host (no :port), derived from the
-                # SAME shared helper that builds the front-Service server-name so they cannot
-                # drift (slice 026, C2); a non-offloaded port keeps http(s)://dns:port.
-                url=_port_url(
-                    dns_name,
-                    p.port,
-                    p.type,
-                    offload_host=(
-                        naming.offload_host(
-                            env_id, p.name, dns_suffix=self._config.exposure.dns_suffix
-                        )
-                        if p.ssl_offload
-                        else None
-                    ),
-                ),
-            )
-            for p in manifest.ports
-        ]
+        return application_ports(manifest, env_id, dns_suffix=self._config.exposure.dns_suffix)
 
 
 @dataclass(frozen=True, slots=True)

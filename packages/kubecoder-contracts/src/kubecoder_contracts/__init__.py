@@ -130,6 +130,7 @@ from .worker_input import (
     WorkerGithub,
     WorkerKubeconfig,
     WorkerPreamble,
+    WorkerService,
     WorkerSshd,
 )
 
@@ -260,5 +261,6 @@ __all__ = [
     "WorkerGithub",
     "WorkerKubeconfig",
     "WorkerPreamble",
+    "WorkerService",
     "WorkerSshd",
 ]

@@ -720,6 +720,8 @@ implementer's call; this fixes the *content*.
 {
   "envId": "pvginkel-designassistant-a3efb1",
   "cwd": "DesignAssistant",                 // ALWAYS present (the controller defaults the optional manifest key to the repo's dir name); always /work-relative (D134) — see the launch-dir rule below
+  "dnsName": "pvginkel-designassistant-a3efb1.home",   // the env's DNS name (`<env-id>.<deployment dnsSuffix>`) — the authority every URL below is built on, and the same value `sshd.host` carries where that block is composed
+  "memoryLimit": "9Gi",                     // the dev container's memory limit, verbatim from the profile THIS pod was composed with
   "github": { "level": "rw" },              // none | rw
   "codeTunnel": { "autoStart": false,       // present ONLY where the deployment enabled the tunnel (`controllerConfig.codeTunnel`, off by default), and `autoStart` is that same block's — deployment-wide, so identical on every env, with no per-manifest and no per-profile override. Omit the whole object → capability disabled (→ 409 capability-unavailable on all three tunnel routes).
                   "tunnelName": "kubecoder-a3efb1" },   // <=20 chars (VS Code limit) — controller generates a short unique name (kubecoder-<6hex>)
@@ -730,6 +732,12 @@ implementer's call; this fixes the *content*.
   "instructionSections": [                  // per-service/per-tool instruction blocks (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a controller-chosen deterministic order. `kc env describe` renders `name` as a heading, `instructions` as the body. default [] (omitted when empty)
     { "name": "postgres", "instructions": "Postgres listens on :5432; connect with psql." }
   ],
+  "ports": [                                // the env's application ports as the POD was composed with them (the manifest's `ports`), each with the URL its type derives — an `sslOffload` http port's is the https edge host with NO `:port` (D086), an L4 port has none. The `Port` shape surface ① projects, from the same derivation. default []
+    { "name": "web", "port": 5000, "type": "http", "url": "http://pvginkel-designassistant-a3efb1.home:5000" }
+  ],
+  "services": [                             // the service sidecars the pod carries, in manifest order: the catalog service's own name (the key `instructionSections` uses) and the ports it publishes, typed from the catalog entry. A service exposing nothing carries []. default []
+    { "name": "minio", "exposedPorts": [ { "port": 9000, "type": "http", "url": "http://pvginkel-designassistant-a3efb1.home:9000" } ] }
+  ],
   "packages": ["openjdk-8-jdk"],            // apt packages installed BEFORE the setup hooks. default []
   "setup": ["uv sync"],                     // hooks the worker runs in cwd. default []
   "repoDirs": ["DesignAssistant", "shared-lib"],  // ordered /work-relative dir NAMES of the already-cloned checkouts (primary first, then extras in config order) — the `kc project` fan-out set (D045: the controller clones, this only names the dirs). default []
@@ -738,11 +746,20 @@ implementer's call; this fixes the *content*.
   ],
   "imageBuilder": false,                    // present-flag: true iff this env's pod carries the image builder (the manifest's `imageBuilder` opt-in, resolved against the deployment's builder block). Read only to decide whether the rendered CLAUDE.md teaches the `kaniko` client. default false
   "fleetAdmin": false,                      // present-flag: true iff this env's pod carries fleet reach — the manifest's `capabilities.fleetAdmin` opt-in, resolved against the MCP adapter endpoint + bearer reference the controller's own deployment was handed. True is exactly the case where `KUBECODER_MCP_URL` and `KUBECODER_MCP_TOKEN` are set on the dev container (below), so the worker registers the adapter with Claude only where the credential to reach it exists. default false
+  "samba": false,                           // present-flag: true iff this env's pod carries the Samba /work sidecar (D139). Deployment-wide — the controller composes the sidecar into every env pod or into none — so it is identical on every env of a deployment and says the sidecar is composed, not that it is up
   "controlPort": 44555
 }
 ```
 **Run order:** the worker installs the apt `packages` first, then runs the `setup` hooks in `cwd`.
 Both feed the advisory `setup` status on `/status` (above); either list may be empty.
+
+**A compose-time snapshot, not a live view.** The controller writes this ConfigMap **only
+immediately before creating the pod that mounts it**, so what a pod reads is what that pod was
+composed from: an edit to the repo's `.kubecoder/config.yaml` reaches the projection on surface ①
+at once ([D045](../../../KubeCoderSpecs/decisions.md#d045)) and this file on the **next** bring-up,
+never behind a running pod's back. That is what makes `dnsName`, `memoryLimit`, `ports`,
+`services`, the capability flags and the blurbs a uniform picture of the running pod rather than of
+the file on disk.
 
 **Not here:** **no `repo`/`ref`/`repos`** — the controller clones the repos under `/work` before
 composing the pod ([D045](../../../KubeCoderSpecs/decisions.md#d045)), so the worker still **never clones** and `repoDirs`

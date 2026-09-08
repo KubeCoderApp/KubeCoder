@@ -17,7 +17,7 @@ from __future__ import annotations
 from pydantic import Field
 
 from ._base import CamelModel
-from .environment import GithubLevel
+from .environment import ExposedPort, GithubLevel, Port
 
 
 class WorkerGithub(CamelModel):
@@ -82,11 +82,37 @@ class InstructionSection(CamelModel):
     instructions: str  # the section body
 
 
+class WorkerService(CamelModel):
+    """One service sidecar the env's pod was composed with, and the ports it publishes.
+
+    ``name`` is the catalog service's own name — the key the ``instructionSections`` entries are
+    written under, never the container name a catalog entry may override it with.
+    ``exposed_ports`` is the manifest's ``expose`` list resolved against that catalog entry's port
+    types, in the :class:`ExposedPort` shape surface ① projects, so the pod's own picture of a
+    service port and the env card's cannot differ in type or URL.
+    """
+
+    name: str
+    exposed_ports: list[ExposedPort] = Field(default_factory=list)
+
+
 class WorkerEnvConfig(CamelModel):
-    """Content of the per-env ConfigMap the worker reads at startup."""
+    """Content of the per-env ConfigMap the worker reads at startup.
+
+    The controller writes it only immediately before creating the pod that mounts it, so it is the
+    COMPOSE-TIME snapshot of what that pod holds: an edit to the repo's `.kubecoder/config.yaml`
+    reaches it on the next bring-up and never behind a running pod's back.
+    """
 
     env_id: str
     cwd: str  # relative to /work; Claude launches here (D041)
+    # The env's DNS name (`<env-id>.<deployment dnsSuffix>`) — the authority every URL below is
+    # built on, and the same value `sshd.host` carries where that block is composed. Env-wide
+    # because a pod without sshd has a DNS name too.
+    dns_name: str
+    # The dev container's memory limit, verbatim from the profile the pod was composed with (a
+    # Kubernetes quantity, e.g. "9Gi").
+    memory_limit: str
     github: WorkerGithub
     # Composed iff the deployment enabled the tunnel (slice 171). Absence means the capability is
     # not composed — the worker runs neither the `retain-vscode-server` nor the `start-tunnel`
@@ -102,6 +128,13 @@ class WorkerEnvConfig(CamelModel):
     # controller-chosen deterministic order `kc env describe` renders in. Empty by default
     # (nothing to render); omitted on the wire when empty. wire: instructionSections
     instruction_sections: list[InstructionSection] = Field(default_factory=list)
+    # The env's application ports as the POD was composed with them (the manifest's `ports`), each
+    # carrying the URL its type — and, for an offloaded http port, the https edge host — derives,
+    # in the :class:`Port` shape surface ① projects. Empty when the manifest declares none.
+    ports: list[Port] = Field(default_factory=list)
+    # The service sidecars the pod carries, in manifest order, with the ports each publishes.
+    # Empty when the manifest declares no services.
+    services: list[WorkerService] = Field(default_factory=list)
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)
     # Ordered repo directory names (relative to /work) of the already-cloned checkouts — the
@@ -127,4 +160,8 @@ class WorkerEnvConfig(CamelModel):
     # registers the adapter with Claude exactly where the credential to reach it exists — never off
     # the manifest key alone, and with no fetch and no stat (D003).
     fleet_admin: bool = False
+    # Present-flag: whether this env's pod carries the Samba /work sidecar (D139). Deployment-wide
+    # — the controller composes the sidecar into every env pod or into none — so it is identical
+    # on every env of a deployment and says the sidecar is composed, not that it is up.
+    samba: bool = False
     control_port: int = 44555

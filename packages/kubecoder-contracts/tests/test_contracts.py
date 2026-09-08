@@ -1739,6 +1739,8 @@ def test_github_level_rejects_ro() -> None:
             {
                 "envId": "pvginkel-designassistant-a3efb1",
                 "cwd": "DesignAssistant",
+                "dnsName": "pvginkel-designassistant-a3efb1.home",
+                "memoryLimit": "9Gi",
                 "github": {"level": "ro"},
             }
         )
@@ -1754,6 +1756,8 @@ def test_worker_env_config_camel() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "codeTunnel": {"autoStart": False, "tunnelName": "pvginkel-designassistant-a3efb1"},
             "preamble": {"instructions": "web serves on :5000"},
@@ -1779,6 +1783,8 @@ def test_worker_env_config_rejects_a_payload_still_carrying_claude_code() -> Non
             {
                 "envId": "pvginkel-designassistant-a3efb1",
                 "cwd": "DesignAssistant",
+                "dnsName": "pvginkel-designassistant-a3efb1.home",
+                "memoryLimit": "9Gi",
                 "github": {"level": "rw"},
                 "claudeCode": {"autoStart": True},
             }
@@ -1791,6 +1797,8 @@ def test_worker_env_config_packages_default_empty() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "preamble": {"instructions": ""},
         }
@@ -1806,6 +1814,8 @@ def test_worker_env_config_repo_dirs_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "repoDirs": ["DesignAssistant", "shared-lib"],
         }
@@ -1822,6 +1832,8 @@ def test_worker_env_config_repo_dirs_default_empty() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
         }
     )
@@ -1836,6 +1848,8 @@ def test_worker_env_config_rejects_unknown_key() -> None:
             {
                 "envId": "pvginkel-designassistant-a3efb1",
                 "cwd": "DesignAssistant",
+                "dnsName": "pvginkel-designassistant-a3efb1.home",
+                "memoryLimit": "9Gi",
                 "github": {"level": "rw"},
                 "packagesz": [],
             }
@@ -1849,6 +1863,8 @@ def test_worker_env_config_kubeconfigs_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "kubeconfigs": [
                 {"file": "config", "description": "read-only on both clusters"},
@@ -1869,6 +1885,8 @@ def test_worker_env_config_kubeconfigs_default_empty() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
         }
     )
@@ -1882,6 +1900,8 @@ def test_worker_env_config_kubeconfig_entry_rejects_unknown_key() -> None:
             {
                 "envId": "pvginkel-designassistant-a3efb1",
                 "cwd": "DesignAssistant",
+                "dnsName": "pvginkel-designassistant-a3efb1.home",
+                "memoryLimit": "9Gi",
                 "github": {"level": "rw"},
                 "kubeconfigs": [{"file": "config", "description": "x", "catalogKey": "kubeconfig"}],
             }
@@ -1895,6 +1915,8 @@ def test_worker_env_config_image_builder_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "imageBuilder": True,
         }
@@ -1910,11 +1932,125 @@ def test_worker_env_config_image_builder_defaults_false() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
         }
     )
     assert cfg.image_builder is False
     assert cfg.model_dump(by_alias=True)["imageBuilder"] is False
+
+
+# --- worker-input composed facts (slice 218) --------------------------------------------
+
+
+def test_worker_env_config_requires_dns_name_and_memory_limit() -> None:
+    # Every composed pod has a DNS name and a memory limit, so the file that describes one carries
+    # both: a config without them is rejected rather than decoded into a blank rundown.
+    with pytest.raises(ValidationError) as exc:
+        WorkerEnvConfig.model_validate(
+            {
+                "envId": "pvginkel-designassistant-a3efb1",
+                "cwd": "DesignAssistant",
+                "github": {"level": "rw"},
+            }
+        )
+    assert {err["loc"][0] for err in exc.value.errors()} == {"dnsName", "memoryLimit"}
+
+
+def test_worker_env_config_ports_round_trip() -> None:
+    # The application ports the POD was composed with, in the same `Port` shape surface ① projects
+    # — name, port, type and the URL the type derives (none for a raw L4 port).
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
+            "github": {"level": "rw"},
+            "ports": [
+                {
+                    "name": "web",
+                    "port": 5000,
+                    "type": "http",
+                    "url": "http://pvginkel-designassistant-a3efb1.home:5000",
+                },
+                {"name": "raw", "port": 6000, "type": "tcp"},
+            ],
+        }
+    )
+    assert [p.name for p in cfg.ports] == ["web", "raw"]
+    assert cfg.ports[0].type is PortType.http
+    assert cfg.ports[0].url == "http://pvginkel-designassistant-a3efb1.home:5000"
+    assert cfg.ports[1].url is None
+    assert cfg.model_dump(by_alias=True)["ports"][0]["name"] == "web"
+
+
+def test_worker_env_config_services_round_trip() -> None:
+    # A composed service sidecar is its catalog name plus the ports it publishes, each in the
+    # `ExposedPort` shape; `exposedPorts` is the camelCase wire key.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
+            "github": {"level": "rw"},
+            "services": [
+                {
+                    "name": "minio",
+                    "exposedPorts": [
+                        {
+                            "port": 9000,
+                            "type": "http",
+                            "url": "http://pvginkel-designassistant-a3efb1.home:9000",
+                        }
+                    ],
+                },
+                {"name": "postgres"},
+            ],
+        }
+    )
+    assert [s.name for s in cfg.services] == ["minio", "postgres"]
+    assert cfg.services[0].exposed_ports[0].port == 9000
+    assert cfg.services[1].exposed_ports == []
+    wire = cfg.model_dump(by_alias=True)
+    assert wire["services"][0]["exposedPorts"][0]["type"] == "http"
+
+
+def test_worker_env_config_ports_services_and_samba_default_empty() -> None:
+    # A manifest declaring no port and no service, on a deployment composing no Samba sidecar:
+    # the three keys are present and empty/false rather than absent.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
+            "github": {"level": "rw"},
+        }
+    )
+    assert cfg.ports == []
+    assert cfg.services == []
+    assert cfg.samba is False
+    wire = cfg.model_dump(by_alias=True)
+    assert wire["ports"] == [] and wire["services"] == [] and wire["samba"] is False
+
+
+def test_worker_env_config_samba_round_trip() -> None:
+    # The Samba present-flag rides the same present-flag shape as `imageBuilder` / `fleetAdmin`.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
+            "github": {"level": "rw"},
+            "samba": True,
+        }
+    )
+    assert cfg.samba is True
+    assert cfg.model_dump(by_alias=True)["samba"] is True
 
 
 # --- worker-input `instructions` + instructionSections (slice 077, D147) -----------------
@@ -1976,6 +2112,8 @@ def test_worker_env_config_instruction_sections_round_trip() -> None:
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "instructionSections": [
                 {"name": "postgres", "instructions": "listens on :5432"},
@@ -1998,6 +2136,8 @@ def test_worker_env_config_instruction_sections_default_empty_and_omitted() -> N
         {
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
+            "dnsName": "pvginkel-designassistant-a3efb1.home",
+            "memoryLimit": "9Gi",
             "github": {"level": "rw"},
         }
     )
@@ -2216,6 +2356,8 @@ def test_worker_env_config_sshd_block_is_optional_and_camel_cased() -> None:
     bare = WorkerEnvConfig(
         env_id="pvginkel-designassistant-a3efb1",
         cwd="DesignAssistant",
+        dns_name="pvginkel-designassistant-a3efb1.home",
+        memory_limit="9Gi",
         github=WorkerGithub(level=GithubLevel.rw),
     )
     assert bare.sshd is None
@@ -2224,6 +2366,8 @@ def test_worker_env_config_sshd_block_is_optional_and_camel_cased() -> None:
     composed = WorkerEnvConfig(
         env_id="pvginkel-designassistant-a3efb1",
         cwd="DesignAssistant",
+        dns_name="pvginkel-designassistant-a3efb1.home",
+        memory_limit="9Gi",
         github=WorkerGithub(level=GithubLevel.rw),
         sshd=WorkerSshd(
             host="pvginkel-designassistant-a3efb1.home",

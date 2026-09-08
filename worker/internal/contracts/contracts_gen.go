@@ -26,6 +26,17 @@ type AgentNotificationForward struct {
 	Message *string `json:"message,omitempty"`
 }
 
+type ExposedPort struct {
+	// Port corresponds to the JSON schema field "port".
+	Port int `json:"port"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type PortType `json:"type"`
+
+	// Url corresponds to the JSON schema field "url".
+	Url *string `json:"url,omitempty"`
+}
+
 type GithubLevel string
 
 const GithubLevelNone GithubLevel = "none"
@@ -170,6 +181,28 @@ type NotificationKind string
 
 const NotificationKindNotification NotificationKind = "notification"
 const NotificationKindStatusChanged NotificationKind = "status-changed"
+
+type Port struct {
+	// Name corresponds to the JSON schema field "name".
+	Name string `json:"name"`
+
+	// Port corresponds to the JSON schema field "port".
+	Port int `json:"port"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type PortType `json:"type"`
+
+	// Url corresponds to the JSON schema field "url".
+	Url *string `json:"url,omitempty"`
+}
+
+type PortType string
+
+const PortTypeHttp PortType = "http"
+const PortTypeHttps PortType = "https"
+const PortTypeTcp PortType = "tcp"
+const PortTypeTcpUdp PortType = "tcp/udp"
+const PortTypeUdp PortType = "udp"
 
 // An RFC 9457 problem document. Extension members are allowed.
 type Problem struct {
@@ -686,6 +719,12 @@ type WorkerCodeTunnel struct {
 }
 
 // Content of the per-env ConfigMap the worker reads at startup.
+//
+// The controller writes it only immediately before creating the pod that mounts
+// it, so it is the
+// COMPOSE-TIME snapshot of what that pod holds: an edit to the repo's
+// `.kubecoder/config.yaml`
+// reaches it on the next bring-up and never behind a running pod's back.
 type WorkerEnvConfig struct {
 	// CodeTunnel corresponds to the JSON schema field "codeTunnel".
 	CodeTunnel *WorkerCodeTunnel `json:"codeTunnel,omitempty"`
@@ -695,6 +734,9 @@ type WorkerEnvConfig struct {
 
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd string `json:"cwd"`
+
+	// DnsName corresponds to the JSON schema field "dnsName".
+	DnsName string `json:"dnsName"`
 
 	// EnvId corresponds to the JSON schema field "envId".
 	EnvId string `json:"envId"`
@@ -714,14 +756,26 @@ type WorkerEnvConfig struct {
 	// Kubeconfigs corresponds to the JSON schema field "kubeconfigs".
 	Kubeconfigs []WorkerKubeconfig `json:"kubeconfigs,omitempty"`
 
+	// MemoryLimit corresponds to the JSON schema field "memoryLimit".
+	MemoryLimit string `json:"memoryLimit"`
+
 	// Packages corresponds to the JSON schema field "packages".
 	Packages []string `json:"packages,omitempty"`
+
+	// Ports corresponds to the JSON schema field "ports".
+	Ports []Port `json:"ports,omitempty"`
 
 	// Preamble corresponds to the JSON schema field "preamble".
 	Preamble *WorkerPreamble `json:"preamble,omitempty"`
 
 	// RepoDirs corresponds to the JSON schema field "repoDirs".
 	RepoDirs []string `json:"repoDirs,omitempty"`
+
+	// Samba corresponds to the JSON schema field "samba".
+	Samba bool `json:"samba,omitempty"`
+
+	// Services corresponds to the JSON schema field "services".
+	Services []WorkerService `json:"services,omitempty"`
 
 	// Setup corresponds to the JSON schema field "setup".
 	Setup []string `json:"setup,omitempty"`
@@ -754,6 +808,24 @@ type WorkerKubeconfig struct {
 type WorkerPreamble struct {
 	// Instructions corresponds to the JSON schema field "instructions".
 	Instructions string `json:"instructions,omitempty"`
+}
+
+// One service sidecar the env's pod was composed with, and the ports it publishes.
+//
+// “name“ is the catalog service's own name — the key the “instructionSections“
+// entries are
+// written under, never the container name a catalog entry may override it with.
+// “exposed_ports“ is the manifest's “expose“ list resolved against that
+// catalog entry's port
+// types, in the :class:`ExposedPort` shape surface ① projects, so the pod's own
+// picture of a
+// service port and the env card's cannot differ in type or URL.
+type WorkerService struct {
+	// ExposedPorts corresponds to the JSON schema field "exposedPorts".
+	ExposedPorts []ExposedPort `json:"exposedPorts,omitempty"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `json:"name"`
 }
 
 // The sshd capability's half of the per-env ConfigMap (slice 170).

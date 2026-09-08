@@ -2177,6 +2177,70 @@ def test_rebring_up_port_less_after_offload_off_deletes_straggler(tmp_path: Path
     assert ("service", front) in h.core.deleted
 
 
+# --- the env ConfigMap is the pod's compose-time snapshot (slice 218) -------------------
+
+
+def _configmap_and_pod_writes(h: Harness) -> list[str]:
+    """Record every env-ConfigMap write and pod create the harness's k8s client sees, in order —
+    the ordering the fake's object stores cannot show."""
+    log: list[str] = []
+    apply_config_map, create_pod = h.k8s.apply_config_map, h.k8s.create_pod
+
+    def logged_apply(body: dict[str, Any]) -> None:
+        log.append(f"config-map {body['metadata']['name']}")
+        apply_config_map(body)
+
+    def logged_create(body: dict[str, Any]) -> None:
+        log.append(f"pod {body['metadata']['name']}")
+        create_pod(body)
+
+    h.k8s.apply_config_map = logged_apply  # type: ignore[method-assign]
+    h.k8s.create_pod = logged_create  # type: ignore[method-assign]
+    return log
+
+
+def _env_json(h: Harness, env_id: str) -> dict[str, Any]:
+    return json.loads(h.core.config_maps[f"{env_id}-env"]["data"]["env.json"])
+
+
+def test_env_config_map_is_written_only_immediately_before_the_pod(tmp_path: Path) -> None:
+    # The invariant the mounted file's correctness rests on: every write of the env ConfigMap is
+    # part of a bring-up that goes on to create the pod that mounts it, and nothing else in the
+    # lifecycle writes it. A non-subPath ConfigMap volume WOULD propagate a mid-life patch into a
+    # running pod, so this is what makes what a pod reads the snapshot it was composed from.
+    h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST))
+    writes = _configmap_and_pod_writes(h)
+    env_id = h.service.create(REPO).env_id
+    assert writes == [f"config-map {env_id}-env", f"pod {env_id}"]
+
+    _running(h, env_id)
+    h.service.stop(env_id)  # touches the pod only — Secret/ConfigMap/Service untouched
+    assert writes == [f"config-map {env_id}-env", f"pod {env_id}"]
+
+    h.service.start(env_id)
+    assert writes == [
+        f"config-map {env_id}-env",
+        f"pod {env_id}",
+        f"config-map {env_id}-env",
+        f"pod {env_id}",
+    ]
+
+
+def test_env_config_map_holds_what_the_pod_was_composed_from(tmp_path: Path) -> None:
+    # An on-disk edit reaches the projection immediately (D045, read fresh every time) and the
+    # mounted file only on the next bring-up — so the running pod's own file still describes the
+    # pod, and the restart that applies the edit is what moves it.
+    h, env_id = _running_env(tmp_path, manifest=_PORTED_MANIFEST)
+    assert [p["name"] for p in _env_json(h, env_id)["ports"]] == ["web"]
+
+    _on_disk(h, env_id, {**_PORTED_MANIFEST, "ports": [{"name": "api", "port": 8080}]})
+    assert [p.name for p in h.store.get(env_id).ports] == ["api"]
+    assert [p["name"] for p in _env_json(h, env_id)["ports"]] == ["web"]
+
+    h.service.restart(env_id)
+    assert [p["name"] for p in _env_json(h, env_id)["ports"]] == ["api"]
+
+
 # --- lifecycle gate: seam-1 safe-point interleavings (slice 062; CT-A1/A2/A6/A12) ------
 
 

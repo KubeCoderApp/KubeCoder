@@ -86,6 +86,7 @@ EXPECTED_TS_DEFS = {
     "WorkerGithub",
     "WorkerKubeconfig",
     "WorkerPreamble",
+    "WorkerService",
     "WorkerSshd",
 }
 

@@ -23,6 +23,28 @@
       "title": "AgentNotificationForward",
       "type": "object"
     },
+    "ExposedPort": {
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "title": "Port",
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/PortType"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "port",
+        "type"
+      ],
+      "title": "ExposedPort",
+      "type": "object"
+    },
     "GithubLevel": {
       "enum": [
         "none",
@@ -163,6 +185,44 @@
         "status-changed"
       ],
       "title": "NotificationKind",
+      "type": "string"
+    },
+    "Port": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "port": {
+          "title": "Port",
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/PortType"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "port",
+        "type"
+      ],
+      "title": "Port",
+      "type": "object"
+    },
+    "PortType": {
+      "enum": [
+        "http",
+        "https",
+        "tcp",
+        "udp",
+        "tcp/udp"
+      ],
+      "title": "PortType",
       "type": "string"
     },
     "Problem": {
@@ -835,7 +895,7 @@
     },
     "WorkerEnvConfig": {
       "additionalProperties": false,
-      "description": "Content of the per-env ConfigMap the worker reads at startup.",
+      "description": "Content of the per-env ConfigMap the worker reads at startup.\n\nThe controller writes it only immediately before creating the pod that mounts it, so it is the\nCOMPOSE-TIME snapshot of what that pod holds: an edit to the repo's `.kubecoder/config.yaml`\nreaches it on the next bring-up and never behind a running pod's back.",
       "properties": {
         "codeTunnel": {
           "$ref": "#/$defs/WorkerCodeTunnel"
@@ -847,6 +907,10 @@
         },
         "cwd": {
           "title": "Cwd",
+          "type": "string"
+        },
+        "dnsName": {
+          "title": "Dnsname",
           "type": "string"
         },
         "envId": {
@@ -880,11 +944,22 @@
           "title": "Kubeconfigs",
           "type": "array"
         },
+        "memoryLimit": {
+          "title": "Memorylimit",
+          "type": "string"
+        },
         "packages": {
           "items": {
             "type": "string"
           },
           "title": "Packages",
+          "type": "array"
+        },
+        "ports": {
+          "items": {
+            "$ref": "#/$defs/Port"
+          },
+          "title": "Ports",
           "type": "array"
         },
         "preamble": {
@@ -895,6 +970,18 @@
             "type": "string"
           },
           "title": "Repodirs",
+          "type": "array"
+        },
+        "samba": {
+          "default": false,
+          "title": "Samba",
+          "type": "boolean"
+        },
+        "services": {
+          "items": {
+            "$ref": "#/$defs/WorkerService"
+          },
+          "title": "Services",
           "type": "array"
         },
         "setup": {
@@ -911,6 +998,8 @@
       "required": [
         "envId",
         "cwd",
+        "dnsName",
+        "memoryLimit",
         "github"
       ],
       "title": "WorkerEnvConfig",
@@ -959,6 +1048,28 @@
         }
       },
       "title": "WorkerPreamble",
+      "type": "object"
+    },
+    "WorkerService": {
+      "additionalProperties": false,
+      "description": "One service sidecar the env's pod was composed with, and the ports it publishes.\n\n``name`` is the catalog service's own name \u2014 the key the ``instructionSections`` entries are\nwritten under, never the container name a catalog entry may override it with.\n``exposed_ports`` is the manifest's ``expose`` list resolved against that catalog entry's port\ntypes, in the :class:`ExposedPort` shape surface \u2460 projects, so the pod's own picture of a\nservice port and the env card's cannot differ in type or URL.",
+      "properties": {
+        "exposedPorts": {
+          "items": {
+            "$ref": "#/$defs/ExposedPort"
+          },
+          "title": "Exposedports",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "WorkerService",
       "type": "object"
     },
     "WorkerSshd": {

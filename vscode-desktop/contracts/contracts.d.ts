@@ -509,21 +509,30 @@ export interface WorkerCodeTunnel {
 
 /**
  * Content of the per-env ConfigMap the worker reads at startup.
+ *
+ * The controller writes it only immediately before creating the pod that mounts it, so it is the
+ * COMPOSE-TIME snapshot of what that pod holds: an edit to the repo's `.kubecoder/config.yaml`
+ * reaches it on the next bring-up and never behind a running pod's back.
  */
 export interface WorkerEnvConfig {
   envId: string;
   cwd: string;
+  dnsName: string;
+  memoryLimit: string;
   github: WorkerGithub;
   codeTunnel?: WorkerCodeTunnel | null;
   sshd?: WorkerSshd | null;
   preamble?: WorkerPreamble;
   instructionSections?: InstructionSection[];
+  ports?: Port[];
+  services?: WorkerService[];
   packages?: string[];
   setup?: string[];
   repoDirs?: string[];
   kubeconfigs?: WorkerKubeconfig[];
   imageBuilder?: boolean;
   fleetAdmin?: boolean;
+  samba?: boolean;
   controlPort?: number;
 }
 
@@ -545,6 +554,20 @@ export interface WorkerKubeconfig {
 
 export interface WorkerPreamble {
   instructions?: string;
+}
+
+/**
+ * One service sidecar the env's pod was composed with, and the ports it publishes.
+ *
+ * ``name`` is the catalog service's own name — the key the ``instructionSections`` entries are
+ * written under, never the container name a catalog entry may override it with.
+ * ``exposed_ports`` is the manifest's ``expose`` list resolved against that catalog entry's port
+ * types, in the :class:`ExposedPort` shape surface ① projects, so the pod's own picture of a
+ * service port and the env card's cannot differ in type or URL.
+ */
+export interface WorkerService {
+  name: string;
+  exposedPorts?: ExposedPort[];
 }
 
 /**

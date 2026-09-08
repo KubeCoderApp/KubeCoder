@@ -86,13 +86,13 @@ from kubecoder_contracts import (
     ManifestCapabilities,
     ManifestTool,
     PortType,
-    ServiceSelector,
     ToolchainSelector,
     WorkerCodeTunnel,
     WorkerEnvConfig,
     WorkerGithub,
     WorkerKubeconfig,
     WorkerPreamble,
+    WorkerService,
     WorkerSshd,
     port_type_l4_protocols,
 )
@@ -107,8 +107,10 @@ from .config import (
     ImageBuilderConfig,
     ProfileConfig,
     ToolchainConfig,
+    profile_memory_limit,
 )
 from .constants import DEPLOYMENT_ID_ANNOTATION, env_labels, front_service_labels
+from .env_shape import application_ports, normalized_services, service_exposed_ports
 from .gitclient import repo_slug
 from .k8s import K8sClient
 from .manifest_reader import ManifestInvalid, is_primary_checkout_dir, repo_dir_name
@@ -712,7 +714,7 @@ def validate_catalog_names(
     if manifest.profile and manifest.profile not in config.profiles:
         problems.append(f"profile {manifest.profile!r} is not in the catalog")
 
-    for name, _expose in _normalized_services(manifest):
+    for name, _expose in normalized_services(manifest):
         service = config.services.get(name)
         if service is None:
             problems.append(f"service {name!r} is not in the catalog")
@@ -984,6 +986,7 @@ class PodComposer:
             if self._config.code_tunnel.enabled
             else None
         )
+        dns_name = naming.dns_name(env_id, dns_suffix=self._config.exposure.dns_suffix)
         # The sshd block (slice 170) is composed iff the DEPLOYMENT enables the transport — there is
         # no per-env override and no start/stop. Absence is the wire signal for "capability not
         # composed": the worker then answers 409 capability-unavailable on both sshd routes and
@@ -993,7 +996,7 @@ class PodComposer:
         # ``port`` is the IN-POD listener, not the 22 the Service publishes.
         sshd = (
             WorkerSshd(
-                host=naming.dns_name(env_id, dns_suffix=self._config.exposure.dns_suffix),
+                host=dns_name,
                 port=SSHD_POD_PORT,
                 authorized_keys=list(self._config.sshd.authorized_keys),
             )
@@ -1008,12 +1011,29 @@ class PodComposer:
         return WorkerEnvConfig(
             env_id=env_id,
             cwd=manifest.cwd,
+            dns_name=dns_name,
+            # The profile this very compose sized the dev container with, so the pod's own file
+            # states the limit the pod runs under rather than the one its manifest asks for today.
+            memory_limit=profile_memory_limit(profile),
             repo_dirs=repo_dirs,
             github=WorkerGithub(level=manifest.capabilities.github),
             code_tunnel=tunnel,
             sshd=sshd,
             preamble=WorkerPreamble(instructions=manifest.preamble.instructions),
             instruction_sections=self._instruction_sections(manifest),
+            # The ports and services THIS pod is composed with, out of the same fold and the same
+            # URL derivation the env card is projected from (D134), so the file the pod reads and
+            # the card the fleet reads cannot disagree about a port.
+            ports=application_ports(manifest, env_id, dns_suffix=self._config.exposure.dns_suffix),
+            services=[
+                WorkerService(
+                    name=name,
+                    exposed_ports=service_exposed_ports(
+                        self._config.services[name], expose, dns_name
+                    ),
+                )
+                for name, expose in normalized_services(manifest)
+            ],
             packages=manifest.packages,
             setup=manifest.setup,
             # The very list compose() projected volumes and mounts from, so the worker never
@@ -1031,6 +1051,9 @@ class PodComposer:
             # its adapter registration off is true exactly where the dev container carries the
             # endpoint and the bearer — never off the manifest key alone.
             fleet_admin=self._fleet_admin(manifest) is not None,
+            # The same block presence the sidecar fold below gates on (D139), so the flag is true
+            # exactly where the pod carries the Samba /work sidecar.
+            samba=self._config.samba is not None,
             control_port=CONTROL_PORT,
         )
 
@@ -1050,7 +1073,7 @@ class PodComposer:
         resolved toolchains by ``use``) keeps inline tools and selectors in authored order. Empty
         (``""``) instructions contribute NO entry."""
         sections: list[InstructionSection] = []
-        for name, _expose in _normalized_services(manifest):
+        for name, _expose in normalized_services(manifest):
             instructions = self._config.services[name].instructions
             if instructions:
                 sections.append(InstructionSection(name=name, instructions=instructions))
@@ -1143,7 +1166,7 @@ class PodComposer:
         ports: list[dict[str, Any]] = []
         for p in manifest.ports:
             ports.extend(_service_port_entries(p.name, p.port, p.type))
-        for name, expose in _normalized_services(manifest):
+        for name, expose in normalized_services(manifest):
             service_cfg = self._config.services[name]
             port_types = {sp.port: sp.type for sp in service_cfg.ports}
             for port in expose:
@@ -1274,9 +1297,7 @@ class PodComposer:
         # the create path fails before ensure_env clones. Runs BEFORE _normalized_shared_repos is
         # read in _volumes/_dev_mounts, so neither ever sees an unparseable url.
         validate_shared_repos(manifest, self._config)
-        init_containers = [
-            self._service_sidecar(name) for name, _ in _normalized_services(manifest)
-        ]
+        init_containers = [self._service_sidecar(name) for name, _ in normalized_services(manifest)]
         for entry in manifest.tools:
             if isinstance(entry, ToolchainSelector):
                 init_containers.append(
@@ -1759,7 +1780,7 @@ class PodComposer:
         # ties the two together since the shared ``subfolder`` field went (slice 159): each derives
         # the name itself, and a test on each side pins it. The in-container mount path
         # (``service.data_path``, set in _service_sidecar) is unchanged.
-        for name, _ in _normalized_services(manifest):
+        for name, _ in normalized_services(manifest):
             service = self._config.services[name]
             if service.data_path:
                 volumes.append(
@@ -2333,19 +2354,9 @@ def _reject_colliding_service_ports(ports: list[dict[str, Any]]) -> None:
         seen.add(name)
 
 
-def _normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
-    result: list[tuple[str, list[int]]] = []
-    for entry in manifest.services:
-        if isinstance(entry, ServiceSelector):
-            result.append((entry.use, list(entry.expose)))
-        else:
-            result.append((entry, []))
-    return result
-
-
 def _normalized_tools(manifest: Manifest) -> list[tuple[str, list[int], bool]]:
     """Fold every composed ``tools`` entry to ``(effective_name, expose, is_selector)`` — the
-    toolchain counterpart of :func:`_normalized_services` (slice 054).
+    toolchain counterpart of :func:`normalized_services` (slice 054).
 
     A ``ToolchainSelector``'s effective name is its ``use`` (its expose is the selector's; it IS a
     selector); an inline ``ManifestTool``'s effective name is its ``name`` (no expose; NOT a

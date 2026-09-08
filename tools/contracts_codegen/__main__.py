@@ -49,6 +49,7 @@ from kubecoder_contracts import (
     EnvironmentGone,
     EnvironmentListResponse,
     EnvironmentSessions,
+    ExposedPort,
     GithubLevel,
     HeadlessCreateRequest,
     HeadlessSendRequest,
@@ -57,6 +58,8 @@ from kubecoder_contracts import (
     ListResponse,
     LogEvent,
     NotificationKind,
+    Port,
+    PortType,
     Problem,
     ProblemType,
     ProjectCommandRequest,
@@ -95,6 +98,7 @@ from kubecoder_contracts import (
     WorkerGithub,
     WorkerKubeconfig,
     WorkerPreamble,
+    WorkerService,
     WorkerSshd,
     WorkerStatus,
     tool_definitions,
@@ -268,9 +272,21 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         name="postgres",
         instructions="Postgres listens on :5432; connect with psql.",
     ),
+    "Port": Port(name="web", port=5000, type=PortType.http, url="http://ns-proj-abc123.home:5000"),
+    "ExposedPort": ExposedPort(
+        port=9000, type=PortType.https, url="https://ns-proj-abc123.home:9000"
+    ),
+    "WorkerService": WorkerService(
+        name="minio",
+        exposed_ports=[
+            ExposedPort(port=9000, type=PortType.https, url="https://ns-proj-abc123.home:9000"),
+        ],
+    ),
     "WorkerEnvConfig": WorkerEnvConfig(
         env_id="ns-proj-abc123",
         cwd="proj",
+        dns_name="ns-proj-abc123.home",
+        memory_limit="9Gi",
         github=WorkerGithub(level=GithubLevel.rw),
         code_tunnel=WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
         sshd=WorkerSshd(
@@ -291,8 +307,22 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         kubeconfigs=[
             WorkerKubeconfig(file="config", description="read-only on the dev and prd clusters"),
         ],
+        ports=[
+            Port(name="web", port=5000, type=PortType.http, url="http://ns-proj-abc123.home:5000"),
+        ],
+        services=[
+            WorkerService(
+                name="minio",
+                exposed_ports=[
+                    ExposedPort(
+                        port=9000, type=PortType.https, url="https://ns-proj-abc123.home:9000"
+                    ),
+                ],
+            ),
+        ],
         image_builder=True,
         fleet_admin=True,
+        samba=True,
         control_port=44555,
     ),
     # NON-ZERO everywhere: a non-`running`, non-empty enum slug (`succeeded`/`failed`) on each
@@ -529,9 +559,17 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         name="postgres",
         instructions="Postgres listens on :5432; connect with psql.",
     ),
+    # The L4 slugs, whose URL is legitimately absent (only http/https are URL-addressable): the
+    # minimal pair is where the `tcp/udp` slug — the one PortType value carrying a separator — is
+    # exercised on the Go remarshal.
+    "Port": Port(name="raw", port=6000, type=PortType.tcp),
+    "ExposedPort": ExposedPort(port=5432, type=PortType.tcp_udp),
+    "WorkerService": WorkerService(name="postgres"),
     "WorkerEnvConfig": WorkerEnvConfig(
         env_id="ns-proj-abc123",
         cwd="proj",
+        dns_name="ns-proj-abc123.home",
+        memory_limit="9Gi",
         github=WorkerGithub(level=GithubLevel.rw),
     ),
     "SetupStep": SetupStep(

@@ -2,7 +2,7 @@
 
 Drives the in-memory builders (`build_schema` / `build_fixtures` / `build_tool_defs`) and
 the `tmp_path` writer seam — no real repo path, no subprocess, no network. Reads
-`kubecoder_contracts` live. Verifies the normalized projection (45 defs incl. ProblemType,
+`kubecoder_contracts` live. Verifies the normalized projection (49 defs incl. ProblemType,
 Problem closed, nullables collapsed, enum/alias slugs verbatim), determinism/idempotence,
 the fully-populated fixtures, the union-escape guard, and the MCP tool-defs artifact.
 """
@@ -29,6 +29,7 @@ from tools.contracts_codegen.normalize import collapse_nullables
 
 EXPECTED_DEFS = {
     "AgentNotificationForward",
+    "ExposedPort",
     "GithubLevel",
     "HeadlessCreateRequest",
     "HeadlessSendRequest",
@@ -36,6 +37,8 @@ EXPECTED_DEFS = {
     "InstructionSection",
     "LogEvent",
     "NotificationKind",
+    "Port",
+    "PortType",
     "Problem",
     "ProblemType",
     "ProjectCommandRequest",
@@ -71,6 +74,7 @@ EXPECTED_DEFS = {
     "WorkerGithub",
     "WorkerKubeconfig",
     "WorkerPreamble",
+    "WorkerService",
     "WorkerSshd",
     "WorkerStatus",
 }
@@ -119,7 +123,7 @@ def test_schema_has_45_defs_including_problem_type() -> None:
     # (ProjectListResponse / ProjectCommandRequest / ProjectCommandResult + the nested ProjectView).
     defs = build_schema()["$defs"]
     assert set(defs) == EXPECTED_DEFS
-    assert len(defs) == 45
+    assert len(defs) == 49
 
 
 def test_problem_type_present_with_all_slugs() -> None:
@@ -411,7 +415,7 @@ def _fixture_coverage_gaps(
 
 def test_fixture_coverage_is_a_bijection() -> None:
     # TS-02-01: every object-typed schema def has a full wire fixture AND every fixture maps to
-    # an object def (34<->34), so a worker-subset model can never ship with zero wire-fidelity
+    # an object def (37<->37), so a worker-subset model can never ship with zero wire-fidelity
     # coverage (the CN-03 blind spot the round-trip's both-directions guard never closed).
     object_defs = _object_defs(build_schema()["$defs"])
     defs_without_fixture, fixtures_without_def = _fixture_coverage_gaps(
@@ -420,7 +424,7 @@ def test_fixture_coverage_is_a_bijection() -> None:
     assert defs_without_fixture == set()
     assert fixtures_without_def == set()
     assert object_defs == set(FIXTURE_MODELS)
-    assert len(object_defs) == 34
+    assert len(object_defs) == 37
 
 
 def test_fixture_coverage_gap_flags_def_without_fixture() -> None:
@@ -567,9 +571,9 @@ def _assert_no_present_null_or_empty_list(node: Any, ctx: str) -> None:
 
 
 def test_minimal_fixture_models_mirror_full_fixture_models() -> None:
-    # TS-05-01: one minimal instance per full-fixture key (34<->34) — uniform coverage.
+    # TS-05-01: one minimal instance per full-fixture key (37<->37) — uniform coverage.
     assert set(MINIMAL_FIXTURE_MODELS) == set(FIXTURE_MODELS)
-    assert len(MINIMAL_FIXTURE_MODELS) == 34
+    assert len(MINIMAL_FIXTURE_MODELS) == 37
 
 
 def test_minimal_fixtures_written_one_per_model(tmp_path: Path) -> None:

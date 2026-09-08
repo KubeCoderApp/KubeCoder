@@ -34,7 +34,7 @@ from kubecoder_controller.metadata import (
     MetadataStore,
     ReadyWatermark,
 )
-from kubecoder_controller.store import EnvironmentStore, _port_url
+from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
     IMAGE_BUILDER_CONFIG_BLOCK,
@@ -1118,19 +1118,12 @@ def test_offloaded_url_matches_front_service_server_name(
     assert web.url == f"https://{naming.offload_host(env_id, 'web', dns_suffix='home')}"
 
 
-def test_port_url_dns_none_returns_none_offloaded_and_not() -> None:
-    # TS-09-04: the genuine no-DNS path yields None for BOTH offloaded and non-offloaded (the
-    # identical dns-presence guard, C2). Only reachable via the direct unit call.
-    assert _port_url(None, 5000, PortType.http) is None
-    assert _port_url(None, 5000, PortType.http, offload_host="web.e.home") is None
-
-
 def test_catalog_exposed_port_url_unchanged_by_offload_param(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-09-05 (Minor-4 non-interference): a service-catalog exposed http port's URL is unchanged
-    # by this slice — _build_services calls _port_url WITHOUT the offload param (catalog ports are
-    # never offloadable), so its URL stays http://<dns>:<port>.
+    # by this slice — service_exposed_ports derives a catalog port's URL with NO offload host
+    # (catalog ports are never offloadable), so its URL stays http://<dns>:<port>.
     env_id = "e-catalog"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     store, _cache, _wsc = _store(config, settings, metadata_store)
