@@ -66,16 +66,18 @@ from kubecoder_contracts import SessionMode, SessionState, StatusSnapshot
 
 from ..context import AdapterContext
 from ..controller_client import ControllerClient
+from ..waits import WAIT_MS_DEFAULT, WAIT_MS_MAX, clamp_wait_ms
 from .environment import Env
 from .errors import call_controller
 
-# The default long-poll budget for `get_session_response` (ms). Deliberately **large** — minutes —
-# so one call holds the ① response stream open for the whole turn and a headless client burns as few
-# round-trips / tokens as possible (`slice.md:158-165`). Safe because the worker's 20s heartbeats
-# keep the stream alive under the adapter's 60s streaming read timeout with no total ceiling, so the
-# `waitMs` is uncapped (unlike the 10s-capped `get_session` wake-on-idle). A caller that wants to
-# stay responsive passes a small `wait_ms` explicitly.
-RESPONSE_WAIT_MS = 600_000  # 10 minutes
+# `get_session_response` takes its long-poll budget from the adapter's shared wait budget
+# (`waits.py`): a **large** default, so one call holds the ① response stream open for the whole turn
+# and a headless client burns as few round-trips / tokens as possible, and the same 60-minute cap
+# every held call on this surface takes. The worker's 20s heartbeats keep the stream alive under the
+# adapter's 60s streaming read timeout with no total ceiling, so the transport bounds nothing here —
+# the cap is the surface's one budget, not a limit of this stream (unlike the 10s-capped
+# `get_session` wake-on-idle, which the worker caps). A caller that wants to stay responsive passes
+# a small `wait_ms` explicitly.
 
 
 # --- reusable arg annotations ----------------------------------------------------------
@@ -424,11 +426,14 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         wait_ms: Annotated[
             int,
             Field(
-                description="Long-poll budget in ms: hold the response stream open until the "
-                "current turn completes, or until this elapses (→ `state: running`, re-poll). "
-                "Defaults to a large value so one call usually returns the whole turn."
+                ge=0,
+                description=f"Long-poll budget in ms: hold the response stream open until the "
+                f"current turn completes, or until this elapses (→ `state: running`, re-poll). "
+                f"Defaults to {WAIT_MS_DEFAULT} (15 min), so one call usually returns the whole "
+                f"turn, and is capped at {WAIT_MS_MAX} (60 min) — a larger ask is clamped down to "
+                f"the cap, never refused.",
             ),
-        ] = RESPONSE_WAIT_MS,
+        ] = WAIT_MS_DEFAULT,
         expect_conversation_id: ExpectConversationId = None,
     ) -> SessionResponse:
         """Fetch the response for the current message — the **sole** delivery path (polling only).
@@ -438,7 +443,7 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         session."""
         await _require_headless(controller, env, session_id, expect_conversation_id)
         result = await call_controller(
-            stream_controller.stream_session_response(env, session_id, wait_ms, None)
+            stream_controller.stream_session_response(env, session_id, clamp_wait_ms(wait_ms), None)
         )
         if result is None:
             return SessionResponse(turn=None, state="running", text=None)

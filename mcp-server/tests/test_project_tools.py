@@ -193,6 +193,7 @@ def test_build_context_gives_run_verbs_a_long_read_client() -> None:
             context.controller._client,
             context.project_controller._client,
             context.sessions_stream_controller._client,
+            context.env_wait_controller._client,
         }
     finally:
         asyncio.run(context.aclose())

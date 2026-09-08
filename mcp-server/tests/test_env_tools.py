@@ -13,11 +13,16 @@ from typing import Any
 
 import httpx
 
+from kubecoder_contracts import EnvWait
+from kubecoder_mcp.context import build_context
+from kubecoder_mcp.waits import WAIT_MS_DEFAULT, WAIT_MS_MAX
+
 from .conftest import (
     call_tool,
     env_json,
     list_tool_names,
     make_context,
+    make_settings,
     mcp_session,
     tool_error_text,
 )
@@ -72,6 +77,7 @@ def _recorder(response: httpx.Response, seen: dict) -> object:
         seen["url"] = str(request.url)
         seen["path"] = request.url.path
         seen["auth"] = request.headers.get("authorization")
+        seen["params"] = dict(request.url.params)
         seen["body"] = request.content
         return response
 
@@ -207,9 +213,10 @@ def test_rename_sends_name_body() -> None:
     assert result.structuredContent["name"] == "My Env"
 
 
-def test_restart_is_a_single_arg_bodyless_tool_returning_the_environment() -> None:
-    # Slice 152: the tool has `env` and nothing else — there is no mode left to choose — and it
-    # posts the bodyless route, returning the Environment like every other lifecycle tool.
+def test_restart_is_a_bodyless_tool_returning_the_environment() -> None:
+    # Slice 152: there is no mode left to choose, and the tool posts the bodyless route, returning
+    # the Environment like every other lifecycle tool. Its only other arguments are the wait pair
+    # (slice 216), which rides the query string.
     seen: dict = {}
     context = make_context(_recorder(httpx.Response(202, json=env_json("e-1", "running")), seen))
 
@@ -219,7 +226,11 @@ def test_restart_is_a_single_arg_bodyless_tool_returning_the_environment() -> No
     assert seen["path"] == "/environments/e-1/restart"
     assert not seen["body"]
     assert result.structuredContent["envId"] == "e-1"
-    assert set(_tool_input_schema(context, "restart_environment")["properties"]) == {"env"}
+    assert set(_tool_input_schema(context, "restart_environment")["properties"]) == {
+        "env",
+        "wait",
+        "wait_ms",
+    }
 
 
 def test_cleanup_repo_is_a_single_arg_bulk_tool() -> None:
@@ -291,3 +302,143 @@ def test_env_is_required() -> None:  # CT-20 — no implicit "current env"
     context = make_context(lambda request: httpx.Response(200, json=env_json()))
     result = call_tool(context, "get_environment", {})
     assert result.isError is True
+
+
+# --- the wait argument (slice 216) ------------------------------------------------------
+
+# The five tools ①'s `wait` lands on: the four that schedule a bring-up, plus the single-env get.
+WAIT_TOOLS = [
+    ("get_environment", {"env": "e-1"}, "GET", "/environments/e-1"),
+    ("create_environment", {"repo": "pvginkel/DesignAssistant"}, "POST", "/environments"),
+    ("start_environment", {"env": "e-1"}, "POST", "/environments/e-1/start"),
+    ("reset_environment", {"env": "e-1"}, "POST", "/environments/e-1/reset"),
+    ("restart_environment", {"env": "e-1"}, "POST", "/environments/e-1/restart"),
+]
+
+
+def test_wait_forwards_the_level_and_budget_on_the_long_client() -> None:
+    # The adapter stays wiring (D151): the predicate lives in the controller and the tool forwards
+    # `wait`/`waitMs` as the query pair ① answers. Which client it rides is a CORRECTNESS property
+    # — on the default 15s one a healthy wait dies mid-flight as a spurious `503
+    # controller-unreachable`, so a waiting call must be seen by the long-read transport and by no
+    # other.
+    for tool, args, method, path in WAIT_TOOLS:
+        default_seen: dict = {}
+        wait_seen: dict = {}
+        context = make_context(
+            _recorder(httpx.Response(200, json=env_json()), default_seen),
+            env_wait_handler=_recorder(httpx.Response(200, json=env_json()), wait_seen),
+        )
+
+        result = call_tool(context, tool, {**args, "wait": "settled"})
+
+        assert result.isError is False, tool
+        assert wait_seen["method"] == method, tool
+        assert wait_seen["path"] == path, tool
+        assert wait_seen["params"] == {"wait": "settled", "waitMs": str(WAIT_MS_DEFAULT)}, tool
+        assert default_seen == {}, tool  # a waiting call NEVER rides the default 15s client
+
+
+def test_without_a_wait_the_call_is_what_it_always_was() -> None:
+    # The wait is opt-in: absent it, every one of the five sends no `wait`/`waitMs` at all and stays
+    # on the 15s buffered client, so an operator's by-hand start still fails fast instead of sitting
+    # there.
+    for tool, args, method, path in WAIT_TOOLS:
+        default_seen: dict = {}
+        wait_seen: dict = {}
+        context = make_context(
+            _recorder(httpx.Response(200, json=env_json()), default_seen),
+            env_wait_handler=_recorder(httpx.Response(200, json=env_json()), wait_seen),
+        )
+
+        result = call_tool(context, tool, args)
+
+        assert result.isError is False, tool
+        assert default_seen["method"] == method, tool
+        assert default_seen["path"] == path, tool
+        assert default_seen["params"] == {}, tool
+        assert wait_seen == {}, tool
+
+
+def test_over_long_wait_ms_is_clamped_to_the_cap_not_refused() -> None:
+    # The ruling's point: a wrong number costs the caller a snapshot, not an error. The clamp is
+    # ①'s own ceiling, so the adapter never sends a `waitMs` the controller would have to cut down.
+    wait_seen: dict = {}
+    context = make_context(
+        _recorder(httpx.Response(200, json=env_json()), {}),
+        env_wait_handler=_recorder(httpx.Response(200, json=env_json()), wait_seen),
+    )
+
+    result = call_tool(
+        context, "start_environment", {"env": "e-1", "wait": "ready", "wait_ms": 7_200_000}
+    )
+
+    assert result.isError is False
+    assert wait_seen["params"]["waitMs"] == str(WAIT_MS_MAX)
+
+
+def test_expired_wait_is_an_answer_not_an_error() -> None:
+    # An expired budget comes back as the route's own success carrying the current state with the
+    # level unmet. The adapter hands that to the caller as a normal result — the caller re-polls,
+    # so treating it as a failure here would cost a driver the whole point of the wait.
+    context = make_context(lambda request: httpx.Response(202, json=env_json(status="starting")))
+
+    result = call_tool(context, "start_environment", {"env": "e-1", "wait": "settled"})
+
+    assert result.isError is False
+    assert result.structuredContent["status"] == "starting"
+
+
+def test_wait_argument_is_the_contracts_enum() -> None:
+    # CT-21: the levels are `kubecoder_contracts.EnvWait`, not a set restated in the adapter, so the
+    # schema an agent reads cannot drift from the one ① answers.
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
+
+    schema = _tool_input_schema(context, "get_environment")
+
+    assert schema["$defs"]["EnvWait"]["enum"] == [level.value for level in EnvWait]
+    assert schema["properties"]["wait"]["default"] == "none"
+    assert schema["required"] == ["env"]  # the wait pair is optional on every tool that takes it
+
+
+def test_only_the_five_wait_bearing_tools_take_a_wait() -> None:
+    # `stop`/`kill` take no wait (there is no "stopped" predicate) and the read-only / naming tools
+    # schedule nothing to wait for. An advertised argument the surface does not answer would send a
+    # driver waiting on a call that returns at once.
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
+    waiting = {tool for tool, _args, _method, _path in WAIT_TOOLS}
+
+    for tool in EXPECTED_ENV_TOOLS:
+        properties = set(_tool_input_schema(context, tool)["properties"])
+        assert ("wait" in properties) is (tool in waiting), tool
+        assert ("wait_ms" in properties) is (tool in waiting), tool
+
+
+def test_wait_description_carries_the_levels_and_the_expiry() -> None:
+    # The argument description IS the MCP-visible schema — it is the only place a driver learns what
+    # each level means and that an expired wait is a re-poll rather than a failure.
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
+
+    description = _tool_input_schema(context, "get_environment")["$defs"]["EnvWait"]["description"]
+    wait_description = _tool_input_schema(context, "get_environment")["properties"]["wait"][
+        "description"
+    ]
+    budget = _tool_input_schema(context, "get_environment")["properties"]["wait_ms"]["description"]
+
+    assert "running" in description  # the contracts enum's own gloss of the two levels
+    assert "setup" in description
+    for phrase in ("BLOCKS", "not a failure", "answers at once"):
+        assert phrase in wait_description
+    assert str(WAIT_MS_MAX) in budget
+
+
+def test_build_context_gives_the_wait_a_long_read_client() -> None:
+    """A held env call rides a dedicated controller client whose read timeout clears both ①'s own
+    60-minute wait cap and the controller ingress's 3900s hop above it, so the innermost bound is
+    ①'s and a long wait is answered rather than cut short here as a spurious 503."""
+    context = build_context(make_settings())
+    try:
+        assert context.env_wait_controller._client.timeout.read > 3900
+        assert context.env_wait_controller._client is not context.controller._client
+    finally:
+        asyncio.run(context.aclose())

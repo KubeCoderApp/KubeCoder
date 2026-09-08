@@ -28,7 +28,7 @@ import httpx
 
 from kubecoder_mcp.context import build_context
 from kubecoder_mcp.controller_client import RESPONSE_STREAM_TIMEOUT
-from kubecoder_mcp.tools.session import RESPONSE_WAIT_MS
+from kubecoder_mcp.waits import WAIT_MS_DEFAULT, WAIT_MS_MAX
 
 from .conftest import (
     call_tool,
@@ -989,7 +989,7 @@ def test_interrupt_session_calls_interrupt() -> None:
 # --- get_session_response: the streaming long-poll consumer ----------------------------
 
 
-def test_get_session_response_maps_result_done_and_forwards_large_wait_ms() -> None:
+def test_get_session_response_maps_result_done_and_forwards_the_shared_budget() -> None:
     stream_seen: list = []
     body = sse(
         ("log", {"line": "thinking", "offset": 10}),
@@ -1002,7 +1002,8 @@ def test_get_session_response_maps_result_done_and_forwards_large_wait_ms() -> N
 
     assert result.structuredContent == {"turn": 3, "state": "done", "text": "here you go"}
     resp_req = [r for r in stream_seen if r["path"] == RESPONSE_PATH][-1]
-    assert resp_req["params"]["waitMs"] == str(RESPONSE_WAIT_MS)  # the large default, forwarded
+    # The adapter's one wait budget (slice 216), shared with the env tools' `wait`: 15 minutes.
+    assert resp_req["params"]["waitMs"] == str(WAIT_MS_DEFAULT)
 
 
 def test_get_session_response_maps_error_and_interrupted() -> None:
@@ -1038,6 +1039,25 @@ def test_get_session_response_custom_wait_ms_forwarded() -> None:
 
     resp_req = [r for r in stream_seen if r["path"] == RESPONSE_PATH][-1]
     assert resp_req["params"]["waitMs"] == "2000"
+
+
+def test_get_session_response_over_long_wait_ms_is_clamped_not_refused() -> None:
+    # One budget across the adapter's waiting tools: an over-long ask is clamped to the same
+    # 60-minute cap the env waits take, never refused, so a wrong number costs the caller a re-poll
+    # rather than an error.
+    stream_seen: list = []
+    body = sse(("result", {"turn": 1, "result": "quick"}))
+    context = _response_context(body, stream_seen)
+
+    result = call_tool(
+        context,
+        "get_session_response",
+        {"env": ENV, "session_id": NAME, "wait_ms": 7_200_000},
+    )
+
+    assert result.isError is False
+    resp_req = [r for r in stream_seen if r["path"] == RESPONSE_PATH][-1]
+    assert resp_req["params"]["waitMs"] == str(WAIT_MS_MAX)
 
 
 def test_response_rides_dedicated_streaming_client() -> None:

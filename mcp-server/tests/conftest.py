@@ -64,13 +64,16 @@ def make_context(
     settings: Settings | None = None,
     project_handler: Handler | None = None,
     stream_handler: Handler | None = None,
+    env_wait_handler: Handler | None = None,
 ) -> AdapterContext:
-    """A context whose three controller clients ride ``httpx.MockTransport``. ``handler`` backs the
-    default client (env tools, the fast ``list_projects`` GET, the session lifecycle + drive ops);
-    ``project_handler`` (defaults to ``handler``) backs the dedicated long-read
+    """A context whose four controller clients ride ``httpx.MockTransport``. ``handler`` backs the
+    default client (env tools without a wait, the fast ``list_projects`` GET, the session lifecycle
+    + drive ops); ``project_handler`` (defaults to ``handler``) backs the dedicated long-read
     ``project_controller`` the run-verbs ride; ``stream_handler`` (defaults to ``handler``) backs
     the dedicated streaming ``sessions_stream_controller`` the ``get_session_response`` long-poll
-    rides — pass a distinct one to prove which client a tool used."""
+    rides; ``env_wait_handler`` (defaults to ``handler``) backs the dedicated long-read
+    ``env_wait_controller`` an env call carrying ``wait=ready|settled`` rides — pass a distinct one
+    to prove which client a tool used."""
     settings = settings or make_settings()
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     controller = ControllerClient(http, settings.controller_url, settings.client_token)
@@ -82,12 +85,17 @@ def make_context(
     sessions_stream_controller = ControllerClient(
         stream_http, settings.controller_url, settings.client_token
     )
+    env_wait_http = httpx.AsyncClient(transport=httpx.MockTransport(env_wait_handler or handler))
+    env_wait_controller = ControllerClient(
+        env_wait_http, settings.controller_url, settings.client_token
+    )
     return AdapterContext(
         settings=settings,
         controller=controller,
         project_controller=project_controller,
         sessions_stream_controller=sessions_stream_controller,
-        http_clients=[http, project_http, stream_http],
+        env_wait_controller=env_wait_controller,
+        http_clients=[http, project_http, stream_http, env_wait_http],
     )
 
 

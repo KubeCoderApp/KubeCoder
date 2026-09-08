@@ -24,6 +24,7 @@ from kubecoder_contracts import (
     Environment,
     EnvironmentListResponse,
     EnvStatus,
+    EnvWait,
     HeadlessCreateRequest,
     HeadlessSendRequest,
     Problem,
@@ -38,6 +39,8 @@ from kubecoder_contracts import (
     SessionStartRequest,
     StatusSnapshot,
 )
+
+from .waits import WAIT_MS_DEFAULT
 
 # The default buffered client's timeout. Mirrors the bot's CONTROLLER_TIMEOUT_SECONDS: fine for the
 # fast env endpoints (and the fast list_projects GET). (Task 06's response long-poll adds its own
@@ -62,6 +65,16 @@ PROJECT_COMMAND_TIMEOUT = httpx.Timeout(connect=5.0, read=630.0, write=5.0, pool
 # `context.sessions_stream_controller`; NEVER share the 15s buffered client, which would kill the
 # stream (CT-30 mirror).
 RESPONSE_STREAM_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)
+
+# The dedicated long-read timeout an environment call carrying `wait=ready|settled` rides (slice
+# 216). That call is BUFFERED — the controller holds it, nothing on the wire, until the env reaches
+# the level or the budget expires — so, unlike the response stream, the ceiling must clear the whole
+# wait. Every hop is looser than the one it wraps, so ① is what answers a long wait: ① caps at 3600s
+# (`MAX_WAIT_MS`), the controller pod's ingress sidecar at 3900s, this client at 3960s. Ridden ONLY
+# by a call that actually waits — on `wait=none` the env tools stay on the 15s client, where an
+# unreachable controller is reported in seconds instead of an hour. Wired onto
+# `context.env_wait_controller`.
+ENV_WAIT_TIMEOUT = httpx.Timeout(connect=5.0, read=3960.0, write=5.0, pool=5.0)
 
 
 class ControllerError(Exception):
@@ -133,6 +146,13 @@ class ControllerClient:
 
     # --- environments ------------------------------------------------------------------
 
+    @staticmethod
+    def _wait_params(wait: EnvWait, wait_ms: int) -> dict[str, object]:
+        """The `wait`/`waitMs` query pair ① holds the call on (controller-api.md), or **nothing**
+        for `wait=none` — the route's own default, so a call that does not wait goes on the wire
+        exactly as it did before the wait existed. ``wait_ms`` arrives clamped by the tool layer."""
+        return {} if wait is EnvWait.none else {"wait": wait.value, "waitMs": wait_ms}
+
     async def list_environments(
         self, status: EnvStatus | None = None, repo: str | None = None
     ) -> EnvironmentListResponse:
@@ -147,13 +167,22 @@ class ControllerClient:
         resp = await self._request("GET", "/environments", params=params or None)
         return EnvironmentListResponse.model_validate(resp.json())
 
-    async def get_environment(self, env_id: str) -> Environment:
-        resp = await self._request("GET", f"/environments/{env_id}")
+    async def get_environment(
+        self, env_id: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
+    ) -> Environment:
+        """The env's current state, optionally held until it reaches `wait`. A held call MUST ride
+        the dedicated long-read client (``ENV_WAIT_TIMEOUT``) — on the default 15s one a healthy
+        wait dies mid-flight as a spurious ``503 controller-unreachable``."""
+        params = self._wait_params(wait, wait_ms)
+        resp = await self._request("GET", f"/environments/{env_id}", params=params or None)
         return Environment.model_validate(resp.json())
 
-    async def create_environment(self, repo: str) -> Environment:
+    async def create_environment(
+        self, repo: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
+    ) -> Environment:
         body = CreateEnvironmentRequest(repo=repo).model_dump(by_alias=True)
-        resp = await self._request("POST", "/environments", json=body)
+        params = self._wait_params(wait, wait_ms)
+        resp = await self._request("POST", "/environments", params=params or None, json=body)
         return Environment.model_validate(resp.json())
 
     async def stop_environment(self, env_id: str) -> Environment:
@@ -164,12 +193,18 @@ class ControllerClient:
         resp = await self._request("POST", f"/environments/{env_id}/kill")
         return Environment.model_validate(resp.json())
 
-    async def start_environment(self, env_id: str) -> Environment:
-        resp = await self._request("POST", f"/environments/{env_id}/start")
+    async def start_environment(
+        self, env_id: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
+    ) -> Environment:
+        params = self._wait_params(wait, wait_ms)
+        resp = await self._request("POST", f"/environments/{env_id}/start", params=params or None)
         return Environment.model_validate(resp.json())
 
-    async def reset_environment(self, env_id: str) -> Environment:
-        resp = await self._request("POST", f"/environments/{env_id}/reset")
+    async def reset_environment(
+        self, env_id: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
+    ) -> Environment:
+        params = self._wait_params(wait, wait_ms)
+        resp = await self._request("POST", f"/environments/{env_id}/reset", params=params or None)
         return Environment.model_validate(resp.json())
 
     async def rename_environment(self, env_id: str, name: str) -> Environment:
@@ -191,11 +226,17 @@ class ControllerClient:
             raise
         return Environment.model_validate(resp.json())
 
-    async def restart_environment(self, env_id: str) -> Environment:
+    async def restart_environment(
+        self, env_id: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
+    ) -> Environment:
         """Apply the env's on-disk config by recreating its pod — a bodyless POST answering the
-        pre-bring-up snapshot. A refusal (422 invalid config, 503 catalog, 409 not-running /
-        admission) raises a ``ControllerError``, which the tool layer renders title + detail."""
-        resp = await self._request("POST", f"/environments/{env_id}/restart")
+        pre-bring-up snapshot, or, under a ``wait``, the pod this restart brought up: ① anchors the
+        predicate to the bring-up the call scheduled, so the pre-restart snapshot (still `running`
+        while the old pod terminates) can never satisfy it. A refusal (422 invalid config, 503
+        catalog, 409 not-running / admission) raises a ``ControllerError``, which the tool layer
+        renders title + detail."""
+        params = self._wait_params(wait, wait_ms)
+        resp = await self._request("POST", f"/environments/{env_id}/restart", params=params or None)
         return Environment.model_validate(resp.json())
 
     async def cleanup_repo(self, env_id: str) -> Environment:

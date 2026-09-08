@@ -399,7 +399,7 @@ def test_the_jwks_client_is_closed_with_the_context(monkeypatch) -> None:
 
     build_app(context)
 
-    assert len(context.http_clients) == 4  # the three controller clients + the key-set client
+    assert len(context.http_clients) == 5  # the four controller clients + the key-set client
     asyncio.run(context.aclose())
     assert all(client.is_closed for client in context.http_clients)
 

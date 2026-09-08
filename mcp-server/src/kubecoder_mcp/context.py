@@ -12,7 +12,10 @@ long-read ``httpx`` client (``PROJECT_COMMAND_TIMEOUT``) — the buffered ``buil
 ``controller``. The headless ``get_session_response`` long-poll (Task 06) rides a **third**
 controller client (``sessions_stream_controller``) over a dedicated *streaming* client
 (``RESPONSE_STREAM_TIMEOUT`` — read > the 20s worker heartbeat) — the buffered clients would kill a
-quiet-but-alive turn between heartbeats. The :meth:`aclose` teardown covers every registered client.
+quiet-but-alive turn between heartbeats. An environment call carrying ``wait=ready|settled`` (slice
+216) rides a **fourth** (``env_wait_controller``, ``ENV_WAIT_TIMEOUT``), because that call is
+buffered for the whole wait; the same tool with ``wait=none`` stays on the default ``controller``.
+The :meth:`aclose` teardown covers every registered client.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import httpx
 from .config import Settings
 from .controller_client import (
     CONTROLLER_TIMEOUT_SECONDS,
+    ENV_WAIT_TIMEOUT,
     PROJECT_COMMAND_TIMEOUT,
     RESPONSE_STREAM_TIMEOUT,
     ControllerClient,
@@ -37,6 +41,8 @@ class AdapterContext:
     project_controller: ControllerClient  # dedicated long-read client — the project run-verbs
     # dedicated streaming client — the headless get_session_response long-poll (read > heartbeat)
     sessions_stream_controller: ControllerClient
+    # dedicated long-read client — an env call carrying `wait=ready|settled`, held for the wait
+    env_wait_controller: ControllerClient
     http_clients: list[httpx.AsyncClient] = field(default_factory=list)
 
     async def aclose(self) -> None:
@@ -55,10 +61,15 @@ def build_context(settings: Settings) -> AdapterContext:
     sessions_stream_controller = ControllerClient(
         stream_http, settings.controller_url, settings.client_token
     )
+    env_wait_http = httpx.AsyncClient(timeout=ENV_WAIT_TIMEOUT)
+    env_wait_controller = ControllerClient(
+        env_wait_http, settings.controller_url, settings.client_token
+    )
     return AdapterContext(
         settings=settings,
         controller=controller,
         project_controller=project_controller,
         sessions_stream_controller=sessions_stream_controller,
-        http_clients=[controller_http, project_http, stream_http],
+        env_wait_controller=env_wait_controller,
+        http_clients=[controller_http, project_http, stream_http, env_wait_http],
     )
