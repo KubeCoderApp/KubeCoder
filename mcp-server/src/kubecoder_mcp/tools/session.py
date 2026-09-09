@@ -377,9 +377,9 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         root; passing both is an error. Give `resume` — a `conversation_id` from `get_session` or
         `list_sessions` — to carry that conversation on instead of starting a fresh one; that is how
         work survives a pod restart, which drops the session but not the transcript. Give `agent`,
-        `model` and `reasoning_effort` to choose what the session drives with, and `env_vars` to
-        hand its `claude` process environment variables; each of the four falls back to the
-        environment's configured default when absent. Returns the session handle."""
+        `model` and `reasoning_effort` to choose what the session drives with — each falls back to
+        the environment's configured default when absent — and `env_vars` to hand its `claude`
+        process environment variables, which default to none. Returns the session handle."""
         resolved = await _resolve_cwd(controller, env, project, cwd)
         snapshot = await call_controller(
             controller.create_headless_session(

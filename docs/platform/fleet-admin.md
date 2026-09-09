@@ -113,7 +113,10 @@ controller, so the adapter stays wiring (D151), and the four operations answer f
 they scheduled rather than from the snapshot they started at. A wait ends three ways, and only the
 first says the environment is there: the predicate holds; the env reads `error` or `stopped`, both
 answered **at once** because neither is coming without a new op; or the budget expires and the env
-comes back as it stands. The last two are answers to read the `status` of, not failure paths.
+comes back as it stands. The last two are answers, not failure paths, and the reply does not mark
+which came back: `ready` is `status` reading `running`; `settled` is that plus a `setup` block with
+`setupRunning` false, since `status` reads `running` under a setup still going and `setupRunning`
+reads false before the environment has reported any.
 `get_session_response`'s turn long-poll shares that same budget.
 
 None of it reaches a caller by itself. Claude Code aborts a tool call's POST after

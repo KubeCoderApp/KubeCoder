@@ -62,8 +62,7 @@ IncludeSetupOutput = Annotated[
         "the reply. Off by default, and off it every tail comes back EMPTY rather than absent — a "
         "blank tail here means suppressed, not a step that printed nothing. Each step keeps its "
         "name and status either way, so a failed step is visible without its output; ask for the "
-        "output when you need to read one. This is the only tool that carries the tails at all — "
-        "`list_environments` never does."
+        "output when you need to read one. `list_environments` never carries a tail."
     ),
 ]
 
