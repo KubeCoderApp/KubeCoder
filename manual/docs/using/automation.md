@@ -149,8 +149,12 @@ A waiting call **blocks**, for as long as its budget, and ends one of three ways
   without another operation, so there is nothing to wait for;
 - the budget runs out, and you get the environment as it stands.
 
-Only the first means the environment is there, so branch on the `status` in the reply rather than on
-the call having returned. A spent budget is a normal answer and not an error: call again.
+Only the first means the environment is there, and nothing in the reply marks which of the three you
+got — so read the environment it carries rather than the call having returned. `ready` is the
+`status` field reading `running`. `settled` is that plus a `setup` block in the reply and
+`setupRunning` reading `false`: `status` reads `running` whether setup finished or the budget ran out
+under it, and `setupRunning` reads `false` before the environment has reported any setup at all, so
+the check is both. A spent budget is a normal answer and not an error: call again.
 
 `wait_ms` is that budget, in milliseconds. It defaults to **15 minutes** and is capped at **60**; ask
 for more and it is cut to the cap rather than refused, so a wrong number costs you an early answer
