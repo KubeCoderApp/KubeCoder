@@ -55,6 +55,7 @@ from .live import DISRUPTION_TARGET_CONDITION, LiveCache, WorkerStatusCache
 from .metadata import EnvOp, MetadataStore, new_metadata
 from .podcomposer import SecretCatalog
 from .repos import RepoService
+from .shutdown import ShutdownMark
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .watch import WatchLoop
@@ -1099,6 +1100,7 @@ def make_context(
     stuck_env_kwargs: dict[str, Any] = {}
     if stuck_env_clock is not None:
         stuck_env_kwargs["clock"] = stuck_env_clock
+    shutdown = ShutdownMark()
     stuck_env = StuckEnvService(
         metadata_store,
         cache,
@@ -1107,6 +1109,7 @@ def make_context(
         env_service=env_service,
         pod_alive=pod_alive,
         ready_watermark=ready_watermark,
+        shutdown=shutdown,
         **stuck_env_kwargs,
     )
     stuck_env_loop = StuckEnvLoop(stuck_env)
@@ -1149,6 +1152,7 @@ def make_context(
         pod_alive=pod_alive,
         ready_watermark=ready_watermark,
         departure=departure,
+        shutdown=shutdown,
         stuck_env=stuck_env,
         stuck_env_loop=stuck_env_loop,
         upgrade_roll=upgrade_roll,

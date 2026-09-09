@@ -14,29 +14,42 @@ env derives ``error`` and is retained for the operator to Retry — which re-run
 periodic daemon that runs the pass (plus a one-shot startup kick wired in the app lifespan),
 mirroring the slice-007 watch watchdog's daemon-thread + injected-clock + ``_stop`` Event shape.
 
-**It is also the backstop for an uncommanded departure the live detector could not see**
-(``departure.py``, D154) — one shape, structural rather than unlucky: a pod that vanished **while
-the controller was down** (after a restart the relist simply never sees it, so no ``DELETED`` is
-ever delivered). It lands here as *"no pod, past the grace window"* — the same shape as an
-interrupted bring-up. A **port-less env** (no Service) is *not* a second such shape: the reconnect
-replay drives the caches **∪** the durably-known records (``watch.py:_replay_env_ids``, slice 063),
-so an env absent from ``LiveCache.env_ids()`` once its pod is gone is revisited there too.
+**It is also the backstop for a departure that left no error on the record** (``departure.py``,
+D154) — two shapes, both structural rather than unlucky: a pod that vanished **while the controller
+was down** (after a restart the relist simply never sees it, so no ``DELETED`` is ever delivered),
+and a pod the Eviction API took, which the live detector classifies as **planned** and deliberately
+records nothing for (slice 217). Either lands here as *"no pod, past the grace window"* — the same
+shape as an interrupted bring-up. A **port-less env** (no Service) is *not* a third such shape: the
+reconnect replay drives the caches **∪** the durably-known records
+(``watch.py:_replay_env_ids``, slice 063), so an env absent from ``LiveCache.env_ids()`` once its
+pod is gone is revisited there too.
 
 So the pass reads the **pod-alive marker** (``metadata.py``, ``stuck-env.md``) to know **which
 incident it is looking at**, and does what is true of it.
 
-Marker **present** ⇒ the controller observed this env's pod alive under this very op and it is gone
-now, and the live detector never saw it go. A scheduled node drain is exactly that shape — it takes
-the controller down along with the env pods — so the pass **starts the environment again** instead
-of recording anything (slice 163, #633): those envs were running, and they come back with no
-operator action. **Exactly one attempt**, and nothing holds a count: ``start()`` records a new op
-and ``set_op`` is the marker's one clearer, so the attempt erases the evidence that selected the
-env, and a bring-up that then fails reaches the next pass marker-**absent**.
+Marker **present** ⇒ the controller observed this env's pod alive under this very op, it is gone
+now, and nothing recorded an error for it. A scheduled node drain is exactly that shape — it either
+takes the controller down along with the env pods, or is read as planned and recorded nowhere — so
+the pass **starts the environment again** instead of recording anything (slice 163, #633): those
+envs were running, and they come back with no operator action. **Exactly one attempt**, and nothing
+holds a count: ``start()`` records a new op and ``set_op`` is the marker's one clearer, so the
+attempt erases the evidence that selected the env, and a bring-up that then fails reaches the next
+pass marker-**absent**.
 
 Marker **absent** ⇒ nothing ever observed a pod under this op, and the pass **cannot tell** an
 interrupted bring-up from a pod that departed before this controller ever saw it — nor either of
 those from a bring-up that is merely still **queued** on the executor, nor from an attempt this pass
 issued and lost to another process death — so it asserts no cause at all (:func:`_no_pod_error`).
+
+**The pass stands down for good once this process has been signalled** (``shutdown.py``, slice 217).
+An outgoing controller must drive nothing: its bring-back's ``start`` records a new op, whose
+``set_op`` clears the pod-alive marker of an env the drain is killing, and that start is accepted
+(``CapacityGate`` reads the per-node env count, never cordon state) and then killed mid-bring-up by
+``executor.shutdown`` — leaving the replacement controller a fresh grace window and a
+:func:`_no_pod_error` on an env it would otherwise have brought straight back. The **whole** pass
+stands down, not just the bring-back: the two backfills, the interrupted-delete resume and the
+orphan sweep all wait for the replacement controller's one-shot boot pass, which runs before its
+socket opens (``app.py``).
 """
 
 from __future__ import annotations
@@ -57,6 +70,7 @@ from .live import LiveCache
 from .metadata import BRINGUP_OPS, EnvMetadata, EnvOp, MetadataStore
 from .pod_alive import PodAliveObserver
 from .ready_watermark import ReadyWatermarkObserver
+from .shutdown import ShutdownMark
 from .storage import StorageManager
 
 if TYPE_CHECKING:
@@ -188,6 +202,7 @@ class StuckEnvService:
         env_service: EnvironmentService,
         pod_alive: PodAliveObserver,
         ready_watermark: ReadyWatermarkObserver,
+        shutdown: ShutdownMark,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -203,6 +218,9 @@ class StuckEnvService:
         # The environment service exposes the gate's read-only in-flight query (skip a live
         # bring-up) + the delete-resume action (re-submit an interrupted teardown).
         self._env_service = env_service
+        # The process's shutdown mark (slice 217), armed at the signal and never disarmed —
+        # ``shutdown.py`` holds why the signal and not the lifespan's shutdown event.
+        self._shutdown = shutdown
         # Wall-clock seam (injected for tests): the grace compare measures ``clock() -
         # op_set_at``, both wall-clock datetimes, so a persisted anchor and the clock share one
         # timebase (D1). NOT monotonic — that is the watch's staleness seam, a different shape.
@@ -215,7 +233,16 @@ class StuckEnvService:
 
         Iterates ``list_env_ids()`` (every folder on the share, not only cached envs) because a
         create interrupted before the Service existed is on disk but never seen by the watch
-        (D3). Reads pod presence from the live cache. One env's failure never aborts the rest."""
+        (D3). Reads pod presence from the live cache. One env's failure never aborts the rest.
+
+        Stands down entirely — backfills, resume, judgement and sweep alike — once this process has
+        been signalled to exit (module docstring)."""
+        if self._shutdown.marked:
+            logger.info(
+                "stuck-env pass standing down: this controller has been signalled to exit, and an "
+                "outgoing controller drives no environment on its way out"
+            )
+            return
         now = self._clock()
         for env_id in self._meta.list_env_ids():
             try:
@@ -243,14 +270,16 @@ class StuckEnvService:
             return
         if not self._is_stuck(meta, now):
             return
-        # THE MARKER SPLITS THE INCIDENT (``INVARIANT.md``). Two histories reach this line with the
-        # same shape — pod-less, error-free, past grace — and only the marker distinguishes them:
+        # THE MARKER SPLITS THE INCIDENT (``INVARIANT.md``). Every history that reaches this line
+        # has the same shape — pod-less, error-free, past grace — and only the marker splits them:
         #
-        #   present → the controller observed this env's pod ALIVE under this very op, and it is
-        #     gone now, and the live detector could not see it go: the pod vanished while the
-        #     controller was down, so after a restart the relist never sees it and no DELETED is
-        #     ever delivered. A scheduled node drain lands here — it evicts the controller too — so
-        #     this branch does not record anything: it STARTS THE ENV AGAIN (:meth:`_bring_back`).
+        #   present → the controller observed this env's pod ALIVE under this very op, it is gone
+        #     now, and no error was recorded for it — either the live detector could not see it go
+        #     (the pod vanished while the controller was down, so after a restart the relist never
+        #     sees it and no DELETED is ever delivered), or it saw the Eviction API take it and
+        #     recorded nothing by design (``departure.py``, slice 217). A scheduled node drain
+        #     reaches this line by whichever route — so this branch does not record anything: it
+        #     STARTS THE ENV AGAIN (:meth:`_bring_back`).
         #   absent → nothing ever saw a pod for this op, and the pass cannot know why (see
         #     :func:`_no_pod_error`), so it claims no cause and records that.
         #
@@ -278,7 +307,7 @@ class StuckEnvService:
         self._reconciler.reconcile(env_id)
 
     def _bring_back(self, env_id: str, meta: EnvMetadata, now: datetime) -> None:
-        """Start an env whose pod went away while nothing was watching — the node-roll shape
+        """Start an env whose pod went away and left no error on the record — the node-roll shape
         (slice 163, #633). The marker is what selected it: this env WAS running under this very op.
 
         **One attempt, and nothing remembers it.** ``start()`` records ``op=start``, and ``set_op``
@@ -289,9 +318,11 @@ class StuckEnvService:
         falls out of the marker's existing semantics. A *later* incident re-stamps the marker when
         the pod comes up, and is its own attempt.
 
-        **A pod that comes back and goes away again is not this branch's.** That is a departure the
-        live detector sees: ``departure.py`` errors it within seconds and re-drives nothing (D154),
-        and the env reads ``error`` on its card.
+        **An UNPLANNED departure the live detector sees is not this branch's.** ``departure.py``
+        errors it within seconds and re-drives nothing (D154), and the env reads ``error`` on its
+        card — that recorded error is what ``_is_stuck`` gates on. A **planned** one is this
+        branch's: the detector records nothing for an Eviction-API departure (slice 217), so the
+        marker survives and the env arrives here once the grace window has passed.
 
         **A start that cannot be ISSUED is recorded, never left silent.** ``start()`` re-checks
         admission before it touches the record and raises the refusal there

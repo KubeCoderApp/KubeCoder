@@ -37,6 +37,7 @@ from .repo_cleanup_service import RepoCleanupService
 from .repos import GithubRepoFetcher, RepoService
 from .session_linger import SessionLingerLoop, SessionLingerService
 from .sessions import SessionService, open_response_stream
+from .shutdown import ShutdownMark
 from .ssh_identity import SshHostIdentityLoop, SshHostIdentityService, build_step_ca_client
 from .storage import StorageManager
 from .store import EnvironmentStore
@@ -94,6 +95,10 @@ class ControllerContext:
     pod_alive: PodAliveObserver
     ready_watermark: ReadyWatermarkObserver
     departure: DepartureDetector
+    # 217 — the process's shutdown mark, armed from uvicorn's signal handler (``main.py``) and read
+    # by the stuck-env pass. On the context because arming it and reading it are in different
+    # modules; nothing else consults it.
+    shutdown: ShutdownMark
     stuck_env: StuckEnvService
     stuck_env_loop: StuckEnvLoop
     upgrade_roll: UpgradeRollService
@@ -329,6 +334,7 @@ def build_context(
     # 023 — the stuck-env backstop: a startup kick (after the watch warms the cache)
     # plus a periodic daemon, both wired into the app lifespan. It is also the backfill for both
     # durable observations above — 082's marker and 184's watermark.
+    shutdown = ShutdownMark()
     stuck_env = StuckEnvService(
         metadata_store,
         cache,
@@ -337,6 +343,7 @@ def build_context(
         env_service=env_service,
         pod_alive=pod_alive,
         ready_watermark=ready_watermark,
+        shutdown=shutdown,
     )
     stuck_env_loop = StuckEnvLoop(stuck_env)
 
@@ -381,6 +388,7 @@ def build_context(
         pod_alive=pod_alive,
         ready_watermark=ready_watermark,
         departure=departure,
+        shutdown=shutdown,
         stuck_env=stuck_env,
         stuck_env_loop=stuck_env_loop,
         upgrade_roll=upgrade_roll,

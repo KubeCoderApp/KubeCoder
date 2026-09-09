@@ -43,6 +43,7 @@ from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.pod_alive import PodAliveObserver
 from kubecoder_controller.ready_watermark import ReadyWatermarkObserver
+from kubecoder_controller.shutdown import ShutdownMark
 from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.store import EnvironmentStore
 from kubecoder_controller.stuck_env import GRACE, StuckEnvLoop, StuckEnvService
@@ -105,13 +106,15 @@ def _build(
     settings: Settings,
     metadata_store: MetadataStore,
     core: FakeCoreV1 | None = None,
+    shutdown: ShutdownMark | None = None,
 ) -> tuple[
     StuckEnvService, LiveCache, EnvironmentStore, RecordingFleetHub, FakeClock, _StubEnvService
 ]:
     """A StuckEnvService over real metadata store + cache + reconciler + storage with a recording
     fleet hub, a light env-service stub (records resume-delete dispatches), an injected datetime
     clock (defaults to BASE), and a fake apiserver the two backfills confirm against (seed pods into
-    it with ``seed_pod``)."""
+    it with ``seed_pod``). ``shutdown`` defaults to a fresh, unmarked mark — the state of a
+    process that has not been signalled."""
     core = core if core is not None else FakeCoreV1()
     cache = LiveCache()
     store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
@@ -131,6 +134,7 @@ def _build(
         env_service=env_service,
         pod_alive=PodAliveObserver(metadata_store, cache, k8s),
         ready_watermark=ReadyWatermarkObserver(metadata_store, cache, k8s),
+        shutdown=shutdown if shutdown is not None else ShutdownMark(),
         clock=clock,
     )
     return service, cache, store, fleet, clock, env_service
@@ -1194,3 +1198,97 @@ def test_a_warning_only_env_is_still_judged_stuck(
     assert meta.issues[0].severity is IssueSeverity.warning  # …beneath the warning it kept
     assert store.get("env-warned").status == EnvStatus.error
     assert [(e.env_id, e.status) for e in fleet.published] == [("env-warned", EnvStatus.error)]
+
+
+# --- slice 217: the pass stands down once this process has been signalled ----------------
+
+
+def _actionable_fleet(metadata_store: MetadataStore, cache: LiveCache, core: FakeCoreV1) -> Any:
+    """Seed one env of every shape ``run_pass`` acts on — a bring-back, a no-pod error, a marker
+    backfill, an interrupted delete — plus an aged orphan folder for the sweep, and return the
+    orphan's path. Every one is past the grace window, so a pass that runs at all touches all five.
+    """
+    write_env(
+        metadata_store, "env-back", REPO, op=EnvOp.start, op_set_at=BASE - timedelta(seconds=400)
+    )
+    _stamp_marker(metadata_store, "env-back", BASE - timedelta(seconds=900))
+    write_env(
+        metadata_store, "env-stuck", REPO, op=EnvOp.start, op_set_at=BASE - timedelta(seconds=400)
+    )
+    write_env(metadata_store, "env-live", REPO, op=EnvOp.start, op_set_at=BASE)
+    seed_pod(core, "env-live")
+    cache.set_pod("env-live", _ready_pod())
+    write_env(
+        metadata_store, "env-gone", REPO, op=EnvOp.delete, op_set_at=BASE - timedelta(seconds=400)
+    )
+    orphan = metadata_store.root / "proj-orphan" / "envs" / "cccccc"
+    orphan.mkdir(parents=True)
+    _set_mtime(orphan, BASE - timedelta(seconds=GRACE + 60))
+    return orphan
+
+
+def test_a_marked_pass_does_nothing_at_all(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 217: the WHOLE pass stands down once the process has been signalled — not just the
+    # bring-back. Suppressing the planned-eviction error (departure.py) removes `has_error`, until
+    # then the only thing holding an outgoing controller's own pass off the env it just watched
+    # depart; unguarded, its bring-back's `set_op` clears the pod-alive marker and the replacement
+    # controller waits a fresh grace window and records a no-pod error instead of bringing the env
+    # straight back. The backfills, the delete-resume and the orphan sweep stand down with it: they
+    # cost nothing to defer to the replacement controller's boot pass.
+    core = FakeCoreV1()
+    mark = ShutdownMark()
+    service, cache, store, fleet, _clock, env_service = _build(
+        config, settings, metadata_store, core, shutdown=mark
+    )
+    orphan = _actionable_fleet(metadata_store, cache, core)
+    mark.mark()
+
+    service.run_pass()
+
+    assert env_service.started == []  # no bring-back
+    assert env_service.resumed == []  # no delete resumed
+    assert metadata_store.read("env-stuck").issues == []  # no error recorded
+    assert metadata_store.read("env-live").pod_alive_at is None  # no marker backfilled
+    assert orphan.exists()  # no orphan swept
+    assert fleet.errored() == set()
+    assert store.get("env-stuck").status == EnvStatus.starting  # nothing derives error
+
+
+def test_an_unmarked_pass_acts_on_that_same_fleet(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The control for the test above: every one of those five envs is genuinely actionable, so what
+    # suppressed the pass there was the mark and not a fixture that had nothing to do.
+    core = FakeCoreV1()
+    service, cache, store, fleet, _clock, env_service = _build(
+        config, settings, metadata_store, core
+    )
+    orphan = _actionable_fleet(metadata_store, cache, core)
+
+    service.run_pass()
+
+    assert env_service.started == ["env-back"]
+    assert env_service.resumed == ["env-gone"]
+    assert metadata_store.read("env-stuck").has_error
+    assert metadata_store.read("env-live").pod_alive_at is not None
+    assert not orphan.exists()
+    assert fleet.errored() == {"env-stuck"}
+    assert store.get("env-stuck").status == EnvStatus.error
+
+
+def test_the_wired_pass_reads_the_context_mark(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The mark uvicorn's signal handler arms is `context.shutdown` (main.py), and it has to be the
+    # very object the wired pass consults — a second instance would leave the guard armed nowhere.
+    write_env(
+        metadata_store, "env-stuck", REPO, op=EnvOp.start, op_set_at=BASE - timedelta(seconds=400)
+    )
+    context = make_context(config, settings, metadata_store, stuck_env_clock=FakeClock(BASE))
+
+    context.shutdown.mark()
+    context.stuck_env.run_pass()
+
+    assert metadata_store.read("env-stuck").issues == []
