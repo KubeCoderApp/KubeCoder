@@ -108,7 +108,7 @@ model sees it as the tool's own rejection and can react to it.
 | --- | --- |
 | `list_environments` | list the environments, optionally filtered by status and/or repo — `items` beside `unprojectable`, see below |
 | `get_environment` | one environment's full current state |
-| `create_environment` | create an environment for an `owner/name` repo — provisioning is async, so poll `get_environment` until `running` |
+| `create_environment` | create an environment for an `owner/name` repo — provisioning is async, so pass a `wait` (below) or poll `get_environment` |
 | `delete_environment` | delete an environment; one that is already gone counts as success |
 | `stop_environment` / `start_environment` | graceful stop / start back up |
 | `kill_environment` | force-stop an environment whose graceful stop is stuck |
@@ -124,10 +124,48 @@ reads it again. The `status` and `repo` filters narrow `items` only: an environm
 be read carries nothing either filter could match, so it stays in `unprojectable` whatever you
 filter for.
 
-`restart_environment` takes nothing but the environment: there is no mode to choose and nothing to
-leave behind. It is the bot's **Restart** button, and it validates the configuration before it stops
-anything — a file the controller refuses comes back as the tool's error, with the composition
-problem in it, while the environment carries on running.
+`restart_environment` has no mode to choose and nothing to leave behind: the environment and the
+wait below are all it takes. It is the bot's **Restart** button, and it validates the configuration
+before it stops anything — a file the controller refuses comes back as the tool's error, with the
+composition problem in it, while the environment carries on running.
+
+**Waiting for an environment instead of polling for it.** Five of these tools —
+`create_environment`, `start_environment`, `restart_environment`, `reset_environment` and
+`get_environment` — take a `wait` and a `wait_ms`. With a `wait`, the call answers when the
+environment has reached the state you named rather than the moment the operation is recorded, so a
+script waits at the door instead of calling back every few seconds. `wait` is one of:
+
+- **`none`** — the default: answer immediately, with the environment as it reads at that instant.
+- **`ready`** — the environment is `running`: its pod is up, and a session can be started in it.
+- **`settled`** — `ready`, plus the environment has reported back on its
+  [setup commands](../reference/config-yaml.md#setup) and they have finished, whether they all
+  succeeded or one failed. Wait for this before running a build or a test: setup is what installs
+  what they need.
+
+A waiting call **blocks**, for as long as its budget, and ends one of three ways:
+
+- the state you named is reached;
+- the environment reads `error` or `stopped`, which answers **at once** — neither is going anywhere
+  without another operation, so there is nothing to wait for;
+- the budget runs out, and you get the environment as it stands.
+
+Only the first means the environment is there, so branch on the `status` in the reply rather than on
+the call having returned. A spent budget is a normal answer and not an error: call again.
+
+`wait_ms` is that budget, in milliseconds. It defaults to **15 minutes** and is capped at **60**; ask
+for more and it is cut to the cap rather than refused, so a wrong number costs you an early answer
+instead of a rejected call.
+
+On the four operations — create, start, restart and reset — the wait watches the environment *that
+call* brought up. It matters most on `restart_environment`: without a wait, its answer describes the
+environment as it stood before the restart, which still reads `running` while the outgoing pod is
+being taken down.
+
+**Setup output comes only when you ask for it.** The tail of each setup command's output rides one
+call: `get_environment` with `include_setup_output: true`. A plain `get_environment` does not carry
+it and `list_environments` never does. Every step keeps its name and its status either way — a
+failed step is visible without its output — and its `outputTail` comes back **empty**, so an empty
+tail means output that was held back, not a command that printed nothing.
 
 **Projects** — `.kubecoder/project.yaml`'s entry points, run remotely:
 
@@ -199,19 +237,77 @@ Conventions for writing a session client:
   one-shot: consumed at launch and never sent again, so a session that later restarts resumes the
   conversation it began but is not given the instruction a second time. `start_headless_session`
   takes no such argument — a headless client creates the session and then sends it a message.
-- **Beyond those, the start tools take `env`, `project` and `cwd` — plus `resume` on the headless
-  one.** Unlike [`kc session create-headless`](../reference/cli/kc-session-create-headless.md), there
-  is no agent or model selector, no environment-variable pass-through and no way to hand Claude flags
-  of its own here. A session that needs any of those has to be created from inside the pod.
+- **`start_headless_session` chooses what the session drives with.** Beyond `env`, `project` or
+  `cwd`, and `resume`, it takes `agent`, `model` and `reasoning_effort` — each falling back to the
+  environment's own default when you leave it out — and `env_vars`, environment variables for the
+  Claude process it spawns: an ordered list of `NAME=VALUE` strings, called `env_vars` because `env`
+  is the environment id on every tool here. It refuses the same two kinds of pair
+  [`kc session create-headless`](../reference/cli/kc-session-create-headless.md) refuses, before
+  anything is created and with the pair and the reason in the error: a malformed one, and any NAME
+  starting with `KUBECODER_`. `start_session` takes none of the four — an interactive session runs
+  the environment's defaults. What stays pod-only either way are the flags `kc` hands Claude itself
+  (`--disable-slash-commands`, `--strict-mcp-config`, `--mcp-config`) and
+  `--enable-cross-session-messaging`: a session that needs one of those is created in the pod.
 - **The drive tools are headless-only.** `send_session_message`, `get_session_response`,
   `get_session_log` and `interrupt_session` refuse an interactive session outright.
 - **One message in flight, no queue.** `send_session_message` returns immediately, flips the
   session busy, and **errors** if it is already busy.
 - **The answer comes by polling — but one poll is usually enough.** `get_session_response` holds
-  the connection open until the turn completes, with a default budget of ten minutes, so the
+  the connection open until the turn completes, on the same budget the environment waits take: a
+  `wait_ms` defaulting to **15 minutes**, capped at **60**, an over-long ask cut to the cap. So the
   ordinary pattern is send → one `get_session_response` call → the whole answer. It returns
   `{turn, state, text}` with `state` one of `done`, `error` or `interrupted` — or `running`,
   meaning the budget expired before the turn finished: call it again.
+- **`text` is the whole turn.** A turn that answers more than once — one that puts work in the
+  background and picks it up again — is reported with every text it produced, in order and separated
+  by blank lines, so a close-out it wrote early is in there beside its parting line rather than
+  replaced by it.
+
+### A call that blocks for minutes
+
+An environment wait and a turn poll both hold the connection open, and either can sit there for the
+whole budget you gave it.
+
+**Give your own client a timeout longer than the budget you ask for.** Nothing between the client
+and the adapter cuts a wait short of the hour the adapter allows, so what ends a long call is the
+budget — unless the client gives up first. A client built on Claude Code needs its per-server
+`timeout` (milliseconds) raised past the budget you intend to ask for: it abandons a tool call whose
+response has not begun after 60 seconds, or after that `timeout` when it is larger, and every
+response here is sent in one piece once the tool finishes. In a
+[`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) environment that timeout is set
+for you, well above the hour.
+
+**Do not count on getting control back while it waits.** Claude Code hands a session's own
+still-running tool call back after two minutes and delivers the result later as a notification — but
+that is conditional, and the shapes automation usually takes are the exceptions:
+
+- **A call made by a sub-agent is never handed back.** The sub-agent blocks until the call returns.
+- **A session's own call in an interactive session is handed back**, unless background tasks are off
+  — turned off by `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, by the setting behind it, or by running in
+  an IDE.
+- **A headless session hands nothing back** unless `CLAUDE_AUTO_BACKGROUND_TASKS` is set in its
+  environment. KubeCoder sets it nowhere; pass it yourself through `start_headless_session`'s
+  `env_vars` if you want it.
+
+So size a wait as though it holds the caller for the whole time. In most automation, it does.
+
+### Restarting an environment you are driving
+
+A restart takes the pod down and every session in it with it; the conversations survive, the sessions
+do not ([what survives a pod restart](../behavior/sessions.md#what-survives-a-pod-restart)). Carrying
+a headless session across one is four calls: read the session's `conversation_id` while the
+environment is still up, call `restart_environment` with `wait: settled`, create a new headless
+session with `resume` set to that id, and send it `continue`.
+
+A tool error along the way names its cause, as
+`controller rejected the request [<reason>, status <code>]`. Three reasons matter here, and it is the
+reason rather than the status code that tells them apart:
+
+- **`worker-unreachable`** from a drive tool: the pod is away. Poll again.
+- **`conflict`**: the environment is not running. Wait for it as above, then resume. If that wait
+  answers `error` or `stopped`, the environment did not come back — report it rather than retrying.
+- **`session-busy`**: that session is mid-turn and the environment is fine. It carries the same
+  `409` status as the case above, which is why the reason is what you branch on.
 
 ## Headless sessions from a script
 
