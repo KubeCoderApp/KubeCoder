@@ -31,11 +31,23 @@ which one it was"*): the pod carries Kubernetes' own deliberate-disruption condi
 drain`` goes through, i.e. what a node roll does to every env on the node. Then **nothing is
 recorded, at any severity**, and the marker and the op are left exactly as they stand — which is
 what the stuck-env pass re-drives an env from (``stuck_env.py``). The branch keys on the **reason**,
-never on the condition: a
-node-pressure eviction carries the same condition under ``TerminationByKubelet`` and keeps the error
-verdict, and a manual ``kubectl delete pod`` carries no such condition at all. **This module creates
-no pod and submits no bring-up. Ever** — the re-drive is the stuck-env pass's, and the whole of this
-module's part in it is the error it does not write.
+never on the condition: a node-pressure eviction carries the same condition under
+``TerminationByKubelet`` and keeps the error verdict, and a manual ``kubectl delete pod`` carries no
+such condition at all. **This module creates no pod and submits no bring-up. Ever** — the re-drive
+is the stuck-env pass's, and the whole of this module's part in it is the error it does not write.
+
+**That verdict outlives the pod, for the op instance it was taken under.** The condition is
+readable only while the pod object is, and the drain deletes it seconds later: the pod's own
+``DELETED`` re-enters this detector, the confirming read 404s to ``absent``, and there is nothing
+left to read the eviction off — so the classification alone would decline the error and then record
+it moments later anyway. What survives the delete is therefore the **verdict**, remembered
+in-process against the op instance it was decided under
+(:attr:`~kubecoder_controller.metadata.EnvMetadata.op_instance`, the identity the write half already
+re-validates against), so a later departure under that same instance records nothing either.
+Nothing about that memory is durable, and a replacement controller inheriting none of it is the
+correct inheritance: it boots to the marker, no error, and the stuck-env pass. Its lifetime ends
+where the op instance does — a departure under a *later* op is a fresh incident and is recorded as
+one — so this is a memory of one eviction, not a suppression of ``absent``.
 
 **The invariant it rests on** (``stuck-env.md``, "the pod-alive marker"): the marker means *under
 the current op, the controller observed this env's pod alive*, and ``MetadataStore.set_op`` is its
@@ -97,10 +109,10 @@ cache is therefore only the **trigger**; one ``get_pod`` — normalised through 
 4. **the confirming read** (authoritative, rare) — the pod name is deterministic (it *is* the
    env-id), so one read settles the question: **alive** → do not fire (healthy, or freshly
    recreated — this is what neutralises every lossy-cache shape); **terminating** or **absent** →
-   record the departure, unless the pod is still there to show the Eviction API's own
-   ``DisruptionTarget`` reason, which is a *planned* departure and records nothing; **failed** →
-   record the eviction, naming the corpse's own reason; a failed/timed-out read → do nothing,
-   because the detector never latches on an unknown.
+   record the departure, unless it is *planned* — the pod still there to show the Eviction API's
+   own ``DisruptionTarget`` reason, or this op instance already having shown it — which records
+   nothing; **failed** → record the eviction, naming the corpse's own reason; a failed/timed-out
+   read → do nothing, because the detector never latches on an unknown.
 
 **"Exactly once" is a consequence of the invariant, not of a guard.** The corpse's message fires
 once per incident, and the two things that make that true were already here:
@@ -188,7 +200,7 @@ from kubecoder_contracts import EnvIssue, IssueSeverity
 from .env_gate import JobKind
 from .k8s import K8sClient
 from .live import LiveCache, PodLiveness, pod_liveness
-from .metadata import BRINGUP_OPS, EnvMetadata, MetadataStore
+from .metadata import BRINGUP_OPS, EnvMetadata, EnvOp, MetadataStore
 from .pod_alive import pod_snapshot_now
 
 if TYPE_CHECKING:
@@ -434,6 +446,12 @@ class DepartureDetector:
         # Gate 0 — the boot window (slice 190), open from construction. An ``Event`` because the
         # closer runs on the lifespan's thread and every reader is a watch thread.
         self._armed = threading.Event()
+        # The PLANNED verdict, per env, for the op instance it was taken under (slice 217) — see
+        # the module docstring for why the verdict and not the condition is what has to survive.
+        # Its lock is a LEAF: held across a single dict operation and nothing else, and taken by
+        # both watch threads, which enter the same hook for the same env.
+        self._planned: dict[str, tuple[EnvOp, datetime]] = {}
+        self._planned_lock = threading.Lock()
 
     def close_boot_window(self) -> None:
         """Arm the detector — the boot stuck-env pass has returned, so every env it could bring
@@ -445,6 +463,25 @@ class DepartureDetector:
         instant boot ends still leaves the detector armed, and the next event carrying a genuine
         departure records it exactly as it did before this gate existed."""
         self._armed.set()
+
+    def _remember_planned(self, env_id: str, observed_under: tuple[EnvOp, datetime]) -> None:
+        with self._planned_lock:
+            self._planned[env_id] = observed_under
+
+    def _planned_under(self, env_id: str, observed_under: tuple[EnvOp, datetime]) -> bool:
+        """Has this env's departure already been classified planned under this very op instance?
+
+        Keyed by the instance and by nothing else, which is what makes it need no re-validation of
+        its own: ``set_op`` refreshes ``op_set_at`` on every call, so a Stop, a Retry and the
+        stuck-env pass's own Start each move the instance, and a verdict remembered under the old
+        one can never match again. A stale entry is dropped rather than kept — the memory's lifetime
+        IS the op instance."""
+        with self._planned_lock:
+            remembered = self._planned.get(env_id)
+            if remembered == observed_under:
+                return True
+            self._planned.pop(env_id, None)
+            return False
 
     def check(self, env_id: str) -> None:
         """Record the honest error if ``env_id``'s pod is gone, dying, or dead under a bring-up that
@@ -539,8 +576,9 @@ class DepartureDetector:
                 # the Eviction API a ``kubectl drain`` calls. Nothing is recorded at any severity,
                 # so the marker and the op stand — the record the stuck-env pass re-drives from
                 # (``stuck_env.py``). This log line is the only surface the incident reaches.
-                # Readable only while the pod still is: an eviction confirmed after the object is
-                # gone reads ``absent``, carries no condition to read, and keeps the error verdict.
+                # Remembered against the op instance BEFORE returning, because the condition is
+                # readable only while the pod object is and the drain deletes it seconds later.
+                self._remember_planned(env_id, observed_under)
                 logger.info(
                     "env %s: the pod is going away under a PLANNED eviction (%s, alive at %s); "
                     "Kubernetes gives the reason %s — recording nothing and leaving the marker, "
@@ -549,6 +587,18 @@ class DepartureDetector:
                     liveness,
                     alive_at,
                     pod.disruption_reason,
+                )
+                return
+            if self._planned_under(env_id, observed_under):
+                # The same eviction, one event later: the pod is gone now, so its condition is
+                # gone with it and only the remembered verdict says what happened. Same outcome,
+                # same reasons — the record is left exactly as the classification left it.
+                logger.info(
+                    "env %s: the pod is gone (%s, alive at %s) under the PLANNED eviction already "
+                    "classified for this op — recording nothing and leaving the marker",
+                    env_id,
+                    liveness,
+                    alive_at,
                 )
                 return
             record = departure_error

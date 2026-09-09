@@ -2081,3 +2081,96 @@ def test_a_departing_pod_disrupted_for_any_other_reason_still_errors(
     error = metadata_store.read(ENV).latest_error
     assert error == departure_error(error.time)
     assert context.store.get(ENV).status is EnvStatus.error
+
+
+def test_the_drains_delete_moments_later_records_nothing_either(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The incident's own sequence, and the reason the classification alone does not survive it: the
+    # `DisruptionTarget` condition is readable only while the pod OBJECT is, and the drain deletes
+    # it seconds after evicting it. So the pod's own DELETED re-enters the detector with the marker
+    # still present and no error latched, the confirming read 404s, and nothing is left to read the
+    # eviction off. What carries the verdict across that delete is the memory of it.
+    core = FakeCoreV1()
+    fleet = RecordingFleetHub(metadata_store.root)
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core, fleet_hub=fleet)
+    _running(core, context, on_change, metadata_store, op=EnvOp.start)
+    before = metadata_store.read(ENV)
+
+    drained = seed_pod(core, ENV, deleting=True, ready=False, disrupted_by=EVICTION_API)
+    with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
+        context.watch.on_event("pods", {"type": "MODIFIED", "object": drained})
+        _evict(core, context)  # the grace ends: the object goes, and its condition with it
+        context.watch.on_event("pods", {"type": "DELETED", "object": drained})
+
+    meta = metadata_store.read(ENV)
+    assert meta.issues == []  # the whole point: the record comes out of a node roll untouched
+    assert meta.pod_alive_at == before.pod_alive_at  # so the stuck-env pass still has its evidence
+    assert meta.op is before.op and meta.op_set_at == before.op_set_at
+    assert not _errored(fleet)
+    lines = [r.getMessage() for r in _logged(caplog)]
+    assert len(lines) == 2  # one per event, and neither of them an error
+    assert "PLANNED eviction" in lines[0] and EVICTION_API in lines[0]
+    # The second says it decided off the REMEMBERED verdict, on a read that found nothing at all —
+    # which is what distinguishes this from the classification firing twice.
+    assert "already classified for this op" in lines[1]
+    assert str(PodLiveness.absent) in lines[1]
+
+
+def test_a_departure_under_a_later_op_is_an_incident_again(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The memory's lifetime is the op INSTANCE it was taken under, and the bring-back is what ends
+    # it: the stuck-env pass's Start moves the instance (`set_op` refreshes `op_set_at`, so the op
+    # returning to `start` is a different instance), the env comes back, and the next uncommanded
+    # departure is a first incident again. A verdict that outlived its op would silence the env for
+    # the rest of the process's life.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store, op=EnvOp.start)
+    drained = seed_pod(core, ENV, deleting=True, ready=False, disrupted_by=EVICTION_API)
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": drained})
+    classified_under = metadata_store.read(ENV).op_instance
+    assert metadata_store.read(ENV).issues == []
+
+    brought_back = metadata_store.set_op(ENV, EnvOp.start)  # the pass's re-drive
+    assert brought_back.op_instance != classified_under  # the same op VALUE, a new instance
+    _live(core, context)
+    on_change(ENV)
+    assert metadata_store.read(ENV).pod_alive_at is not None  # re-marked under the NEW instance
+
+    _evict(core, context)  # and now a departure the Eviction API does not explain
+    on_change(ENV)
+
+    error = metadata_store.read(ENV).latest_error
+    assert error == departure_error(error.time)
+    assert context.store.get(ENV).status is EnvStatus.error
+
+
+def test_the_remembered_verdict_belongs_to_the_env_it_was_taken_for(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A drain evicts every env on the node, but it explains only the pods that carried the
+    # condition: an env whose pod went away for its own reasons still errors, while the verdict for
+    # the env beside it is in memory.
+    other = "pvginkel-other-def456"
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store, op=EnvOp.start)
+    drained = seed_pod(core, ENV, deleting=True, ready=False, disrupted_by=EVICTION_API)
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": drained})
+
+    write_env(metadata_store, other, REPO, op=EnvOp.start, manifest=MANIFEST)
+    context.cache.set_pod(other, live_pod_from_obj(seed_pod(core, other)))
+    on_change(other)
+    assert metadata_store.read(other).pod_alive_at is not None
+    core.delete_namespaced_pod(naming.pod_name(other), "kubecoder-prd")
+    context.cache.set_pod(other, None)
+    on_change(other)
+
+    assert metadata_store.read(ENV).issues == []
+    error = metadata_store.read(other).latest_error
+    assert error == departure_error(error.time)
