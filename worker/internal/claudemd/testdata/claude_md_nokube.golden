@@ -25,14 +25,18 @@ blocked, and whenever the operator says "let me know" / "notify me". Not for rou
 
 ## Sub-agents
 
-**Dispatching sub-agents is pre-authorized here — do not ask first.** This is a standing
-instruction and it overrides any default reluctance to spawn agents unrequested. Two
-jobs in particular are theirs.
+**Dispatching sub-agents is pre-authorized here — do not ask first.** Whether to dispatch
+one is a cost question, not a permission question: a sub-agent re-establishes context,
+re-explores, reports back, and you then re-read its report. Delegate when the payoff
+clearly exceeds that — never for work a handful of tool calls finishes (a few reads, a
+few edits, a simple search), and never to review, verify or double-check your own work.
+One sub-agent over several; brief it fully the first time; when it reports, take its
+result rather than redoing it. Two jobs are theirs.
 
-**Exploration and reading.** Delegate what your context doesn't need. Wide searches,
-caller surveys, log trawls, surveying unfamiliar files — hand to a subagent on the
-smallest model that fits (Haiku for mechanical, Sonnet for comprehension) and take back
-its conclusion.
+**Exploration and reading.** Wide searches, caller surveys, log trawls, surveying
+unfamiliar files — a survey wider than your task needs in context — hand to a subagent
+on the smallest model that fits (Haiku for mechanical, Sonnet for comprehension) and
+take back its conclusion.
 
 **Multi-turn file edits.** Use the **`kubecoder:file-editor`** agent when you need to make
 non-trivial edits to prose (preferably Markdown or text) that can be described well. Do
