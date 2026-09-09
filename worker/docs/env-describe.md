@@ -86,9 +86,10 @@ from `disabled`, which is a pod carrying no daemon. The deployment-wide `enabled
 deliberately not decoded: the state already answers the in-pod reader's question, and showing both
 would be two switches for one capability.
 
-`capabilities:` is the one block assembled from **both** sources, and each leaf's disposition — where
-it lands in both forms, and which source supplies it — is recorded in a fixture shared with the
-contracts package, with a gate holding the command to it: a capability the contract gains cannot
+`capabilities:` splits **leaf by leaf** across the two sources — the three composed grants off the
+file, the two lifecycle states off the wire — and each leaf's disposition, where it lands in both
+forms and which source supplies it, is recorded in a fixture shared with the contracts package, with
+a gate holding the command to it: a capability the contract gains cannot
 quietly stop appearing here, and neither form may carry anything the fixture does not claim
 ([capabilities-inventory.md](../../packages/kubecoder-contracts/docs/capabilities-inventory.md)).
 

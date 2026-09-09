@@ -20,8 +20,10 @@ one-liner.
 `kc project list`'s description — so one over-long value cannot widen that column on every row. What
 bounds it instead is each verb's own business, and the two answer differently: `kc session list`
 **cuts** its title where there is a terminal width to cut at
-([sessions/session-list-cli.md](sessions/session-list-cli.md)), while `kc project list` bounds its
-description by neither — a long one simply runs past the other rows' ends.
+([sessions/session-list-cli.md](sessions/session-list-cli.md)), while `kc project list` neither cuts
+nor folds — a long description simply runs past the other rows' ends.
 
-`kc catalog` and `kc env describe` print stacked blocks rather than columns; what bounds a block's
-rows is the fold ([cli-text-fold.md](cli-text-fold.md)).
+`kc catalog` and `kc env describe` print stacked blocks rather than columns, so no width is computed
+for either. What bounds the rows carrying **prose** there is the fold; the rows carrying KubeCoder's
+own structured data are printed whole and may run past 80
+([cli-text-fold.md](cli-text-fold.md)).

@@ -79,7 +79,7 @@ class DetailCase:
     """One ``EnvIssue.detail`` construction site, at its worst case.
 
     ``headroom`` is the rendered chars the site's fixed prose must leave inside
-    ``_ISSUE_DETAIL_BUDGET`` for a variable part this codebase caps nowhere — the only three such
+    ``_ISSUE_DETAIL_BUDGET`` for a variable part this codebase caps nowhere — the only four such
     producers. Every other site's ``detail`` is the whole worst case, so its headroom is 0.
 
     ``closing`` is the sentence a promoted detail must still end on after the rider's cut, spelled
@@ -391,7 +391,7 @@ def test_an_overrunning_detail_still_delivers_its_lead_and_its_remedy(case: Over
 def test_every_unbounded_producer_is_measured_past_its_headroom() -> None:
     # The two lists name the same producers and nothing above says so. A non-zero `headroom`
     # is this file's marker for a variable part nothing caps, and that is exactly the producer whose
-    # clamped regime `OVERRUN_CASES` pins — a fourth one added with a headroom and no overrun case
+    # clamped regime `OVERRUN_CASES` pins — a fifth one added with a headroom and no overrun case
     # would leave that regime unmeasured for it while this file stayed green.
     assert {c.site for c in DETAIL_CASES if c.headroom} == {c.site for c in OVERRUN_CASES}
 

@@ -45,7 +45,7 @@ and nothing here re-spells it. What composition resolves rather than copies:
   asks for today (D030 — there is deliberately no CPU limit).
 - **`ports`** and **`services`** — the application ports the manifest declares and the service
   sidecars the pod carries, each with the ports it publishes, in the `Port` / `ExposedPort` shapes
-  surface ① projects (D134). They come out of the same fold and the same URL derivation the env card
+  surface ① projects rather than twins of them. They come out of the same fold and the same URL derivation the env card
   is projected from (`env_shape`), so the picture the pod holds of its own ports and the one the
   fleet reads cannot disagree about a type or a URL, D086's offload rule included. A `services` entry
   is the *catalog service's* own name — the key `instructionSections` is written under, never a

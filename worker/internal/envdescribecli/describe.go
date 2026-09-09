@@ -14,9 +14,11 @@
 //     self-action token, for what is genuinely LIVE — status, mode, name, the issues channel, the
 //     code-tunnel and sshd lifecycle states, and each composed service's readiness.
 //
-// The `capabilities:` block is the one place both sources meet: the fleet-facing surfaces keep
-// reading the controller's whole capability block, so between a config edit and the restart that
-// applies it this command and an env card may disagree about a grant.
+// Two blocks join the sources rather than taking one: `services:` pairs the composed list with the
+// self-read's readiness, and `capabilities:` splits leaf by leaf — the three composed grants off the
+// file, the two lifecycle states off the wire. The fleet-facing surfaces keep reading the
+// controller's whole capability block, so between a config edit and the restart that applies it this
+// command and an env card may disagree about a grant.
 //
 // The self-read is required either way: an unreachable controller is exit 1 with no output, even
 // though most of the rundown is local.
