@@ -37,6 +37,20 @@ and nothing here re-spells it. What composition resolves rather than copies:
   in this file ([ssh-transport.md](../../../docs/platform/ssh-transport.md)). The host key is not
   here: it is a secret, and this ConfigMap is not the place for one — the controller pushes it over
   surface ③ ([ssh-host-identity.md](../state/ssh-host-identity.md)).
+- **`dnsName`** — the env's DNS name ([env-exposure.md](env-exposure.md)), derived from the env-id and
+  the deployment's suffix. It is env-wide rather than a leaf of the `sshd` block, because a pod
+  without sshd has a DNS name too, and it is the authority every URL in this file is built on.
+- **`memoryLimit`** — `resources.limits.memory` of the profile **this compose** sized the dev
+  container with, so the file states the limit the pod runs under rather than the one its manifest
+  asks for today (D030 — there is deliberately no CPU limit).
+- **`ports`** and **`services`** — the application ports the manifest declares and the service
+  sidecars the pod carries, each with the ports it publishes, in the `Port` / `ExposedPort` shapes
+  surface ① projects (D134). They come out of the same fold and the same URL derivation the env card
+  is projected from (`env_shape`), so the picture the pod holds of its own ports and the one the
+  fleet reads cannot disagree about a type or a URL, D086's offload rule included. A `services` entry
+  is the *catalog service's* own name — the key `instructionSections` is written under, never a
+  container name a catalog entry overrides it with — and a service publishing nothing carries `[]`,
+  because the list is the pod's sidecar set rather than only its published ports.
 - **`kubeconfigs`** — one `{file, description}` entry per kubeconfig file the pod carries under
   `~/.kube`, in the deployment's declaration order. It is mapped from the very projection list the
   volume and mount builders were emitted from — resolved once per compose, never re-derived — so the
@@ -47,10 +61,34 @@ and nothing here re-spells it. What composition resolves rather than copies:
   ([claude-md-template.md](../../../worker/docs/setup/claude-md-template.md)).
 
 `cwd`, `github.level`, `packages`, `setup` and `controlPort` pass through from the manifest and the
-composition constants. `fleetAdmin` does not: like `imageBuilder` it is a **present-flag**, true
-exactly where composition put the adapter's endpoint and bearer on the dev container, so the worker
-registers the adapter where the credential to reach it exists and never off the manifest key alone
-([fleet-admin.md](../../../docs/platform/fleet-admin.md)).
+composition constants. Three flags do not. `fleetAdmin` and `imageBuilder` are **present-flags**,
+true exactly where composition put the adapter's endpoint and bearer, or the builder container, into
+the pod — so the worker registers the adapter and teaches `kaniko` where the thing to reach exists
+and never off the manifest key alone
+([fleet-admin.md](../../../docs/platform/fleet-admin.md),
+[image-builder.md](../../../docs/platform/image-builder.md)). `samba` is a present-flag on the same
+footing but deployment-wide (D139): the controller composes the `/work` sidecar into every env pod or
+into none, so the flag says the sidecar is composed, not that it is up.
+
+## The file is a compose-time snapshot (D260)
+
+**The controller writes this ConfigMap only immediately before creating the pod that mounts it.**
+Every write is `apply_config_map` inside `_bring_up`, a few lines above the `create_pod` that mounts
+it; every path that reaches `_bring_up` — create, start, reset, and the stop→start a restart fronts —
+either has no pod yet or has already deleted the prior one, and `stop`/`kill` write nothing. So what
+a pod reads is what **that pod** was composed from, and an edit to the repo's `.kubecoder/config.yaml`
+reaches this file on the next bring-up rather than behind a running pod's back.
+
+That is an invariant, not an accident of the current call graph, and it is load-bearing: it is what
+lets `kc env describe` treat every fact here as a true statement about the running pod
+([env-describe.md](../../../worker/docs/env-describe.md)), where the controller's own projection
+re-reads the on-disk manifest per read and answers for the file instead
+([reconcile-from-cluster.md](../state/reconcile-from-cluster.md), D045). Nothing structural enforces
+it — the mount is a plain non-`subPath` ConfigMap volume, which the kubelet would propagate live if
+anything patched it in place, and no checksum annotation forces a roll — so a test pins it: every env
+ConfigMap write is followed by the pod create that mounts it, and an on-disk manifest edit moves the
+projection at once while the mounted file moves only on the restart. **A writer that patches this
+ConfigMap without replacing the pod breaks the invariant**, however convenient it looks.
 
 ## The instruction projection (D147)
 
@@ -83,8 +121,9 @@ declares. The catalog's sibling `description` field (D183) is
 operator-facing and is **not** projected — the composer reads only `.instructions`
 ([config-model.md](../config/config-model.md)).
 
-The worker reads both feeds back off the mounted `env.json` for **`kc env describe`** (D186), joining
-them with the env self-read to give the agent a full per-env rundown.
+The worker reads both feeds back off the mounted `env.json` for **`kc env describe`** (D186) —
+alongside every other compose-time fact this file carries — joining them with the env self-read for
+what only the controller knows ([env-describe.md](../../../worker/docs/env-describe.md)).
 
 ## `tool-activation.json` is the second data key
 

@@ -163,16 +163,15 @@ manual ships with KubeCoder and covers what the pointer promises — `config.yam
 `kc` CLI and lifecycle each have a page of their own.
 
 The per-service and per-tool instruction blurbs are **not** in the preamble; they are surfaced by
-`kc env describe` ([../env-describe.md](../env-describe.md)). Two capabilities are taught here rather
-than there, and deliberately so. The **image builder** is in neither catalog, so it has no
-`instructions` field to ride and `kc env describe` says nothing about it — this preamble is the only
-place an agent learns the `kaniko` command exists
-([image-builder-client.md](../image-builder-client.md)). **Fleet access** is taught here because the
-tools themselves arrive silently, registered into the session by `--mcp-config`: the preamble is what
-tells the agent the reach is fleet-wide and that another environment is someone else's workspace.
-`kc env describe` carries the `fleet-admin` line too, but a rundown the agent may never run is not
-where an unprompted caution belongs. Both are a knowing departure from the D147 split rather than
-drift back into it, and the builder's holds only while it stays out of the catalogs.
+`kc env describe` ([../env-describe.md](../env-describe.md)). Two capabilities are taught here as
+well, and deliberately so — for both, the reason is that the rundown is a command the agent may never
+run. The **image builder** has no catalog entry and so no `instructions` field to ride; the rundown
+names it in kc's own words, and this preamble is what makes the `kaniko` command discoverable without
+being asked for ([image-builder-client.md](../image-builder-client.md)). **Fleet access** is taught
+here because the tools themselves arrive silently, registered into the session by `--mcp-config`: the
+preamble is what tells the agent the reach is fleet-wide and that another environment is someone
+else's workspace, and an unprompted caution does not belong behind a command. Both are a knowing
+departure from the D147 split rather than drift back into it.
 
 ## Goldens
 

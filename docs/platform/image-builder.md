@@ -25,10 +25,15 @@ container and carries `imagePullPolicy: Always`: an environment that never build
 that container nor pay its pull check on every start.
 
 The builder is in **neither catalog** — it is not a toolchain and not a service, so it is absent from
-`kc catalog` and `kc env describe`, cannot be selected through a manifest's `tools:`, and is not a
-`cexec` target. The one place an agent learns the command exists is the per-env rendered `CLAUDE.md`,
-which teaches it only when the environment has a builder. That the capability is taught there rather
-than through a catalog `instructions` field is a deliberate departure from D147's split, not drift.
+`kc catalog`, cannot be selected through a manifest's `tools:`, and is not a `cexec` target. The
+catalog is the menu of things a manifest may select, and the builder is not one of them.
+
+An agent nevertheless learns the command exists two ways, both gated on the environment actually
+having a builder: the per-env rendered `CLAUDE.md`, and `kc env describe`, which names the builder
+under `tools & services` ([env-describe.md](../../worker/docs/env-describe.md)). Neither reads a
+catalog `instructions` field, because there is no catalog entry to carry one — kc writes the rundown's
+blurb itself. That the capability is taught this way rather than through D147's split is deliberate,
+not drift.
 
 ## The builder sees nothing of the environment
 

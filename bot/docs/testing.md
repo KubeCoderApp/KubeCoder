@@ -91,7 +91,7 @@ imports the controller's `EnvIssue` producers themselves — not its app — and
 `_clamp_escaped` at the real `_ISSUE_DETAIL_BUDGET` and `_STATUS_REASON_BUDGET`, so neither a
 producer's prose nor a budget can move without one side noticing. Every construction site is
 covered at its worst case: fixed text as written, a `cause`-interpolating one with a cause at
-`CAUSE_CAP`, and the three whose variable part is uncapped both at their fixed prose's headroom and
+`CAUSE_CAP`, and the four whose variable part is uncapped both at their fixed prose's headroom and
 past it, where the two-ended cut has to deliver the opening and the closing on its own
 ([length-budgets.md](ux/length-budgets.md)). The site list is counted off the controller's syntax
 tree, so a producer added there with no case here turns the suite red naming the module.

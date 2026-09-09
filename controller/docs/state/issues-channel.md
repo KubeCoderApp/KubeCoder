@@ -66,12 +66,12 @@ clamp keeps is the opening **and** the closing, eliding the middle
 ([the bot's budgets](../../../bot/docs/ux/length-budgets.md)). So where a producer has something for
 the operator to *do* — Start it, Kill then Start, fix the file — it says it in the **last** sentence,
 the one that survives; and the fixed prose is held inside 400, so an ordinary entry renders with
-nothing elided at all. Three producers interpolate a variable part nothing here caps — the recovery
-refusal, the joined failed setup commands, the joined dead-weight repo names — and each holds a
-headroom for it. Past that headroom the middle gives way, so what the operator loses on a long one is
-the variable part itself — which commands, which repos, which refusal — never the instruction behind
-it. Every construction site is measured against the real budgets by
-`bot/tests/test_issue_detail_budgets_crossapp.py`, which lives on the bot's side because only the
+nothing elided at all. Four producers interpolate a variable part nothing here caps — the recovery
+refusal, the joined failed setup commands, the joined restarted tool names, the joined dead-weight
+repo names — and each holds a headroom for it. Past that headroom the middle gives way, so what the
+operator loses on a long one is the variable part itself — which commands, which tools, which repos,
+which refusal — never the instruction behind it. Every construction site is measured against the real
+budgets by `bot/tests/test_issue_detail_budgets_crossapp.py`, which lives on the bot's side because only the
 bot's suite can import both; a site added without a case there fails it.
 
 ## Live producers
@@ -88,6 +88,7 @@ noise — and they self-clear: the moment the condition stops deriving, the entr
 | a manifest asking for an image builder (`imageBuilder: true`) on a deployment that carries no image-builder configuration ([image-builder.md](../../../docs/platform/image-builder.md)) | `warning` | any status |
 | a manifest asking for fleet reach (`capabilities.fleetAdmin: true`) on a deployment that was handed no MCP adapter endpoint or bearer reference ([fleet-admin.md](../../../docs/platform/fleet-admin.md)) | `warning` | any status |
 | a pod whose `deployment_id` stamp is not this controller's, so it serves a worker from another deployment (D156) — an unstamped pod included | `warning` | `running` only |
+| a [tool sidecar](../kubernetes/sidecars.md) whose restart counter has moved, naming the tools | `warning` | any status |
 | an [advisory setup](../../../worker/docs/setup/advisory.md) blob holding a failed step, naming the commands that failed | `warning` | a worker-status entry |
 | the [SSH transport](../../../docs/platform/ssh-transport.md) degraded — one of four, below | `warning` | a worker-status entry, plus a grace for two of them |
 | the explaining entry for an env that derives `error` with nothing recorded (below) | `error` | `status == error` |
@@ -122,6 +123,24 @@ The output stays where it already is: the bot card's setup section and the pod l
 varies with the failed set is what keeps it safe under the whole-`Environment` change gate (D166,
 [../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)) — it moves only when a step's outcome does, so it
 adds no re-render of its own.
+
+**The tool-restart entry takes no status gate either**, because the counter it reads is the live
+pod's own: it rides exactly as long as the pod carrying it and is gone when the env is recreated,
+which is also its remedy. Which containers are the tool ones comes off the **manifest** — nothing on
+the pod marks them, and the composer names a tool sidecar after the tool — so the store intersects the
+declared names with the pod's own per-container counters, which is what tells a tool sidecar's restart
+apart from the dev container's, a service's or the Samba one's. A declared tool the pod does not carry
+contributes nothing, the same divergence rule the service list follows. It is keyed on the **count**
+rather than on a termination reason: the count catches every cause, and it stays clear of the
+crash-loop verdict, which needs a pod that has never been Ready plus `CRASH_LOOP_RESTART_THRESHOLD`
+restarts and so never fires for a single OOMKill on a healthy pod
+([status-derivation.md](status-derivation.md)). Its `detail` names the tools and carries **no count,
+no age and no timestamp** — the change gate compares assembled prose, so a number that moved on every
+restart would push a frame to every subscriber.
+
+It is a `warning` rather than an `error` on the same demarcation the setup failure takes: the pod is
+up and every other container is untouched. What is gone is what the advisory sequence installed into
+that container, and nothing puts it back — setup runs once per pod, and this producer is report-only.
 
 **The fleet-reach gap entry is the image-builder one's twin**, in every respect that matters here:
 same two-half shape, same `warning` severity, same absent status gate, same prose naming the
@@ -178,16 +197,21 @@ appears hours later is reported on the first pass that sees it. A worker reporti
 an enabled deployment — a pod composed before the switch was turned on — is quiet on purpose: the
 next roll composes it, and nothing about it is degraded.
 
-**A transient fact does not file here.** An entry on this channel stands until something clears it —
-a live one until its condition stops deriving, a stored one until a clear rule runs — so a fact that
-is already over by the time it is read has no honest home on it. An **involuntary pod restart** is
-the case: the pod is back up and nothing is outstanding, yet the condition an entry would derive
-from lives as long as that pod object does, so only replacing the pod could clear it. The reason and
-exit code are pod **facts** on `PodInfo` (`restartReason` / `restartExitCode`), riding every
-projection beside `restartCount`, and a client that holds the env announces the restart off the three
-of them ([../../../bot/docs/runtime/fleet-view.md](../../../bot/docs/runtime/fleet-view.md)).
+**A restart with nothing left outstanding does not file here.** An entry on this channel stands until
+something clears it, so what earns one is a condition that still costs the operator something — not
+merely a thing that happened. An **involuntary restart of the dev container** is the case that does
+not: it comes back from its image with the worker in it, and the worker re-runs the advisory setup
+sequence at every start, so there is nothing left to ask of anyone. The reason and exit code are pod
+**facts** on `PodInfo` (`restartReason` / `restartExitCode`), riding every projection beside
+`restartCount`, and a client that holds the env announces the restart off the three of them
+([../../../bot/docs/runtime/fleet-view.md](../../../bot/docs/runtime/fleet-view.md)).
 The advisory/fact line that licenses a field there rather than an entry here is
 [the contracts' conventions](../../../packages/kubecoder-contracts/docs/conventions.md) (D165).
+
+A **tool sidecar's** restart is the other side of that line and does file, above: it comes back from
+its image too, but the setup sequence that reached it ran once, from the dev container, and nothing
+re-runs it. The environment reports itself healthy with a setup product silently missing — which is
+exactly the standing cost an entry exists for.
 
 **Ordering: every error precedes every warning**, so the operator reads the fatal thing first. Within
 a severity the order is source order — stored entries in append order, then the live ones in the fixed

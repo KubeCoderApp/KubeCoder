@@ -229,10 +229,11 @@ func matrixCases() []Context {
 // TestImageBuilderGuidance covers the builder flag with Contains-style assertions rather than a
 // golden per state.
 //
-// This preamble is the ONLY place an agent learns the `kaniko` command exists: the builder is in
-// neither the toolchain catalog nor the services catalog, so `kc catalog` and `kc env describe` say
-// nothing about it. That it teaches a capability here rather than through a catalog `instructions`
-// field is a deliberate departure from the D147 split, on the operator's instruction.
+// This preamble is what makes the `kaniko` command discoverable unprompted: the builder is in neither
+// the toolchain catalog nor the services catalog, so `kc catalog` does not list it, and the one other
+// surface that names it — `kc env describe` — is a command the agent may never run. That it teaches a
+// capability here rather than through a catalog `instructions` field is a deliberate departure from
+// the D147 split, on the operator's instruction.
 func TestImageBuilderGuidance(t *testing.T) {
 	on := render(t, Context{EnvId: "e", Cwd: "c", GithubLevel: "rw", ImageBuilder: true})
 	for _, want := range []string{

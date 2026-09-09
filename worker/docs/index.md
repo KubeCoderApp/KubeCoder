@@ -71,8 +71,9 @@ the root [`docs/`](../../docs/index.md).
   the discouraged `-v`.
 - [project-introspection.md](project-introspection.md) — `kc project list` / `info`: what each prints,
   the JSON shape, and how they diverge on an absent manifest.
-- [env-describe.md](env-describe.md) — `kc env describe`: the local D147 instruction feeds joined with
-  the controller env self-read (D186), folded at 80 columns except an issue's detail.
+- [env-describe.md](env-describe.md) — `kc env describe`: the pod's own compose-time facts — the D147
+  instruction feeds, the ports, the composed services, the memory limit, the DNS name, the image
+  builder and the three composed capabilities — joined with the live env self-read (D186).
 - [vscode-extension.md](vscode-extension.md) — the `.vsix` as an image file resolved relative to the
   executable (never Go-embedded), the two ways it reaches a VS Code server (the tunnel's argv flag and
   the Remote-SSH install the worker spends once per pod, on the newest non-staging server tree), and

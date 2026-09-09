@@ -160,14 +160,15 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   copies left behind, the bot also posts a message of its own about them, carrying a
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a `config.yaml` that
   has gone bad since the pod was built, ownership that could not be applied, an outdated worker, a
-  setup command that failed, an image builder or fleet reach the deployment does not have.
+  setup command that failed, a tool container that restarted, an image builder or fleet reach the
+  deployment does not have.
   Warnings show on a running environment, which is the point of having them: the status alone would
   not.
 
   "Running" is not the same as "doing what you asked for", and the warning is the only thing that
   says so.
 
-Six warnings ask something specific of you:
+Seven warnings ask something specific of you:
 
 - **the environment's manifest is invalid** — the environment was built from a `config.yaml`
   KubeCoder accepted, and the copy on disk has gone bad since, so it is reported with **no services
@@ -195,6 +196,15 @@ Six warnings ask something specific of you:
   agent in it can act only on this environment. As with the image builder, the environment's own
   file is right and editing it changes nothing: **this one is for whoever runs KubeCoder**.
   Everything else about the environment works as usual.
+- **a tool container restarted** — one of the environment's
+  [tool containers](../reference/config-yaml.md#tools) went down and came back on its own; an
+  out-of-memory kill is the usual reason. It comes back from its **image**, so anything the
+  environment's [`packages:`](../reference/config-yaml.md#packages) and
+  [`setup:`](../reference/config-yaml.md#setup) commands installed *into that container* went with
+  the old one — while everything else about the environment keeps running and reporting itself
+  healthy. Nothing puts it back on its own: setup runs once per pod. **Restart the environment**,
+  which is what runs setup again. The warning names the containers that restarted, and it stays
+  until the environment gets a new pod.
 - **the environment's setup failed** — one of the commands the environment runs at pod start failed:
   the apt installs behind [`packages:`](../reference/config-yaml.md#packages), or a
   [`setup:`](../reference/config-yaml.md#setup) entry. The environment comes up and runs anyway, so
@@ -225,14 +235,18 @@ teardown that did not finish means some of what KubeCoder created may still exis
 of such a failure are in KubeCoder's own logs rather than on your card, because they would tell you
 nothing you could do anything about.
 
-**A pod that restarted on its own is neither an error nor a warning.** When an environment's pod
-restarts without being asked to — an out-of-memory kill, say — and comes back up with a reason
-Kubernetes recorded, the bot sends you a message in Telegram naming that reason, with an **Open**
-button onto that environment's card
+**The environment's own container restarting is neither an error nor a warning.** When an
+environment's pod restarts without being asked to — an out-of-memory kill, say — and comes back up
+with a reason Kubernetes recorded, the bot sends you a message in Telegram naming that reason, with
+an **Open** button onto that environment's card
 ([messages the bot sends on its own](../using/telegram.md#messages-the-bot-sends-on-its-own)).
-It is a moment rather than a standing problem: it is reported once, when the bot sees it happen, and
-nothing about it is left on the card afterwards. A restart with no recorded reason, and one that
-happened while the bot was away, both pass without a message.
+It is a moment rather than a standing problem: it comes back with the environment's setup re-run, so
+nothing is left outstanding. It is reported once, when the bot sees it happen, and nothing about it
+is left on the card afterwards. A restart with no recorded reason, and one that happened while the
+bot was away, both pass without a message.
+
+A **tool container** restarting is the case that *does* leave something outstanding, which is why it
+gets a warning of its own ([above](#errors-and-warnings)) rather than a message that scrolls away.
 
 Those two words are about **severity**. How long an entry lasts is a separate question, and it
 turns on where the entry came from rather than on how serious it is.

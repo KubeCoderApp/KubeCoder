@@ -33,10 +33,11 @@ type Context struct {
 	// kubeconfig paragraph — mechanism sentences included.
 	Kubeconfigs []Kubeconfig
 	// ImageBuilder gates the `kaniko` guidance. Kaniko is in neither the toolchain catalog nor the
-	// services catalog, so `kc catalog` and `kc env describe` say nothing about it and this preamble is
-	// the ONLY place an agent learns the command exists. That it teaches a capability here rather than
-	// through a catalog `instructions` field is a deliberate departure from the D147 split, on the
-	// operator's instruction — not drift to be tidied back.
+	// services catalog, so it has no `instructions` field to ride and `kc catalog` does not list it;
+	// `kc env describe` names it in kc's own words, but that is a command the agent may never run, so
+	// this preamble is what makes the capability discoverable unprompted. That it teaches a capability
+	// here rather than through a catalog `instructions` field is a deliberate departure from the D147
+	// split, on the operator's instruction — not drift to be tidied back.
 	ImageBuilder bool
 	// FleetAdmin gates the fleet-access section. It is `env.json`'s resolved `fleetAdmin` flag — the
 	// repository's ask AND the adapter reference the controller's deployment carries — so the section

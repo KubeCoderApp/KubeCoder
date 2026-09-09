@@ -38,7 +38,10 @@ the surface-③ request gained nothing, the bot having no window to name. The re
 surface-① responses into its own subset types — the rename result, the `Problem` a non-2xx carried
 (its `type`, `title` and `detail`, plus the three `admission-blocked` extension members `kc`
 renders), the catalog view, and an
-`Environment` subset that reads only the fields `kc` renders. They are explicitly *not* contracts: the
+`Environment` subset that reads only the **live** fields `kc` renders — the compose-time half of
+`kc env describe`'s rundown comes off the pod's own env file instead
+([env-describe.md](env-describe.md)), so a field a config edit could arrive early through is not
+decoded here at all. They are explicitly *not* contracts: the
 worker is a client here, and a tolerant subset means a controller field addition cannot break `kc`.
 `envdescribecli` then projects that further into its **own** render shape, so `--output=json` emits
 kc's view rather than the raw controller document. Tolerance is not silence for the **capabilities**
@@ -46,7 +49,9 @@ block: its leaf set is pinned to the contracts package's model by a shared fixtu
 the controller gains and this subset misses reds instead of quietly leaving `kc env describe`
 ([capabilities-inventory.md](../../packages/kubecoder-contracts/docs/capabilities-inventory.md)).
 The catalog subset's json tags double as `kc catalog --output=json`'s render shape, deliberately
-mirroring the controller's projection verbatim.
+mirroring the controller's projection verbatim — which is why a service and a toolchain decode into
+**two** shapes rather than one shared entry: only the toolchain carries the memory limit and the home
+overlays, and a verbatim mirror cannot emit a key the controller does not.
 Claude Code's own per-process status file is read the same way — a two-field subset that ignores
 everything else, so a `claude` release adding keys cannot break the parse
 ([sessions/restore-nudge.md](sessions/restore-nudge.md)).

@@ -534,7 +534,9 @@ KubeCoder. Turning the key on or off changes the pod's containers, so it takes e
 environment's next [restart](../behavior/restart.md).
 
 The builder is **not** a toolchain: it is not in the toolchain catalog, `kc catalog` does not list
-it, and `kc cexec` cannot reach it. `kaniko` is a command in the dev container, like `kc`.
+it, and `kc cexec` cannot reach it. `kaniko` is a command in the dev container, like `kc`. An
+environment that *has* a builder names it under `tools & services` in
+[`kc env describe`](cli/kc-env-describe.md), so an agent inside can tell it is there.
 
 ### `env`
 
@@ -695,9 +697,11 @@ preamble:
 Free text about the environment, surfaced by [`kc env describe`](cli/kc-env-describe.md) — the
 per-environment rundown an agent runs to learn where it is. Use it for the things a newcomer would
 need to be told: which service is on which port, which commands to prefer, what not to touch. Static
-text — no templating, no substitution. `kc env describe` wraps a line longer than 80 characters and
-prints every shorter line exactly as you wrote it, so your own line breaks survive and an indented
-line keeps its indent. A long word is never broken, so a URL you put here stays copy-pasteable.
+text — no templating, no substitution. `kc env describe` wraps any line too long to fit and prints
+every line that does fit exactly as you wrote it, so your own line breaks survive and an indented
+line keeps its indent. **Wrap at 76 characters**, counting any indent you type into the line, and
+nothing is re-wrapped. A long word is never broken, so a URL you put here stays copy-pasteable —
+that line runs past the edge instead.
 
 Default: empty. **Read when the pod is built.**
 
@@ -782,9 +786,11 @@ one, yours, and every toolchain your `tools:` selects — deduplicating across a
 naming a toolchain the catalog does not have never gets that far: it
 [refuses the file](#a-name-the-catalog-does-not-have).) So a
 toolchain that needs a package-manager cache persisted already brings it, and you do not have to
-know which directory that is; see
-[`toolchains`](controller-yaml.md#toolchains). The same duplicate rules apply across the merged
-set: naming a toolchain's directory verbatim is harmless, naming it differently dotted is not.
+know which directory that is. If you want to know anyway — to decide whether your own entry is
+redundant — [`kc catalog`](cli/kc-catalog.md) lists each toolchain's overlays on its entry, from
+inside any environment; see [`toolchains`](controller-yaml.md#toolchains). The same duplicate rules
+apply across the merged set: naming a toolchain's directory verbatim is harmless, naming it
+differently dotted is not.
 
 **Takes effect on the next restart.** Each overlay is a directory mounted over the shared home, and
 a running pod cannot pick one up, so adding or removing an entry — yours, or one a selected toolchain

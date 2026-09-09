@@ -1,13 +1,22 @@
 # `kc env describe` — the per-env rundown
 
 `kc env describe` is the read-only command an agent runs to learn what its environment is and what it
-can do (D186). It **joins two halves**: the operator-authored instruction text the worker already has
-locally, and the live env facts only the controller knows.
+can do (D186). It **joins two halves, split by nature rather than by convenience**: every fact the
+pod was *composed* with comes off the pod's own mounted `env.json`, and only what the controller
+alone knows is self-read. It adds **no new route** — it reuses the controller's existing env
+self-read.
 
-It adds **no new wire surface** — it reuses the controller's existing env self-read — and requires no
-`env.json` extension.
+That split is what makes the rundown a uniform picture of **this pod**. The env ConfigMap is written
+only immediately before the pod that mounts it is created (D260,
+[env-configmap.md](../../controller/docs/kubernetes/env-configmap.md)), whereas the controller's
+projection re-reads the repo's `.kubecoder/config.yaml` on every read
+([reconcile-from-cluster.md](../../controller/docs/state/reconcile-from-cluster.md), D045). So a
+config edit still waiting on a restart reaches the fleet-facing surfaces at once and this command not
+at all — which is the whole point: it reports what is running, never what is merely written down.
 
-## The local half: the instruction fields (D147)
+## The compose-time half: the pod's own `env.json`
+
+### The instruction fields (D147)
 
 A single free-text `instructions` model records what an environment can do. Two feeds carry it, both
 read straight from the mounted `env.json`:
@@ -25,13 +34,33 @@ per-repo selectors, and changing it is **not** a restart trigger.
 These fields do not reach the eager preamble; the preamble carries a short pointer instead
 ([setup/claude-md-template.md](setup/claude-md-template.md)).
 
-## The remote half: the env self-read
+### The composed facts
 
-The command reads `GET /environments/{envId}` with this env's self-action token (D184) to add the
-facts `env.json` does not carry: each service's state and exposed ports, the application ports, the
-DNS name, the capabilities (GitHub level, fleet-admin, code-tunnel, samba, sshd), the status, the environment's **mode**
-and its **issues channel**, and the memory limit. A section's ports come from the self-read service
-that shares its name.
+Beside the blurbs, the same file carries what this pod was built with: the **application ports**, the
+**composed service list** with the ports each publishes, the **memory limit** the dev container runs
+under, the env's **DNS name**, the **image-builder** flag, and the three composed capability flags —
+the github grant level, fleet reach and the Samba `/work` sidecar. The two port shapes are surface
+①'s own, out of the same derivation the env card is projected from, so the pod's picture of a port and
+the fleet's cannot differ in type or URL
+([env-configmap.md](../../controller/docs/kubernetes/env-configmap.md)). A `url` the file omits means
+the port is not URL-addressable — an L4 port — never that the URL is unknown.
+
+An instruction section's ports come from the **composed** service that shares its name; a tool with no
+service ports gets none.
+
+## The live half: the env self-read
+
+The command reads `GET /environments/{envId}` with this env's self-action token (D184) for what only
+the controller knows: the **status**, the environment's **mode**, its display **name**, its **issues
+channel**, the two lifecycle capabilities (code-tunnel and sshd), and each composed service's
+**readiness**. The self-read is required either way — an unreachable controller is exit 1 with no
+output, even though most of the rundown is local.
+
+The service list is the pod's and the state is the controller's, joined by name. A service the
+self-read names but the pod does not carry renders nowhere; a composed service the self-read does not
+name renders `(none)` for its state, which is real rather than defensive — the controller re-derives
+its list from the on-disk config, so a service removed there leaves the pod still carrying it with
+nothing live to say about it.
 
 The mode and the issues are what let an agent inside the pod learn *why* the rundown looks the way it
 does. An environment in [recovery mode](../../controller/docs/lifecycle/recovery-mode.md) is running
@@ -47,8 +76,8 @@ structured credentials field, and nothing is sourced from ESO or Secrets.
 
 The human render is sectioned: a header block (name, status, `mode:`, memory limit, DNS name), then
 the `issues:` block, then the capabilities, the env-level instructions, and the three joined
-sections. `fleet-admin` renders as a bare `enabled`/`disabled` — the controller has already resolved
-the environment's ask against what the deployment can hand it, so one word is the whole answer
+sections. `fleet-admin` renders as a bare `enabled`/`disabled` — composition already resolved the
+environment's ask against what the deployment can hand it, so one word is the whole answer
 ([fleet-admin.md](../../docs/platform/fleet-admin.md)). The two worker-derived capabilities —
 code-tunnel and sshd — share one projection, a
 lifecycle state plus the controller's https link where the snapshot carries one, so they render
@@ -57,16 +86,21 @@ from `disabled`, which is a pod carrying no daemon. The deployment-wide `enabled
 deliberately not decoded: the state already answers the in-pod reader's question, and showing both
 would be two switches for one capability.
 
-Each capability leaf's disposition — rendered, with where it lands in both forms, or omitted, with
-why — is recorded in a fixture shared with the contracts package, and a gate holds the command to it:
-a capability the contract gains cannot quietly stop appearing here, and neither form may carry
-anything the fixture does not claim
+`capabilities:` is the one block assembled from **both** sources, and each leaf's disposition — where
+it lands in both forms, and which source supplies it — is recorded in a fixture shared with the
+contracts package, with a gate holding the command to it: a capability the contract gains cannot
+quietly stop appearing here, and neither form may carry anything the fixture does not claim
 ([capabilities-inventory.md](../../packages/kubecoder-contracts/docs/capabilities-inventory.md)).
 
-The three joined
-sections — tool/service blurbs, services with their state, application ports. The issues block sits
-directly under the header, ahead of the rundown it explains, and renders `(none)` when the channel is
-empty, like every other section.
+The three joined sections are the tool/service blurbs, the composed services with their state, and
+the application ports. Where the pod carries the **image builder**, it is named under
+`tools & services` after the D147 blurbs — the controller pins that list's order and this entry is
+not on it — with a blurb of kc's own, because the builder is in neither catalog and so has an
+`instructions` field nowhere ([image-builder.md](../../docs/platform/image-builder.md)). A block
+holding only the builder is not `(none)`. Under `--output=json` it is a bare `imageBuilder` flag
+rather than a `sections` entry, `sections` being where the operator-authored blurbs live. The issues
+block sits directly under the header, ahead of the rundown it explains, and renders `(none)` when the
+channel is empty, like every other section.
 
 Every instruction blurb — the env-level one and each section's — is **folded** on the way out, under
 the indent it renders at ([cli-text-fold.md](cli-text-fold.md)). An issue's `detail` is the one body

@@ -26,7 +26,8 @@ per doc — read the entry for the area you are changing.
   itself against (CN-07), and the drift it does and does not catch.
 - [capabilities-inventory.md](capabilities-inventory.md) — the shared fixture that pins the
   `Environment.capabilities` leaf set to this package's model and to what `kc env describe` renders,
-  each leaf `rendered` or `omitted`, so a capability cannot vanish from the worker's hand-written
+  each leaf `rendered` or `omitted` — plus the `composeTime` block on the three the command shows from
+  the pod's own env file instead — so a capability cannot vanish from the worker's hand-written
   mirror.
 
 ## The repo-owned manifests

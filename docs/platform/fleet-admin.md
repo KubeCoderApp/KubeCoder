@@ -64,7 +64,10 @@ predates the values composes every environment exactly as it always did.
   holds and that another environment is someone else's workspace
   ([claude-md-template.md](../../worker/docs/setup/claude-md-template.md)).
 - **`capabilities.fleetAdmin.enabled` on the env snapshot**, the resolved answer rather than the
-  repository's ask, rendered by `kc env describe`
+  repository's ask, which is what the fleet-facing surfaces read.
+- **`fleetAdmin` on the pod's own mounted `env.json`** — the same gate resolved at compose time, and
+  the one `kc env describe` renders, so the in-pod line reports the pod the agent is actually in
+  rather than what the repository's file asks for today
   ([env-describe.md](../../worker/docs/env-describe.md)).
 
 Not the registration file: it is deliberately **not** Claude Code's `managed-mcp.json`, which loads

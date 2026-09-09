@@ -571,9 +571,11 @@ Four things to know before writing one:
 [`kc env describe`](cli/kc-env-describe.md). An entry with no `description` shows up blank in the
 catalog listing, which is the one thing making a curated catalog hard to shop from.
 
-**Keep a `description` to one line if you can.** `kc catalog` wraps one longer than 80 characters
-onto further lines, indented under the description column so the entry still reads as one block —
-but a listing is easiest to shop from when every entry is a line.
+**Keep a `description` short.** `kc catalog` prints every entry as a block — the name on a line of
+its own, the description and everything else indented under it — and wraps a description too long to
+fit onto further lines of that block. Nothing is lost, but a listing is easiest to shop from when
+each entry stays a line or two. Write it to **76 characters** and it renders exactly as you typed
+it.
 
 **`dataPath` is what makes a service's data survive.** Every service in a repository's list gets a
 data folder in that environment's storage, named after the service's own catalog name, but the
@@ -591,10 +593,12 @@ in every environment that selects it — an agent runs that command to read it. 
 templating and no substitution — and comes from the catalog, so the same blurb appears everywhere.
 Empty (the default) contributes nothing. This is the right place for the connection details an agent
 otherwise has no way to discover — a sidecar's own environment variables are not visible from the dev
-container, and KubeCoder disables Kubernetes' service-link variables. `kc env describe` wraps a line
-longer than 80 characters and prints every shorter line exactly as you wrote it, so text you wrapped
-yourself renders as authored; a long word is never broken, which is what keeps a URL or a credential
-written into a blurb copy-pasteable.
+container, and KubeCoder disables Kubernetes' service-link variables. `kc env describe` prints the
+blurb indented under the entry's name, wraps any line too long to fit there, and prints every line
+that does fit exactly as you wrote it — so text you wrapped yourself renders as authored. **Wrap at
+76 characters**, counting any indent you type into the line, and nothing is re-wrapped wherever
+KubeCoder prints it. A long word is never broken, which is what keeps a URL or a credential written
+into a blurb copy-pasteable: such a line runs past the edge instead, deliberately.
 
 ### `toolchains`
 
@@ -605,12 +609,19 @@ not thereby a service or a profile.
 
 Like `services`, the block is **optional** and defaults to empty.
 
+**A toolchain shows more in the catalog than a service does.** Beside the name, description and
+ports every entry carries, [`kc catalog`](cli/kc-catalog.md) prints a toolchain's **memory limit**
+and the **home overlays** it declares — the two things whoever writes a repository's `tools:` entry
+weighs before selecting it: how much memory the sidecar will run in, and which persistent home
+directories they therefore need not declare themselves. Neither is a credential, which is why the
+open catalog route carries them.
+
 | Key | Meaning |
 | --- | --- |
 | `container` | the sidecar as a **raw Kubernetes container spec**. **Required**; must carry `resources.limits.memory`, and must **not** carry `command` or `args` |
 | `description` | a short catalog blurb, listed by [`kc catalog`](cli/kc-catalog.md). Default: `""` |
 | `instructions` | free text describing the toolchain to the agent. Default: `""` |
-| `homeOverlays` | home directories this toolchain needs persisted. Default: empty |
+| `homeOverlays` | home directories this toolchain needs persisted, listed by [`kc catalog`](cli/kc-catalog.md). Default: empty |
 | `ports` | a list of `{port, type}` records, as for a service. Default: empty |
 | `activationWrapper` | an argv prefix prepended to every command `kc cexec` runs here. Default: none |
 | `shmSize` | the size of the sidecar's `/dev/shm`, e.g. `1Gi`. Default: none (the 64 MB Kubernetes default) |
@@ -634,7 +645,8 @@ which has no such keys at all. A `services:` entry is the exception: it runs its
 no agent, and keeps its `command`.
 
 **`homeOverlays`** lets a toolchain declare the persistent home directories it needs, so a
-repository selecting it does not have to know. Each entry is a single direct child of the home
+repository selecting it does not have to know — and can check: [`kc catalog`](cli/kc-catalog.md)
+lists them on the entry, from inside any environment. Each entry is a single direct child of the home
 directory (`.corepack`, `.gradle`). The controller **unions** three sources — its own built-in list,
 the selecting repository's own [`homeOverlays`](config-yaml.md#homeoverlays), and the list of every
 toolchain it selects — and deduplicates them by **exact directory name**. So declaring a directory
@@ -673,7 +685,8 @@ path *inside the toolchain image* — it is not sourced, and a blank first eleme
 
 **`instructions`** behaves exactly as it does on a service: catalog-sourced, static, empty by
 default, surfaced by [`kc env describe`](cli/kc-env-describe.md) in every selecting environment and
-wrapped there at 80 characters, leaving shorter lines as you wrote them.
+wrapped there to fit, leaving every line that already fits as you wrote it — so write it to 76
+characters.
 
 **A container-image builder is not a toolchain.** It has its own block, [`kaniko`](#kaniko), and a
 repository opts in with a top-level key rather than a `tools:` selector — so a `tools:` entry naming
