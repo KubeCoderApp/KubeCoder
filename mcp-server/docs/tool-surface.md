@@ -11,7 +11,7 @@ calls each in turn. Adding a family is one module and one line — no transport 
 | Session | `tools/session.py` | the lifecycle and headless-drive tools — see [session tools](session-tools.md) |
 
 The full set is pinned by an **equality** assertion, not a subset check
-(`tests/test_session_tools.py:207-213`), so adding or renaming a tool is a deliberate act that fails
+(`tests/test_session_tools.py:209-214`), so adding or renaming a tool is a deliberate act that fails
 the suite until the expectation moves with it.
 
 ## Nothing about a tool is declared twice
@@ -35,9 +35,10 @@ Two things carry the human-readable half:
   commentary. It should say what the tool does, what it returns, and what makes it fail.
 - **`Annotated[T, Field(description=...)]` describes an argument.** Descriptions shared across tools
   are module-level aliases rather than repeated literals: `Env`, `Project`, and the session family's
-  `SessionId` / `ExpectConversationId` / `StartProject` / `StartCwd` / `StartResume`.
-  `tools/project.py` and `tools/session.py` import `Env` from `tools/environment.py`, so the env
-  identifier is described once for all 24 tools that take it.
+  `SessionId` / `ExpectConversationId` / the `Start*` launch arguments, and the env family's
+  `Wait` / `WaitMs` / `IncludeSetupOutput`. `tools/project.py` and `tools/session.py` import `Env`
+  from `tools/environment.py`, so the env identifier is described once for all 24 tools that take
+  it.
 
 The server itself also carries `instructions` (`server.py:52-55`) — the orientation the client sees
 before any tool: what the server is for, and that every tool names its environment explicitly.
@@ -61,7 +62,7 @@ Return the contracts model whenever it fits, and return it whole: the env tools 
 project verbs return `ProjectCommandResult`, unshaped. A model annotation is also what makes the
 structured result an object of its own: FastMCP wraps a bare `list` return under a `result` key, so
 unwrapping an envelope to its items would cost the caller the field names *and* the second class.
-Two places deviate, both **presentation** — neither re-declares a wire model:
+Three places deviate, all **presentation** — none of them re-declares a wire model:
 
 - **`list_projects`** returns `{project, description, cwd}` rows and drops `ProjectView.repo`, which
   is noise in the common case. The `repo` key is added back **only** to rows whose `project` name
@@ -69,6 +70,16 @@ Two places deviate, both **presentation** — neither re-declares a wire model:
   appears exactly where it disambiguates (`tools/project.py:40-57`).
 - **The session tools** return the adapter's own small models, because the handle and status they
   present are bridged rather than passed through ([session tools](session-tools.md)).
+- **`list_environments` and `get_environment`** return the same `Environment` with every setup
+  step's `outputTail` **blanked** — a `model_copy`, so the declared reply shape is still exactly
+  ①'s. Step names and statuses are untouched, since they are the failed-step signal; only the
+  captured output goes, because a many-step env carries up to 4 KB per step and a long fleet pass
+  paid for all of it on every call. `list_environments` never carries a tail at all;
+  `get_environment` carries one only under `include_setup_output`. **The other nine env tools do not
+  deviate** — a lifecycle verb returns ①'s `Environment` unshaped, tails included, because the
+  reader is where the cost repeats. Blanking rather than dropping is forced by the field being a
+  non-optional `str` — which is why both docstrings say a blank tail means *suppressed*, not a step
+  that printed nothing (`tools/environment.py`).
 
 Tools whose ① call returns no content return `{}` rather than null, so the client always gets an
 object.

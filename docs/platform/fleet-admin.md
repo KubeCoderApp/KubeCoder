@@ -153,10 +153,12 @@ with, it does.
 
 ### What comes back, and what a driven session starts with
 
-- **Setup output is off by default.** `list_environments` never carries it; `get_environment`
-  carries it only under `include_setup_output: true`. It is suppressed rather than omitted —
-  `outputTail` is a non-optional string, so a suppressed tail reads `""` beside the step's name and
-  status, and the failed-step signal survives on every call.
+- **Setup output is off by default on the two read tools.** `list_environments` never carries it;
+  `get_environment` carries it only under `include_setup_output: true`. It is suppressed rather than
+  omitted — `outputTail` is a non-optional string, so a suppressed tail reads `""` beside the step's
+  name and status, and the failed-step signal survives on every call. The lifecycle tools return ①'s
+  environment unshaped, so a waited `create_environment` or `restart_environment` still answers with
+  the tails.
 - **`start_headless_session` takes `agent`, `model`, `reasoning_effort` and `env_vars`** beside
   `cwd` and `resume`, so an unattended run chooses what its session drives with. `env_vars` is an
   ordered list of `NAME=VALUE` strings — not `env`, which names the environment on every fleet tool

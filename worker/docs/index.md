@@ -117,7 +117,8 @@ the root [`docs/`](../../docs/index.md).
   registrations live in container-local managed settings rather than the shared home (D235), the
   SessionStart hook and its report, the turn-boundary hooks and the two events they register on, the
   shared no-op guard that keeps both inert outside a worker-launched session, the
-  resume→survival→fresh dance, and the optimistic create path (D157).
+  resume→survival→fresh dance, the optimistic create path (D157), and the fleet MCP registration a
+  granted environment gets — including the call timeout that makes a fleet tool's wait usable.
 - [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded preamble template,
   its seven rendered sections, the eager-cost policy and the `## Tooling` carve-out (D054/D187).
 - [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md) — the locked, atomic,
@@ -148,9 +149,10 @@ the root [`docs/`](../../docs/index.md).
   left un-nudged (D200).
 - [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the
   queue-less status machine, the one conversation id a session is bound to, how a turn is counted
-  terminal and the single bounded wait behind that, the replayable on-disk log with its offset
-  stream, the idle reaper, pod-restart non-survival and the boot sweep (D149/D150), and why a
-  headless turn refuses inbound peer messages unless the create opted in (D241).
+  terminal and the single bounded wait behind that, the whole-turn reply a resolution buffers, the
+  replayable on-disk log with its offset stream, the idle reaper, pod-restart non-survival and the
+  boot sweep (D149/D150), and why a headless turn refuses inbound peer messages unless the create
+  opted in (D241).
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the one interactive `kc session` verb (bare /
   `--new` / `--ui`), TTY detection and the no-TTY create rule, the two-tab picker's construction, and
   the two tabs' row rules (D072/D163/D172).

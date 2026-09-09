@@ -24,8 +24,9 @@ loopback inside an env pod.
 - **Every tool takes an explicit `env`.** There is no "current environment".
 - **Polling only.** No notification, subscribe or watch tool, and nothing pushed to the client.
 - **Ride the right HTTP client.** The project run verbs use `project_controller`, the response
-  long-poll uses `sessions_stream_controller`, everything else the default. Getting this wrong makes
-  healthy calls die as spurious `503`s.
+  long-poll uses `sessions_stream_controller`, an env call that actually waits uses
+  `env_wait_controller`, everything else the default. Getting this wrong makes healthy calls die as
+  spurious `503`s.
 
 ## Specs + docs
 

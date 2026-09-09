@@ -38,10 +38,14 @@ gets.
 ## Polling only
 
 The surface has no server→client channel. There is no notification, subscribe or watch tool, and
-nothing is pushed — a caller learns an outcome by calling a tool for it, which is why the headless
-turn result arrives through a [long-poll](session-tools.md) rather than a push. This is a promise to
+nothing is pushed — a caller learns an outcome by calling a tool for it, which is why both the
+headless turn result and an environment reaching `ready`/`settled` arrive through a call the
+controller **holds open** ([session tools](session-tools.md),
+[timeouts](http-timeouts.md)) rather than through a push. A held call is still one ① call answered
+once, so it costs the surface neither a subscription nor a second predicate: the readiness judgement
+is the controller's (D151). This is a promise to
 the client, not an implementation detail, so the test suite asserts that no registered tool name
-looks like a push (`tests/test_session_tools.py:181-187`).
+looks like a push (`tests/test_session_tools.py:217-222`).
 
 That promise is what lets the transport be [stateless](transport.md), which in turn is what lets the
 Deployment scale and sit behind an ordinary Service.

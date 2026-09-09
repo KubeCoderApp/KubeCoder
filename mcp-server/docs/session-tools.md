@@ -15,8 +15,8 @@ The family is **layered**:
 The two start verbs are deliberately **two verbs, not one with an `interactive` flag**: they produce
 sessions with different capabilities, so a boolean would hide the branch that actually matters. The
 suite pins that split and both asymmetries by asserting the two schemas by equality —
-`{env, project, cwd, initial_prompt}` interactive, `{env, project, cwd, resume}` headless
-(`tests/test_session_tools.py:223-245`).
+`{env, project, cwd, initial_prompt}` interactive, `{env, project, cwd, resume, agent, model,
+reasoning_effort, env_vars}` headless (`tests/test_session_tools.py:225-251`).
 
 ## The handle is the name, never a UUID
 
@@ -79,9 +79,33 @@ surface ① carries no send route for that kind — so an unseeded start leaves 
 someone types into it from Telegram or a terminal in the pod.
 
 `start_headless_session` takes no seed: a headless client creates and then sends, so one there would
-be a second way to do what `send_session_message` already does. Its own extra argument, `resume`,
-picks a conversation up rather than seeding a turn
-([session-conversation.md](session-conversation.md)).
+be a second way to do what `send_session_message` already does. Its own extra arguments launch the
+session rather than seeding a turn — `resume` picks a conversation up
+([session-conversation.md](session-conversation.md)), and `agent`, `model`, `reasoning_effort` and
+`env_vars` choose what the session drives with (below).
+
+## The headless start chooses what the session drives with
+
+Beside `resume`, `start_headless_session` carries four launch knobs onto the ① create body:
+`agent`, `model`, `reasoning_effort` (camelCased to `reasoningEffort` on the wire) and `env_vars`.
+Each is optional and each absent one falls back to the environment's configured default — a create
+that asks for none of the six knobs sends **no body at all**, which is the same call the tool made
+before they existed.
+
+The pass-through list is `env_vars` and not `env`, because `env` is the environment id on every tool
+(D153). It is an ordered list of `NAME=VALUE` strings merged onto the spawned `claude` process
+environment, order and duplicate names preserved, and the tool **validates it before calling ①**:
+a token must split on `=` into a non-empty NAME and a VALUE (which may be empty, and may itself
+contain `=`), and NAME must not begin with `KUBECODER_`, the environment's own variable namespace.
+Those are the in-pod `kc session create-headless` rules
+([headless-cli.md](../../worker/docs/sessions/headless-cli.md)) restated here on purpose: the
+contract calls `HeadlessCreateRequest.env` *already-validated* and the worker-side merge applies no
+filter of its own, so a fleet path that skipped the check would open the hole the CLI closes.
+
+Four of ①'s create fields stay unreachable from this surface — `disableSlashCommands`,
+`strictMcpConfig`, `mcpConfig` and `enableCrossSessionMessaging`, all of them plumbing a driver
+does not choose per session. The suite asserts the tool's schema **disjoint** from those four, so
+exposing a fifth knob is a deliberate edit rather than a silent widening.
 
 ## The drive tools check the kind first
 
@@ -96,11 +120,13 @@ optional conversation assertion too, checked first
 ## Getting the answer back
 
 `get_session_response` is the **sole** delivery path; nothing is pushed
-([polling only](adapter-shape.md)). It long-polls, defaulting `wait_ms` to `RESPONSE_WAIT_MS` — ten
-minutes. The default is large on purpose: one call then covers a whole turn, and a headless client
-burns the fewest round-trips and tokens. It is safe because the [streaming client](http-timeouts.md)
-has no total ceiling. A caller that would rather stay responsive passes a small `wait_ms` and
-re-polls.
+([polling only](adapter-shape.md)). It long-polls on the adapter's one shared wait budget
+(`waits.py`) — `wait_ms` defaults to **15 minutes** and is **clamped at 60**, never refused. The
+default is large on purpose: one call then covers a whole turn, and a headless client burns the
+fewest round-trips and tokens. The transport imposes neither number — the
+[streaming client](http-timeouts.md) has no total ceiling — they are the budget every held call on
+this surface shares with the [env tools' `wait`](../../docs/api/controller-api.md). A caller that
+would rather stay responsive passes a small `wait_ms` and re-polls.
 
 The terminal `ResultEvent` maps to `{turn, state, text}`:
 

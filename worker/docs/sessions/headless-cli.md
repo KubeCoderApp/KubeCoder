@@ -32,9 +32,12 @@ synchronous path.
   the rule that refused it — with **no** usage block (unlike a wrong positional count or a bad flag,
   which cobra rejects and prints *with* the usage block; see
   [../cli-exit-codes.md](../cli-exit-codes.md#no-rejection-is-ever-silent)).
-  **The prefix refusal is the CLI's alone.** The worker-side merge applies no NAME filter and the
-  headless-create route decodes `Env` off the request body without one, so the guard binds a caller
-  that shells out to `kc` and not one that posts to the drive route itself.
+  **Both refusals are the CLI's alone, never the worker's.** The worker-side merge applies no NAME
+  filter and the headless-create route decodes `Env` off the request body without one, so nothing
+  below rejects a bad token and every northward path that reaches this route restates the two rules
+  for itself before calling — as the fleet MCP adapter's `start_headless_session` does
+  ([session-tools.md](../../../mcp-server/docs/session-tools.md)). A client posting the route
+  directly is bound by neither.
   The vars persist on the session and are merged onto the worker's own process
   env at **every turn's** spawn with the **pass-through winning** over an inherited same-name var, and
   **`CLAUDECODE` is always stripped** — even when passed via `-e` (the nesting-detection carve-out), so

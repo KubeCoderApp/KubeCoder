@@ -15,10 +15,10 @@ Two boundaries, and both are faithful. Nothing we control is faked: the real
 `tests/conftest.py` is a helper module, imported relatively (`from .conftest import ...`); it holds
 no pytest fixtures. Read it first.
 
-- **`make_context(handler, project_handler=…, stream_handler=…)`** builds an `AdapterContext` whose
-  **three** controller clients ride three *distinct* mock transports. Passing a separate handler is
-  how a test proves which client a tool used — the assertion is that the other recorders stayed
-  **empty** ([three clients](http-timeouts.md)).
+- **`make_context(handler, project_handler=…, stream_handler=…, env_wait_handler=…)`** builds an
+  `AdapterContext` whose **four** controller clients ride four *distinct* mock transports. Passing a
+  separate handler is how a test proves which client a tool used — the assertion is that the other
+  recorders stayed **empty** ([four clients](http-timeouts.md)).
 - **`mcp_session`** connects a real `ClientSession` over in-memory streams. It proves everything
   about the tool layer and nothing about HTTP. Nearly every test uses it, through the `call_tool`
   and `list_tool_names` conveniences.
@@ -82,9 +82,10 @@ Some assertions exist to pin design rather than behaviour, and are meant to fail
 moves: the tool set is compared by **equality** so an added tool is deliberate; no tool name may
 look like a push, which pins [polling-only](adapter-shape.md); the start verbs' argument schemas are
 pinned by equality, so the two verbs never collapse into a boolean, the first-turn seed stays
-interactive-only and `resume` stays headless-only; the conversation guard is asserted present and
-optional on every handle-taking tool and absent from both start verbs; the three clients' timeouts
-are asserted against the constants they must clear; and the resource-server wiring is pinned where
+interactive-only while `resume` and the four launch knobs stay headless-only, and the four create
+knobs the fleet surface deliberately withholds are asserted *disjoint* from that schema; the
+conversation guard is asserted present and optional on every handle-taking tool and absent from both
+start verbs; the four clients' timeouts are asserted against the constants they must clear; and the resource-server wiring is pinned where
 it is easy to
 get subtly wrong — the verifier receives the issuer string as configured rather than a URL type's
 normalisation of it, the configured scope is both advertised and required and the static bearer

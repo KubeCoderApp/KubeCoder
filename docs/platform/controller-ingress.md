@@ -80,16 +80,19 @@ upstream* `Location`, and the snippet sets `proxy_redirect off` regardless.
 ## The timeout ladder
 
 The ingress's `location /` sets `proxy_read_timeout` and `proxy_send_timeout` to **3900s** — 65
-minutes (deviation #2). Every hop is looser than the one it wraps, so the innermost bound is the one
+minutes (deviation #2). Two request classes hold this location open, and each has a ladder of its
+own — the adapter gives a held call a **separate** client, so the run verbs' ceiling never bounds a
+wait. Within a class every hop is looser than the one it wraps, so the innermost bound is the one
 that fires and the error stays attributable:
 
-| Hop | Ceiling |
-| --- | --- |
-| worker run | unbounded — no worker-side run bound |
-| controller → worker | 600s (`PROJECT_COMMAND_TIMEOUT`, `controller/src/kubecoder_controller/context.py`) |
-| MCP adapter → controller Service | 630s (`PROJECT_COMMAND_TIMEOUT`, `mcp-server/src/kubecoder_mcp/controller_client.py`) |
-| ① `wait=ready\|settled` | 3600s (`MAX_WAIT_MS`, `controller/src/kubecoder_controller/env_wait.py`) — an over-long ask is clamped there, not refused |
-| ingress `location /` | **3900s** — never the binding ceiling |
+| Hop | Ceiling | Bounds |
+| --- | --- | --- |
+| worker run | unbounded — no worker-side run bound | a project command |
+| controller → worker | 600s (`PROJECT_COMMAND_TIMEOUT`, `controller/src/kubecoder_controller/context.py`) | a project command |
+| MCP adapter → controller Service | 630s (`PROJECT_COMMAND_TIMEOUT`, `mcp-server/src/kubecoder_mcp/controller_client.py`) | a project command |
+| ① `wait=ready\|settled` | 3600s (`MAX_WAIT_MS`, `controller/src/kubecoder_controller/env_wait.py`) — an over-long ask is clamped there, not refused | a held lifecycle call |
+| MCP adapter → controller Service | 3960s (`ENV_WAIT_TIMEOUT`, `mcp-server/src/kubecoder_mcp/controller_client.py`) | a held lifecycle call |
+| ingress `location /` | **3900s** — never the binding ceiling for either | both |
 
 Without it nginx's 60s default applies. Two request classes hold this connection **idle** — nothing
 on the wire until one buffered JSON body — for far longer than that. `POST

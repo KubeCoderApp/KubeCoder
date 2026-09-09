@@ -125,7 +125,7 @@ it back behind the departure. It carries the env-id alone: a client of either st
 the env's last-known state, so nothing about the departed env has to ride with it.
 
 Two more publishes are reached from outside the transition machinery, and each has to push for
-itself:
+itself — plus one call that is deliberately not a publish at all:
 
 - **`publish_repaired(env_id)`** — the [poison-record repair](../state/metadata-repair.md), wired at
   the composition roots. The reads that most often meet a corrupt record are the lifecycle services'
@@ -138,6 +138,14 @@ itself:
 - **`publish_agent_notification(env_id, message)`** — a worker notification forwarded verbatim onto
   the fleet stream's [notification channel](fleet-stream.md), the one fact no later fetch recovers. A
   notification is not a state change, so it holds no lock and moves neither stream's state channel.
+- **`job_settled(env_id)`** — the [lifecycle gate's](../lifecycle/gate.md) `on_settled`, fired as an
+  env's last outstanding job finishes. It carries **no projection**: it pokes the env-state hub
+  awake, moves neither change gate and takes none of this class's lock, because it answers "that job
+  is over", not "did this env change?". Its one consumer is a held ① `wait`, which re-reads the gate
+  on it; a stream subscriber woken by it takes an empty slot and writes nothing
+  ([env-state-stream.md](env-state-stream.md)). Without it, a bring-up that published its satisfying
+  projection *while it still held the job slot* — a kept pod that was already Ready, so nothing
+  changed after — would leave that wait sitting until its budget expired.
 
 ## The projection is the payload
 

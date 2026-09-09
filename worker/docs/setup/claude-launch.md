@@ -40,8 +40,12 @@ through the shared unlocked atomic-write primitive at 0644, with no read and not
 environment the controller granted the `fleetAdmin` capability: the MCP registration that puts
 KubeCoder's north adapter in front of this pod's Claude, under the server key `kubecoder-fleet`. Its
 endpoint comes from the pod variable the controller projects and its bearer stays a `${VAR}`
-reference the file never resolves, so the token is never written to disk. `internal/fleetmcp` owns
-the path, the two variable names and the content; nothing else in the worker spells them
+reference the file never resolves, so the token is never written to disk. Its remaining key is a
+per-server call `timeout` (`fleetmcp.CallTimeoutMs`, 65 minutes expressed in milliseconds), which is
+what makes a fleet tool's own wait usable at all: without it Claude Code's streamable-HTTP client
+aborts a tool call whose response headers have not arrived within a minute, and the north adapter
+holds those headers until the tool returns. `internal/fleetmcp` owns the path, the two variable
+names, the timeout and the content; nothing else in the worker spells them
 ([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)).
 
 Managed scope is what keeps a worker-owned registration out of `~/.claude/settings.json`, which is

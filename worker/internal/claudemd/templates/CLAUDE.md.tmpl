@@ -57,14 +57,16 @@ handed back at two minutes, and a headless session backgrounds nothing unless
 through `start_headless_session`'s `env_vars` when a session you drive needs it. That tool also
 takes `agent`, `model` and `reasoning_effort`.
 
-**Setup output is off by default** — steps come back named and statused with an empty `outputTail`,
-and `get_environment(include_setup_output=true)` is the one call that carries the text.
+**The two read tools drop setup output** — `list_environments` and a plain `get_environment` return
+steps named and statused with an empty `outputTail`; ask `get_environment(include_setup_output=true)`
+for the text.
 
 **When an environment restarts under a session you drive**, `get_session_response` answers
 `worker-unreachable` (502) while the pod is away — re-poll it. A `conflict` (409) means the
 environment is not running: `get_environment` with `wait: settled`, then
-`start_headless_session(resume=<conversation id>)`, then send "continue". A `session-busy` 409 is a
-different signal — that session is mid-turn.
+`start_headless_session(resume=<conversation id>)`, then send "continue" — but if that wait comes
+back `error` or `stopped`, the environment did not return: report that instead of retrying. A
+`session-busy` 409 is a different signal — that session is mid-turn.
 
 {{ end -}}
 ## Commits & notifications

@@ -23,11 +23,13 @@ changing. Plan-writers assemble a slice's required reading from here.
 
 - [architecture/api-boundary.md](architecture/api-boundary.md) — surface ① is the only way anything
   orchestrates an environment (D043): the three classes of caller (D102), why routes stay thin
-  (validate synchronously → 202 + `Location` → async), and the status-code contract.
+  (validate synchronously → 202 + `Location` → async), the opt-in `wait` that moves only *when* a
+  lifecycle call answers, and the status-code contract.
 - [architecture/route-inventory.md](architecture/route-inventory.md) — the complete surface-① table:
-  every route with its auth class and whether it answers synchronously or 202s, including the two
-  state streams, the headless-drive and project-command proxies, the client-credential and
-  enrollment routes, `kill`, `restart`, `rename` and `repos/cleanup`.
+  every route with its auth class and whether it answers synchronously or 202s, which five take the
+  optional `wait`/`waitMs` pair, including the two state streams, the headless-drive and
+  project-command proxies, the client-credential and enrollment routes, `kill`, `restart`, `rename`
+  and `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
   named-client set and their opaque per-client credentials (D224), how a bearer resolves and reaches
   a handler, the default-deny self-action guard, why the open surface is wider than the routes this
@@ -54,7 +56,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   `detail` as operator-facing copy, and validate-synchronously-then-record-async.
 - [architecture/wiring.md](architecture/wiring.md) — the composition root: `build_context` as the
   only place collaborators are constructed, the request → service → infrastructure layering with the
-  current module inventory, and the five `httpx` clients across three timeout regimes.
+  current module inventory — the held-response `EnvWaitService` among them — and the five `httpx`
+  clients across three timeout regimes.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env then the
   departure detector's arming, notifications, the SSH host-identity loop, the session-linger flush,
@@ -90,7 +93,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   record-don't-raise failure rule.
 - [lifecycle/gate.md](lifecycle/gate.md) — the per-env lifecycle gate (D127): the generation token
   that cancels a bring-up without blocking, the three safe points and the compensating delete, the
-  single job slot, and the lock-ordering rule that makes the gate's short lock a leaf.
+  single job slot, the outstanding-job count a held `wait` anchors on and the `on_settled` wake that
+  goes with it, and the lock-ordering rule that makes the gate's short lock a leaf.
 - [lifecycle/admission.md](lifecycle/admission.md) — the per-node environment **count** cap (D066,
   the successor to summed memory D013), the one predicate for which envs occupy a slot — a counting
   status **or** a pod (D209) — the fail-closed refusal on a node with no cap entry (D140),
@@ -115,9 +119,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   the configured `github.cloneHost` (D135), and compose-and-apply order with token-stable re-drive
   (D128).
 - [lifecycle/restart.md](lifecycle/restart.md) — the one verb that applies a running env's on-disk
-  config (D206): the request-less route and its always-`202`, the step order that puts every refusal
-  ahead of the stop, the hoisted admission pre-check, and the start refusal that is recorded rather
-  than left as a silent `stopped`.
+  config (D206): the body-less route and its always-`202`, why a caller that wants the new pod
+  passes a `wait`, the step order that puts every refusal ahead of the stop, the hoisted admission
+  pre-check, and the start refusal that is recorded rather than left as a silent `stopped`.
 - [lifecycle/stuck-env.md](lifecycle/stuck-env.md) — an env with no pod long past grace: the pod-alive
   marker splits it into the env that was up, which is **started again, once** (D215), and the one
   nothing ever saw, which is recorded with no cause claimed; why a slow bring-up is not fought and an
@@ -274,7 +278,7 @@ changing. Plan-writers assemble a slice's required reading from here.
   derive-and-publish as one unit under the single global lock and the one-way lock-ordering
   invariant it rests on (D130), and the two vanish paths — the reconcile one confirming the record is
   off the share before it announces a departure — plus the two publishes reached from outside the
-  transition machinery.
+  transition machinery and the one wake that publishes nothing.
 - [surfaces/fleet-stream.md](surfaces/fleet-stream.md) — surface ①'s fleet-wide client stream,
   `GET /stream`: how it differs from the per-env one, no environment on connect and the client's own
   fetch as the reconcile (D024), per-env coalescing latest-wins and the departure that rides once
@@ -289,7 +293,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   from the reconciler's chokepoint and its own whole-`Environment` change gate, the rename and
   repo-cleanup routes driving the reconcile nothing else would (D222), the coalescing slot that
   keeps a publish non-blocking under the reconciler's lock, the connect snapshot as the whole
-  recovery path, and the connect refusal that tells an absent env from an unreadable record.
+  recovery path, the second consumer that takes the subscription and writes no frames — a held ①
+  `wait` — and the connect refusal that tells an absent env from an unreadable record.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150), the project-command proxy (D152), the two pushes and what a failed one costs,
@@ -305,8 +310,9 @@ Controller-relevant design that deliberately lives outside this scope, because i
 or describes the system as a whole:
 
 - [controller-ingress.md](../../docs/platform/controller-ingress.md) — the nginx sidecar shipped in
-  `controller/ingress/`, whose `proxy_buffering off` carries the SSE relay and whose
-  `proxy_redirect off` lets the tunnel `vscode://` 307 through untouched.
+  `controller/ingress/`, whose `proxy_buffering off` carries the SSE relay, whose `proxy_redirect
+  off` lets the tunnel `vscode://` 307 through untouched, and whose timeout ladder outlasts both a
+  long `kc project` command and a held `wait`.
 - [node-placement.md](../../docs/platform/node-placement.md) — the taint, the toleration and the
   `static-zfs-pv` storage anchor the composed pod stamps (D044).
 - [shared-home.md](../../docs/platform/shared-home.md) and

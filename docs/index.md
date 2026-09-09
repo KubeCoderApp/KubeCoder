@@ -36,7 +36,8 @@ the implementing phase's own branch
   the REST conventions both share: no versioning, one bearer per hop, RFC 9457 problem+json with the
   known non-problem answers, idempotency, 202-then-event, the listing envelope, health probes.
 - [api/controller-api.md](api/controller-api.md) — surface ①, the controller REST API: the
-  `Environment` resource, the environment routes, the fleet state stream, the worker-proxied
+  `Environment` resource, the environment routes and the opt-in `wait` that holds five of them open
+  until the environment is there, the fleet state stream, the worker-proxied
   families behind one gate (code-tunnel, SSH transport, sessions, projects), repo discovery,
   profiles and capacity, the named-client credential lifecycle, the catalog, the logs redirect, and
   the status-code summary.
@@ -109,7 +110,8 @@ Code and product conventions:
   (D039/D050). The taint contract every controller and env pod must honour.
 - [platform/controller-ingress.md](platform/controller-ingress.md) — the pod's one nginx front door on
   8090 (D159): the five locations, the `/help` and `/desktop` prefixes preserved rather than
-  stripped, the timeout ladder that keeps long `kc project` commands alive, and the routing rules.
+  stripped, the timeout ladder that keeps long `kc project` commands and held `wait` calls alive,
+  and the routing rules.
 - [platform/controller-pod-containers.md](platform/controller-pod-containers.md) — the four
   containers in the controller pod, which three sit on the Service path, the loopback-only
   tunnel-reclaim actuator, and the pod's own volume set (the `/zfs` share, the config ConfigMap, the

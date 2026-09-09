@@ -62,6 +62,8 @@ and the outbound
 `change_reconciler.py` `ChangeReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the
 two hubs the reconciler feeds — `EnvStateHub` (`env_state_stream.py`) and `FleetStreamHub`
 (`fleet_stream.py`), the latter over `NotificationCursorStore` (`notification_cursors.py`).
+`env_wait.py` (`EnvWaitService`) reads the first of those hubs from the other side: it holds a
+lifecycle route's response open, as a subscriber, until the env answers the caller's `wait`.
 `podcomposer.py` sits here too — it turns config plus manifest into the
 Kubernetes objects the environment service applies.
 

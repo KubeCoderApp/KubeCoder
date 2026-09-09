@@ -7,13 +7,17 @@ existing `stop()` → `start()` composite of [operations.md](operations.md) fron
 Every dependency the validation needs — the storage layout, the manifest reader, the composer, the
 metadata store — was already on that class.
 
-The route is **request-less**: there is nothing to choose. It always answers `202` + the
+The route is **body-less**: there is nothing to choose. It always answers `202` + the
 `Environment`, because it always schedules a bring-up and so never has `stop`'s already-at-target
 `200` to give. The whole body is blocking (disk, git, k8s), so the route runs it off the event loop.
-The snapshot it answers with still reads `running` — the old pod is only *being* deleted, and a
-terminating pod is a present one to `derive_status` — so the transition is reported by the state
-frames the pod's own changes publish, never by the answer. The manifest errors it
-maps are [manifest-guards.md](manifest-guards.md).
+Absent a wait, the snapshot it answers with still reads `running` — the old pod is only *being*
+deleted, and a terminating pod is a present one to `derive_status` — so the transition is reported by
+the state frames the pod's own changes publish, never by the answer. A caller that would rather be
+answered from the pod this restart brings up passes the optional `wait`/`waitMs` query
+([controller-api.md](../../../docs/api/controller-api.md)); this is the route it matters most on,
+because the wait's predicate is anchored to the bring-up the call scheduled and so can never be
+satisfied by that pre-bring-up snapshot, which reads `running` with `setupRunning` false. The
+manifest errors it maps are [manifest-guards.md](manifest-guards.md).
 
 ## The step order is the contract
 

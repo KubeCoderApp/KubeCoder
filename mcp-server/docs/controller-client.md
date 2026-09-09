@@ -6,7 +6,7 @@ reads a status code. The surface it speaks is specified in
 [`api/controller-api.md`](../../docs/api/controller-api.md).
 
 `ControllerClient` wraps one `httpx.AsyncClient`, prefixes the configured base URL, and sends
-`Authorization: Bearer <client_token>` on every request. Three instances exist, differing only in the
+`Authorization: Bearer <client_token>` on every request. Four instances exist, differing only in the
 client they wrap — see [timeouts](http-timeouts.md).
 
 ## Wire models pass through verbatim

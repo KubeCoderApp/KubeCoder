@@ -104,6 +104,21 @@ no record, `503 environment-unreadable` where it holds one that would not read, 
 both routes share
 ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)).
 
+## A second consumer, which writes no frames
+
+The subscription and the SSE framing are two things. `subscribe()` attaches a subscriber and hands
+back it and its connect snapshot; `open()` is that plus the byte generator, and it is what the route
+takes. A held ① [`wait=ready|settled`](../../../docs/api/controller-api.md) call takes `subscribe()`
+directly (`env_wait.py`): it reads each projection off the coalescing slot with `take()` and answers
+with the projection itself rather than writing frames, so it owns its own `unsubscribe()` where the
+generator does its own detach. A held wait is therefore one more subscriber in the fan-out above,
+and a stream and a wait watching one env read the same projections from the same publisher.
+
+`poke(env_id)` is the one wake that carries **no** projection — the lifecycle gate's last
+outstanding job for that env has finished ([change-reconciler.md](change-reconciler.md)'s
+`job_settled`). It moves no change gate and publishes nothing, so a stream subscriber woken by it
+takes an empty slot and writes nothing at all; only the wait acts on it, by re-reading the gate.
+
 ## Many subscribers, and an idle stream
 
 Any number of clients in one pod may hold their own streams — several VS Code windows attach to one

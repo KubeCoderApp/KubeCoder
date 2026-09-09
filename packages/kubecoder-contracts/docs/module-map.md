@@ -11,8 +11,9 @@ module rather than being filed under whichever surface came first.
   the `state` frames the surface's two SSE routes push, plus the capability, port, endpoint and issue
   shapes hanging off it. One schema for both, so a fetch and a frame are byte-identical.
 - **`controller_api.py`** — everything on ① that is not the `Environment`: the create and rename
-  requests, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node
-  capacity, the `/catalog` view, the generic `ListResponse[T]` envelope and the fleet's own
+  requests, `EnvWait` — the `none|ready|settled` levels a lifecycle call may be held to — repo
+  discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node capacity, the
+  `/catalog` view, the generic `ListResponse[T]` envelope and the fleet's own
   `EnvironmentListResponse`, the named-client credential lifecycle (the client list, the mint pair,
   and the enrollment request / ticket / status trio), and
   the fleet stream's four non-`Environment` frame payloads — `EnvironmentGone` (`{envId}`),

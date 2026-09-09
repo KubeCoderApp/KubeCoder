@@ -38,9 +38,14 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
   self-corrects on the turn that discovers the new id.
 - **`Interrupt`** kills the in-flight turn's process (`interrupting → idle`) and resolves the message
   as `interrupted` (no queue to clear); it is a no-op on an idle session.
-- Every turn resolution increments a **monotonic turn counter** and buffers the terminal **result
-  event** (turn + text + `isError` + `interrupted`), retained until the next `send` or `end` so a
-  late/reconnecting reader still gets it.
+- Every turn resolution increments a **monotonic turn counter** and buffers one **result event**
+  (turn + text + `isError` + `interrupted`), retained until the next `send` or `end` so a
+  late/reconnecting reader still gets it. Its text is the **whole turn's**: one prompt emits several
+  `result` events (below), and every text they carried is joined in stream order, separated by a
+  blank line — so a close-out the model wrote before the turn backgrounded a wait reaches the driver
+  instead of being overwritten by the last re-invocation's reply. A result with no text contributes
+  nothing to the join, and `isError` is the **last** result's alone, because it reports how the turn
+  ended (`turnResult`, `turn.go`).
 - **A turn's context dies with the turn.** Resolution cancels it, and the paths that end a turn from
   outside — `Interrupt`, `End`, the idle reaper — cancel it themselves, so the spawn's
   cancel-kills-the-process watcher goroutine returns with the turn rather than parking on
@@ -118,11 +123,13 @@ key added there later would defeat it silently.
 
 Turn output is **condensed on disk**, not a ring buffer. The ported `streamProcessor` maps stream-json
 events to human-readable lines with elapsed stamps (`[init] Session started …`, `[tool_use: …]`,
-`[result] Done …`); the ported `turnTracker` tells a genuinely-**terminal** `result` from the
-**background-yield** boundaries one prompt emits — it counts the results a turn still owes, the
-model's own plus one **delivery turn** per completed background task the CLI has to wake the model
-with, so a completion queued mid-turn is never reaped with the process. The
-log **accumulates across turns** so byte offsets are monotonic; the 1h reaper (and `end`) deletes it.
+`[result] Done (2.5s): …`) — a `result` line carries its own text, truncated to 80 runes, under
+`Done` and `Failed` alike, so the log never disagrees with the reply the turn carries; a textless
+result keeps the bare `Done (…)`. The ported `turnTracker` tells a genuinely-**terminal** `result`
+from the **background-yield** boundaries one prompt emits — it counts the results a turn still owes,
+the model's own plus one **delivery turn** per completed background task the CLI has to wake the
+model with, so a completion queued mid-turn is never reaped with the process. The log
+**accumulates across turns** so byte offsets are monotonic; the 1h reaper (and `end`) deletes it.
 
 Which completions owe a turn is read off two fields `task_started` carries. A **backgrounded** task's
 tool_result was already answered at launch, so its completion cannot ride on it and the CLI has to

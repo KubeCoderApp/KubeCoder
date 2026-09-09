@@ -12,20 +12,21 @@ doc — read the entry for the area you are changing.
 - [controller-client.md](controller-client.md) — the one place HTTP-to-controller logic lives: wire
   models passed through verbatim, the three paths that produce a `ControllerError`, the SSE
   response consumer, and why it is a copy of the bot's rather than a shared one.
-- [http-timeouts.md](http-timeouts.md) — the three `httpx` clients and why riding the wrong one is a
-  correctness bug: 15s buffered, 630s for the project run verbs, and a 60s read with no ceiling for
-  the response stream.
+- [http-timeouts.md](http-timeouts.md) — the four `httpx` clients and why riding the wrong one is a
+  correctness bug: 15s buffered, 630s for the project run verbs, a 60s read with no ceiling for the
+  response stream, and 3960s for an env call held on a `wait`.
 
 ## The tool surface
 
 - [tool-surface.md](tool-surface.md) — how a tool is declared: schemas derived from the contracts
   models and never re-declared, why a list route's envelope is returned whole (D248), docstrings as
   the model-facing interface, the shared argument annotations, the explicit `env` rule (D153), and
-  the two deliberate output shapings.
+  the three deliberate output shapings — including the blanked setup-output tails.
 - [session-tools.md](session-tools.md) — the family that actually translates: the name-not-UUID
   handle, the two meanings of `status`, `project`/`cwd` collapsed to one launch directory, the
-  interactive start's first-turn seed, the headless-only guard, and the long-poll that delivers a
-  turn.
+  interactive start's first-turn seed, the headless start's four launch knobs and the `env_vars`
+  refusal beside them, the headless-only guard, and the long-poll that delivers a turn on the
+  surface's shared 15/60-minute wait budget.
 - [session-conversation.md](session-conversation.md) — the second identity beside the handle (D259):
   `conversation_id` on both readers, `resume` carrying a conversation across a pod restart, and the
   opt-in `expect_conversation_id` assertion that refuses a handle now naming a stranger.
@@ -52,9 +53,9 @@ doc — read the entry for the area you are changing.
 
 ## Testing
 
-- [testing.md](testing.md) — the two faithful boundaries, the harnesses that prove which controller
-  client a tool used, what "covered" means per change type, and the assertions that exist to pin
-  design.
+- [testing.md](testing.md) — the two faithful boundaries, the four-transport harness that proves
+  which controller client a tool used, what "covered" means per change type, and the assertions that
+  exist to pin design.
 
 ## Maintaining this index
 

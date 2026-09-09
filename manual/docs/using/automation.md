@@ -165,11 +165,13 @@ call* brought up. It matters most on `restart_environment`: without a wait, its 
 environment as it stood before the restart, which still reads `running` while the outgoing pod is
 being taken down.
 
-**Setup output comes only when you ask for it.** The tail of each setup command's output rides one
-call: `get_environment` with `include_setup_output: true`. A plain `get_environment` does not carry
-it and `list_environments` never does. Every step keeps its name and its status either way — a
-failed step is visible without its output — and its `outputTail` comes back **empty**, so an empty
-tail means output that was held back, not a command that printed nothing.
+**Setup output comes only when you ask for it — on the two tools you read an environment with.**
+`list_environments` never carries the tail of a setup command's output, and `get_environment` carries
+it only when you pass `include_setup_output: true`. Every step keeps its name and its status either
+way — a failed step is visible without its output — and its `outputTail` comes back **empty**, so an
+empty tail means output that was held back, not a command that printed nothing. The tools that
+*change* an environment answer with it: a `create_environment` or `restart_environment` reply
+carries whatever output the steps had at that moment, asked for or not.
 
 **Projects** — `.kubecoder/project.yaml`'s entry points, run remotely:
 
@@ -272,10 +274,16 @@ Conventions for writing a session client:
 An environment wait and a turn poll both hold the connection open, and either can sit there for the
 whole budget you gave it.
 
-**Give your own client a timeout longer than the budget you ask for.** Nothing between the client
-and the adapter cuts a wait short of the hour the adapter allows, so what ends a long call is the
-budget — unless the client gives up first. A client built on Claude Code needs its per-server
-`timeout` (milliseconds) raised past the budget you intend to ask for: it abandons a tool call whose
+**Give your own client a timeout longer than the budget you ask for.** Reached
+[from inside the cluster](#pointing-a-client-at-it), nothing between the client and the adapter cuts
+a wait short of the hour the adapter allows, so what ends a long call is the budget — unless the
+client gives up first. Reached at a **published hostname** instead, the call also crosses whatever
+reverse proxy your deployment puts in front of it, and that proxy's own read timeout ends the call
+whatever budget you asked for — often after a minute or two. Check it before sizing a wait in
+minutes from outside, or ask for a budget that fits inside it and call again.
+
+A client built on Claude Code needs its per-server `timeout` (milliseconds) raised past the budget
+you intend to ask for: it abandons a tool call whose
 response has not begun after 60 seconds, or after that `timeout` when it is larger, and every
 response here is sent in one piece once the tool finishes. In a
 [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) environment that timeout is set
