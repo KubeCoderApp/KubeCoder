@@ -3565,6 +3565,47 @@ def test_a_message_landing_mid_create_refuses_the_confirm(controller) -> None:  
     drive(controller, body)
 
 
+def test_a_fresh_env_card_broadcast_ends_the_waiting_rename(controller) -> None:  # 220 V13
+    # The card broadcast is the arrival with the widest trigger, not an edge path: message tracking
+    # is in-memory, so after every bot restart the first frame for every env broadcasts fresh — as
+    # does any env created outside the bot (the MCP adapter, `kc`, the extension).
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.state_frame(make_env("e-2", status=EnvStatus.running))  # never rendered here
+        sends = d.rec.of("sendMessage")
+        assert len(sends) == 1  # the card itself appeared — no standalone notice rode along
+        assert "<b>e-2</b>" in sends[0]["text"]
+        await d.message("My Env")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        assert "the rename was cancelled" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_a_degraded_notification_ends_the_waiting_rename(controller) -> None:  # 220 V13
+    # The verbatim send is rejected and the ping arrives ESCAPED instead. A message still appeared,
+    # so the rule binds on the fallback send — which the verbatim send's own raise skipped past.
+    def reject_broken(endpoint: str, payload: dict) -> bool:
+        return endpoint == "sendMessage" and "<broken>" in payload.get("text", "")
+
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    rec = RecordingRequest(bad_request=reject_broken)
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.notification_frame("e-1", "build <broken> markup")
+        sends = d.rec.of("sendMessage")
+        assert len(sends) == 2  # the rejected verbatim attempt, then the degraded fallback
+        assert "&lt;broken&gt;" in sends[1]["text"]  # what actually landed in the chat
+        await d.message("My Env")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        assert "the rename was cancelled" in d.rec.last_text()
+
+    drive(controller, body, rec=rec)
+
+
 def test_an_in_place_card_edit_does_not_end_the_rename(controller) -> None:  # 220 V13
     # Every env state transition edits its tracked card. Counting those would cancel a rename on
     # routine background churn rather than on the interruption the rule is about.
