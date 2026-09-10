@@ -380,3 +380,35 @@ func TestLoadSignals(t *testing.T) {
 		t.Errorf("malformed: got found=%v err=%v, want found=true and a non-nil error", found, err)
 	}
 }
+
+// Deps.Env is the environment every statement runs with: its zero value hands the child a nil env
+// (inherit the caller's own — what the CLI and the fan-out want), and a set one reaches every
+// statement's spec, which is how the worker's pod-start walk pins HOME to the env's home.
+func TestRunVerbPassesDepsEnvToEveryStatement(t *testing.T) {
+	r := &fakeRunner{}
+	d, _, _ := depsFor(twoCompFor(VerbSetup), r)
+	if code := RunVerb(d, VerbSetup, nil, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	for _, spec := range r.specs {
+		if spec.Env != nil {
+			t.Errorf("statement %q ran with env %v, want nil (inherit the caller's own)", spec.Args[0], spec.Env)
+		}
+	}
+
+	env := []string{"HOME=/env/home", "PATH=/usr/bin"}
+	r = &fakeRunner{}
+	d, _, _ = depsFor(twoCompFor(VerbSetup), r)
+	d.Env = env
+	if code := RunVerb(d, VerbSetup, nil, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(r.specs) != 3 {
+		t.Fatalf("ran %v, want three statements", r.ran())
+	}
+	for _, spec := range r.specs {
+		if !equal(spec.Env, env) {
+			t.Errorf("statement %q ran with env %v, want %v", spec.Args[0], spec.Env, env)
+		}
+	}
+}

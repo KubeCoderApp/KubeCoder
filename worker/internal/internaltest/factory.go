@@ -49,6 +49,9 @@ type SettingsOpts struct {
 	AutoStart    bool
 	Packages     []string // declared apt packages for the advisory setup sequence (slice 005)
 	Setup        []string // manifest setup: commands for the advisory setup sequence (slice 005)
+	// RepoDirs seeds Config.Env.RepoDirs: the ordered /work-relative checkout dirs the pod-start
+	// project walk and the remote /projects fan-out both run over (primary first, then the extras).
+	RepoDirs []string
 	// EnvName seeds Config.EnvName (the env's display name; empty = unset).
 	EnvName string
 	// EnvNamePath OVERRIDES the produced Config's EnvNamePath field (the per-pod env-name file
@@ -120,6 +123,7 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		Preamble:    &contracts.WorkerPreamble{Instructions: ""},
 		Packages:    opts.Packages,
 		Setup:       opts.Setup,
+		RepoDirs:    opts.RepoDirs,
 		ControlPort: 9000,
 		FleetAdmin:  opts.FleetAdmin,
 	}

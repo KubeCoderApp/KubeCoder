@@ -91,3 +91,15 @@ func TestColorEnabledHonoursTheColorEnvironment(t *testing.T) {
 		})
 	}
 }
+
+// Neither production constructor sets Deps.Env: the `kc project` CLI and the remote /projects
+// fan-out both hand each statement a nil env, so it inherits the calling process's own. The
+// worker's pod-start project walk (internal/setup) is the only caller that pins one.
+func TestNeitherConstructorSetsTheStatementEnvironment(t *testing.T) {
+	if env := NewDeps().Env; env != nil {
+		t.Errorf("NewDeps().Env = %v, want nil (the CLI's statements inherit its own environment)", env)
+	}
+	if env := NewDepsForRepo("/repo", io.Discard, io.Discard).Env; env != nil {
+		t.Errorf("NewDepsForRepo().Env = %v, want nil (the fan-out's statements inherit the daemon's)", env)
+	}
+}

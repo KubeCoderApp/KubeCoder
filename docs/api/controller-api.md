@@ -90,7 +90,7 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
     "steps": [                                 // status ∈ running | succeeded | failed | skipped; advisory only, does NOT gate readiness
       { "name": "apt-install", "command": "apt-get install -y openjdk-8-jdk",
         "status": "succeeded", "outputTail": "Setting up openjdk-8-jdk ..." },
-      { "name": "setup-1", "command": "uv sync",   // names are derived: apt-update, apt-install, setup-<n>
+      { "name": "setup-1", "command": "uv sync",   // names are derived: apt-update, apt-install, project-setup-<repoDir>, setup-<n>
         "status": "succeeded", "outputTail": "Resolved 42 packages" }
     ]
   },

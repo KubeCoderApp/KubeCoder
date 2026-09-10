@@ -1,0 +1,190 @@
+package setup
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
+)
+
+// writeProjectManifest materialises a checkout at <workRoot>/<dir> carrying a
+// `.kubecoder/project.yaml` whose `root` component runs the given setup statements.
+func writeProjectManifest(t *testing.T, workRoot, dir string, statements ...string) {
+	t.Helper()
+	yaml := "projects:\n  root:\n    setup:\n"
+	for _, s := range statements {
+		yaml += "    - " + s + "\n"
+	}
+	dotdir := filepath.Join(workRoot, dir, ".kubecoder")
+	if err := os.MkdirAll(dotdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dotdir, "project.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// advisoryStepNames lists a status document's steps in sequence order.
+func advisoryStepNames(s *contracts.SetupStatus) []string {
+	out := make([]string, 0, len(s.Steps))
+	for _, step := range s.Steps {
+		out = append(out, step.Name)
+	}
+	return out
+}
+
+func equalStrings(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// The walk runs the project setup in every CONFIGURED checkout that carries a manifest, in config
+// order, between the package steps and the env's own `setup:` lines — so no env needs a
+// `kc project setup` line of its own, and a `setup:` line may depend on a sibling's project setup
+// having run. A checkout without a `.kubecoder/project.yaml` contributes no step at all.
+func TestAdvisoryWalksEveryConfiguredCheckoutCarryingAManifest(t *testing.T) {
+	root := t.TempDir()
+	writeProjectManifest(t, root, "primary", "p1", "p2")
+	writeProjectManifest(t, root, "sibling", "s1")
+	if err := os.MkdirAll(filepath.Join(root, "no-manifest"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{
+		WorkRoot: root,
+		Setup:    []string{"make build"},
+		RepoDirs: []string{"primary", "no-manifest", "sibling"},
+	})
+	cfg.Env.Cwd = "primary"
+
+	rec := &recordingRunner{}
+	holder := setupstatus.New()
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+
+	// No packages → apt-install is skipped without a subprocess; the walk's statements run in
+	// config order, and the env's own setup: line runs after all of them.
+	wantRan := []string{"sudo /usr/bin/apt-get update", "p1", "p2", "s1", "make build"}
+	if !equalStrings(rec.lines(), wantRan) {
+		t.Fatalf("invocations = %v, want %v", rec.lines(), wantRan)
+	}
+
+	snap := holder.Snapshot()
+	wantSteps := []string{"apt-update", "apt-install", "project-setup-primary", "project-setup-sibling", "setup-1"}
+	if !equalStrings(advisoryStepNames(snap), wantSteps) {
+		t.Fatalf("steps = %v, want %v (one step per manifest-carrying checkout, before setup-1)", advisoryStepNames(snap), wantSteps)
+	}
+	steps := stepByName(snap)
+	for _, name := range []string{"project-setup-primary", "project-setup-sibling"} {
+		if steps[name].Status != contracts.SetupStepStatusSucceeded {
+			t.Errorf("%s status = %q, want succeeded", name, steps[name].Status)
+		}
+		if steps[name].Command != "kc project setup" {
+			t.Errorf("%s command = %q, want 'kc project setup'", name, steps[name].Command)
+		}
+	}
+	if snap.Overall != contracts.SetupStepStatusSucceeded {
+		t.Errorf("overall = %q, want succeeded", snap.Overall)
+	}
+}
+
+// A failing checkout is its own failed step: it neither stops the walk nor stops the env's own
+// `setup:` lines, and its transcript reaches both the status tail and the pod-log relay. Within one
+// checkout `setup` still stops at its first failing statement.
+func TestAdvisoryWalkContinuesPastAFailingCheckout(t *testing.T) {
+	root := t.TempDir()
+	writeProjectManifest(t, root, "alpha", "a1", "a2")
+	writeProjectManifest(t, root, "beta", "b1")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{
+		WorkRoot: root,
+		Setup:    []string{"make build"},
+		RepoDirs: []string{"alpha", "beta"},
+	})
+	cfg.Env.Cwd = "alpha"
+
+	// Calls: 0 = apt-update (ok), 1 = a1 (fail), 2 = b1, 3 = make build. a2 never runs.
+	rec := &recordingRunner{failAt: map[int]bool{1: true}, outputs: []string{"", "a1 boom"}}
+	holder := setupstatus.New()
+	var sink bytes.Buffer
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, &sink)
+
+	wantRan := []string{"sudo /usr/bin/apt-get update", "a1", "b1", "make build"}
+	if !equalStrings(rec.lines(), wantRan) {
+		t.Fatalf("invocations = %v, want %v (a2 skipped, walk and setup: lines continue)", rec.lines(), wantRan)
+	}
+
+	snap := holder.Snapshot()
+	steps := stepByName(snap)
+	if steps["project-setup-alpha"].Status != contracts.SetupStepStatusFailed {
+		t.Errorf("project-setup-alpha status = %q, want failed", steps["project-setup-alpha"].Status)
+	}
+	for _, want := range []string{"root: a1", "[FAILED]", "a1 boom"} {
+		if !strings.Contains(steps["project-setup-alpha"].OutputTail, want) {
+			t.Errorf("project-setup-alpha tail = %q, want it to contain %q", steps["project-setup-alpha"].OutputTail, want)
+		}
+	}
+	if steps["project-setup-beta"].Status != contracts.SetupStepStatusSucceeded {
+		t.Errorf("project-setup-beta status = %q, want succeeded (the walk continues)", steps["project-setup-beta"].Status)
+	}
+	if steps["setup-1"].Status != contracts.SetupStepStatusSucceeded {
+		t.Errorf("setup-1 status = %q, want succeeded (the env's own lines still run)", steps["setup-1"].Status)
+	}
+	if snap.Overall != contracts.SetupStepStatusFailed {
+		t.Errorf("overall = %q, want failed", snap.Overall)
+	}
+
+	relayed := sink.String()
+	for _, want := range []string{
+		"===== setup step: project-setup-alpha (kc project setup) — output begins =====",
+		"a1 boom",
+		"===== setup step: project-setup-alpha — output end (status: failed) =====",
+	} {
+		if !strings.Contains(relayed, want) {
+			t.Errorf("relay sink missing %q\n--- relayed ---\n%s", want, relayed)
+		}
+	}
+}
+
+// A walked statement runs in its own checkout, through a shell, with HOME pinned to the env's home
+// — the same environment the sequence's own `setup:` lines run in, which is what decides where its
+// caches and configs land.
+func TestAdvisoryWalkStatementsRunInTheCheckoutWithTheEnvHome(t *testing.T) {
+	root := t.TempDir()
+	writeProjectManifest(t, root, "repo", "make setup")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: root, RepoDirs: []string{"repo"}})
+
+	rec := &recordingRunner{}
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
+
+	var found bool
+	for _, spec := range rec.specs {
+		if spec.Args[0] != "make setup" {
+			continue
+		}
+		found = true
+		if !spec.Shell {
+			t.Errorf("walked statement should run with Shell:true: %v", spec)
+		}
+		if want := filepath.Join(root, "repo"); spec.Cwd != want {
+			t.Errorf("walked statement cwd = %q, want %q", spec.Cwd, want)
+		}
+		if !hasHomeOverride(spec.Env, cfg.Home) {
+			t.Errorf("walked statement env missing HOME=%s override: %v", cfg.Home, spec.Env)
+		}
+	}
+	if !found {
+		t.Fatalf("the walked checkout's statement never ran: %v", rec.lines())
+	}
+}

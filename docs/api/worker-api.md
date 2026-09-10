@@ -97,8 +97,11 @@ empty, under the same `omitempty` rule as `GET /sessions`; read the absent key a
 No `services` block ([D029](../../../KubeCoderSpecs/decisions.md#d029)). The `setup` block is **advisory/observability
 only**, a separate vocabulary from the `/readyz` readiness steps whose `failed` is non-blocking. Step
 **names are derived, not authored**: `apt-update`, then `apt-install` (`skipped` when `packages` is
-empty), then one `setup-<n>` per entry in the `setup` list, 1-based in configured order; each step's
-`command` is the literal command line it ran. `overall` is `failed` if any step failed, `succeeded`
+empty), then one `project-setup-<repoDir>` per `repoDirs` checkout that carries a
+`.kubecoder/project.yaml` (in configured order — a checkout without one contributes no step), then
+one `setup-<n>` per entry in the `setup` list, 1-based in configured order; each step's `command` is
+the command line it ran — for a `project-setup-<repoDir>` step, the `kc project setup` the worker
+runs in that checkout. `overall` is `failed` if any step failed, `succeeded`
 once every step is succeeded-or-skipped, `running` otherwise. `outputTail` carries a producer-written
 tail of the command's output (the worker owns any byte cap; none is baked into the contract). `steps`
 is omitted when empty, and the whole `setup` object is **absent** until the worker has written a
@@ -755,8 +758,11 @@ implementer's call; this fixes the *content*.
   "controlPort": 44555
 }
 ```
-**Run order:** the worker installs the apt `packages` first, then runs the `setup` hooks in `cwd`.
-Both feed the advisory `setup` status on `/status` (above); either list may be empty.
+**Run order:** the worker installs the apt `packages` first, then runs `kc project setup` in each
+`repoDirs` checkout carrying a `.kubecoder/project.yaml`, then the `setup` hooks in `cwd` — so a
+hook may depend on a sibling checkout's project setup having run, and no env needs a
+`kc project setup` hook of its own. All three feed the advisory `setup` status on `/status` (above);
+each list may be empty.
 
 **A compose-time snapshot, not a live view.** The controller writes this ConfigMap **only
 immediately before creating the pod that mounts it**, so what a pod reads is what that pod was

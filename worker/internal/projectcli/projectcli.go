@@ -138,6 +138,13 @@ type Deps struct {
 	// Pwd is the repo root (the process working directory), the base ResolveCwd joins relative
 	// component cwds against.
 	Pwd string
+	// Env is the environment every statement's subprocess runs with. Its zero value (nil) hands the
+	// child a nil env, which inherits the calling process's own — what the `kc project` CLI and the
+	// remote /projects fan-out both want, since each already runs as the principal whose home the
+	// statements should use. The worker's pod-start project walk (internal/setup) is the caller that
+	// sets it: it runs inside the daemon, so it pins HOME to the env's home, which is what decides
+	// where a walked checkout's caches and configs land.
+	Env []string
 	// Out is the terse init.d transcript sink (status lines, skip notes, dumped command output);
 	// Err is the hard-error sink (absent/malformed/unknown-component).
 	Out io.Writer
@@ -234,7 +241,7 @@ func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 		}
 		cwd := ResolveCwd(d.Pwd, c)
 		for _, stmt := range stmts {
-			out, err := d.Runner.Run(wexec.Spec{Args: []string{stmt}, Cwd: cwd, Shell: true})
+			out, err := d.Runner.Run(wexec.Spec{Args: []string{stmt}, Cwd: cwd, Env: d.Env, Shell: true})
 			if err != nil {
 				writeStatus(d, c.Name, stmt, statusFailed)
 				writeOutput(d.Out, out)

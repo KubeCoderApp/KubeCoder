@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 
 	"log/slog"
@@ -21,9 +23,18 @@ const outputTailLimit = 4096
 // aptBin is the elevated apt-get binary path slice 008's NOPASSWD sudo grant covers.
 const aptBin = "/usr/bin/apt-get"
 
+// The pod-start project walk's derived step naming (docs/api/worker-api.md): one
+// `project-setup-<repoDir>` step per configured checkout that carries a manifest, each carrying the
+// `kc project setup` it is the in-process equivalent of as its command line.
+const (
+	projectStepPrefix   = "project-setup-"
+	projectSetupCommand = "kc project setup"
+)
+
 // RunAdvisorySetup runs the advisory background setup sequence: apt-get update (exactly once),
-// apt-get install -y <packages> (skipped when packages is empty), then each setup: command via
-// a shell in the launch cwd. It is decoupled from the readiness machine (slice 005, D068):
+// apt-get install -y <packages> (skipped when packages is empty), then `kc project setup` in each
+// configured checkout carrying a manifest, then each setup: command via a shell in the launch cwd.
+// It is decoupled from the readiness machine (slice 005, D068):
 // every step is recorded and the sequence continues through failures (decision 2); a non-zero
 // exit is advisory and never gates /readyz. The per-step status (Name/Command/OutputTail/Status)
 // and the computed overall are published to the holder on every transition so GET /status observes
@@ -62,24 +73,34 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 		holder.Replace(build())
 	}
 
-	// runStep appends a running step, publishes (overall=running), runs spec, records the
-	// outcome + 4 KiB tail, and republishes. Returns immediately if ctx is already cancelled.
-	runStep := func(name, command string, spec wexec.Spec) {
+	// record appends a running step, publishes (overall=running), runs work, records the outcome +
+	// 4 KiB tail, relays the output, and republishes. work returns the step's combined output and
+	// whether it succeeded: one subprocess for the apt and `setup:` steps, a whole checkout's
+	// `kc project setup` transcript for a walked one.
+	record := func(name, command string, work func() (string, bool)) {
 		slog.Info("setup step", "step", name)
 		steps = append(steps, contracts.SetupStep{Name: name, Command: command, Status: contracts.SetupStepStatusRunning})
 		publish()
 
-		out, err := runner.Run(spec)
+		out, ok := work()
 		i := len(steps) - 1
 		steps[i].OutputTail = tail4k(out)
-		if err != nil {
+		if ok {
+			steps[i].Status = contracts.SetupStepStatusSucceeded
+		} else {
 			steps[i].Status = contracts.SetupStepStatusFailed
 			slog.Warn("setup step failed", "step", name)
-		} else {
-			steps[i].Status = contracts.SetupStepStatusSucceeded
 		}
 		relayStepOutput(relaySink, name, command, out, steps[i].Status)
 		publish()
+	}
+
+	// runStep records one step whose work is a single subprocess.
+	runStep := func(name, command string, spec wexec.Spec) {
+		record(name, command, func() (string, bool) {
+			out, err := runner.Run(spec)
+			return out, err == nil
+		})
 	}
 
 	// recordFailed appends an already-failed step (no subprocess) and publishes.
@@ -119,11 +140,43 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 		runStep("apt-install", command, wexec.Spec{Args: args})
 	}
 
-	// Step 3..n: each setup: command via a shell in the launch cwd as the unprivileged user.
+	// The `setup:` commands and the walked checkouts' statements share one environment: the worker's
+	// own with HOME pinned to the env's home, which decides where their caches and configs land.
+	env := gitEnv(cfg)
+
+	// Step 3..n: `kc project setup` in every configured checkout that carries a manifest, so no env
+	// needs a `kc project setup` hook of its own. It runs BEFORE the env's own `setup:` lines, so
+	// one of those may depend on a sibling checkout's environment already existing. A checkout with
+	// no `.kubecoder/project.yaml` contributes no step at all — the way the remote fan-out treats
+	// one — and one checkout's failure neither stops the walk nor gates readiness: each checkout is
+	// its own advisory step. This is deliberately NOT the remote /projects fan-out
+	// (internal/projects), which for `setup` stops at the first failing repo and reports ONE
+	// outcome: that surface answers a user-initiated run, where the first error is the answer.
+	for _, rel := range cfg.Env.RepoDirs {
+		if ctx.Err() != nil {
+			return
+		}
+		var transcript bytes.Buffer
+		d := projectSetupDeps(config.ResolveLaunchCwd(cfg.WorkRoot, rel), runner, env, &transcript)
+		m, found, err := projectcli.Load(d)
+		if !found {
+			continue
+		}
+		name := projectStepPrefix + rel
+		if err != nil {
+			recordFailed(name, projectSetupCommand, err.Error())
+			continue
+		}
+		record(name, projectSetupCommand, func() (string, bool) {
+			code := projectcli.RunManifest(d, m, projectcli.VerbSetup, nil)
+			return transcript.String(), code == 0
+		})
+	}
+
+	// Step n+1..: each setup: command via a shell in the launch cwd as the unprivileged user.
 	if len(cfg.Env.Setup) > 0 {
 		cwd := cfg.LaunchCwd()
 		missingCwd := cwdMissing(cwd)
-		env := gitEnv(cfg)
 		for i, command := range cfg.Env.Setup {
 			if ctx.Err() != nil {
 				return
@@ -143,6 +196,17 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 	// finished — a cancelled sequence returns above and never marks.
 	holder.Finish(build())
 	slog.Info("advisory setup done", "overall", string(computeOverall(steps)))
+}
+
+// projectSetupDeps wires one walked checkout's `kc project setup`: the production per-repo manifest
+// source and repo root, the advisory sequence's OWN injected runner (so the walk is faked in tests
+// exactly as every other step is), the HOME-pinned environment the `setup:` lines run under, and one
+// buffer for the whole run — the transcript becomes that step's output tail and its pod-log relay.
+func projectSetupDeps(root string, runner wexec.Runner, env []string, transcript io.Writer) projectcli.Deps {
+	d := projectcli.NewDepsForRepo(root, transcript, transcript)
+	d.Runner = runner
+	d.Env = env
+	return d
 }
 
 // computeOverall reduces the per-step statuses to the overall outcome (decision 2): failed if

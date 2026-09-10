@@ -7,8 +7,9 @@
 # iac toolchain that holds the cluster and deploy binaries, plus the image
 # builder.
 #
-# Build and test commands live in .kubecoder/project.yaml; `setup:` below is the
-# single bridge between the two files.
+# Build and test commands live in .kubecoder/project.yaml, and nothing here has to
+# reach for them: at pod start the worker runs `kc project setup` in every checkout
+# that carries a project.yaml, this repo's and the siblings' alike.
 
 ref: main
 
@@ -74,8 +75,7 @@ secrets:
 
 packages: []
 
-setup:
-  - kc project setup
+setup: []
 
 ports: []
 
