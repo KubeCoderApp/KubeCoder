@@ -198,6 +198,12 @@ type Sessions interface {
 	// An untracked name returns the unknown-session sentinel (session.IsUnknownSession) and queues
 	// nothing — the in-pod MCP tool that calls this turns that into its own refusal.
 	QueueResumeNudge(name string) error
+	// FoldDisplayFields folds every interactive row's derived display fields — its title derivation
+	// and lastActivityAt — onto the registry, writing only where a row's stored values moved, and
+	// reports whether it wrote. It is the turn-boundary route's body. A false means nothing was
+	// persisted and therefore nothing poked (the sole registry writer pokes on a successful persist,
+	// D126), so the caller owes the controller the status-changed signal itself.
+	FoldDisplayFields() bool
 	RestoreAll() error
 	FlipRunningToWasRunning() error
 	RunMonitor(ctx context.Context)

@@ -447,3 +447,94 @@ func TestTitleObservedSessionShapes(t *testing.T) {
 		})
 	}
 }
+
+// Derive is the registry fold's read: the chain's OWN result — never the name substitution Title
+// applies — together with the stat it was taken at, and whether the transcript could be stat'd at
+// all. The three misses that Title papers over with the name are distinguishable here: a
+// transcript that is not there derives nothing, while one that resolves no label derives a real,
+// dated, empty-titled derivation the fold stores as an absent title.
+func TestDeriveReportsTheChainsOwnResultAndTheStat(t *testing.T) {
+	titler, home := newTestTitler(t)
+	path := writeTranscriptAt(t, home, testAbsCwd, "sess-d", transcript(recAiTitle("the derived label")))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, ok := titler.Derive("sess-d", testAbsCwd)
+	if !ok {
+		t.Fatal("Derive reported no transcript for a fixture that exists")
+	}
+	if d.Title != "the derived label" {
+		t.Errorf("Derive title = %q, want the chain's result", d.Title)
+	}
+	if d.Size != info.Size() || !d.Mtime.Equal(info.ModTime()) {
+		t.Errorf("Derive stat = (%v, %d), want the transcript's (%v, %d)", d.Mtime, d.Size, info.ModTime(), info.Size())
+	}
+
+	// A transcript resolving NO label still derives — dated, empty-titled — which is what makes the
+	// fold's stored stat exact beside an absent title.
+	empty := writeTranscriptAt(t, home, testAbsCwd, "sess-none", transcript(recLastPromptLeafOnly()))
+	emptyInfo, err := os.Stat(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, ok = titler.Derive("sess-none", testAbsCwd)
+	if !ok || d.Title != "" || d.Size != emptyInfo.Size() {
+		t.Errorf("label-less Derive = (%+v, %v), want a dated derivation carrying no title", d, ok)
+	}
+	if got := titler.Title("claude-9", "sess-none", testAbsCwd); got != "claude-9" {
+		t.Errorf("Title over the same transcript = %q, want the name — the substitution is Title's alone", got)
+	}
+
+	// No transcript at all: nothing to date, so nothing to store.
+	if d, ok := titler.Derive("sess-absent", testAbsCwd); ok {
+		t.Errorf("Derive over an absent transcript = %+v, want no derivation", d)
+	}
+	if d, ok := titler.Derive("", testAbsCwd); ok {
+		t.Errorf("Derive with no sessionId = %+v, want no derivation", d)
+	}
+}
+
+// The whole-file parse survives the process that paid for it: a titler seeded with the derivation a
+// registry row stored answers from memory, exactly as if it had derived the file itself. Proven the
+// way TestTitleCacheOnMtimeAndSize proves a cache hit — the file's CONTENT is changed under a
+// preserved (mtime, size), so the seeded answer is one only the memo can give.
+func TestSeedInstallsAStoredDerivation(t *testing.T) {
+	titler, home := newTestTitler(t)
+	path := writeTranscriptAt(t, home, testAbsCwd, "sess-s", transcript(recAiTitle("stored-A1")))
+	stored, ok := titler.Derive("sess-s", testAbsCwd)
+	if !ok {
+		t.Fatal("Derive reported no transcript for a fixture that exists")
+	}
+	if err := os.WriteFile(path, []byte(transcript(recAiTitle("ondisk-B1"))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, stored.Mtime, stored.Mtime); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next pod: a cold titler over the same home, holding only what the row stored.
+	next := NewTranscriptTitler(&config.Config{Home: home})
+	if got := next.Title("claude-1", "sess-s", testAbsCwd); got != "ondisk-B1" {
+		t.Fatalf("cold titler = %q, want the file's own title — the fixture must be re-derivable", got)
+	}
+	next = NewTranscriptTitler(&config.Config{Home: home})
+	next.Seed("sess-s", testAbsCwd, stored)
+	if got := next.Title("claude-1", "sess-s", testAbsCwd); got != "stored-A1" {
+		t.Fatalf("seeded titler = %q, want the stored stored-A1 (the seed must spare the parse)", got)
+	}
+
+	// A seed whose transcript has since grown is stale and is re-derived rather than served.
+	if err := os.WriteFile(path, []byte(transcript(recAiTitle("grown-C-after-the-seed"))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := next.Title("claude-1", "sess-s", testAbsCwd); got != "grown-C-after-the-seed" {
+		t.Errorf("seeded titler over a grown transcript = %q, want the re-derived title", got)
+	}
+	// An empty sessionId resolves no transcript path, so it seeds nothing rather than poisoning one.
+	next.Seed("", testAbsCwd, stored)
+	if len(next.cache) != 1 {
+		t.Errorf("memo entries = %d, want 1 — an id-less seed must install nothing", len(next.cache))
+	}
+}

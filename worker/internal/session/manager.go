@@ -100,7 +100,10 @@ type Manager struct {
 	// the title travels north on surface ③ exactly as it shows locally, so the field means the
 	// same thing on every surface. It is called strictly OFF m.mu (WK-08 — a cold derivation is a
 	// whole-file transcript read) and is overridable in tests so they never read a real transcript.
-	titler TitleDeriver
+	// Its type is the manager's own widening of the shared seam (managerTitler): the registry fold
+	// and the boot seed need the derivation itself — the chain's result plus the stat it was taken
+	// at — which no view path does.
+	titler managerTitler
 	// activity derives lastActivityAt — the instant of the session's last MESSAGE — from the message
 	// RECORDS in the transcript (never the file's mtime, which tracks Claude's own untimestamped
 	// bookkeeping writes too; D164, see lastactivity.go). It falls back to the row's stored timestamp
@@ -935,6 +938,179 @@ func (m *Manager) listTargets() []enrichTarget {
 		targets = append(targets, enrichTarget{view: m.liveView(s), sessionId: s.SessionId})
 	}
 	return targets
+}
+
+// --- the turn-boundary fold (derived display fields onto the registry) ---
+
+// FoldDisplayFields folds every interactive row's DERIVED display fields onto the registry — the
+// title derivation (its own result plus the transcript stat it was taken at) and lastActivityAt —
+// and reports whether it actually wrote. It is the turn-boundary route's body: a Claude turn has
+// started or resolved, so both values may have moved, and the row is where they outlive the pod.
+//
+// It is snapshot-derive-persist, the list paths' shape with a write on the end: the registry read
+// happens under m.mu (foldTargets), the transcript reads run with the mutex RELEASED (WK-08), and
+// the compare + write take it again on a FRESHLY re-read registry (persistFold) — so a create,
+// stop, report fold or restore that landed in the gap is carried forward rather than clobbered by
+// the snapshot this fold derived from.
+//
+// The caller's contract is the D126 one: a false means nothing was persisted and therefore nothing
+// poked, so the caller owes the controller the freshness signal itself.
+func (m *Manager) FoldDisplayFields() bool {
+	targets := m.foldTargets()
+	folds := make(map[string]foldResult, len(targets))
+	for _, tg := range targets {
+		f := foldResult{sessionId: tg.sessionId, cwd: tg.cwd}
+		f.lastActivityAt = m.activity.LastActivity(tg.sessionId, tg.cwd, tg.lastActivityAt)
+		f.derivation, f.derived = m.titler.Derive(tg.sessionId, tg.cwd)
+		folds[tg.name] = f
+	}
+	return m.persistFold(folds)
+}
+
+// foldTarget is one row's fold input: the transcript keys plus the stored instant the lastActivityAt
+// derivation falls back to. It carries no tmux liveness — the fold writes the registry rather than a
+// view, so it costs no TmuxAlive call per row.
+type foldTarget struct {
+	name           string
+	sessionId      string
+	cwd            string
+	lastActivityAt time.Time
+}
+
+// foldResult is one row's derived display fields, keyed back to the row by name. sessionId and cwd
+// are the transcript keys the derivation was taken under: persistFold requires both to still match
+// the re-read row, so a derivation is never written onto a row that moved to a different transcript
+// while it ran. derived is Derive's second return — false means the transcript could not be stat'd
+// at all, so this fold has no stat pair to store.
+type foldResult struct {
+	sessionId      string
+	cwd            string
+	lastActivityAt time.Time
+	derivation     TitleDerivation
+	derived        bool
+}
+
+// foldTargets snapshots every row's fold input under m.mu, in registry order. The lock is released
+// by defer so a panic in read() never leaks it. Caller must NOT hold the mutex.
+func (m *Manager) foldTargets() []foldTarget {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	targets := make([]foldTarget, 0, len(state.Sessions))
+	for _, s := range state.Sessions {
+		targets = append(targets, foldTarget{name: s.Name, sessionId: s.SessionId, cwd: s.Cwd, lastActivityAt: s.LastActivityAt})
+	}
+	return targets
+}
+
+// persistFold applies the off-lock derivations to a freshly re-read registry and persists ONCE,
+// reporting whether it wrote. It writes only where a row's stored values actually moved: an idle
+// turn boundary — a transcript whose derivation resolves what the row already holds — costs a
+// stat per row and no write at all.
+//
+// It declines outright under the shutdown mark, the same discipline restoreRow keeps, which is what
+// makes the SIGTERM flip the LAST registry mutation of the pod's lifetime even when a hook lands
+// during tmux teardown. That decline is the only thing it logs: a successful fold is the routine
+// per-turn case, and one line per boundary per session would drown the log the rarer registry
+// mutations are read in. Caller must NOT hold the mutex.
+func (m *Manager) persistFold(folds map[string]foldResult) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.shuttingDown {
+		slog.Info("pod is shutting down; folding no display fields")
+		return false
+	}
+
+	state := m.read()
+	moved := 0
+	for i := range state.Sessions {
+		f, ok := folds[state.Sessions[i].Name]
+		if !ok || f.sessionId != state.Sessions[i].SessionId || f.cwd != state.Sessions[i].Cwd {
+			continue
+		}
+		if applyFold(&state.Sessions[i], f) {
+			moved++
+		}
+	}
+	if moved == 0 {
+		return false
+	}
+	// The sole writer logs a failed persist; the fold is simply dropped, and reporting false hands
+	// the caller back the poke this write would have fired.
+	if err := m.write(state, "op", "fold-display", "rows", moved); err != nil {
+		return false
+	}
+	return true
+}
+
+// applyFold writes one row's derived display fields and reports whether anything moved.
+//
+// The title stored is the DERIVATION's own result: absent where the chain resolved no label, never
+// Title's name substitution — the reader applies that, so a rename moves the fallback without
+// touching the row. The stat pair is written whenever the transcript could be stat'd, title or no
+// title, which is what makes the boot seed exact: a derivation that resolved nothing is still a
+// derivation the next process can skip re-paying. A transcript that could not be stat'd at all
+// leaves the stored derivation standing — it is the last one that was real. Caller must hold the
+// mutex.
+func applyFold(e *contracts.SessionEntry, f foldResult) bool {
+	moved := false
+	if !e.LastActivityAt.Equal(f.lastActivityAt) {
+		e.LastActivityAt = f.lastActivityAt
+		moved = true
+	}
+	if !f.derived {
+		return moved
+	}
+	if title := f.derivation.Title; title == "" {
+		if e.Title != nil {
+			e.Title = nil
+			moved = true
+		}
+	} else if e.Title == nil || *e.Title != title {
+		e.Title = &title
+		moved = true
+	}
+	mtime := f.derivation.Mtime.UTC()
+	if e.TranscriptMtime == nil || !e.TranscriptMtime.Equal(mtime) {
+		e.TranscriptMtime = &mtime
+		moved = true
+	}
+	size := int(f.derivation.Size)
+	if e.TranscriptSize == nil || *e.TranscriptSize != size {
+		e.TranscriptSize = &size
+		moved = true
+	}
+	return moved
+}
+
+// SeedTitleMemo primes the in-memory title memo from the derivations the registry's rows carry, so
+// the whole-file transcript parse a title costs is paid once per transcript rather than once per
+// POD: without it the first /status pull after a boot restore re-parses every restored session's
+// conversation from scratch. Called once at startup, before the setup goroutine runs.
+//
+// A row missing either half of the stat pair cannot be qualified and is left to re-derive. It takes
+// m.mu for the registry read and seeds under it: Seed touches only the titler's own mutex and reads
+// no transcript, so this is not a WK-08 file read under the manager lock. Caller must NOT hold the
+// mutex.
+func (m *Manager) SeedTitleMemo() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	seeded := 0
+	for _, s := range m.read().Sessions {
+		if s.TranscriptMtime == nil || s.TranscriptSize == nil {
+			continue
+		}
+		title := ""
+		if s.Title != nil {
+			title = *s.Title
+		}
+		m.titler.Seed(s.SessionId, s.Cwd, TitleDerivation{Mtime: *s.TranscriptMtime, Size: int64(*s.TranscriptSize), Title: title})
+		seeded++
+	}
+	slog.Info("seeded the title memo from the registry", "rows", seeded)
 }
 
 // Status returns the unified status snapshot for an INTERACTIVE session (the cross-kind coordinator

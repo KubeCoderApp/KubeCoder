@@ -8,20 +8,37 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
 
-// fakeTitler is a scripted TitleDeriver: it returns the title mapped by sessionId — else the
-// session name, mirroring the production never-empty contract — and records every call so a test
-// can assert every view path derives.
+// fakeTitler is a scripted managerTitler: derivations maps a sessionId to the derivation the
+// transcript would yield — the chain's OWN result plus the stat it was taken at — and a sessionId
+// absent from it derives nothing at all (the no-transcript case). Title applies the production
+// never-empty substitution over that, so a view path still sees the session name where the chain
+// resolves none; the registry fold sees the unsubstituted result. It records every Title call so a
+// test can assert every view path derives, and every Seed call so the boot-seed test can assert
+// what reached the memo.
 type fakeTitler struct {
-	bySession map[string]string
-	calls     int
+	derivations map[string]TitleDerivation
+	calls       int
+	seeds       map[string]TitleDerivation
 }
 
 func (f *fakeTitler) Title(name, sessionId, cwd string) string {
 	f.calls++
-	if title, ok := f.bySession[sessionId]; ok {
-		return title
+	if d, ok := f.derivations[sessionId]; ok && d.Title != "" {
+		return d.Title
 	}
 	return name
+}
+
+func (f *fakeTitler) Derive(sessionId, cwd string) (TitleDerivation, bool) {
+	d, ok := f.derivations[sessionId]
+	return d, ok
+}
+
+func (f *fakeTitler) Seed(sessionId, cwd string, d TitleDerivation) {
+	if f.seeds == nil {
+		f.seeds = map[string]TitleDerivation{}
+	}
+	f.seeds[sessionId] = d
 }
 
 // seedTwo seeds a registry with two entries: "claude" (older) and "claude-2" (more recent),
@@ -49,7 +66,7 @@ func seedTwo(t *testing.T, l *fakeLauncher, titler *fakeTitler) *Manager {
 // was-running never surfaces.
 func TestListLocalTitleAndOrder(t *testing.T) {
 	l := newFakeLauncher()
-	titler := &fakeTitler{bySession: map[string]string{"sess-b": "recent work"}}
+	titler := &fakeTitler{derivations: map[string]TitleDerivation{"sess-b": {Title: "recent work"}}}
 	m := seedTwo(t, l, titler)
 
 	resp := m.ListLocal()
@@ -79,7 +96,7 @@ func TestListLocalTitleAndOrder(t *testing.T) {
 // There is no summary-absent list any more.
 func TestListAndListLocalBothCarryTitle(t *testing.T) {
 	l := newFakeLauncher()
-	titler := &fakeTitler{bySession: map[string]string{"sess-a": "x", "sess-b": "y"}}
+	titler := &fakeTitler{derivations: map[string]TitleDerivation{"sess-a": {Title: "x"}, "sess-b": {Title: "y"}}}
 	m := seedTwo(t, l, titler)
 
 	for _, v := range m.List().Sessions {
@@ -103,7 +120,7 @@ func TestListAndListLocalBothCarryTitle(t *testing.T) {
 // headless fields.
 func TestStatusInteractive(t *testing.T) {
 	l := newFakeLauncher()
-	m := seedTwo(t, l, &fakeTitler{bySession: map[string]string{"sess-a": "fix the auth flow"}})
+	m := seedTwo(t, l, &fakeTitler{derivations: map[string]TitleDerivation{"sess-a": {Title: "fix the auth flow"}}})
 	l.setAttached("claude", true) // a tmux client is attached to claude, not claude-2
 
 	snap, err := m.Status("claude")
@@ -146,6 +163,9 @@ func TestStatusInteractive(t *testing.T) {
 // lastactivity_test.go).
 type reentrantTitler struct {
 	m *Manager
+	// derived is what Derive reports after re-entering the manager exactly as Title does — the
+	// registry fold's derivation is the fourth path that must run off the mutex.
+	derived TitleDerivation
 }
 
 func (r *reentrantTitler) Title(name, sessionId, cwd string) string {
@@ -153,9 +173,17 @@ func (r *reentrantTitler) Title(name, sessionId, cwd string) string {
 	return "title:" + name
 }
 
-// WK-08 for the title derivation, on ALL THREE manager surfaces — the companion of
-// TestLastActivityDerivedOffTheManagerMutex, which guards the same three surfaces for the OTHER
-// transcript read. A structural guard, not a timing one: a derivation under the lock hangs the
+func (r *reentrantTitler) Derive(sessionId, cwd string) (TitleDerivation, bool) {
+	r.m.trackedNames() // re-enter the manager; deadlocks if the caller still holds m.mu
+	return r.derived, true
+}
+
+func (r *reentrantTitler) Seed(string, string, TitleDerivation) {}
+
+// WK-08 for the title derivation, on ALL FOUR manager paths that take one — the three view
+// surfaces plus the turn-boundary fold, whose write is what puts the derivation on the row. It is
+// the companion of TestLastActivityDerivedOffTheManagerMutex, which guards the view surfaces for
+// the OTHER transcript read. A structural guard, not a timing one: a derivation under the lock hangs the
 // re-entrant read forever, and -race would never catch it (lock-hold duration is not a data
 // race). The title derivation is a whole-file read, so holding m.mu across it would be a worse
 // regression than the bounded read this guard was first written for.
@@ -167,11 +195,15 @@ func TestTitleDerivedOffTheManagerMutex(t *testing.T) {
 		{"List", func(m *Manager) string { return m.List().Sessions[0].Title }},
 		{"ListLocal", func(m *Manager) string { return m.ListLocal().Sessions[0].Title }},
 		{"Status", func(m *Manager) string { snap, _ := m.Status("claude"); return snap.Title }},
+		{"FoldDisplayFields", func(m *Manager) string {
+			m.FoldDisplayFields()
+			return *ReadRegistry().Sessions[0].Title
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newFakeLauncher()
 			m, _, _ := newManager(t, l)
-			m.titler = &reentrantTitler{m: m}
+			m.titler = &reentrantTitler{m: m, derived: TitleDerivation{Title: "title:claude", Size: 1}}
 			seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 				{Name: "claude", SessionId: "sess-a", Cwd: testAbsCwd, LastActivityAt: registryTs, Status: contracts.SessionRegistryStatusRunning},
 			}})

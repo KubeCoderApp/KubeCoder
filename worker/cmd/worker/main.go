@@ -244,6 +244,10 @@ func run() error {
 	// The registry is the sole durable occupant of the private state dir.
 	reportHolder := session.NewReportHolder()
 	sessions := session.NewManager(cfg, setup.NewLauncher(cfg, runner), reportHolder)
+	// Prime the title memo from the derivations the registry's rows already carry, before anything
+	// can pull /status: a title is a whole-file transcript parse, and without the seed every restored
+	// session re-pays it on the first pull after this pod's restore.
+	sessions.SeedTitleMemo()
 	// The single cross-kind name authority (slice 075): the tmux Start path and the headless engine
 	// both allocate names over its ONE union-under-one-lock, so a start and a create never collide and
 	// a {name} op dispatches to whichever kind owns it. It is wired into BOTH the manager (Start) and

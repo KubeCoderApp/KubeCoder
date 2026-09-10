@@ -27,7 +27,22 @@ type TitleDeriver interface {
 	Title(name, sessionId, cwd string) string
 }
 
-var _ TitleDeriver = (*TranscriptTitler)(nil)
+// managerTitler is what the INTERACTIVE manager needs from the title derivation: the shared
+// TitleDeriver every view path calls, plus the two the registry fold uses — Derive, the chain's own
+// result together with the transcript stat it was taken at, and Seed, the reverse, installing a
+// derivation taken by an earlier process into the memo. The wider shape is the manager's alone: the
+// headless engine holds TitleDeriver and stores no derivation, so the shared seam stays two methods
+// narrower than the manager's field.
+type managerTitler interface {
+	TitleDeriver
+	Derive(sessionId, cwd string) (TitleDerivation, bool)
+	Seed(sessionId, cwd string, d TitleDerivation)
+}
+
+var (
+	_ TitleDeriver  = (*TranscriptTitler)(nil)
+	_ managerTitler = (*TranscriptTitler)(nil)
+)
 
 // TranscriptTitler is the production TitleDeriver: it locates Claude's transcript through
 // transcriptPath (the single D041 resolution site, transcript.go) and copies Claude Code v2.1.220's
@@ -43,33 +58,57 @@ type TranscriptTitler struct {
 	home string
 
 	mu    sync.Mutex
-	cache map[string]titleCacheEntry
+	cache map[string]TitleDerivation
 }
 
-// titleCacheEntry is one memoized derivation. title is the CHAIN's result — possibly "" (no
-// display string) — never the substituted session name: a rename must change the fallback
-// without invalidating the cache, so the name substitution happens per call, after the lookup.
-type titleCacheEntry struct {
-	mtime time.Time
-	size  int64
-	title string
+// TitleDerivation is one derivation of a session's title together with the transcript stat it was
+// taken at. It is a single shape serving three roles — the memo's entry, Derive's return, and the
+// triple the registry row stores — which is what lets a stored row seed the memo exactly.
+//
+// Title is the CHAIN's result — possibly "" (no display string) — never the substituted session
+// name: a rename must change the fallback without invalidating the derivation, so the name
+// substitution happens per call, after the lookup. The stat pair therefore dates the DERIVATION,
+// not the title: a derivation that resolved no label is still a derivation, and re-running it at
+// the same (mtime, size) resolves no label again.
+type TitleDerivation struct {
+	Mtime time.Time
+	Size  int64
+	Title string
 }
 
 // NewTranscriptTitler builds the production titler rooted at the config's Home.
 func NewTranscriptTitler(cfg *config.Config) *TranscriptTitler {
-	return &TranscriptTitler{home: cfg.Home, cache: map[string]titleCacheEntry{}}
+	return &TranscriptTitler{home: cfg.Home, cache: map[string]TitleDerivation{}}
 }
 
 // Title returns the transcript-derived display title, else name.
 func (t *TranscriptTitler) Title(name, sessionId, cwd string) string {
-	if title := t.derive(sessionId, cwd); title != "" {
-		return title
+	if d, ok := t.Derive(sessionId, cwd); ok && d.Title != "" {
+		return d.Title
 	}
 	return name
 }
 
-// derive returns the chain's result for the session's transcript — "" when no display string
-// resolves (no transcript, an unreadable file, a sidechain transcript, every level empty).
+// Seed installs a derivation taken by an EARLIER PROCESS — the triple a registry row stores — into
+// the memo, under the same (mtime, size) key a live derivation keys it on. It reads nothing: a
+// seeded entry whose transcript has since grown mismatches on the next stat and is re-derived, so a
+// stale seed costs the parse it was meant to save and never serves a wrong title. An empty
+// sessionId resolves no transcript path and seeds nothing.
+func (t *TranscriptTitler) Seed(sessionId, cwd string, d TitleDerivation) {
+	if sessionId == "" {
+		return
+	}
+	path := transcriptPath(t.home, sessionId, cwd)
+	t.mu.Lock()
+	t.cache[path] = d
+	t.mu.Unlock()
+}
+
+// Derive returns the chain's result for the session's transcript together with the stat it was
+// taken at, and whether the transcript could be stat'd at all — false for an empty sessionId or a
+// file that is not there. The Title is "" when no display string resolves (an unreadable file, a
+// sidechain transcript, every level empty), which is a derivation like any other and is memoized
+// and reported as one.
 //
 // Cache protocol: the (mtime, size) key is captured BEFORE the read, so a write landing mid-read
 // can only store content NEWER than its key — the next call re-stats, mismatches, and re-reads.
@@ -81,26 +120,26 @@ func (t *TranscriptTitler) Title(name, sessionId, cwd string) string {
 // pins deliberately. The file read itself runs outside t.mu so derivations of different
 // transcripts never serialize; concurrent derivations of the same transcript may both read, and
 // either result is valid at its key.
-func (t *TranscriptTitler) derive(sessionId, cwd string) string {
+func (t *TranscriptTitler) Derive(sessionId, cwd string) (TitleDerivation, bool) {
 	if sessionId == "" {
-		return ""
+		return TitleDerivation{}, false
 	}
 	path := transcriptPath(t.home, sessionId, cwd)
 	info, err := os.Stat(path)
 	if err != nil {
-		return ""
+		return TitleDerivation{}, false
 	}
 	t.mu.Lock()
 	e, ok := t.cache[path]
 	t.mu.Unlock()
-	if ok && e.size == info.Size() && e.mtime.Equal(info.ModTime()) {
-		return e.title
+	if ok && e.Size == info.Size() && e.Mtime.Equal(info.ModTime()) {
+		return e, true
 	}
-	title := deriveTranscriptTitle(path)
+	d := TitleDerivation{Mtime: info.ModTime(), Size: info.Size(), Title: deriveTranscriptTitle(path)}
 	t.mu.Lock()
-	t.cache[path] = titleCacheEntry{mtime: info.ModTime(), size: info.Size(), title: title}
+	t.cache[path] = d
 	t.mu.Unlock()
-	return title
+	return d, true
 }
 
 // deriveTranscriptTitle folds every record of the transcript in file order and resolves the

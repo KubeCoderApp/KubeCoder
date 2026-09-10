@@ -89,12 +89,17 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 
 	// POST /local/sessions/activity -> the Claude turn-boundary hooks' payload-less poke: a turn of an
 	// interactive session has started or resolved, so its derived title and lastActivityAt may have
-	// moved. The request carries NO body and folds NOTHING — it fires the shared status-changed
-	// freshness signal (D126) and the controller re-reads GET /status, where both values are derived
-	// per call. Mounted ONLY here, like the started-session report, and 204 for the same reason: the
-	// hook has nothing to read back.
+	// moved. The request carries NO body: the manager folds both onto EVERY interactive registry row
+	// whose stored values actually moved, so the derivation outlives the pod that paid for it, while
+	// the live GET /status keeps deriving per call. The sole registry writer fires the shared
+	// status-changed freshness signal on a successful persist (D126), so this route fires it itself
+	// ONLY when the fold wrote nothing — a boundary costs the controller exactly one re-read either
+	// way, and this is not a second poke site. Mounted ONLY here, like the started-session report,
+	// and 204 for the same reason: the hook has nothing to read back.
 	mux.HandleFunc("POST "+session.ActivityRoutePath, func(w http.ResponseWriter, _ *http.Request) {
-		rt.StatusSignal()
+		if !rt.Sessions.FoldDisplayFields() {
+			rt.StatusSignal()
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 

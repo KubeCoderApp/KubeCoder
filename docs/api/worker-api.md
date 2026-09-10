@@ -222,7 +222,7 @@ consumer re-declares it.
   carrying it (this list, the localhost list, the status snapshot). An **interactive** session
   derives it as the newest `timestamp` on a record in the bounded tail window of its conversation
   transcript (keyed by session id + absolute cwd, D041), falling back to the registry row's stored
-  hook-fire timestamp when none resolves — an id the SessionStart hook has not reported yet (D157),
+  `lastActivityAt` when none resolves — an id the SessionStart hook has not reported yet (D157),
   an absent/unreadable file, or a window with no timestamped record. A
   **headless** session derives it from the engine's own per-message clock. It is **not** the start
   time and **not the transcript file's mtime** (D164 — Claude Code appends untimestamped bookkeeping
@@ -492,11 +492,14 @@ type, so the Go drift gate is unaffected.
 interactive session has started or resolved. Registered the way the SessionStart hook is, on the two
 events that bracket one turn: `UserPromptSubmit` (the prompt has landed in the transcript) and `Stop`
 (the answer is complete); the per-tool events are deliberately not registered, as they fire many
-times inside one turn. The request carries **no body** and folds nothing — both values a turn moves,
-the derived `title` and `lastActivityAt`, are re-derived per `GET /status` call — so it only has to
-say that a boundary happened. The worker fires the surface-③ `status-changed` poke and answers
-**`204`**, no body. Headless sessions do not use this route: the engine signals from the turn
-boundaries it already holds in-process.
+times inside one turn. The request carries **no body**: it says only that a boundary happened, and the
+worker folds both values a turn moves — the derived `title` and `lastActivityAt` — onto **every**
+interactive runtime-state registry row whose stored values actually moved, so the derivation outlives
+the pod that paid for it. The live `GET /status` still derives both per call; the fold changes only
+what the row stores. The worker answers **`204`**, no body, and the boundary costs the controller
+exactly **one** `status-changed` poke: the registry write fires it on a successful persist, and the
+route fires it itself only when the fold wrote nothing. Headless sessions do not use this route: the
+engine signals from the turn boundaries it already holds in-process.
 
 ### Open-session push channel ([D103](../../../KubeCoderSpecs/decisions.md#d103))
 On the same localhost bind, an **open-session** push channel for the in-pod VS Code session-restore
@@ -850,9 +853,14 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   multi-session `RuntimeState` shape (`{ "sessions": [ <SessionEntry>, … ] }`, each entry `name` /
   `sessionId` / `cwd` / `lastActivityAt` / `status ∈ {running, was-running}` / optional
   `wasWorking` / optional `nudgeQueued` / optional `title` / optional `transcriptMtime` /
-  optional `transcriptSize`). `wasWorking` is the worker-internal **restore-nudge
-  evidence**: `true` when the session was still working at the moment the pod went down. **Absent
-  means it was not working** — a row written before the field existed and a row whose evidence could
+  optional `transcriptSize`). `lastActivityAt` stores the **last folded derivation, else the seed**:
+  every Claude turn boundary folds the derived last-message instant onto the row
+  ([Turn-boundary poke](#turn-boundary-poke)), and a row no boundary has reached yet still carries
+  what it was seeded with — the create's wall-clock, replaced by the `SessionStart` hook's stamp when
+  that reports. It is the durable **copy** of the live view's field, never its source: the surfaces
+  derive per call and fall back to this only where no transcript resolves. `wasWorking` is the
+  worker-internal **restore-nudge evidence**: `true` when the session was still working at the moment
+  the pod went down. **Absent means it was not working** — a row written before the field existed and a row whose evidence could
   not be established read alike, so the miss is always the harmless one. `nudgeQueued` is the
   session's own **queued nudge**: `true` when the session asked, ahead of a restart it expected to
   cause, to be nudged at the next boot. **Absent means no nudge is queued**, so a row written before

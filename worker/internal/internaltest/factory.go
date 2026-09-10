@@ -231,6 +231,11 @@ type FakeSessions struct {
 	// refused call reached it not at all); QueueNudgeErr forces an error.
 	QueueNudgeCalls []string
 	QueueNudgeErr   error
+	// FoldCalls counts FoldDisplayFields calls and FoldWrote is what it returns — false (the zero
+	// value, and the common case at an idle boundary) meaning the fold persisted nothing, which is
+	// what makes the turn-boundary route fire its own status-changed poke.
+	FoldCalls int
+	FoldWrote bool
 }
 
 func (f *FakeSessions) List() contracts.SessionListResponse      { return f.ListReport }
@@ -279,6 +284,11 @@ func (f *FakeSessions) ReportStarted(report runtime.SessionReport) {
 func (f *FakeSessions) QueueResumeNudge(name string) error {
 	f.QueueNudgeCalls = append(f.QueueNudgeCalls, name)
 	return f.QueueNudgeErr
+}
+
+func (f *FakeSessions) FoldDisplayFields() bool {
+	f.FoldCalls++
+	return f.FoldWrote
 }
 
 func (f *FakeSessions) RestoreAll() error              { return nil }

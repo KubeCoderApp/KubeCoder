@@ -328,24 +328,41 @@ func TestLocalReportRouteNotMountedOnSurface3(t *testing.T) {
 
 // --- CT-P3: the turn-boundary poke (POST /local/sessions/activity). ---
 
-// CT-P3-06: the Claude turn-boundary hook's bodyless POST fires the shared status-changed signal
-// exactly once and answers 204 — the interactive kind's turn boundary reaching the controller
-// without anyone polling for it.
-func TestLocalActivityFiresStatusSignal(t *testing.T) {
-	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, &internaltest.FakeSessions{})
-	fired := 0
-	rt.StatusSignal = func() { fired++ }
-	rec := doBody(t, server.NewLocal(rt), "POST", session.ActivityRoutePath, "")
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", rec.Code)
-	}
-	if fired != 1 {
-		t.Errorf("status signals fired = %d, want 1", fired)
+// CT-P3-06: the Claude turn-boundary hook's bodyless POST folds the moved display fields onto the
+// registry and answers 204 — and the controller is signalled EXACTLY ONCE either way. A fold that
+// wrote has already poked through the sole registry writer (D126), so the route stays quiet; a fold
+// that wrote nothing leaves the route's own poke as the fallback, which is the interactive kind's
+// turn boundary reaching the controller without anyone polling for it.
+func TestLocalActivityFoldsThenSignalsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		foldWrote bool
+		wantFired int
+	}{
+		{"the fold wrote (its persist poked)", true, 0},
+		{"the fold wrote nothing (the route pokes)", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessions := &internaltest.FakeSessions{FoldWrote: tc.foldWrote}
+			rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, sessions)
+			fired := 0
+			rt.StatusSignal = func() { fired++ }
+			rec := doBody(t, server.NewLocal(rt), "POST", session.ActivityRoutePath, "")
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want 204", rec.Code)
+			}
+			if sessions.FoldCalls != 1 {
+				t.Errorf("folds = %d, want 1 — the route's body is the fold", sessions.FoldCalls)
+			}
+			if fired != tc.wantFired {
+				t.Errorf("status signals fired by the route = %d, want %d", fired, tc.wantFired)
+			}
+		})
 	}
 }
 
 // CT-P3-07: a runtime whose StatusSignal was never wired still answers — the no-op default means the
-// route never calls nil.
+// route never calls nil on the no-change fallback.
 func TestLocalActivityDefaultSignalIsNoOp(t *testing.T) {
 	rec := doBody(t, localHandler(&internaltest.FakeSessions{}), "POST", session.ActivityRoutePath, "")
 	if rec.Code != http.StatusNoContent {
