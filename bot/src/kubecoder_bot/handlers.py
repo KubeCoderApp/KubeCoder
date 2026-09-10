@@ -233,8 +233,10 @@ async def _retire_prompt(
 def _drop_workflow_stashes(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Forget everything the merged create/rename conversation holds — the create picker's
     candidate generation, the rename's target env_id + prompt message_id, and the flag R5's
-    interleaving rule reads. Every path that abandons a live flow drops all four, so
-    nothing left behind can resolve a later tap, capture a later line, or refuse the next flow."""
+    interleaving rule reads. Dropping all four is what leaves nothing behind that could resolve a
+    later tap, capture a later line, or refuse the next flow. ``rename_cancel`` is the one abandon
+    path that does not come through here: it pops the rename pair inline and leaves the flag to the
+    next flow's window, which clears it on the way into waiting."""
     context.chat_data.pop(_CANDIDATES, None)
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
