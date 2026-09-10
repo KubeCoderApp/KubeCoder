@@ -18,14 +18,15 @@ Only the unscripted turn's answer is rewritten, in the assistant message's text 
 
 **The headless transcript** is the captured one minus its `attachment` records and its thinking-only
 assistant record, split around the answer: the `queue-operation`, `user` and latch records are
-written when the turn starts and the assistant and `last-prompt` records when it ends, every
-timestamp this turn's, so the worker's last-activity derivation resolves
+written when the turn starts and the assistant record when it ends. The capture carries a
+`last-prompt` record on either side of the answer, so a turn records its prompt twice. Every
+timestamp is this turn's, so the worker's last-activity derivation resolves
 ([../sessions/last-activity.md](../sessions/last-activity.md)).
 
 **The interactive transcript** is a different capture and a different shape — its user record's
 `promptSource` is `typed` rather than `sdk`, it carries the `ai-title` record the title derivation
 resolves from ([../sessions/session-title.md](../sessions/session-title.md)), and it closes on two
-`system` records, `stop_hook_summary` and `turn_duration`, replayed as captured. It splits into the
-bookkeeping a session writes once (`mode`, `permission-mode`, the latch, `bridge-session`,
-`file-history-snapshot`) and the turn itself; a session start writes both halves, every later turn
-only the second.
+`system` records, `stop_hook_summary` and `turn_duration`, replayed as captured. It splits at its
+first user record: the bookkeeping the session opens with (`mode`, `permission-mode`, the latch,
+`bridge-session`, `file-history-snapshot`) and the turn itself, which re-asserts every one of those
+but the file-history snapshot; a session start writes both halves, every later turn only the second.

@@ -57,8 +57,10 @@ func (s *shim) appendTranscript(records []map[string]any) error {
 // transcriptTurn renders one turn's transcript records from the captured headless transcript,
 // split at the model's answer: the records before it (the queue bookkeeping, the user record whose
 // prompt the title derivation's prompt levels read, the latch) are written when the turn starts,
-// the rest (the assistant record and the `last-prompt` record the title resolves from) when it
-// ends. Every timestamp is this turn's, so the worker's last-activity derivation resolves.
+// the rest (the assistant record and the latch that follows it) when it ends. The capture writes a
+// `last-prompt` record on either side of the answer, so a turn records the prompt the title
+// resolves from twice. Every timestamp is this turn's, so the worker's last-activity derivation
+// resolves.
 //
 // The capture's `attachment` records and its `thinking` assistant record are dropped: they carry
 // the capture environment's tool and agent listings and that turn's own reasoning, neither of which
@@ -106,11 +108,13 @@ func (s *shim) transcriptTurn(prompt, answer string, now time.Time) (before, aft
 }
 
 // interactiveRecords renders one interactive turn from the captured interactive transcript, split
-// where a session's records fall in two: the bookkeeping the process writes once when it starts
-// (the mode, permission-mode, latch, bridge-session and file-history records, which carry no
-// prompt) and the turn itself (the user record, the `ai-title` record the worker's title derivation
-// resolves from, the assistant record and the two `system` records that close a turn). A session
-// start writes both halves, every later turn only the second.
+// at its first user record: before it the bookkeeping the process writes when it starts (the mode,
+// permission-mode, latch, bridge-session and file-history records, which carry no prompt), from it
+// on the turn itself (the user record, the `ai-title` record the worker's title derivation resolves
+// from, the assistant record and the two `system` records that close a turn). The capture
+// re-asserts the mode/permission-mode/latch/bridge-session state inside the turn as well, so only
+// the file-history snapshot is written once for the session. A session start writes both halves,
+// every later turn only the second.
 //
 // prompt is the user record's content; "" leaves the capture's own. The model's answer is the
 // capture's throughout: the shim has none of its own to write, and no worker reader reads it — the

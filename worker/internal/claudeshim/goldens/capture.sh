@@ -199,8 +199,12 @@ runClaude error "$RAW/error.stdin" \
 
 # ---------------------------------------------------------------- 3. the background-task turn
 # One backgrounded Bash call: task_started, a non-terminal result, task_notification, a second init
-# and the terminal result — the sequence turnTracker's pending-task rule keys off.
-envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Then wait for it to finish and tell me it is done. Do not use any other tool.' > "$RAW/task.stdin"
+# and the terminal result — the sequence turnTracker's pending-task rule keys off. The sleep is
+# bounded on both sides. Finish before the model's turn ends and the CLI delivers the completion
+# inside it, which is scenario 4's stream; outlast the turn plus the CLI's shutdown grace and the
+# task is killed at EOF and notified as `stopped`, with no delivery turn at all. A turn dispatching
+# one tool call runs some five seconds, so 6 sits between them and assertShape rejects a bad draw.
+envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 6. Then wait for it to finish and tell me it is done. Do not use any other tool.' > "$RAW/task.stdin"
 runClaude task "$RAW/task.stdin" \
   --print --verbose --dangerously-skip-permissions \
   --input-format stream-json --output-format stream-json \
@@ -350,7 +354,10 @@ SYNTHETIC_TMUX = "claude-shim-capture:@0.%0"
 # content that belongs to the capture machine or to the capture account rather than to the binary,
 # and no worker parser reads any of it:
 #
-#   - the whole-system-prompt and account-details attachments an interactive transcript carries;
+#   - the whole-payload attachments a transcript carries: the system-prompt snapshot, the account's
+#     own details, and the instruction files the machine's managed policy contributes. A record
+#     repeats its attachment as the prose the session actually read, so the payload and the
+#     `rendered` array beside it are blanked together;
 #   - the account's connector inventory, in both shapes it occupies: the
 #     mcp__claude_ai_<connector>__<tool> names in an init record's tools[] and in a
 #     deferred_tools_delta attachment, and the "claude.ai <connector>" display names in
@@ -362,7 +369,7 @@ SYNTHETIC_TMUX = "claude-shim-capture:@0.%0"
 # Payloads are blanked in place and no record is ever dropped. headless_subagents.jsonl's tool-listing
 # init record is the one goldens_test.go's sub-agent ordering assertion requires inside the turn, and
 # a set that keeps every record it captured stays honest about what the binary emits.
-REDACTED_ATTACHMENTS = ("prompt_snapshot", "session_context")
+REDACTED_ATTACHMENTS = ("prompt_snapshot", "session_context", "instructions")
 # One connector map for the whole run rather than one per capture group — a connector is the same
 # connector in every capture — and both shapes go through it, so a tool name and the server entry it
 # belongs to still agree after the redaction.
@@ -402,11 +409,19 @@ def blanked(node):  # the same walk, writing "" wherever liveStrings would repor
         return [blanked(value) for value in node]
     return "" if isinstance(node, str) else node
 
+def rendersRedacted(node):  # a record whose `rendered` prose repeats the attachment beside it
+    attachment = node.get("attachment")
+    return (isinstance(attachment, dict) and attachment.get("type") in REDACTED_ATTACHMENTS
+            and "rendered" in node)
+
 def blankRedacted(node):
     if isinstance(node, dict):
         if node.get("type") in REDACTED_ATTACHMENTS:
             return blanked(node)
-        return {key: blankRedacted(value) for key, value in node.items()}
+        rewritten = {key: blankRedacted(value) for key, value in node.items()}
+        if rendersRedacted(node):
+            rewritten["rendered"] = blanked(node["rendered"])
+        return rewritten
     if isinstance(node, list):
         return [blankRedacted(value) for value in node]
     return node
@@ -554,11 +569,18 @@ def verify(name, text):
         raise SystemExit("%s still carries the capture machine's home: %s" % (name, realHome))
     for record in records:
         for node in walk(record):
-            if isinstance(node, dict) and node.get("type") in REDACTED_ATTACHMENTS:
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") in REDACTED_ATTACHMENTS:
                 live = liveStrings(node)
                 if live:
                     raise SystemExit("%s still carries a live %s payload: %.60s"
                                      % (name, node["type"], live[0]))
+            if rendersRedacted(node):
+                live = liveStrings(node["rendered"])
+                if live:
+                    raise SystemExit("%s still carries a rendered %s payload: %.60s"
+                                     % (name, node["attachment"]["type"], live[0]))
 
 for name in written:
     verify(name, open(os.path.join(out, name)).read())
@@ -599,9 +621,8 @@ captures = [
      "That interactive session's transcript after one turn."),
 ]
 
-# The binary and the moment are recorded per capture, not once for the file: a golden whose refresh
-# is held back stays in the set at the binary it was actually taken from, and the record has to be
-# able to say so. A full run stamps every entry alike.
+# The binary and the moment are recorded per capture rather than once for the file, so the record
+# says which binary each golden answers for. A full run stamps every entry alike.
 stamp = {
     "capturedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "claudeVersion": version,

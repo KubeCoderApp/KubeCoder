@@ -67,13 +67,6 @@ above, and upstream moves often enough that a check on it would sit red. Re-capt
 re-run `capture.sh`, read the diff, commit what the binary now emits — and each capture's own
 `claudeVersion` in `provenance.json` says which binary it answers for.
 
-The stamp is per capture because a golden's refresh can be held back. `status_interactive.json` and
-`transcript_interactive.jsonl` are held at 2.1.257: from 2.1.261 an interactive transcript carries a
-`prompt_snapshot` attachment holding the machine's managed policy file and the account's own details,
-which no worker parser reads. The redaction below covers that content; the pair is held until it is
-re-captured under it. Groups are independent, so the pair stays internally consistent while the rest
-of the set moves on.
-
 ## The scrub
 
 The scrub is **textual, over the raw bytes**, with one identifier map per capture group. Ids that
@@ -107,10 +100,12 @@ The captures come off a real machine and a real account, and three surfaces carr
 that account's content rather than the binary's. The scrub blanks them — the one rule that changes
 what a record says:
 
-- **the whole-system-prompt and account-details attachments** an interactive transcript carries from
-  2.1.261 on: `prompt_snapshot`, a verbatim snapshot of the system prompt with the machine's managed
-  policy file in it, and `session_context`, the account's own details. Every string in the attachment
-  becomes `""`, the keys and the record around them kept;
+- **the whole-payload attachments** a transcript carries: `prompt_snapshot`, a verbatim snapshot of
+  the system prompt and the tool schemas around it; `session_context`, the account's own details;
+  and `instructions`, the instruction files the machine's managed policy contributes, its
+  `/etc/claude-code/CLAUDE.md` verbatim among them. Every string in the attachment becomes `""`, the
+  keys and the record around them kept, and the record's own `rendered` array goes with it: it
+  repeats the same payload as the prose the session read;
 - **the account's connector inventory**, in both shapes it occupies: the `mcp__claude_ai_…` tool
   names in an `init` record's `tools[]` and in a `deferred_tools_delta` attachment, and the
   connectors' display names in `mcp_servers[]` and in that attachment's pending and failed lists. One
@@ -149,5 +144,5 @@ Taken as captured, not corrected:
   silent;
 - the CLI delivers queued completions one follow-up turn at a time, and a turn's own `result` can be
   followed by four more — but `system`/`init` does not mark those boundaries: in
-  `headless_subagents.jsonl` one lands mid-turn at event 62, and results 84 and 85 are adjacent with
+  `headless_subagents.jsonl` one lands mid-turn at event 57, and results 78 and 79 are adjacent with
   none between.

@@ -185,12 +185,22 @@ func TestHeadlessAnswersEveryEnvelopeUntilEOF(t *testing.T) {
 	}
 
 	transcript := run.transcript(t, sessionIDOf(t, events))
-	var prompts []string
-	for _, record := range transcript {
-		if recordString(record, "type") == "last-prompt" {
-			prompts = append(prompts, recordString(record, "lastPrompt"))
+	// The capture writes a `last-prompt` on either side of the answer, so a turn records its prompt
+	// more than once; the turn boundary is what decides the order the recorded prompt changes in.
+	transcriptPrompts := func() []string {
+		var prompts []string
+		for _, record := range transcript {
+			if recordString(record, "type") != "last-prompt" {
+				continue
+			}
+			prompt := recordString(record, "lastPrompt")
+			if len(prompts) == 0 || prompts[len(prompts)-1] != prompt {
+				prompts = append(prompts, prompt)
+			}
 		}
+		return prompts
 	}
+	prompts := transcriptPrompts()
 	if len(prompts) != 2 || prompts[0] != "first" || prompts[1] != "second" {
 		t.Errorf("the transcript records %v, want both turns' prompts in order", prompts)
 	}

@@ -121,8 +121,10 @@ func TestInteractiveTurnsAppendPairsAndRunTheirHooks(t *testing.T) {
 	}
 
 	transcript := run.transcript(t, run.sessionID(t))
-	if got := len(recordsOf(transcript, "mode")); got != 1 {
-		t.Errorf("the session's bookkeeping records were written %d times, want once", got)
+	// The capture re-asserts the mode/permission-mode/latch/bridge-session state inside its turn as
+	// well as at the start, so what a turn append must not repeat is the start-only record.
+	if got := len(recordsOf(transcript, "file-history-snapshot")); got != 1 {
+		t.Errorf("the session's start-only bookkeeping was written %d times, want once", got)
 	}
 	users := recordsOf(transcript, "user")
 	if len(users) != 3 {
