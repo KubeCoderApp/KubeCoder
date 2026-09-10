@@ -52,8 +52,8 @@ from the child environment; with them set the binary refuses or misreports the s
 
 The script **needs a dev container** — the Go toolchain sidecar has no `claude` — so it is never a
 gate step. It is self-verifying instead: it fails if a golden does not parse, if a value of a shape
-the scrub maps survived the scrub, or if a task capture's stream no longer brackets its `result` the
-way the scenario that takes it exists to record — a run the model answered differently would
+the scrub maps or any of the content it redacts survived the scrub, or if a task capture's stream no
+longer brackets its `result` the way the scenario that takes it exists to record — a run the model answered differently would
 otherwise land a hollow golden and report success. `goldens_test.go` holds that last one of the
 committed bytes too. The script rewrites `provenance.json` on every run.
 
@@ -70,16 +70,17 @@ re-run `capture.sh`, read the diff, commit what the binary now emits — and eac
 The stamp is per capture because a golden's refresh can be held back. `status_interactive.json` and
 `transcript_interactive.jsonl` are held at 2.1.257: from 2.1.261 an interactive transcript carries a
 `prompt_snapshot` attachment holding the machine's managed policy file and the account's own details,
-which is machine-specific content the scrub has no rule for and no worker parser reads. Groups are
-independent, so the pair stays internally consistent while the rest of the set moves on.
+which no worker parser reads. The redaction below covers that content; the pair is held until it is
+re-captured under it. Groups are independent, so the pair stays internally consistent while the rest
+of the set moves on.
 
 ## The scrub
 
 The scrub is **textual, over the raw bytes**, with one identifier map per capture group. Ids that
 cross files inside a group stay referentially intact — a transcript's `parentUuid` chain, the session
 id a stream shares with the transcript it wrote — and groups are independent, so two goldens from
-different runs are two sessions. Nothing is trimmed, renamed or re-serialised: fields and whole
-events no worker parser reads stay in.
+different runs are two sessions. Nothing is trimmed or renamed beyond the redaction below: fields
+and whole events no worker parser reads stay in.
 
 | Shape | Synthetic value |
 | --- | --- |
@@ -92,11 +93,42 @@ events no worker parser reads stay in.
 | `procStart` | `10000000` |
 | `pidDomain` | `linux:0…0:pid:[4026531836]` |
 | `tmux` | `claude-shim-capture:@0.%0` |
+| a connector's display name, and each tool name it contributes | `claude.ai connector <NN>`, and `mcp__claude_ai_connector_<NN>__tool_<NNNN>` |
+| the capture machine's home, in a path no `HOME` override reached | the capture home, `/tmp/claude-shim-capture/home` |
 
 Because it maps by shape and by a small set of keys, a live value in a shape it does not map survives
 it, and the script's own verification pass can only re-check the shapes the map covers. An assistant
 `thinking` block's `signature` is one such: an opaque blob the scrub never touches, carried through
 into the goldens as captured.
+
+### The redaction
+
+The captures come off a real machine and a real account, and three surfaces carry that machine's or
+that account's content rather than the binary's. The scrub blanks them — the one rule that changes
+what a record says:
+
+- **the whole-system-prompt and account-details attachments** an interactive transcript carries from
+  2.1.261 on: `prompt_snapshot`, a verbatim snapshot of the system prompt with the machine's managed
+  policy file in it, and `session_context`, the account's own details. Every string in the attachment
+  becomes `""`, the keys and the record around them kept;
+- **the account's connector inventory**, in both shapes it occupies: the `mcp__claude_ai_…` tool
+  names in an `init` record's `tools[]` and in a `deferred_tools_delta` attachment, and the
+  connectors' display names in `mcp_servers[]` and in that attachment's pending and failed lists. One
+  map for the whole run rather than one per group — a connector is the same connector in every
+  capture — and both shapes go through it, so a tool name and the server entry it belongs to still
+  agree afterwards;
+- **the capture machine's home**, in the two paths no `HOME` override reaches: `provenance.json`'s
+  `claudeBinary`, and the absolute command of a hook the machine's managed settings registered, which
+  the `system`/`stop_hook_summary` record names. The synthetic is the capture home rather than a
+  placeholder because the replayer rewrites that prefix into the environment's own home
+  ([templating.md](templating.md)) — a redacted path replays inside the environment instead of naming
+  the machine the capture came from.
+
+**Payloads are blanked in place; no record is dropped.** `headless_subagents.jsonl`'s tool-listing
+`init` record is the one the sub-agent ordering assertion needs inside the turn, and a set that keeps
+every record it captured stays honest about what the binary emits. Nothing a worker parser reads
+changes shape or value, and a blanked record is the only one re-serialised — every other line keeps
+the bytes it was captured with.
 
 ## What the captures turned out to hold
 

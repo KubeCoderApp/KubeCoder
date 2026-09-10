@@ -13,8 +13,9 @@
 # Everything is captured into a throwaway HOME under CAPTURE_ROOT so the developer's own ~/.claude
 # is never written to and so the paths the captures embed are fixed rather than machine-dependent.
 # The credential copy that HOME needs is removed when the script exits, clean or not.
-# The captured bodies are otherwise byte-verbatim: the scrub replaces identifiers only, textually,
-# and drops nothing — fields and whole events no worker parser reads stay in.
+# The captured bodies are otherwise byte-verbatim: the scrub maps identifiers textually and drops
+# nothing — fields and whole events no worker parser reads stay in. Its second rule is the redaction
+# below, which blanks the machine- and account-specific payloads in place, keeping every record.
 set -euo pipefail
 
 GOLDENS_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -302,10 +303,10 @@ env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
 
 # ---------------------------------------------------------------- 8. scrub, write, verify
 log "scrubbing into $GOLDENS_DIR"
-python3 - "$RAW" "$GOLDENS_DIR" "$CLAUDE_VERSION" "$CLAUDE_BINARY" "$CAPTURE_ROOT" <<'PY'
+python3 - "$RAW" "$GOLDENS_DIR" "$CLAUDE_VERSION" "$CLAUDE_BINARY" "$CAPTURE_ROOT" "$HOME" "$CAPTURE_HOME" <<'PY'
 import json, os, re, sys, datetime
 
-raw, out, version, binary, root = sys.argv[1:6]
+raw, out, version, binary, root, realHome, captureHome = sys.argv[1:8]
 
 # Each group is scrubbed with one shared identifier map, so ids that cross files inside a group —
 # the session id in a stream and in the transcript it wrote, a transcript's parentUuid chain — stay
@@ -344,6 +345,121 @@ SYNTHETIC_PROC_START = "10000000"
 SYNTHETIC_PID_DOMAIN = "linux:00000000000000000000000000000000:pid:[4026531836]"
 SYNTHETIC_TMUX = "claude-shim-capture:@0.%0"
 
+# ---------------------------------------------------------------- the redaction
+# The scrub's second rule, and the only one that changes what a record says. Three surfaces carry
+# content that belongs to the capture machine or to the capture account rather than to the binary,
+# and no worker parser reads any of it:
+#
+#   - the whole-system-prompt and account-details attachments an interactive transcript carries;
+#   - the account's connector inventory, in both shapes it occupies: the
+#     mcp__claude_ai_<connector>__<tool> names in an init record's tools[] and in a
+#     deferred_tools_delta attachment, and the "claude.ai <connector>" display names in
+#     mcp_servers[] and in that attachment's pending/failed lists;
+#   - the capture machine's own home, in the paths no HOME override reaches: the resolved claude
+#     binary provenance records, and the absolute command of a hook a managed settings file
+#     registers.
+#
+# Payloads are blanked in place and no record is ever dropped. headless_subagents.jsonl's tool-listing
+# init record is the one goldens_test.go's sub-agent ordering assertion requires inside the turn, and
+# a set that keeps every record it captured stays honest about what the binary emits.
+REDACTED_ATTACHMENTS = ("prompt_snapshot", "session_context")
+# One connector map for the whole run rather than one per capture group — a connector is the same
+# connector in every capture — and both shapes go through it, so a tool name and the server entry it
+# belongs to still agree after the redaction.
+CONNECTOR_TOOL_RE = re.compile(r"mcp__claude_ai_(\w+?)__(\w+)")
+CONNECTOR_NAME_RE = re.compile(r"claude\.ai ([A-Za-z0-9][A-Za-z0-9 ]*)")
+# The synthetic home is the capture home rather than a placeholder because the shim's replayer
+# rewrites that prefix into the environment's own home (worker/internal/claudeshim/goldens.go,
+# replacer.text): a redacted path replays inside the environment instead of naming the machine the
+# capture came from. The lookahead keeps a home of /home/x off a sibling /home/xy.
+HOME_RE = re.compile(re.escape(realHome) + r"(?![\w.-])")
+
+def walk(node):
+    yield node
+    if isinstance(node, dict):
+        for value in node.values():
+            yield from walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from walk(value)
+
+def recordsOf(name, text):  # one JSON object per line, or one per file
+    if name.endswith(".jsonl"):
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+    return [json.loads(text)]
+
+def liveStrings(node):  # every string a blanked payload must no longer hold
+    if isinstance(node, dict):
+        return [s for key, value in node.items() if key != "type" for s in liveStrings(value)]
+    if isinstance(node, list):
+        return [s for value in node for s in liveStrings(value)]
+    return [node] if isinstance(node, str) and node else []
+
+def blanked(node):  # the same walk, writing "" wherever liveStrings would report
+    if isinstance(node, dict):
+        return {key: value if key == "type" else blanked(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [blanked(value) for value in node]
+    return "" if isinstance(node, str) else node
+
+def blankRedacted(node):
+    if isinstance(node, dict):
+        if node.get("type") in REDACTED_ATTACHMENTS:
+            return blanked(node)
+        return {key: blankRedacted(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [blankRedacted(value) for value in node]
+    return node
+
+def blankAttachments(text):
+    # Only a line the rule actually blanks is re-serialised; the rest keep the bytes they were
+    # captured with, which is what the identifier map alone rewrites.
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if not line.startswith("{") or not any(kind in line for kind in REDACTED_ATTACHMENTS):
+            continue
+        record = json.loads(line)
+        rewritten = blankRedacted(record)
+        if rewritten != record:
+            lines[i] = json.dumps(rewritten, separators=(",", ":"), ensure_ascii=False)
+    return "\n".join(lines)
+
+def redactionMap(text):
+    connectors, renames = {}, {}
+
+    def connector(token):
+        if token not in connectors:
+            connectors[token] = "connector_%02d" % (len(connectors) + 1)
+        return connectors[token]
+
+    for token, tool in CONNECTOR_TOOL_RE.findall(text):
+        name = "mcp__claude_ai_%s__%s" % (token, tool)
+        if name not in renames:
+            renames[name] = "mcp__claude_ai_%s__tool_%04d" % (connector(token), len(renames) + 1)
+    # A display name is renamed only where it is the whole of a captured string — where the binary
+    # lists the server — and never inside a sentence that happens to name it.
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        for node in walk(record):
+            if not isinstance(node, str) or node in renames:
+                continue
+            match = CONNECTOR_NAME_RE.fullmatch(node)
+            if match:
+                renames[node] = "claude.ai " + connector(match.group(1).replace(" ", "_")).replace("_", " ")
+    return renames
+
+def redact(text):
+    # Longest first: a connector whose name contains another's must not be half-replaced.
+    for value in sorted(renames, key=len, reverse=True):
+        text = text.replace(value, renames[value])
+    return HOME_RE.sub(captureHome, text)
+
 def keyedValues(text):
     found = []
     for line in text.splitlines():
@@ -367,7 +483,7 @@ def keyedValues(text):
     return found
 
 def scrubGroup(group, files):
-    texts = {src: open(os.path.join(raw, src)).read() for src, _ in files}
+    texts = {src: rawTexts[src] for src, _ in files}
     joined = "\n".join(texts.values())
     literals, counters = {}, {"uuid": 0, "msg": 0, "req": 0, "toolu": 0, "task": 0, "bridge": 0}
 
@@ -396,8 +512,14 @@ def scrubGroup(group, files):
         text = re.sub(r'("pidDomain"\s*:\s*)"[^"]*"', r'\g<1>"%s"' % SYNTHETIC_PID_DOMAIN, text)
         text = re.sub(r'("tmux"\s*:\s*)"[^"]*"', r'\g<1>"%s"' % SYNTHETIC_TMUX, text)
         text = re.sub(r"/tmp/cc-socks/\d+\.sock", SYNTHETIC_SOCKET, text)
-        open(os.path.join(out, dst), "w").write(text)
+        open(os.path.join(out, dst), "w").write(redact(text))
     return [dst for _, dst in files], literals
+
+# The attachments are blanked before either map is built, so no identifier and no connector name is
+# minted from a payload that does not survive the redaction.
+rawTexts = {src: blankAttachments(open(os.path.join(raw, src)).read())
+            for _, files in GROUPS for src, _ in files}
+renames = redactionMap("\n".join(rawTexts.values()))
 
 written, scrubbed = [], {}
 for group, files in GROUPS:
@@ -405,15 +527,10 @@ for group, files in GROUPS:
     written += names
     scrubbed.update(literals)
 
-# Verification: every golden parses, and no value of a shape the scrub maps survived it.
-for name in written:
-    text = open(os.path.join(out, name)).read()
-    if name.endswith(".jsonl"):
-        for line in text.splitlines():
-            if line.strip():
-                json.loads(line)
-    else:
-        json.loads(text)
+# Verification: every written file parses, no value of a shape the scrub maps survived it, and none
+# of the redacted content did either — a run that leaves any of it in fails instead of writing it.
+def verify(name, text):
+    records = recordsOf(name, text)
     for value in UUID_RE.findall(text):
         if not value.startswith("00000000-0000-4000-8000-"):
             raise SystemExit("%s still carries a live uuid: %s" % (name, value))
@@ -426,6 +543,25 @@ for name in written:
             raise SystemExit("%s still carries a live bridge session id: %s" % (name, value))
     if re.search(r"/tmp/cc-socks/(?!424242\.sock)", text):
         raise SystemExit("%s still carries a live messaging socket path" % name)
+    for token, tool in CONNECTOR_TOOL_RE.findall(text):
+        if not (re.fullmatch(r"connector_\d\d", token) and re.fullmatch(r"tool_\d{4}", tool)):
+            raise SystemExit("%s still carries a live connector tool name: mcp__claude_ai_%s__%s"
+                             % (name, token, tool))
+    for value in re.findall(r'"claude\.ai ([^"]*)"', text):
+        if not re.fullmatch(r"connector \d\d", value):
+            raise SystemExit("%s still carries a live connector name: claude.ai %s" % (name, value))
+    if realHome in text:
+        raise SystemExit("%s still carries the capture machine's home: %s" % (name, realHome))
+    for record in records:
+        for node in walk(record):
+            if isinstance(node, dict) and node.get("type") in REDACTED_ATTACHMENTS:
+                live = liveStrings(node)
+                if live:
+                    raise SystemExit("%s still carries a live %s payload: %.60s"
+                                     % (name, node["type"], live[0]))
+
+for name in written:
+    verify(name, open(os.path.join(out, name)).read())
 
 def argvOf(name):
     path = os.path.join(raw, name + ".argv")
@@ -485,6 +621,9 @@ provenance = {
         "procStart": SYNTHETIC_PROC_START,
         "pidDomain": SYNTHETIC_PID_DOMAIN,
         "tmux": SYNTHETIC_TMUX,
+        "connector": "the account's connector inventory: a server's display name becomes 'connector <NN>', a tool name it contributes 'tool_<NNNN>'",
+        "homePath": "the capture machine's home, where no HOME override reached it, becomes " + captureHome,
+        "redactedAttachments": "%s payloads blanked, the records kept" % ", ".join(REDACTED_ATTACHMENTS),
     },
     "captures": [
         dict(stamp, golden=g, run=r, note=n, argv=argvOf(r), exitStatus=statusOf(r), stdin=stdinOf(r))
@@ -507,6 +646,8 @@ for c in provenance["captures"]:
 text = json.dumps(provenance, indent=2) + "\n"
 for value in sorted(scrubbed, key=len, reverse=True):
     text = text.replace(value, scrubbed[value])
+text = redact(text)
+verify("provenance.json", text)
 open(os.path.join(out, "provenance.json"), "w").write(text)
 print("wrote %d goldens + provenance.json" % len(written))
 PY

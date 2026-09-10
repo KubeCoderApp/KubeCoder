@@ -209,7 +209,8 @@ the root [`docs/`](../../docs/index.md).
 - [claude-shim/goldens.md](claude-shim/goldens.md) — the twelve captures of the real binary, the
   dev-container-only `capture.sh` that takes them and the `provenance.json` that records what
   produced them, the standing chore that catches drift from the real binary, the textual per-group
-  scrub and its synthetic values, and what the captures turned out to hold.
+  scrub with its synthetic values and the redaction that blanks machine- and account-specific
+  payloads, and what the captures turned out to hold.
 - [claude-shim/templating.md](claude-shim/templating.md) — how a capture becomes one run's output:
   what is rewritten (session id, every identifier, the capture root, the unscripted answer) and what
   is replayed exactly as captured.
