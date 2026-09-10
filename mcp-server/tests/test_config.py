@@ -1,5 +1,5 @@
 """``load_settings`` env parsing + defaults, the startup fail-fast on a missing bearer, and the
-north leg's all-or-nothing OIDC set."""
+north leg's all-or-nothing OIDC set with its single-token scope."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from kubecoder_mcp.config import (
     DEFAULT_MCP_HOST,
     DEFAULT_MCP_PORT,
     OIDC_ENV_VARS,
+    MultiValueOidcScopeError,
     OidcSettings,
     PartialOidcConfigError,
     load_settings,
@@ -145,3 +146,29 @@ def test_a_scope_without_the_other_four_is_a_partial_set() -> None:
     with pytest.raises(PartialOidcConfigError) as excinfo:
         load_settings({"KUBECODER_MCP_OIDC_SCOPE": "kubecoder-mcp"})
     assert set(excinfo.value.missing) == set(OIDC_ENV_VARS) - {"KUBECODER_MCP_OIDC_SCOPE"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "openid kubecoder-mcp",
+        "  openid   kubecoder-mcp  ",
+        "openid\tkubecoder-mcp",
+        "openid\nkubecoder-mcp",
+        "openid profile kubecoder-mcp",
+    ],
+)
+def test_a_multi_token_scope_is_refused_naming_the_variable(value: str) -> None:
+    """A space-separated list is a required scope no JWT can carry: the sign-in completes and every
+    call 403s while the static bearer keeps returning 200. Refuse it at startup instead."""
+    with pytest.raises(MultiValueOidcScopeError) as excinfo:
+        load_settings({**OIDC_ENV, "KUBECODER_MCP_OIDC_SCOPE": value})
+    assert excinfo.value.value == value.strip()
+    assert "KUBECODER_MCP_OIDC_SCOPE" in str(excinfo.value)
+
+
+def test_a_single_scope_with_surrounding_whitespace_still_starts() -> None:
+    """The check refuses the multi-value shape and nothing else."""
+    settings = load_settings({**OIDC_ENV, "KUBECODER_MCP_OIDC_SCOPE": "\tkubecoder-mcp\n"})
+    assert settings.oidc is not None
+    assert settings.oidc.scope == "kubecoder-mcp"

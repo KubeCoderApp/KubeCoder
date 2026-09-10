@@ -37,7 +37,10 @@ anything between is a startup failure naming the offending variables. **Blank is
 a variable present with an empty value counts as missing, not as absent, so a misrendered chart
 fails loud instead of silently downgrading an authorization boundary to the bearer-only shape
 behind a public listener. (This is deliberately stricter than ``_parse_port`` below, which treats
-a blank ``KUBECODER_MCP_PORT`` as absent.)
+a blank ``KUBECODER_MCP_PORT`` as absent.) ``KUBECODER_MCP_OIDC_SCOPE`` carries **one** scope
+token: a value with whitespace between tokens is a startup failure too, because the SDK's gate
+tests exact membership of that string against a claim split on whitespace, so a multi-token value
+is a required scope no JWT can carry.
 
 Tokens never live in code or config files — only as ESO-materialised env vars.
 """
@@ -73,6 +76,20 @@ class PartialOidcConfigError(RuntimeError):
         self.missing = tuple(missing)
 
 
+class MultiValueOidcScopeError(RuntimeError):
+    """Raised at startup when the north leg's OIDC scope carries more than one scope token."""
+
+    def __init__(self, value: str) -> None:
+        super().__init__(
+            f"multi-value north-leg OIDC scope — KUBECODER_MCP_OIDC_SCOPE must carry exactly one "
+            f"scope token, not {value!r}. The adapter advertises it as its protected-resource "
+            "metadata's scopes_supported and requires that one string on every JWT, so a "
+            "space-separated list is a required scope no token can satisfy: sign-in completes "
+            "and every call is refused."
+        )
+        self.value = value
+
+
 @dataclass(frozen=True)
 class OidcSettings:
     """The north leg's OAuth 2.1 resource-server inputs — present only as a complete set, so no
@@ -105,20 +122,24 @@ def _parse_port(value: str | None, default: int) -> int:
 
 
 def _parse_oidc(environ: Mapping[str, str]) -> OidcSettings | None:
-    """The five OIDC values, all or none — a partial set raises. A variable present with a blank
-    value counts as missing, so only an entirely absent set yields ``None``."""
+    """The five OIDC values, all or none — a partial set raises, and so does a scope carrying more
+    than one token. A variable present with a blank value counts as missing, so only an entirely
+    absent set yields ``None``."""
     if not any(name in environ for name in OIDC_ENV_VARS):
         return None
     values = {name: (environ.get(name) or "").strip() for name in OIDC_ENV_VARS}
     missing = [name for name, value in values.items() if not value]
     if missing:
         raise PartialOidcConfigError(missing)
+    scope = values["KUBECODER_MCP_OIDC_SCOPE"]
+    if len(scope.split()) > 1:
+        raise MultiValueOidcScopeError(scope)
     return OidcSettings(
         issuer_url=values["KUBECODER_MCP_OIDC_ISSUER_URL"],
         jwks_url=values["KUBECODER_MCP_OIDC_JWKS_URL"],
         audience=values["KUBECODER_MCP_OIDC_AUDIENCE"],
         public_url=values["KUBECODER_MCP_PUBLIC_URL"],
-        scope=values["KUBECODER_MCP_OIDC_SCOPE"],
+        scope=scope,
     )
 
 
