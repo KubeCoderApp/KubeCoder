@@ -38,8 +38,8 @@ doc — read the entry for the area you are changing.
 
 - [transport.md](transport.md) — the Streamable-HTTP surface at `/mcp`: why stateless plus JSON
   responses, why DNS-rebinding protection is off, the mechanics of the three inbound gates, of which
-  a running adapter installs exactly one, and the public face beside them — the root page and both
-  favicon paths, credential-free under every gate (D256).
+  a running adapter installs exactly one, and the five paths beside them that take no credential
+  under any gate — the root page and both favicon paths (D256), and the two Kubernetes probes.
 - [authorization.md](authorization.md) — the two asymmetric legs: the unrestricted client credential
   the adapter holds southbound, the two principals it admits northbound — a static bearer and a JWT
   from an optional authorization server (D242) — how that issuer's signing keys are fetched, cached
@@ -48,8 +48,8 @@ doc — read the entry for the area you are changing.
   three that behave unusually.
 - [deployment.md](deployment.md) — the image (built from the workspace root, carrying the repo's
   one copy of the logo), the intranet Service and the optional internet-reachable one beside it, why
-  it keeps RollingUpdate where the control plane does not, why the pod's probes are TCP rather than
-  HTTP, and what an authorization server owes the north leg.
+  it keeps RollingUpdate where the control plane does not, the HTTP probe pair it carries, and what
+  an authorization server owes the north leg.
 
 ## Testing
 

@@ -14,8 +14,10 @@ Two typed-text exceptions exist, and only two: the `/create` fuzzy search and th
 Both are covered in [typed-input.md](typed-input.md).
 
 **The operator can always get un-stuck.** Any unrecognised text re-shows the intro; any unknown
-command re-shows the intro; `/start` and `/help` are equivalent and both exit an in-progress workflow
-back to the intro; and the action bar is always one tap away.
+command re-shows the intro; every command exits an in-progress workflow and then runs, with
+`/start` and `/help` equivalent and both landing on the intro; and the action bar is always one tap
+away. What ends a half-finished flow is
+[a rule of its own](#a-live-create-or-rename-ends-the-moment-anything-else-happens-d264).
 
 ## The entry surface (D093)
 
@@ -39,7 +41,9 @@ so a tap is never swallowed by the fuzzy search or captured as a display name
 ([../runtime/handler-topology.md](../runtime/handler-topology.md)). Mid-workflow, `Envs` and `Home`
 abandon the half-finished create or rename and run the hub action; `Create` re-enters the create
 flow. A repo literally named `Create` / `Envs` / `Home` is therefore unsearchable mid-create — an
-accepted edge.
+accepted edge. Abandoning is not special to the bar: it is what
+[every door but the flow's own](#a-live-create-or-rename-ends-the-moment-anything-else-happens-d264)
+does.
 
 **The Home hub** — `home()` is a short orienting line over four inline buttons: **Create**,
 **Environments**, **Capacity**, **Clients**. It is what the bar's third slot opens, and what the
@@ -96,7 +100,7 @@ screens the row came from, read off the row's ref
 | --------------------------------------------- | ------------------------------- |
 | Env list / capacity view / clients list (the shared `_HOME_BACK`) | the **Home hub** |
 | Env detail (the shared `_BACK`)               | the env list                    |
-| Repo picker                                   | the intro (`m:help`)            |
+| Repo picker (the shared `_BACK`)              | the env list                    |
 | Repo-create confirm                           | the picker generation it came from |
 | Delete / reset / stop / kill / restart confirm | that env's detail             |
 | Rename prompt, and its retired form           | that env's detail               |
@@ -121,6 +125,34 @@ path wraps it with a `« Back` to the env list.
 The back control is always the **last** button in a keyboard; where it sits in the rows is governed by
 [button-rows.md](button-rows.md).
 
-The `m:help` target **edits** the tapped message into the intro in place. An edit cannot carry a reply
-keyboard, so it does not re-send the action bar — it relies on the bar already being persistent in the
-chat.
+## A live create or rename ends the moment anything else happens (D264)
+
+The two typed-input flows ([typed-input.md](typed-input.md)) wait for the operator's next message, and
+a flow that waits can be walked away from. What closes that is a class rule, not a list of buttons:
+
+- **Navigation.** Anything that is not the flow's own affirmative next step ends it — every command,
+  and every button neither the live state nor the conversation's entry points claimed. The flow ends
+  *and* the door still does what it says: the command runs, the button renders its screen. A message
+  shape that names no screen — one carrying no text, an in-place edit of an earlier message, a
+  forward — ends the flow and says only that, because there is nothing else to do.
+- **Interleaving.** If any message the flow did not send appears in the chat while it waits for typed
+  input, the flow is over from that moment. Its prompt is no longer the bottom of the chat, so the
+  next line the operator types is not an answer to it.
+
+The flow's own controls — the picker's repo buttons and its confirm, the rename prompt's `Clear` —
+are the exception to the **navigation** rule only, because those *are* the affirmative next step.
+They are **not** an exception to the interleaving rule: once a foreign message has landed, the flow is
+dead for every one of its controls. `Clear` is itself a rename (an empty name resets the title to the
+env id) and the confirm creates an environment, so a control surviving there would land the exact
+mutation the cancellation exists to stop. The rename prompt's own `« Back` is the one step left
+unguarded: it neither mutates nor keeps the flow alive, so guarding it would answer the single tap
+that already ends the flow with a refusal instead of its screen.
+
+**A refused step is answered, never swallowed.** `workflow_interrupted(flow)` says the flow was
+cancelled and nothing was applied, and carries `view_expired`'s **Envs** control for the same reason
+that terminal does — the screen the flow left behind is spent, so the recovery is a route on rather
+than a retry. Without it the operator would watch a name they typed do nothing.
+
+The wiring — the fallback classes, the `chat_data` flag the event renderer raises, and the two
+wrappers that read and clear it — is
+[../runtime/handler-topology.md](../runtime/handler-topology.md).

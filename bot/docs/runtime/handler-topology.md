@@ -12,13 +12,19 @@ lowest-first and, within a group, tries handlers in registration order.
    unauthorised update produces no outbound Telegram or controller call at all. DM-only; group chats
    never pass.
 2. **The merged create + rename `ConversationHandler`** (below).
-3. **The commands** `/start`, `/help` (both → `show_intro`), `/ls`, `/capacity`, `/clients`.
+3. **The commands** `/start`, `/help` (both → `show_intro`), `/ls`, `/capacity`, `/clients` — one
+   `CommandHandler` each, registered by iterating the `_COMMANDS` table that the conversation's
+   command fallback also dispatches off, so a command cannot gain an idle route without also gaining
+   its mid-flow one. `/create` is absent: it is a conversation entry point.
 4. **The idle action-bar hub taps** — `MessageHandler(Regex("^(Envs|Home)$"))` → `action_hub`,
    registered *before* the idle-text catch-all so a label routes to its hub action instead of
    re-dumping the intro. `Create` from idle is claimed by the conversation's entry point instead.
 5. **The catch-all `CallbackQueryHandler(on_callback)`** — every per-env button and the remaining
-   menu taps. The conversation owns `m:create`, `r:`, `rok:`, `rbk:`, `ren:`, `renclr:` and (in
-   `AWAITING_NAME`) `e:`, so those never reach here.
+   menu taps. A **live** conversation claims every callback query before this one: its own verbs
+   (`m:create`, `r:`, `rok:`, `rbk:`, `ren:`, `renclr:`, and `e:` in `AWAITING_NAME`) by pattern, and
+   everything else through the pattern-less fallback below — which ends the flow and then delegates
+   *here*. So this handler renders the screen either way; what a live flow changes is that it died on
+   the way in.
 6. **Idle text** (`TEXT & ~COMMAND`) and **unknown commands** (`COMMAND`), both re-showing the intro.
 7. **`add_error_handler(on_error)`** — the last-resort net.
 
@@ -38,16 +44,63 @@ rename stash on the way in. No cross-conversation state poke, no module global, 
 constraint between two handlers.
 
 The entry points are the `/create` command, the `m:create` tap, the `Create` action-bar label, and
-the `ren:` Rename tap. The fallbacks are shared by both states: `/start` and `/help` (and the
-`m:help` « Back) run `workflow_cancel`, which drops **both** workflow stashes and re-shows the intro;
-`Regex("^(Envs|Home)$")` runs `action_hub_abandon`, which drops both stashes, runs the hub action
-and ends the conversation — no "are you sure".
+the `ren:` Rename tap.
 
-Both typed-text handlers exclude the three action-bar labels from their filter
-(`TEXT & ~COMMAND & ~Regex("^(Create|Envs|Home)$")`), so a tap is never swallowed as a repo query
-or captured as a display name. `per_message=False` is correct for a conversation mixing message and
-callback handlers; PTB's warning about it is suppressed inside a `warnings.catch_warnings()` block at
-registration.
+### Leaving a live flow
+
+The fallbacks are shared by both states and ordered narrow-to-wide, because PTB takes the first that
+matches:
+
+1. `_OPERATOR_TYPED & Regex("^(Envs|Home)$")` → `action_hub_abandon` — drops the stashes, runs the
+   hub action, ends the conversation. No "are you sure".
+2. `filters.COMMAND` → `workflow_abandon_command` — any command ends the flow and then runs, off the
+   same `_COMMANDS` table the idle routes use. An unknown command, a bare `/` included, re-shows the
+   intro exactly as it does from idle.
+3. A pattern-less `CallbackQueryHandler` → `workflow_abandon_callback` — any button the live state
+   and the entry points did not claim ends the flow and then renders what it names, through
+   `on_callback`.
+4. `filters.ALL` → `workflow_abandon_message` — every message shape the routes above declined: one
+   carrying no text, an in-place edit, a forward. `filters.ALL` only ever sees a message-ish update,
+   so it claims nothing 3 owns. None of these names a screen the way a command or a button does, so
+   the cancellation notice is the whole of what it renders.
+
+The last three are the class form of the rule in [../ux/navigation.md](../ux/navigation.md):
+anything that is not the live flow's own next step ends it and still does what it says. **Dispatching
+the command and the tap here, rather than falling through, is what makes that work** — a conversation
+ends only by consuming the update, and a consumed update never reaches the handlers registered after
+it. Every one of these paths forgets what the flow held through the single `_drop_workflow_stashes`.
+
+The entry points are the one door no fallback can cover: `allow_reentry=True` has PTB check them
+first, so a `Rename` tap during a live create fires `rename_entry` and no fallback runs. The rule
+still binds them — `rename_entry` drops the create's candidate stash on the way in, the mirror of
+`create_entry` dropping the rename's.
+
+The interleaving half of that rule rides one `chat_data` flag,
+`stash.WORKFLOW_INTERRUPTED`. `EventRenderer` raises it on every **fresh** send and on no edit
+([event-rendering.md](event-rendering.md)); two wrappers here read it. `_flow_step(flow)` guards the
+six steps the live states act through — `search_repos`, `pick_repo`, `confirm_create`, `confirm_back`,
+`rename_capture`, `rename_clear`, with `rename_cancel` the deliberate exception
+([../ux/navigation.md](../ux/navigation.md)): a raised flag means the step does not act — the stashes
+go, a fresh-sent `render.workflow_interrupted(flow)` says so, and the conversation ENDs.
+`_opens_flow_window` clears the flag on every return into `AWAITING_REPO`/`AWAITING_NAME`, so the
+window is measured from the flow's last render rather than from its start, and a flag left standing by
+a flow that already ENDed can never refuse the next one. Checking where the flow next acts, rather
+than hooking every outbound send, is what keeps the rule inside the conversation.
+
+### The message filters
+
+Every route that reads a typed line off the operator carries `_OPERATOR_TYPED`
+(`UpdateType.MESSAGE & ~FORWARDED`) — a fresh message composed in this chat, which is the only shape
+that is the operator entering an answer and pressing send. That is both states' captures and the
+hub-label fallback. On top of it the two captures exclude commands and the three action-bar labels
+(`TEXT & ~COMMAND & ~Regex("^(Create|Envs|Home)$")`), so a tap is never swallowed as a repo query or
+captured as a display name. Three message routes stay deliberately wide: the two create entry points,
+where an edited or forwarded `Create` re-enters the create just as its tap does, and the command
+fallback, which reads `effective_message` and so ends the flow and runs the command even when the
+command was an edit.
+
+`per_message=False` is correct for a conversation mixing message and callback handlers; PTB's warning
+about it is suppressed inside a `warnings.catch_warnings()` block at registration.
 
 ## The callback dispatcher
 

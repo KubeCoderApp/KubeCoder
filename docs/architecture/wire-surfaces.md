@@ -65,12 +65,11 @@ non-problem answers, which are not defects; **async 202-then-event** for provisi
 the terminal outcome always observable by polling; and naturally **idempotent** `start`/`stop`/`delete`
 (a no-op against the target state is a `200`, not an error).
 
-Every service that serves one of the REST surfaces also exposes unauthenticated `GET /healthz`
-and `GET /readyz` for kubelet probes. The MCP adapter is the deliberate exception: it has no health
-path at all and `/mcp` is gated, so it is probed on a TCP socket instead. Its gate is not the whole
-of what it serves — a small set of branding paths answers without a credential under every gate a
-deployment can pick, as does the protected-resource metadata route where an authorization server is
-configured — but none of those is a health endpoint
+Every service that serves one of the REST surfaces also exposes unauthenticated `GET /healthz` and
+`GET /readyz` for kubelet probes, and so does the MCP adapter, which serves no REST surface at all.
+Its gate is not the whole of what it serves either: the two probes and a small set of branding paths
+answer without a credential under every gate a deployment can pick, as does the protected-resource
+metadata route where an authorization server is configured
 ([transport.md](../../mcp-server/docs/transport.md)).
 
 ## Beyond the two surfaces

@@ -116,8 +116,9 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
   ([status-formatting.md](status-formatting.md)) — the handler builds it with the same
   `display_label`, so both screens compare the same strings — and a row missing from that map sorts
   as the `env_id` it falls back to. So the two screens read the same way round.
-- **Repo picker** (`repo_picker`): one single-button row per candidate repo, then `[« Back]` to the
-  intro. An empty result set drops the rows and says "No matches — type a repo name to search."
+- **Repo picker** (`repo_picker`): one single-button row per candidate repo, then the shared
+  `[« Back]` to the env list. An empty result set keeps that row alone and says "No matches — type a
+  repo name to search."
 - **Sessions list** (`sessions_view`): one single-button row per **interactive** session — labelled
   with that session's **title**, opening its detail — then the bottom rows, whose shape follows
   whether the env has headless sessions: `[Start new]` / `[Headless (n), « Back]` when it does, and

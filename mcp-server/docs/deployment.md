@@ -52,14 +52,13 @@ The chart lives in `/work/HelmCharts/charts/kubecoder/` (`mcp-deployment.yaml`, 
   nothing and it keeps the default.
 - **Unpinned.** No taint toleration and no storage anchor, so it schedules anywhere (D039). It talks
   to the controller over in-namespace Service DNS with `enableServiceLinks: false` (D105).
-- **TCP-socket probes, not HTTP.** The adapter is an MCP surface, not a REST ①②③ service: it has no
-  `/healthz` or `/readyz` for an `httpGet` probe to reach, and nothing else it serves stands in for
-  one. `/mcp` is gated, so a probe aimed there would get a 401 and the pod would never become ready;
-  the metadata route exists only where an authorization server is configured; and the three
-  [public paths](transport.md#the-public-face) answer 200 from module constants, so they say nothing
-  about whether a tool call would work. A TCP probe proves uvicorn is bound, which is what readiness
-  here actually means. Adding a health path would be a change to the [transport](transport.md)
-  surface, not just a convenience.
+- **HTTP probes, the pair the controller and the bot carry.** Readiness on `/readyz`, liveness on
+  `/healthz`, both `httpGet` against the serving port. The adapter answers
+  [both paths](transport.md#the-two-probes) without a credential under every gate, so no probe needs
+  a token and neither is aimed at the gated `/mcp`, which would 401 and leave the pod forever
+  unready. Neither probe reaches the controller, so a control-plane roll never drops the adapter out
+  of its Service. There is no `startupProbe` either, unlike the controller's: the adapter prefetches
+  nothing at boot ([authorization](authorization.md)), so it serves the moment uvicorn binds.
 
 Chart and image roll together with the rest of KubeCoder; the adapter has no independent release.
 

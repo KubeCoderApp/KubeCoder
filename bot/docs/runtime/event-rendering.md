@@ -34,6 +34,14 @@ the bot holds — read **before** `FleetView.forget` drops it.
 Failures are isolated per chat throughout — one chat that the bot can no longer write to must never
 block delivery to the others.
 
+The same distinction decides whether a live create or rename survives the frame. **Every fresh send
+this module makes raises the flag the interleaving rule reads** — the card broadcast, the four
+standalone broadcasts below, and the notification's degraded re-send among them — and **no edit
+does**. A card edited in place leaves the flow's prompt exactly where it was, while a fresh message
+moves it off the bottom of the chat; every env state transition edits its tracked card, so counting
+those would cancel a rename on background churn. What the flag does when the flow next acts is
+[../ux/navigation.md](../ux/navigation.md).
+
 ## Ordering is the subscription's, not this module's (D142)
 
 Frames arrive on one connection and are dispatched one at a time in arrival order, so nothing here

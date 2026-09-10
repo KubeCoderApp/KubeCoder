@@ -35,7 +35,7 @@ The typed commands do the same jobs, and this is all of them:
 | `/ls` | the environment list |
 | `/capacity` | the capacity view |
 | `/clients` | [the clients that hold a credential](#clients-that-hold-a-credential) |
-| `/start`, `/help` | the intro — and a way out of any flow you are half-way through |
+| `/start`, `/help` | the intro |
 
 There is nothing to memorise beyond that: any other command, and any stray text the bot is not
 expecting, just brings the intro back. (Deliberately, the bot registers no native Telegram `/`
@@ -43,13 +43,20 @@ command menu — the action bar is the menu.)
 
 Back controls are always labelled exactly **« Back**, and take you one step up: from an
 environment's card to the list, from a session's screen to the list that screen was opened from,
-from a confirm dialog back to the screen that raised it, from a picker to where you came from. The
-three screens with nothing above them — the environment list, the capacity view and the clients list
-— go back to **Home**. Not every screen needs one: Home itself has none, and the action bar is
-always there to move on with.
+from a confirm dialog back to the screen that raised it, from the launch-folder picker back to the
+sessions it was opened from. The repository picker's **« Back** leaves the Create flow and lands on
+the environment list. The three screens with nothing above them — the environment list, the capacity
+view and the clients list — go back to **Home**. Not every screen needs one: Home itself has none,
+and the action bar is always there to move on with.
 
-And you cannot get trapped: the action bar keeps working even in the middle of a flow. Tapping
-**Create** mid-create starts the flow over; **Envs** or **Home** abandon it and do their job.
+And you cannot get trapped, because a flow you are half-way through lives only while you are
+answering it. Tapping **Create** mid-create starts the flow over; anything else — either of the
+other two bar buttons, any typed command, any button on any other message — cancels the
+half-finished create or rename and then does what you asked it to. So does anything that simply
+arrives: when the bot posts a message of its own while a flow is waiting for you to type — an
+environment coming up, an agent pinging you — that flow is cancelled too, and the bot tells you so
+instead of acting on the next thing you type. Either way the half-finished flow applies nothing —
+start it again when you are ready.
 
 ## Creating an environment
 
@@ -257,7 +264,10 @@ tap **Start tunnel** again. Details: [the tunnel page](../behavior/tunnel.md).
 ### Rename
 
 **Rename** turns the next message you type into the environment's display name — there is no
-confirm, just type it. **Clear** on the prompt resets the name back to the environment id.
+confirm, just type it. **Clear** on the prompt resets the name back to the environment id. The
+prompt is live only while you are answering it: tap anything else, type any command, or let a
+message from the bot land in the chat, and the rename is cancelled — its **Clear** included
+([above](#getting-around)).
 
 Three things get a name rejected, each with a note, and each leaving the prompt open so the next
 thing you type is a retry: a name **longer than 64 characters**; a name carrying a control
@@ -430,6 +440,13 @@ Five kinds of message arrive without you asking:
   reason passes without a message.
 - **A machine asking to be enrolled** — the approve/deny prompt above. It is the one message here
   that is about no environment at all, and the only one that waits on an answer from you.
+
+**A new message cancels a flow you are half-way through.** Any of these landing as a *new* message
+— as opposed to a card being rewritten where it already sits — ends a create or rename that is
+waiting for you to type. The next thing you do in that flow — the name you type, a button on its
+prompt — is answered with *Something else arrived, so the rename was cancelled — nothing was
+applied.*, naming whichever flow it was, rather than acted on: your prompt is no longer the last
+thing in the chat, so what you send next is no longer an answer to it.
 
 **What you are told is what the bot watched happen.** The bot reads each environment's state as the
 controller pushes it, and announces the changes it *sees*. While it is restarting, or unreachable for

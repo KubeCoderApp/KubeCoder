@@ -49,8 +49,10 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
   gate, and the public face: which of the three shapes a given `Settings` selects, a valid JWT and
   the static bearer each reaching a tool through the resource-server gate, an unlisted subject and a
   missing credential refused, the metadata route answered without a credential, the two gates'
-  differing refusals, the handshake's inline icon, and the root page and both favicons answered
-  without a credential under each of the three gates.
+  differing refusals, the handshake's inline icon, and the root page, both favicons and both probes
+  answered without a credential under each of the three gates — with the credential-free set itself
+  pinned by equality, so a route added without deciding whether it takes one fails here rather than
+  silently joining or missing it.
 - `test_token_verifier.py` — the north leg's whole authorization decision in isolation, against
   JWTs signed with a real key whose public half a stubbed key-set endpoint publishes: the claim
   rules and the mapping onto an `AccessToken`, every refusal (algorithm, `kid`, signature, issuer,
@@ -58,9 +60,11 @@ Tests are flat under `mcp-server/tests/`, one module per tool family plus one pe
   throttle, concurrent misses joining the one fetch in flight and sharing its outcome — admitted or
   refused — against a key-set endpoint that holds its answer until the test releases it rather than
   a raced one, and the log lines, which name the subject and never the token.
-- `test_config.py` — `load_settings` parsing and defaults, and the two startup refusals: a missing
-  client token, and an OIDC set that is partial or blank — including a set missing only the scope,
-  and a scope named without the other four.
+- `test_config.py` — `load_settings` parsing and defaults, and the three startup refusals: a
+  missing client token; an OIDC set that is partial or blank — including a set missing only the
+  scope, and a scope named without the other four; and a scope carrying more than one token, pinned
+  across the whitespace that can separate them (space, tab, newline) beside the padded single token
+  that still starts.
 - `test_branding.py` — where the logo comes from at runtime: that it is read through the installed
   package rather than a path relative to the repo root, that those bytes are the repo's one
   committed copy, that the handshake icon decodes back to them, and that the public path set is the
@@ -90,7 +94,9 @@ it is easy to
 get subtly wrong — the verifier receives the issuer string as configured rather than a URL type's
 normalisation of it, the configured scope is both advertised and required and the static bearer
 satisfies it, the key-set client is registered for teardown, and the middleware is not stacked on
-top of the SDK's gate. The public paths are pinned the same way, against **every** gate rather than
-against the one that exempts them, off a helper that builds one app per gate.
+top of the SDK's gate. The credential-free paths are pinned the same way, against **every** gate
+rather than against the one that exempts them, off a helper that builds one app per gate. `/readyz`
+is pinned a second way, against a recording controller transport that stays empty — readiness that
+reached the controller would be a design change, not a refactor.
 
 Run this app's tests with `uv run pytest mcp-server`, the whole workspace with `uv run pytest`.

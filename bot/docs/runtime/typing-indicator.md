@@ -45,8 +45,10 @@ table.
 `rename_entry`, `rename_capture`, `rename_clear`, `rename_cancel`, `cmd_ls`, `cmd_capacity`,
 `action_hub` (which `action_hub_abandon` delegates to), and `on_callback`.
 
-**Deliberately not:** `show_intro`, `idle_text`, `workflow_cancel`, `auth_gate`, `on_error` — none of
-them reaches the controller, so there is nothing to wait for. Nor `events.py`: it is driven by the
+**Deliberately not:** `show_intro`, `idle_text`, `auth_gate`, `on_error` — none of them reaches the
+controller, so there is nothing to wait for. Nor the three `workflow_abandon_*` fallbacks: each either
+delegates straight to a handler that carries its own wrap (a `_COMMANDS` target, `on_callback`) or
+makes no controller call at all. Nor `events.py`: it is driven by the
 fleet subscription, not by an operator action, so nobody is waiting on it.
 
 ## Re-entrancy, and the flag you must not trust to be scoped

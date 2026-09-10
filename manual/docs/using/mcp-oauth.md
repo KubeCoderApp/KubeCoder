@@ -55,6 +55,12 @@ admits IdP-issued tokens beside its bearer token; leave the whole block unset an
 bearer token alone. Anything in between — four of the five, or one of them present but empty —
 and the adapter refuses to start, naming the variables that were missing or blank.
 
+**`scope` is one scope name, not a list.** Write `kubecoder-mcp`, never `openid kubecoder-mcp`: the
+adapter requires whatever you put there as a *single* scope on every token, and no token can carry a
+two-word one. A value with whitespace in it is refused at startup the same way a missing one is,
+naming the setting and quoting what it was given — so you find out on the deploy rather than from a
+sign-in that completes and then `403`s every call.
+
 `allowedSubjects` is separate, and it starts empty. Empty is a valid setting that refuses every
 JWT: the bearer token carries on working, and a sign-in that succeeded at the authorization server
 still comes back `401` until the account's `sub` is in the list.
@@ -193,7 +199,8 @@ Keycloak's authorization endpoint is refusing the request, and nothing has reach
 scope list in the message is every scope the realm advertises, which is what a connector asks for
 when the resource it is connecting to advertises none of its own. Check that the adapter's metadata
 document carries `scopes_supported` — [checking the adapter's end](#checking-the-adapters-end) —
-and that `mcp.oidc.scope` is the name of a scope the realm holds.
+and that `mcp.oidc.scope` is the name of a single scope the realm holds. Writing the connector's
+whole scope list there is not the fix: the adapter would refuse to start.
 
 Assigning every scope in that message to the client would also make Keycloak accept the request,
 and it is the wrong fix: it stamps other APIs' audiences onto the connector's tokens, making them
@@ -235,5 +242,6 @@ The adapter's startup line names the gate it came up with and the scope it requi
 mcp adapter config loaded: controller=…, client-token=set, north-gate=oidc, oidc-scope=kubecoder-mcp, static-bearer=set, bind=0.0.0.0:8080
 ```
 
-`north-gate=oidc` means all five values were present. A partial set never reaches this line — the
-adapter exits at startup instead, naming what was missing or blank.
+`north-gate=oidc` means all five values were present and the scope among them was a single name. A
+partial set never reaches this line, and neither does a scope with whitespace in it — the adapter
+exits at startup instead, naming what was missing, blank or multi-valued.

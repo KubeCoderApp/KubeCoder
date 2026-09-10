@@ -49,11 +49,12 @@ notifications to consume — results come from calling tools, never from a push.
 - **From outside** — at `https://<hostname>/mcp`, if your deployment publishes a public hostname for
   the adapter. Without one it is in-cluster only, and it is never reachable at `kubecoder.home`.
 
-Three more paths answer at that same address, and none of them takes a credential: `/` is a one-line
+Five more paths answer at that same address, and none of them takes a credential: `/` is a one-line
 page reading *KubeCoder MCP connector*, so opening the adapter's hostname in a browser shows what you
-have reached, and `/favicon.png` and `/favicon.ico` both serve KubeCoder's logo. The adapter carries
-that logo in the MCP handshake too, so a client that shows an icon for each server it connects to has
-one for KubeCoder.
+have reached; `/favicon.png` and `/favicon.ico` both serve KubeCoder's logo; and `/healthz` and
+`/readyz` each answer `{"status": "ok"}` as soon as the adapter is serving, which is what a monitor
+or an uptime check can watch. The adapter carries that logo in the MCP handshake too, so a client
+that shows an icon for each server it connects to has one for KubeCoder.
 
 **How you authorize at `/mcp`.** A deployment can offer either of these, or both:
 

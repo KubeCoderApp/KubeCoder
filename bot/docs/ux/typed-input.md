@@ -63,7 +63,8 @@ dump a spurious "Something went wrong" on top of the real reason.
 
 The **`name-conflict`** refusal is a third case: it stays in `AWAITING_NAME`, so the prompt is still
 *live*, not spent, and is left untouched entirely. The operator's next typed name is a retry driven
-from it, and that retry sends its own placeholder.
+from it, and that retry sends its own placeholder — unless something else reaches the chat first,
+which ends the rename as it ends any waiting flow ([navigation.md](navigation.md)).
 
 ## Move the tracking before you consume
 

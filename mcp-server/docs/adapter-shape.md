@@ -61,9 +61,10 @@ Startup is four constructors, each taking the previous one's product
    ([why three](http-timeouts.md)). `aclose()` tears down every registered client.
 3. `build_server(context)` creates the one `FastMCP`, registers every
    [tool family](tool-surface.md) onto it, and adds the three
-   [public routes](transport.md#the-public-face) beside them.
+   [public routes](transport.md#the-public-face) and the [two probes](transport.md#the-two-probes)
+   beside them.
 4. `build_app(context)` wraps that in the Streamable-HTTP ASGI app behind the one inbound
-   [gate](transport.md) the settings select — which covers every path but those three;
+   [gate](transport.md) the settings select — which covers every path but those five;
    `uvicorn.run` serves it.
 
 `main` **fails fast** when `KUBECODER_CLIENT_TOKEN` is unset (`main.py:32-34`) rather than starting a

@@ -18,7 +18,11 @@ orderings this bot depends on.
 - **`Driver`** wraps an initialised `Application` together with its transport, `FakeController`,
   `BotState`, `SessionSets`, `Settings` and `EventRenderer`. `message(text, …)` and `tap(callback_data, …)` build a
   real `telegram.Update` (a genuine `BOT_COMMAND` entity is attached when the text starts with `/`, so
-  PTB's command filter fires) and feed it through `app.process_update`. `state_frame(env)`,
+  PTB's command filter fires) and feed it through `app.process_update`. Three more build the message
+  shapes that are *not* the operator typing an answer — a distinction the merged create/rename
+  conversation acts on ([ux/navigation.md](ux/navigation.md)): `photo()`, a message carrying no text
+  at all and standing for the whole sticker/voice/document/location class, plus `edited(text)` and
+  `forwarded(text)`. `state_frame(env)`,
   `gone_frame(env_id)`, `sessions_frame(env_id, sessions)` and `notification_frame(env_id, message)`
   call four of the renderer's entry points directly — it is not a PTB handler, so it is driven on its
   own. The fifth, `handle_enrollment`, has no `Driver` shorthand: its frame carries no env, so a test

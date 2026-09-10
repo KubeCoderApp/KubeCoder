@@ -40,7 +40,7 @@ Two things carry the human-readable half:
   from `tools/environment.py`, so the env identifier is described once for all 24 tools that take
   it.
 
-The server itself also carries `instructions` (`server.py:52-55`) — the orientation the client sees
+The server itself also carries `instructions` (`server.py:53-56`) — the orientation the client sees
 before any tool: what the server is for, and that every tool names its environment explicitly.
 
 ## Every tool names its environment (D153)

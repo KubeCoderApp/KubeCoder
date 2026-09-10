@@ -80,6 +80,13 @@ away the very client this dependency is taken for, so it always advertises the o
 the SDK's gate always requires it. The static bearer carries it by construction, since nobody issues
 it one.
 
+**One token is the only count that can work.** The gate tests the configured string for exact
+membership in the token's `scope` claim split on whitespace, so a space-separated value is a required
+scope no JWT can ever carry: the sign-in completes and every call comes back `403`
+`insufficient_scope`, while the static bearer keeps answering `200` and points the diagnosis at the
+authorization server. The adapter therefore refuses that shape at startup rather than at the first
+call ([configuration](configuration.md)).
+
 **The signing keys are fetched on demand and cached**, never prefetched at startup: the verifier
 fetches the key set when a token names a `kid` it does not hold, caches it for five minutes, and
 starts at most one fetch per minute. That throttle is what an internet-facing gate needs — a caller
