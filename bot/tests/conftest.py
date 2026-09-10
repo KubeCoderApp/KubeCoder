@@ -30,6 +30,8 @@ from telegram import (
     Chat,
     Message,
     MessageEntity,
+    MessageOriginUser,
+    PhotoSize,
     Update,
     User,
 )
@@ -270,6 +272,24 @@ class Driver:
             _message_update(self.app.bot, text, chat_id=chat_id, chat_type=chat_type)
         )
 
+    async def photo(self, *, chat_id: int = CHAT_ID) -> None:
+        """A message carrying no text at all — the class a sticker, voice note, document or
+        location shares with it."""
+        await self.app.process_update(
+            _message_update(self.app.bot, None, chat_id=chat_id, photo=True)
+        )
+
+    async def edited(self, text: str, *, chat_id: int = CHAT_ID) -> None:
+        """The operator editing a message already in the chat, rather than sending a new one."""
+        await self.app.process_update(_edited_message_update(self.app.bot, text, chat_id=chat_id))
+
+    async def forwarded(self, text: str, *, chat_id: int = CHAT_ID) -> None:
+        """A message forwarded into the chat. It carries ``.text`` like any typed line, so its
+        ``forward_origin`` is the only thing that tells them apart."""
+        await self.app.process_update(
+            _message_update(self.app.bot, text, chat_id=chat_id, forwarded=True)
+        )
+
     async def tap(
         self,
         data: str,
@@ -369,13 +389,21 @@ async def bot_app(
 # --- update builders --------------------------------------------------------------------
 
 
-def _message_update(
-    bot, text: str, *, chat_id: int = CHAT_ID, chat_type: str = "private"
-) -> Update:
+def _message(
+    bot,
+    text: str | None,
+    *,
+    chat_id: int = CHAT_ID,
+    chat_type: str = "private",
+    forwarded: bool = False,
+    photo: bool = False,
+) -> Message:
+    """One inbound message. ``forwarded`` sets the ``forward_origin`` that ``filters.FORWARDED``
+    reads; ``photo`` builds the text-less shape every ``filters.TEXT`` route declines."""
     chat = Chat(id=chat_id, type=chat_type)
     user = User(id=chat_id, is_bot=False, first_name="op")
     entities = None
-    if text.startswith("/"):
+    if text is not None and text.startswith("/"):
         entities = [
             MessageEntity(type=MessageEntity.BOT_COMMAND, offset=0, length=len(text.split()[0]))
         ]
@@ -386,9 +414,30 @@ def _message_update(
         from_user=user,
         text=text,
         entities=entities,
+        forward_origin=(
+            MessageOriginUser(
+                date=_DATE, sender_user=User(id=99, is_bot=False, first_name="someone")
+            )
+            if forwarded
+            else None
+        ),
+        photo=(
+            [PhotoSize(file_id="ph", file_unique_id="ph-u", width=90, height=90)] if photo else None
+        ),
     )
     message.set_bot(bot)
-    return Update(update_id=next(_UPDATE_IDS), message=message)
+    return message
+
+
+def _message_update(bot, text: str | None, **shape) -> Update:
+    return Update(update_id=next(_UPDATE_IDS), message=_message(bot, text, **shape))
+
+
+def _edited_message_update(bot, text: str, **shape) -> Update:
+    """An in-place edit of a message already in the chat. Telegram delivers it under its own key,
+    so ``update.message`` is ``None`` while ``update.effective_message`` is this message — which is
+    what makes a ``MessageHandler`` claim it unless its filter says otherwise."""
+    return Update(update_id=next(_UPDATE_IDS), edited_message=_message(bot, text, **shape))
 
 
 def _callback_update(

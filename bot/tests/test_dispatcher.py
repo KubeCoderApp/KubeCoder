@@ -3701,6 +3701,82 @@ def test_picker_back_mid_create_lands_on_the_list_and_ends_it(controller) -> Non
     drive(controller, body)
 
 
+# --- slice 220 (R5): a message that is not the operator typing the answer ends the flow ---
+#
+# The navigation rule's message class — the doors the command and callback fallbacks cannot reach.
+# A message with no text matches no route at all and left the flow live holding its stash; an edit
+# arrives under `edited_message`, where `update.message` is None, and crashed the capture that read
+# it; a forward carries `.text`, so it was captured as the answer and posted as the new name. None
+# of the three is the operator entering the flow's answer and pressing send, so all three end the
+# flow and say so. The typed line's own routes are untouched — `test_rename_capture_then_set` and
+# `test_typed_text_during_create_triggers_fuzzy_search` are what pin that, through this same
+# registration; the action-bar labels likewise, in
+# `test_action_bar_envs_mid_create_abandons_and_lists`.
+
+_FOREIGN_MESSAGES = [
+    pytest.param(lambda d: d.photo(), id="non-text"),
+    pytest.param(lambda d: d.edited("an earlier line, corrected"), id="edit"),
+    pytest.param(lambda d: d.forwarded("Forwarded Name"), id="forward"),
+]
+
+
+@pytest.mark.parametrize("deliver", _FOREIGN_MESSAGES)
+def test_a_foreign_message_mid_rename_ends_it(controller, deliver) -> None:  # 220 V11/V14
+    # The forward is the worst of the three and the reason this is V14 too: it reached
+    # rename_environment with its own text as the new name, immediately, nothing in between.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await deliver(d)
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        assert "the rename was cancelled" in d.rec.last_text()  # told, not swallowed or crashed
+        assert cb(render.CB_MENU, "ls") in d.rec.last_callback_data()  # and a route on
+        assert "rename_env" not in d.app.chat_data[CHAT_ID]
+        await d.message("late name")  # the flow is over, not merely refused once
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        assert "KubeCoder" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+@pytest.mark.parametrize("deliver", _FOREIGN_MESSAGES)
+def test_a_foreign_message_mid_create_ends_it(controller, deliver) -> None:  # 220 V11
+    controller.recents = [repo_item("a/b")]
+
+    async def body(d) -> None:
+        await d.message("/create")  # AWAITING_REPO
+        await deliver(d)
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+        assert "the create was cancelled" in d.rec.last_text()
+        assert "candidates" not in d.app.chat_data[CHAT_ID]
+        await d.message("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+        assert "KubeCoder" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_an_edited_hub_label_mid_rename_ends_it_too(controller) -> None:  # 220 V11
+    # The edit shard is not only in the two captures: the hub-label fallback matches on a Regex,
+    # which claims an edit as readily, and the hub action behind it reads `update.message.text` —
+    # so `Envs` edited into an older message died there, on the one door of the three that is not
+    # a capture. It ends the flow through the same net rather than running the hub action: an edit
+    # is not a tap on the action bar.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.edited("Envs")
+        assert "the rename was cancelled" in d.rec.last_text()
+        assert not any(c[0] == "list_environments" for c in controller.calls)
+        await d.message("late name")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+
+    drive(controller, body)
+
+
 # --- D173: placeholder-then-fresh-send + consumed superseded messages ---------------------
 #
 # NOTE on the premise these tests can and cannot settle. They pin the PAYLOADS: a sendMessage

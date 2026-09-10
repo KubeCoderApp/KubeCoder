@@ -14,10 +14,11 @@ Topology (registered by :func:`register_handlers`):
 - **rename + create** — one :class:`~telegram.ext.ConversationHandler` carrying both the
   ``AWAITING_REPO`` create flow (R3: recents → type-to-search → tap-to-create) and the
   ``AWAITING_NAME`` rename free-text capture. Anything that is not the live state's own next
-  step ends the flow and then does what it says (R5's navigation rule), and a message appearing
-  in the chat while it waits on typed input ends it for its own next step too (R5's interleaving
-  rule); a mid-rename ``Create`` tap is a reentry of the same conversation's Create entry_point
-  (no cross-conversation handoff).
+  step ends the flow and then does what it says — or says only that it ended, when it names no
+  screen (a non-text message, an edit, a forward) — which is R5's navigation rule; and a message
+  appearing in the chat while it waits on typed input ends it for its own next step too (R5's
+  interleaving rule); a mid-rename ``Create`` tap is a reentry of the same conversation's Create
+  entry_point (no cross-conversation handoff).
 - **Commands** — ``/start`` ``/help`` (intro), ``/ls``, ``/capacity``, ``/clients``.
 - **Env actions** — one :class:`~telegram.ext.CallbackQueryHandler` for the per-env detail
   buttons and the remaining menu taps.
@@ -92,6 +93,14 @@ ACTION_ENVS = "Envs"
 ACTION_HOME = "Home"
 _ACTION_LABELS_RE = f"^({ACTION_CREATE}|{ACTION_ENVS}|{ACTION_HOME})$"
 _HUB_LABELS_RE = f"^({ACTION_ENVS}|{ACTION_HOME})$"
+
+# The one message shape the merged create/rename conversation reads a line off: a FRESH message
+# (Telegram delivers an in-place edit as ``edited_message``, so ``update.message`` — which those
+# handlers read — is ``None`` on it) that was composed in this chat rather than forwarded in.
+# Every message route INSIDE the conversation carries this, because nothing else is the operator
+# entering the flow's answer and pressing send (R5); whatever fails it reaches the class net in
+# ``fallbacks`` and ends the flow.
+_OPERATOR_TYPED = filters.UpdateType.MESSAGE & ~filters.FORWARDED
 
 # bot_data keys for the shared services.
 _CONTROLLER = "controller"
@@ -647,6 +656,24 @@ async def workflow_abandon_callback(update: Update, context: ContextTypes.DEFAUL
     _drop_workflow_stashes(context)
     await on_callback(update, context)
     return ConversationHandler.END
+
+
+def _live_flow(context: ContextTypes.DEFAULT_TYPE) -> str:
+    """Which of the merged conversation's two flows a cancellation names: the rename stashes the
+    env it targets, the create never does."""
+    return "rename" if _RENAME_ENV in context.chat_data else "create"
+
+
+async def workflow_abandon_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Any message reaching a live create/rename that is **not** the operator typing its answer —
+    one carrying no text at all (a photo, sticker, voice note, document, location), an in-place
+    edit of an earlier message, or a forward: end the flow, drop what it holds and say so (R5's
+    navigation rule). Registered last among the fallbacks, so it sees only what the flow's own
+    typed-line routes, the hub labels and the command fallback all declined.
+
+    There is nothing to do afterwards — none of these shapes names a screen the way a command or a
+    button does — so the answer IS the screen, the same terminal the interleaving rule renders."""
+    return await _cancel_interrupted(update, context, _live_flow(context))
 
 
 # --- rename capture (BT-01/02/03/05) ----------------------------------------------------
@@ -1466,8 +1493,8 @@ def register_handlers(application) -> None:
         # handlers, so ^Create$ claims the tap, ENDs the rename, and enters AWAITING_REPO — no
         # cross-conversation state poke and no registration-order constraint (create_entry drops
         # the rename stash, rename_entry the create's). Envs/Home mid-workflow hit the hub abandon
-        # fallback; every command and every button neither the live state nor an entry_point
-        # claimed hits the class fallbacks below (R5's navigation rule).
+        # fallback; every command, every button and every message shape neither the live state nor
+        # an entry_point claimed hits the class fallbacks below (R5's navigation rule).
         conversation = ConversationHandler(
             entry_points=[
                 CommandHandler("create", create_entry),
@@ -1484,7 +1511,10 @@ def register_handlers(application) -> None:
                     # search so a tap is never swallowed as a query (Create re-enters via the
                     # entry_point, Envs/Home hit the abandon fallback).
                     MessageHandler(
-                        filters.TEXT & ~filters.COMMAND & ~filters.Regex(_ACTION_LABELS_RE),
+                        _OPERATOR_TYPED
+                        & filters.TEXT
+                        & ~filters.COMMAND
+                        & ~filters.Regex(_ACTION_LABELS_RE),
                         search_repos,
                     ),
                     CallbackQueryHandler(confirm_create, pattern="^rok:"),
@@ -1497,7 +1527,10 @@ def register_handlers(application) -> None:
                     # Create tap falls through to the entry_point (reentry), Envs/Home to the
                     # abandon fallback.
                     MessageHandler(
-                        filters.TEXT & ~filters.COMMAND & ~filters.Regex(_ACTION_LABELS_RE),
+                        _OPERATOR_TYPED
+                        & filters.TEXT
+                        & ~filters.COMMAND
+                        & ~filters.Regex(_ACTION_LABELS_RE),
                         rename_capture,
                     ),
                     CallbackQueryHandler(rename_clear, pattern="^renclr:"),
@@ -1509,13 +1542,17 @@ def register_handlers(application) -> None:
             fallbacks=[
                 # Envs/Home mid-workflow abandon the create/rename and run the hub action. Only
                 # the hub labels here — a Create tap is an entry_point (reentry), never a fallback.
-                MessageHandler(filters.Regex(_HUB_LABELS_RE), action_hub_abandon),
+                MessageHandler(_OPERATOR_TYPED & filters.Regex(_HUB_LABELS_RE), action_hub_abandon),
                 # R5's navigation rule as a class: leaving a live flow by any other door ends it
-                # and still does what the door says. These two match everything of their kind, so
+                # and still does what the door says. These three match everything of their kind, so
                 # they are LAST — PTB takes the first matching fallback, and the hub labels above
                 # keep their own behaviour. /start,/help land on the intro through _COMMANDS.
                 MessageHandler(filters.COMMAND, workflow_abandon_command),
                 CallbackQueryHandler(workflow_abandon_callback),
+                # The message class: every shape the routes above declined — a non-text message,
+                # an edit, a forward. filters.ALL only ever sees a message-ish update, so this
+                # claims no callback query.
+                MessageHandler(filters.ALL, workflow_abandon_message),
             ],
             allow_reentry=True,
             per_message=False,
