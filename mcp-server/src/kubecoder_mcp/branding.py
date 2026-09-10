@@ -17,7 +17,8 @@ against — a path relative to the repo root resolves in neither.
 None of the three routes takes a credential under any gate: under
 :attr:`~kubecoder_mcp.server.NorthGate.OIDC` the SDK gates ``/mcp`` alone, and under
 :attr:`~kubecoder_mcp.server.NorthGate.STATIC_BEARER`
-:class:`~kubecoder_mcp.auth.BearerAuthMiddleware` is handed :data:`PUBLIC_PATHS` to skip.
+:class:`~kubecoder_mcp.auth.BearerAuthMiddleware` is handed them, among
+:data:`~kubecoder_mcp.server.CREDENTIAL_FREE_PATHS`, to skip.
 """
 
 from __future__ import annotations

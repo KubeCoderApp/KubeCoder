@@ -28,12 +28,17 @@ from kubecoder_mcp.branding import (
     FAVICON_PATHS,
     LOGO_BYTES,
     LOGO_MEDIA_TYPE,
-    PUBLIC_PATHS,
     ROOT_PATH,
 )
 from kubecoder_mcp.config import OidcSettings
 from kubecoder_mcp.context import AdapterContext
-from kubecoder_mcp.server import NorthGate, build_app, select_north_gate
+from kubecoder_mcp.health import HEALTH_PATHS, READYZ_PATH
+from kubecoder_mcp.server import (
+    CREDENTIAL_FREE_PATHS,
+    NorthGate,
+    build_app,
+    select_north_gate,
+)
 
 from .conftest import Handler, env_json, http_mcp_session, make_context, make_settings
 
@@ -88,37 +93,37 @@ def _request(app, headers: list[tuple[bytes, bytes]], path: str = "/mcp") -> int
 
 
 def test_bearer_gate_rejects_missing_token() -> None:
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=CREDENTIAL_FREE_PATHS)
     assert _request(app, headers=[]) == 401
 
 
 def test_bearer_gate_rejects_wrong_token() -> None:
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=CREDENTIAL_FREE_PATHS)
     assert _request(app, headers=[(b"authorization", b"Bearer nope")]) == 401
 
 
 def test_bearer_gate_admits_correct_token() -> None:
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=CREDENTIAL_FREE_PATHS)
     assert _request(app, headers=[(b"authorization", b"Bearer s3cret")]) == 200
 
 
 def test_bearer_gate_rejects_non_ascii_header() -> None:
     """An internet-facing listener is sent arbitrary header bytes; a comparison on ``str`` would
     raise ``TypeError`` here (a 500) instead of refusing."""
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=CREDENTIAL_FREE_PATHS)
     assert _request(app, headers=[(b"authorization", "Bearer s3crét".encode())]) == 401
 
 
 def test_bearer_gate_rejects_invalid_utf8_header() -> None:
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=CREDENTIAL_FREE_PATHS)
     assert _request(app, headers=[(b"authorization", b"Bearer \xff\xfe")]) == 401
 
 
-def test_bearer_gate_admits_the_public_paths_without_a_credential() -> None:
-    """The logo and the root page are public under every gate; this middleware wraps the whole app,
-    so here that has to be said out loud."""
-    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=PUBLIC_PATHS)
-    for path in PUBLIC_PATHS:
+def test_bearer_gate_admits_the_credential_free_paths_without_a_credential() -> None:
+    """The logo, the root page and the two probes are uncredentialed under every gate; this
+    middleware wraps the whole app, so here that has to be said out loud."""
+    app = BearerAuthMiddleware(_echo_app(), token="s3cret", public=CREDENTIAL_FREE_PATHS)
+    for path in CREDENTIAL_FREE_PATHS:
         assert _request(app, headers=[], path=path) == 200, path
 
 
@@ -474,3 +479,39 @@ def test_the_root_page_answers_under_every_gate_and_links_the_favicon(monkeypatc
         assert response.status_code == 200, gate
         assert '<link rel="icon" type="image/png" href="favicon.png" />' in response.text, gate
         assert "KubeCoder MCP connector" in response.text, gate
+
+
+# --- the two Kubernetes probes ----------------------------------------------------------
+
+
+def test_the_credential_free_paths_are_the_public_face_plus_the_two_probes() -> None:
+    """Pinned by equality: a route added without deciding whether it answers uncredentialed fails
+    here rather than silently joining or missing the set the bearer middleware skips."""
+    assert CREDENTIAL_FREE_PATHS == {"/", "/favicon.png", "/favicon.ico", "/healthz", "/readyz"}
+
+
+def test_both_probes_answer_a_bare_success_under_every_gate(monkeypatch) -> None:
+    """Against every gate rather than the two that exempt them by construction: under the static
+    bearer the middleware wraps every request, so an uncredentialed probe answers 200 only because
+    the install site handed it the set above."""
+    for gate, app in _app_per_gate(monkeypatch).items():
+        for path in HEALTH_PATHS:
+            response = _http(app, "GET", path)
+
+            assert response.status_code == 200, (gate, path)
+            assert response.json() == {"status": "ok"}, (gate, path)
+
+
+def test_readiness_answers_from_the_adapter_alone() -> None:
+    """Nothing behind ``/readyz`` reaches the controller — it rolls under ``Recreate`` (D141), so a
+    readiness that depended on it would pull the adapter out of its Service on every deploy."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json=env_json())
+
+    context = make_context(handler)
+
+    assert _http(build_app(context), "GET", READYZ_PATH).status_code == 200
+    assert seen == []

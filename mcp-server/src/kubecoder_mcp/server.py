@@ -24,7 +24,7 @@ Transport shape (deliberate, documented in ``docs/transport.md``):
   short-circuit rather than a second middleware.
 - :attr:`NorthGate.STATIC_BEARER` — :class:`~kubecoder_mcp.auth.BearerAuthMiddleware` over every
   request, the shape a deployment without an authorization server runs. It is handed
-  :data:`~kubecoder_mcp.branding.PUBLIC_PATHS` so the logo and the root page answer the same way
+  :data:`CREDENTIAL_FREE_PATHS` so the logo, the root page and the two probes answer the same way
   here as under the other two gates.
 - :attr:`NorthGate.NONE` — no gate; the operator relies on a NetworkPolicy.
 """
@@ -43,6 +43,7 @@ from .auth import BearerAuthMiddleware
 from .branding import PUBLIC_PATHS, SERVER_ICON, register_public_routes
 from .config import OidcSettings, Settings
 from .context import AdapterContext
+from .health import HEALTH_PATHS, register_health_routes
 from .token_verifier import InboundTokenVerifier, build_jwks_http_client
 from .tools.environment import register_env_tools
 from .tools.project import register_project_tools
@@ -54,6 +55,10 @@ SERVER_INSTRUCTIONS = (
     "Every environment/session/project tool takes an explicit `env` identifier."
 )
 STREAMABLE_HTTP_PATH = "/mcp"
+
+# Every path the adapter answers without a credential under any gate: the public face plus the two
+# probes. Only :attr:`NorthGate.STATIC_BEARER` needs telling — its middleware wraps every request.
+CREDENTIAL_FREE_PATHS = PUBLIC_PATHS | frozenset(HEALTH_PATHS)
 
 
 class NorthGate(StrEnum):
@@ -101,6 +106,7 @@ def build_server(
     register_project_tools(mcp, context)
     register_session_tools(mcp, context)
     register_public_routes(mcp)
+    register_health_routes(mcp)
     return mcp
 
 
@@ -113,7 +119,9 @@ def build_app(context: AdapterContext) -> Starlette:
         case NorthGate.STATIC_BEARER:
             app = build_server(context).streamable_http_app()
             app.add_middleware(
-                BearerAuthMiddleware, token=settings.mcp_auth_token, public=PUBLIC_PATHS
+                BearerAuthMiddleware,
+                token=settings.mcp_auth_token,
+                public=CREDENTIAL_FREE_PATHS,
             )
             return app
         case NorthGate.NONE:
