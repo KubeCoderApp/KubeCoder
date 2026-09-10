@@ -398,10 +398,10 @@ def repo_picker(repos: list[RepoItem], *, title: str, token: str) -> RenderedMes
     if not repos:
         return RenderedMessage(
             f"{title}\n\nNo matches — type a repo name to search.",
-            [[button("« Back", cb(CB_MENU, "help"))]],
+            [[_BACK]],
         )
     rows = [[button(esc(r.repo), cb2(CB_REPO, token, str(i)))] for i, r in enumerate(repos)]
-    rows.append([button("« Back", cb(CB_MENU, "help"))])
+    rows.append([_BACK])
     return RenderedMessage(f"{title}\n\nTap a repo, or type a name to search:", rows)
 
 

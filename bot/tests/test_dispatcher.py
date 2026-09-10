@@ -3677,6 +3677,30 @@ def test_the_rename_prompts_back_still_leaves_after_a_message_lands(controller) 
     drive(controller, body)
 
 
+# --- slice 220 (R4): /create's « Back exits to the Environments list ----------------------
+
+
+def test_picker_back_mid_create_lands_on_the_list_and_ends_it(controller) -> None:  # 220 V08/V09
+    # The button the picker actually rendered, tapped: it names the env list, the list is what the
+    # operator lands on, and the create is over behind it — the class rule (R5) ends the flow, so
+    # nothing typed afterwards is read as a repo search.
+    controller.recents = [repo_item("a/b")]
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        back = d.rec.last_callback_data()[-1]
+        assert back == cb(render.CB_MENU, "ls")
+        await d.tap(back, message_id=70)
+        assert ("list_environments",) in controller.calls
+        assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()
+        assert "candidates" not in d.app.chat_data[CHAT_ID]
+        await d.message("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+
+    drive(controller, body)
+
+
 # --- D173: placeholder-then-fresh-send + consumed superseded messages ---------------------
 #
 # NOTE on the premise these tests can and cannot settle. They pin the PAYLOADS: a sendMessage

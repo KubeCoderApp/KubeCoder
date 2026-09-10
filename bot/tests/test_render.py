@@ -276,13 +276,13 @@ def test_capacity_view_backs_out_to_home_not_the_intro() -> None:  # 211 V04
     assert _flat_data(render.capacity_view(cap, {})) == [cb(render.CB_MENU, "home")]
 
 
-def test_repo_picker_back_still_exits_the_workflow_to_the_intro() -> None:  # 211 V06
-    # The hub takes the three TOP-LEVEL screens only: the /create picker's « Back keeps exiting the
-    # workflow to the intro (m:help), which the hub cannot stand in for.
+def test_repo_picker_back_exits_the_workflow_to_the_env_list() -> None:  # 211 V06 · 220 V08
+    # Both picker shapes carry the shared env-list « Back (_BACK, m:ls) — not the hub the three
+    # TOP-LEVEL screens carry, and not the intro, which renders no inline button to tap.
     msg = render.repo_picker([repo_item("a/b")], title="Recents", token="gen1")
-    assert msg.buttons[-1][-1].callback_data == cb(render.CB_MENU, "help")
+    assert msg.buttons[-1][-1].callback_data == cb(render.CB_MENU, "ls")
     assert render.repo_picker([], title="Recents", token="gen1").buttons[-1][-1].callback_data == (
-        cb(render.CB_MENU, "help")
+        cb(render.CB_MENU, "ls")
     )
 
 
@@ -2574,8 +2574,8 @@ def test_back_button_navigation_targets() -> None:  # BT-04
     # sub-view backs out one level. Changing a row here is changing that table.
     cases = [
         (render.env_detail(ready_env("e-1")), cb(render.CB_MENU, "ls")),  # → env list
-        (render.repo_picker([repo_item("a/b")], title="t", token="g"), cb(render.CB_MENU, "help")),
-        (render.repo_picker([], title="t", token="g"), cb(render.CB_MENU, "help")),
+        (render.repo_picker([repo_item("a/b")], title="t", token="g"), cb(render.CB_MENU, "ls")),
+        (render.repo_picker([], title="t", token="g"), cb(render.CB_MENU, "ls")),
         (render.repo_create_confirm("a/b", "g", "0"), cb(render.CB_REPO_BACK, "g")),  # → picker
         (render.delete_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.reset_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
