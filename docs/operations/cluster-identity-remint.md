@@ -50,6 +50,15 @@ merges both clusters, and one write file is minted entirely against dev.
 | `kubeconfig-dev-write` | `~/.kube/config-dev-write` | `dev` | the **dev** cluster's `kubecoder-rw` |
 | `kubeconfig-prd-write` | `~/.kube/config-prd-write` | `prd` | the **prd** cluster's `kubecoder-rw` |
 
+The apiserver address each context points at is the one value in this procedure that **no cluster
+read yields** — it is how the fleet addresses the apiserver, not how the node you are standing on
+does — so it is written down here:
+
+| Cluster | `server` | Where it comes from |
+| --- | --- | --- |
+| prd | `https://10.1.0.27:16443` | srvk8s1's static node address (`ansible/inventories/prd/host_vars/srvk8s1.yml`), not the four-node cluster's `kubernetes-api.home` API VIP |
+| dev | `https://10.1.3.3:16443` | srvk8sdev, the dev cluster's only node |
+
 Which files exist and what each grants is this deployment's declaration —
 `controllerConfig.kubeconfigs` in `/work/HelmCharts/charts/kubecoder/values.yaml` (D085) — so read
 that list before assuming this table is still the whole set.
@@ -126,7 +135,7 @@ kubectl -n kube-system wait --for=jsonpath='{.data.token}' secret/kubecoder-rw-t
 ## 4. Reassemble the three kubeconfigs
 
 **The CA changes on a rebuild**, so this is never a token-only swap: every file gets a fresh
-`certificate-authority-data` and a fresh `server` alongside its new token.
+`certificate-authority-data` alongside its new token.
 
 Collect per cluster, on that cluster, and carry the two sets forward as `DEV_*` and `PRD_*` —
 that is how the assembly below names them. `certificate-authority-data` wants base64, which is how
@@ -135,9 +144,13 @@ both sources here already hold it:
 ```bash
 RO_TOKEN=$(kubectl -n kube-system get secret kubecoder-ro-token -o jsonpath='{.data.token}' | base64 -d)
 RW_TOKEN=$(kubectl -n kube-system get secret kubecoder-rw-token -o jsonpath='{.data.token}' | base64 -d)
-SERVER=$(kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.server}')
 CA=$(kubectl -n kube-system get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}' | base64 -w0)
+SERVER=https://10.1.0.27:16443   # prd; dev is https://10.1.3.3:16443
 ```
+
+`SERVER` is set from the table above, not read: do not lift it out of the kubeconfig you are
+bootstrapping under, which is one node's own admin config. Every other value in the block comes
+from the cluster being restored.
 
 The `kube-root-ca.crt` ConfigMap is the CA source that works on **both** clusters. prd's token
 Secrets also carry a `ca.crt` key holding the same certificate already base64-encoded; dev's do not,
@@ -227,15 +240,17 @@ Read-only throughout — this is how the inventory above was taken. The procedur
 rehearsed: recreating cluster identities on a working cluster to prove a document is not worth the
 risk.
 
-On **prd**, read the objects (`~/.kube/config-prd-write`, or the node):
+On **prd**, read the objects. These need `~/.kube/config-prd-write` (or the node) on every line —
+under the default kubeconfig they are three `Forbidden`s, because that is the `kubecoder-ro`
+identity and `view` excludes RBAC objects and Secrets:
 
 ```bash
-kubectl -n kube-system get sa kubecoder-ro kubecoder-rw
-kubectl get clusterrolebinding kubecoder-ro-view kubecoder-rw-admin \
+kubectl --kubeconfig ~/.kube/config-prd-write -n kube-system get sa kubecoder-ro kubecoder-rw
+kubectl --kubeconfig ~/.kube/config-prd-write get clusterrolebinding kubecoder-ro-view kubecoder-rw-admin \
   -o custom-columns=NAME:.metadata.name,ROLE:.roleRef.name,SUBJECT:.subjects[0].name
-kubectl -n development get rolebinding kubecoder-dev-edit \
+kubectl --kubeconfig ~/.kube/config-prd-write -n development get rolebinding kubecoder-dev-edit \
   -o custom-columns=NAME:.metadata.name,ROLE:.roleRef.name,SUBJECT:.subjects[0].name
-kubectl -n kube-system get secret kubecoder-ro-token kubecoder-rw-token \
+kubectl --kubeconfig ~/.kube/config-prd-write -n kube-system get secret kubecoder-ro-token kubecoder-rw-token \
   -o custom-columns=NAME:.metadata.name,TYPE:.type
 ```
 
