@@ -48,6 +48,12 @@ COPY --from=build /site /usr/share/nginx/html/help
 # place either path is a file on disk. A build with no prior packaging run fails at this COPY.
 COPY vscode-desktop/build /usr/share/nginx/html/desktop
 
+# The served origin is stamped at container START, from the instance's own externalBaseUrl: one
+# image serves every stage and the artifact Deploy-PRD promotes is the one dev validated (D178).
+# The stock nginx entrypoint runs this before nginx starts, because the image sets no ENTRYPOINT;
+# it needs the executable bit to be run rather than skipped.
+COPY manual/docker-entrypoint.d/40-substitute-manual-origin.sh /docker-entrypoint.d/
+
 # Fail the image build on a broken nginx config — CI never runs this container, so this is the only
 # automated check the config gets before prd.
 RUN nginx -t
