@@ -10,9 +10,10 @@ import (
 // RECORDS in its conversation transcript — the newest `timestamp` carried by a record in the file's
 // bounded tail window, read through scanTranscriptTail (transcript.go), which locates the
 // file from the session's recorded sessionId + absolute cwd via the one transcriptPath (D041). The
-// registry's stored lastActivityAt is written from the SessionStart hook's wall-clock at hook-fire
-// (setup.hookScript, registered on SessionStart alone), so it tracks starts/resumes, not the
-// messages in between — hence the derivation.
+// registry's stored lastActivityAt is the LAST FOLDED derivation where a turn boundary has landed
+// one (Manager.FoldDisplayFields) and the create/restore seed replaced by the SessionStart hook's
+// wall-clock where none has — a durable copy of this derivation's own result, never its source.
+// Every surface derives per call regardless, and falls back to the row only where nothing resolves.
 //
 // Never the file's mtime (D164): Claude Code writes its own UNTIMESTAMPED bookkeeping records to
 // the same transcript, so mtime tracks those writes as well as real turns and a resume alone moves

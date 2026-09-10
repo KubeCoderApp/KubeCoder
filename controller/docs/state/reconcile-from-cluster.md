@@ -10,10 +10,11 @@ controller's gathering seam — the sources, the join key, and what the projecti
 `EnvironmentStore` (`store.py`) gathers, per env:
 
 1. **`metadata.json`** on the share → identity (`envId`/`repo`), `createdAt`, the display name, and
-   the desired-op marker (`create|start|stop|delete`), the only controller-managed lifecycle state —
-   plus the last known session list, which is not projected but is read back from here when the live
-   path cannot answer ([metadata-record.md](metadata-record.md),
-   [session-linger.md](session-linger.md)).
+   the desired-op marker (`create|start|stop|delete`), the only controller-managed lifecycle state
+   ([metadata-record.md](metadata-record.md)). It carries no worker-derived value at all: the one
+   piece of worker detail that outlives a pod is the env's session set, and that is read from the
+   worker's own registry beside this file rather than copied into it
+   ([status-derivation.md](status-derivation.md)).
 2. the on-disk **`.kubecoder/config.yaml`** manifest in the primary checkout → the env's *shape*
    (profile, services, ports, capabilities, ref). Read **fresh every time** (D045), so an ad-hoc edit
    takes effect on the next read. The one env whose file is *not* read is one in

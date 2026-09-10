@@ -13,8 +13,12 @@ look at afterwards.
 
 ## What goes down
 
-The reboot drains the node, so every pod on it is removed. That includes KubeCoder, which is why
-nothing is awake to watch your environments' pods go.
+The reboot drains the node, so every pod on it is removed. That includes KubeCoder itself, which
+goes at the same time as the environments it runs.
+
+**A drain is not a fault.** Kubernetes marks a pod it removes to empty a node as removed on
+purpose, and KubeCoder reads that mark: an environment that goes this way is not put into `error`
+for it, whether KubeCoder was still up to watch its pod go or already down itself.
 
 Nothing **on disk** is touched. Your checkouts under `/work`, your uncommitted changes, the home
 caches, each environment's address and identity, your services' data — a reboot is a pod teardown,

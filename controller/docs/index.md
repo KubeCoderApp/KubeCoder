@@ -60,10 +60,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   clients across three timeout regimes.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env then the
-  departure detector's arming, notifications, the SSH host-identity loop, the session-linger flush,
-  then the upgrade roll spawned
-  behind the socket bind), the three kinds of concurrency, the bring-up executor and
-  `BRINGUP_WORKERS`, and the shutdown order.
+  departure detector's arming, notifications, the SSH host-identity loop, then the upgrade roll
+  spawned behind the socket bind), the three kinds of concurrency, the bring-up executor and
+  `BRINGUP_WORKERS`, the shutdown mark armed at the signal, the bounded connection drain, and the
+  shutdown order.
 
 ## Configuration (`config/`)
 
@@ -123,15 +123,18 @@ changing. Plan-writers assemble a slice's required reading from here.
   passes a `wait`, the step order that puts every refusal ahead of the stop, the hoisted admission
   pre-check, and the start refusal that is recorded rather than left as a silent `stopped`.
 - [lifecycle/stuck-env.md](lifecycle/stuck-env.md) — an env with no pod long past grace: the pod-alive
-  marker splits it into the env that was up, which is **started again, once** (D215), and the one
-  nothing ever saw, which is recorded with no cause claimed; why a slow bring-up is not fought and an
-  error never goes sticky; interrupted deletes resumed, durable teardown and the orphan-folder sweep
-  (D131); and the loop.
+  marker splits it into the env that was up, which is **started again, once** (D215) — whether its
+  pod vanished unseen or was read as a planned eviction — and the one nothing ever saw, which is
+  recorded with no cause claimed; the whole pass standing down once this process has been signalled;
+  why a slow bring-up is not fought and an error never goes sticky; interrupted deletes resumed,
+  durable teardown and the orphan-folder sweep (D131); and the loop.
 - [lifecycle/departure.md](lifecycle/departure.md) — an env whose pod goes away **uncommanded**
-  (D154): driven to `error` within seconds, loudly, never re-driven; the boot window that keeps
-  every verdict off the watch's opening re-delivery of what already exists; the corpse an eviction
-  leaves behind; the rule any controller-initiated pod delete must obey; and writing a verdict back
-  under the lock against the op instance it was decided from.
+  (D154): driven to `error` within seconds, loudly, and re-driven by nothing here; the one departure
+  Kubernetes explains as planned, which records nothing and is remembered for its op instance so the
+  pod's own delete records nothing either; the boot window that keeps every verdict off the watch's
+  opening re-delivery of what already exists; the corpse an eviction leaves behind; the rule any
+  controller-initiated pod delete must obey; and writing a verdict back under the lock against the
+  op instance it was decided from.
 - [lifecycle/upgrade-roll.md](lifecycle/upgrade-roll.md) — a new KubeCoder version restarts every
   running env (D156): the deployment-id stamp and the boot compare (missing = stale) run as a
   background pass behind the socket bind, the five-gate predicate that picks exactly which envs roll
@@ -163,8 +166,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   that a wedged-Pending pod and a crash-looping one both derive `error`, the two crash loops one
   predicate tells apart (the pod that never served and the one that did) and the single threshold
   they share, `LivePod.deleting` consumed elsewhere (D154), the curated `status_reason` rider (D092),
-  how a Failed-phase pod is explained, and why worker-derived detail is **presence**-based with no
-  suppression step (D092/D099).
+  how a Failed-phase pod is explained, why worker-derived detail is **presence**-based with no
+  suppression step (D092/D099), and the one value that does not degrade with the cache entry — the
+  session set, read off the worker's own registry where no worker can answer (D234).
 - [state/issues-channel.md](state/issues-channel.md) — the controller side of the issues channel
   (D165): `error` means the environment can't start, the stored and live producers, the four
   SSH-transport warnings and the grace that keeps bring-up quiet, how a `detail`
@@ -188,10 +192,6 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [state/metadata-record.md](state/metadata-record.md) — the per-env `metadata.json`: its fields,
   how `opSetAt` turns an op into an op *instance*, the atomic write and its fixed temp name, and
   per-env serialization of mutations (D129).
-- [state/session-linger.md](state/session-linger.md) — `sessions`: why the last known session list is
-  durable and what it costs the presence-gating rule (D234), membership as the write trigger against
-  the five-minute flush for a within-set move and the lock that rules out a per-turn write, the one
-  mutex over the dirty map and its writes, and the read that prefers the live set.
 - [state/metadata-repair.md](state/metadata-repair.md) — a record that does not validate is
   quarantined and reseeded rather than raised (D129): why the seam is the read, corruption vs an IO
   failure, what the reseed salvages and what it refuses to invent, the one consumer that may not
@@ -300,8 +300,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   proxy (D149/D150), the project-command proxy (D152), the two pushes and what a failed one costs,
   and the error mapping.
 - [surfaces/notifications.md](surfaces/notifications.md) — the worker's server→client SSE stream
-  (D074): the two forwards and the refresh's second consumer (the pod-start SSH host-identity push),
-  this channel's ownership of the worker-status cache entry (D097/D099),
+  (D074): the two forwards and the refresh's one further consumer (the pod-start SSH host-identity
+  push), this channel's ownership of the worker-status cache entry (D097/D099),
   and the per-env subscriber and its manager.
 
 ## Design owned by adjacent scopes

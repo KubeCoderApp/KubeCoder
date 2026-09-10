@@ -293,24 +293,26 @@ Which buttons the bot offers depends on the status:
 | `error` | the last build failed, the pod was lost, or the pod cannot start or stay up | **Retry**, **Kill**, **Delete**, Rename |
 
 **Retry is a Start.** An environment lands in `error` when a build fails (a repository that would
-not clone, for instance) or when its pod goes away without KubeCoder asking, with KubeCoder there to
-see it go — an eviction, a `kubectl delete pod`. A pod KubeCoder **watched** go away is deliberately
-never recreated for you: it tells you, and waits — and a pod lost that way is not a silent `error`,
-the card says what happened to it. Fix what broke, then Retry — the recorded error is dropped as the
-Retry starts, and the environment converges to `running` if the build works, or back to `error` —
-carrying *that* attempt's explanation — if it does not.
+not clone, for instance) or when its pod goes away unasked-for and unexplained, with KubeCoder there
+to see it go — a `kubectl delete pod`, or a pod the node itself evicted under pressure. A pod
+KubeCoder **watched** go away like that is deliberately never recreated for you: it tells you, and
+waits — and a pod lost that way is not a silent `error`, the card says what happened to it. Fix what
+broke, then Retry — the recorded error is dropped as the Retry starts, and the environment converges
+to `running` if the build works, or back to `error` — carrying *that* attempt's explanation — if it
+does not.
 
-**An environment whose pod went missing while KubeCoder was down comes back on its own.** That is
-the other half of the same rule, and it is what happens when the node is drained and rebooted for an
-OS update ([what a reboot does to your environments](node-reboot.md)): everything on it goes at
-once, KubeCoder included, so nothing is awake to watch the environments' pods go. When KubeCoder comes back it finds environments that were up with no pod left
-under them, and **starts them again** — no Retry, nothing for you to press. There is nothing to
-recognise a *planned* reboot by, and nothing needs to be: the distinction KubeCoder draws is whether
-it saw the pod go, and it never saw these.
+**An environment whose pod went away in a node drain, or while KubeCoder was down, comes back on its
+own.** That is the other half of the same rule, and it is what happens when the node is drained and
+rebooted for an OS update ([what a reboot does to your environments](node-reboot.md)): everything on
+it goes at once, KubeCoder included. Kubernetes marks a pod it removes to empty a node as removed on
+purpose, so such an environment is left alone rather than pushed into `error`, whether KubeCoder was
+still up to watch it go or already down itself. When KubeCoder comes back it finds environments that
+were up with no pod left under them, and **starts them again** — no Retry, nothing for you to
+press.
 
 Only environments that **had a pod** come back. A **stopped** environment stays stopped, one already
 in `error` stays in `error`, and nothing here is specific to a reboot — any environment whose pod
-goes missing while KubeCoder is not running is treated this way.
+goes missing in a drain, or while KubeCoder is not running, is treated this way.
 
 **It tries once.** Those starts are ordinary Starts, so there has to be room on the node for them,
 exactly as for a Start you press yourself ([above](#start)). An environment the cap refuses reads
@@ -318,7 +320,8 @@ exactly as for a Start you press yourself ([above](#start)). An environment the 
 second time: Start it once there is room. An environment whose start *is* accepted and then fails to
 build ends up in `error` the way any failed build does, carrying that build's own explanation. And
 if the pod comes up and then goes away again, that one KubeCoder is watching for — it is an
-`error`, with Retry, as above.
+`error`, with Retry, as above, unless it went the same planned way, in which case it is simply
+started again.
 
 A bad `.kubecoder/config.yaml` is **not** one of the things that lands an environment here, and
 neither is a secret catalog the deployment cannot read. A file KubeCoder

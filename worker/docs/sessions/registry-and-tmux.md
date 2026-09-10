@@ -9,13 +9,17 @@ The registry lives in the worker's private state directory, a **fixed literal pa
 `/var/lib/kubecoder-worker` — **not** under the shared `/work` workspace and **not** read from any env
 var. The controller provisions, chowns and mounts the per-env `<env-id>/state` directory there; the
 worker treats the path as a fixed cross-half contract. Keeping the state daemon-private means other
-components reach it only through the worker's HTTP surfaces, never by an off-disk read.
+components reach it through the worker's HTTP surfaces while there is a worker to ask: the
+controller's one off-disk read is the registry below, and only for an env holding no worker-status
+entry ([D099 as narrowed](../../../docs/architecture/topology.md)).
 
 Two occupants, and only one is durable:
 
 - **`runtime-state.json`** at the root — the registry of session entries (name, session id, cwd,
-  last-activity, status, and the two optional nudge fields — `wasWorking` and `nudgeQueued`,
-  [restore-nudge.md](restore-nudge.md)). The **worker is the sole reader and writer**, persisting it
+  last-activity, status, the two optional nudge fields — `wasWorking` and `nudgeQueued`,
+  [restore-nudge.md](restore-nudge.md) — and the three optional display fields the turn boundary
+  folds: `title` plus the `transcriptMtime`/`transcriptSize` pair its derivation was taken under
+  ([session-title.md](session-title.md))). The **worker is its sole writer**, persisting it
   atomically with 2-space-indented JSON written to a `.tmp` sibling and renamed, so a reader or the
   monitor never sees a partial file. Reads are forgiving: a missing or malformed file decodes as "no
   sessions yet", and the decode is not strict, so a key no longer on the model is dropped rather than
@@ -26,11 +30,11 @@ Two occupants, and only one is durable:
 
 A row carries no `mode` field: mode is synthesised as `interactive` at view time.
 
-The row's stored **`lastActivityAt` is the fallback, not the answer.** It is seeded at create/restore
-and overwritten by the `SessionStart` hook's report, which carries the hook script's wall-clock at
-hook-fire; that hook is the only one that writes a report — the turn-boundary hooks beside it fold
-nothing ([../setup/claude-launch.md](../setup/claude-launch.md)) — so the stored value tracks a
-session's starts/resumes rather than the messages in between. The **live surfaces derive** the field instead, from
+The row's stored **`lastActivityAt` is the fallback, not the answer.** It is seeded at create/restore,
+overwritten by the `SessionStart` hook's report — which carries the hook script's wall-clock at
+hook-fire — and then folded at every turn boundary, where it is replaced by the derivation itself
+([../setup/claude-launch.md](../setup/claude-launch.md)). So the stored value is the last folded
+derivation where one has landed, and the seed where none has. The **live surfaces derive** the field instead, from
 the **message records** in the session's transcript (`session.DeriveLastActivity`, keyed by the row's
 session id + absolute cwd per D041), and fall back to this stored value only when no last-message
 instant is resolvable: an id the hook has not reported yet (the normal state on the optimistic create
@@ -47,6 +51,31 @@ last-activity + cwd into the registry under its own write (`FoldReport`), **rega
 arrival order** (before or after the manager's own launch/restore bookkeeping). Folding the report's
 absolute cwd lets a row track a mid-session `cd` and self-heal on a registry rebuild (the cwd is folded
 verbatim, never re-joined).
+
+## The turn-boundary fold
+
+Every Claude turn boundary folds the two values a turn moves — the derived `title` and
+`lastActivityAt` — onto the registry (`FoldDisplayFields`, driven by the
+[turn-boundary poke](../api/localhost-subpath.md#turn-boundary-poke)). It is snapshot-then-persist,
+not a read-modify-write under one hold: the fold inputs are snapshotted under `m.mu`, the two
+derivations run **off** the lock (WK-08), then the registry is re-read and persisted **once**.
+
+- **Only where a row moved.** An idle boundary — a transcript whose derivation resolves what the row
+  already holds — costs one `stat` per row and no write at all.
+- **A derivation whose transcript keys moved is dropped, not written.** The persist requires the
+  `(sessionId, cwd)` it derived under to still match the re-read row, so a report fold or a
+  mid-session `cd` landing in the off-lock gap costs one boundary rather than a wrong title.
+- **A transcript that could not be stat'd at all leaves the stored derivation standing** — it is the
+  last one that was real — while `lastActivityAt` still folds.
+- **The title stored is the derivation's own result**, absent where the chain resolved no label,
+  never `Title`'s name substitution: the reader applies that, so a rename moves the fallback without
+  touching a row. The stat pair is written whenever the transcript could be stat'd, title or no
+  title, which is what makes the boot memo seed exact ([session-title.md](session-title.md)).
+- **It declines outright under the shutdown mark**, the discipline every registry mutation keeps
+  ([status-machine.md](status-machine.md)), so a hook landing during tmux teardown cannot displace
+  the SIGTERM flip as the pod's last registry write. That decline is the only thing the fold logs: a
+  successful one is the routine per-turn case, and a line per boundary per session would drown the
+  log the rarer registry mutations are read in.
 
 ## Naming & the manager
 

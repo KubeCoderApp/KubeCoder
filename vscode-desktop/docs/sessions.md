@@ -33,19 +33,22 @@ placeholder row saying so, and no notice row of any kind.
 - **A headless session** is a driven engine session no operator is sitting in front of, so it reads
   as secondary: headless rows sort **below** the interactive ones as a block, each half keeping the
   worker's own order, and their labels are muted.
-- **Every row under an environment that is not running** is *lingering* — the last set that
-  environment's worker reported, which the controller keeps on the environment's record rather than
-  clearing on shutdown (`api/controller-api.md`). Those rows are muted too and carry **no buttons at
-  all**.
+- **Every row under an environment that is not running** is *lingering* — the set the controller
+  reads off that environment's own session registry when no worker can answer for it, which is the
+  interactive sessions its next start restores (`api/controller-api.md`). Those rows are muted too
+  and carry **no buttons at all**.
 
 `SessionRow.lingering` is the second of those conditions, set from the environment's status when the
-rows are built. The two treatments are deliberately **one**: a lingering headless row is not told
-apart from a lingering interactive one, and the environment's own row above is what says why both are
-muted.
+rows are built. The two treatments are deliberately **one** decoration rather than two, and the
+environment's own row above is what says why a lingering row is muted. The two conditions never meet
+on one row: a lingering set carries interactive rows only, because a headless session is an in-memory
+reservation its worker never persisted.
 
 The gate is the environment's **status**, not its worker's reachability. A running environment whose
 worker has gone keeps live, actionable rows, and an action that does not go through reports the
-controller's refusal as a proper notification — a quieter UI with no real loss of function.
+controller's refusal as a proper notification — a quieter UI with no real loss of function. Its set
+is thinner while that lasts: the controller has fallen back to the registry there too, so the
+environment's headless rows are absent until its worker answers again.
 
 ## The row
 

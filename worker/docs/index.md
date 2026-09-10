@@ -93,12 +93,13 @@ the root [`docs/`](../../docs/index.md).
   non-2xx paths that are plain text because the worker never renders them.
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556`
   sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the two hook routes —
-  the SessionStart report and the bodyless turn-boundary poke — the VS Code viewer-claim route, and
+  the SessionStart report and the bodyless turn-boundary poke that folds the display fields — the VS
+  Code viewer-claim route, and
   the open-session push channel with its
   window-id routing and its non-routing launch id (D071/D082/D103/D143/D201/D202).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
-  best-effort hub, the six producers the `status-changed` poke fires from and the one fire that is a
-  route rather than a state-writer, and what stays reaper-sampled (D074/D126).
+  best-effort hub, the six producers the `status-changed` poke fires from and the one route that
+  fires only where its own fold wrote nothing, and what stays reaper-sampled (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
   tools — forward-only `notification` and the pod-acting `queue_resume_nudge` — how a call's identity
   header names the calling session, what `--strict-mcp-config` costs a session that spawns with it,
@@ -127,14 +128,16 @@ the root [`docs/`](../../docs/index.md).
 ## Sessions (`sessions/`)
 
 - [sessions/registry-and-tmux.md](sessions/registry-and-tmux.md) — the runtime-state registry and its
-  two state-dir occupants, the hook-report fold, naming and the cross-kind authority, the manager
-  primitives, why the boot restore takes the mutex per row rather than across the loop, and
-  exact-match tmux targeting (D069/D070).
+  two state-dir occupants, the hook-report fold, the turn-boundary display-field fold and what it
+  declines to write, naming and the cross-kind authority, the manager primitives, why the boot
+  restore takes the mutex per row rather than across the loop, and exact-match tmux targeting
+  (D069/D070).
 - [sessions/last-activity.md](sessions/last-activity.md) — why `lastActivityAt` comes from transcript
   message **records** and never the file mtime, the discriminator, and the read cost (D164).
 - [sessions/session-title.md](sessions/session-title.md) — the required, never-empty `title` on every
   view and snapshot: Claude's own resume-list algorithm over an `(mtime, size)`-memoized whole-file
-  read, one derivation on every surface, off both locks.
+  read, the memo folded onto the registry and seeded back from it at boot, one derivation on every
+  surface, off both locks.
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
   SIGTERM flip and the shutdown mark that makes it the pod's last registry mutation, the boot
   restore's pre-relaunch write of crash-path rows, the reaper's in-lock re-check, and its second

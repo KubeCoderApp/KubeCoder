@@ -67,23 +67,28 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
 - **`write_env(store, env_id, repo, *, op=, manifest=, created_at=, op_set_at=)`** materialises a
   full env folder on the temp share: `metadata.json`, plus the on-disk manifest inside the primary
   repo checkout when one is given. This is how an existing env is seeded for read and lifecycle
-  tests. It writes **no worker detail** — the projection reads session, tunnel and setup from
-  in-memory cache presence, not from disk, so that is a separate seam. The one worker-derived value a
-  record *does* carry is the last known session list, which is read back from disk when there is no
-  cache entry ([session-linger.md](state/session-linger.md)); seed it through
-  `MetadataStore.set_sessions`.
+  tests. It writes **no worker detail** — the record carries none, and the projection reads session,
+  tunnel and setup from in-memory cache presence, so that is a separate seam.
 - **`write_corrupt_env(store, env_id, raw=)`** is its counterpart for the poison record every reader
   of the share has to survive ([metadata-repair.md](state/metadata-repair.md)): it materialises an
   env folder whose `metadata.json` does not validate. `raw` is written verbatim so a test picks which
   half of the fault it drives — bytes that still parse as JSON, which the repair salvages identity
   from, or bytes that do not.
+- **`session_entry(name, *, title=, status=, cwd=, session_id=, last_activity_at=)`** and
+  **`write_session_registry(store, env_id, rows)`** are the other side of the session set: they
+  build rows of the worker's own `runtime-state.json` and write the file where the worker would, so
+  a test can drive the no-cache-entry branch a stopped env reads through
+  ([state/status-derivation.md](state/status-derivation.md)). `title` is left **absent** by default
+  — the shape of a row written before the field existed and of one whose derivation resolved no
+  label, both of which the reader falls back to the name for. The state dir is the worker's, so the
+  helper creates it; its absence is the fresh-env case, which answers no sessions.
 - **`seed_worker_status(cache, env_id, *, tunnel_state=, tunnel_url=, sshd_state=, sshd_url=,
   sshd_certificate_not_after=, setup=, setup_final=, sessions=)`** is that seam: it builds
   a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes worker-derived detail
   appear in the projection. `sessions` is the one field here a test reads back through the fleet
   stream rather than through `Environment`; `session_view(...)` builds a row for it.
 - **`seed_pod(core, env_id, *, phase=, ready=, deleting=, reason=, deployment_id=, uid=,
-  container_statuses=, init_container_statuses=)`** puts a pod in
+  container_statuses=, init_container_statuses=, disrupted_by=)`** puts a pod in
   the fake cluster as the apiserver would hold it — labelled `homelab.local/env-id` and named after
   the env — so it is visible to **both** the watch's list and an imperative read. Use it whenever a
   test needs the pod to be *real* rather than merely cached, since a confirming read against the
@@ -91,7 +96,10 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   status subresource verbatim, which is where a per-container restart position is read from; `uid`
   defaults to one derived from the pod name, so re-seeding an env's pod is the **same** pod observed
   again and only an explicit value makes it a replacement
-  ([ready-watermark.md](state/ready-watermark.md)).
+  ([ready-watermark.md](state/ready-watermark.md)). `disrupted_by` adds the pod-level
+  `DisruptionTarget` condition under that reason — `EvictionByEvictionAPI` is what makes a departure
+  read as planned, `TerminationByKubelet` what keeps a node-pressure eviction an error
+  ([lifecycle/departure.md](lifecycle/departure.md)).
 - **`seed_secret_catalog(core, keys, *, name=)`** and **`fake_secret_catalog(...)`** stand up the
   ESO-materialised catalog Secret, and their `keys` argument separates two failures that must never
   be confused: `keys=None` seeds no Secret, so the read 404s and the catalog is *unreadable*, while

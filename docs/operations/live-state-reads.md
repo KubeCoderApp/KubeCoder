@@ -22,7 +22,9 @@ env-id. Under the project slug:
 - `envs/<hex>/home/<dir>` — one directory per per-env persistent home overlay (D096).
 - `envs/<hex>/sidecars/<service>` — each catalog service's persistent data, under its catalog key.
 - `envs/<hex>/state/` — the worker's private per-env state (D099), mounted into the dev container at
-  `/var/lib/kubecoder-worker`; the controller provisions and chowns it but never reads it.
+  `/var/lib/kubecoder-worker`; the controller provisions and chowns it, writes nothing into it, and
+  reads one thing out of it — the session registry `runtime-state.json`, and only for an env whose
+  worker cannot answer.
 - `repos/<repo-slug>/` — a **sibling of `envs/`**, holding the env-*shared* clones (D122).
 
 System state lives beside the project directories, under `/zfs/system/`: the single shared home

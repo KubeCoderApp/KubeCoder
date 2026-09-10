@@ -15,7 +15,8 @@ working in.
   six directional rules: the worker daemon originates nothing (D002), nothing is pushed north and
   the client decides what a human is told (D225), a withheld environment is never rendered as gone
   (D248), an in-pod client calls surface ① for its own env (D101) — and may hold a second, fleet-wide
-  credential that is not surface ① at all (D258) — the daemon's on-disk state is private (D099), the
+  credential that is not surface ① at all (D258) — the daemon's on-disk state is private bar the one
+  registry read (D099), the
   north adapters reach everything through ① alone.
 - [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the two wire surfaces (① and ③)
   split by direction × trust, the bearer on every hop, the shared REST conventions, and the in-pod

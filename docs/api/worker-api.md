@@ -850,8 +850,8 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   at the **fixed literal** `/var/lib/kubecoder-worker` (a mount both halves agree on, not an env
   var); the controller provisions/chowns/lifecycle-manages `<env-id>/state` there and **writes
   nothing** into it. It reads exactly one thing out of it, and only where no worker can answer: the
-  session registry below, for an environment it holds no worker-status entry for (slice 217, D099 as
-  narrowed). While a worker answers, the directory is not read at all. Its sole occupant is the
+  session registry below, for an environment it holds no worker-status entry for ([D099](../../../KubeCoderSpecs/decisions.md#d099)
+  as narrowed). While a worker answers, the directory is not read at all. Its sole occupant is the
   **runtime-state registry** `runtime-state.json`, carrying the
   multi-session `RuntimeState` shape (`{ "sessions": [ <SessionEntry>, … ] }`, each entry `name` /
   `sessionId` / `cwd` / `lastActivityAt` / `status ∈ {running, was-running}` / optional

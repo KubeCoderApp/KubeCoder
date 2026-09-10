@@ -165,10 +165,12 @@ Claude works. Nothing is polled and there is nothing to refresh.
 **Headless sessions sit at the bottom of the list, below the interactive ones and in a muted
 colour.** They have no terminal to attach, so **Stop** is the only button they carry.
 
-**A stopped environment still shows the sessions it last had**, muted and with no buttons at all —
-they say what was there rather than offering anything to do about it, and a hover marks the state
-they show as last known. Nothing clears them while the environment is down; start it, and the rows
-become whatever it then actually has.
+**A stopped environment shows the interactive sessions it will bring back**, muted and with no
+buttons at all — they say what is waiting inside it rather than offering anything to do about it,
+and a hover marks the state they show as last known. Headless sessions are not among them: they do
+not survive the pod, so listing one would promise a session the next start does not restore. Nothing
+clears the rows while the environment is down; start it, and they become whatever it then actually
+has.
 
 - **Attach** (the arrow) opens the session as a terminal panel in this window. It is offered only
   for a running interactive session **of the environment this window is attached to** — attaching a
@@ -285,8 +287,8 @@ planned. Use a second VS Code window with a different setting scope if you need 
   for.
 - **A session row has no attach arrow.** It attaches only sessions of the environment this window is
   attached to, and only running interactive ones.
-- **A session row has no buttons at all.** Its environment is not running. The row is the last set
-  that environment reported, kept so you can see what is inside it; start the environment to act on
-  its sessions.
+- **A session row has no buttons at all.** Its environment is not running. The rows are the
+  interactive sessions it will bring back when it starts, kept so you can see what is inside it;
+  start the environment to act on them.
 - **An environment row has no expander.** It has no sessions right now. The arrow appears as soon as
   one starts, wherever it was started from.

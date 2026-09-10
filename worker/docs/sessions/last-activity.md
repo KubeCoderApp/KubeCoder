@@ -52,8 +52,10 @@ Every manager surface (`List`, `ListLocal`, `Status`) pays, per session, one bou
 this derivation plus the title derivation's read ([session-title.md](session-title.md)). `/status`
 pays it too, through `List`, and that is the surface whose cadence matters: the controller pulls
 `/status` once per northbound poke, and a turn boundary is one of the things that pokes
-([../api/notifications.md](../api/notifications.md)) — so the per-turn cost is one bounded tail read
-per session, per turn. The warm path is one `os.Stat`, and a poke fires precisely when the memo would
-miss. The two reads
+([../api/notifications.md](../api/notifications.md)). The boundary itself pays a round first — the
+fold derives both values before it writes
+([registry-and-tmux.md](registry-and-tmux.md#the-turn-boundary-fold)) — so a turn costs two bounded
+tail reads per session: the fold's, and the `/status` pull's. For the title beside it the second
+round is warm, one `os.Stat`, because the fold's derivation is what filled the memo. The two reads
 stay separate because the two seams are injected and consumed independently, and their read models
 differ: this one is an uncached bounded tail scan, the title a memoized whole-file read.

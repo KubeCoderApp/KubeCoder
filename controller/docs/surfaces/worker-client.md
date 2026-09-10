@@ -39,9 +39,9 @@ async `httpx` call. Resolution is the enforcement point: an unknown env is the c
 the log at `debug` rather than onto the wire. The token is read back from the per-env Secret on
 every call because the controller generates it at bring-up and keeps no copy (D019). No proxy holds
 per-session or per-project state, so a controller restart costs a caller nothing but the in-flight
-request. (The controller *does* hold an env's last known session set, durably — but that comes off the
-`/status` pull on the notification path, not from these proxies:
-[session-linger.md](../state/session-linger.md).)
+request. (An env whose worker cannot answer still has a session set — but that one is read off the
+worker's own registry on the share, not through these proxies:
+[status-derivation.md](../state/status-derivation.md).)
 
 `WorkerClient` itself sends a JSON body **only when one is given** and query params only when
 present, so a bodyless op stays byte-for-byte the wire the worker's no-body paths expect.

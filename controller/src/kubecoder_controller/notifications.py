@@ -9,9 +9,9 @@ introduced) and acts on the forwards the worker pushes:
   :class:`~kubecoder_controller.change_reconciler.ChangeReconciler`;
 - a ``status-changed`` poke (the worker's status changed — setup / session / tunnel / sshd) →
   invalidate + re-pull the worker's ``GET /status`` into the in-memory
-  :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044),
-  hand the pulled session set to the durable linger record (slice 189) and hand a worker still
-  reporting ``awaiting-identity`` its SSH host identity (slice 170).
+  :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044)
+  and hand a worker still reporting ``awaiting-identity`` its SSH host identity (slice 170).
+  The refresh writes nothing to disk: the pulled session set lands in the cache and nowhere else.
   The poke is payload-less and is never the data source — the data is the ``/status`` pull. The
   same pull seeds the cache on subscriber connect; the entry is evicted on every exit from
   running-and-reachable (a failed pull, a dropped stream, or the env leaving running). Pulling

@@ -103,11 +103,11 @@ is pinned byte-for-byte by its own golden ([../testing.md](../testing.md)).
 ## The turn-boundary hooks
 
 `signal_activity.sh` (`activityHookScript`) POSTs an **empty body** to
-[`POST /local/sessions/activity`](../api/localhost-subpath.md#turn-boundary-poke), which fires the
-worker's payload-less `status-changed` poke so the controller re-reads `/status`. It carries and folds
-nothing: both values a turn moves — the transcript-derived `title` and `lastActivityAt` — are derived
-per `/status` call from the transcript Claude has just appended to, so the hook only has to say that a
-boundary happened. It never reads stdin either.
+[`POST /local/sessions/activity`](../api/localhost-subpath.md#turn-boundary-poke), which folds the
+two values a turn moves — the transcript-derived `title` and `lastActivityAt` — onto the registry and
+sees the controller poked to re-read `/status`. The hook itself carries nothing and computes
+nothing: it only has to say that a boundary happened, and the worker reads the transcript Claude has
+just appended to. It never reads stdin either.
 
 It is registered on **`UserPromptSubmit` and `Stop`** — the prompt landing in the transcript, and the
 answer being complete — the two events that bracket one turn. The per-tool events (`PreToolUse` /

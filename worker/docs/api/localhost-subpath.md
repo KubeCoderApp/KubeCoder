@@ -84,10 +84,14 @@ no second registry/tmux implementation.
 - <a id="turn-boundary-poke"></a>`POST /local/sessions/activity` — the Claude **turn-boundary
   hooks'** poke: a turn of an interactive session has started or resolved, so its derived `title` and
   `lastActivityAt` may have moved (see [../setup/claude-launch.md](../setup/claude-launch.md)). The
-  request carries **no body** and folds **nothing** — both values a turn moves are re-derived on every
-  `/status` read — so all it has to say is that a boundary happened: it fires the shared
-  `status-changed` freshness signal held on the runtime and answers `204 No Content`
-  ([notifications.md](notifications.md)). Mounted **only** here, on the same literal-segment
+  request carries **no body** — all it has to say is that a boundary happened — and the worker folds
+  both values onto every interactive registry row whose stored values actually moved
+  ([the turn-boundary fold](../sessions/registry-and-tmux.md#the-turn-boundary-fold)), so the
+  derivation outlives the pod that paid for it while the live `GET /status` keeps deriving per call.
+  The sole registry writer already fires the shared `status-changed` freshness signal on a successful
+  persist (D126), so this route fires it itself **only** when the fold wrote nothing: a boundary
+  costs the controller exactly one re-read either way, and this is not a second poke site. It answers
+  `204 No Content` ([notifications.md](notifications.md)). Mounted **only** here, on the same literal-segment
   precedence as the started-session report, so the surface-③ mux answers `404`. Headless sessions do
   not use it: the engine signals from the turn boundaries it already holds in-process.
 - `POST /local/sessions/{name}/open` — ask the extension to **open an existing session** by name,

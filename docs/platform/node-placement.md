@@ -31,10 +31,13 @@ The controller tolerates that one taint and no other (D050). It has no choice of
 PVC decides — but a blanket `- operator: Exists` would also tolerate
 `node.kubernetes.io/unschedulable`, and then a cordon would not hold it back: a drain that evicts the
 controller would see the replacement schedule straight back onto the node cordoned seconds earlier
-and run its startup passes mid-drain, while the env pods around it are still being evicted — one env
-brought back from the warm cache (D215), the rest falling to the live departure detector and
-latching `error` (D154). That is the one state the drain-recovery pass is written to assume cannot
-happen, and it is what happened on the 2026-08-23 platform roll. Naming the taint makes the cordon
+and run its startup passes mid-drain, while the env pods around it are still being evicted. Its boot
+stuck-env pass brings the envs it finds pod-less straight back (D215), and every eviction it then
+watches reads as planned and is brought back on the next tick (D154) — starts issued onto a node
+that is being emptied, whose pods cannot schedule past the cordon and wedge `Unschedulable` into
+`error`. That is the one state the
+drain-recovery pass is written to assume cannot happen, and it is what happened on the 2026-08-23
+platform roll. Naming the taint makes the cordon
 bite: the replacement stays Pending until uncordon, as every env pod already does. The snippet is
 the `tolerations:` block at the top of the chart's `templates/controller-deployment.yaml`, with that
 reason in a comment above it.

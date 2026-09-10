@@ -68,13 +68,14 @@ that pair is one poke rather than two.
 
 The fire always happens **after** the new state is observable through `/status`.
 
-**One fire is not a producer's at all**: `POST /local/sessions/activity`, the localhost route the
-interactive kind's Claude turn-boundary hooks poke
+**One fire is conditional**: `POST /local/sessions/activity`, the localhost route the interactive
+kind's Claude turn-boundary hooks poke
 ([localhost-subpath.md](localhost-subpath.md#turn-boundary-poke)). Its change originates in Claude
 rather than in this process — a turn starting or resolving moves the session's derived `title` and
-`lastActivityAt` — so there is no state-writer to fire from and nothing to fold: the route fires the
-shared closure held on the runtime (`Runtime.StatusSignal`) and both values are re-derived on the
-`/status` read that follows. A **headless** session's Claude runs the managed hooks but has no
+`lastActivityAt` — and the route folds both onto the registry, so on a boundary that moved something
+the registry writer's own fire is the poke and the route adds none. It fires the shared closure held
+on the runtime (`Runtime.StatusSignal`) itself only where the fold wrote nothing, which is the case
+the writer never reaches: one poke per boundary either way. A **headless** session's Claude runs the managed hooks but has no
 `$KUBECODER_SESSION_NAME`, so they no-op there and the engine's own in-process signal stays that
 kind's only path — no double poke.
 

@@ -57,8 +57,8 @@ The **absence** of worker detail is itself a compared value — a stopped or unr
 worker-status cache entry, so it projects no setup, session, tunnel or sshd detail (`None`) and no
 running setup (`false`). Absence is a state, not a missing observation. The session **set** is the one
 value that does not degrade to absence with the cache entry: `EnvironmentStore.sessions` falls back to
-the env's persisted list, so a stopped env publishes the sessions it last had (D234,
-[session-linger.md](../state/session-linger.md)).
+the worker's own session registry on the share, so a stopped env publishes the interactive sessions
+its next boot restores (D234, [../state/status-derivation.md](../state/status-derivation.md)).
 
 ## Derive and publish are one unit (D130)
 

@@ -43,7 +43,18 @@ store newer content under an older key, which the next stat invalidates. The pai
 append-only file, not for arbitrary edits: an in-place rewrite leaving both size and mtime unchanged
 is a cache hit and serves the old title, which `TestTitleCacheOnMtimeAndSize` pins deliberately. The
 cache stores the **chain's** result, not the name-substituted one: a rename changes the fallback
-without invalidating any entry. Transcript location comes from the same single resolution site every
+without invalidating any entry.
+
+**The memo survives the pod.** Each turn boundary folds the derivation — its title and the
+`(mtime, size)` it was taken under — onto that session's registry row
+([registry-and-tmux.md](registry-and-tmux.md#the-turn-boundary-fold)), and `SeedTitleMemo` primes
+the in-memory map from those rows at boot, straight after the manager is built. One shape carries
+all three roles: `TitleDerivation` is the memo's entry, `Derive`'s return and the row's stored
+triple, which is what makes the seed exact — a stored derivation that resolved *no* label is still a
+derivation the next process can skip re-paying, so it is seeded like any other. Live behaviour is
+untouched: the seeded entry is invalidated by the same `(mtime, size)` rule as one this process
+derived, so the first read after a restart re-parses only where the transcript actually moved.
+Transcript location comes from the same single resolution site every
 transcript reader uses (`transcriptPath`/`encodeCwd`, D041) — exactly one component in the system
 knows Claude's on-disk layout, and it is this one (R9: the controller never reads the home folder;
 the title travels north on the wire view instead).
