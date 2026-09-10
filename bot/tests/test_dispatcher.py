@@ -3321,6 +3321,176 @@ def test_rename_create_handoff_routes_followup_text_to_create(controller) -> Non
     drive(controller, body)
 
 
+# --- slice 220 (R5): leaving a live create/rename ends it --------------------------------
+#
+# The navigation rule as a class: anything that is not the live state's own affirmative next step
+# ends the flow and drops what it held, while still doing what it says. Before this the update fell
+# past the conversation into the global handlers, drew its screen, and left the flow alive holding
+# its stash — so the next typed line was captured as a repo search or, worse, renamed immediately.
+
+
+def test_menu_button_mid_create_abandons_and_renders_the_screen(controller) -> None:  # 220 V11
+    # A button belonging to another screen (the m:ls « Back the top-level screens carry) is not the
+    # create's next step: the env list renders AND the create is over.
+    controller.recents = [repo_item("a/b")]
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=70)
+        assert ("list_environments",) in controller.calls  # the tap did what it says
+        assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()
+        assert "candidates" not in d.app.chat_data[CHAT_ID]  # the stash went with the flow
+        await d.message("desinassist")  # no longer a fuzzy search
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_menu_button_mid_rename_abandons_and_renders_the_screen(controller) -> None:  # 220 V11
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.capacity_view = _capacity_view()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.tap(cb(render.CB_MENU, "cap"), message_id=80)
+        assert ("capacity",) in controller.calls
+        assert "Capacity" in _edits_on(d, 80)[-1]["text"]
+        assert "rename_env" not in d.app.chat_data[CHAT_ID]
+        await d.message("late name")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        assert "KubeCoder" in d.rec.last_text()  # the idle dump, not a rename
+
+    drive(controller, body)
+
+
+def test_env_card_tap_mid_create_abandons_and_shows_the_detail(controller) -> None:  # 220 V11
+    # AWAITING_REPO is the one state that does not register ^e:, so an env card left on screen from
+    # before the create is exactly the class this closes.
+    controller.recents = [repo_item("a/b")]
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=90)
+        assert "<b>My Env</b>" in _edits_on(d, 90)[-1]["text"]  # the detail rendered
+        assert "candidates" not in d.app.chat_data[CHAT_ID]
+        await d.message("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_ls_command_mid_create_abandons_and_runs(controller) -> None:  # 220 V11
+    controller.recents = [repo_item("a/b")]
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("/ls")
+        assert ("list_environments",) in controller.calls
+        await d.message("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+
+    drive(controller, body)
+
+
+@pytest.mark.parametrize(
+    ("command", "call"),
+    [
+        ("/ls", ("list_environments",)),
+        ("/capacity", ("capacity",)),
+        ("/clients", ("list_clients",)),
+    ],
+)
+def test_a_bot_command_mid_rename_abandons_and_runs(controller, command, call) -> None:  # 220 V11
+    # Each of the bot's own commands, /capacity being the route the card's trace took: the command
+    # runs and the rename is over, so the next line typed is not a name.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+    controller.capacity_view = _capacity_view()
+    controller.clients = [make_client("vscode-laptop")]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.message(command)
+        assert call in controller.calls
+        assert "rename_env" not in d.app.chat_data[CHAT_ID]
+        await d.message("late name")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_unknown_command_mid_create_abandons_and_shows_the_intro(controller) -> None:  # 220 V11
+    controller.recents = [repo_item("a/b")]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("/frobnicate")  # an unknown command behaves as it does from idle
+        assert "KubeCoder" in d.rec.last_text()
+        await d.message("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_rename_tap_mid_create_abandons_and_enters_the_rename(controller) -> None:  # 220 V11
+    # The mirror of the Create tap mid-rename (TS-07-02) and the one door the fallbacks cannot
+    # reach: under allow_reentry the entry_points are checked before AWAITING_REPO's handlers, so
+    # rename_entry claims the tap and has to drop the create's stash itself.
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=90)
+        assert ("get_environment", "e-1") in controller.calls  # the rename prompt is up
+        assert "candidates" not in d.app.chat_data[CHAT_ID]
+        await d.message("My Env")  # the follow-up line is a NAME, not a repo search
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_older_env_card_tap_mid_rename_still_cancels_cleanly(controller) -> None:  # 220 V12
+    # ^e: IS registered in AWAITING_NAME, so an env card from before the rename reaches
+    # rename_cancel like the prompt's own « Back: the detail renders on the card that was tapped,
+    # no rename is posted, and the flow ends. Behaviour to keep, not a door to close.
+    controller.by_id = {
+        "e-1": make_env("e-1", status=EnvStatus.running),
+        "e-2": make_env("e-2", name="Other", status=EnvStatus.running),
+    }
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME on e-1
+        await d.tap(cb(render.CB_ENV, "e-2"), message_id=60)  # an older card, not the prompt
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        assert "<b>Other</b>" in _edits_on(d, 60)[-1]["text"]
+        await d.message("late name")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_the_pickers_own_controls_survive_the_class_rule(controller) -> None:  # 220 V12
+    # The fallbacks match only what AWAITING_REPO did not claim: the picker's pick and confirm
+    # buttons still complete the create, unchanged.
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        await d.tap(cb(render.CB_REPO_BACK, tok), message_id=70)  # back to the picker
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)
+        assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
+
+    drive(controller, body)
+
+
 # --- D173: placeholder-then-fresh-send + consumed superseded messages ---------------------
 #
 # NOTE on the premise these tests can and cannot settle. They pin the PAYLOADS: a sendMessage

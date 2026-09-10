@@ -278,7 +278,7 @@ def test_capacity_view_backs_out_to_home_not_the_intro() -> None:  # 211 V04
 
 def test_repo_picker_back_still_exits_the_workflow_to_the_intro() -> None:  # 211 V06
     # The hub takes the three TOP-LEVEL screens only: the /create picker's « Back keeps exiting the
-    # workflow (m:help — the conversation's own cancel fallback), which the hub cannot stand in for.
+    # workflow to the intro (m:help), which the hub cannot stand in for.
     msg = render.repo_picker([repo_item("a/b")], title="Recents", token="gen1")
     assert msg.buttons[-1][-1].callback_data == cb(render.CB_MENU, "help")
     assert render.repo_picker([], title="Recents", token="gen1").buttons[-1][-1].callback_data == (

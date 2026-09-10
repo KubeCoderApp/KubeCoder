@@ -13,9 +13,10 @@ Topology (registered by :func:`register_handlers`):
   unauthorised update produces no outbound calls (R5/AC6).
 - **rename + create** — one :class:`~telegram.ext.ConversationHandler` carrying both the
   ``AWAITING_REPO`` create flow (R3: recents → type-to-search → tap-to-create) and the
-  ``AWAITING_NAME`` rename free-text capture; ``/start`` or ``/help`` exits either back to the
-  intro. A mid-rename ``Create`` tap is a reentry of the same conversation's Create entry_point
-  (no cross-conversation handoff).
+  ``AWAITING_NAME`` rename free-text capture. Anything that is not the live state's own next
+  step ends the flow and then does what it says (R5's navigation rule); a mid-rename ``Create``
+  tap is a reentry of the same conversation's Create entry_point (no cross-conversation
+  handoff).
 - **Commands** — ``/start`` ``/help`` (intro), ``/ls``, ``/capacity``, ``/clients``.
 - **Env actions** — one :class:`~telegram.ext.CallbackQueryHandler` for the per-env detail
   buttons and the remaining menu taps.
@@ -28,8 +29,8 @@ Every entry point that can reach the controller — typed or tapped — carries
 action has been running long enough to be worth signalling and holds it up for the rest of it
 (slice 085 §3 / D174 — a fast action raises none at all, deliberately). The handler entry point is
 the seam because it is the one place that has both the ``Bot`` and the ``chat_id`` in hand;
-``show_intro`` / ``idle_text`` / ``workflow_cancel`` / ``auth_gate`` / ``on_error`` make no
-controller call and are deliberately left out.
+``show_intro`` / ``idle_text`` / ``auth_gate`` / ``on_error`` make no controller call and are
+deliberately left out.
 """
 
 from __future__ import annotations
@@ -222,6 +223,16 @@ async def _retire_prompt(
     if message_id is None:
         return
     await send_or_edit(context.bot, chat_id, rendered, message_id)
+
+
+def _drop_workflow_stashes(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Forget everything the merged create/rename conversation holds — the create picker's
+    candidate generation and the rename's target env_id + prompt message_id. Every path that
+    abandons a live flow drops all three, so nothing left behind can resolve a later tap or
+    capture a later line."""
+    context.chat_data.pop(_CANDIDATES, None)
+    context.chat_data.pop(_RENAME_ENV, None)
+    context.chat_data.pop(_RENAME_MSG, None)
 
 
 async def _ack(query) -> None:
@@ -435,24 +446,6 @@ async def _do_create(
     return ConversationHandler.END
 
 
-async def workflow_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """``/start`` / ``/help`` from either state, and the repo picker's ``« Back`` (``m:help``), exit
-    the merged rename/create conversation and re-show the intro (R1/R3.4). Drops BOTH workflow
-    stashes — the create candidate list and any in-progress rename — so no stale state survives the
-    exit; a callback (the ``m:help`` « Back) edits the intro in place, a typed command sends it
-    fresh."""
-    chat_id = update.effective_chat.id
-    message_id = None
-    if update.callback_query is not None:
-        await _ack(update.callback_query)
-        message_id = update.callback_query.message.message_id
-    context.chat_data.pop(_CANDIDATES, None)
-    context.chat_data.pop(_RENAME_ENV, None)
-    context.chat_data.pop(_RENAME_MSG, None)
-    await send_or_edit(context.bot, chat_id, render.intro(_manual_url(context)), message_id)
-    return ConversationHandler.END
-
-
 # --- top-level commands -----------------------------------------------------------------
 
 
@@ -510,10 +503,54 @@ async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE)
     create OR rename (drop both workflow stashes) and run the hub action, then end the merged
     conversation — no "are you sure". Only the hub labels reach here; a ``Create`` tap mid-workflow
     re-enters ``create_entry`` instead via the entry_point + ``allow_reentry``."""
-    context.chat_data.pop(_CANDIDATES, None)
-    context.chat_data.pop(_RENAME_ENV, None)
-    context.chat_data.pop(_RENAME_MSG, None)
+    _drop_workflow_stashes(context)
     await action_hub(update, context)
+    return ConversationHandler.END
+
+
+# --- leaving a live create/rename (R5) --------------------------------------------------
+
+# The bot's top-level commands, read twice: :func:`register_handlers` registers each as an idle
+# ``CommandHandler``, and :func:`workflow_abandon_command` runs the same target mid-flow. One table
+# so a command can never gain an idle route without also gaining the mid-flow one. ``/create`` is
+# absent deliberately — it is a conversation entry_point, so it re-enters the flow (allow_reentry)
+# rather than ending it.
+_COMMANDS = {
+    "start": show_intro,
+    "help": show_intro,
+    "ls": cmd_ls,
+    "capacity": cmd_capacity,
+    "clients": cmd_clients,
+}
+
+
+def _command_name(text: str | None) -> str:
+    """The command word of ``text``, lowercased and stripped of its leading ``/`` and any
+    ``@botname`` suffix. A bare ``/`` yields ``""``, which routes like any unknown command."""
+    word = (text or "").partition(" ")[0]
+    return word[1:].partition("@")[0].lower()
+
+
+async def workflow_abandon_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Any bot command typed while a create/rename is live: end the flow, drop what it holds, and
+    run the command anyway — nothing asked for confirmation (R5's navigation rule). The command is
+    dispatched off ``_COMMANDS`` here rather than left to the global registration, because a
+    conversation only ends by CONSUMING the update and a consumed update never reaches the
+    handlers registered after it. An unknown command (a bare ``/`` included) re-shows the intro,
+    exactly as it does from idle."""
+    _drop_workflow_stashes(context)
+    await _COMMANDS.get(_command_name(update.effective_message.text), show_intro)(update, context)
+    return ConversationHandler.END
+
+
+async def workflow_abandon_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Any inline button the live state does not own — a menu tap, another screen's control, an
+    older card's: end the flow, drop what it holds, and render the screen the button names (R5's
+    navigation rule). Only reached as a fallback, so the state's own controls and the
+    conversation's entry points have already claimed their taps by the time an update arrives
+    here."""
+    _drop_workflow_stashes(context)
+    await on_callback(update, context)
     return ConversationHandler.END
 
 
@@ -527,12 +564,18 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     target env_id + this message_id — which is what the ``Clear`` tap edits the new env card into,
     and what the typed path consumes once the fresh-sent card below is tracked (D173). Only the
     bounded env_id is stashed — never the name (BT-05). A GET failure renders the refusal inline
-    and ENDs (no prompt)."""
+    and ENDs (no prompt).
+
+    Entering the rename abandons any in-progress create, the mirror of ``create_entry``: a Rename
+    tap mid-create reenters this same merged conversation through this entry_point (allow_reentry
+    checks the entry points before AWAITING_REPO's own handlers), so this is where the candidate
+    stash is dropped. A no-op when no create is active."""
     query = update.callback_query
     await _ack(query)
     chat_id = query.message.chat.id
     message_id = query.message.message_id
     _, _, env_id = (query.data or "").partition(":")
+    context.chat_data.pop(_CANDIDATES, None)
     try:
         env = await _controller(context).get_environment(env_id)
     except ControllerError as exc:
@@ -578,10 +621,10 @@ async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     """The rename prompt's « Back (the ``e:`` tap caught inside the conversation): drop the rename
     stash and re-show the env detail, then END so a later typed text is never captured as a name.
     The « Back carries ``cb(CB_ENV, env_id)``, so it re-renders the detail like any other navigation
-    back. (The ``/start`` / ``/help`` exit routes to :func:`workflow_cancel`, the merged
-    conversation's shared cancel; a mid-rename ``Create`` / ``Envs`` / ``Home`` tap routes to
-    the Create entry_point / :func:`action_hub_abandon` — so this handler only ever sees the
-    callback « Back.)"""
+    back. (Every other way out of AWAITING_NAME routes elsewhere: a ``Create`` / ``Rename`` tap to
+    an entry_point, ``Envs`` / ``Home`` to :func:`action_hub_abandon`, a command to
+    :func:`workflow_abandon_command`, any other button to :func:`workflow_abandon_callback` — so
+    this handler only ever sees an ``e:`` tap, the prompt's own « Back or an older env card.)"""
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     query = update.callback_query
@@ -665,9 +708,11 @@ async def _do_rename(
 
 @with_typing
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Every per-env detail button and the remaining menu taps. (``m:create`` / ``r:`` are
-    owned by the conversation and never reach here.) Each tap is acked first to dismiss the
-    client-side spinner, then acted on; a controller refusal renders inline (R6)."""
+    """Every per-env detail button and the remaining menu taps. (``m:create`` and ``ren:`` are the
+    merged conversation's entry points and never reach here; a button tapped mid-flow arrives
+    through :func:`workflow_abandon_callback`, which ends the flow before delegating here.) Each
+    tap is acked first to dismiss the client-side spinner, then acted on; a controller refusal
+    renders inline (R6)."""
     query = update.callback_query
     await _ack(query)
     chat_id = query.message.chat.id
@@ -1318,8 +1363,9 @@ def register_handlers(application) -> None:
         # entry_point: with allow_reentry, PTB checks the entry_points before the current state's
         # handlers, so ^Create$ claims the tap, ENDs the rename, and enters AWAITING_REPO — no
         # cross-conversation state poke and no registration-order constraint (create_entry drops
-        # the rename stash). Envs/Home mid-workflow hit the shared abandon fallback;
-        # /start,/help hit the shared cancel fallback.
+        # the rename stash, rename_entry the create's). Envs/Home mid-workflow hit the hub abandon
+        # fallback; every command and every button neither the live state nor an entry_point
+        # claimed hits the class fallbacks below (R5's navigation rule).
         conversation = ConversationHandler(
             entry_points=[
                 CommandHandler("create", create_entry),
@@ -1359,22 +1405,25 @@ def register_handlers(application) -> None:
                 ],
             },
             fallbacks=[
-                # /start,/help exit either state to the intro, dropping both workflow stashes.
-                CommandHandler(["start", "help"], workflow_cancel),
-                CallbackQueryHandler(workflow_cancel, pattern="^m:help$"),
                 # Envs/Home mid-workflow abandon the create/rename and run the hub action. Only
                 # the hub labels here — a Create tap is an entry_point (reentry), never a fallback.
                 MessageHandler(filters.Regex(_HUB_LABELS_RE), action_hub_abandon),
+                # R5's navigation rule as a class: leaving a live flow by any other door ends it
+                # and still does what the door says. These two match everything of their kind, so
+                # they are LAST — PTB takes the first matching fallback, and the hub labels above
+                # keep their own behaviour. /start,/help land on the intro through _COMMANDS.
+                MessageHandler(filters.COMMAND, workflow_abandon_command),
+                CallbackQueryHandler(workflow_abandon_callback),
             ],
             allow_reentry=True,
             per_message=False,
             name="rename_create",
         )
     application.add_handler(conversation)
-    application.add_handler(CommandHandler(["start", "help"], show_intro))
-    application.add_handler(CommandHandler("ls", cmd_ls))
-    application.add_handler(CommandHandler("capacity", cmd_capacity))
-    application.add_handler(CommandHandler("clients", cmd_clients))
+    # The idle route for each top-level command, off the same table workflow_abandon_command runs
+    # mid-flow. /create is not here: it is a conversation entry_point.
+    for name, command in _COMMANDS.items():
+        application.add_handler(CommandHandler(name, command))
     # The idle action-bar hub taps (Envs/Home) — registered before the idle-text catch-all so
     # the labels route to their hub action rather than re-dumping the intro. Create from idle is
     # handled by the conversation entry_point above.
