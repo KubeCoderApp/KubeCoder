@@ -22,6 +22,13 @@ func writeProjectManifest(t *testing.T, workRoot, dir string, statements ...stri
 	for _, s := range statements {
 		yaml += "    - " + s + "\n"
 	}
+	writeRawProjectManifest(t, workRoot, dir, yaml)
+}
+
+// writeRawProjectManifest materialises a checkout at <workRoot>/<dir> carrying the given bytes as
+// its `.kubecoder/project.yaml`, valid or not.
+func writeRawProjectManifest(t *testing.T, workRoot, dir, yaml string) {
+	t.Helper()
 	dotdir := filepath.Join(workRoot, dir, ".kubecoder")
 	if err := os.MkdirAll(dotdir, 0o755); err != nil {
 		t.Fatal(err)
@@ -186,5 +193,48 @@ func TestAdvisoryWalkStatementsRunInTheCheckoutWithTheEnvHome(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the walked checkout's statement never ran: %v", rec.lines())
+	}
+}
+
+// A checkout whose `.kubecoder/project.yaml` is present but unparseable is the walk's other failure
+// mode, and it is a recorded FAILED step, not the silent skip an absent manifest gets: no
+// subprocess runs for it, the parse error is its tail, and the walk goes on to the next checkout.
+// V08 wants each walked checkout's outcome separately visible on GET /status, and a broken manifest
+// is one of exactly two ways a checkout fails.
+func TestAdvisoryWalkRecordsAMalformedManifestAsItsOwnFailedStep(t *testing.T) {
+	root := t.TempDir()
+	writeRawProjectManifest(t, root, "broken", "projects:\n  root:\n    setup: [oops\n")
+	writeProjectManifest(t, root, "ok", "o1")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{
+		WorkRoot: root,
+		RepoDirs: []string{"broken", "ok"},
+	})
+
+	rec := &recordingRunner{}
+	holder := setupstatus.New()
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+
+	wantRan := []string{"sudo /usr/bin/apt-get update", "o1"}
+	if !equalStrings(rec.lines(), wantRan) {
+		t.Fatalf("invocations = %v, want %v (nothing runs for the broken checkout)", rec.lines(), wantRan)
+	}
+
+	snap := holder.Snapshot()
+	wantSteps := []string{"apt-update", "apt-install", "project-setup-broken", "project-setup-ok"}
+	if !equalStrings(advisoryStepNames(snap), wantSteps) {
+		t.Fatalf("steps = %v, want %v (the broken checkout has its own step)", advisoryStepNames(snap), wantSteps)
+	}
+	steps := stepByName(snap)
+	if steps["project-setup-broken"].Status != contracts.SetupStepStatusFailed {
+		t.Errorf("project-setup-broken status = %q, want failed", steps["project-setup-broken"].Status)
+	}
+	if !strings.Contains(steps["project-setup-broken"].OutputTail, "malformed .kubecoder/project.yaml") {
+		t.Errorf("project-setup-broken tail = %q, want the parse error", steps["project-setup-broken"].OutputTail)
+	}
+	if steps["project-setup-ok"].Status != contracts.SetupStepStatusSucceeded {
+		t.Errorf("project-setup-ok status = %q, want succeeded (the walk continues)", steps["project-setup-ok"].Status)
+	}
+	if snap.Overall != contracts.SetupStepStatusFailed {
+		t.Errorf("overall = %q, want failed", snap.Overall)
 	}
 }
