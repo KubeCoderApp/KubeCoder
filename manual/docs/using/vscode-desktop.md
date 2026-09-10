@@ -28,8 +28,8 @@ That is the only manual install you do. From then on the extension keeps itself 
 
 Nothing else has to be set up on your machine. The certificate your browser already trusts for
 `kubecoder.home` is the one VS Code uses, so there is no certificate to import and no setting to
-turn off. If you drive the dev instance instead, see
-[which KubeCoder it talks to](#which-kubecoder-it-talks-to).
+turn off. The extension does not have to drive the KubeCoder you downloaded it from — see
+[which KubeCoder it talks to](#which-kubecoder-it-talks-to) for the two settings that decide.
 
 ## Enrolling this machine
 
@@ -230,10 +230,10 @@ or per-folder.
 
 | Setting | What it is |
 | --- | --- |
-| `kubecoderDesktop.controllerUrl` | the KubeCoder this window drives. Defaults to `https://kubecoder.home` |
+| `kubecoderDesktop.controllerUrl` | the KubeCoder this window drives. Defaults to the production instance |
 | `kubecoderDesktop.showSshActions` | whether the SSH open buttons appear. On by default |
 | `kubecoderDesktop.showTunnelActions` | whether the tunnel open buttons appear. On by default |
-| `kubecoderDesktop.updateManifestUrl` | where the extension checks for a newer version of itself. Defaults to `https://kubecoder.home/desktop/latest.json`; empty means never check |
+| `kubecoderDesktop.updateManifestUrl` | where the extension checks for a newer version of itself. Defaults to `/desktop/latest.json` on the production instance, beside the VSIX; empty means never check |
 
 The two visibility settings only hide buttons — they turn nothing off. Where your deployment has
 only one of the two transports, you will only ever see that one anyway; turn the other off if you
@@ -256,9 +256,11 @@ started with.
 ## Which KubeCoder it talks to
 
 The controller URL and the update URL are two separate settings, and both default to the production
-instance. Pointing a window at [the dev instance](instances.md) means changing both — otherwise it
-drives one KubeCoder and updates itself from the other. The help button needs no setting of its own:
-it follows the controller URL, so it always opens the manual of the KubeCoder you are driving.
+instance — whichever instance you downloaded the extension from. Pointing a window at
+[the dev instance](instances.md) means changing both to the address you reach that instance on in a
+browser; change one only and it drives one KubeCoder while updating itself from the other. The help
+button needs no setting of its own: it follows the controller URL, so it always opens the manual of
+the KubeCoder you are driving.
 
 One window drives one fleet: there is no way to hold two KubeCoders in one panel, and none is
 planned. Use a second VS Code window with a different setting scope if you need both at once.
