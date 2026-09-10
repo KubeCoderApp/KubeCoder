@@ -286,3 +286,26 @@ def test_both_composition_roots_wire_the_enrollment_seed_to_the_pending_set(
     for context in (production, test_root):
         parked = context.enrollments.park("laptop", replaces_existing=False)
         assert context.fleet_stream_hub.pending_enrollments() == (parked,)
+
+
+def test_both_composition_roots_wire_one_shutdown_mark_to_the_stuck_env_pass(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 217 (V19): the mark uvicorn's signal handler arms is ``context.shutdown`` (main.py) and
+    # the one the pass consults is the ``StuckEnvService``'s, so a root that built a second instance
+    # arms the guard nowhere — silently, with the whole suite green: the signalled controller
+    # re-drives the env it just watched depart, its ``set_op`` clears the pod-alive marker, and the
+    # replacement controller waits a fresh grace window and records a "no pod" error. Both roots
+    # must bind ONE mark, and the test root must stay equivalent to production — every stand-down
+    # test below the seam drives an injected mark and would pass against either shape.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    production = build_context(settings, config, k8s)
+    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+
+    for context in (production, test_root):
+        assert context.stuck_env._shutdown is context.shutdown
+        context.shutdown.mark()
+        assert context.stuck_env._shutdown.marked

@@ -1276,19 +1276,3 @@ def test_an_unmarked_pass_acts_on_that_same_fleet(
     assert not orphan.exists()
     assert fleet.errored() == {"env-stuck"}
     assert store.get("env-stuck").status == EnvStatus.error
-
-
-def test_the_wired_pass_reads_the_context_mark(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # The mark uvicorn's signal handler arms is `context.shutdown` (main.py), and it has to be the
-    # very object the wired pass consults — a second instance would leave the guard armed nowhere.
-    write_env(
-        metadata_store, "env-stuck", REPO, op=EnvOp.start, op_set_at=BASE - timedelta(seconds=400)
-    )
-    context = make_context(config, settings, metadata_store, stuck_env_clock=FakeClock(BASE))
-
-    context.shutdown.mark()
-    context.stuck_env.run_pass()
-
-    assert metadata_store.read("env-stuck").issues == []
