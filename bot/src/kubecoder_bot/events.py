@@ -52,6 +52,7 @@ from .fleet import FAILED_WORD, FleetView
 from .messaging import send_or_edit
 from .render import RenderedMessage
 from .sessions import SessionSets, render_headless, render_sessions
+from .stash import WORKFLOW_INTERRUPTED
 from .state import BotState, SessionScreen
 
 logger = logging.getLogger(__name__)
@@ -288,6 +289,7 @@ class EventRenderer:
                         self.bot, chat_id, rendered, disable_notification=silent
                     )
                     self.state.track_message(env_id, chat_id, message_id)
+                    self._note_arrival(chat_id)
                 except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                     logger.warning("failed to post event to chat %s", chat_id, exc_info=True)
 
@@ -303,6 +305,7 @@ class EventRenderer:
         for chat_id in self.settings.allowed_chat_ids:
             try:
                 await send_or_edit(self.bot, chat_id, verbatim)
+                self._note_arrival(chat_id)
             except BadRequest:
                 # Malformed or over-length markup — re-send the escaped, clamped fallback so the
                 # notification still arrives.
@@ -312,6 +315,7 @@ class EventRenderer:
                         chat_id,
                         render.agent_notification_degraded(env_id, label, message),
                     )
+                    self._note_arrival(chat_id)
                 except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                     logger.warning(
                         "failed to post degraded notification to chat %s", chat_id, exc_info=True
@@ -335,8 +339,21 @@ class EventRenderer:
         for chat_id in self.settings.allowed_chat_ids:
             try:
                 await send_or_edit(self.bot, chat_id, rendered)
+                self._note_arrival(chat_id)
             except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                 logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
+
+    def _note_arrival(self, chat_id: int) -> None:
+        """Raise the flag that says a message has APPEARED in ``chat_id`` — every fresh send this
+        class makes, and only those. A create or rename waiting on typed input there is over from
+        that moment (R5's interleaving rule): its prompt is no longer the bottom of the chat, so
+        the next line the operator types is not an answer to it. The conversation reads and clears
+        the flag (:mod:`kubecoder_bot.handlers`).
+
+        :meth:`_edit_safe` deliberately does not call this: an in-place edit of a card already on
+        screen leaves the flow's prompt exactly where it was, and every env state transition edits
+        its tracked card — counting those would cancel a rename on background churn."""
+        self._application.chat_data[chat_id][WORKFLOW_INTERRUPTED] = True
 
     async def _edit_safe(self, chat_id: int, message_id: int, rendered: RenderedMessage) -> None:
         try:

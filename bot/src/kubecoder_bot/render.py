@@ -1951,3 +1951,18 @@ def view_expired() -> RenderedMessage:
         "That view has expired — open Envs to continue.",
         [[button("Envs", cb(CB_MENU, "ls"))]],
     )
+
+
+def workflow_interrupted(flow: str) -> RenderedMessage:
+    """The terminal line for a ``/create`` or ``/rename`` cancelled because a message landed in the
+    chat while it was waiting for typed input (R5's interleaving rule) — ``flow`` is the word for
+    which, "create" or "rename". Said rather than swallowed: the operator's next line or tap does
+    not act, so without this they would watch a name they typed do nothing.
+
+    Carries the same Envs control :func:`view_expired` does, and for the same reason — the flow is
+    over and the screen it left behind is spent, so the recovery is a route on rather than a
+    retry."""
+    return RenderedMessage(
+        f"Something else arrived, so the {flow} was cancelled — nothing was applied.",
+        [[button("Envs", cb(CB_MENU, "ls"))]],
+    )

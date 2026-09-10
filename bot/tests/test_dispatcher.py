@@ -3491,6 +3491,151 @@ def test_the_pickers_own_controls_survive_the_class_rule(controller) -> None:  #
     drive(controller, body)
 
 
+# --- slice 220 (R5): a message that lands while the flow waits ends it -------------------
+#
+# The interleaving rule. A create or rename waiting on typed input is answered by whatever the
+# operator sends next, so a message APPEARING in the chat meanwhile moves its prompt off the
+# bottom and the next line is no longer an answer to it. From that moment the flow is over for
+# everything it might do next — the typed line and its own controls alike, the mutating ones
+# (``Clear`` is a rename, ``rok:`` creates an environment) load-bearing so. Only a FRESH send
+# counts: an in-place edit of a card already on screen leaves the prompt where it was.
+
+
+def test_a_message_landing_mid_rename_refuses_the_typed_name(controller) -> None:  # 220 V13/V14
+    # The stake: the capture posts immediately, with no confirmation between the line and the call.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.notification_frame("e-1", "the agent needs you")
+        await d.message("My Env")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        # told, not swallowed — and given a route on rather than a dead prompt
+        assert "the rename was cancelled" in d.rec.last_text()
+        assert cb(render.CB_MENU, "ls") in d.rec.last_callback_data()
+        assert "rename_env" not in d.app.chat_data[CHAT_ID]
+        await d.message("still not a name")  # the conversation ended, it did not merely refuse once
+        assert "KubeCoder" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_a_message_landing_mid_rename_refuses_the_clear_tap(controller) -> None:  # 220 V13/V14
+    # Clear is a rename too — it POSTs an empty name, which resets the title to the env id — so a
+    # rule that killed only the typed line would let the mutation through the flow's own button.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.notification_frame("e-1", "the agent needs you")
+        await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        assert "the rename was cancelled" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_a_message_landing_mid_create_refuses_the_typed_search(controller) -> None:  # 220 V13
+    controller.recents = [repo_item("a/b")]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.notification_frame("e-1", "the agent needs you")
+        await d.message("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+        assert "the create was cancelled" in d.rec.last_text()
+        assert "candidates" not in d.app.chat_data[CHAT_ID]
+
+    drive(controller, body)
+
+
+def test_a_message_landing_mid_create_refuses_the_confirm(controller) -> None:  # 220 V13/V14
+    # The create's mutating tap, one press from POST /environments when the frame lands.
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)  # the confirm is up
+        await d.notification_frame("e-1", "the agent needs you")
+        await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)
+        assert not any(c[0] == "create_environment" for c in controller.calls)
+        assert "the create was cancelled" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_an_in_place_card_edit_does_not_end_the_rename(controller) -> None:  # 220 V13
+    # Every env state transition edits its tracked card. Counting those would cancel a rename on
+    # routine background churn rather than on the interruption the rule is about.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.starting))
+        d.state.track_message("e-1", CHAT_ID, 77)
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.state_frame(make_env("e-1", status=EnvStatus.running))
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 77  # edited; nothing appeared
+        assert not d.rec.of("sendMessage")
+        await d.message("My Env")
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
+
+    drive(controller, body)
+
+
+def test_a_message_that_landed_before_the_rename_does_not_end_it(controller) -> None:  # 220 V13
+    # The window opens when the flow starts waiting: what was already in the chat is what the
+    # operator opened the prompt on top of.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.notification_frame("e-1", "the agent needs you")
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.message("My Env")
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
+
+    drive(controller, body)
+
+
+def test_a_message_landing_mid_search_leaves_the_new_picker_live(controller) -> None:  # 220 V13
+    # The window is measured from the flow's LAST render, not from its start: a frame delivered
+    # while the search is in flight is behind the picker that goes out after it, so the flow lives.
+    controller.recents = [repo_item("a/b")]
+    controller.matches = [scored("pvginkel/DesignAssistant", 2)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        fired = _interleave_frame(
+            d,
+            lambda: d.notification_frame("e-1", "the agent needs you"),
+            when=lambda endpoint, payload: "Searching" in payload.get("text", ""),
+        )
+        await d.message("desinassist")
+        assert fired  # the frame really did land mid-search
+        await d.message("design")  # still a search, not a refusal
+        assert len([c for c in controller.calls if c[0] == "search_repos"]) == 2
+
+    drive(controller, body)
+
+
+def test_the_rename_prompts_back_still_leaves_after_a_message_lands(controller) -> None:  # 220 V12
+    # « Back is the one of the flow's controls the interleaving rule does not guard: it neither
+    # mutates nor keeps the flow alive, so it renders the env detail exactly as R5's navigation
+    # rule leaves every other button — a refusal here would be the one tap answered with a notice.
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.notification_frame("e-1", "the agent needs you")
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        assert "<b>My Env</b>" in _edits_on(d, 80)[-1]["text"]
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        await d.message("late name")  # and the rename is over
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+
+    drive(controller, body)
+
+
 # --- D173: placeholder-then-fresh-send + consumed superseded messages ---------------------
 #
 # NOTE on the premise these tests can and cannot settle. They pin the PAYLOADS: a sendMessage
@@ -3871,8 +4016,9 @@ def test_arrival_at_running_with_cleanup_pending_broadcasts_notification(control
         # the notification is untracked (a fresh broadcast) — only the detail card stays tracked
         assert d.state.messages_for("e-1") == [(CHAT_ID, 77)]
         # and nothing is stashed per chat: the Clean up carries the env id inline, so there is
-        # nothing for a tap to resolve (the retired per-copy tree is what needed a stash)
-        assert d.app.chat_data[CHAT_ID] == {}
+        # nothing for a tap to resolve (the retired per-copy tree is what needed a stash). The
+        # broadcast's own interruption flag (R5) is all a fresh send leaves behind.
+        assert set(d.app.chat_data[CHAT_ID]) == {stash.WORKFLOW_INTERRUPTED}
 
     drive(controller, body)
 

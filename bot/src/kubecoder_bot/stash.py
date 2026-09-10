@@ -20,6 +20,10 @@ stashes by a per-render generation token instead. The picker reuses :func:`stash
 key; the clients screen keeps a single-generation dict and hand-rolls its lookup, so it shares this
 module's addressing rule but none of its code.
 The whole addressing rule is ``docs/runtime/callback-data.md``.
+
+:data:`WORKFLOW_INTERRUPTED` is not a stash at all; it keeps company here because this module is
+where the two sides of a ``chat_data`` key — the one that writes it and the one that reads it —
+share one name.
 """
 
 from __future__ import annotations
@@ -27,6 +31,13 @@ from __future__ import annotations
 SESSION_STASH = "session_stash"  # chat_data: {slot: (env_id, list[SessionView])} — Sessions
 HEADLESS_STASH = "headless_stash"  # chat_data: {slot: ...} — the Headless screen's own rows
 CWD_CANDIDATES = "cwd_candidates"  # chat_data: {slot: (env_id, list[str])} — picker candidates
+
+# chat_data: True once a message the merged create/rename conversation did not itself send has
+# APPEARED in the chat — a frame path's FRESH send, never an in-place edit of a card already on
+# screen (R5's interleaving rule). The event renderer raises it; the conversation reads it where
+# it next acts and clears it whenever it renders and goes back to waiting, so a raised flag means
+# exactly "something landed since the flow last spoke".
+WORKFLOW_INTERRUPTED = "workflow_interrupted"
 
 # Bound on each token-keyed stash. A single operator interacts with a handful of envs across a
 # handful of messages, so this is never reached in practice; it only backstops unbounded growth.
