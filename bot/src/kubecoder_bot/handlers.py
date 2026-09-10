@@ -97,9 +97,13 @@ _HUB_LABELS_RE = f"^({ACTION_ENVS}|{ACTION_HOME})$"
 # The one message shape the merged create/rename conversation reads a line off: a FRESH message
 # (Telegram delivers an in-place edit as ``edited_message``, so ``update.message`` — which those
 # handlers read — is ``None`` on it) that was composed in this chat rather than forwarded in.
-# Every message route INSIDE the conversation carries this, because nothing else is the operator
-# entering the flow's answer and pressing send (R5); whatever fails it reaches the class net in
-# ``fallbacks`` and ends the flow.
+# Every route that reads such a line carries this — both states' captures and the hub-label
+# fallback — because nothing else is the operator entering the flow's answer and pressing send
+# (R5); whatever fails it reaches the class net in ``fallbacks`` and ends the flow. The routes that
+# read no typed answer are deliberately left wide: the two create entry_points (an edited or
+# forwarded ``/create`` or ``Create`` re-enters the create, the same outcome its tap has) and the
+# command fallback (it reads ``effective_message``, so an edited command ends the flow and still
+# runs what it names).
 _OPERATOR_TYPED = filters.UpdateType.MESSAGE & ~filters.FORWARDED
 
 # bot_data keys for the shared services.
