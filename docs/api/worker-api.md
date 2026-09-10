@@ -849,16 +849,27 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   contents. Its sole occupant is the **runtime-state registry** `runtime-state.json`, carrying the
   multi-session `RuntimeState` shape (`{ "sessions": [ <SessionEntry>, … ] }`, each entry `name` /
   `sessionId` / `cwd` / `lastActivityAt` / `status ∈ {running, was-running}` / optional
-  `wasWorking` / optional `nudgeQueued`). `wasWorking` is the worker-internal **restore-nudge
+  `wasWorking` / optional `nudgeQueued` / optional `title` / optional `transcriptMtime` /
+  optional `transcriptSize`). `wasWorking` is the worker-internal **restore-nudge
   evidence**: `true` when the session was still working at the moment the pod went down. **Absent
   means it was not working** — a row written before the field existed and a row whose evidence could
   not be established read alike, so the miss is always the harmless one. `nudgeQueued` is the
   session's own **queued nudge**: `true` when the session asked, ahead of a restart it expected to
   cause, to be nudged at the next boot. **Absent means no nudge is queued**, so a row written before
   the field existed degrades to no nudge on the same terms. The boot restore consumes and clears
-  both; neither ever surfaces north of the registry (no `SessionView`, no status snapshot). The
-  exact file path and its atomic IO are the worker's own; this contract owns only the shape it
-  serializes.
+  both; neither ever surfaces north of the registry (no `SessionView`, no status snapshot).
+  `title` is the row's **derived display label** — the durable copy of what `SessionView.title`
+  carries on the live list. **Absent means no title has been established**, and the reader falls
+  back to the entry's `name`, matching the worker's own never-empty rule; a registry file written
+  before the field existed therefore reads as name-titled rows until the worker rewrites them.
+  `transcriptMtime` / `transcriptSize` are the transcript file's modification time and byte size as
+  of the derivation this row's `title` came out of — the pair the worker's in-memory title memo is
+  keyed on, stored so a title can be told stale against a `stat` alone rather than by re-parsing a
+  transcript that has no size bound. They date the **derivation**, not the title, so they carry
+  meaning beside an absent `title` as well: a derivation that resolved no label is still a
+  derivation. **Absent means the row cannot be qualified** and is re-derived; like the two evidence
+  fields, neither ever surfaces north of the registry. The exact file path and its atomic IO are
+  the worker's own; this contract owns only the shape it serializes.
 - **Secret env vars named by the manifest**: the manifest's `secrets:` maps
   `ENV_VAR_NAME → catalog-name` (e.g. `OPENAI_API_KEY → openai-api-key`); the controller injects each
   as that env var via `secretKeyRef` against the ESO catalog Secret

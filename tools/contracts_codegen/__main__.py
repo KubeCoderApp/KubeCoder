@@ -355,6 +355,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     # `was_working` (slice 133) and `nudge_queued` (slice 200) MUST be True here: a False
     # would be a Go zero leaf the `_assert_no_zero_values` guard rejects. The absent shape is
     # the minimal fixture; the False case lives in the pytest tests (test_contracts.py).
+    # The slice-217 display fields carry non-zero values for the same reason.
     "SessionEntry": SessionEntry(
         name="claude",
         session_id="sess-abc123",
@@ -363,6 +364,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         status=SessionRegistryStatus.was_running,
         was_working=True,
         nudge_queued=True,
+        title="Investigating the failing round-trip test",
+        transcript_mtime=_DT,  # type: ignore[arg-type]
+        transcript_size=48123,
     ),
     "RuntimeState": RuntimeState(
         sessions=[
@@ -374,6 +378,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                 status=SessionRegistryStatus.was_running,
                 was_working=True,
                 nudge_queued=True,
+                title="Investigating the failing round-trip test",
+                transcript_mtime=_DT,  # type: ignore[arg-type]
+                transcript_size=48123,
             ),
         ],
     ),
@@ -583,7 +590,8 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         title="Capability unavailable",
         status=409,
     ),
-    # Required-only (the optional `was_working` and `nudge_queued` absent ⇒ omitted).
+    # Required-only (every optional — the two evidence flags and the three display fields —
+    # absent ⇒ omitted).
     "SessionEntry": SessionEntry(
         name="claude",
         session_id="sess-abc123",

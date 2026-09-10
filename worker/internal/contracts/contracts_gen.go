@@ -415,6 +415,34 @@ type SessionCwdsResponse struct {
 // field
 // existed degrades to no nudge. The boot restore consumes and clears both; it is
 // worker-internal and never projected northbound either.
+//
+// “title“ is the row's derived display label (slice 217) — the durable copy of
+// what the live
+// “SessionView.title“ carries, and unlike the two evidence fields it *is* read
+// north of the
+// registry: it is what a stopped env's rows are titled by. Optional on the same
+// terms —
+// absent means no title has been established, and the reader falls back to
+// “name“, the
+// worker's own never-empty rule — so a row written before the field existed reads
+// as
+// name-titled until the worker rewrites it.
+//
+// “transcriptMtime“ / “transcriptSize“ are the transcript file's modification
+// time and byte
+// size as of the derivation this row's “title“ came out of — the same pair the
+// worker's
+// in-memory title memo is keyed on, so a stored title can be told stale against a
+// stat alone
+// rather than by re-parsing a transcript that has no size bound. They date the
+// derivation, not
+// the title, so they are meaningful beside an absent “title“ too: a derivation
+// that resolved
+// no label is still a derivation, and re-running it at the same stat resolves no
+// label again.
+// Absent means the row cannot be qualified and is re-derived. Worker-internal like
+// the evidence
+// fields: never projected northbound.
 type SessionEntry struct {
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd string `json:"cwd"`
@@ -433,6 +461,15 @@ type SessionEntry struct {
 
 	// Status corresponds to the JSON schema field "status".
 	Status SessionRegistryStatus `json:"status"`
+
+	// Title corresponds to the JSON schema field "title".
+	Title *string `json:"title,omitempty"`
+
+	// TranscriptMtime corresponds to the JSON schema field "transcriptMtime".
+	TranscriptMtime *time.Time `json:"transcriptMtime,omitempty"`
+
+	// TranscriptSize corresponds to the JSON schema field "transcriptSize".
+	TranscriptSize *int `json:"transcriptSize,omitempty"`
 
 	// WasWorking corresponds to the JSON schema field "wasWorking".
 	WasWorking *bool `json:"wasWorking,omitempty"`

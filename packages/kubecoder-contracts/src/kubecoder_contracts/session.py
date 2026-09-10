@@ -4,9 +4,10 @@ See docs/api/worker-api.md and docs/api/controller-api.md.
 
 KubeCoder tracks **many** Claude sessions per env, all restored on the next boot.
 The persisted ``runtime-state.json`` registry (``RuntimeState`` / ``SessionEntry``)
-carries the restore-disambiguating ``status`` ({running, was-running}) plus the optional
-``wasWorking`` restore-nudge evidence (slice 133); the live wire
-view (``SessionView``) reports the derived liveness ``state`` ({running, stopped}) — the
+carries the restore-disambiguating ``status`` ({running, was-running}), the optional
+``wasWorking`` restore-nudge evidence (slice 133) and the optional display fields a stopped
+env's rows are read from (slice 217: ``title`` plus the transcript stat that dates it); the
+live wire view (``SessionView``) reports the derived liveness ``state`` ({running, stopped}) — the
 two are deliberately disjoint closed sets (D2): ``was-running`` must never surface on a
 live list. The shared ``SessionView`` is reused by both the surface-③ list and the
 localhost list/connect-info; its required ``title`` is the
@@ -103,6 +104,22 @@ class SessionEntry(CamelModel):
     ``wasWorking``: absent means no nudge is queued, so a row written before the field
     existed degrades to no nudge. The boot restore consumes and clears both; it is
     worker-internal and never projected northbound either.
+
+    ``title`` is the row's derived display label (slice 217) — the durable copy of what the live
+    ``SessionView.title`` carries, and unlike the two evidence fields it *is* read north of the
+    registry: it is what a stopped env's rows are titled by. Optional on the same terms —
+    absent means no title has been established, and the reader falls back to ``name``, the
+    worker's own never-empty rule — so a row written before the field existed reads as
+    name-titled until the worker rewrites it.
+
+    ``transcriptMtime`` / ``transcriptSize`` are the transcript file's modification time and byte
+    size as of the derivation this row's ``title`` came out of — the same pair the worker's
+    in-memory title memo is keyed on, so a stored title can be told stale against a stat alone
+    rather than by re-parsing a transcript that has no size bound. They date the derivation, not
+    the title, so they are meaningful beside an absent ``title`` too: a derivation that resolved
+    no label is still a derivation, and re-running it at the same stat resolves no label again.
+    Absent means the row cannot be qualified and is re-derived. Worker-internal like the evidence
+    fields: never projected northbound.
     """
 
     name: str  # stable key: claude, claude-2, …
@@ -112,6 +129,9 @@ class SessionEntry(CamelModel):
     status: SessionRegistryStatus
     was_working: bool | None = None  # restore-nudge evidence; absent ⇒ was not working
     nudge_queued: bool | None = None  # self-queued nudge; absent ⇒ no nudge queued
+    title: str | None = None  # derived display label; absent ⇒ the reader falls back to `name`
+    transcript_mtime: datetime | None = None  # the transcript stat `title` was derived at …
+    transcript_size: int | None = None  # … both absent ⇒ the title cannot be told fresh
 
 
 class RuntimeState(CamelModel):

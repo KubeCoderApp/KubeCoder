@@ -470,7 +470,7 @@
     },
     "SessionEntry": {
       "additionalProperties": false,
-      "description": "One persisted registry row (the worker owns the file path + IO).\n\n``wasWorking`` is the restore-nudge evidence (slice 133): true when the session was\nstill working at the moment the pod went down. It names the evidence, not the\nconsequence \u2014 the restore applies a second condition before it actually nudges. It is\noptional because absence is a real value rather than a compatibility concession \u2014 a row\nwritten before the field existed and a row whose evidence could not be established both\nread as \"was not working\", which is what makes every failure mode degrade to *no* nudge\ninstead of a false one. Worker-internal like ``status`` itself: never projected onto\n``SessionView`` or any other northbound shape.\n\n``nudgeQueued`` is the session's own request for a nudge at the next boot (slice 200),\nset ahead of a restart it expects to cause. It is optional on the same terms as\n``wasWorking``: absent means no nudge is queued, so a row written before the field\nexisted degrades to no nudge. The boot restore consumes and clears both; it is\nworker-internal and never projected northbound either.",
+      "description": "One persisted registry row (the worker owns the file path + IO).\n\n``wasWorking`` is the restore-nudge evidence (slice 133): true when the session was\nstill working at the moment the pod went down. It names the evidence, not the\nconsequence \u2014 the restore applies a second condition before it actually nudges. It is\noptional because absence is a real value rather than a compatibility concession \u2014 a row\nwritten before the field existed and a row whose evidence could not be established both\nread as \"was not working\", which is what makes every failure mode degrade to *no* nudge\ninstead of a false one. Worker-internal like ``status`` itself: never projected onto\n``SessionView`` or any other northbound shape.\n\n``nudgeQueued`` is the session's own request for a nudge at the next boot (slice 200),\nset ahead of a restart it expects to cause. It is optional on the same terms as\n``wasWorking``: absent means no nudge is queued, so a row written before the field\nexisted degrades to no nudge. The boot restore consumes and clears both; it is\nworker-internal and never projected northbound either.\n\n``title`` is the row's derived display label (slice 217) \u2014 the durable copy of what the live\n``SessionView.title`` carries, and unlike the two evidence fields it *is* read north of the\nregistry: it is what a stopped env's rows are titled by. Optional on the same terms \u2014\nabsent means no title has been established, and the reader falls back to ``name``, the\nworker's own never-empty rule \u2014 so a row written before the field existed reads as\nname-titled until the worker rewrites it.\n\n``transcriptMtime`` / ``transcriptSize`` are the transcript file's modification time and byte\nsize as of the derivation this row's ``title`` came out of \u2014 the same pair the worker's\nin-memory title memo is keyed on, so a stored title can be told stale against a stat alone\nrather than by re-parsing a transcript that has no size bound. They date the derivation, not\nthe title, so they are meaningful beside an absent ``title`` too: a derivation that resolved\nno label is still a derivation, and re-running it at the same stat resolves no label again.\nAbsent means the row cannot be qualified and is re-derived. Worker-internal like the evidence\nfields: never projected northbound.",
       "properties": {
         "cwd": {
           "title": "Cwd",
@@ -495,6 +495,19 @@
         },
         "status": {
           "$ref": "#/$defs/SessionRegistryStatus"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "transcriptMtime": {
+          "format": "date-time",
+          "title": "Transcriptmtime",
+          "type": "string"
+        },
+        "transcriptSize": {
+          "title": "Transcriptsize",
+          "type": "integer"
         },
         "wasWorking": {
           "title": "Wasworking",

@@ -2474,6 +2474,9 @@ def _sample_runtime_state() -> RuntimeState:
                 last_activity_at=datetime(2026, 6, 19, 12, 40, 0, tzinfo=UTC),
                 status=SessionRegistryStatus.was_running,
                 was_working=True,
+                title="Investigating the failing round-trip test",
+                transcript_mtime=datetime(2026, 6, 19, 12, 39, 58, tzinfo=UTC),
+                transcript_size=48123,
             ),
         ]
     )
@@ -2492,6 +2495,10 @@ def test_runtime_state_round_trips_camel_case() -> None:
     assert "wasWorking" in first
     assert first["wasWorking"] is None
     assert wire["sessions"][1]["wasWorking"] is True
+    # slice 217: the display fields serialize on the same D083 terms.
+    assert first["title"] is None
+    assert wire["sessions"][1]["title"] == "Investigating the failing round-trip test"
+    assert wire["sessions"][1]["transcriptSize"] == 48123
     assert RuntimeState.model_validate(wire) == state
 
 
@@ -2568,6 +2575,44 @@ def test_session_entry_nudge_queued_round_trips(value: bool) -> None:
     entry = SessionEntry.model_validate({**_pre_133_registry_row(), "nudgeQueued": value})
     assert entry.nudge_queued is value
     assert SessionEntry.model_validate(entry.model_dump(by_alias=True, mode="json")) == entry
+
+
+def test_session_entry_without_display_fields_reads_as_untitled() -> None:
+    # slice 217: a registry row written before the display fields parses, and reads as no title
+    # and no transcript stat — the storage-layout tolerance rule. Such a row shows its session
+    # name until the worker rewrites it.
+    state = RuntimeState.model_validate({"sessions": [_pre_133_registry_row()]})
+    row = state.sessions[0]
+    assert row.title is None
+    assert row.transcript_mtime is None
+    assert row.transcript_size is None
+
+
+def test_session_entry_display_fields_round_trip() -> None:
+    # slice 217: the title and the transcript stat that dates it survive the persist/parse hop
+    # together — the stat is what lets a reader tell the stored title stale without re-parsing
+    # the transcript, so it must come back exactly as written.
+    entry = SessionEntry.model_validate(
+        {
+            **_pre_133_registry_row(),
+            "title": "Investigating the failing round-trip test",
+            "transcriptMtime": "2026-06-19T12:34:56Z",
+            "transcriptSize": 48123,
+        }
+    )
+    assert entry.title == "Investigating the failing round-trip test"
+    assert entry.transcript_mtime == datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC)
+    assert entry.transcript_size == 48123
+    assert SessionEntry.model_validate(entry.model_dump(by_alias=True, mode="json")) == entry
+
+
+def test_session_entry_title_survives_without_the_transcript_stat() -> None:
+    # slice 217: the three fields are independently optional — a title whose stat is absent
+    # parses and stays readable; what it loses is only the ability to be told fresh.
+    entry = SessionEntry.model_validate({**_pre_133_registry_row(), "title": "Fixing the drain"})
+    assert entry.title == "Fixing the drain"
+    assert entry.transcript_mtime is None
+    assert entry.transcript_size is None
 
 
 def _sample_session_view() -> SessionView:
