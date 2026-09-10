@@ -41,7 +41,8 @@ export const EXAMPLE_MANIFEST = `# .kubecoder/project.yaml — this repo's curat
 #
 # Each key under \`projects:\` is one build unit. \`root\` is the repo itself; any other key
 # is a folder name, which is also that component's working directory (override it with
-# \`cwd:\`). A verb takes one command or a list of them, run in file order, fail-fast.
+# \`cwd:\`). A verb takes one command or a list of them, run in file order. \`setup\` and
+# \`build\` stop at the first failing command; \`test\` and \`lint\` run every one.
 # Unknown keys are rejected, so keep to the keys shown here.
 #
 # projects:

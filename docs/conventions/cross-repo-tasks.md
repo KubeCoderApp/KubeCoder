@@ -20,10 +20,12 @@ plugin's `run-loop.md`). What a chart or image change costs once it *is* deploye
   `terraform` (`terraform fmt -check`) and `architecture` (its published architecture artifact). So
   the driver runs a real gate on a chart or Ansible phase and the reviewer is told a real test state.
   Both gates run their tools out of a per-repo poetry environment in the `iac` sidecar that only
-  that repo's own `setup:` creates, so a rebuilt environment needs `kc project setup` from that
-  repo's root once before its gate is green. Without it the phase reports red — a missing `pytest`
-  or `yamllint` — for a reason unrelated to its diff, and nothing in a sibling repo is ever edited
-  to make that go away.
+  that repo's own `setup:` creates. A configured checkout's project setup runs at pod start
+  ([../../worker/docs/setup/advisory.md](../../worker/docs/setup/advisory.md)), but that step is
+  advisory: where it failed, or where the sibling is not one of the env's configured checkouts, the
+  phase reports red — a missing `pytest` or `yamllint` — for a reason unrelated to its diff. The fix
+  is `kc project setup` from that repo's root; nothing in a sibling repo is ever edited to make it go
+  away.
   **DockerImages and AnsibleSpecs carry no manifest**, so there is no deterministic gate for them:
   the reviewer is told the test state is unverified, and the *phase's verification recipe below is
   the gate* — the executor runs it, the reviewer re-runs it.

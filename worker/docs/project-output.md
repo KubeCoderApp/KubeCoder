@@ -2,8 +2,10 @@
 
 Output is deliberately spare — the primary consumer is an agent, so token count matters (WK-04). One
 status line per statement of the run ([project.md](project.md)), ending `[  OK  ]` or `[FAILED]`;
-**on success the command's output is discarded**, on failure the `[FAILED]` line is printed, that
-command's captured output is dumped, and the run stops. Nothing else is emitted on the success path.
+**on success the command's output is discarded**, on failure the `[FAILED]` line is printed and that
+command's captured output is dumped in full — so a `test` or `lint` run, which carries on past a
+failure ([project.md](project.md)), dumps every failing command's output in turn. Nothing else is
+emitted on the success path.
 The shared subprocess runner *does* log every command it runs, but under a CLI arm that handler is
 dead, so the line never appears (D155,
 [binary-modes.md](binary-modes.md#slog-is-the-daemons-channel-d155)).

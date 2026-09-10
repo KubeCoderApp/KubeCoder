@@ -547,8 +547,9 @@ def _samba_line(env: Environment) -> str | None:
 
 # The failed-step body's section ceiling: a hard cap on the cumulative rendered length of the
 # per-step command + tail lines (well under Telegram's ~4096 hard limit; the meta/status/port
-# lines around it are tiny). The failed-step count equals the operator's `setup:` hook count,
-# which the contract does NOT cap, and continue-through-failure lets every step fail — so we
+# lines around it are tiny). The failed-step count is uncapped by the contract — one step per
+# operator `setup:` hook plus one per checkout the worker sets up at pod start — and
+# continue-through-failure lets every step fail — so we
 # render full detail for as many of the FIRST failed steps as fit under this ceiling (the first
 # failures are usually the root cause under continue-through), then summarize the remainder with
 # a single `… and N more failed` line. One step's worst case (_COMMAND_BUDGET + _TAIL_BUDGET +

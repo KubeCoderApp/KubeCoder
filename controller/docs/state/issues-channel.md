@@ -117,8 +117,10 @@ that render that blob, and the VS Code extension renders `issues` and nothing el
 The entry is keyed on the **failed steps**, not on `overall`, so it can never claim a failure it
 cannot name; the two agree by the worker's own reduction (`overall` is `failed` exactly when some
 step is). The `detail` names those steps by their `command` — the operator's own
-`.kubecoder/config.yaml` text, `packages:` becoming the apt steps and `setup:` the rest — and adds
-the fix site, because on a consumer that shows nothing else the entry is the whole route to the fact.
+`.kubecoder/config.yaml` text for the apt and `setup:` steps, the literal `kc project setup` for a
+checkout the worker set up at pod start (its
+[advisory setup phase](../../../worker/docs/setup/advisory.md)) — and adds the fix site, because on a
+consumer that shows nothing else the entry is the whole route to the fact.
 The output stays where it already is: the bot card's setup section and the pod log. That the prose
 varies with the failed set is what keeps it safe under the whole-`Environment` change gate (D166,
 [../surfaces/change-reconciler.md](../surfaces/change-reconciler.md)) — it moves only when a step's outcome does, so it

@@ -36,7 +36,7 @@ the per-session `kc session status <name>`: the top-level one takes `NoArgs`, th
 | `kc env stop` | stop this pod's own env, and with it this pod; fires immediately, asks nothing |
 | `kc env rename <new name>` | rename this env's display name via the controller, then wait for it to reach the in-pod prompt |
 | `kc env describe [--output=json]` | full rundown of this env ([env-describe.md](env-describe.md)) |
-| `kc project setup\|build\|test\|lint [--project N]… [-v]` | run the selected components' statements, fail-fast ([project.md](project.md)) |
+| `kc project setup\|build\|test\|lint [--project N]… [-v]` | run the selected components' statements; `setup`/`build` stop at the first failing one, `test`/`lint` run them all ([project.md](project.md)) |
 | `kc project list [--output=json]` | the component-keyed introspection primitive |
 | `kc project info` | the human capability report |
 | `kc catalog [--output=json]` | the deploy-time catalog names for authoring `config.yaml`; a **token-less** read of the controller's open endpoint |

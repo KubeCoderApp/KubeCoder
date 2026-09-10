@@ -1,8 +1,9 @@
 # The advisory setup phase
 
-`setup.RunAdvisorySetup` runs the env's package installs and the manifest's `setup:` commands on its
-own goroutine. It **returns no error and is not a `setupstate.Step`** — which is exactly why it cannot
-gate readiness: nothing it produces reaches the gating machine. It writes only to
+`setup.RunAdvisorySetup` runs the env's package installs, the project setup in every configured
+checkout, and the manifest's `setup:` commands on its own goroutine. It **returns no error and is not
+a `setupstate.Step`** — which is exactly why it cannot gate readiness: nothing it produces reaches the
+gating machine. It writes only to
 `setupstatus.Holder`, which `/status` reads and `/readyz` does not.
 
 The split is deliberate. Package installs and project bootstrap commands are slow and frequently
@@ -14,13 +15,35 @@ env unreachable behind a failed apt mirror.
 1. **`apt-update`** — `sudo apt-get update`, always, with no cwd.
 2. **`apt-install`** — with no `packages` in the input the step is recorded skipped and **no
    subprocess runs**; otherwise `sudo apt-get install -y <pkgs…>` under the NOPASSWD sudo grant.
-3. **`setup-1…N`** — one step per `setup:` entry, run through a shell in `Config.LaunchCwd()` with
-   `HOME` overridden to the env's home. That override decides where a `setup:` command's tool caches
-   and configs land; without it they would follow the ambient home instead of the env's.
+3. **`project-setup-<repoDir>`** — one step per `repoDirs` checkout that carries a
+   `.kubecoder/project.yaml`, in configured order: that checkout's whole `setup` verb — every
+   component, file order — run through `projectcli.RunManifest` **in-process**, the step's `command`
+   being the literal `kc project setup` it is the equivalent of and its output the run's whole terse
+   transcript. A checkout with no manifest contributes **no step**; a malformed manifest is recorded
+   failed carrying the parse error, with no statement run.
+4. **`setup-1…N`** — one step per `setup:` entry, run through a shell in `Config.LaunchCwd()`.
+
+The walked statements and the `setup:` commands run with one environment: the worker's own with `HOME`
+overridden to the env's home. That override decides where their tool caches and configs land; without
+it they would follow the ambient home instead of the env's.
 
 If the launch cwd does not exist — the controller's clone never landed — **each** `setup-N` step is
 recorded failed, naming the missing directory, and no subprocess spawns. The context is checked
 between steps, not inside one, so shutdown stops the phase at the next boundary.
+
+## Every configured checkout is set up here (D263)
+
+No environment needs a `kc project setup` line in its `config.yaml` — not for its launch checkout, and
+not a `cd /work/<sibling> && kc project setup` line for a sibling that carries its own manifest. The
+walk runs **before** the `setup:` lines, so one of those may depend on a sibling checkout's
+environment already existing, and each checkout is its **own** step: one whose setup fails neither
+stops the walk nor gates readiness, and shows on `/status` as that step alone.
+
+This is deliberately **not** the remote `/projects` fan-out's shape
+([../api/surface-3.md](../api/surface-3.md#the-remote-project-command-surface)), which for `setup`
+stops at the first failing repo and answers with one outcome — that surface serves a user-initiated
+run, where the first error is the answer, while the walk is advisory background work that records
+every checkout.
 
 ## Status semantics
 
@@ -58,6 +81,7 @@ injected `io.Writer`, distinct from the slog stream on stderr, and each block is
 ```
 
 The 4 KiB tail is what the bot and controller can show; the pod log is where the whole transcript
-lives, and the framing is what keeps it attributable when streams interleave. The two paths that
-spawn no subprocess — a skipped `apt-install` and a missing-cwd failure — have nothing to relay. The
-bot deep-links its "Setup failed" block to this log.
+lives, and the framing is what keeps it attributable when streams interleave. Three paths are not
+relayed: a skipped `apt-install` and a missing-cwd failure spawn no subprocess and have nothing to
+relay, and a walked checkout whose manifest is malformed carries its parse error to the status tail
+alone. The bot deep-links its "Setup failed" block to this log.

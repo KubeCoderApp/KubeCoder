@@ -44,7 +44,9 @@ through, minus the parts that are already done:
   so a configuration edit you made while it was stopped takes effect now;
 - it clones any repository your configuration declares that is not on disk yet — and, as always,
   never pulls and never deletes one that is;
-- it runs the setup hooks and installs the packages again;
+- it installs the packages, runs each checkout's
+  [`project.yaml`](../reference/project-yaml.md#setup-build-test-lint) setup and runs the setup hooks
+  again;
 - it restores the interactive sessions from the registry;
 - it keeps the environment's existing credentials, so anything holding the environment's tokens
   keeps working.
@@ -206,12 +208,13 @@ Seven warnings ask something specific of you:
   which is what runs setup again. The warning names the containers that restarted, and it stays
   until the environment gets a new pod.
 - **the environment's setup failed** — one of the commands the environment runs at pod start failed:
-  the apt installs behind [`packages:`](../reference/config-yaml.md#packages), or a
+  the apt installs behind [`packages:`](../reference/config-yaml.md#packages), a checkout's own
+  [`project.yaml`](../reference/project-yaml.md#setup-build-test-lint) setup, or a
   [`setup:`](../reference/config-yaml.md#setup) entry. The environment comes up and runs anyway, so
   the warning is how you find out that whatever those commands install or configure is missing. It
   names the commands that failed; the tail of their output is on the environment's card in Telegram,
-  and all of it is in the pod's log. **Fix `.kubecoder/config.yaml`, then restart** — a restart is
-  what runs setup again.
+  and all of it is in the pod's log. **Fix the file the failing command lives in — `config.yaml` or
+  that checkout's `project.yaml` — then restart**, which is what runs setup again.
 
 **One error asks something of you on an environment that is running.** *The environment is in
 recovery mode* means KubeCoder would not build from your `.kubecoder/config.yaml` at all, so it

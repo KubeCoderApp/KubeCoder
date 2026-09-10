@@ -171,8 +171,11 @@ repo — which is a different act from a north caller invoking a verb over surfa
 - **`POST /projects/{verb}` → `200` `ProjectCommandResult`.** `{verb}` ∈ `setup|build|test|lint`
   (an unknown verb is a **404** before any repo is touched). The optional `ProjectCommandRequest`
   body carries a `project` component selector (absent = **all** components in all repos), decoded
-  **forgivingly** like the other ③ write routes. The run fans out over the env's repos, fail-fast
-  across them, and captures the terse init.d-style transcript + exit code. The captured `output` is
+  **forgivingly** like the other ③ write routes. The run fans out over the env's repos in
+  `repoDirs` order, stopping where the verb itself stops — `setup` and `build` at the first repo whose
+  run exits non-zero, `test` and `lint` not at all (every repo runs, and a non-zero exit is carried if
+  any of them failed; [../project.md](../project.md)) — and captures the terse init.d-style transcript
+  + exit code. The captured `output` is
   always the **no-TTY, uncoloured** layout — the fixed four-space gap before `[  OK  ]`/`[FAILED]`,
   never the terminal-width-aligned or colour-marked one `kc project` prints on a real terminal (see
   [../project-output.md](../project-output.md)). That is a property of **construction**:

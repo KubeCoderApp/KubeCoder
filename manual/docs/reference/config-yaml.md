@@ -16,12 +16,13 @@ Two files, two concerns. Getting this wrong is the most common first mistake:
 | | `.kubecoder/config.yaml` | [`.kubecoder/project.yaml`](project-yaml.md) |
 | --- | --- | --- |
 | Owns | the environment's **shape** | the project's **automation** |
-| Read by | the **controller**, when it builds the pod | **`kc`** in the pod — and the [remote project surface](project-yaml.md#the-two-readers) |
+| Read by | the **controller**, when it builds the pod | **`kc`** in the pod, the [remote project surface](project-yaml.md#who-reads-it), and the pod itself at start |
 | Holds | repos, profile, services, tools, secrets, ports | `setup` / `build` / `test` / `lint` per component |
 | A change takes effect | when the pod is rebuilt (mostly) | on the next run |
 
-Build and test commands do **not** belong in `config.yaml`. The one bridge between the two is
-`setup:` — see [Using both files together](#using-both-files-together).
+Build and test commands do **not** belong in `config.yaml`, and you do not have to wire the two files
+together: pod start runs each checkout's `project.yaml` setup on its own — see
+[Using both files together](#using-both-files-together).
 
 ## You do not have to write one
 
@@ -141,9 +142,10 @@ secrets:
 packages:
   - libpq-dev
 
-# Shell commands run once at pod start, in `cwd`, after the repositories are checked out.
+# Shell commands run once at pod start, in `cwd`, after the repositories are checked out,
+# `packages:` are installed and each checkout's `project.yaml` setup has run.
 setup:
-  - kc project setup
+  - ./scripts/seed-dev-data.sh
 
 # Free text about the place the agent is running in — surfaced by `kc env describe`,
 # not written into the environment's CLAUDE.md.
@@ -673,7 +675,8 @@ profile image or a tool sidecar.
 ### `setup`
 
 Shell commands run once at pod start, in `cwd`, as the environment's user, after the repositories
-are checked out and `packages:` are installed. They run in order.
+are checked out, `packages:` are installed and each checkout's `project.yaml` setup has run. They run
+in order.
 
 - Default: none.
 - *Advisory*: a failing command does not fail the environment. The result shows up in the
@@ -682,15 +685,12 @@ are checked out and `packages:` are installed. They run in order.
   Claude sessions start regardless.
 - **Read when the pod is built** — an edited `setup:` runs on the next restart, not before it.
 
-The recommended value is a single line:
-
-```yaml
-setup:
-  - kc project setup
-```
-
-so that setup has exactly one definition — the one in
-[`.kubecoder/project.yaml`](project-yaml.md#setup-build-test-lint).
+**A `kc project setup` line is not something you need here.** Pod start runs
+[`.kubecoder/project.yaml`](project-yaml.md#setup-build-test-lint)'s `setup` itself — in the primary
+repository and in every extra [`repos:`](#repos) checkout that carries a `project.yaml`, each one its
+own step in the environment's setup status. Put a command here only for something a project's own
+setup does not cover. A `kc project setup` line still works; it just runs that checkout's setup a
+second time.
 
 ### `preamble`
 
@@ -992,13 +992,8 @@ in your `services:` names costs you nothing.
 
 `config.yaml` is read once when the pod is built, by the controller.
 [`project.yaml`](project-yaml.md) is read every time its automation runs — by `kc project` inside the
-pod, and by the remote project surface an agent drives from outside. The clean arrangement is:
-
-```yaml
-# .kubecoder/config.yaml
-setup:
-  - kc project setup
-```
+pod, by the remote project surface an agent drives from outside, and by the environment itself at pod
+start. So the project's setup *is* the environment's setup, defined once:
 
 ```yaml
 # .kubecoder/project.yaml
@@ -1007,5 +1002,6 @@ projects:
     setup: uv sync --all-packages
 ```
 
-so the environment's setup and the project's setup are the same thing, defined once, and an agent
-that runs `kc project setup` after pulling a change does exactly what pod start does.
+Pod start runs that in every checkout that carries a `project.yaml`, so an agent running
+`kc project setup` after pulling a change does exactly what pod start does. `config.yaml`'s
+[`setup:`](#setup) is left for whatever a project's own setup does not cover.

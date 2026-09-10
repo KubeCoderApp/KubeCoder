@@ -12,11 +12,13 @@ The two files own crisply different concerns, and are read by different processe
 - **`config.yaml`** (`Manifest`) owns the environment's **shape** — extra repos, apt packages,
   secrets, toolchain sidecars. It is **controller-parsed** at every (re)constitution.
 - **`project.yaml`** (`ProjectManifest`) owns **project automation** — how to set up, build, test and
-  lint the repo's build units. It is **never controller-parsed**. Its two readers are both the worker
+  lint the repo's build units. It is **never controller-parsed**. Every reader of it is the worker
   Go binary: the cwd-bound `kc project` CLI, which reads exactly one manifest at the process cwd with
-  no tree-walk and makes no controller or k8s contact; and the worker's env-wide fan-out, which reads
+  no tree-walk and makes no controller or k8s contact; the worker's env-wide fan-out, which reads
   every repo's manifest behind the controller's `GET/POST /environments/{envId}/projects[/{verb}]`
-  proxy (D152). The controller relays those results without parsing the file.
+  proxy (D152); and the worker's pod-start setup walk, which reads each configured checkout's manifest
+  in-process and runs its `setup` verb (D263). The controller relays those results without parsing
+  the file.
 
 One `project.yaml` per repo, not one per sub-project: these are holistic, cross-component entry points
 run in a defined order, which makes them inherently a repo-level concern, and one well-known path is

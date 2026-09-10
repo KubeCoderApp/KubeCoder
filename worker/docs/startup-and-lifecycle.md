@@ -59,8 +59,8 @@ Seven things run off the request path:
 - **The gating setup run** — drives `/readyz` to ready
   ([setup/state-machine.md](setup/state-machine.md)). It takes no context; it is bounded by its own
   step list.
-- **The advisory setup sequence** — apt plus the manifest's `setup:` commands, decoupled from
-  readiness ([setup/advisory.md](setup/advisory.md)).
+- **The advisory setup sequence** — apt, the project setup in every configured checkout, and the
+  manifest's `setup:` commands, decoupled from readiness ([setup/advisory.md](setup/advisory.md)).
 - **The session reaper** ([sessions/status-machine.md](sessions/status-machine.md)).
 - **The headless idle reaper** ([sessions/headless-engine.md](sessions/headless-engine.md)).
 - **The phantom-attach reaper** ([sessions/phantom-attach-reaper.md](sessions/phantom-attach-reaper.md)),

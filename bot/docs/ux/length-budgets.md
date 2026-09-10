@@ -77,9 +77,10 @@ line: at most 3 port links.
 
 ## Two sections have a ceiling instead of a count cap
 
-The failed-setup steps and the issues list are the **elastic** contributors: the number of setup hooks
-is uncapped by the contract and continue-through-failure lets every one of them fail, and
-`Environment.issues` is a list with no length bound. Per-entry clamping alone would still scale without
+The failed-setup steps and the issues list are the **elastic** contributors: the number of setup steps
+is uncapped by the contract — one per operator `setup:` hook plus one per checkout the worker sets up
+at pod start — and continue-through-failure lets every one of them fail, while `Environment.issues` is
+a list with no length bound. Per-entry clamping alone would still scale without
 limit, so both sections are **budget-driven**:
 
 - The first entry always renders — each entry's own fields are individually bounded, so one alone can

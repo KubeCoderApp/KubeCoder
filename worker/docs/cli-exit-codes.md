@@ -116,8 +116,9 @@ considered the request* — and the three that have a `5` arm exit **5** for it.
 
 Local commands:
 
-- **`kc project`** execution verbs — 0 all selected components succeeded, all-skips included / 1 the
-  first non-zero statement (fail-fast) or an absent/malformed `.kubecoder/project.yaml` / 2 a bad flag,
+- **`kc project`** execution verbs — 0 all selected components succeeded, all-skips included / 1 a
+  non-zero statement (`setup`/`build` stop at the first, `test`/`lint` run every one and still exit 1)
+  or an absent/malformed `.kubecoder/project.yaml` / 2 a bad flag,
   a stray arg, or an unknown `--project` component, all raised before any statement runs.
   `kc project info` is the exception that reports an **absent** manifest as exit 0.
 - **`kc session list`** — 0 the list rendered, an empty list included / 1 the call failed / 2 a stray

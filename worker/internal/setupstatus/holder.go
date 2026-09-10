@@ -1,5 +1,5 @@
 // Package setupstatus holds the advisory setup status (slice 005): a mutex-guarded snapshot
-// of the apt+setup-command background sequence, written by the single background setup
+// of the background setup sequence, written by the single background setup
 // goroutine and read by the HTTP server (GET /status).
 //
 // Unlike setupstate (the readiness gating machine), the advisory setup status never gates

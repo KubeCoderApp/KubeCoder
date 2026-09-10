@@ -24,8 +24,9 @@ Kubernetes contact.** This is the same daemon-free shape `cexec` uses for its lo
 tool-activation read ([cexec.md](cexec.md)): the reader, the runner, and the working directory are
 injectable seams on `Deps` (`internal/projectcli`), so the execution logic is unit-tested with fakes
 and the production wiring (`NewDeps`, `seams.go`) is the only code that touches the real filesystem.
-The payoff is that `kc project build` behaves identically whether run by a human, an agent, CI, or
-the env's advisory-setup runner.
+The payoff is that a verb behaves identically whether a human, an agent, CI or — for `setup` — the
+worker's own pod-start walk runs it, the walk driving this same runner in-process
+([setup/advisory.md](setup/advisory.md)).
 
 ## The manifest and where it lives
 
@@ -62,14 +63,24 @@ projects:
 ## The execution verbs
 
 `kc project setup|build|test|lint [--project NAME]... [-v]` runs, for the chosen verb, each selected
-component's statements **in file order, in sequence, fail-fast**: the first statement that exits
-non-zero stops the whole run and `kc project` exits non-zero — no later statement or component runs.
-All four verbs come from **one constructor**, so anything set there lands on four commands at once.
+component's statements **in file order, in sequence**. What a failing statement ends is the verb's own
+answer (D262): **`setup` and `build` stop there** — their statements are ordered, install then build,
+so everything after a failure would run against a broken tree — while **`test` and `lint` run every
+remaining statement**, of that component and of every later one, because their statements are
+independent checks whose results are all wanted. Either way a run with any failed statement exits
+non-zero. `ContinuesAfterFailure(verb)` is the single place that answer is made: the statement loop
+here and the remote fan-out's repo loop
+([api/surface-3.md](api/surface-3.md#the-remote-project-command-surface)) both read it, because a
+level that stops early under-counts the same way. All four verbs come from **one constructor**, so
+anything set there lands on four commands at once.
 
 Each statement runs through the shared subprocess seam in the component's resolved working directory,
 and two properties of that seam matter to a manifest author: statements run under **`sh -c`, not
-bash**, so a bashism in `project.yaml` will break; and they **inherit the full ambient environment**,
-because the runner passes none of its own.
+bash**, so a bashism in `project.yaml` will break; and they run with **the calling process's own
+environment** — `kc project` and the remote fan-out pass none of their own, so a statement sees what
+the shell (or the daemon) that invoked it had. The one caller that pins an environment is the
+worker's pod-start walk over the env's checkouts, which runs the statements with `HOME` set to the
+env's home ([setup/advisory.md](setup/advisory.md)).
 
 - **Component cwd.** A component's `cwd` is stored verbatim; the runner resolves the default — `root`
   is the repo root, every other key is a same-named subfolder, and an explicit `cwd` wins (absolute
@@ -102,12 +113,11 @@ justification for two files:
 - **`project.yaml`** (`ProjectManifest`) owns **project automation** — how to set up, build, test,
   and lint the repo's build units. It is **`kc`-parsed**, pure-local.
 
-Because of this, build/test/lint does **not** belong in `config.yaml`. The recommended convergence is
-to let `config.yaml`'s `setup:` become simply `["kc project setup"]`, so setup has one source of
-truth: `kc` is already on the dev-container PATH, and the manifest's `setup:` runs arbitrary shell
-(advisory, non-gating), so the worker shells `kc project setup` → reads `project.yaml` → runs every
-component's setup. **This is a documentation recommendation only — there is no code change to
-`config.yaml`/`Manifest`** (WK-07).
+Because of this, build/test/lint does **not** belong in `config.yaml`, and setup needs no bridge
+between the two files: at pod start the worker runs the project setup itself, in every configured
+checkout that carries a manifest, as its own advisory step ahead of the env's `setup:` lines (D263,
+[setup/advisory.md](setup/advisory.md)). `config.yaml`'s `setup:` carries only what `project.yaml`
+does not, and **no `config.yaml`/`Manifest` key exists for any of it** (WK-07).
 
 ## Exit codes
 
@@ -115,7 +125,8 @@ component's setup. **This is a documentation recommendation only — there is no
 usage errors reach the generic usage-2 path (see [binary-modes.md](binary-modes.md)):
 
 - **0** — every selected component's statements succeeded (including an all-skips run).
-- **1** — the first statement to exit non-zero (fail-fast); an **absent** `.kubecoder/project.yaml`
+- **1** — a statement exited non-zero (the first one for `setup`/`build`, any one for
+  `test`/`lint`); an **absent** `.kubecoder/project.yaml`
   (the project is not set up — the message points at `kc project info`); or a **malformed**
   `project.yaml` (invalid YAML, an unknown key, a wrong-shaped verb field). The absent and malformed
   messages are distinct.

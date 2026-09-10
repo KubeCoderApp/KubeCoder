@@ -6,7 +6,7 @@
 // not-ready (503) — so the pod never becomes Ready, which is the correct signal.
 //
 // Post-D045 the worker does NOT clone (the controller does); the gating steps are github-auth →
-// render-claude-md → launch-claude → (optional) start-tunnel. The apt+setup-command sequence is
+// render-claude-md → launch-claude → (optional) start-tunnel. The advisory setup sequence is
 // advisory (setupstatus, slice 005) and does not run through this gating machine.
 package setupstate
 

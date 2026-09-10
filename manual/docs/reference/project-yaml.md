@@ -15,13 +15,13 @@ not have to be rebuilt for a change here to count.
 | | [`.kubecoder/config.yaml`](config-yaml.md) | `.kubecoder/project.yaml` |
 | --- | --- | --- |
 | Owns | the environment's **shape** | the project's **automation** |
-| Read by | the **controller**, when it builds the pod | **`kc`** in the pod — and the remote project surface (below) |
+| Read by | the **controller**, when it builds the pod | **`kc`** in the pod, the remote project surface, and the pod itself at start (below) |
 | Holds | repos, profile, services, tools, secrets, ports | `setup` / `build` / `test` / `lint` per component |
 | A change takes effect | when the pod is rebuilt (mostly) | on the next run |
 
-## The two readers
+## Who reads it
 
-The file has **two** consumers, and they disagree about one thing — which repository they look in:
+Three consumers, and the first two disagree about one thing — which repository they look in:
 
 **1. `kc project`, in a shell inside the pod.** It reads `.kubecoder/project.yaml` **relative to the
 directory you are standing in**, and it does **not** search upwards:
@@ -57,7 +57,12 @@ Two consequences:
   listing — not just that repository's. A broken file in a repo you are not working in will still
   break the remote list.
 
-Either way: one file per repository, beside `config.yaml`, at `<repo>/.kubecoder/project.yaml`.
+**3. The environment itself, at pod start.** It runs the `setup` verb — and only that one — in the
+primary repository and in every extra [`repos:`](config-yaml.md#repos) checkout that has a
+`project.yaml`, each one its own step in the environment's setup status. See
+[Using both files together](#using-both-files-together).
+
+In every case: one file per repository, beside `config.yaml`, at `<repo>/.kubecoder/project.yaml`.
 Sub-projects inside a repository are *components* in that one file — never files of their own.
 
 ## An annotated example
@@ -78,7 +83,7 @@ projects:                    # the build units, keyed by component name
   backend:
     description: FastAPI service
     cwd: services/api        # override the default working directory (default would be ./backend)
-    setup:                   # several statements: a list, run in this order, fail-fast
+    setup:                   # several statements: a list, run in this order
       - poetry install --no-interaction
       - poetry run cli prepare
     build: poetry run cli build
@@ -121,8 +126,10 @@ setup:                                     # several, in order
 ```
 
 - Each statement is a **shell command line**, run in the component's working directory.
-- Statements run **in file order, one at a time, fail-fast**: the first non-zero exit stops the whole
-  run — no later statement, and no later component, runs.
+- Statements run **in file order, one at a time**. What a failing one does depends on the verb:
+  `setup` and `build` stop there — no later statement, and no later component, runs — while `test` and
+  `lint` carry on and run every statement you declared. Either way the run exits non-zero if anything
+  failed.
 - A verb a component does not declare is a **skip**, not a failure: `root` with no `build` is
   perfectly normal, and `kc project build` just notes it and moves on.
 
@@ -135,7 +142,8 @@ kc project lint --project frontend,backend    # several
 ```
 
 The output is deliberately terse — one status line per statement, `[  OK  ]` or `[FAILED]`, and on
-failure the failing command's output. On a colour-capable terminal the two markers are **coloured**,
+failure that command's output — so a `test` or `lint` run that carries on past a failure prints each
+failing command's output in turn. On a colour-capable terminal the two markers are **coloured**,
 green and red. Nothing else moves with the colour: the marker sits in the same column either way,
 and without it the line is exactly the text it always was. KubeCoder makes no colour decision of
 its own here — it follows the usual terminal conventions, so `NO_COLOR` turns colour off everywhere,
@@ -234,14 +242,9 @@ itself.
 
 ## Using both files together
 
-`config.yaml`'s `setup:` runs at pod start; `project.yaml`'s `setup` runs when you ask for it. Point
-the first at the second and setup has exactly one definition:
-
-```yaml
-# .kubecoder/config.yaml
-setup:
-  - kc project setup
-```
+Pod start runs `project.yaml`'s `setup` for you — in the primary repository and in every extra
+[`repos:`](config-yaml.md#repos) checkout that has a `project.yaml`, each one its own step in the
+environment's setup status. So setup has exactly one definition, and it lives here:
 
 ```yaml
 # .kubecoder/project.yaml
@@ -250,5 +253,10 @@ projects:
     setup: uv sync --all-packages
 ```
 
-Now a fresh pod and an agent re-running setup after a pull do the same thing, and there is one place
-to change it.
+A fresh pod and an agent running `kc project setup` after a pull do the same thing. `config.yaml`'s
+[`setup:`](config-yaml.md#setup) is for the rest — anything a project's own setup does not cover —
+and it needs no `kc project setup` line of its own.
+
+A failing project setup does not fail the environment: it comes up anyway, and the step is reported
+in the environment's setup status with a
+[warning](../behavior/lifecycle.md#errors-and-warnings) naming the command that failed.

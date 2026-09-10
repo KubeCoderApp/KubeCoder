@@ -78,8 +78,9 @@ There is nothing to choose and no half-measure: the pod is composed from scratch
 applies **whatever the file now says** — the profile, the services, the ports and their HTTPS front
 doors, the projected secrets, the tool containers, the environment variables, the home overlays, the
 capabilities, the image builder. What the pod does at start —
-[`packages:`](../reference/config-yaml.md#packages), [`setup:`](../reference/config-yaml.md#setup),
-the preamble — runs again, with its current values.
+[`packages:`](../reference/config-yaml.md#packages), each checkout's
+[`project.yaml`](../reference/project-yaml.md#setup-build-test-lint) setup,
+[`setup:`](../reference/config-yaml.md#setup), the preamble — runs again, with its current values.
 
 The one thing a restart does not apply is
 [`ref`](../reference/config-yaml.md#only-a-fresh-clone-follows-ref) on a checkout that already
@@ -146,7 +147,8 @@ pod deletion, the same rebuild:
   ahead of it.
 - Your **headless sessions do not survive.** They live in the worker's memory, and the restart takes
   them, along with their logs.
-- Everything the pod builds at start — the setup hooks, package installs — **runs again**.
+- Everything the pod builds at start — package installs, each checkout's project setup, the setup
+  hooks — **runs again**.
 - Anything you installed into the container by hand is **gone**.
 - The **tunnel**, where the environment has one, comes back on the same environment, and the VS Code
   extension reopens a panel per live session (see [the tunnel](tunnel.md)).

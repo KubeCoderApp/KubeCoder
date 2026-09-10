@@ -64,8 +64,8 @@ the root [`docs/`](../../docs/index.md).
   and skip-parity flag, their off-codegen delivery channel, the always-`bash` login shell, and the
   on-connect preflight (D117).
 - [project.md](project.md) — the pure-local `kc project` runner over `.kubecoder/project.yaml`: the
-  hand-written Go mirror, fail-fast execution, `--project` selection, the exit-code map, and the
-  config.yaml boundary.
+  hand-written Go mirror, the per-verb stopping rule (D262), `--project` selection, the exit-code map,
+  and the config.yaml boundary.
 - [project-output.md](project-output.md) — what a run prints: the terse init.d status line, its
   terminal-width-aligned and fixed-gap layouts, the colour seam resolved once at construction, and
   the discouraged `-v`.
@@ -109,9 +109,10 @@ the root [`docs/`](../../docs/index.md).
 
 - [setup/state-machine.md](setup/state-machine.md) — the ordered gating steps driving `/readyz`, the
   first-failure-stops rule, and what sits deliberately outside the machine.
-- [setup/advisory.md](setup/advisory.md) — the apt + `setup:` phase that returns no error and so
-  cannot gate readiness, its 4 KiB tails, the framed pod-log relay (D108), and the terminal publish
-  that marks the sequence over.
+- [setup/advisory.md](setup/advisory.md) — the apt + project-setup + `setup:` phase that returns no
+  error and so cannot gate readiness, its walk over every configured checkout carrying a manifest
+  (D263), its 4 KiB tails, the framed pod-log relay (D108), and the terminal publish that marks the
+  sequence over.
 - [setup/github-auth.md](setup/github-auth.md) — git identity, the token-gated credential store, and
   the read-before-write rule that keeps steady state lock-free (D109).
 - [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, why the three hook

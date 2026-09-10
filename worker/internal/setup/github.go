@@ -1,6 +1,6 @@
 // Package setup holds the per-env startup setup steps (worker.md R2, post-D045 — no clone
 // step): github-auth, render-claude-md, launch-claude, and (tunnel-only) retain-vscode-server +
-// start-tunnel. BuildSteps assembles the ordered gating list. The apt+setup-command sequence
+// start-tunnel. BuildSteps assembles the ordered gating list. The advisory setup sequence
 // runs separately as an advisory background phase (advisory.go) that never gates readiness.
 package setup
 

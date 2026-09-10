@@ -134,8 +134,8 @@ What stays faked is what sits *above* those binaries, or outside the pod:
 - **the launch flow's decision logic** — the resume → survival-poll → fresh-fallback dance goes
   through the launcher's own interface with a fake clock, so the settle-window poll is deterministic.
   That interface is ours, sitting above tmux; it is not a tmux seam.
-- **subprocess, for the advisory steps** — a recording runner captures the apt and `setup:` command
-  specs; assertions are made on the recorded argv plus the real files the step writes under
+- **subprocess, for the advisory steps** — a recording runner captures the apt, project-walk and
+  `setup:` command specs; assertions are made on the recorded argv plus the real files the step writes under
   `t.TempDir()`, including their modes.
 - **the tunnel** — the parse and state core is exercised by feeding raw CLI stdout lines to the
   unexported line handler and asserting the resulting state. The process is never spawned; the

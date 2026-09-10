@@ -42,9 +42,10 @@ worker read can find `busy` and no shim session ever reads as still working
 ([../sessions/restore-nudge.md](../sessions/restore-nudge.md)). The file is removed when the run
 ends, as the real binary's is.
 
-**A typed line** is, in order: the `stdin` log record, the `UserPromptSubmit` hooks, a user record and
-an assistant record appended to the transcript, the `Stop` hooks — both hook runs under one freshly
-minted prompt id. The model's answer and the `ai-title` record are always the capture's; only the
+**A typed line** is, in order: the `stdin` log record, the `UserPromptSubmit` hooks, the turn's
+records appended to the transcript — the user record, the assistant record, and the bookkeeping the
+capture carries around them ([templating.md](templating.md)) — and the `Stop` hooks, both hook runs
+under one freshly minted prompt id. The model's answer and the `ai-title` record are always the capture's; only the
 user record's content follows this run.
 
 **Interactive mode writes nothing to stdout.** The artefacts it leaves on disk and the introspection
