@@ -583,9 +583,11 @@ the component selector, decoded **forgivingly** like `POST /sessions` — absent
 // request body (optional) — absent ⇒ every component in every repo
 { "project": "worker" }
 ```
-Runs `kc project <verb> [--project <component>]` with cwd = each target repo root, **fail-fast across
-repos** (the first non-zero run stops the fan-out and carries its exit code), capturing the combined
-transcript. `200` → a **project-command result**:
+Runs `kc project <verb> [--project <component>]` with cwd = each target repo root, capturing the
+combined transcript. The fan-out follows the verb's own stopping rule: `setup` and `build` are
+**fail-fast across repos** (the first non-zero run stops the fan-out and carries its exit code),
+while `test` and `lint` run **every** repo and carry a non-zero exit if any of them failed. `200` →
+a **project-command result**:
 ```jsonc
 { "ok": false, "exitCode": 1, "output": "worker: go test ./...    [FAILED]\n<failed command output>\n" }
 ```

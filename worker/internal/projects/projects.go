@@ -96,8 +96,10 @@ func (s *Service) List() (contracts.ProjectListResponse, error) {
 // component, and returns the terse combined output + exit code. An unknown verb returns
 // ErrUnknownVerb; a `project` selector present in no repo returns ErrUnknownComponent; a malformed
 // manifest returns a wrapped error. A command that RUNS but fails (a non-zero statement) is a normal
-// result with ok=false and a non-zero exitCode, NOT an error. Repos are run in config order,
-// fail-fast: the first repo whose run exits non-zero stops the fan-out and its exit code is carried.
+// result with ok=false and a non-zero exitCode, NOT an error. Repos are run in config order; a repo
+// whose run exits non-zero stops the fan-out and carries its exit code, unless
+// projectcli.ContinuesAfterFailure(verb) — `lint` and `test` run every repo and carry a non-zero
+// exit if any of them failed.
 func (s *Service) Run(verb string, project *string) (contracts.ProjectCommandResult, error) {
 	if !projectcli.IsExecVerb(verb) {
 		return contracts.ProjectCommandResult{}, fmt.Errorf("%w: %q", ErrUnknownVerb, verb)
@@ -128,7 +130,9 @@ func (s *Service) Run(verb string, project *string) (contracts.ProjectCommandRes
 		}
 		if code := projectcli.RunManifest(d, m, verb, selected); code != 0 {
 			exitCode = code
-			break // fail-fast across repos, mirroring the single-repo runner
+			if !projectcli.ContinuesAfterFailure(verb) {
+				break // mirroring the single-repo runner's per-verb stop
+			}
 		}
 	}
 

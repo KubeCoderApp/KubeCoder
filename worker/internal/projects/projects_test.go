@@ -267,28 +267,69 @@ func TestRun_ComponentInOneRepo_SkipsOthers(t *testing.T) {
 	}
 }
 
-// Fail-fast across repos: the first repo whose run fails stops the fan-out; a later repo is not run.
+// Fail-fast across repos for setup and build: the first repo whose run fails stops the fan-out; a
+// later repo is not run.
 func TestRun_FailFastAcrossRepos(t *testing.T) {
-	sources := map[string]string{
-		"/work/RepoA": "projects:\n  root:\n    build: fail-a\n",
-		"/work/RepoB": "projects:\n  root:\n    build: echo b\n",
-	}
-	runner := &fakeRunner{
-		outputs: map[string]string{"fail-a": "a boom\n", "echo b": ""},
-		fails:   map[string]bool{"fail-a": true},
-	}
-	s := serviceWith([]string{"RepoA", "RepoB"}, sources, runner)
+	for _, verb := range []string{projectcli.VerbSetup, projectcli.VerbBuild} {
+		t.Run(verb, func(t *testing.T) {
+			sources := map[string]string{
+				"/work/RepoA": "projects:\n  root:\n    " + verb + ": fail-a\n",
+				"/work/RepoB": "projects:\n  root:\n    " + verb + ": echo b\n",
+			}
+			runner := &fakeRunner{
+				outputs: map[string]string{"fail-a": "a boom\n", "echo b": ""},
+				fails:   map[string]bool{"fail-a": true},
+			}
+			s := serviceWith([]string{"RepoA", "RepoB"}, sources, runner)
 
-	res, err := s.Run(projectcli.VerbBuild, nil)
-	if err != nil {
-		t.Fatalf("Run() err = %v, want nil", err)
+			res, err := s.Run(verb, nil)
+			if err != nil {
+				t.Fatalf("Run() err = %v, want nil", err)
+			}
+			if res.Ok || res.ExitCode == 0 {
+				t.Errorf("res = %+v, want ok=false", res)
+			}
+			for _, c := range runner.calls {
+				if c.Args[0] == "echo b" {
+					t.Errorf("RepoB ran despite RepoA failing — fan-out is not fail-fast: %+v", runner.calls)
+				}
+			}
+		})
 	}
-	if res.Ok || res.ExitCode == 0 {
-		t.Errorf("res = %+v, want ok=false", res)
-	}
-	for _, c := range runner.calls {
-		if c.Args[0] == "echo b" {
-			t.Errorf("RepoB ran despite RepoA failing — fan-out is not fail-fast: %+v", runner.calls)
-		}
+}
+
+// test and lint fan out over EVERY repo: a failing repo does not stop the fan-out, and the result
+// carries a non-zero exit because one of them failed.
+func TestRun_ContinuesAcrossReposForTestAndLint(t *testing.T) {
+	for _, verb := range []string{projectcli.VerbTest, projectcli.VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			sources := map[string]string{
+				"/work/RepoA": "projects:\n  root:\n    " + verb + ": fail-a\n",
+				"/work/RepoB": "projects:\n  root:\n    " + verb + ": echo b\n",
+			}
+			runner := &fakeRunner{
+				outputs: map[string]string{"fail-a": "a boom\n", "echo b": ""},
+				fails:   map[string]bool{"fail-a": true},
+			}
+			s := serviceWith([]string{"RepoA", "RepoB"}, sources, runner)
+
+			res, err := s.Run(verb, nil)
+			if err != nil {
+				t.Fatalf("Run() err = %v, want nil", err)
+			}
+			if res.Ok || res.ExitCode == 0 {
+				t.Errorf("res = %+v, want ok=false (RepoA failed)", res)
+			}
+			ran := []string{}
+			for _, c := range runner.calls {
+				ran = append(ran, c.Args[0])
+			}
+			if len(ran) != 2 || ran[0] != "fail-a" || ran[1] != "echo b" {
+				t.Errorf("ran %v, want [fail-a echo b] — a failing repo must not stop the fan-out", ran)
+			}
+			if !strings.Contains(res.Output, "a boom") {
+				t.Errorf("output must carry the failing repo's dump; got:\n%s", res.Output)
+			}
+		})
 	}
 }

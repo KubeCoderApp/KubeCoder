@@ -47,66 +47,118 @@ func depsFor(yaml string, runner wexec.Runner) (Deps, *bytes.Buffer, *bytes.Buff
 	}, &out, &errb
 }
 
-const twoCompYAML = `
+// twoCompFor renders the two-component fixture (alpha: a1, a2; beta: b1) under an arbitrary verb
+// key, so the per-verb stopping rule is asserted for each of the four verbs off one shape.
+func twoCompFor(verb string) string {
+	return fmt.Sprintf(`
 projects:
   alpha:
-    build:
+    %[1]s:
     - a1
     - a2
   beta:
-    build: b1
-`
+    %[1]s: b1
+`, verb)
+}
 
-// Success prints one terse [  OK  ] line per statement and DISCARDS the command output.
+// Success prints one terse [  OK  ] line per statement and DISCARDS the command output — for every
+// verb, including the two that carry on past a failure.
 func TestRunVerbSuccessDiscardsOutput(t *testing.T) {
-	r := &fakeRunner{out: map[string]string{"a1": "noise-1", "a2": "noise-2", "b1": "noise-3"}}
-	d, out, _ := depsFor(twoCompYAML, r)
+	for _, verb := range []string{VerbSetup, VerbBuild, VerbTest, VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			r := &fakeRunner{out: map[string]string{"a1": "noise-1", "a2": "noise-2", "b1": "noise-3"}}
+			d, out, _ := depsFor(twoCompFor(verb), r)
 
-	if code := RunVerb(d, VerbBuild, nil, false); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	for _, want := range []string{
-		"alpha: a1    [  OK  ]",
-		"alpha: a2    [  OK  ]",
-		"beta: b1    [  OK  ]",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("missing status line %q; got:\n%s", want, out.String())
-		}
-	}
-	for _, noise := range []string{"noise-1", "noise-2", "noise-3"} {
-		if strings.Contains(out.String(), noise) {
-			t.Errorf("success must discard command output, but found %q; got:\n%s", noise, out.String())
-		}
-	}
-	if !equal(r.ran(), []string{"a1", "a2", "b1"}) {
-		t.Errorf("ran %v, want [a1 a2 b1] in file order", r.ran())
+			if code := RunVerb(d, verb, nil, false); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			for _, want := range []string{
+				"alpha: a1    [  OK  ]",
+				"alpha: a2    [  OK  ]",
+				"beta: b1    [  OK  ]",
+			} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("missing status line %q; got:\n%s", want, out.String())
+				}
+			}
+			for _, noise := range []string{"noise-1", "noise-2", "noise-3"} {
+				if strings.Contains(out.String(), noise) {
+					t.Errorf("success must discard command output, but found %q; got:\n%s", noise, out.String())
+				}
+			}
+			if !equal(r.ran(), []string{"a1", "a2", "b1"}) {
+				t.Errorf("ran %v, want [a1 a2 b1] in file order", r.ran())
+			}
+		})
 	}
 }
 
-// A failing statement stops the sequence: later statements AND later components do not run, the
-// command exits non-zero, and the failing command's output is dumped after the [FAILED] line.
+// setup and build stop at the first failing statement: later statements AND later components do not
+// run, the command exits non-zero, and the failing command's output is dumped after the [FAILED]
+// line. Their statements are ordered (install, then build), so everything after a failure would run
+// against a broken tree.
 func TestRunVerbFailFast(t *testing.T) {
-	r := &fakeRunner{
-		fail: map[string]bool{"a2": true},
-		out:  map[string]string{"a2": "boom-trace"},
-	}
-	d, out, _ := depsFor(twoCompYAML, r)
+	for _, verb := range []string{VerbSetup, VerbBuild} {
+		t.Run(verb, func(t *testing.T) {
+			r := &fakeRunner{
+				fail: map[string]bool{"a2": true},
+				out:  map[string]string{"a2": "boom-trace"},
+			}
+			d, out, _ := depsFor(twoCompFor(verb), r)
 
-	if code := RunVerb(d, VerbBuild, nil, false); code != exitError {
-		t.Fatalf("exit = %d, want %d (fail-fast)", code, exitError)
+			if code := RunVerb(d, verb, nil, false); code != exitError {
+				t.Fatalf("exit = %d, want %d (fail-fast)", code, exitError)
+			}
+			if !equal(r.ran(), []string{"a1", "a2"}) {
+				t.Errorf("ran %v, want [a1 a2] (b1 must NOT run after a2 fails)", r.ran())
+			}
+			if !strings.Contains(out.String(), "alpha: a2    [FAILED]") {
+				t.Errorf("missing [FAILED] line; got:\n%s", out.String())
+			}
+			if !strings.Contains(out.String(), "boom-trace") {
+				t.Errorf("failure must dump the failing command's output; got:\n%s", out.String())
+			}
+			if strings.Contains(out.String(), "beta:") {
+				t.Errorf("beta must not appear after fail-fast; got:\n%s", out.String())
+			}
+		})
 	}
-	if !equal(r.ran(), []string{"a1", "a2"}) {
-		t.Errorf("ran %v, want [a1 a2] (b1 must NOT run after a2 fails)", r.ran())
-	}
-	if !strings.Contains(out.String(), "alpha: a2    [FAILED]") {
-		t.Errorf("missing [FAILED] line; got:\n%s", out.String())
-	}
-	if !strings.Contains(out.String(), "boom-trace") {
-		t.Errorf("failure must dump the failing command's output; got:\n%s", out.String())
-	}
-	if strings.Contains(out.String(), "beta:") {
-		t.Errorf("beta must not appear after fail-fast; got:\n%s", out.String())
+}
+
+// test and lint run EVERY statement: a failing one dumps its output and marks the run non-zero, and
+// the remaining statements of that component and of every later component still run. The success
+// path is unchanged by that — a passing statement after the failure still prints its marker alone.
+func TestRunVerbContinuesAfterFailingStatement(t *testing.T) {
+	for _, verb := range []string{VerbTest, VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			r := &fakeRunner{
+				fail: map[string]bool{"a1": true},
+				out:  map[string]string{"a1": "boom-trace", "a2": "noise-2", "b1": "noise-3"},
+			}
+			d, out, _ := depsFor(twoCompFor(verb), r)
+
+			if code := RunVerb(d, verb, nil, false); code != exitError {
+				t.Fatalf("exit = %d, want %d (a statement failed)", code, exitError)
+			}
+			if !equal(r.ran(), []string{"a1", "a2", "b1"}) {
+				t.Errorf("ran %v, want [a1 a2 b1] (a failing statement must not end the run)", r.ran())
+			}
+			for _, want := range []string{
+				"alpha: a1    [FAILED]",
+				"boom-trace",
+				"alpha: a2    [  OK  ]",
+				"beta: b1    [  OK  ]",
+			} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("missing %q; got:\n%s", want, out.String())
+				}
+			}
+			for _, noise := range []string{"noise-2", "noise-3"} {
+				if strings.Contains(out.String(), noise) {
+					t.Errorf("a passing statement after a failure must still discard its output, found %q; got:\n%s", noise, out.String())
+				}
+			}
+		})
 	}
 }
 
@@ -138,18 +190,22 @@ projects:
 	}
 }
 
-// -v/--verbose relays raw output for PASSING commands too (not just the failing one).
+// -v/--verbose relays raw output for PASSING commands too (not just the failing one), for every verb.
 func TestRunVerbVerboseRelaysPassingOutput(t *testing.T) {
-	r := &fakeRunner{out: map[string]string{"a1": "verbose-a1", "a2": "verbose-a2", "b1": "verbose-b1"}}
-	d, out, _ := depsFor(twoCompYAML, r)
+	for _, verb := range []string{VerbSetup, VerbBuild, VerbTest, VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			r := &fakeRunner{out: map[string]string{"a1": "verbose-a1", "a2": "verbose-a2", "b1": "verbose-b1"}}
+			d, out, _ := depsFor(twoCompFor(verb), r)
 
-	if code := RunVerb(d, VerbBuild, nil, true); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	for _, want := range []string{"verbose-a1", "verbose-a2", "verbose-b1"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("verbose must relay passing output %q; got:\n%s", want, out.String())
-		}
+			if code := RunVerb(d, verb, nil, true); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			for _, want := range []string{"verbose-a1", "verbose-a2", "verbose-b1"} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("verbose must relay passing output %q; got:\n%s", want, out.String())
+				}
+			}
+		})
 	}
 }
 

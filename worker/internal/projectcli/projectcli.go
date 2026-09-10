@@ -47,6 +47,20 @@ func IsExecVerb(verb string) bool {
 	return false
 }
 
+// ContinuesAfterFailure reports whether a failing statement lets the run carry on to the next one
+// instead of ending it. It is true for `lint` and `test`, whose statements are independent checks
+// whose results are ALL wanted, and false for `setup` and `build`, whose statements are ordered
+// (install, then build) so everything after a failure would run against a broken tree. It is the
+// single per-verb decision both levels read: the statement loop here (runComponents) and the remote
+// fan-out's repo loop (internal/projects), which under-counts the same way if it stops early.
+func ContinuesAfterFailure(verb string) bool {
+	switch verb {
+	case VerbTest, VerbLint:
+		return true
+	}
+	return false
+}
+
 // statusTag is one status marker: the literal text, plus the SGR sequence it is wrapped in on a
 // colour-capable writer. Colour never enters the layout — statusLine measures text alone.
 type statusTag struct {
@@ -97,8 +111,8 @@ const (
 // Exit codes owned by the runner (surfaced verbatim through the cli-layer `exit` seam):
 //   - exitUsage (2): an unknown component named in `--project` — a usage-style error raised before
 //     any statement runs.
-//   - exitError (1): an absent project.yaml (WK-13), a malformed project.yaml, or the first
-//     non-zero statement (fail-fast, WK-02).
+//   - exitError (1): an absent project.yaml (WK-13), a malformed project.yaml, or any non-zero
+//     statement (WK-02).
 const (
 	exitUsage = 2
 	exitError = 1
@@ -119,7 +133,7 @@ type Deps struct {
 	Source func() (data []byte, ok bool)
 	// Runner runs one statement per call (Shell:true, cwd = the component's resolved cwd) and
 	// returns the combined captured output plus a non-nil error on a non-zero exit — exactly what
-	// fail-fast + discard-on-success + dump-on-failure needs (the advisory setup runner's seam).
+	// discard-on-success + dump-on-failure needs (the advisory setup runner's seam).
 	Runner wexec.Runner
 	// Pwd is the repo root (the process working directory), the base ResolveCwd joins relative
 	// component cwds against.
@@ -162,7 +176,8 @@ func Load(d Deps) (m *Manifest, found bool, err error) {
 }
 
 // RunVerb is the execution entrypoint for setup/build/test/lint: it loads the manifest, resolves
-// the `--project` selection, and runs the selected components' statements in file order, fail-fast.
+// the `--project` selection, and runs the selected components' statements in file order, stopping
+// at the first failure or running on past it per ContinuesAfterFailure.
 // It returns the process exit code and never calls os.Exit. selected is the accumulated,
 // comma-split `--project` values (empty = all components); verbose relays every command's raw
 // output (WK-05).
@@ -192,7 +207,7 @@ func RunVerb(d Deps, verb string, selected []string, verbose bool) int {
 // transcript into d.Out/d.Err and returning the process exit code (never os.Exit). It is the fan-out
 // entry point the env-wide remote endpoints (slice 076) use: the caller has already Loaded each
 // repo's manifest — so it skips repos without a manifest and detects a `--project` component present
-// in NO repo before running — and RunManifest then reuses the SAME selection + fail-fast runner as
+// in NO repo before running — and RunManifest then reuses the SAME selection + statement runner as
 // RunVerb without re-reading the file. selected empty = all components (file order).
 func RunManifest(d Deps, m *Manifest, verb string, selected []string) int {
 	comps, err := m.selectComponents(selected)
@@ -205,8 +220,12 @@ func RunManifest(d Deps, m *Manifest, verb string, selected []string) int {
 
 // runComponents runs each component's statements for verb in order (WK-02): a component with no
 // statements for the verb is a one-line skip note, not a status line (WK-03); each statement prints
-// one terse status line (WK-04) and, on failure, dumps that command's output and stops (fail-fast).
+// one terse status line (WK-04) and, on failure, dumps that command's output. A failure ends the run
+// unless ContinuesAfterFailure(verb), in which case every remaining statement of this and every
+// later component still runs and the accumulated exit code is non-zero. The success path is
+// untouched by that choice: a passing statement prints its marker and nothing else.
 func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
+	code := 0
 	for _, c := range comps {
 		stmts := c.Statements(verb)
 		if len(stmts) == 0 {
@@ -219,7 +238,11 @@ func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 			if err != nil {
 				writeStatus(d, c.Name, stmt, statusFailed)
 				writeOutput(d.Out, out)
-				return exitError
+				if !ContinuesAfterFailure(verb) {
+					return exitError
+				}
+				code = exitError
+				continue
 			}
 			writeStatus(d, c.Name, stmt, statusOK)
 			if verbose {
@@ -227,7 +250,7 @@ func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 			}
 		}
 	}
-	return 0
+	return code
 }
 
 // selectComponents resolves the `--project` selection to a subset of components in FILE order (not

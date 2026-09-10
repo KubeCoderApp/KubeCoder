@@ -807,10 +807,11 @@ func newProjectCmd() *cobra.Command {
 		Use:   "project",
 		Short: "Run a repo's curated build/test/lint/setup automation (reads .kubecoder/project.yaml)",
 		Long: "project runs the curated automation declared in .kubecoder/project.yaml. The execution " +
-			"verbs (setup/build/test/lint) run each selected component's statements in file order, " +
-			"fail-fast, with terse init.d-style output; `list` and `info` introspect the manifest " +
-			"without running anything. It is pure-local: it reads the file and runs " +
-			"subprocesses, with no worker daemon, controller, or Kubernetes contact.",
+			"verbs (setup/build/test/lint) run each selected component's statements in file order " +
+			"with terse init.d-style output: setup and build stop at the first failing statement, " +
+			"test and lint run every statement and exit non-zero if any failed; `list` and `info` " +
+			"introspect the manifest without running anything. It is pure-local: it reads the file " +
+			"and runs subprocesses, with no worker daemon, controller, or Kubernetes contact.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
