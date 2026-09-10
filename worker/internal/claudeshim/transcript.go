@@ -110,8 +110,9 @@ func (s *shim) transcriptTurn(prompt, answer string, now time.Time) (before, aft
 // interactiveRecords renders one interactive turn from the captured interactive transcript, split
 // at its first user record: before it the bookkeeping the process writes when it starts (the mode,
 // permission-mode, latch, bridge-session and file-history records, which carry no prompt), from it
-// on the turn itself (the user record, the `ai-title` record the worker's title derivation resolves
-// from, the assistant record and the two `system` records that close a turn). The capture
+// on the rest of the capture — the turn itself: the user record, a `last-prompt` on either side of
+// the answer, the `ai-title` record the worker's title derivation resolves from, the assistant
+// record and the two `system` records after it. The capture
 // re-asserts the mode/permission-mode/latch/bridge-session state inside the turn as well, so only
 // the file-history snapshot is written once for the session. A session start writes both halves,
 // every later turn only the second.

@@ -8,8 +8,9 @@
 # builder.
 #
 # Build and test commands live in .kubecoder/project.yaml, and nothing here has to
-# reach for them: at pod start the worker runs `kc project setup` in every checkout
-# that carries a project.yaml, this repo's and the siblings' alike.
+# reach for them: at pod start the worker runs `kc project setup` in every configured
+# checkout that carries a project.yaml — this repo's and the `repos:` siblings'
+# alike, and only those.
 
 ref: main
 

@@ -212,7 +212,8 @@ runClaude task "$RAW/task.stdin" \
 assertShape task "$RAW/task.jsonl"
 
 # ---------------------------------------------------------------- 4. the mid-turn notification turn
-# The same backgrounded Bash call, but the model is told to keep working rather than wait for it: the
+# The same shape of backgrounded Bash call, tuned the other way: a sleep shorter than the turn, and
+# the model told to keep working rather than wait for it. The
 # task's task_notification lands BEFORE the turn's own result, so nothing is pending when that result
 # arrives and the CLI delivers the queued completion in a follow-up turn of its own. This is the
 # stream a pending-task rule reads as terminal one turn early.

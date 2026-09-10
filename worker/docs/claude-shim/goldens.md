@@ -19,7 +19,7 @@ inputs, and are not embedded.
 | `headless_success.jsonl` | a successful `--print` turn's whole stdout |
 | `headless_error.jsonl` | a turn naming a model the binary does not know: `init`, one assistant message, an `is_error` result, exit 1, no model called |
 | `headless_task.jsonl` | one backgrounded `Bash` call, so `task_started` / `task_notification` bracket a non-terminal result |
-| `headless_task_midturn.jsonl` | the same call with the model told to keep working: the `task_notification` lands *before* the turn's `result`, and the CLI delivers the completion in a follow-up turn of its own |
+| `headless_task_midturn.jsonl` | the same call with a shorter sleep and the model told to keep working: the `task_notification` lands *before* the turn's `result`, and the CLI delivers the completion in a follow-up turn of its own |
 | `headless_subagents.jsonl` | four `Agent` sub-agents dispatched in one turn and not waited for: four `local_agent` task ids, `task_progress` heartbeats, and every notification inside the turn |
 | `transcript_headless.jsonl` | the transcript that successful turn wrote |
 | `transcript_interactive.jsonl` | an interactive session's transcript after one turn |

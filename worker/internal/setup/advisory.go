@@ -56,7 +56,9 @@ const (
 // (os.Stdout at the production call site — the env pod's dev-container log), framed with a
 // self-attributable header/footer (slice 041, R7). This is purely additive to the 4 KiB status tail
 // (which stays unchanged) and never gates readiness or alters the sequence; the non-subprocess
-// paths (skipped apt-install, missing-cwd recordFailed) have no command output and are not relayed.
+// paths are not relayed — the skipped apt-install and the missing-cwd recordFailed have no output
+// at all, and a walked checkout's malformed-manifest recordFailed carries its parse error to the
+// status tail alone.
 func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder, relaySink io.Writer) {
 	slog.Info("running advisory setup", "packages", len(cfg.Env.Packages), "setupCommands", len(cfg.Env.Setup))
 
