@@ -186,6 +186,10 @@ Code and product conventions:
 - [operations/live-verification.md](operations/live-verification.md) — the access spine for proving a
   change on a running instance: every cluster command through the `iac` toolchain sidecar, the
   per-instance matrix, the controller-API path, and the wire-proof ≠ UX-proof caution.
+- [operations/cluster-identity-remint.md](operations/cluster-identity-remint.md) — restoring the
+  hand-made ServiceAccounts, bindings and non-expiring tokens the fleet's `kubectl` rests on after a
+  cluster rebuild or a deletion: both clusters, their differing shapes, the three kubeconfigs and the
+  two catalog leaves.
 - [operations/live-state-reads.md](operations/live-state-reads.md) — the two controller-side reads
   (the ZFS tree, the controller's own read paths) and what each actually proves.
 - [operations/live-event-channels.md](operations/live-event-channels.md) — driving the

@@ -48,7 +48,8 @@ environment's `config.yaml` sets to ask for them, are **this deployment's** decl
 `controllerConfig.kubeconfigs` list in `/work/HelmCharts/charts/kubecoder/values.yaml` — rather than
 a fixed shape of the product. Ungranted, the file is **absent**: `~/.kube` is rebuilt with the pod
 and holds exactly the granted set, so a missing file means a missing grant and not a broken
-projection. The default `~/.kube/config` is read-only on both clusters.
+projection. The default `~/.kube/config` is read-only on dev and read-only on prd everywhere but
+the `development` namespace, where that same identity also holds `edit`.
 
 - **Controller Service** `kubecoder-controller`, port `8080`. Its `targetPort` is `8090`, the
   ingress sidecar, which routes `/help/` and `/desktop/` to the manual container and everything
