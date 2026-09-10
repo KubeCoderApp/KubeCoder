@@ -27,15 +27,16 @@ upgrade-triggering version while leaving the tree clean.
 `url` is relative and is resolved against the **manifest's own URL**, so the served directory holds
 no copy of its public prefix and the whole thing relocates by changing one ingress `location`.
 
-## How it reaches `kubecoder.home`
+## How it is published
 
 The **manual sidecar serves them**, next to the site, on a path of its own:
 
 - `manual/Dockerfile` copies `vscode-desktop/build/` into that image's nginx root as `desktop/`;
 - the controller pod's ingress routes `/desktop/` to the **same** sidecar `/help/` goes to, prefix
   unstripped ([controller-ingress.md](../../docs/platform/controller-ingress.md));
-- so the published URLs are `https://kubecoder.home/desktop/latest.json` and
-  `https://kubecoder.home/desktop/kubecoder-desktop.vsix`.
+- so the published URLs are the serving instance's own origin plus `/desktop/latest.json` and
+  `/desktop/kubecoder-desktop.vsix`, each stage publishing the build its own `-manual` tag carries
+  ([stages.md](../../docs/operations/stages.md)).
 
 No new image and no chart change: both images are already built by this repo's CI and already
 retagged for prd. **CI must package before it builds the manual image** — that image fails at the

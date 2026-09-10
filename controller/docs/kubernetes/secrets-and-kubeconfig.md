@@ -109,4 +109,6 @@ files the pod carries rather than a second derivation that could disagree with t
 
 Because a grant lands as a mount, a running pod cannot take a changed one on: flipping a
 `capabilities` grant reaches an environment through a [restart](../lifecycle/restart.md), which
-applies the projection and the worker's list together.
+applies the projection and the worker's list together. A changed **value** is the same — a `subPath`
+mount is bind-mounted once at pod start and the kubelet never refreshes it, so a catalog key rewritten
+in place reaches an environment only when its pod is replaced.

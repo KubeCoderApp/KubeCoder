@@ -275,11 +275,12 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         }
 
         // The operator manual (slice 084, D158) — a sidecar of the controller pod, not an app.
-        // This stage is also the manual's ONLY structural gate: the builder runs
+        // This stage is also the ONLY gate the manual's pages get: the builder runs
         // `mkdocs build --strict`, so a broken internal link, a nav entry pointing at a missing
-        // page, or a page missing from the nav fails the build here. There is no separate lint or
-        // pytest gate for the manual (its toolchain is the `manual` dependency group, deliberately
-        // outside `uv sync --all-packages`).
+        // page, or a page missing from the nav fails the build here. Nothing in Validate renders a
+        // page (the MkDocs toolchain is the `manual` dependency group, deliberately outside
+        // `uv sync --all-packages`); what it does cover under manual/ is the image's start-time
+        // origin substitution, which has a pytest suite of its own.
         stage('Build kubecoder-manual') {
             container('kaniko') {
                 helmCharts.kaniko("manual/Dockerfile", ".", [

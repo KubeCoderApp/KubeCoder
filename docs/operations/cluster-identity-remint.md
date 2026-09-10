@@ -227,12 +227,16 @@ kubectl -n kubecoder-dev annotate externalsecret kubecoder-secret-catalog \
 
 ## 6. Restart the env pods
 
-Each catalog key an environment is granted is projected as its own Secret volume and mounted with a
-**`subPath`**, landing as a file at `~/.kube/<file>` (D085,
-`controller/src/kubecoder_controller/podcomposer.py`). A `subPath` mount is bind-mounted once at pod
-start and is **never** refreshed by the kubelet, so a rewritten catalog reaches a running
-environment only when its pod is replaced. Restart every running env pod; stopped environments pick
-the new files up on their next start.
+A rewritten catalog key reaches a running environment only when its pod is replaced — the keys are
+`subPath`-mounted into `~/.kube` once at pod start and the kubelet never refreshes them
+([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md), D085).
+
+Replace them through KubeCoder's own restart verb, `POST /environments/{envId}/restart` — the
+Telegram bot's restart control and the MCP adapter's `restart` tool both front it
+([restart.md](../../controller/docs/lifecycle/restart.md)). **`kubectl delete pod` is not a
+restart**: the controller creates an env's pod on start and nothing recreates a deleted one, so that
+reading leaves every environment *stopped* — right files, no running fleet. Environments that are
+already stopped need nothing here; they pick the new files up on their next start.
 
 ## Verifying the finished state
 

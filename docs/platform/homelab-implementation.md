@@ -49,7 +49,7 @@ The default git author `kubecoder@homelab.local` (`worker/internal/setup/github.
 literal too, but it already reads `GIT_USER_EMAIL` first (`github.go:92`), so it is the shape the
 rows above are missing rather than another entry on the list.
 
-The manual's published address has that shape too. It is a build input with no key of its own
-([operator-manual.md](../conventions/operator-manual.md)), defaulting to `https://kubecoder.home/help/`
-— and this repo's `Jenkinsfile` passes no `--build-arg`, so every site it bakes carries the homelab's
-address in its absolute URLs.
+The manual's published address is that shape too: the built site does carry the homelab origin in its
+absolute URLs, but as a **sentinel** rather than an address — the manual container rewrites it at
+container start from `controllerConfig.externalBaseUrl`, so each instance serves its own
+([operator-manual.md](../conventions/operator-manual.md)).

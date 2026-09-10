@@ -78,6 +78,6 @@ hand-back, never a reason to land twice. **Never push — any repo, any branch.*
 hand-back the driver runs the full `kc project test` sweep (a red sweep comes back to your
 session as a nudge), rebases the branch onto `origin/main`, fast-forwards `main` and pushes.
 The dev roll that push triggers is deliberately not tracked: the sweep's `mkdocs --strict`
-gate already proved the manual builds, and the manual image (`kubecoder-manual`) reaches
-`https://kubecoder.home/help/` when the roll lands on its own. That roll is dev's: this phase pushes
-the KubeCoder repo, and prd's image moves only through `Deploy-PRD`.
+gate already proved the manual builds, and the manual image (`kubecoder-manual`) reaches dev's
+`/help/` when the roll lands on its own. That roll is dev's: this phase pushes the KubeCoder repo,
+and prd's image moves only through `Deploy-PRD`.

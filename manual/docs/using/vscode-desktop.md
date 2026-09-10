@@ -26,9 +26,8 @@ the file:
 That is the only manual install you do. From then on the extension keeps itself current — see
 [keeping it up to date](#keeping-it-up-to-date) below.
 
-Nothing else has to be set up on your machine. The certificate your browser already trusts for
-`kubecoder.home` is the one VS Code uses, so there is no certificate to import and no setting to
-turn off. The extension does not have to drive the KubeCoder you downloaded it from — see
+Nothing else has to be set up on your machine: no certificate to import and no setting to turn off.
+The extension does not have to drive the KubeCoder you downloaded it from — see
 [which KubeCoder it talks to](#which-kubecoder-it-talks-to) for the two settings that decide.
 
 ## Enrolling this machine

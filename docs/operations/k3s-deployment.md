@@ -71,8 +71,9 @@ is [image-requirements.md](../platform/image-requirements.md).
 Building the seven needs egress beyond your own registry: their bases are upstream references on
 `docker.io`, plus `ghcr.io` for the pinned `uv`, and the builds fetch dependencies from Debian's
 repositories, PyPI and the Go module proxy — the controller's from smallstep's package repository as
-well ([pipeline-dependencies.md](pipeline-dependencies.md)). The manual image bakes the site's
-canonical URL, so build it with `--build-arg MANUAL_URL=https://<your-host>/help/`.
+well ([pipeline-dependencies.md](pipeline-dependencies.md)). The manual image needs no build argument
+for your host: it bakes a sentinel origin and stamps your `controllerConfig.externalBaseUrl` over it
+at container start ([operator-manual.md](../conventions/operator-manual.md)).
 
 > **Gap 9** — the dev container's advisory path shells `sudo /usr/bin/apt-get`, so the image
 > requirement is apt specifically rather than a configurable run-command.

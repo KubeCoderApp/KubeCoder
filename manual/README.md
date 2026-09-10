@@ -1,7 +1,7 @@
 # The operator manual
 
 KubeCoder's user-facing manual: an MkDocs (Material) site, served by the controller pod's `manual`
-sidecar under `/help/` — <https://kubecoder.home/help/> on this deployment.
+sidecar under `/help/` on each instance's own origin.
 
 Pages live under `docs/`; the site is configured in `mkdocs.yml`. The header logo and the favicon
 are both `docs/assets/kubecoder.png`, a **symlink** to the repository's own `assets/kubecoder.png`
@@ -28,11 +28,13 @@ The output lands in `manual/site/` (gitignored), including the two machine-reada
 llmstxt plugin writes to the site root: `llms.txt` (the index) and `llms-full.txt` (every page's
 markdown inlined).
 
-The absolute URLs a build mints — each page's `<link rel="canonical">`, `sitemap.xml`, and the
-page entries in those two files — come from `site_url`, which `mkdocs.yml` reads from the
-`KUBECODER_MANUAL_URL` environment variable and `manual/Dockerfile` feeds from its `MANUAL_URL`
-build arg. Both fall back to <https://kubecoder.home/help/>, so a build that sets neither produces
-the addresses this deployment serves.
+The absolute URLs a build mints — each page's `<link rel="canonical">`, `sitemap.xml` and its
+`.gz` twin, and the page entries in those two files — come from `site_url`, which `mkdocs.yml` reads
+from the `KUBECODER_MANUAL_URL` environment variable and `manual/Dockerfile` feeds from its
+`MANUAL_URL` build arg. Both fall back to `https://kubecoder.home/help/`, and nothing overrides
+them: that origin is a **sentinel** the image rewrites to the serving instance's own before nginx
+starts, so a local build carries it and no served copy does
+([../docs/conventions/operator-manual.md](../docs/conventions/operator-manual.md)).
 
 ## Preview it
 

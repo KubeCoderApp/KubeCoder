@@ -43,9 +43,11 @@ and `uv run --no-sync pytest`.
   ([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md), D223).
 - **`manual/`** — not a Python package at all. Its MkDocs toolchain is the `manual` **dependency
   group** in the root `pyproject.toml`; a workspace member would drag mkdocs into
-  `uv sync --all-packages` and into pytest's `testpaths` for no benefit. It is outside the default
-  groups, so no app venv and no CI validate run installs it — the manual image installs it alone with
-  `uv sync --frozen --only-group manual`. It is still resolved in the **one shared `uv.lock`**,
+  `uv sync --all-packages` for no benefit. It is outside the default groups, so no app venv and no CI
+  validate run installs it — the manual image installs it alone with
+  `uv sync --frozen --only-group manual`. `testpaths` does name one path under it, `manual/tests`:
+  the suite that executes the image's entrypoint script needs pytest and nothing else
+  ([operator-manual.md](operator-manual.md)). It is still resolved in the **one shared `uv.lock`**,
   though, and uv pins a single version per package across the whole tree — groups included — so a
   docs-only dependency's ceiling can move a version every app image gets. Separation, not isolation:
   a group that will not co-resolve with the apps is a lock conflict, not a private environment.

@@ -98,8 +98,9 @@ Code and product conventions:
   what we don't control: real tmux, real git, real services, with scripted setup/teardown, the
   availability rule that follows, and the `claude` shim as the external-binary case of it.
 - [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
-  (`manual/`, MkDocs at `/help/`, D158): why it restates freely, the `--strict` build gate, and the
-  rule binding a user-visible change to its manual page.
+  (`manual/`, MkDocs at `/help/`, D158): why it restates freely, the `--strict` build gate, the
+  sentinel origin the image stamps per instance at container start (D261) and what that forbids a
+  page from naming, and the rule binding a user-visible change to its manual page.
 - [conventions/toolchain-scope.md](conventions/toolchain-scope.md) — what a toolchain image contains
   and which caches it declares belong to DockerImages and HelmCharts (D217): the two surfaces the
   rule binds, why a command example counts as an assertion, and where it stops.
@@ -159,7 +160,7 @@ Code and product conventions:
   sidecar and local-home contracts, and the two ImageVolume rules — how one must be laid out, and
   that no image may depend on writing into `.local`.
 - [platform/homelab-implementation.md](platform/homelab-implementation.md) — what the operator's
-  estate plugs into each pluggable slot and where each is configured, plus the six places the
+  estate plugs into each pluggable slot and where each is configured, plus the five places the
   product still hard-codes it. One implementation, not a requirement.
 
 ## Operations (`operations/`)

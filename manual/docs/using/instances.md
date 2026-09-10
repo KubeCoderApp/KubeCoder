@@ -17,8 +17,11 @@ the node with production.
 
 Look at the address. The two instances answer on two different addresses, and neither ever hands you a
 link into the other: a port link, a logs link, this manual itself — everything you reach from one stays
-on that one. The two bots are separate Telegram bots, so you have two chats' worth of controls; both
-are allowed to message you, but each drives only its own instance.
+on that one. The desktop VS Code extension is the one thing that does not follow from where you got it:
+whichever instance you download it from, it starts out driving production
+([which KubeCoder it talks to](vscode-desktop.md#which-kubecoder-it-talks-to)). The two bots are
+separate Telegram bots, so you have two chats' worth of controls; both are allowed to message you, but
+each drives only its own instance.
 
 For everyday work you want **production**. Reach for **dev** only when you are trying out a change to
 KubeCoder before it goes live for real — creating a throwaway environment there to see the new behaviour

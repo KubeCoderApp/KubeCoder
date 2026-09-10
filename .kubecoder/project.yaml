@@ -4,7 +4,8 @@
 #
 # Why the four Python subprojects are NOT separate components: they are members of
 # one uv workspace under one pytest config, whose `testpaths` already covers every
-# member plus the tools/ contracts-codegen suite. Splitting them into components
+# member, the tools/ contracts-codegen suite and the manual image's entrypoint
+# suite. Splitting them into components
 # would make a full `kc project test` run the same suite five times over — so
 # `root` owns the whole Python gate, exactly as tools/run_tests.py does today. To
 # run one app's tests alone, use the command its own CLAUDE.md documents
@@ -141,8 +142,9 @@ projects:
   manual:
     description: >-
       The operator manual (MkDocs Material, served at /help/). `mkdocs build
-      --strict` is its only structural gate — a broken internal link or a page
-      missing from the nav fails here.
+      --strict` is the only gate its pages get — a broken internal link or a page
+      missing from the nav fails here. The image's start-time origin substitution
+      is tested in `root` instead: its suite is Python, under manual/tests.
     # A `test`, not a `build`: the strict build produces nothing anyone consumes
     # locally (the manual image builds its own site), and putting it here is what
     # makes a broken link fail the merge gate — matching tools/run_tests.py.

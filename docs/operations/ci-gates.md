@@ -174,13 +174,14 @@ reach it.
 
 ## Two checks that ride inside image builds
 
-- **`mkdocs build --strict`** runs in the `kubecoder-manual` image build and is the operator
-  manual's *only* structural gate: a broken internal link, a nav entry pointing at a missing page,
-  or a page missing from the nav fails there. There is no separate lint or pytest gate for the
-  manual — its toolchain is the `manual` dependency group, deliberately outside
-  `uv sync --all-packages` ([operator-manual.md](../conventions/operator-manual.md)). That image's
-  `COPY` of `vscode-desktop/build/` is a second, cruder check on the same build: it fails outright
-  where the desktop packaging stage did not run.
+- **`mkdocs build --strict`** runs in the `kubecoder-manual` image build and is the *only* gate the
+  manual's pages get: a broken internal link, a nav entry pointing at a missing page, or a page
+  missing from the nav fails there. No Validate-stage check renders a page — the MkDocs toolchain is
+  the `manual` dependency group, deliberately outside `uv sync --all-packages`
+  ([operator-manual.md](../conventions/operator-manual.md)). What Validate does cover under
+  `manual/` is the image's start-time origin substitution, whose suite is a `testpaths` entry like
+  any other. That image's `COPY` of `vscode-desktop/build/` is a second, cruder check on the same
+  build: it fails outright where the desktop packaging stage did not run.
 - **`nginx -t`** runs in the `kubecoder-ingress` image build, and in the `kubecoder-manual` one.
   It is a *syntax* check only and cannot see the load-bearing 3900s `proxy_read_timeout` that keeps
   long `kc project` commands and held `wait=ready|settled` calls from 504ing, nor whether a route
