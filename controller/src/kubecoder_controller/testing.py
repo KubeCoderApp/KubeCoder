@@ -27,7 +27,10 @@ from fastapi import FastAPI
 
 from kubecoder_contracts import (
     RepoItem,
+    RuntimeState,
+    SessionEntry,
     SessionMode,
+    SessionRegistryStatus,
     SessionState,
     SessionView,
     SetupStatus,
@@ -394,6 +397,42 @@ def session_view(
         cwd=cwd,
         last_activity_at=last_activity_at or datetime(2026, 8, 31, 12, 0, tzinfo=UTC),
     )
+
+
+def session_entry(
+    name: str,
+    *,
+    title: str | None = None,
+    status: SessionRegistryStatus = SessionRegistryStatus.running,
+    cwd: str = "DA",
+    session_id: str | None = None,
+    last_activity_at: datetime | None = None,
+) -> SessionEntry:
+    """One row of the worker's own ``runtime-state.json`` registry — what a stopped env's session
+    list is read from (slice 217). ``title`` is left ABSENT by default, the shape of a row written
+    before the field existed and of one whose derivation resolved no label; the reader falls back
+    to the name."""
+    return SessionEntry(
+        name=name,
+        session_id=session_id or f"sid-{name}",
+        cwd=cwd,
+        last_activity_at=last_activity_at or datetime(2026, 8, 31, 12, 0, tzinfo=UTC),
+        status=status,
+        title=title,
+    )
+
+
+def write_session_registry(store: MetadataStore, env_id: str, rows: list[SessionEntry]) -> Path:
+    """Write the worker's registry file for ``env_id`` the way the worker would, and return its
+    path. The state dir is the worker's, so a test that wants it must create it — a bring-up does
+    that in production (``StorageManager``), and its absence is the fresh-env case."""
+    path = store.session_registry_path(env_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        RuntimeState(sessions=rows).model_dump_json(by_alias=True, exclude_none=True),
+        encoding="utf-8",
+    )
+    return path
 
 
 def _api_exception(
@@ -918,7 +957,6 @@ def make_context(
     from kubecoder_controller.ready_watermark import ReadyWatermarkObserver
     from kubecoder_controller.rename_service import RenameService
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
-    from kubecoder_controller.session_linger import SessionLingerLoop, SessionLingerService
     from kubecoder_controller.sessions import SessionService, open_response_stream
     from kubecoder_controller.ssh_identity import (
         SshHostIdentityLoop,
@@ -1045,10 +1083,6 @@ def make_context(
     )
     ssh_identity_loop = SshHostIdentityLoop(ssh_identity)
 
-    # 189 — the durable session-list linger + its dirty flush, wired exactly as the production root.
-    session_linger = SessionLingerService(metadata_store)
-    session_linger_loop = SessionLingerLoop(session_linger)
-
     notifications = NotificationSubscriptionManager(
         store,
         cache,
@@ -1059,7 +1093,6 @@ def make_context(
         emit=reconciler.publish_agent_notification,
         reconcile=reconciler.reconcile,
         push_ssh_identity=ssh_identity.ensure_pushed,
-        record_sessions=session_linger.record,
         open_stream=notifications_stream,
     )
 
@@ -1161,8 +1194,6 @@ def make_context(
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
-        session_linger=session_linger,
-        session_linger_loop=session_linger_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,

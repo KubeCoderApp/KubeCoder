@@ -24,8 +24,10 @@ by construction (CT-07/CT-08).
 ``state/`` is the worker's private state directory (D099 / slice 044): the controller owns its
 *lifecycle* — created on every bring-up (its contents preserved, so a restart keeps the worker's
 sessions) with its ownership **reconciled** to the home uid each time (slice 080), removed on reset
-with every other child (:meth:`reset_env`) and on delete with the env folder — but never reads or
-writes its *contents*. Env pods hostPath-mount the *node* paths
+with every other child (:meth:`reset_env`) and on delete with the env folder — and **writes
+nothing** inside it. The one thing it reads there is the worker's session registry, and only for an
+env whose worker cannot answer (``MetadataStore.read_session_registry``, D099 as narrowed): nothing
+in THIS module touches anything under ``state/``. Env pods hostPath-mount the *node* paths
 ``<zfsHostPath>/<slug>/envs/<hash>/{work, home/*, sidecars/*, state}`` — D050; the dev container
 mounts ``state`` at ``/var/lib/kubecoder-worker``. On delete, the whole env folder is removed.
 
@@ -57,10 +59,6 @@ WORK_DIRNAME = "work"
 # (``<env-id>/home/<dir>``). NOT ``config.HOME_SUBDIR``, which names the *shared system* home
 # at ``<zfs>/system/home`` — a different concept (D096).
 ENV_HOME_SUBDIR = "home"
-# The worker's private state dir (``<env-id>/state``), hostPath-mounted at
-# ``/var/lib/kubecoder-worker`` on the dev container (D099 / slice 044). The controller owns its
-# lifecycle but never reads/writes its contents.
-STATE_DIRNAME = "state"
 
 
 class RepoPathEscape(ValueError):
@@ -226,7 +224,7 @@ class StorageManager:
         # contents survive a restart bring-up (D099 / slice 044, CT-08); its ownership is
         # reconciled every bring-up (slice 080) — NOT create-once, which left a root-owned dir
         # unwritable for the worker forever.
-        state = base / STATE_DIRNAME
+        state = base / layout.STATE_DIRNAME
         state.mkdir(parents=True, exist_ok=True)
         state_chown_ok = self._chown_state_tree(state)
         home = Path(self._config.storage.home_mount_path)

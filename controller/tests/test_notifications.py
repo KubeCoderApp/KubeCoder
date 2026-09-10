@@ -47,8 +47,10 @@ from .conftest import (
     RecordingFleetHub,
     UnreadableSecretCoreV1,
     make_context,
+    session_entry,
     session_view,
     write_env,
+    write_session_registry,
 )
 
 
@@ -921,47 +923,29 @@ def test_seed_on_connect_pulls_and_reconciles(
     asyncio.run(scenario())
 
 
-def test_the_pulled_session_set_reaches_the_envs_durable_record(
+def test_a_failed_pull_leaves_the_workers_registry_answering(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Slice 189: the /status re-pull is the one place a fresh set lands, so it is where the
-    # durable linger copy is taken from — off-thread and BESIDE the reconcile, never inside it.
+    # The eviction an unreachable worker causes is the WHOLE transition: the entry goes, and the
+    # env's list is the worker's own registry off the share — which this path never touches, so
+    # nothing here can lose it.
     async def scenario() -> None:
         worker_client = FakeWorkerClient(
-            status=_worker_status("e-linger", sessions=[session_view("claude")])
-        )
-        manager, _reconcile = _manager_for_refresh(
-            config, settings, metadata_store, worker_client=worker_client
-        )
-        _seed_running(metadata_store, manager, "e-linger")
-
-        await manager._refresh("e-linger")
-
-        assert [s.name for s in metadata_store.read("e-linger").sessions] == ["claude"]
-
-    asyncio.run(scenario())
-
-
-def test_a_failed_pull_leaves_the_last_known_list_standing(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # The eviction that makes the persisted copy answer must not also clear it: an unreachable
-    # worker drops the cache entry and the record keeps the set it last carried.
-    async def scenario() -> None:
-        worker_client = FakeWorkerClient(
-            status=_worker_status("e-linger-2", sessions=[session_view("claude")])
+            status=_worker_status("e-linger-2", sessions=[session_view("batch-1")])
         )
         manager, _reconcile = _manager_for_refresh(
             config, settings, metadata_store, worker_client=worker_client
         )
         _seed_running(metadata_store, manager, "e-linger-2")
+        write_session_registry(metadata_store, "e-linger-2", [session_entry("claude")])
         await manager._refresh("e-linger-2")
+        assert [s.name for s in manager._store.sessions("e-linger-2")] == ["batch-1"]
 
         manager._worker_client = FakeWorkerClient(raises=WorkerUnreachable("pod gone"))
         await manager._refresh("e-linger-2")
 
         assert manager._worker_status_cache.get("e-linger-2") is None
-        assert [s.name for s in metadata_store.read("e-linger-2").sessions] == ["claude"]
+        assert [s.name for s in manager._store.sessions("e-linger-2")] == ["claude"]
 
     asyncio.run(scenario())
 
@@ -1040,24 +1024,20 @@ def test_pull_failure_evicts_for_transport_and_malformed_body(
     asyncio.run(scenario())
 
 
-def test_a_failed_session_record_write_keeps_the_worker_status_entry(
+def test_the_refresh_takes_no_disk_write_at_all(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # 189 close-out B3: the record hop is the one disk WRITE on `_refresh`, and a full or
-    # read-only share must not raise out of it — that would let `_dial_once` evict the entry the
-    # pull just seeded and flap the card for as long as the fault lasts. The later hops still run.
+    # The refresh takes NO disk write at all: it seeds the cache, reconciles and pushes the
+    # identity, and leaves the env's record byte-identical. That is what keeps a full or read-only
+    # share off this path entirely — there is nothing here for it to fail.
     async def scenario() -> None:
-        status = _worker_status("e-rofs", sessions=[session_view("claude")])
+        status = _worker_status("e-nowrite", sessions=[session_view("claude")])
         worker_client = FakeWorkerClient(status=status)
         manager, reconcile = _manager_for_refresh(
             config, settings, metadata_store, worker_client=worker_client
         )
-        _seed_running(metadata_store, manager, "e-rofs")
-
-        def record(env_id: str, sessions: Any) -> None:
-            raise OSError(30, "Read-only file system")
-
-        manager._record_sessions = record
+        _seed_running(metadata_store, manager, "e-nowrite")
+        before = metadata_store.metadata_path("e-nowrite").read_bytes()
         pushed: list[str] = []
 
         async def push(env_id: str) -> None:
@@ -1065,11 +1045,12 @@ def test_a_failed_session_record_write_keeps_the_worker_status_entry(
 
         manager._push_ssh_identity = push
 
-        await manager._refresh("e-rofs")  # must not raise
+        await manager._refresh("e-nowrite")
 
-        assert manager._worker_status_cache.get("e-rofs") is status
-        assert reconcile.calls == ["e-rofs"]
-        assert pushed == ["e-rofs"]
+        assert manager._worker_status_cache.get("e-nowrite") is status
+        assert reconcile.calls == ["e-nowrite"]
+        assert pushed == ["e-nowrite"]
+        assert metadata_store.metadata_path("e-nowrite").read_bytes() == before
 
     asyncio.run(scenario())
 

@@ -788,12 +788,17 @@ this channel like every other session's — so a turn boundary moves no `state` 
 - **An empty set rides the wire.** `{"sessions": []}` is what an env with none carries — the key is
   always present here ([D083](../../../KubeCoderSpecs/decisions.md#d083)) — so "no sessions" is stated rather than left
   to silence.
-- **A stopped environment reports its LAST KNOWN set** ([D234](../../../KubeCoderSpecs/decisions.md#d234)). Nothing clears
-  the list on shutdown: it is persisted on the environment's own record, so it outlives the pod and a
-  controller restart, and a
-  **running** env whose worker is unreachable reports it too. While the worker answers, the live set
-  is what rides, so starting the env is what replaces a lingering list; nothing clears it while the
-  env is down.
+- **An environment whose worker cannot answer reports the set its next boot restores.** The live
+  set comes off the worker-status cache entry, and while that entry exists it is the only source.
+  With no entry — a stopped environment, and a **running** one whose worker is unreachable — the
+  controller reads the worker's own session registry off the share instead
+  ([D099](../../../KubeCoderSpecs/decisions.md#d099)). That set is **interactive rows only**: a
+  headless session is an in-memory reservation the worker never persists, so a list carrying one
+  would promise a session the next boot does not bring back. Every row of it carries
+  `state: running` — the field is live liveness, the registry's own status is the restore
+  disambiguator, and a row that ran when the pod went down is exactly what comes back — so a
+  consumer tints those rows by the **environment's** status, never by the row's. Starting the
+  environment is what replaces the set, and ending a session is what takes a row off it.
 - **The `gone` frame is that env's last word on this channel too.** A departure drops the env's set,
   and no session frame follows it.
 

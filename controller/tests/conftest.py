@@ -51,10 +51,12 @@ from kubecoder_controller.testing import (
     seed_pod,
     seed_secret_catalog,
     seed_worker_status,
+    session_entry,
     session_view,
     storage_aligned_config,
     write_corrupt_env,
     write_env,
+    write_session_registry,
 )
 from kubecoder_controller.watch import WatchLoop
 
@@ -95,10 +97,12 @@ __all__ = [
     "seed_pod",
     "seed_secret_catalog",
     "seed_worker_status",
+    "session_entry",
     "session_view",
     "storage_aligned_config",
     "write_corrupt_env",
     "write_env",
+    "write_session_registry",
 ]
 
 # --- the store-race harness (slice 082) ------------------------------------------------

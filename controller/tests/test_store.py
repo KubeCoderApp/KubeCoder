@@ -16,6 +16,8 @@ from kubecoder_contracts import (
     IssueSeverity,
     PortType,
     SessionMode,
+    SessionRegistryStatus,
+    SessionState,
     SetupStatus,
     SetupStepStatus,
     SshdState,
@@ -45,9 +47,11 @@ from .conftest import (
     SSHD_CONFIG_BLOCK,
     make_store,
     seed_worker_status,
+    session_entry,
     session_view,
     write_corrupt_env,
     write_env,
+    write_session_registry,
 )
 
 
@@ -3430,44 +3434,115 @@ def test_the_session_set_comes_off_the_cache_entry_and_stays_off_the_projection(
     assert "sessions" not in env.model_dump(by_alias=True)
 
 
-def test_an_env_with_no_cache_entry_and_no_persisted_list_has_an_empty_session_set(
+def test_an_env_with_no_cache_entry_and_no_registry_has_an_empty_session_set(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # A stopped or unreachable env holds no entry, so worker-derived detail is structurally absent
-    # — and with nothing persisted either, the set answers empty rather than raising.
+    # — and with no registry file on the share either, the set answers empty rather than raising.
     write_env(metadata_store, "e-nosessions", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     store, _cache, _wsc = _store(config, settings, metadata_store)
 
     assert store.sessions("e-nosessions") == []
 
 
-def test_an_env_with_no_cache_entry_falls_back_to_its_last_known_list(
+def test_an_env_with_no_cache_entry_reports_the_workers_own_registry(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Slice 189: the eviction that takes a stopped env's cache entry away is exactly what makes
-    # the persisted copy answer — so a stopped env still reports the sessions it last had, both
-    # kinds, and the frame for it carries that list rather than nothing.
-    env_id = "e-lingering"
+    # Slice 217: the eviction that takes a stopped env's cache entry away is what makes the
+    # worker's registry answer — so a stopped env reports the rows its next boot restores.
+    env_id = "e-stopped"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST, op=EnvOp.stop)
-    metadata_store.set_sessions(
-        env_id, [session_view("claude"), session_view("batch-1", mode=SessionMode.headless)]
+    write_session_registry(
+        metadata_store,
+        env_id,
+        [session_entry("claude", title="Rolling the chart"), session_entry("claude-2")],
     )
     store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    assert [(s.name, s.title) for s in store.sessions(env_id)] == [
+        ("claude", "Rolling the chart"),
+        ("claude-2", "claude-2"),  # no stored title: the worker's own fallback to the name
+    ]
+
+
+def test_a_registry_row_projects_as_a_running_interactive_session(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The view's ``state`` is live liveness and the registry's ``status`` is the restore
+    # disambiguator — disjoint closed sets, so the projection maps one onto the other: BOTH
+    # registry statuses read ``running``, because ``was-running`` means "ran when the pod went
+    # down", i.e. exactly what comes back. ``stopped`` would read as dead. ``mode`` is
+    # ``interactive`` by construction and ``sessionId`` stays unset (headless-only on the view).
+    env_id = "e-projection"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST, op=EnvOp.stop)
+    stamp = datetime(2026, 9, 6, 4, 17, 1, tzinfo=UTC)
+    write_session_registry(
+        metadata_store,
+        env_id,
+        [
+            session_entry("claude", status=SessionRegistryStatus.was_running, cwd="DA/docs"),
+            session_entry("claude-2", last_activity_at=stamp),
+        ],
+    )
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    rows = store.sessions(env_id)
+
+    assert [s.state for s in rows] == [SessionState.running, SessionState.running]
+    assert [s.mode for s in rows] == [SessionMode.interactive, SessionMode.interactive]
+    assert [s.cwd for s in rows] == ["DA/docs", "DA"]
+    assert [s.session_id for s in rows] == [None, None]
+    assert rows[1].last_activity_at == stamp
+
+
+def test_a_stopped_envs_set_holds_no_headless_row_by_identity(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R2, and the whole point of reading the registry rather than filtering a snapshot: the file
+    # holds tmux rows ONLY — a headless session is an in-memory reservation the worker never
+    # persists — so a stopped env cannot promise a headless row that would never come back. The
+    # live set that DID carry one is gone with the cache entry.
+    env_id = "e-headless-gone"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST, op=EnvOp.stop)
+    write_session_registry(metadata_store, env_id, [session_entry("claude")])
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    assert [(s.name, s.mode) for s in store.sessions(env_id)] == [
+        ("claude", SessionMode.interactive)
+    ]
+
+
+def test_the_live_set_wins_over_the_registry(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # While the worker answers, its set is authoritative and the registry is not read at all —
+    # the cache entry's presence is what decides, so a stale file can never shadow a live pull,
+    # and the live set is the one that carries headless rows.
+    env_id = "e-live-wins"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    write_session_registry(metadata_store, env_id, [session_entry("stale")])
+    store, cache, wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    seed_worker_status(
+        wsc,
+        env_id,
+        sessions=[session_view("claude"), session_view("batch-1", mode=SessionMode.headless)],
+    )
 
     assert [s.name for s in store.sessions(env_id)] == ["claude", "batch-1"]
 
 
-def test_the_live_set_wins_over_the_persisted_one(
+def test_a_running_env_with_an_unreachable_worker_shows_no_headless_rows(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # While the worker answers, its set is authoritative and the persisted copy is never read —
-    # the cache entry's presence is what decides, so a stale record can never shadow a live pull.
-    env_id = "e-live-wins"
+    # The consequence the operator confirmed on 2026-09-07 as STATED BEHAVIOUR: an env that is
+    # running but whose worker cannot answer holds no cache entry, so its list is the registry's
+    # — tmux rows only — until that worker answers again.
+    env_id = "e-unreachable"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    metadata_store.set_sessions(env_id, [session_view("stale")])
-    store, cache, wsc = _store(config, settings, metadata_store)
+    write_session_registry(metadata_store, env_id, [session_entry("claude")])
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
-    seed_worker_status(wsc, env_id, sessions=[session_view("claude")])
 
     assert [s.name for s in store.sessions(env_id)] == ["claude"]
 
@@ -3475,8 +3550,8 @@ def test_the_live_set_wins_over_the_persisted_one(
 def test_an_unknown_env_has_an_empty_session_set(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # No cache entry and no record at all (a deleted env a subscriber still asks about): empty,
-    # not a raise.
+    # No cache entry and no env folder at all (a deleted env a subscriber still asks about):
+    # empty, not a raise.
     store, _cache, _wsc = _store(config, settings, metadata_store)
 
     assert store.sessions("pvginkel-da-gone") == []

@@ -29,9 +29,11 @@ from .conftest import (
     make_store,
     seed_pod,
     seed_worker_status,
+    session_entry,
     session_view,
     write_corrupt_env,
     write_env,
+    write_session_registry,
 )
 
 # --- the chokepoint's feed into the two state streams ------------------------------------
@@ -422,28 +424,30 @@ def test_an_env_with_no_worker_status_publishes_an_empty_set(
     assert fleet.session_sets == [("sx-3", [])]
 
 
-def test_a_stopped_envs_frame_carries_its_last_known_set(
+def test_a_stopped_envs_frame_carries_the_workers_own_registry(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Slice 189: the list lingers, so the frame for an env whose worker is gone carries the set it
-    # last had rather than nothing — the row the desktop then shows disabled.
+    # Slice 217: the frame for an env whose worker is gone carries the rows its next boot restores
+    # — the tmux set off the share — rather than nothing, and rather than a snapshot promising
+    # headless rows that never come back.
     rec, _cache, _wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "sx-4", "pvginkel/DA", op=EnvOp.stop)
-    metadata_store.set_sessions(
-        "sx-4", [session_view("claude"), session_view("batch-1", mode=SessionMode.headless)]
+    write_session_registry(
+        metadata_store, "sx-4", [session_entry("claude"), session_entry("claude-2")]
     )
 
     rec.reconcile("sx-4")
 
-    assert fleet.session_sets == [("sx-4", ["claude", "batch-1"])]
+    assert fleet.session_sets == [("sx-4", ["claude", "claude-2"])]
 
 
 def test_publishing_the_session_set_takes_no_metadata_write(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The persist is the linger service's, never the reconciler's: this derive runs under the
-    # reconciler's own lock, and a metadata WRITE taken under it closes the ordering edge
-    # ``metadata.py`` keeps open by holding its read path lock-free.
+    # This derive runs under the reconciler's own lock, and a metadata WRITE taken under it closes
+    # the ordering edge ``metadata.py`` keeps open by holding its read path lock-free. Since slice
+    # 217 the no-entry branch reads the worker's registry here, which is lock-free for the same
+    # reason and writes nothing either.
     rec, cache, wsc, _hub, _fleet = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "sx-5", "pvginkel/DA", op=EnvOp.create)
     cache.set_pod("sx-5", _ready_pod())

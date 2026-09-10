@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import EnvIssue, EnvMode, EnvStatus, IssueSeverity, SessionMode
+from kubecoder_contracts import EnvIssue, EnvMode, EnvStatus, IssueSeverity
 from kubecoder_controller.metadata import (
     QUARANTINE_FILENAME,
     UNKNOWN_CREATED_AT,
@@ -22,7 +22,7 @@ from kubecoder_controller.metadata import (
     new_metadata,
 )
 from kubecoder_controller.status import derive_status
-from kubecoder_controller.testing import session_view
+from kubecoder_controller.testing import session_entry, write_env, write_session_registry
 
 from .conftest import SLOW, SlowReadStore, race, write_corrupt_env
 
@@ -435,49 +435,10 @@ def test_set_op_clears_the_marker_for_every_op(tmp_path: Path, op: EnvOp) -> Non
     assert store.read("e-1").pod_alive_at is None
 
 
-@pytest.mark.parametrize("op", [EnvOp.start, EnvOp.stop, EnvOp.delete, EnvOp.create])
-def test_set_op_leaves_the_last_known_session_list_alone(tmp_path: Path, op: EnvOp) -> None:
-    # Slice 189: the lingering list is on the watermark's side of the line, not the marker's.
-    # Recording ANY op leaves it standing — a stop above all, since a stopped env still showing
-    # the sessions it had is the whole feature.
-    store = MetadataStore(tmp_path)
-    store.write(new_metadata("e-1", "ns/Repo"))
-    store.set_sessions(
-        "e-1", [session_view("claude"), session_view("batch-1", mode=SessionMode.headless)]
-    )
-
-    updated = store.set_op("e-1", op)
-
-    assert [s.name for s in updated.sessions] == ["claude", "batch-1"]
-    assert [s.name for s in store.read("e-1").sessions] == ["claude", "batch-1"]
-
-
-def test_the_session_list_round_trips_camel_case_on_disk(tmp_path: Path) -> None:
-    # Slice 189: the second contracts model persisted in this record (after ``issues``), so it
-    # round-trips through the record's own camelCase serialisation like every other durable field.
-    store = MetadataStore(tmp_path)
-    store.write(new_metadata("e-1", "ns/Repo"))
-
-    store.set_sessions("e-1", [session_view("claude", title="Reviewing the chart")])
-
-    raw = json.loads(store.metadata_path("e-1").read_text(encoding="utf-8"))
-    assert raw["sessions"] == [
-        {
-            "name": "claude",
-            "title": "Reviewing the chart",
-            "state": "running",
-            "mode": "interactive",
-            "cwd": "DA",
-            "lastActivityAt": "2026-08-31T12:00:00Z",
-            "sessionId": None,
-        }
-    ]
-    assert store.read("e-1").sessions[0].title == "Reviewing the chart"
-
-
-def test_a_record_written_before_the_session_list_existed_reads_as_empty(tmp_path: Path) -> None:
-    # An older ``metadata.json`` carries no ``sessions`` key; it validates (``extra="ignore"`` plus
-    # the default) and reads exactly as an env whose sessions were never observed.
+def test_a_record_written_when_it_carried_a_session_list_drops_it(tmp_path: Path) -> None:
+    # Slice 217 retires ``EnvMetadata.sessions``. No migration is written and none is needed: the
+    # record model loads with ``extra="ignore"``, so a ``metadata.json`` still carrying the field
+    # validates, the field drops on load, and the next write retires it from the file.
     store = MetadataStore(tmp_path)
     created = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     path = store.metadata_path("e-old")
@@ -490,6 +451,16 @@ def test_a_record_written_before_the_session_list_existed_reads_as_empty(tmp_pat
                 "op": "start",
                 "createdAt": created.isoformat(),
                 "opSetAt": created.isoformat(),
+                "sessions": [
+                    {
+                        "name": "claude",
+                        "title": "Reviewing the chart",
+                        "state": "running",
+                        "mode": "interactive",
+                        "cwd": "DA",
+                        "lastActivityAt": created.isoformat(),
+                    }
+                ],
             }
         ),
         encoding="utf-8",
@@ -497,14 +468,133 @@ def test_a_record_written_before_the_session_list_existed_reads_as_empty(tmp_pat
 
     loaded = store.read("e-old")
     assert loaded is not None
-    assert loaded.sessions == []
+    assert not hasattr(loaded, "sessions")
+
+    store.set_op("e-old", EnvOp.stop)
+    assert "sessions" not in json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_set_sessions_on_an_absent_record_raises(tmp_path: Path) -> None:
-    # Same contract as every other mutator: no record, no write. The linger service catches this
-    # — a teardown can remove the record between the worker pull and the write.
-    with pytest.raises(KeyError):
-        MetadataStore(tmp_path).set_sessions("e-gone", [session_view("claude")])
+# --- the worker's session registry (slice 217) -----------------------------------------
+# The controller's ONE read inside the worker's private ``state/`` dir (D099 as narrowed): the
+# rows a stopped env's session list is reported from, because they are the rows its next boot
+# restores.
+
+
+def test_the_registry_path_sits_under_the_worker_state_dir(tmp_path: Path) -> None:
+    # The dir the controller PROVISIONS and the file it READS derive through the one layout pair,
+    # so the two cannot drift (CT-20).
+    store = MetadataStore(tmp_path)
+
+    path = store.session_registry_path("pvginkel-da-abc123")
+
+    assert path == tmp_path / "pvginkel-da" / "envs" / "abc123" / "state" / "runtime-state.json"
+
+
+def test_the_registry_read_projects_its_rows_in_file_order(tmp_path: Path) -> None:
+    store = MetadataStore(tmp_path)
+    write_session_registry(
+        store,
+        "e-1",
+        [session_entry("claude", title="Rolling the chart"), session_entry("claude-2")],
+    )
+
+    rows = store.read_session_registry("e-1")
+
+    assert [(r.name, r.title) for r in rows] == [
+        ("claude", "Rolling the chart"),
+        ("claude-2", None),
+    ]
+
+
+def test_a_registry_row_written_before_the_display_fields_existed_reads(tmp_path: Path) -> None:
+    # The migration window slice 217 states: a registry file written by an older worker carries no
+    # ``title`` / ``transcriptMtime`` / ``transcriptSize``, validates on their defaults, and leaves
+    # the reader to fall back to the row's name.
+    store = MetadataStore(tmp_path)
+    path = store.session_registry_path("e-1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "sessions": [
+                    {
+                        "name": "claude",
+                        "sessionId": "sid-1",
+                        "cwd": "DA",
+                        "lastActivityAt": "2026-08-31T12:00:00Z",
+                        "status": "was-running",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rows = store.read_session_registry("e-1")
+
+    assert [r.name for r in rows] == ["claude"]
+    assert rows[0].title is None
+    assert rows[0].transcript_mtime is None and rows[0].transcript_size is None
+
+
+def test_an_absent_registry_reads_as_no_sessions(tmp_path: Path) -> None:
+    # A fresh env, a reset one, or one whose worker has not written yet: empty, not a raise.
+    store = MetadataStore(tmp_path)
+    write_env(store, "e-1", "ns/Repo")
+
+    assert store.read_session_registry("e-1") == []
+
+
+def test_an_unknown_or_malformed_env_id_reads_as_no_sessions(tmp_path: Path) -> None:
+    # No env folder at all, and an id that can never name one — neither is a 500.
+    store = MetadataStore(tmp_path)
+
+    assert store.read_session_registry("pvginkel-da-gone") == []
+    assert store.read_session_registry("nodash") == []
+
+
+def test_a_malformed_registry_reads_as_no_sessions_and_is_left_alone(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Forgiving, never repaired: the file is not the controller's record. The worker is its sole
+    # writer and its next write retires the damage, so nothing is quarantined and nothing rewritten.
+    store = MetadataStore(tmp_path)
+    path = store.session_registry_path("e-1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        assert store.read_session_registry("e-1") == []
+
+    assert "does not validate" in caplog.text
+    assert path.read_text(encoding="utf-8") == "{not json"
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_a_registry_whose_rows_do_not_validate_reads_as_no_sessions(tmp_path: Path) -> None:
+    # Valid JSON, wrong shape (a row missing the required ``status``) — the same answer as
+    # unparseable bytes, because both mean "the controller cannot tell what comes back".
+    store = MetadataStore(tmp_path)
+    path = store.session_registry_path("e-1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"sessions": [{"name": "claude"}]}), encoding="utf-8")
+
+    assert store.read_session_registry("e-1") == []
+
+
+def test_an_unreadable_registry_reads_as_no_sessions(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An OS-level read fault (here: a directory where the file belongs) is logged and answered
+    # empty, like ``metadata.json``'s own unreadable case — the env reports no sessions rather
+    # than failing the reconcile that asked.
+    store = MetadataStore(tmp_path)
+    store.session_registry_path("e-1").mkdir(parents=True)
+
+    with caplog.at_level(logging.WARNING):
+        assert store.read_session_registry("e-1") == []
+
+    assert "could not be read" in caplog.text
 
 
 @pytest.mark.parametrize("op", [EnvOp.start, EnvOp.stop, EnvOp.delete, EnvOp.create])

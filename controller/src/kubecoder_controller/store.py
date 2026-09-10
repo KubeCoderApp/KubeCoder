@@ -45,6 +45,9 @@ from kubecoder_contracts import (
     Port,
     SambaCapability,
     ServiceStatus,
+    SessionEntry,
+    SessionMode,
+    SessionState,
     SessionView,
     SetupStatus,
     SetupStepStatus,
@@ -1036,6 +1039,31 @@ class EnvironmentBuilder:
         return application_ports(manifest, env_id, dns_suffix=self._config.exposure.dns_suffix)
 
 
+def _registry_row_view(row: SessionEntry) -> SessionView:
+    """Project one worker registry row onto the live session view (slice 217).
+
+    ``state`` is **``running`` for both registry statuses**. The view's ``state`` is live liveness
+    and the registry's ``status`` is the boot restore's disambiguator — deliberately disjoint
+    closed sets, so a projection has to map one onto the other, and ``was-running`` means "ran when
+    the pod went down", i.e. exactly what comes back. Mapping it to ``stopped`` would read as
+    "dead", the opposite of the row's meaning; the consumer that renders a row for an env with no
+    live worker already tints it by the env's own status.
+
+    ``title`` falls back to ``name`` — the worker's own never-empty rule — for a row written before
+    the field existed or one whose derivation resolved no label. ``mode`` is ``interactive`` by
+    construction: the registry holds no headless row. ``sessionId`` stays unset, headless-only on
+    the view. The row's stat pair is worker-internal and does not go north.
+    """
+    return SessionView(
+        name=row.name,
+        title=row.title or row.name,
+        state=SessionState.running,
+        mode=SessionMode.interactive,
+        cwd=row.cwd,
+        last_activity_at=row.last_activity_at,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class EnvironmentListing:
     """What :meth:`EnvironmentStore.list` projected, beside what it could not.
@@ -1077,21 +1105,26 @@ class EnvironmentStore:
         return self._cache.get_pod(env_id)
 
     def sessions(self, env_id: str) -> list[SessionView]:
-        """The env's whole Claude Code session set, both kinds, as the controller knows it.
+        """The env's whole Claude Code session set as the controller knows it.
 
         Read from the same worker-status cache entry the projection reads (D044), and deliberately
         NOT projected onto ``Environment``: the set moves on every Claude turn where the projection
         does not, so it rides the fleet stream as its own frame.
 
         An env with no cache entry — every env that is not running-and-reachable — falls back to
-        the LAST KNOWN set on its durable record (``EnvMetadata.sessions``, slice 189), which is
-        what makes a stopped env still report the sessions it had. The entry's presence is what
-        makes the live set win: while the worker answers, the persisted copy is never read."""
+        the worker's own session registry off the share (slice 217), which is the set its next boot
+        restores. The entry's presence is what makes the live set win: while the worker answers,
+        the file is not read at all.
+
+        The two sources differ in kind, and that is the point. The live set carries **both** kinds;
+        the registry carries tmux rows only, because a headless session is an in-memory reservation
+        the worker never persists — so a stopped env stops promising headless rows that would never
+        come back. The same rule runs the other way for a **running** env whose worker is
+        unreachable: it too shows no headless rows until that worker answers."""
         status = self._worker_status_cache.get(env_id)
         if status is not None:
             return list(status.sessions)
-        meta = self._meta.read(env_id)
-        return list(meta.sessions) if meta is not None else []
+        return [_registry_row_view(row) for row in self._meta.read_session_registry(env_id)]
 
     def _load_manifest(self, env_id: str, meta: EnvMetadata) -> tuple[Manifest | None, bool]:
         """The env's on-disk manifest, plus whether it was **present but invalid**.

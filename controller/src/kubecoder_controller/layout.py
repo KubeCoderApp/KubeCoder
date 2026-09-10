@@ -14,7 +14,7 @@ hostPath-mounts (podcomposer) can never drift (CT-20).
 
 The helpers return **relative** :class:`~pathlib.PurePosixPath` values so BOTH a mount-side
 ``Path`` (joined under ``zfs_mount_path``) and a host-side string (joined under ``zfs_host_path``)
-consume one source. Only ``naming.split_env_id`` + the two subdir constants are imported.
+consume one source. Only ``naming.split_env_id`` is imported.
 """
 
 from __future__ import annotations
@@ -26,6 +26,12 @@ from .naming import split_env_id
 # The env-unique / env-shared sibling dirs under a project's ``<slug>/`` (D122).
 ENVS_SUBDIR = "envs"
 REPOS_SUBDIR = "repos"
+# The worker's private state dir ``<slug>/envs/<hash>/state``, hostPath-mounted at the fixed
+# literal ``/var/lib/kubecoder-worker`` on the dev container (D099 / slice 044). Here rather than
+# on either of its two derivers — ``StorageManager`` provisions and chowns the dir, and
+# ``MetadataStore`` reads the worker's session registry out of it — because ``storage.py`` imports
+# ``metadata.py``, so a constant on either of them would close an import cycle.
+STATE_DIRNAME = "state"
 
 
 def project_rel_path(env_id: str) -> PurePosixPath:

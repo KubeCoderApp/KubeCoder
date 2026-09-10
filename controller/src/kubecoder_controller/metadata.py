@@ -7,11 +7,14 @@ live pod/service state — derives ``status`` (status.py), and the two facts the
 ``LiveCache`` cannot survive a restart with: the **pod-alive marker** (``podAliveAt``, slice 082) —
 *under the current op, this env's pod was observed alive* — and the **last-Ready restart watermark**
 (``restartsAtLastReady``, slice 184) — *where this env's pod's containers stood the last time it was
-observed Ready, and which pod that was*. Beside them sits the **last known session list**
-(``sessions``, slice 189), which lingers past a shutdown so a stopped env still reports the Claude
-Code sessions it last had. The env's *shape* is NOT stored
+observed Ready, and which pod that was*. The env's *shape* is NOT stored
 here; it is read from the on-disk ``.kubecoder/config.yaml`` on every reconstitution
 (D045, manifest_reader.py).
+
+Beside the record's own readers sits ONE reader of a file the controller does not own:
+:meth:`MetadataStore.read_session_registry` reads the worker's ``state/runtime-state.json``
+session registry for an env whose worker cannot answer (slice 217, D099 as narrowed). It is the
+env's session list where there is no worker-status cache entry to take it from.
 
 Layout on the share (D122, slice 058 — env folders nest under a per-project ``<slug>/`` dir)::
 
@@ -54,7 +57,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
-from kubecoder_contracts import EnvIssue, EnvMode, IssueSeverity, SessionView
+from kubecoder_contracts import EnvIssue, EnvMode, IssueSeverity, RuntimeState, SessionEntry
 
 from . import layout, naming
 from .config import SYSTEM_SUBDIR
@@ -63,6 +66,10 @@ logger = logging.getLogger(__name__)
 
 METADATA_FILENAME = "metadata.json"
 RECENTS_FILENAME = "recents.json"
+# The worker's session registry inside its private ``state/`` dir — the worker's file, not the
+# controller's record. Read (never written) by :meth:`MetadataStore.read_session_registry`; the
+# worker's own name for it is ``session.RegistryPath``.
+SESSION_REGISTRY_FILENAME = "runtime-state.json"
 
 # What an unreadable MRU file costs. It is one shared file, so a fault is fleet-wide: every create
 # offers an empty recent-repo list, and `record_recent`'s read-modify-write writes over the file
@@ -206,24 +213,6 @@ class EnvMetadata(BaseModel):
     # exactly as it did before the field existed; a watermark naming some other pod reads the same
     # way. An old ``metadata.json`` without the field loads as absent (``extra="ignore"``).
     restarts_at_last_ready: ReadyWatermark | None = None
-    # THE LAST KNOWN SESSION LIST (slice 189): the env's Claude Code session set as the worker
-    # last reported it. Durable for the same reason as the two facts above — once the worker is
-    # gone there is nothing left to derive a session list from — and the second field here to
-    # persist a **contracts** model, after ``issues``.
-    #
-    # It LINGERS: nothing clears it, not a stop and not ``set_op``, so a stopped env still reports
-    # the sessions it last had and the only way to be rid of a row is to start the env and end the
-    # session. It is read only when the live path cannot answer (``EnvironmentStore.sessions``):
-    # while the env holds a worker-status cache entry that entry is authoritative and this copy is
-    # never read.
-    #
-    # Written by :class:`~kubecoder_controller.session_linger.SessionLingerService` when the
-    # session SET changes, plus its five-minute dirty flush — never on a ``title`` /
-    # ``lastActivityAt`` move alone, because every write here takes the env lock the lifecycle
-    # mutators take (:class:`MetadataStore`) and those two fields move on every Claude turn.
-    # An old ``metadata.json`` without the field loads as an empty list (``extra="ignore"``),
-    # which reads exactly as an env whose sessions were never observed.
-    sessions: list[SessionView] = []
     # THE REPAIR MARKER (slice 063): this record was written by the poison-record repair
     # (:meth:`MetadataStore._quarantine`) — the env's own record did not validate and is preserved
     # beside it as ``metadata.json.corrupt``. What it says is *the fields above are a stand-in, not
@@ -393,13 +382,12 @@ class MetadataStore:
     snapshot of the record. The tmp+rename write makes each *write* atomic; it does NOT serialise
     the *pair*, so two mutators that interleave lose an update: an ``append_issue`` from a bring-up
     pool thread that read before a concurrent ``set_op(stop)`` landed writes the old op straight
-    back, and the env then never derives ``stopped``. Six threads mutate this store — the API
+    back, and the env then never derives ``stopped``. Four threads mutate this store — the API
     thread (``set_op`` / ``clear_issues`` / ``set_name``), the bring-up pool threads
     (``append_issue`` / ``clear_issues`` / ``clear_error_issues``), the stuck-env thread
-    (``append_issue``), the watch thread (the pod-alive marker and the last-Ready restart
-    watermark), the notification subscriber's worker thread and the ``session-linger`` thread (both
-    ``set_sessions``, slice 189) — so each read-modify-write is held under the env's own lock and is
-    one indivisible unit against that record. The lock is **per env** (an ``EnvGate``-style
+    (``append_issue``) and the watch thread (the pod-alive marker and the last-Ready restart
+    watermark) — so each read-modify-write is held under the env's own lock and is one indivisible
+    unit against that record. The lock is **per env** (an ``EnvGate``-style
     registry: the registry lock guards only find-or-create, never the work), so one env's file IO
     never serialises another's, and it is held across the store's own file IO and nothing else —
     never a k8s call and never a reconcile (the §6.6 lock-ordering rule, ``env_gate.py``). The one
@@ -476,6 +464,13 @@ class MetadataStore:
 
     def metadata_path(self, env_id: str) -> Path:
         return self.env_dir(env_id) / METADATA_FILENAME
+
+    def session_registry_path(self, env_id: str) -> Path:
+        """The worker's ``state/runtime-state.json`` for this env — a file the controller reads
+        and never writes. Derived through the same ``layout``/``STATE_DIRNAME`` pair
+        :class:`~kubecoder_controller.storage.StorageManager` provisions the dir with, so the dir
+        the controller creates and the file it reads cannot drift (CT-20)."""
+        return self.env_dir(env_id) / layout.STATE_DIRNAME / SESSION_REGISTRY_FILENAME
 
     def list_env_ids(self) -> list[str]:
         """Env-ids of every nested env folder ``<slug>/envs/<hash>`` that holds a ``metadata.json``
@@ -634,6 +629,52 @@ class MetadataStore:
         self.on_quarantine(env_id)
         return reseeded
 
+    def read_session_registry(self, env_id: str) -> list[SessionEntry]:
+        """The worker's own session registry rows for this env — what its next boot restores.
+
+        The controller's answer for an env whose worker cannot answer for itself (slice 217).
+        While the env holds a worker-status cache entry that entry is authoritative and this file
+        is not read at all (``EnvironmentStore.sessions``), so this is the no-entry branch and
+        nothing else. It carries **tmux rows only** — a headless session is an in-memory
+        reservation the worker never persists — which is why a stopped env's list stops promising
+        headless rows by identity rather than by a filter.
+
+        Lock-free like :meth:`read`, and for the same reason: the worker writes tmp + rename on
+        one filesystem, so a reader either sees the whole previous file or the whole new one. The
+        env lock would be wrong here anyway — this file is not under it, and the call sits inside
+        ``ChangeReconciler.reconcile``'s own hold.
+
+        **Forgiving, and never repaired.** Absent (a fresh env, a reset one, one whose worker has
+        not written yet), unreadable, or not valid ``RuntimeState`` all answer an empty list; the
+        last two are logged. There is no quarantine and no rewrite: the worker is the file's sole
+        writer and its next write retires the damage, and the controller must not touch a record
+        it does not own (D099 as narrowed)."""
+        if not naming.is_valid_env_id(env_id):
+            return []
+        path = self.session_registry_path(env_id)
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return []
+        except OSError:
+            logger.warning(
+                "env %s: %s could not be read; reporting no sessions",
+                env_id,
+                SESSION_REGISTRY_FILENAME,
+                exc_info=True,
+            )
+            return []
+        try:
+            return list(RuntimeState.model_validate_json(raw).sessions)
+        except ValidationError:
+            logger.warning(
+                "env %s: %s does not validate; reporting no sessions",
+                env_id,
+                SESSION_REGISTRY_FILENAME,
+                exc_info=True,
+            )
+            return []
+
     def write(self, meta: EnvMetadata) -> None:
         """Blind whole-record write (the create path — and every mutator's write half). Takes the
         env lock so a create-path write cannot interleave with a mutator's read-modify-write; the
@@ -654,10 +695,6 @@ class MetadataStore:
         The last-Ready restart watermark does NOT go with it (slice 184): it is a fact about a
         POD, and an op change is not a pod change — ``/start`` against a live pod removes nothing.
         It names the pod it was taken from instead (:class:`ReadyWatermark`).
-
-        Neither does the last known session list (slice 189), and there the point is the whole
-        feature: it lingers *through* a stop so a stopped env still shows the sessions it had, and
-        the only thing that takes a row off it is the env starting and the session ending.
 
         It is also the ONE clearer of the quarantine marker (slice 063), for the same reason from
         the other side: that marker says the record is the repair's stand-in and no automatic pass
@@ -753,25 +790,6 @@ class MetadataStore:
             if meta is None:
                 raise KeyError(env_id)
             updated = meta.model_copy(update={"mode": mode, "recovery_refusal": refusal})
-            self.write(updated)
-            return updated
-
-    def set_sessions(self, env_id: str, sessions: list[SessionView]) -> EnvMetadata:
-        """Record the env's last known Claude Code session set (slice 189).
-
-        Its ONE writer is :class:`~kubecoder_controller.session_linger.SessionLingerService`, which
-        decides *when* a set is worth a write; this method only stores what it is handed. Nothing
-        clears the field — ``set_op`` deliberately does not — so the list lingers past a shutdown.
-
-        Under the env lock like every other mutator: this is a read-modify-write, and it runs on
-        two threads — the notification subscriber's worker thread (the membership write) and the
-        ``session-linger`` thread (the dirty flush) — beside ``set_op``/``append_issue`` from the
-        API and bring-up threads."""
-        with self.locked(env_id):
-            meta = self.read(env_id)
-            if meta is None:
-                raise KeyError(env_id)
-            updated = meta.model_copy(update={"sessions": list(sessions)})
             self.write(updated)
             return updated
 
