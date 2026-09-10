@@ -138,8 +138,8 @@ kubectl -n kube-system wait --for=jsonpath='{.data.token}' secret/kubecoder-rw-t
 `certificate-authority-data` alongside its new token.
 
 Collect per cluster, on that cluster, and carry the two sets forward as `DEV_*` and `PRD_*` —
-that is how the assembly below names them. `certificate-authority-data` wants base64, which is how
-both sources here already hold it:
+that is how the assembly below names them. `certificate-authority-data` wants base64, which is what
+the `base64 -w0` below produces — the ConfigMap it reads holds plain PEM:
 
 ```bash
 RO_TOKEN=$(kubectl -n kube-system get secret kubecoder-ro-token -o jsonpath='{.data.token}' | base64 -d)
