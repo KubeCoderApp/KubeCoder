@@ -7,6 +7,7 @@ script is written to POSIX constructs because no gate exercises it under BusyBox
 
 import gzip
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -101,6 +102,20 @@ def test_script_is_executable() -> None:
 def test_dockerfile_ships_the_script() -> None:
     dockerfile = (MANUAL / "Dockerfile").read_text()
     assert f"COPY manual/docker-entrypoint.d/{SCRIPT.name} /docker-entrypoint.d/" in dockerfile
+
+
+def test_default_docroot_is_the_site_the_image_serves() -> None:
+    """The stock entrypoint passes no argument, so the default is the only docroot that ever runs
+    in the image — and every test below hands one in explicitly. Nothing else pins it to where the
+    Dockerfile puts the site, or keeps the sibling /desktop tree out of the walk.
+    """
+    dockerfile = (MANUAL / "Dockerfile").read_text()
+    site = re.search(r"^COPY --from=build /site (\S+)$", dockerfile, re.M).group(1)
+    desktop = re.search(r"^COPY vscode-desktop/build (\S+)$", dockerfile, re.M).group(1)
+    default = re.search(r'^docroot="\$\{1:-(\S+)\}"$', SCRIPT.read_text(), re.M).group(1)
+
+    assert default == site
+    assert not desktop.startswith(f"{default}/")
 
 
 def test_every_surface_takes_the_serving_origin(tree: Path) -> None:
