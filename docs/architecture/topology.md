@@ -61,8 +61,8 @@ dials the controller and never needs to know where its controller is. The contro
 - **Live in-pod detail** (setup progress, sessions, tunnel) by *calling* the worker's `GET /status`
   on ③ into an in-memory cache, so a running env with a cache entry projects that detail while a
   stopped or unreachable env has none. The env's Claude Code **session set** is the one piece of that
-  detail that survives its pod: it is persisted on the env's own record and reported from there when
-  the live path cannot answer ([session-linger.md](../../controller/docs/state/session-linger.md)).
+  detail that survives its pod, and it survives on the worker's own disk: where the live path cannot
+  answer, the controller reads the registry the worker persisted (D099 as narrowed, below).
 - **"Setup complete" is pod Readiness**, not a callback: `GET /readyz` answers 503 until setup
   finishes ([surface-3.md](../../worker/docs/api/surface-3.md)).
 
@@ -163,8 +163,15 @@ The daemon's durable state — the session registry `runtime-state.json` — liv
 fixed-literal mount `/var/lib/kubecoder-worker`, backed by the per-env `<env-id>/state` directory
 ([registry-and-tmux.md](../../worker/docs/sessions/registry-and-tmux.md)). The controller owns that
 directory's *lifecycle* (provision and chown at create, preserve across restarts, wipe on reset,
-remove on delete) and never reads its *contents*: there is no worker status file, and every
-cross-component read goes through the worker's own endpoints.
+remove on delete) and **writes nothing** into it: there is no worker status file, and every
+cross-component read goes through the worker's own endpoints **while there is a worker to ask**.
+
+The registry is the one read the controller takes there, and that last clause is its whole scope: it
+is the durable source for the single piece of worker detail that outlives the pod — the env's session
+set — so the controller reads it, and nothing else in the directory, for an env it holds no
+worker-status entry for
+([status-derivation.md](../../controller/docs/state/status-derivation.md)). While a worker answers
+the directory is not read at all, and the worker stays its sole writer.
 
 ## The north adapters reach everything through ① alone
 

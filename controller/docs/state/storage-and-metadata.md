@@ -60,7 +60,10 @@ Three children back a distinct durable tier, and one is not the controller's to 
 - **`sidecars/<service>`** — one per catalog service, named by the service's catalog key, holding
   that service's persistent data.
 - **`state/`** — the worker daemon's **private** dir (D099). The controller provisions, chowns and
-  lifecycle-manages it but never reads or writes its contents; the worker is the sole reader/writer.
+  lifecycle-manages it and **writes nothing** inside it; the worker is its sole writer. It reads
+  exactly one thing there, and only for an env whose worker cannot answer: the session registry
+  `runtime-state.json`, for a stopped or unreachable env's session set
+  ([status-derivation.md](status-derivation.md)).
 
 A **restart** preserves `state/` so the worker can restore its sessions (D069). A **reset** is a
 clean re-provision: `StorageManager.reset_env` clears **every** child of the env folder but

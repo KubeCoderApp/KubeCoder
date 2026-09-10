@@ -2,12 +2,13 @@
 
 An env pod that goes away without KubeCoder asking — an API eviction, a `kubectl drain`, a plain
 `kubectl delete pod` — or that dies in place and is left behind as a `Failed` **corpse**. Env pods
-are imperative: nothing in Kubernetes recreates one, and the controller recreates one only for a
-departure it was not awake to see — so an env caught *here* is down for good and has to be *told
-about*. `departure.py` catches it the moment the pod starts terminating and records an honest error.
-The durable evidence it rests on is the [pod-alive marker](../state/pod-alive-marker.md); the pass
-that picks up the departures this detector structurally cannot see — and starts those envs again —
-is [stuck-env.md](stuck-env.md).
+are imperative: nothing in Kubernetes recreates one, and the controller recreates one only where it
+can say the departure was nobody's deliberate delete — one it was not awake to see, or one Kubernetes
+itself explains as planned. Everything else caught *here* is down for good and has to be *told
+about*: `departure.py` catches it the moment the pod starts terminating and records an honest error.
+The durable evidence every verdict rests on is the [pod-alive marker](../state/pod-alive-marker.md);
+the pass that starts those two classes of env again — the departures this detector cannot see, and
+the ones it deliberately says nothing about — is [stuck-env.md](stuck-env.md).
 
 ## Fast, honest, never re-driven
 
@@ -15,13 +16,47 @@ is [stuck-env.md](stuck-env.md).
 operator re-drives with the Retry/Start they already have. The notification is what a client already
 does with an env it watches arrive at `error` — the one *loud* Telegram card (D107) — so there is no
 wire-contract change and no bot change ([change-reconciler.md](../surfaces/change-reconciler.md)). Auto-re-drive is
-refused on the evidence: an API eviction and a manual `kubectl delete pod` are indistinguishable at
-the watch, so re-driving would fight a deliberate delete and thrash against a pressured node. For
-the same reason **no policy here branches on which one it was**, and the module creates no pod and
-submits no bring-up, ever. The detector sits on the change hook **ahead of the reconciler**, which
+refused on the evidence: a manual `kubectl delete pod` and an eviction Kubernetes does not explain are
+indistinguishable at the watch, so re-driving would fight a deliberate delete and thrash against a
+pressured node. **This module creates no pod and submits no bring-up, ever** — where an env *is*
+re-driven, the whole of this module's part in it is the error it does not write, and the
+[stuck-env pass](stuck-env.md) is what acts. The detector sits on the change hook **ahead of the reconciler**, which
 makes the transition `running → error` one step: the reconcile that follows re-derives status with
 the error already recorded, and a recorded error wins over the pod
 ([status-derivation.md](../state/status-derivation.md)) — so no flicker through `starting`.
+
+## The one departure that is planned
+
+Kubernetes says so itself. A pod the **Eviction API** takes — what a `kubectl drain` goes through, so
+what a node roll does to every env on the node — carries the pod-level `DisruptionTarget` condition
+with the reason `EvictionByEvictionAPI`. The confirming read below is a full API GET, so that
+condition is in hand at the moment of decision, and the verdict is to **record nothing, at any
+severity**, leaving the marker and the op exactly as they stand. That record — a bring-up op, no
+error, the marker present — is precisely what the [stuck-env pass](stuck-env.md) starts an env from,
+so the envs a roll evicts come back with no operator action and nothing sits on their record for the
+operator to clear. A scheduled roll is an expected event whose happy flow is that the environments
+are up again after it, which is why not even a warning is written.
+
+The branch keys on the condition's **reason**, never on its presence. A node-pressure eviction
+carries the same condition under `TerminationByKubelet` and keeps the verdict below; so do a plain
+`kubectl delete pod`, which carries no such condition at all, and a `--force --grace-period=0`
+delete, which leaves no pod to read one off.
+
+**The verdict outlives the pod, in memory, for the op instance it was taken under.** The condition is
+readable only while the pod object is, and the drain deletes it seconds later — the pod's own
+`DELETED` re-enters this detector, the confirming read finds it `absent`, and nothing is left to read
+the eviction off, so the classification alone would decline the error and then record it one event
+later anyway. The detector therefore remembers the planned verdict against the env's **op instance**,
+the same identity the write half re-validates against (below), and a later departure under that
+instance records nothing either. That memory is process-local and nothing writes it down, which is
+the right inheritance for a replacement controller: it boots to the marker, no error, and the pass.
+Its lifetime *is* the op instance, and `set_op` refreshes that on every call, so a Stop, a Retry or
+the pass's own Start ends it — which makes it a memory of one eviction rather than a standing
+suppression of `absent`.
+
+**Where the question cannot be asked at all**, the answer is the same one and the pass again gives
+it: a drain that takes the controller down along with the env pods leaves nothing awake to read any
+condition, and what survives the outage is the marker ([stuck-env.md](stuck-env.md)).
 
 ## The marker says which incident this is
 
@@ -71,7 +106,7 @@ about what the cluster says, is the evidence, and it has four outcomes:
 | the authoritative pod is… | outcome |
 | --- | --- |
 | **alive** | do not fire — healthy, or freshly recreated. This neutralises every lossy-cache shape. |
-| **terminating** or **absent** | **record the departure** — the pod is gone, or going, and nothing brings it back. |
+| **terminating** or **absent** | **record the departure** — the pod is gone, or going, and nothing brings it back. Unless it is **planned** (above), which records nothing and leaves the pass to bring it back. |
 | **failed** | **record the eviction** — a corpse is *present*, so it did not depart, but it is dead for good (below). |
 | the read failed | **do nothing** — never latch on an unknown. The next hook entry retries. |
 

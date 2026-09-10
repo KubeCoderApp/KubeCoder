@@ -6,8 +6,9 @@ the object-apply and the pod-create ([operations.md](operations.md)) leaves an e
 no recorded error**, re-deriving `provisioning`/`starting` forever with nothing to rescue it. An env
 whose pod went away while the controller was down settles into the same shape, from the other
 direction: nothing was watching, so nothing was recorded. `stuck_env.py` is the periodic backstop
-that ends both. A pod that goes away while the controller *is* watching never reaches here:
-[departure.md](departure.md).
+that ends both. A pod that goes away while the controller *is* watching belongs to the live detector
+instead, and reaches here only where that detector deliberately records nothing — the eviction
+Kubernetes itself explains ([departure.md](departure.md)).
 
 ## Which envs the pass picks up
 
@@ -29,15 +30,27 @@ the pass, and a stuck **stop** is out of scope entirely: a pod ignoring graceful
 the env in `stopping`, which only the operator's zero-grace Kill (D111) clears
 ([operations.md](operations.md)).
 
+**A signalled process runs no pass at all.** Once this controller has been sent SIGTERM the whole
+pass stands down for the rest of that process's life (`shutdown.py`) — bring-back, the two backfills,
+the interrupted-delete resume and the orphan sweep alike. An outgoing controller must drive nothing:
+on a node drain it is being taken down by the very event that removed the pods, and a start it issues
+clears the marker, is admitted, and is then killed mid-bring-up as the executor shuts down — handing
+the replacement a fresh grace window and a no-cause error on an env it would otherwise have brought
+straight back. The replacement's own one-shot boot pass, which runs before its socket opens, is what
+picks the work up ([startup-and-daemons.md](../architecture/startup-and-daemons.md)).
+
 What the pass then does is **the marker's call**, and the two branches are opposite actions.
 
 ## The env that was up is started again (D215)
 
 **Marker present** ⇒ the controller observed this env's pod alive under the op it is *still* under,
-the pod is gone now, and the live detector never saw it go. That is the departure the detector
-structurally cannot see — a pod that vanished while the controller was down, for which no `DELETED`
-is ever delivered. The boot does drive the change hook for such an env, off the synthetic `ADDED`
-re-delivering a port-ful one's surviving Service, but the detector takes no verdict off that burst at
+the pod is gone now, and no error was recorded for it. Two shapes reach that, and the scheduled node
+drain is both of them. **One** the live detector structurally cannot see: a pod that vanished while
+the controller was down, for which no `DELETED` is ever delivered. **The other** it sees and
+deliberately says nothing about: a pod the Eviction API took, classified as planned, with the marker
+and the op left standing for exactly this pass ([departure.md](departure.md)). For the first, the
+boot does drive the change hook, off the synthetic `ADDED` re-delivering a port-ful one's surviving
+Service, but the detector takes no verdict off that burst at
 all ([departure.md](departure.md), gate 0) — which is what leaves this pass the sole decider on boot,
 and is why the lifespan arms the detector only once this pass has returned
 ([startup-and-daemons.md](../architecture/startup-and-daemons.md)). (A departure
@@ -45,12 +58,9 @@ missed through a *stream gap* is not in that class: the reconnect replay drives 
 env and not only the cached ones, so a port-less env — no Service, absent from `LiveCache.env_ids()`
 — is revisited there too, [watch.md](../state/watch.md).)
 
-For such an env the pass records nothing and **starts it again** (`EnvironmentService.start`). The
-scheduled node drain is why: it takes the controller down along with the env pods, so nothing is
-awake to see the departure — and nothing is awake to read `node.spec.unschedulable` or the
-eviction's `DisruptionTarget` condition either, so *"was this planned?"* is never asked at all. What
-survives the outage is the marker, which every env that was up carries, and those envs come back
-with no operator action.
+For such an env the pass records nothing and **starts it again** (`EnvironmentService.start`). What
+survives a drain either way is the marker, which every env that was up carries, and those envs come
+back with no operator action.
 
 **Exactly one attempt, and nothing holds a count.** `set_op` is the marker's one clearer
 ([pod-alive-marker.md](../state/pod-alive-marker.md)), so issuing the start erases the very evidence
@@ -77,8 +87,10 @@ KubeCoder **tried**, because it is written in the same call stack as the attempt
 refusal's own cause ([errors.md](../architecture/errors.md)) and asks for a Start once that is
 cleared rather than a Retry — a retry is precisely what just happened.
 
-**A pod that comes back and then goes away again is not this branch's.** The live detector sees that
-one, errors it within seconds and re-drives nothing (D154).
+**A pod that comes back and then goes away again is not this branch's** — the live detector sees that
+one and decides it (D154), erroring it within seconds and re-driving nothing. Unless Kubernetes
+explains the departure, in which case the detector records nothing and the env arrives back here on
+the next tick, marked and error-free, exactly as any other planned eviction does.
 
 ## Nothing was ever seen: claim no cause
 

@@ -178,8 +178,20 @@ holds the last `WorkerStatus` pulled from a running env's `GET /status` (see
 unreachable env has no entry and projects none.
 
 The env's **session set** is pulled in the same document and is deliberately not part of this: it is
-not projected onto `Environment` at all (D233) and it does not degrade to absence with the cache entry
-(D234, [session-linger.md](session-linger.md)). Nothing below applies to it.
+not projected onto `Environment` at all (D233), and it does not degrade to absence with the cache
+entry — because where the cache cannot answer, the worker's own disk can. `EnvironmentStore.sessions`
+returns the cache entry's set while there is an entry, and otherwise reads the session registry
+`runtime-state.json` off the env's `state/` dir (D099 as narrowed,
+[storage-and-metadata.md](storage-and-metadata.md)). So a **stopped** env reports the sessions its
+worker last persisted, which is exactly the set that env's next boot restores; the read is forgiving,
+and a file that is not there or not readable reports no sessions rather than failing the projection.
+
+The two sources differ in kind, and that is the point. The live set carries both tmux-backed and
+headless sessions; the registry carries the tmux-backed ones only, because a headless session is an
+in-memory reservation the worker never persists — so a stopped env promises no session that would not
+come back. The rule runs the same way for a **running** env whose worker has gone unreachable: its
+cache entry is evicted too, so it shows no headless rows until that worker answers again. Nothing
+below applies to the session set.
 
 `setupRunning` rides that same presence gate rather than carrying a third state: an entry that has
 not claimed finality is a sequence still running, and an env with no entry is running none, so the
