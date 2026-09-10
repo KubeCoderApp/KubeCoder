@@ -16,9 +16,9 @@ from kubecoder_controller.shutdown import ShutdownMark
 
 
 def test_the_graceful_shutdown_is_bounded() -> None:
-    # Unbounded, uvicorn's drain waits for every open connection to close — and the bot's and the
-    # MCP adapter's `GET /stream` subscriptions never do, which is how a signalled controller was
-    # still awake to watch the 2026-09-06 node drain. The bound must also stay inside the
+    # Unbounded, uvicorn's drain waits for every open connection to close — and the bot's and
+    # vscode-desktop's `GET /stream` subscriptions never do, which is how a signalled controller
+    # was still awake to watch the 2026-09-06 node drain. The bound must also stay inside the
     # controller pod's termination grace (the chart sets none, so Kubernetes' 30s default), or the
     # kill outruns it and it buys nothing.
     server = build_server(FastAPI(), ShutdownMark())

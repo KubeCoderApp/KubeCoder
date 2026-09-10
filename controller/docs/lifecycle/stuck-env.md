@@ -89,8 +89,9 @@ cleared rather than a Retry — a retry is precisely what just happened.
 
 **A pod that comes back and then goes away again is not this branch's** — the live detector sees that
 one and decides it (D154), erroring it within seconds and re-driving nothing. Unless Kubernetes
-explains the departure, in which case the detector records nothing and the env arrives back here on
-the next tick, marked and error-free, exactly as any other planned eviction does.
+explains the departure, in which case the detector records nothing and the env arrives back here
+marked and error-free — on the first tick past the grace window, which its restart's own `opSetAt`
+started over, exactly as any other planned eviction does.
 
 ## Nothing was ever seen: claim no cause
 

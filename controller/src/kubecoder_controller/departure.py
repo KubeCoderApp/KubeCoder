@@ -575,7 +575,9 @@ class DepartureDetector:
                 # PLANNED (slice 217): Kubernetes says it took this pod away on purpose, through
                 # the Eviction API a ``kubectl drain`` calls. Nothing is recorded at any severity,
                 # so the marker and the op stand — the record the stuck-env pass re-drives from
-                # (``stuck_env.py``). This log line is the only surface the incident reaches.
+                # (``stuck_env.py``). This log line is the whole of what the incident writes
+                # down — the env's own transition off ``running`` still rides the reconcile
+                # that follows the hook (``context.py``).
                 # Remembered against the op instance BEFORE returning, because the condition is
                 # readable only while the pod object is and the drain deletes it seconds later.
                 self._remember_planned(env_id, observed_under)

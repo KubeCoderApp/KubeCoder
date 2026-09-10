@@ -28,7 +28,7 @@ from .shutdown import ShutdownMark
 logger = logging.getLogger(__name__)
 
 # The ceiling on uvicorn's graceful shutdown. Its drain waits for every open connection to close,
-# and the bot's and the MCP adapter's ``GET /stream`` subscriptions (app.py, slice 182) do not —
+# and the bot's and vscode-desktop's ``GET /stream`` subscriptions (app.py, slice 182) do not —
 # nothing closes them from this end — so an unbounded drain leaves a signalled controller awake,
 # watching a cluster it no longer serves, until Kubernetes kills it. The bound cuts an in-flight
 # stream rather than draining it, on every deploy; both consumers reconnect and re-read their state

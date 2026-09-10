@@ -26,8 +26,10 @@ by construction (CT-07/CT-08).
 sessions) with its ownership **reconciled** to the home uid each time (slice 080), removed on reset
 with every other child (:meth:`reset_env`) and on delete with the env folder — and **writes
 nothing** inside it. The one thing it reads there is the worker's session registry, and only for an
-env whose worker cannot answer (``MetadataStore.read_session_registry``, D099 as narrowed): nothing
-in THIS module touches anything under ``state/``. Env pods hostPath-mount the *node* paths
+env whose worker cannot answer (``MetadataStore.read_session_registry``, D099 as narrowed) — no
+read of it lives in THIS module, whose only reach inside the dir is the ownership reconcile above
+(:meth:`_chown_state_tree`, which walks the tree but touches no *contents*). Env pods
+hostPath-mount the *node* paths
 ``<zfsHostPath>/<slug>/envs/<hash>/{work, home/*, sidecars/*, state}`` — D050; the dev container
 mounts ``state`` at ``/var/lib/kubecoder-worker``. On delete, the whole env folder is removed.
 
