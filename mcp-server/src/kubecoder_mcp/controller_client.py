@@ -336,9 +336,8 @@ class ControllerClient:
         ``NAME=VALUE`` ``env_vars`` pass-through — ride as the camelCase body; a create that asks
         for none of them carries no body at all. Returns the create :class:`StatusSnapshot`,
         whose ``agent`` / ``model`` are the values sent, ``None`` for one not sent; the usable
-        handle is its ``name``, and
-        its ``session_id`` is the conversation the session is bound to — the ``resume`` id when one
-        was given, else empty until the first turn mints one."""
+        handle is its ``name``, and its ``session_id`` is the conversation the session is bound to —
+        the ``resume`` id when one was given, else empty until the first turn mints one."""
         request = HeadlessCreateRequest(
             cwd=cwd,
             resume=resume,

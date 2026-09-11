@@ -20,9 +20,8 @@ A tool is an `async def` decorated with `@mcp.tool()`. Its **signature** becomes
 its **return annotation** becomes the output schema, both derived by FastMCP from the pydantic types
 — the `kubecoder_contracts` wire models, or the adapter's own reply models where
 [D265](#replies-gets-carry-everything-lists-carry-headlines-operations-report-their-own-result-d265)
-shapes the reply. There is no second copy of a name, an argument
-list or a schema anywhere in the adapter, and none in the client either: the client reads them off
-the live `tools/list`.
+shapes the reply. There is no second copy of a name, an argument list or a schema anywhere in the
+adapter, and none in the client either: the client reads them off the live `tools/list`.
 
 This is the same principle the worker's in-pod tools follow, reached by a different mechanism. The
 worker's Claude is served from a generated `tooldefs.json` artifact because a Go binary cannot
@@ -38,9 +37,9 @@ Two things carry the human-readable half:
 - **`Annotated[T, Field(description=...)]` describes an argument.** Descriptions shared across tools
   are module-level aliases rather than repeated literals: `Env`, `Project`, and the session family's
   `SessionId` / `ExpectConversationId` / the `Start*` launch arguments, and the env family's
-  `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput`. `tools/project.py` and `tools/session.py` import `Env`
-  from `tools/environment.py`, so the env identifier is described once for all 24 tools that take
-  it.
+  `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput`. `tools/project.py` and
+  `tools/session.py` import `Env` from `tools/environment.py`, so the env identifier is described
+  once for all 24 tools that take it.
 
 The server itself also carries `instructions` (`server.py`'s `SERVER_INSTRUCTIONS`) — the orientation the client sees
 before any tool: what the server is for, and that every tool names its environment explicitly.
