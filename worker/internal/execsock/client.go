@@ -42,19 +42,22 @@ type Session struct {
 	pty  *os.File
 }
 
-// Start dials the exec socket at path and starts cmd there. It returns a *Failure when the daemon
-// refused the request or could not start the command, and any other error when the socket transport
-// itself failed.
-//
-// The returned Session owns the connection: closing it is what tells the daemon to kill the
-// command's process group.
+// Start dials the exec socket at path once and starts cmd there, as StartOn does.
 func Start(path string, cmd Command) (*Session, error) {
 	c, err := net.Dial("unix", path)
 	if err != nil {
 		return nil, err
 	}
-	conn := c.(*net.UnixConn)
+	return StartOn(c.(*net.UnixConn), cmd)
+}
 
+// StartOn starts cmd over conn, a connection already dialled to an exec socket, and owns conn from
+// the call on: every failure closes it. It returns a *Failure when the daemon refused the request or
+// could not start the command, and any other error when the socket transport itself failed.
+//
+// The returned Session owns the connection: closing it is what tells the daemon to kill the
+// command's process group.
+func StartOn(conn *net.UnixConn, cmd Command) (*Session, error) {
 	var fds []int
 	if !cmd.TTY {
 		if cmd.Stdin == nil || cmd.Stdout == nil || cmd.Stderr == nil {

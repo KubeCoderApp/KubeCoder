@@ -2,8 +2,10 @@ package cexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
@@ -131,7 +133,7 @@ func attachExec(plan ExecPlan) (execsock.Status, error) {
 // Closing the session on the way out is what tells the daemon to kill the command's process group —
 // a no-op once Wait has returned, and the disconnect-kill on any earlier return.
 func runOverSocket(plan ExecPlan, stdin, stdout, stderr *os.File) (execsock.Status, error) {
-	sess, err := execsock.Start(plan.Socket, execsock.Command{
+	sess, err := startWhenServing(context.Background(), plan.Socket, execsock.Command{
 		Argv:   plan.Command,
 		Dir:    plan.Dir,
 		Env:    plan.Env,
@@ -161,7 +163,7 @@ const terminalDrainBound = 2 * time.Second
 // socket.
 func attachTerminal(plan ExecPlan) (execsock.Status, error) {
 	rows, cols := terminalSize()
-	sess, err := execsock.Start(plan.Socket, execsock.Command{
+	sess, err := startWhenServing(context.Background(), plan.Socket, execsock.Command{
 		Argv: plan.Command,
 		Dir:  plan.Dir,
 		Env:  plan.Env,
@@ -273,6 +275,48 @@ func signalExitCode(sig os.Signal) int {
 	return 128
 }
 
+// dialRetryWindow bounds how long one dial waits for a sidecar's exec socket to come up: a sidecar is
+// a native sidecar with no startup probe, so a statement can reach its socket before the daemon has
+// bound it (missing) or while a previous container's socket file is still there (refusing). It is
+// shorter than preflightTimeout, so a socket that binds within the window still leaves the probe,
+// which runs under that bound, time to finish. Vars, not consts, so a test can shrink them.
+var (
+	dialRetryWindow   = 3 * time.Second
+	dialRetryInterval = 100 * time.Millisecond
+)
+
+// dialExecSocket dials the exec socket at path, retrying while the socket is missing or refusing
+// connections until dialRetryWindow or ctx ends, and then returns the last dial error. Any other dial
+// error returns at once.
+func dialExecSocket(ctx context.Context, path string) (*net.UnixConn, error) {
+	ctx, cancel := context.WithTimeout(ctx, dialRetryWindow)
+	defer cancel()
+	for {
+		c, err := net.Dial("unix", path)
+		if err == nil {
+			return c.(*net.UnixConn), nil
+		}
+		if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(dialRetryInterval):
+		}
+	}
+}
+
+// startWhenServing is execsock.Start over dialExecSocket: every dial cexec makes rides out a sidecar
+// that is not serving yet.
+func startWhenServing(ctx context.Context, path string, cmd execsock.Command) (*execsock.Session, error) {
+	conn, err := dialExecSocket(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return execsock.StartOn(conn, cmd)
+}
+
 // probeExec is the production Probe seam: the on-connect preflight round-trip (WK-04) over the same
 // exec socket as the real command, non-TTY with no stdin, its stdout captured into a buffer the pure
 // parseProbe reads. It enters NONE of attachTerminal's raw-mode / signal / resize machinery. A
@@ -290,7 +334,7 @@ func probeExec(ctx context.Context, req ProbeRequest) (string, error) {
 	}
 	defer func() { _ = stdoutR.Close() }()
 
-	sess, startErr := execsock.Start(req.Socket, execsock.Command{
+	sess, startErr := startWhenServing(ctx, req.Socket, execsock.Command{
 		Argv:   req.Command,
 		Env:    req.Env,
 		Stdin:  null,

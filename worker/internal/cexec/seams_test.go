@@ -3,7 +3,9 @@ package cexec
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -181,17 +183,156 @@ func TestRunMissingWorkingDirectoryIsNotASetupError(t *testing.T) {
 	}
 }
 
-// A socket nothing is listening on is a TRANSPORT failure: 125, with the line that distinguishes it
-// from a remote command that happened to exit 125.
+// shrinkDialRetry sets the dial retry window for the rest of the test.
+func shrinkDialRetry(t *testing.T, window time.Duration) {
+	t.Helper()
+	prev := dialRetryWindow
+	dialRetryWindow = window
+	t.Cleanup(func() { dialRetryWindow = prev })
+}
+
+// A socket nothing ever serves is a TRANSPORT failure once the retry window is spent: 125, with the
+// line that distinguishes it from a remote command that happened to exit 125, still carrying the
+// dial's own error.
 func TestRunUnservedSocketIsATransportFailure(t *testing.T) {
+	const window = 200 * time.Millisecond
+	shrinkDialRetry(t, window)
 	tr := &pipedTransport{}
 	d, errb := realDeps(t, filepath.Join(t.TempDir(), "nobody-home.sock"), tr.exec(t))
 
+	began := time.Now()
 	if code := Run(d, []string{"tool", "true"}); code != exitTransport {
 		t.Fatalf("Run = %d, want %d", code, exitTransport)
 	}
+	if took := time.Since(began); took < window {
+		t.Errorf("Run failed after %s, want no sooner than the %s retry window", took, window)
+	}
 	if !strings.Contains(errb.String(), "could not reach the") || !strings.Contains(errb.String(), "kc env restart") {
 		t.Errorf("stderr = %q, want the transport distinguisher line, framed as an environment fault", errb.String())
+	}
+	if !strings.Contains(errb.String(), "connect: no such file or directory") {
+		t.Errorf("stderr = %q, want the dial's own error in the transport line", errb.String())
+	}
+}
+
+// daemonAfter starts a real exec daemon on path once delay has passed, the way a sidecar's daemon
+// binds some time after a statement may already be dialling it.
+func daemonAfter(t *testing.T, path string, delay time.Duration) {
+	t.Helper()
+	bound := make(chan *execsock.Server, 1)
+	served := make(chan error, 1)
+	timer := time.AfterFunc(delay, func() {
+		srv, err := execsock.Listen(path)
+		if err != nil {
+			t.Errorf("Listen(%s): %v", path, err)
+			bound <- nil
+			return
+		}
+		bound <- srv
+		served <- srv.Serve()
+	})
+	t.Cleanup(func() {
+		if !timer.Stop() {
+			if srv := <-bound; srv != nil {
+				if err := srv.Close(); err != nil {
+					t.Errorf("Close: %v", err)
+				}
+				if err := <-served; err != nil {
+					t.Errorf("Serve: %v", err)
+				}
+			}
+		}
+	})
+}
+
+// staleSocket leaves a socket file at path that nothing listens on — what a previous container's
+// daemon leaves in the volume — so a dial there is refused rather than missing.
+func staleSocket(t *testing.T, path string) {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("Listen(%s): %v", path, err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := ln.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// A sidecar whose daemon starts serving partway through the retry window serves the command, and the
+// preflight probe — whose own dial rides out the same wait — runs rather than warning, whether the
+// socket was missing or refusing when cexec first dialled it.
+func TestRunRidesOutASidecarNotYetServing(t *testing.T) {
+	const delay = 500 * time.Millisecond
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, path string)
+	}{
+		{"missing", func(*testing.T, string) {}},
+		{"refusing", staleSocket},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "exec.sock")
+			tc.setup(t, path)
+			daemonAfter(t, path, delay)
+			tr := &pipedTransport{}
+			d, errb := realDeps(t, path, tr.exec(t))
+
+			began := time.Now()
+			if code := Run(d, []string{"tool", "echo", "served"}); code != 0 {
+				t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+			}
+			if took := time.Since(began); took < delay {
+				t.Errorf("Run returned after %s, before the daemon bound at %s", took, delay)
+			}
+			if tr.stdout.String() != "served\n" {
+				t.Errorf("stdout = %q, want the command's output", tr.stdout.String())
+			}
+			if strings.Contains(errb.String(), "preflight probe could not run") {
+				t.Errorf("stderr = %q, want no preflight warning for a socket that bound within the window", errb.String())
+			}
+		})
+	}
+}
+
+// The retry honours the context it is given: a cancelled caller stops the wait long before the
+// window, with the dial's own error.
+func TestDialExecSocketHonoursItsContext(t *testing.T) {
+	shrinkDialRetry(t, time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	began := time.Now()
+	_, err := dialExecSocket(ctx, filepath.Join(t.TempDir(), "nobody-home.sock"))
+	if !errors.Is(err, unix.ENOENT) {
+		t.Fatalf("dialExecSocket err = %v, want the dial's ENOENT", err)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("dialExecSocket returned after %s, want the cancelled context to end the wait", took)
+	}
+}
+
+// A dial that fails for any other reason than a missing or refusing socket is not retried.
+func TestDialExecSocketOtherErrorsFailAtOnce(t *testing.T) {
+	shrinkDialRetry(t, time.Minute)
+	// Longer than a unix socket address can hold, so the dial fails before it reaches any socket.
+	path := filepath.Join(t.TempDir(), strings.Repeat("x", 200))
+
+	began := time.Now()
+	_, err := dialExecSocket(context.Background(), path)
+	if err == nil || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ECONNREFUSED) {
+		t.Fatalf("dialExecSocket err = %v, want a dial error that is neither missing nor refusing", err)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("dialExecSocket returned after %s, want an unretried failure", took)
+	}
+}
+
+// The probe runs under preflightTimeout, dial included, so the window has to leave it room to run
+// once the socket binds.
+func TestDialRetryWindowFitsInsidePreflightTimeout(t *testing.T) {
+	if dialRetryWindow >= preflightTimeout {
+		t.Errorf("dialRetryWindow = %s, want it shorter than preflightTimeout (%s)", dialRetryWindow, preflightTimeout)
 	}
 }
 
