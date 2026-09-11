@@ -178,6 +178,16 @@ func (p *streamProcessor) processLine(raw string) []string {
 	return nil
 }
 
+// nudgeLine is the log line for the worker's nudge, naming the running tasks it asked the model
+// about.
+func (p *streamProcessor) nudgeLine(tasks []namedTask) string {
+	named := make([]string, len(tasks))
+	for i, k := range tasks {
+		named[i] = fmt.Sprintf("%s (%s)", k.id, truncate(k.description, 80))
+	}
+	return fmt.Sprintf("%s [nudge] Asked the model to stop or keep tasks still running: %s", p.elapsed(), strings.Join(named, ", "))
+}
+
 // toolDescription humanises a tool_use into a short description (port of _tool_description).
 func toolDescription(name string, inp map[string]any) string {
 	switch name {

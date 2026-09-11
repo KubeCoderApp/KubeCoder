@@ -22,6 +22,9 @@ type turnTracker struct {
 	// Agent.
 	pending map[string]task
 
+	// started is every tracked id in `task_started` order, the order a nudge names tasks in.
+	started []string
+
 	// notified is every id already accounted for, because the stream re-emits `task_started` for ids
 	// it has already notified and repeats a `task_notification` for the same id.
 	notified map[string]bool
@@ -32,14 +35,31 @@ type turnTracker struct {
 	// betweenTurns is whether a `result` has landed and no turn has opened since — half of the
 	// ambiguous end awaitingDelivery reports.
 	betweenTurns bool
+
+	// nudged is set once the worker has written a nudge into this send's stdin.
+	nudged bool
+
+	// nudgeQueued is a nudge written with no turn opened since.
+	nudgeQueued bool
+
+	// nudgeTurn is whether the turn under way is known to be the nudge's own: the first to open after
+	// the nudge was written, on `system`/`init`, with nothing owed but the nudge. A wakeup's turn opens
+	// on `command_lifecycle`, and a turn opening with a delivery owed may be that delivery's.
+	nudgeTurn bool
 }
 
 // task is what the stream has said about one running task.
 type task struct {
+	// description is the model's own label for the call, from `task_started`.
+	description string
+
 	// backgrounded is set by `task_started`, or later by the `task_updated` that moves a running
 	// foreground task to the background (a Bash call that hit its timeout).
 	backgrounded    bool
 	ownedBySubagent bool
+
+	// named is set once a nudge has named the task; no later nudge names it again.
+	named bool
 }
 
 // deliverable reports whether the task's completion owes this conversation a delivery turn. A
@@ -58,6 +78,10 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 	sub := getStr(obj, "subtype")
 	id := getStr(obj, "task_id")
 	if opensTurn(typ, sub, obj) {
+		if t.betweenTurns {
+			t.nudgeTurn = t.nudgeQueued && typ == "system" && sub == "init" && t.owed == 1
+			t.nudgeQueued = false
+		}
 		t.betweenTurns = false
 	}
 
@@ -68,9 +92,11 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 			return false // a re-emitted start would hold the turn open for work that is already over
 		}
 		t.pending[id] = task{
+			description:     getStr(obj, "description"),
 			backgrounded:    getBool(obj, "is_backgrounded"),
 			ownedBySubagent: getBool(obj, "owned_by_subagent"),
 		}
+		t.started = append(t.started, id)
 
 	case typ == "system" && sub == "task_updated":
 		// Only the move to the background is read: a task deliverable once stays deliverable, so no
@@ -99,6 +125,7 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 
 	case typ == "result":
 		t.betweenTurns = true
+		t.nudgeTurn = false
 		if t.owed > 0 {
 			t.owed--
 		}
@@ -123,6 +150,53 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 // `task_progress` into this stream — so this is the only state the engine's quiet window may resolve.
 func (t *turnTracker) awaitingDelivery() bool {
 	return t.betweenTurns && t.owed > 0 && len(t.pending) == 0
+}
+
+// nudgeDue reports that a `result` has landed, no turn has opened since, and a task no nudge has
+// named is still running: the state whose silence the engine's nudge timer measures.
+func (t *turnTracker) nudgeDue() bool {
+	return t.betweenTurns && len(t.unnamed()) > 0
+}
+
+// unnamed is the running tasks no nudge has named, in start order.
+func (t *turnTracker) unnamed() []string {
+	var ids []string
+	for _, id := range t.started {
+		if k, running := t.pending[id]; running && !k.named {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// nudge records the worker's nudge and returns the tasks it names: every running task no earlier
+// nudge named. The nudge's turn is charged like a delivery, so its result never pays for a
+// completion notified inside it; where the CLI folds the nudge into a turn already starting, that
+// charge is never paid and the quiet window releases it.
+func (t *turnTracker) nudge() []namedTask {
+	var named []namedTask
+	for _, id := range t.unnamed() {
+		k := t.pending[id]
+		k.named = true
+		t.pending[id] = k
+		named = append(named, namedTask{id: id, description: k.description})
+	}
+	t.owed++
+	t.nudged = true
+	t.nudgeQueued = true
+	return named
+}
+
+// omitsFromReply reports whether a `result` event's text stays out of the send's reply as part of
+// the worker's own exchange with the session: the result closes the turn known to be the nudge's, or
+// a nudge has been written and the result's whole text is WAITING. Where the stream cannot tell the
+// nudge's turn from a delivery's, the text is kept, because a delivery's text dropped is part of the
+// answer lost. Judged before observe is fed the same event, which ends the nudge's turn.
+func (t *turnTracker) omitsFromReply(obj map[string]any) bool {
+	if getStr(obj, "type") != "result" {
+		return false
+	}
+	return t.nudgeTurn || (t.nudged && strings.TrimSpace(getStr(obj, "result")) == nudgeWaiting)
 }
 
 // opensTurn reports an event that shows a turn under way: its opener — `system`/`init`, or the
@@ -172,23 +246,24 @@ func extractResult(obj map[string]any) (string, bool, bool) {
 const resultSeparator = "\n\n"
 
 // turnResult accumulates a turn's `result` events into the reply its turn record carries: every
-// text, in stream order, separated by a blank line. A turn that backgrounds work spans several
-// results, and each one's text is the model's answer to a driver — a close-out written by an earlier
-// one is lost if the last overwrites it. The error flag is the last result's alone: it reports how
-// the turn ended.
+// text, in stream order, separated by a blank line, less the worker's own exchange with the session
+// (turnTracker.omitsFromReply). A turn that backgrounds work spans several results, and each one's
+// text is the model's answer to a driver — a close-out written by an earlier one is lost if the last
+// overwrites it. The error flag is the last result's alone: it reports how the turn ended.
 type turnResult struct {
 	texts   []string
 	isError bool
 }
 
-// observe records obj when it is a `result` event, ignoring every other event. An empty text
-// contributes nothing, so the join never opens or closes on a separator.
-func (r *turnResult) observe(obj map[string]any) {
+// observe records obj when it is a `result` event, ignoring every other event. An empty text, or an
+// omitted one, contributes nothing, so the join never opens or closes on a separator; the error
+// flag is recorded either way.
+func (r *turnResult) observe(obj map[string]any, omit bool) {
 	text, isError, isResult := extractResult(obj)
 	if !isResult {
 		return
 	}
-	if text != "" {
+	if text != "" && !omit {
 		r.texts = append(r.texts, text)
 	}
 	r.isError = isError

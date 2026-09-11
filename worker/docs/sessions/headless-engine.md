@@ -30,7 +30,9 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
   re-invokes the model when backgrounded sub-agents/Bash finish), streams stdout through the
   condenser into the on-disk log,
   detects the terminal `result`, then closes stdin + reaps. The subprocess does **not** stay warm
-  between sends — continuity is `--resume`.
+  between sends — continuity is `--resume`. That envelope is the only message a send writes, except
+  for the worker's own system interactions with the session: the **nudge** (below) is a second user
+  message written into the same open stdin.
 - **One conversation id, not a requested/observed pair.** The engine holds a single `sessionID`: the
   create's `resume` id seeds it, and the last id a turn's stream reports overwrites it. So a create
   that resumes is bound from the moment of create and reports that id on its snapshot and on the
@@ -43,9 +45,13 @@ task) dials the localhost sub-path. This doc is the engine; the wire surface is 
   late/reconnecting reader still gets it. Its text is the **whole turn's**: one prompt emits several
   `result` events (below), and every text they carried is joined in stream order, separated by a
   blank line — so a close-out the model wrote before the turn backgrounded a wait reaches the driver
-  instead of being overwritten by the last re-invocation's reply. A result with no text contributes
-  nothing to the join, and `isError` is the **last** result's alone, because it reports how the turn
-  ended (`turnResult`, `turn.go`).
+  instead of being overwritten by the last re-invocation's reply. The worker's own system
+  interactions with the session stay out of the join: a result that closes the turn known to answer
+  the nudge is left out whole, and so is any result whose whole text is `WAITING` once a nudge has
+  been written. Where the stream cannot tell the nudge's turn from a delivery's, its text is kept,
+  because a delivery's text dropped is part of the answer lost. A result with no text contributes
+  nothing to the join, and `isError` is the **last** result's alone, omitted or not, because it
+  reports how the turn ended (`turnResult`, `turn.go`).
 - **A turn's context dies with the turn.** Resolution cancels it, and the paths that end a turn from
   outside — `Interrupt`, `End`, the idle reaper — cancel it themselves, so the spawn's
   cancel-kills-the-process watcher goroutine returns with the turn rather than parking on
@@ -166,6 +172,22 @@ turn timeout: a turn with work still running is never in that state, because a l
 `task_progress` into the same stream; the wait restarts on every line the process emits; and the next
 turn's opening event disarms the window outright. The margin comes off the captures, where the whole
 delivery turn takes seconds.
+
+A task the model leaves running is the other hold, and it gets **one nudge**. When a `result` —
+the model's own or a delivery turn's — leaves running a task no earlier nudge named, and the stream
+then emits no line at all for `nudgeQuietWindow` (60 s; any line restarts the wait), the worker
+writes one user message into the open stdin. It names each such task by its `task_id` and its
+`task_started` `description`, and asks the model to stop any it no longer needs with TaskStop or to
+reply `WAITING`; the text is `capture.sh`'s `NUDGE`, the one the nudge captures were driven with. A
+background Bash emits nothing while it runs, so it is nudged at 60 s; a running sub-agent streams
+`task_progress` and in practice never is. A task is named at most once, so a model that keeps one is
+taken at its word and the caller's timeout is the only bound: no worker-side kill, cap or turn
+timeout exists. The nudge's turn is charged like a delivery, so its result never pays for a
+completion notified inside it: a task the model stops there is charged like any other, and the send
+ends on the quiet window after the nudge turn's result. A nudge the CLI folds into a turn already
+starting leaves that charge unpaid, and the quiet window releases it too. The turn known to be the
+nudge's is the first to open after it on `system`/`init` with nothing else owed; a wakeup's turn
+opens on `command_lifecycle`. The condensed log carries a `[nudge]` line naming the tasks.
 
 The response is delivered as a **replayable event stream**, not a JSON return
 (`Engine.StreamResponse(ctx, name, waitMs, offset)` → a channel of typed `Event`s the HTTP layer

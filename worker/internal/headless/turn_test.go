@@ -2,6 +2,7 @@ package headless
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/claudeshim"
@@ -329,19 +330,27 @@ func TestTurnTrackerOverTheCaptures(t *testing.T) {
 	captures := []struct {
 		name string
 		end  captureEnd
+		// nudged: the worker's nudge is written right after the model's own result, where capture.sh
+		// wrote the capture's second envelope.
+		nudged bool
 	}{
-		{claudeshim.GoldenHeadlessSuccess, onLastResult},
-		{claudeshim.GoldenHeadlessError, onLastResult},
-		{claudeshim.GoldenHeadlessTask, onLastResult},
-		{claudeshim.GoldenHeadlessTaskMidTurn, onLastResult},
-		{claudeshim.GoldenHeadlessSubagents, onLastResult},
+		{claudeshim.GoldenHeadlessSuccess, onLastResult, false},
+		{claudeshim.GoldenHeadlessError, onLastResult, false},
+		{claudeshim.GoldenHeadlessTask, onLastResult, false},
+		{claudeshim.GoldenHeadlessTaskMidTurn, onLastResult, false},
+		{claudeshim.GoldenHeadlessSubagents, onLastResult, false},
 		// #962: the moved task's completion lands after the model's own result and is delivered.
-		{claudeshim.GoldenHeadlessTaskMoved, onLastResult},
+		{claudeshim.GoldenHeadlessTaskMoved, onLastResult, false},
 		// #961 fault 1 (ruling D1): the completion the model consumed inside its turn is charged a
 		// delivery the CLI never runs.
-		{claudeshim.GoldenHeadlessTaskAbsorbed, onQuietWindow},
+		{claudeshim.GoldenHeadlessTaskAbsorbed, onQuietWindow, false},
 		// A wakeup owes the send nothing: its turn runs in a send only while something else holds it.
-		{claudeshim.GoldenHeadlessWakeup, onFirstResult},
+		{claudeshim.GoldenHeadlessWakeup, onFirstResult, false},
+		// V05: the task stopped inside the nudge's turn is charged like any other, and the nudge turn's
+		// result does not pay it.
+		{claudeshim.GoldenHeadlessNudgeTaskStop, onQuietWindow, true},
+		// V05: after WAITING the send is held until the kept task's delivery turn.
+		{claudeshim.GoldenHeadlessNudgeWaiting, onLastResult, true},
 	}
 	for _, c := range captures {
 		t.Run(c.name, func(t *testing.T) {
@@ -363,6 +372,12 @@ func TestTurnTrackerOverTheCaptures(t *testing.T) {
 				}
 				if tracker.observe(event) && terminalAt < 0 {
 					terminalAt = i
+				}
+				if c.nudged && len(resultsAt) == 1 && resultsAt[0] == i {
+					if !tracker.nudgeDue() {
+						t.Fatal("the model's own result left no running task for the nudge to name")
+					}
+					tracker.nudge()
 				}
 			}
 			if len(resultsAt) == 0 {
@@ -450,7 +465,7 @@ func TestTurnResultAccumulates(t *testing.T) {
 		`{"type":"result","duration_ms":10}`,
 		`{"type":"result","result":"second"}`,
 	} {
-		r.observe(obj(t, line))
+		r.observe(obj(t, line), false)
 	}
 	if got := r.text(); got != "first\n\nsecond" {
 		t.Errorf("text = %q, want the two texts joined with no empty part between them", got)
@@ -461,4 +476,122 @@ func TestTurnResultAccumulates(t *testing.T) {
 	if r.empty() {
 		t.Error("a turnResult holding text should not be empty")
 	}
+
+	// An omitted result contributes no text, and still reports how the turn ended.
+	r.observe(obj(t, `{"type":"result","result":"the nudge's reply","is_error":true}`), true)
+	if got := r.text(); got != "first\n\nsecond" {
+		t.Errorf("text = %q, want the omitted result's text left out", got)
+	}
+	if !r.isError {
+		t.Error("isError should be the omitted last result's true")
+	}
+}
+
+// R1 (V02, V04): the nudge is due once a result — the model's own or a delivery turn's — leaves tasks
+// running and no turn has opened since; it names every such task in start order, with its
+// description, and never names a task twice.
+func TestNudgeNamesEachRunningTaskOnce(t *testing.T) {
+	tr := newTurnTracker()
+	tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+	tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"b","description":"Sleep b","is_backgrounded":true}`))
+	tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","description":"Sleep a","is_backgrounded":true}`))
+	if tr.nudgeDue() {
+		t.Fatal("no nudge is due inside the model's own turn")
+	}
+	tr.observe(obj(t, `{"type":"result","result":"started"}`))
+	if !tr.nudgeDue() {
+		t.Fatal("a nudge is due: the result left two tasks running")
+	}
+	if got := tr.nudge(); !slices.Equal(got, []namedTask{{"b", "Sleep b"}, {"a", "Sleep a"}}) {
+		t.Errorf("the nudge names %v, want both tasks in start order", got)
+	}
+	if tr.nudgeDue() {
+		t.Fatal("no nudge is due for tasks a nudge already named")
+	}
+	tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+	tr.observe(obj(t, `{"type":"result","result":"WAITING"}`))
+	if tr.nudgeDue() {
+		t.Fatal("after WAITING no nudge is due: both tasks were named")
+	}
+
+	// a's delivery turn starts another task: after its result only that one is named, b never again.
+	tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a"}`))
+	tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+	tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"c","description":"Sleep c","is_backgrounded":true}`))
+	if tr.nudgeDue() {
+		t.Fatal("no nudge is due while a turn is under way")
+	}
+	tr.observe(obj(t, `{"type":"result","result":"a delivered"}`))
+	if got := tr.nudge(); !slices.Equal(got, []namedTask{{"c", "Sleep c"}}) {
+		t.Errorf("the second nudge names %v, want the new task alone", got)
+	}
+}
+
+// D2, A1 (V03): what the reply leaves out once the worker has nudged. The turn known to be the
+// nudge's is omitted whole; a turn the stream cannot tell from a delivery's keeps its text unless
+// that text is WAITING.
+func TestReplyOmitsTheNudgeExchange(t *testing.T) {
+	// nudged is a tracker past the model's own result, with tasks a and b running and nudged.
+	nudged := func(t *testing.T) *turnTracker {
+		t.Helper()
+		tr := newTurnTracker()
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":true}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"b","is_backgrounded":true}`))
+		tr.observe(obj(t, `{"type":"result","result":"own"}`))
+		tr.nudge()
+		return tr
+	}
+	// reply feeds lines the way runTurn does and returns the texts the reply keeps.
+	reply := func(t *testing.T, tr *turnTracker, lines ...string) []string {
+		t.Helper()
+		var r turnResult
+		for _, line := range lines {
+			event := obj(t, line)
+			r.observe(event, tr.omitsFromReply(event))
+			tr.observe(event)
+		}
+		return r.texts
+	}
+
+	t.Run("WAITING is kept when no nudge was written", func(t *testing.T) {
+		if got := reply(t, newTurnTracker(), `{"type":"result","result":"WAITING"}`); !slices.Equal(got, []string{"WAITING"}) {
+			t.Errorf("reply = %q, want the model's own WAITING", got)
+		}
+	})
+
+	t.Run("the nudge's turn is omitted whole and a delivery after it kept", func(t *testing.T) {
+		got := reply(t, nudged(t),
+			`{"type":"system","subtype":"init"}`,
+			`{"type":"result","result":"Keeping both."}`,
+			`{"type":"system","subtype":"task_notification","task_id":"a"}`,
+			`{"type":"system","subtype":"init"}`,
+			`{"type":"result","result":"a delivered"}`)
+		if !slices.Equal(got, []string{"a delivered"}) {
+			t.Errorf("reply = %q, want the delivery's text alone", got)
+		}
+	})
+
+	t.Run("a turn opening with a delivery owed keeps its text", func(t *testing.T) {
+		got := reply(t, nudged(t),
+			`{"type":"system","subtype":"task_notification","task_id":"a"}`,
+			`{"type":"system","subtype":"init"}`,
+			`{"type":"result","result":"a delivered"}`,
+			`{"type":"system","subtype":"init"}`,
+			`{"type":"result","result":"WAITING"}`,
+			`{"type":"system","subtype":"init"}`,
+			`{"type":"result","result":"Keeping b."}`)
+		if !slices.Equal(got, []string{"a delivered", "Keeping b."}) {
+			t.Errorf("reply = %q, want every text but WAITING", got)
+		}
+	})
+
+	t.Run("a wakeup's turn is not the nudge's", func(t *testing.T) {
+		got := reply(t, nudged(t),
+			`{"type":"command_lifecycle","state":"started"}`,
+			`{"type":"system","subtype":"init"}`,
+			`{"type":"result","result":"AWAKE"}`)
+		if !slices.Equal(got, []string{"AWAKE"}) {
+			t.Errorf("reply = %q, want the wakeup's text", got)
+		}
+	})
 }

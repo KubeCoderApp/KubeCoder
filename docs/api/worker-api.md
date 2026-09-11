@@ -412,7 +412,9 @@ is its own flat model:
 - `event: result` → a terminal **result event** `{ "turn": 3, "result": "…", "isError": false,
   "interrupted": false }` — the monotonic turn number (output-side freshness) and the turn outcome;
   `result` is the turn's whole text, every result the turn produced joined in order, blank-line
-  separated. Ends an unbounded stream.
+  separated, less the worker's own system interactions with the session: a result the worker knows
+  answers its nudge about background tasks left running is left out, as is any result whose whole
+  text is `WAITING` once a nudge has been written. Ends an unbounded stream.
 - `event: incomplete` → the bounded-poll non-terminal end marker carrying the current
   `HeadlessStatus` (a scalar, no object model), telling the caller to re-open.
 - `: keepalive` comment heartbeats hold the connection open through quiet stretches (heartbeat

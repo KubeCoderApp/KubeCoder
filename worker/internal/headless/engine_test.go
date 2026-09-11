@@ -36,16 +36,40 @@ type fakeProcess struct {
 	killOnce  sync.Once
 	mu        sync.Mutex
 	stdin     bool
+
+	// written receives every message written into stdin after the spawn's own; onWrite, when set,
+	// answers one.
+	written chan string
+	onWrite func(message string)
 }
 
 // The line buffer holds the longest committed capture whole, so a test can script a turn without a
 // second goroutine racing the engine's own teardown of the channel.
 func newFakeProcess() *fakeProcess {
-	return &fakeProcess{lines: make(chan string, 256), killed: make(chan struct{})}
+	return &fakeProcess{lines: make(chan string, 256), killed: make(chan struct{}), written: make(chan string, 8)}
 }
 func (f *fakeProcess) emit(line string)     { f.lines <- line }
 func (f *fakeProcess) closeLines()          { f.closeOnce.Do(func() { close(f.lines) }) }
 func (f *fakeProcess) Lines() <-chan string { return f.lines }
+func (f *fakeProcess) WriteMessage(message string) error {
+	f.written <- message
+	if f.onWrite != nil {
+		f.onWrite(message)
+	}
+	return nil
+}
+
+// nextWrite is the next message written into stdin after the spawn's own.
+func (f *fakeProcess) nextWrite(t *testing.T) string {
+	t.Helper()
+	select {
+	case message := <-f.written:
+		return message
+	case <-time.After(2 * time.Second):
+		t.Fatal("nothing was written into stdin within 2s")
+		return ""
+	}
+}
 func (f *fakeProcess) CloseStdin() error {
 	f.mu.Lock()
 	f.stdin = true

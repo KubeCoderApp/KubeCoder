@@ -49,7 +49,7 @@ func deriveVerdict(t *testing.T, stream []string) shimVerdict {
 		if sid := extractSessionID(obj); sid != "" && verdict.sessionID == "" {
 			verdict.sessionID = sid
 		}
-		result.observe(obj)
+		result.observe(obj, tracker.omitsFromReply(obj))
 		if tracker.observe(obj) && verdict.terminalAt < 0 {
 			verdict.terminalAt = len(verdict.shape)
 		}

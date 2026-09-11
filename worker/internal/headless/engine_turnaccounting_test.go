@@ -204,17 +204,24 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// driveToQuietWindow runs one turn whose stdout is the given lines and requires it to resolve on the
-// quiet window, with the window's warning. Every line is buffered before the turn reads its first,
-// and the window fires only once the engine has read them all: a turn resolved this way proves no
-// event after the last result disarmed the window. slog.SetDefault is process-global; no test in this
-// package runs in parallel.
-func driveToQuietWindow(t *testing.T, e *Engine, sp *fakeSpawner, name string, lines []string) (*fakeProcess, *contracts.ResultEvent) {
+// captureWarnings routes the process-global slog default into a buffer, warnings and up, for the
+// rest of the test. No test in this package runs in parallel.
+func captureWarnings(t *testing.T) *lockedBuffer {
 	t.Helper()
 	logs := &lockedBuffer{}
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
+	return logs
+}
+
+// driveToQuietWindow runs one turn whose stdout is the given lines and requires it to resolve on the
+// quiet window, with the window's warning. Every line is buffered before the turn reads its first,
+// and the window fires only once the engine has read them all: a turn resolved this way proves no
+// event after the last result disarmed the window.
+func driveToQuietWindow(t *testing.T, e *Engine, sp *fakeSpawner, name string, lines []string) (*fakeProcess, *contracts.ResultEvent) {
+	t.Helper()
+	logs := captureWarnings(t)
 
 	var p *fakeProcess
 	sp.hold = make(chan struct{})

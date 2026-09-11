@@ -346,9 +346,14 @@ type ReadyzReport struct {
 // (output-side
 // freshness); “result“ is the turn's whole text — every result the turn
 // produced, in
-// order, blank-line separated — and “is_error“ / “interrupted“ are the
-// terminal-condition flags. All three are optional and default to “None“ (a
-// Go-zero nil).
+// order, blank-line separated, less the worker's own system interactions with the
+// session
+// (a result the worker knows answers its nudge about background tasks left
+// running, and any
+// whole-text “WAITING“ once a nudge has been written) — and “is_error“ /
+// “interrupted“ are the terminal-condition flags. All three are optional and
+// default to
+// “None“ (a Go-zero nil).
 type ResultEvent struct {
 	// Interrupted corresponds to the JSON schema field "interrupted".
 	Interrupted *bool `json:"interrupted,omitempty"`

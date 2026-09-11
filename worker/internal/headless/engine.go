@@ -314,7 +314,8 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 	for {
 		var line string
 		var open bool
-		if tracker.awaitingDelivery() {
+		switch {
+		case tracker.awaitingDelivery():
 			// The turn is held open only by a completion the CLI has not delivered; resolve it if the
 			// stream stays silent through the window rather than parking the session forever.
 			select {
@@ -323,7 +324,16 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 				slog.Warn("headless turn resolved on the delivery quiet window", "name", s.name)
 				terminal = true
 			}
-		} else {
+		case tracker.nudgeDue():
+			// Tasks the model left running hold the turn open; on silence, ask it once per task to
+			// stop them or say it is waiting on them.
+			select {
+			case line, open = <-lines:
+			case <-e.after(nudgeQuietWindow):
+				e.nudge(s, proc, processor, tracker.nudge())
+				continue
+			}
+		default:
 			line, open = <-lines
 		}
 		if terminal || !open {
@@ -333,7 +343,7 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 			if sid := extractSessionID(obj); sid != "" {
 				e.setSessionID(s, sid)
 			}
-			result.observe(obj)
+			result.observe(obj, tracker.omitsFromReply(obj))
 			if tracker.observe(obj) {
 				terminal = true
 			}
@@ -363,6 +373,20 @@ func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string
 		result.isError = true
 	}
 	e.finishTurn(s, result.text(), result.isError)
+}
+
+// nudge writes the worker's nudge into the turn's open stdin and logs the tasks it names, so a
+// reader of the send's log sees why the model took another turn.
+func (e *Engine) nudge(s *sessionState, proc process, processor *streamProcessor, tasks []namedTask) {
+	ids := make([]string, len(tasks))
+	for i, k := range tasks {
+		ids[i] = k.id
+	}
+	slog.Info("headless turn nudged", "name", s.name, "tasks", ids)
+	e.appendLog(s, []string{processor.nudgeLine(tasks)})
+	if err := proc.WriteMessage(nudgeMessage(tasks)); err != nil {
+		slog.Error("headless nudge write failed", "name", s.name, "error", err)
+	}
 }
 
 // finishTurn resolves a turn under the lock: increment the monotonic turn, buffer the result event

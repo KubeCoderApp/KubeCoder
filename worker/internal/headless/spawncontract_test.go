@@ -31,6 +31,16 @@ func scriptedSpawn(t *testing.T) spawnFunc {
 			<-ctx.Done()
 			p.Kill()
 		}()
+		// A message written into the open stdin is answered with a turn of its own; the process
+		// reported its hooks once, at session start.
+		p.onWrite = func(message string) {
+			answer, _ := shimTurn{prompt: message}.run(t)
+			for _, line := range answer {
+				if obj, _ := parseObj(line); !isHookStreamEvent(obj) {
+					p.emit(line)
+				}
+			}
+		}
 		for _, line := range lines {
 			p.emit(line)
 		}
@@ -146,6 +156,25 @@ var contractScenarios = []struct {
 			}
 		case <-time.After(contractTimeout):
 			t.Fatalf("the process did not exit within %s of CloseStdin", contractTimeout)
+		}
+	}},
+
+	// The worker's nudge rides this: a message written after the terminal result is answered with a
+	// turn of its own, opening on `system`/`init` as the turn the engine knows for the nudge's.
+	{"a message written into the open stdin runs as a turn of its own", func(t *testing.T, spawn spawnFunc) {
+		proc := spawnOne(t, spawn, "contract prompt")
+		readToTerminal(t, proc)
+
+		const message = "written after the terminal result"
+		if err := proc.WriteMessage(message); err != nil {
+			t.Fatalf("WriteMessage: %v", err)
+		}
+		lines := readToTerminal(t, proc)
+		if shapes := streamShapes(t, lines); shapes[0] != "system/init" {
+			t.Errorf("the written message's turn opens on %s, want system/init", shapes[0])
+		}
+		if verdict := deriveVerdict(t, lines); verdict.result != message {
+			t.Errorf("result = %q, want the written message's own answer", verdict.result)
 		}
 	}},
 
