@@ -3,6 +3,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -82,34 +83,33 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 		holder.Replace(build())
 	}
 
-	// record appends a running step, publishes (overall=running), runs work, records the outcome +
-	// 4 KiB tail, relays the output, and republishes. work returns the step's combined output and
-	// whether it succeeded: one subprocess for the apt and `setup:` steps, a whole checkout's
-	// `kc project setup` transcript for a walked one.
-	record := func(name, command string, work func() (string, bool)) {
+	// begin appends a running step and publishes (overall=running). The finish it returns records the
+	// step's combined output and whether it succeeded — the outcome + 4 KiB tail — relays the output,
+	// and republishes.
+	begin := func(name, command string) (finish func(out string, ok bool)) {
 		slog.Info("setup step", "step", name)
 		steps = append(steps, contracts.SetupStep{Name: name, Command: command, Status: contracts.SetupStepStatusRunning})
 		publish()
 
-		out, ok := work()
-		i := len(steps) - 1
-		steps[i].OutputTail = tail4k(out)
-		if ok {
-			steps[i].Status = contracts.SetupStepStatusSucceeded
-		} else {
-			steps[i].Status = contracts.SetupStepStatusFailed
-			slog.Warn("setup step failed", "step", name)
+		return func(out string, ok bool) {
+			i := len(steps) - 1
+			steps[i].OutputTail = tail4k(out)
+			if ok {
+				steps[i].Status = contracts.SetupStepStatusSucceeded
+			} else {
+				steps[i].Status = contracts.SetupStepStatusFailed
+				slog.Warn("setup step failed", "step", name)
+			}
+			relayStepOutput(relaySink, name, command, out, steps[i].Status)
+			publish()
 		}
-		relayStepOutput(relaySink, name, command, out, steps[i].Status)
-		publish()
 	}
 
 	// runStep records one step whose work is a single subprocess.
 	runStep := func(name, command string, spec wexec.Spec) {
-		record(name, command, func() (string, bool) {
-			out, err := runner.Run(spec)
-			return out, err == nil
-		})
+		finish := begin(name, command)
+		out, err := runner.Run(spec)
+		finish(out, err == nil)
 	}
 
 	// recordFailed appends an already-failed step (no subprocess) and publishes.
@@ -167,12 +167,19 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 	// its own advisory step. This is deliberately NOT the remote /projects fan-out
 	// (internal/projects), which for `setup` stops at the first failing repo and reports ONE
 	// outcome: that surface answers a user-initiated run, where the first error is the answer.
+	//
+	// A loaded manifest's statements run under the checkout's setup lock (lockCheckoutSetup), taken
+	// for every walked checkout since the worker cannot tell a shared one: a second env pod reaching
+	// the same working tree waits its turn, then runs its own setup. The step is running while it
+	// waits. A wait that expires fails the step with none of its statements run; shutdown during the
+	// wait returns with the step left running, as a cancelled sequence leaves it.
 	for _, rel := range cfg.Env.RepoDirs {
 		if ctx.Err() != nil {
 			return
 		}
+		dir := config.ResolveLaunchCwd(cfg.WorkRoot, rel)
 		var transcript bytes.Buffer
-		d := projectSetupDeps(config.ResolveLaunchCwd(cfg.WorkRoot, rel), runner, env, &transcript)
+		d := projectSetupDeps(dir, runner, env, &transcript)
 		m, found, err := projectcli.Load(d)
 		if !found {
 			continue
@@ -182,10 +189,24 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 			recordFailed(name, projectSetupCommand, err.Error())
 			continue
 		}
-		record(name, projectSetupCommand, func() (string, bool) {
-			code := projectcli.RunManifest(d, m, projectcli.VerbSetup, nil)
-			return transcript.String(), code == 0
-		})
+		finish := begin(name, projectSetupCommand)
+		release, err := lockCheckoutSetup(ctx, dir, &transcript)
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return
+		case errors.Is(err, errCheckoutSetupLockExpired):
+			fmt.Fprintf(&transcript, "gave up after %s waiting for another environment's setup of %s to finish; none of its setup statements ran\n", checkoutSetupLockWait, rel)
+			finish(transcript.String(), false)
+			continue
+		default:
+			fmt.Fprintln(&transcript, err)
+			finish(transcript.String(), false)
+			continue
+		}
+		code := projectcli.RunManifest(d, m, projectcli.VerbSetup, nil)
+		release()
+		finish(transcript.String(), code == 0)
 	}
 
 	// Step n+1..: each setup: command via a shell in the launch cwd as the unprivileged user.
