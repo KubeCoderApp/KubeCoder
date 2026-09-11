@@ -19,9 +19,11 @@ doc — read the entry for the area you are changing.
 ## The tool surface
 
 - [tool-surface.md](tool-surface.md) — how a tool is declared: schemas derived from the contracts
-  models and never re-declared, why a list route's envelope is returned whole (D248), docstrings as
-  the model-facing interface, the shared argument annotations, the explicit `env` rule (D153), and
-  the three deliberate output shapings — including the blanked setup-output tails.
+  models or the adapter's own reply models and never re-declared, docstrings as the model-facing
+  interface, the shared argument annotations, the explicit `env` rule (D153), and the reply-shape
+  rule (D265) — gets carry everything, lists carry headlines beside `unprojectable` (D248),
+  operations report their own result — with every tool's reply, `wait_ended` and the blanked
+  setup-output tails among them.
 - [session-tools.md](session-tools.md) — the family that actually translates: the name-not-UUID
   handle, the two meanings of `status`, `project`/`cwd` collapsed to one launch directory, the
   interactive start's first-turn seed, the headless start's four launch knobs and the `env_vars`

@@ -115,11 +115,14 @@ defaults to 15 minutes and is clamped — never refused — at 60. The predicate
 controller, so the adapter stays wiring (D151), and the four operations answer from the bring-up
 they scheduled rather than from the snapshot they started at. A wait ends three ways, and only the
 first says the environment is there: the predicate holds; the env reads `error`, `stopped` or
-`deleting`, all answered **at once** because none is coming without a new op; or the budget expires
-and the env comes back as it stands. The last two are answers, not failure paths, and the reply does
-not mark which came back: `ready` is `status` reading `running`; `settled` is that plus a `setup` block with
-`setupRunning` false, since `status` reads `running` under a setup still going and `setupRunning`
-reads false before the environment has reported any.
+`deleting`, all answered **at once** because none is coming without a new op; or the budget expires.
+The last two are answers, not failure paths. An operation's reply names which came back — its
+`wait_ended`, ①'s `KubeCoder-Wait` header mapped by the adapter
+([tool-surface.md](../../mcp-server/docs/tool-surface.md), D265) — and an `expired` one is re-polled
+with `get_environment`, because re-issuing the verb would run the operation again.
+`get_environment`'s own reply marks nothing: `ready` is `status` reading `running`; `settled` is that
+plus a `setup` block with `setupRunning` false, since `status` reads `running` under a setup still
+going and `setupRunning` reads false before the environment has reported any.
 `get_session_response`'s turn long-poll shares that same budget.
 
 None of it reaches a caller by itself. Claude Code aborts a tool call's POST after
@@ -153,17 +156,19 @@ with, it does.
 
 ### What comes back, and what a driven session starts with
 
-- **Setup output is off by default on the two read tools.** `list_environments` never carries it;
-  `get_environment` carries it only under `include_setup_output: true`. It is suppressed rather than
-  omitted — `outputTail` is a non-optional string, so a suppressed tail reads `""` beside the step's
-  name and status, and the failed-step signal survives on every call. The lifecycle tools return ①'s
-  environment unshaped, so a waited `create_environment` or `restart_environment` still answers with
-  the tails.
+- **Operations report their own result; `list_environments` rows are headlines** (D265). The rest
+  of an environment — pod, services, setup steps — is `get_environment`'s, and its setup output only
+  under `include_setup_output: true`: a suppressed `outputTail` reads `""` beside the step's name and
+  status, so the failed-step signal survives on every call. The preamble teaches this, and of the
+  reply fields only `wait_ended: expired`; the rest are in the tool descriptions, because every
+  granted session pays for the preamble in context.
 - **`start_headless_session` takes `agent`, `model`, `reasoning_effort` and `env_vars`** beside
   `cwd` and `resume`, so an unattended run chooses what its session drives with. `env_vars` is an
   ordered list of `NAME=VALUE` strings — not `env`, which names the environment on every fleet tool
   — and a malformed token, or a NAME under the environment's reserved `KUBECODER_` prefix, is
   refused by the adapter before the ① call, as `kc session create-headless` refuses it in the pod.
+  The reply carries the handle with the agent and model passed — null for one left to Claude's own
+  configuration in that environment.
 - **A turn's reply carries every text that turn produced**, joined in order, so a close-out written
   before the turn backgrounded a wait is not hidden behind a later, shorter result.
 

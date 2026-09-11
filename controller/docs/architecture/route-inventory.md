@@ -37,7 +37,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | `DELETE /environments/{envId}` | schedule full teardown | operator | `202` |
 | `POST /environments/{envId}/reset` | clear the env folder down to `metadata.json` and re-provision under the same env-id; `stopped` only; optional `wait`, `waitMs` | operator | `202` |
 | `POST /environments/{envId}/restart` | apply the env's on-disk config by recreating its pod, refusing before any mutation if it does not compose; `running` only; body-less; optional `wait`, `waitMs` | operator · env `restart` | `202` `Environment`, always |
-| `POST /environments/{envId}/repos/cleanup` | delete every dead-weight repo copy the detector found; body-less | operator | `200` `Environment` |
+| `POST /environments/{envId}/repos/cleanup` | delete every dead-weight repo copy the detector found; body-less | operator | `200` `RepoCleanupResult` — the `Environment` plus the `removedCopies` it removed; `409` when a copy was left in place |
 | `POST /environments/{envId}/rename` | set the display name, then best-effort push it to a live worker (D112) | operator · env `rename` | `200` `Environment` |
 
 ## Code tunnel

@@ -1,8 +1,8 @@
 # The controller client
 
 `controller_client.py` is the **only** place that knows how to talk HTTP to the controller. Every
-tool action is one method call on it; nothing else in the adapter constructs a URL, sets a header or
-reads a status code. The surface it speaks is specified in
+① call a tool makes is one method call on it; nothing else in the adapter constructs a URL, sets or
+reads a header, or reads a status code. The surface it speaks is specified in
 [`api/controller-api.md`](../../docs/api/controller-api.md).
 
 `ControllerClient` wraps one `httpx.AsyncClient`, prefixes the configured base URL, and sends
@@ -12,10 +12,12 @@ client they wrap — see [timeouts](http-timeouts.md).
 ## Wire models pass through verbatim
 
 Every method returns the shared `kubecoder_contracts` model unchanged — `Environment`,
-`EnvironmentListResponse`, `ProjectCommandResult`, `SessionListResponse`, … A list route's envelope
-is returned as the envelope, never unwrapped to its items: the adapter does no remodelling on the way
-in. That is what makes the tool return schemas free: FastMCP derives them from the same models
-([tool surface](tool-surface.md)).
+`EnvironmentListResponse`, `RepoCleanupResult`, `ProjectCommandResult`, `SessionListResponse`, … A
+list route's envelope is returned as the envelope, never unwrapped to its items: the client does no
+remodelling on the way in, and shaping a reply is the tool's job ([tool surface](tool-surface.md)).
+Create, start, reset and restart return `EnvOpReply` — ①'s `Environment` beside the
+`KubeCoder-Wait` value a held call answers with, `None` on a call that did not wait. A held reply
+without the header raises; nothing reads a default in its place.
 
 Request bodies are built the same way, from the contracts request models via
 `model_dump(by_alias=True)`, never hand-written dicts. A body is omitted entirely rather than sent

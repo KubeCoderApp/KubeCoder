@@ -26,9 +26,9 @@ outlives the pod that ran it while the headless registry does not (D149). A crea
 `resume` is bound from the moment of create: its snapshot, and the list, report the id before any
 turn runs.
 
-Both start verbs still return the handle alone — `StartResult` carries `session_id` and nothing
-else. A caller that passed `resume` already holds the conversation id, and one that did not has
-none to be told yet.
+Neither start verb returns the conversation id: `start_session` returns the handle alone, and
+`start_headless_session` the handle with the agent and model it launched with. A caller that passed
+`resume` already holds the conversation id, and one that did not has none to be told yet.
 
 ## Asserting it: `expect_conversation_id`
 

@@ -16,8 +16,8 @@ loopback inside an env pod.
 
 ## Invariants — check these before writing code here
 
-- **No business logic, no state, no worker.** A tool resolves arguments, makes one ① call, shapes the
-  reply. If a change wants judgement or memory, it belongs behind ①.
+- **No business logic, no state, no worker.** A tool resolves arguments, makes its ① call (after a
+  read where a guard or the reply needs one), shapes the reply per D265 (`docs/tool-surface.md`). If a change wants judgement or memory, it belongs behind ①.
 - **Never import `kubecoder_bot`.** The two north clients are siblings; the duplication is deliberate.
 - **Never re-declare a tool name, argument or schema.** Type hints on the tool signature *are* the
   schema, derived from the contracts models.

@@ -19,8 +19,8 @@ self-action token the same pod holds stays bounded to its own environment
 
 ## The three rules that keep it thin
 
-- **No business logic.** A tool body resolves its arguments, makes one ① call, and shapes the
-  reply. Any judgement about what an operation *means* belongs in the controller, behind ①.
+- **No business logic.** A tool body resolves its arguments, makes its ① call — preceded by a read
+  where a guard or the reply needs one — and shapes the reply. Any judgement about what an operation *means* belongs in the controller, behind ①.
 - **No state**, with one exception behind the north gate: the [token verifier](authorization.md)
   caches the issuer's signing keys rather than fetching them per request. It subscribes to nothing
   and caches nothing else; every tool call reads what it needs. Two consecutive calls share nothing

@@ -49,6 +49,10 @@ is a label and not a handle: the `session_id` above is what the other tools take
   the session is **tracked**, not that it is live: the worker returns a snapshot for any tracked name
   and gates on no tmux liveness. The raw `None` is never emitted (`_snapshot_status`).
 
+Beyond the list row, `get_session` carries the rest of the snapshot (D265) — `last_activity_at`,
+`attached` (interactive only) and `turn`, `agent`, `model` (headless only), each null on the other
+kind — while `list_sessions` keeps the row.
+
 `project` is **omitted** from every session output. The ① shapes carry `cwd` but no launch-project
 field, and recovering one from a cwd is lossy — a cwd may be a sub-path of a component, or shared by
 several. Omitting it is honest; a fabricated null would not be.
@@ -91,7 +95,8 @@ Beside `resume`, `start_headless_session` carries four launch knobs onto the ①
 Each is optional. An absent `agent`, `model` or `reasoning_effort` is not sent at all, so nothing in
 KubeCoder picks one: Claude's own configuration in the environment decides. A create that asks for
 none of the six knobs sends **no body at all**, which is the same call the tool made before they
-existed.
+existed. The reply echoes `agent` and `model` off the create snapshot, which records them as the
+request gave them — so a null there is Claude's own default, never a value KubeCoder resolved.
 
 The pass-through list is `env_vars` and not `env`, because `env` is the environment id on every tool
 (D153). It is an ordered list of `NAME=VALUE` strings merged onto the spawned `claude` process

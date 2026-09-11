@@ -81,15 +81,16 @@ That is what makes the action's safety structural rather than a matter of vettin
 `POST /environments/{envId}/repos/cleanup` takes no request body: it re-detects the env's dead weight
 through that shared seam and removes exactly what it detected, nothing else (`repo_cleanup_service.py`).
 A still-shared clone, a live work tree, and an incomplete-union project's would-be-orphaned clone are
-never detected and so never deleted. Detecting nothing is a **success** with an unchanged env, not a
-refusal — the action means "make it so", and running it twice is the same as running it once.
+never detected and so never deleted. The `200` names every copy it removed (`removedCopies`), and
+detecting nothing is a **success** with an unchanged env and an empty list, not a refusal — the
+action means "make it so", and running it twice is the same as running it once.
 
 Each removal is bounded twice over: the service rejects a location it will not address at all, and the
 storage primitive `resolve()`s the target and proves it lands **strictly inside** the env's `work/` or
 the project's `repos/` before any `rmtree`, so a symlink in the tree cannot redirect a delete outside
 it, and a `.`-like location cannot wipe a whole root. The removals are per copy and not transactional:
 when one is refused the others are already gone, so the action answers `409` with both counts and
-asserts nothing about a cause. The delete loop is followed by a
+the copies on each side (`removedCopies`, `leftInPlaceCopies`), and asserts nothing about a cause. The delete loop is followed by a
 [reconcile](../surfaces/env-state-stream.md) on both exits, so what it removed reaches the pushed
 env state and the bot's card as it lands.
 

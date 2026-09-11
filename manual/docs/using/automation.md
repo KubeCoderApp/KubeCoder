@@ -107,8 +107,8 @@ model sees it as the tool's own rejection and can react to it.
 
 | Tool | Does |
 | --- | --- |
-| `list_environments` | list the environments, optionally filtered by status and/or repo — `items` beside `unprojectable`, see below |
-| `get_environment` | one environment's full current state |
+| `list_environments` | list the environments, optionally filtered by status and/or repo — a headline per environment in `items`, beside `unprojectable`; see below |
+| `get_environment` | one environment's full current state — everything the other tools leave out |
 | `create_environment` | create an environment for an `owner/name` repo — provisioning is async, so pass a `wait` (below) or poll `get_environment` |
 | `delete_environment` | delete an environment; one that is already gone counts as success |
 | `stop_environment` / `start_environment` | graceful stop / start back up |
@@ -124,6 +124,27 @@ this call. An id in `unprojectable` is missing from `items` and is **not** gone 
 reads it again. The `status` and `repo` filters narrow `items` only: an environment that could not
 be read carries nothing either filter could match, so it stays in `unprojectable` whatever you
 filter for.
+
+An item is a headline, enough to pick the environment you want without a call per environment:
+`env_id`, `name`, `repo`, `status`, `status_reason`, `setup` — its `overall` state and the names of
+the steps that failed (`failed_steps`), null until the environment has reported a setup — and
+`issues`, each open issue's `severity` and `title`. Everything else is `get_environment`'s.
+
+**An operation answers with what it did, not with the environment.** Read the environment with
+`get_environment` when you need it; the operations answer tersely:
+
+- `delete_environment`, `stop_environment` and `kill_environment` return `{}`.
+- `rename_environment` returns `{old_name, new_name}` — `null` for no name, which is what clearing
+  leaves.
+- `cleanup_repo` returns `removed_copies`, each `{kind, repo, location}`, and `[]` when there was
+  nothing to remove. A copy whose location the controller will not delete is left in place and fails
+  the call, but the others are removed anyway, and the error names the copies removed and those
+  left in place.
+- `create_environment`, `start_environment`, `reset_environment` and `restart_environment` return
+  `{env_id, name, wait_ended, status, status_reason, failed_setup_steps, error_issues}`.
+  `wait_ended` is how the wait below ended. `failed_setup_steps` lists each failed setup step's
+  `name` and `output`, and `error_issues` the titles of the environment's error issues — both filled
+  whenever the environment has such a failure, whatever `wait_ended` says.
 
 `restart_environment` has no mode to choose and nothing to leave behind: the environment and the
 wait below are all it takes. It is the bot's **Restart** button, and it validates the configuration
@@ -148,31 +169,38 @@ A waiting call **blocks**, for as long as its budget, and ends one of three ways
 - the state you named is reached;
 - the environment reads `error`, `stopped` or `deleting`, which answers **at once** — none of them
   comes up without another operation, so there is nothing to wait for;
-- the budget runs out, and you get the environment as it stands.
+- the budget runs out first.
 
-Only the first means the environment is there, and nothing in the reply marks which of the three you
-got — so read the environment it carries rather than the call having returned. `ready` is the
-`status` field reading `running`. `settled` is that plus a `setup` block in the reply and
-`setupRunning` reading `false`: `status` reads `running` whether setup finished or the budget ran out
-under it, and `setupRunning` reads `false` before the environment has reported any setup at all, so
-the check is both. A spent budget is a normal answer and not an error: call again.
+Only the first means the environment is there. On the four operations the reply says which you got,
+in `wait_ended`: `reached-ready` or `reached-settled` for the first, `failed` for the second
+(`status` says which of the three), `expired` for the third — and `no-wait` when you asked for none.
+A failed setup step does not make it `failed`: setup is advisory, so a step that failed turns up in
+`failed_setup_steps` on a `reached-settled` answer. An `expired` wait is a normal answer and not an
+error: to keep waiting, call `get_environment` with a wait — not the operation again, which would
+run it a second time.
+
+`get_environment`'s reply marks none of this, so read the environment it carries rather than the
+call having returned. `ready` is the `status` field reading `running`. `settled` is that plus a
+`setup` block in the reply and `setupRunning` reading `false`: `status` reads `running` whether setup
+finished or the budget ran out under it, and `setupRunning` reads `false` before the environment has
+reported any setup at all, so the check is both. A spent budget is a normal answer here too: call
+again.
 
 `wait_ms` is that budget, in milliseconds. It defaults to **15 minutes** and is capped at **60**; ask
 for more and it is cut to the cap rather than refused, so a wrong number costs you an early answer
 instead of a rejected call.
 
 On the four operations — create, start, restart and reset — the wait watches the environment *that
-call* brought up. It matters most on `restart_environment`: without a wait, its answer describes the
-environment as it stood before the restart, which still reads `running` while the outgoing pod is
-being taken down.
+call* brought up. It matters most on `restart_environment`: without a wait, the `status` it reports
+is the one from before the restart, which still reads `running` while the outgoing pod is being
+taken down.
 
-**Setup output comes only when you ask for it — on the two tools you read an environment with.**
-`list_environments` never carries the tail of a setup command's output, and `get_environment` carries
-it only when you pass `include_setup_output: true`. Every step keeps its name and its status either
-way — a failed step is visible without its output — and its `outputTail` comes back **empty**, so an
-empty tail means output that was held back, not a command that printed nothing. The tools that
-*change* an environment answer with it: a `create_environment` or `restart_environment` reply
-carries whatever output the steps had at that moment, asked for or not.
+**Setup output comes only when you ask for it.** `list_environments` carries none — only the names of
+the steps that failed — and `get_environment` carries it only when you pass
+`include_setup_output: true`. Without that, every step keeps its name and its status — a failed step
+is visible without its output — and its `outputTail` comes back **empty**, so an empty tail means
+output that was held back, not a command that printed nothing. The four operations carry the output
+of a step that failed, in `failed_setup_steps`, and of no other.
 
 **Projects** — `.kubecoder/project.yaml`'s entry points, run remotely:
 
@@ -195,7 +223,7 @@ the screen-width alignment a terminal gets are never in it, whatever the environ
 | `start_session` | start an **interactive** session — the kind Telegram and `kc session` show — optionally already working on a first instruction |
 | `start_headless_session` | start a **headless** session — the drivable kind — fresh, or carrying on a conversation you name |
 | `list_sessions` | both kinds: `{session_id, conversation_id, title, cwd, status, mode}` per session |
-| `get_session` | one session's state in that same shape, with an optional wake-on-idle wait (`wait_ms`, **capped at 10 s**) |
+| `get_session` | one session's whole state — those fields and more, below — with an optional wake-on-idle wait (`wait_ms`, **capped at 10 s**) |
 | `end_session` | end either kind; ending one that is already gone succeeds |
 | `send_session_message` | send a prompt to an idle headless session |
 | `get_session_response` | fetch the turn's answer (a long-poll — see below) |
@@ -222,8 +250,10 @@ Conventions for writing a session client:
   reach a stranger without complaint. It costs `end_session` one thing: guarded, ending a session
   that is already gone is an error rather than a success, because there is nothing left to check the
   handle against.
-- **`title` is what to show a human, and both session tools carry it.** `list_sessions` and
-  `get_session` return the same `{session_id, conversation_id, title, cwd, status, mode}` fields.
+- **`title` is what to show a human, and both session tools carry it.** `list_sessions` returns
+  `{session_id, conversation_id, title, cwd, status, mode}` per session, and `get_session` those
+  fields plus `last_activity_at`, `attached` (an interactive session: whether a terminal is
+  attached) and `turn`, `agent` and `model` (a headless session), each null on the other kind.
   `title` is the worker's reading of that session's Claude transcript, and the session's own name
   where there is nothing to read ([titles](../behavior/sessions.md#titles)) — so it is always there,
   from either tool. Branch on the `session_id`; *display* the title.
@@ -245,14 +275,15 @@ Conventions for writing a session client:
   conversation it began but is not given the instruction a second time. `start_headless_session`
   takes no such argument — a headless client creates the session and then sends it a message.
 - **`start_headless_session` chooses what the session drives with.** Beyond `env`, `project` or
-  `cwd`, and `resume`, it takes `agent`, `model` and `reasoning_effort` — each falling back to the
-  environment's own default when you leave it out — and `env_vars`, environment variables for the
+  `cwd`, and `resume`, it takes `agent`, `model` and `reasoning_effort` — each left to Claude's own
+  configuration in the environment when you leave it out — and `env_vars`, environment variables for the
   Claude process it spawns: an ordered list of `NAME=VALUE` strings, called `env_vars` because `env`
   is the environment id on every tool here. It refuses the same two kinds of pair
   [`kc session create-headless`](../reference/cli/kc-session-create-headless.md) refuses, before
   anything is created and with the pair and the reason in the error: a malformed one, and any NAME
-  starting with `KUBECODER_`. `start_session` takes none of the four — an interactive session runs
-  the environment's defaults. What stays pod-only either way are the flags `kc` hands Claude itself
+  starting with `KUBECODER_`. It answers `{session_id, agent, model}`: the handle, and the agent and
+  model the session was launched with — null for one you left out. `start_session` takes none of
+  the four and answers the handle alone. What stays pod-only either way are the flags `kc` hands Claude itself
   (`--disable-slash-commands`, `--strict-mcp-config`, `--mcp-config`) and
   `--enable-cross-session-messaging`: a session that needs one of those is created in the pod.
 - **The drive tools are headless-only.** `send_session_message`, `get_session_response`,

@@ -28,7 +28,7 @@ The `detail` is appended only when present.
   the question that was asked; only an infrastructure failure — env not running, unknown verb,
   controller unreachable — is a tool error.
 - **Deleting an environment that is already gone.** The 404 is swallowed in the client and the tool
-  returns no environment.
+  returns `{}`, the same plain OK as a delete that did the work.
 - **A long-poll that times out.** `get_session_response` returns `state: running` so the caller
   re-polls; the turn is still alive.
 

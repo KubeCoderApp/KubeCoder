@@ -61,7 +61,10 @@ frame ([change-reconciler.md](../surfaces/change-reconciler.md)) and is always o
 `wait=ready|settled` ([controller-api.md](../../../docs/api/controller-api.md), `env_wait.py`), which
 moves only *when* the answer is written: the validation and the scheduling are unchanged, and the
 rules below then read the post-wait snapshot — so a `/start` whose wait was satisfied answers `200`.
-An expired wait answers the route's own code carrying the current state, never a timeout status.
+An expired wait answers the route's own code carrying the current state, never a timeout status. A
+held `create`, `start`, `reset` or `restart` also writes the `KubeCoder-Wait` header, `answered` or
+`not-answered`, because its snapshot alone cannot say which (`hold_op` in `app.py`, over
+`EnvWaitService.hold`'s `Held`); `GET`, whose wait is unanchored, writes none.
 
 - **`create`, `delete`, `reset` and `restart` answer a fixed `202`** with the environment in its
   pending state; `create` also sets `Location: /environments/{envId}`. `restart` has no
