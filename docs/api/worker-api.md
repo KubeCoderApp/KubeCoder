@@ -186,7 +186,7 @@ The controller pushes the env's host key, and its certificate when it holds one 
 identity every time. There is no partial update and no read-back.
 ```jsonc
 { "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\n…",              // the env's stable ed25519 host key; required, non-empty
-  "certificate": "ssh-ed25519-cert-v01@openssh.com AAAA… host\n" }     // the signed host certificate; null when the CA was unreachable
+  "certificate": "ssh-ed25519-cert-v01@openssh.com AAAA… host\n" }     // the signed host certificate; null when the controller holds none — no CA configured, or any failure on the signing path (controller/docs/state/ssh-host-identity.md)
 ```
 `204` on success: the worker writes both files 0600 and starts sshd if it is not running, or has the
 running one re-read them **without dropping live sessions**, so a certificate arriving after the
