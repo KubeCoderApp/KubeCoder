@@ -723,9 +723,9 @@ func (m *Manager) restoreRow(name string, nudge bool) (bool, error) {
 // was-running row already carries the flip's authoritative verdict (taken while `claude` was alive
 // and its file current) and is read back rather than re-inferred.
 //
-// It must run BEFORE the first session is relaunched: every `claude` start sweeps the status
-// directory, so restoring the first row would destroy the evidence for every row behind it in the
-// loop. That is why it takes one snapshot here rather than reading per row. The verdicts travel by
+// It must run BEFORE the first session is relaunched: status files are named by pid and a new pod
+// reuses the previous pod's pid numbers, so a relaunched `claude` can overwrite the evidence of a row
+// behind it in the loop. That is why it takes one snapshot here rather than reading per row. The verdicts travel by
 // NAME rather than stamped on a snapshot the loop threads through, because each row is re-read fresh
 // under its own lock — a stamped snapshot would be exactly the stale write that re-read exists to
 // avoid. Caller must hold the mutex.
@@ -747,8 +747,8 @@ func (m *Manager) captureRestoreNudges(state contracts.RuntimeState) map[string]
 // account of why the pod went down, and the interrupted wording denies that account outright.
 //
 // The two inputs reach it differently. wasWorking is the verdict captured BEFORE the first relaunch
-// and handed over by name — the status directory it was inferred from is swept by every launch, so
-// it must never be re-read here. The queued flag is durable registry state, read straight off the
+// and handed over by name — any launch can overwrite the status file it was inferred from, so it
+// must never be re-read here. The queued flag is durable registry state, read straight off the
 // freshly re-read row.
 func chooseNudge(entry contracts.SessionEntry, wasWorking bool) Nudge {
 	if entry.SessionId == "" {

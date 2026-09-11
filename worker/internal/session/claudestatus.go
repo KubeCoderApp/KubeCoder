@@ -59,9 +59,9 @@ type sessionEvidence struct {
 type claudeActivity map[string]bool
 
 // readClaudeActivity takes ONE snapshot of Claude's status directory under home. Callers snapshot
-// once and consult it for every row: every `claude` start SWEEPS this directory, so re-reading it
-// after the first session has been relaunched would find the evidence for every session still
-// queued behind it already deleted.
+// once and consult it for every row: a status file is named by its process's pid and a new pod's pid
+// namespace hands out the previous pod's numbers again, so once the first session has been
+// relaunched, re-reading could find a session still queued behind it with its leftover overwritten.
 //
 // It never fails. Every degradation — no directory, an unreadable file, unparseable JSON, a file
 // carrying no sessionId, a file carrying no status — is logged and dropped, leaving that session
@@ -125,8 +125,8 @@ func readClaudeActivity(home string) claudeActivity {
 
 // wasWorking reports whether the named session was still working, and LOGS the outcome for every
 // row it is asked about so a silent "not working" is always visible. A row with no recorded
-// sessionId, and a sessionId with no usable status file (never written, swept by another pod's
-// `claude` start, or dropped by readClaudeActivity), both resolve to false.
+// sessionId, and a sessionId with no usable status file (never written, overwritten by a later
+// `claude` that drew the same pid, or dropped by readClaudeActivity), both resolve to false.
 func (a claudeActivity) wasWorking(name, sessionID string) bool {
 	if sessionID == "" {
 		slog.Warn("session has no recorded sessionId; recording it as not working", "name", name)

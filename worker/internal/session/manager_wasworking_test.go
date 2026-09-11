@@ -97,19 +97,19 @@ func TestRestoreCapturesCrashPathEvidenceOnly(t *testing.T) {
 	assertNudged(t, l, "claude-3", NudgeInterrupted)
 }
 
-// The boot read is ONE snapshot taken before the first relaunch: a `claude` start sweeps the status
-// directory, so a per-row read would find the evidence of every session queued behind the first
-// already gone.
+// The boot read is ONE snapshot taken before the first relaunch: a relaunched `claude` can overwrite
+// the status file of a session queued behind it, so a per-row read could find that evidence gone.
 func TestRestoreSnapshotsStatusDirBeforeFirstRelaunch(t *testing.T) {
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
 	dir := useClaudeHome(t, cfg)
 	writeStatusFile(t, dir, "11.json", `{"sessionId":"sess-1","status":"busy"}`)
 	writeStatusFile(t, dir, "12.json", `{"sessionId":"sess-2","status":"busy"}`)
-	// Restoring the FIRST session sweeps the directory, exactly as a real `claude` start does.
+	// Restoring the FIRST session wipes the directory: the worst case of a relaunch overwriting the
+	// leftovers.
 	l.beforeLaunch["claude"] = func() {
 		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("sweep: %v", err)
+			t.Errorf("wipe: %v", err)
 		}
 	}
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{

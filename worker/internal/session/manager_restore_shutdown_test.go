@@ -26,8 +26,8 @@ func assertRowStatus(t *testing.T, name string, want contracts.SessionRegistrySt
 // between two restored rows (the case #804 records as uncovered: slice 194's per-row locking opened
 // the window, and nothing stopped the restore afterwards). Both boot shapes are on the registry —
 // a row the previous shutdown left was-running, and a row a crash left running whose evidence says
-// it was working — and the first relaunch SWEEPS the status directory the way a real `claude` start
-// does, so a verdict re-inferred after it would read as not-working.
+// it was working — and the first relaunch wipes the status directory, the worst case of a relaunched
+// `claude` overwriting the leftovers, so a verdict re-inferred after it would read as not-working.
 //
 // The gap between two rows is the property under test and the loop offers no other seam to land in
 // it deterministically, so the restore is driven row by row exactly as restoreAll drives it — down
@@ -37,11 +37,11 @@ func TestFlipBetweenRestoredRowsIsTheLastRegistryMutation(t *testing.T) {
 	m, cfg, _ := newManager(t, l)
 	dir := useClaudeHome(t, cfg)
 	writeStatusFile(t, dir, "13.json", `{"sessionId":"sess-3","status":"busy"}`)
-	// Restoring the first row sweeps the directory and the relaunched `claude` writes its own file,
-	// exactly as a real start does: from here on, sess-3's evidence exists only in the boot capture.
+	// Restoring the first row wipes the directory and the relaunched `claude` writes its own file: from
+	// here on, sess-3's evidence exists only in the boot capture.
 	l.beforeLaunch["claude"] = func() {
 		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("sweep: %v", err)
+			t.Errorf("wipe: %v", err)
 		}
 		writeStatusFile(t, useClaudeHome(t, cfg), "21.json", `{"sessionId":"sess-1","status":"busy"}`)
 	}

@@ -51,10 +51,13 @@ it clear of the unrelated headless `ResultEvent.interrupted` on surface ③.
   holds the flip's verdict, which is read back off the row rather than re-inferred.
 
 The boot capture takes **one snapshot of the whole status directory, before the first session is
-relaunched**: every `claude` start sweeps that directory, so restoring the first row would destroy
-the evidence for every row still behind it in the loop. That sweep is also why capturing at the flip
-beats inferring at boot on the graceful path — on a deploy roll another pod's restore can delete this
-pod's leftover file before this pod ever reads it.
+relaunched**. A status file is named by its process's pid, and a new pod's pid namespace hands out
+the previous pod's numbers again, so a relaunched `claude` can overwrite the leftover of a row still
+behind it in the loop. Nothing else clears those leftovers: a `claude` start deletes at most the files
+of dead processes in its own pid namespace (the `pidDomain` each file records), and a new pod is a
+new namespace. That overwrite is also why capturing at the flip beats inferring at boot on the
+graceful path — the flip reads the file of a `claude` still alive, not a leftover that may no longer
+be its own.
 
 The verdicts travel **by name** rather than stamped onto a snapshot the restore threads through,
 because the restore re-reads the registry fresh under its own lock for every row
@@ -76,8 +79,8 @@ Two things rest on it:
   left behind.
 - **The flip only ever re-infers rows this boot actually relaunched**, whose `claude` is alive and
   whose status file is therefore current. The flip covers `running` rows alone, so with the
-  crash-path rows already `was-running` it can no longer re-verdict one over a status directory the
-  boot's own first relaunch has swept — which would resolve to not-working and overwrite a correct
+  crash-path rows already `was-running` it can no longer re-verdict one from a leftover file the
+  boot's own relaunches may have overwritten — which would resolve to not-working and overwrite a correct
   verdict with a false one the next boot would read back as "do not nudge".
 
 ## A session can queue a nudge for itself
