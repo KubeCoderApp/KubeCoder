@@ -18,9 +18,11 @@ env unreachable behind a failed apt mirror.
 3. **`project-setup-<repoDir>`** — one step per `repoDirs` checkout that carries a
    `.kubecoder/project.yaml`, in configured order: that checkout's whole `setup` verb — every
    component, file order — run through `projectcli.RunManifest` **in-process**, the step's `command`
-   being the literal `kc project setup` it is the equivalent of and its output the run's whole terse
-   transcript. A checkout with no manifest contributes **no step**; a malformed manifest is recorded
-   failed carrying the parse error, with no statement run.
+   being the runnable line it is the equivalent of, naming the checkout's resolved directory —
+   `cd /work/<repoDir> && kc project setup` — and its output the run's whole terse transcript.
+   Every render of a failed step shows its command, so each names its checkout. A checkout with no
+   manifest contributes **no step**; a malformed manifest is recorded failed carrying the parse
+   error and the same command, with no statement run.
 4. **`setup-1…N`** — one step per `setup:` entry, run through a shell in `Config.LaunchCwd()`.
 
 The walked statements and the `setup:` commands run with one environment: the worker's own with `HOME`

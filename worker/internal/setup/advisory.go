@@ -25,12 +25,15 @@ const outputTailLimit = 4096
 const aptBin = "/usr/bin/apt-get"
 
 // The pod-start project walk's derived step naming (docs/api/worker-api.md): one
-// `project-setup-<repoDir>` step per configured checkout that carries a manifest, each carrying the
-// `kc project setup` it is the in-process equivalent of as its command line.
-const (
-	projectStepPrefix   = "project-setup-"
-	projectSetupCommand = "kc project setup"
-)
+// `project-setup-<repoDir>` step per configured checkout that carries a manifest.
+const projectStepPrefix = "project-setup-"
+
+// projectSetupCommand is a walked step's command line: the runnable shell line it is the in-process
+// equivalent of, naming the checkout's resolved directory, since `kc project setup` takes no
+// directory of its own.
+func projectSetupCommand(dir string) string {
+	return "cd " + shellQuote(dir) + " && kc project setup"
+}
 
 // RunAdvisorySetup runs the advisory background setup sequence: apt-get update (exactly once),
 // apt-get install -y <packages> (skipped when packages is empty), then `kc project setup` in each
@@ -186,10 +189,10 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 		}
 		name := projectStepPrefix + rel
 		if err != nil {
-			recordFailed(name, projectSetupCommand, err.Error())
+			recordFailed(name, projectSetupCommand(dir), err.Error())
 			continue
 		}
-		finish := begin(name, projectSetupCommand)
+		finish := begin(name, projectSetupCommand(dir))
 		release, err := lockCheckoutSetup(ctx, dir, &transcript)
 		switch {
 		case err == nil:

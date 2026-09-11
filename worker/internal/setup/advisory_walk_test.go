@@ -5,10 +5,12 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
@@ -98,8 +100,9 @@ func TestAdvisoryWalksEveryConfiguredCheckoutCarryingAManifest(t *testing.T) {
 		if steps[name].Status != contracts.SetupStepStatusSucceeded {
 			t.Errorf("%s status = %q, want succeeded", name, steps[name].Status)
 		}
-		if steps[name].Command != "kc project setup" {
-			t.Errorf("%s command = %q, want 'kc project setup'", name, steps[name].Command)
+		want := "cd " + filepath.Join(root, strings.TrimPrefix(name, "project-setup-")) + " && kc project setup"
+		if steps[name].Command != want {
+			t.Errorf("%s command = %q, want %q", name, steps[name].Command, want)
 		}
 	}
 	if snap.Overall != contracts.SetupStepStatusSucceeded {
@@ -154,12 +157,42 @@ func TestAdvisoryWalkContinuesPastAFailingCheckout(t *testing.T) {
 
 	relayed := sink.String()
 	for _, want := range []string{
-		"===== setup step: project-setup-alpha (kc project setup) — output begins =====",
+		"===== setup step: project-setup-alpha (cd " + filepath.Join(root, "alpha") + " && kc project setup) — output begins =====",
 		"a1 boom",
 		"===== setup step: project-setup-alpha — output end (status: failed) =====",
 	} {
 		if !strings.Contains(relayed, want) {
 			t.Errorf("relay sink missing %q\n--- relayed ---\n%s", want, relayed)
+		}
+	}
+}
+
+// A walked step's command is the runnable line it is the in-process equivalent of: run through a
+// shell as written, it enters the checkout it names — one whose directory needs quoting included —
+// and runs `kc project setup` there.
+func TestProjectSetupCommandIsARunnableLineNamingTheCheckout(t *testing.T) {
+	if got, want := projectSetupCommand(config.ResolveLaunchCwd(config.DefaultWorkRoot, "Architecture")), "cd /work/Architecture && kc project setup"; got != want {
+		t.Errorf("command = %q, want %q", got, want)
+	}
+
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "kc"), []byte("#!/bin/sh\necho \"$(pwd) $*\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"plain", "with space", "it's"} {
+		dir := filepath.Join(t.TempDir(), rel)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		line := projectSetupCommand(dir)
+		cmd := exec.Command("/bin/sh", "-c", line)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", line, err, out)
+		}
+		if got, want := strings.TrimSpace(string(out)), dir+" project setup"; got != want {
+			t.Errorf("%q ran %q, want %q", line, got, want)
 		}
 	}
 }
@@ -230,6 +263,9 @@ func TestAdvisoryWalkRecordsAMalformedManifestAsItsOwnFailedStep(t *testing.T) {
 	}
 	if !strings.Contains(steps["project-setup-broken"].OutputTail, "malformed .kubecoder/project.yaml") {
 		t.Errorf("project-setup-broken tail = %q, want the parse error", steps["project-setup-broken"].OutputTail)
+	}
+	if want := "cd " + filepath.Join(root, "broken") + " && kc project setup"; steps["project-setup-broken"].Command != want {
+		t.Errorf("project-setup-broken command = %q, want %q (the failed step names its checkout too)", steps["project-setup-broken"].Command, want)
 	}
 	if steps["project-setup-ok"].Status != contracts.SetupStepStatusSucceeded {
 		t.Errorf("project-setup-ok status = %q, want succeeded (the walk continues)", steps["project-setup-ok"].Status)

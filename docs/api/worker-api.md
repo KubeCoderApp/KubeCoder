@@ -100,9 +100,9 @@ only**, a separate vocabulary from the `/readyz` readiness steps whose `failed` 
 empty), then one `project-setup-<repoDir>` per `repoDirs` checkout that carries a
 `.kubecoder/project.yaml` (in configured order — a checkout without one contributes no step), then
 one `setup-<n>` per entry in the `setup` list, 1-based in configured order; each step's `command` is
-the command line it ran — for a `project-setup-<repoDir>` step, the `kc project setup` the worker
-runs in that checkout. `overall` is `failed` if any step failed, `succeeded`
-once every step is succeeded-or-skipped, `running` otherwise. `outputTail` carries a producer-written
+the command line it ran — for a `project-setup-<repoDir>` step, the runnable line naming that
+checkout, `cd /work/<repoDir> && kc project setup`. `overall` is `failed` if any step failed,
+`succeeded` once every step is succeeded-or-skipped, `running` otherwise. `outputTail` carries a producer-written
 tail of the command's output (the worker owns any byte cap; none is baked into the contract). `steps`
 is omitted when empty, and the whole `setup` object is **absent** until the worker has written a
 status (a stopped env / before first run).
