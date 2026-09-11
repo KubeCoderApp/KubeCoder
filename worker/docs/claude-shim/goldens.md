@@ -131,7 +131,8 @@ Taken as captured, not corrected:
 
 - the error `result` is `subtype: "success"` with `is_error: true` — the subtype does not carry the
   failure;
-- `task_notification` carries no `usage`;
+- `task_notification` carries `usage` for a `local_agent` task and none for a `local_bash` one —
+  four of `headless_subagents.jsonl`'s eight have it, and none of the Bash-task captures do;
 - every headless stream opens with a `hook_started` / `hook_response` pair *before* `init`, because
   the capture container had a managed hook registered;
 - `thinking_tokens`, `task_updated` and `background_tasks_changed` have no worker reader, as the

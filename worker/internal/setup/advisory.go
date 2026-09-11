@@ -34,7 +34,7 @@ const (
 // RunAdvisorySetup runs the advisory background setup sequence: apt-get update (exactly once),
 // apt-get install -y <packages> (skipped when packages is empty), then `kc project setup` in each
 // configured checkout carrying a manifest, then each setup: command via a shell in the launch cwd.
-// It is decoupled from the readiness machine (slice 005, D068):
+// It is decoupled from the readiness machine:
 // every step is recorded and the sequence continues through failures (decision 2); a non-zero
 // exit is advisory and never gates /readyz. The per-step status (Name/Command/OutputTail/Status)
 // and the computed overall are published to the holder on every transition so GET /status observes
