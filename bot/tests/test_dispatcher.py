@@ -23,6 +23,7 @@ from kubecoder_contracts import (
     EnvironmentListResponse,
     EnvStatus,
     PodInfo,
+    RepoCleanupResult,
     SessionMode,
     SessionOpResult,
     SessionState,
@@ -4120,10 +4121,11 @@ def test_capacity_usage_unavailable_still_reaches_the_operator(controller) -> No
 # --- D165: the proactive issues notification + bulk cleanup ------------------------------
 
 
-def _cleaned_env(env_id: str = "e-1", *, name: str | None = None) -> Environment:
+def _cleaned_env(env_id: str = "e-1", *, name: str | None = None) -> RepoCleanupResult:
     """What the controller returns from a successful bulk cleanup: the copies are gone, so the
     dead-weight warning is no longer derived and nothing is pending."""
-    return make_env(env_id, name=name, status=EnvStatus.running)
+    env = make_env(env_id, name=name, status=EnvStatus.running)
+    return RepoCleanupResult(**dict(env), removed_copies=[])
 
 
 def test_arrival_at_running_with_cleanup_pending_broadcasts_notification(controller) -> None:

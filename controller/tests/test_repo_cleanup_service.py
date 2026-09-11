@@ -76,6 +76,13 @@ def test_cleanup_deletes_every_reported_copy_of_both_kinds(
     assert [p for p in shadowed + orphaned if p.exists()] == []
     assert env.issues == []  # nothing left to report on the channel
     assert env.cleanup_pending is False
+    # The reply names every copy it removed, each by kind and the locator it was removed at.
+    assert sorted((c.kind.value, c.location) for c in env.removed_copies) == [
+        ("orphaned", "stale-one"),
+        ("orphaned", "stale-two"),
+        ("shadowed", "libs/other"),
+        ("shadowed", "libs/thing"),
+    ]
 
 
 def test_cleanup_with_no_dead_weight_is_a_success(
@@ -91,6 +98,7 @@ def test_cleanup_with_no_dead_weight_is_a_success(
     assert env.env_id == "proj-a1b2c3"
     assert env.issues == []
     assert env.cleanup_pending is False
+    assert env.removed_copies == []
 
 
 def test_cleanup_is_idempotent(
@@ -266,6 +274,11 @@ def test_cleanup_symlinked_escape_is_409_not_500(
     # were no other copies and nothing was removed.
     assert exc.value.problem.detail is not None
     assert exc.value.problem.detail.startswith("0 of 1 leftover repository copies removed;")
+    extensions = exc.value.problem.model_extra or {}
+    assert extensions["removedCopies"] == []
+    assert [(c["kind"], c["location"]) for c in extensions["leftInPlaceCopies"]] == [
+        ("orphaned", "escaper")
+    ]
 
 
 def test_cleanup_escape_refuses_only_that_copy_and_says_so(
@@ -291,6 +304,14 @@ def test_cleanup_escape_refuses_only_that_copy_and_says_so(
     assert (outside / ".git").exists()  # the escaping one was not
     assert exc.value.problem.detail is not None
     assert exc.value.problem.detail.startswith("1 of 2 leftover repository copies removed;")
+    # Beside the counts, the problem names each copy on both sides of the per-copy refusal.
+    extensions = exc.value.problem.model_extra or {}
+    assert [(c["kind"], c["location"]) for c in extensions["removedCopies"]] == [
+        ("orphaned", "stale-one")
+    ]
+    assert [(c["kind"], c["location"]) for c in extensions["leftInPlaceCopies"]] == [
+        ("orphaned", "escaper")
+    ]
 
 
 # --- the pushed-state reconcile (slice 173) ---------------------------------------------

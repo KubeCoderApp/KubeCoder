@@ -12,6 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from kubecoder_contracts import (
+    ENV_WAIT_OUTCOME_HEADER,
     PLATFORM_ENV_NAMES,
     PLATFORM_ENV_PREFIX,
     AgentNotification,
@@ -35,6 +36,7 @@ from kubecoder_contracts import (
     EnvIssue,
     EnvMode,
     EnvStatus,
+    EnvWaitOutcome,
     ExposedPort,
     ExtraRepo,
     FleetAdminCapability,
@@ -67,6 +69,7 @@ from kubecoder_contracts import (
     ProjectManifest,
     ProjectView,
     RenameEnvironmentRequest,
+    RepoCleanupResult,
     RepoItem,
     ResultEvent,
     RuntimeState,
@@ -4037,13 +4040,42 @@ def test_port_type_l4_protocols(port_type: PortType, expected: tuple[str, ...]) 
 @pytest.mark.parametrize("kind", [DeadWeightKind.shadowed, DeadWeightKind.orphaned])
 def test_dead_weight_copy_round_trips_camel_case(kind: DeadWeightKind) -> None:
     # SC-02 / 103 CT-05: `DeadWeightCopy` SURVIVES the retirement of the
-    # `Environment.dead_weight_copies` field, as an INTERNAL type — the dead-weight detector's
-    # return element, which the store turns into an issue entry and the cleanup service consumes to
-    # remove each copy. No longer a wire shape, but still round-tripped through JSON on those paths.
+    # `Environment.dead_weight_copies` field — the dead-weight detector's return element, which the
+    # store turns into an issue entry and the cleanup service consumes to remove each copy. Off the
+    # `Environment`, and on the wire only in the cleanup's reply (223).
     copy = DeadWeightCopy(kind=kind, repo="Lib", location="/zpool-dev/slug/work/Lib")
     wire = copy.model_dump(by_alias=True)
     assert wire == {"kind": kind.value, "repo": "Lib", "location": "/zpool-dev/slug/work/Lib"}
     assert DeadWeightCopy.model_validate(wire) == copy
+
+
+def test_repo_cleanup_result_is_the_environment_plus_the_removed_copies() -> None:
+    # 223: the cleanup's `200` keeps every `Environment` key where it was — the bot re-renders its
+    # notification from it — and adds one member naming the copies the call removed.
+    env = _sample_environment()
+    removed = DeadWeightCopy(kind=DeadWeightKind.orphaned, repo="netide/Thing", location="thing")
+    result = RepoCleanupResult(**dict(env), removed_copies=[removed])
+    wire = result.model_dump(mode="json", by_alias=True)
+    assert {k: v for k, v in wire.items() if k != "removedCopies"} == env.model_dump(
+        mode="json", by_alias=True
+    )
+    assert wire["removedCopies"] == [
+        {"kind": "orphaned", "repo": "netide/Thing", "location": "thing"}
+    ]
+    assert RepoCleanupResult.model_validate(wire) == result
+
+
+def test_repo_cleanup_result_requires_the_removed_copies() -> None:
+    # Required, never defaulted (D170): a body without the member is not this route's reply.
+    env_wire = _sample_environment().model_dump(mode="json", by_alias=True)
+    with pytest.raises(ValidationError):
+        RepoCleanupResult.model_validate(env_wire)
+
+
+def test_env_wait_outcome_header_and_values() -> None:
+    # 223: the header a held create/start/reset/restart answers with, and its two values.
+    assert ENV_WAIT_OUTCOME_HEADER == "KubeCoder-Wait"
+    assert [outcome.value for outcome in EnvWaitOutcome] == ["answered", "not-answered"]
 
 
 def test_dead_weight_kind_values() -> None:

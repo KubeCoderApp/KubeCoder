@@ -11,7 +11,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
-from .environment import Environment, EnvStatus, PortType
+from .environment import DeadWeightCopy, Environment, EnvStatus, PortType
 from .session import SessionView
 
 
@@ -202,6 +202,33 @@ class EnvWait(StrEnum):
     none = "none"
     ready = "ready"
     settled = "settled"
+
+
+# The response header a create, start, reset or restart held by `wait=ready|settled` answers with;
+# a call without a wait, and the single-env get, write none.
+ENV_WAIT_OUTCOME_HEADER = "KubeCoder-Wait"
+
+
+class EnvWaitOutcome(StrEnum):
+    """Whether a held create/start/reset/restart's wait was answered — the `KubeCoder-Wait` header.
+
+    It is true of the snapshot the reply carries. `answered`: under the route's bring-up anchor that
+    snapshot satisfies the wait — the predicate met, or the env `error`, `stopped` or `deleting`,
+    which a wait answers at once. `not-answered`: the budget ran out, or the env stopped projecting
+    under the wait.
+    """
+
+    answered = "answered"
+    not_answered = "not-answered"
+
+
+class RepoCleanupResult(Environment):
+    """`POST /environments/{envId}/repos/cleanup`'s `200`: the updated `Environment` plus the copies
+    this call removed — `[]` when nothing was detected. A `200` leaves no copy in place: a refused
+    copy answers the `409`, whose problem names the removed and the left-in-place copies instead.
+    """
+
+    removed_copies: list[DeadWeightCopy]
 
 
 class RepoItem(CamelModel):

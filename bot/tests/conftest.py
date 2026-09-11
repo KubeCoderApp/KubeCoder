@@ -69,6 +69,7 @@ from kubecoder_contracts import (
     Port,
     PortType,
     Problem,
+    RepoCleanupResult,
     RepoItem,
     SambaCapability,
     ScoredRepoItem,
@@ -765,7 +766,7 @@ class FakeController:
         self.delete_returns: Environment | None = None
         # The env cleanup_repo returns (the updated snapshot: the cleaned copies no longer
         # reported, so no dead-weight issue and no cleanup pending).
-        self.cleanup_returns: Environment | None = None
+        self.cleanup_returns: RepoCleanupResult | None = None
         # The env rename_environment returns; defaults to echoing the requested name (see below).
         self.rename_returns: Environment | None = None
         self.raise_on: dict[str, ControllerError] = {}
@@ -894,7 +895,7 @@ class FakeController:
         # the card as stream frames, not in this body.
         return make_env(env_id, status=EnvStatus.running)
 
-    async def cleanup_repo(self, env_id: str) -> Environment:
+    async def cleanup_repo(self, env_id: str) -> RepoCleanupResult:
         self._record(("cleanup_repo", env_id))
         if "cleanup_repo" in self.raise_on:
             raise self.raise_on["cleanup_repo"]

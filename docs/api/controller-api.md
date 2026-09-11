@@ -341,6 +341,17 @@ merely terminating — so an unanchored wait would return before the new pod exi
 caller the `409 conflict` it waited to avoid. `GET` scheduled no bring-up and reads the predicate
 directly.
 
+**Whether the wait was answered.** A held call on the four op routes — `wait=ready|settled` — also
+carries the response header **`KubeCoder-Wait`**, because the snapshot alone cannot say: a `restart`
+whose budget runs out can read `running` (its pre-bring-up snapshot) or `stopped` (its stop → start
+moment). The value is true of the snapshot the reply carries, however the hold ended:
+
+- `answered` — under the anchor, that snapshot satisfies the wait: the predicate holds, or the env
+  reads `error`, `stopped` or `deleting`;
+- `not-answered` — the budget ran out first, or the env stopped projecting under the wait.
+
+A call without a wait writes no such header, and neither does `GET`, whose wait is unanchored.
+
 A held call is a **buffered** request — nothing on the wire until it answers — so every hop between
 a client and the controller must outlast it; the deployment's own ladder is
 [controller-ingress.md](../platform/controller-ingress.md).
@@ -648,14 +659,19 @@ entry and `cleanupPending`) and deletes **every** copy it currently reports. Ope
 rather than rejected. Event `environment.updated` whenever a copy was actually removed — on the
 `409` arm too, which does not roll back — and none when the pass detected nothing to remove.
 - `200` → the updated `Environment` (the cleaned copies no longer reported, so `cleanupPending` is
-  back to `false`). Nothing detected is also a `200` with the env unchanged — the action is
-  idempotent, and "nothing to remove" is a success, not a refusal.
+  back to `false`), plus one member, **`removedCopies`**: every copy this call removed, each
+  `{kind, repo, location}` — `kind` is `shadowed` or `orphaned`, `repo` the display identity the
+  dead-weight entry names, and `location` the path under the env's `work/` (shadowed) or the clone's
+  name under the project's `repos/` (orphaned). Nothing detected is also a `200`, with the env
+  unchanged and `removedCopies: []` — the action is idempotent, and "nothing to remove" is a
+  success, not a refusal. A `200` never leaves a copy in place.
 - `409 conflict` iff at least one reported copy was left in place: its on-disk location escapes the
   env's own tree (a symlink out of `work/`/`repos/`), or is one the controller refuses to address at
   all (empty, absolute, or `..`-traversing). The refusal is **per copy, not a rollback**: any copy
   that was not refused is already removed, and the problem's `detail` carries **both** counts, so a
   call in which every reported copy was refused says that nothing was removed rather than implying a
-  partial success.
+  partial success. Two extension members name the copies, each in the `200`'s element shape:
+  `removedCopies` (possibly `[]`) and `leftInPlaceCopies`.
 - `404 not-found` → unknown env.
 
 A clone another env still marks shared, a live work tree, and (while a project's shared-repo union

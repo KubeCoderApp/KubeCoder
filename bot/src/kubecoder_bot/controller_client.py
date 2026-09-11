@@ -28,6 +28,7 @@ from kubecoder_contracts import (
     ListResponse,
     Problem,
     RenameEnvironmentRequest,
+    RepoCleanupResult,
     RepoItem,
     ScoredRepoItem,
     SessionCwdsResponse,
@@ -199,17 +200,17 @@ class ControllerClient:
             raise
         return Environment.model_validate(resp.json())
 
-    async def cleanup_repo(self, env_id: str) -> Environment:
+    async def cleanup_repo(self, env_id: str) -> RepoCleanupResult:
         """Remove **all** of the env's dead-weight repo copies (EP-01). The action is env-level and
         takes **no request body** — the controller re-detects the copies and deletes every one it
         currently reports, so there is nothing for the caller to select — matching the bodyless
-        idiom of the other POST lifecycle ops above. Returns the updated :class:`Environment` (the
-        cleaned copies no longer reported); an env with no dead weight is also a ``200`` with the
-        env unchanged, since "nothing to remove" is a success. A non-2xx raises a
+        idiom of the other POST lifecycle ops above. Returns the updated environment (the cleaned
+        copies no longer reported) with the copies removed; an env with no dead weight is also a
+        ``200`` with the env unchanged, since "nothing to remove" is a success. A non-2xx raises a
         ``ControllerError`` (a ``409`` — at least one copy's location the controller refuses to
         delete — is NOT swallowed here, so the dispatcher renders it inline)."""
         resp = await self._request("POST", f"/environments/{env_id}/repos/cleanup")
-        return Environment.model_validate(resp.json())
+        return RepoCleanupResult.model_validate(resp.json())
 
     # --- code-tunnel -------------------------------------------------------------------
 

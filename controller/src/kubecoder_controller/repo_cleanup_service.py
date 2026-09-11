@@ -31,9 +31,10 @@ from collections.abc import Callable
 from pathlib import PurePosixPath
 
 from kubecoder_contracts import (
+    DeadWeightCopy,
     DeadWeightKind,
-    Environment,
     ProblemType,
+    RepoCleanupResult,
 )
 
 from . import naming
@@ -62,7 +63,7 @@ class RepoCleanupService:
         self._detector = detector
         self._reconcile = reconcile
 
-    def cleanup(self, env_id: str) -> Environment:
+    def cleanup(self, env_id: str) -> RepoCleanupResult:
         meta = self._meta.read(env_id)
         if meta is None:
             raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
@@ -74,7 +75,8 @@ class RepoCleanupService:
         index = self._detector.build_index(self._project_env_ids(env_id))
         copies = self._detector.detect(env_id, meta, index)
 
-        refused = 0
+        removed: list[DeadWeightCopy] = []
+        left_in_place: list[DeadWeightCopy] = []
         for copy in copies:
             if not self._is_addressable(copy.location):
                 logger.warning(
@@ -84,7 +86,7 @@ class RepoCleanupService:
                     copy.kind.value,
                     copy.location,
                 )
-                refused += 1
+                left_in_place.append(copy)
                 continue
             try:
                 if copy.kind == DeadWeightKind.shadowed:
@@ -102,8 +104,9 @@ class RepoCleanupService:
                     copy.kind.value,
                     copy.location,
                 )
-                refused += 1
+                left_in_place.append(copy)
                 continue
+            removed.append(copy)
             logger.info(
                 "env %s repo cleanup: deleted %s copy at %s",
                 env_id,
@@ -117,29 +120,35 @@ class RepoCleanupService:
         # compare and the D166 detail compare) stay quiet on an unchanged projection.
         self._reconcile(env_id)
 
-        if refused:
+        if left_in_place:
             # Per copy, NOT a rollback: the removals are not transactional, so every copy that was
             # not refused is already gone. The detail states BOTH counts rather than asserting
             # either direction — "the others were removed" is false when every reported copy was
-            # refused (refused == len(copies) is reachable), and "nothing happened" is false in the
-            # mixed case. It states no cause either: the two refusal arms differ (a location we
-            # will not address at all vs. one that escapes the tree) and only the second is an
-            # escape, so a single named cause would be false for one of them.
+            # refused (that is reachable), and "nothing happened" is false in the mixed case. It
+            # states no cause either: the two refusal arms differ (a location we will not address
+            # at all vs. one that escapes the tree) and only the second is an escape, so a single
+            # named cause would be false for one of them. The extensions name each copy per side.
             raise ProblemException(
                 409,
                 ProblemType.conflict,
                 "some leftover repository copies could not be removed",
                 detail=(
-                    f"{len(copies) - refused} of {len(copies)} leftover repository copies "
-                    f"removed; {refused} left in place because the location reported for them "
+                    f"{len(removed)} of {len(copies)} leftover repository copies removed; "
+                    f"{len(left_in_place)} left in place because the location reported for them "
                     "is not one the controller will delete."
                 ),
+                extensions={
+                    "removedCopies": [c.model_dump(mode="json", by_alias=True) for c in removed],
+                    "leftInPlaceCopies": [
+                        c.model_dump(mode="json", by_alias=True) for c in left_in_place
+                    ],
+                },
             )
 
         env = self._store.get(env_id)
         if env is None:  # the env raced away between the read above and here
             raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
-        return env
+        return RepoCleanupResult(**dict(env), removed_copies=removed)
 
     def _project_env_ids(self, env_id: str) -> list[str]:
         slug, _hash = naming.split_env_id(env_id)

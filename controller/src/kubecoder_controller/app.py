@@ -34,6 +34,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse, StreamingResponse
 
 from kubecoder_contracts import (
+    ENV_WAIT_OUTCOME_HEADER,
     CapacityView,
     CatalogPortView,
     CatalogServiceView,
@@ -60,6 +61,7 @@ from kubecoder_contracts import (
     ProjectCommandResult,
     ProjectListResponse,
     RenameEnvironmentRequest,
+    RepoCleanupResult,
     RepoSort,
     SessionCwdsResponse,
     SessionListResponse,
@@ -290,7 +292,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             # The same discrimination the fleet list makes: `404` is an env with no record, and a
             # record still on the share whose read faulted is a retryable server fault instead.
             raise await _unprojectable_problem(context, env_id)
-        return await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=False)
+        return (await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=False)).env
 
     @app.get("/environments/{env_id}/state", dependencies=read_auth)
     async def stream_environment_state(env_id: str) -> StreamingResponse:
@@ -326,6 +328,16 @@ def create_app(context: ControllerContext) -> FastAPI:
         frames = await context.fleet_stream_hub.open(principal.name)
         return StreamingResponse(frames, media_type="text/event-stream")
 
+    async def hold_op(
+        response: Response, env_id: str, env: Environment, wait: EnvWait, wait_ms: int
+    ) -> Environment:
+        # The four op routes' anchored hold. A held call also says whether its wait was answered,
+        # which the snapshot cannot: an expired restart's reads `running` or `stopped`.
+        held = await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=True)
+        if held.outcome is not None:
+            response.headers[ENV_WAIT_OUTCOME_HEADER] = held.outcome.value
+        return held.env
+
     @app.post(
         "/environments",
         response_model=Environment,
@@ -340,7 +352,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     ) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.create, body.repo)
         response.headers["Location"] = f"/environments/{env.env_id}"
-        return await context.env_waiter.hold(env.env_id, env, wait, wait_ms, anchored=True)
+        return await hold_op(response, env.env_id, env, wait, wait_ms)
 
     @app.post("/environments/{env_id}/stop", response_model=Environment, dependencies=stop_auth)
     async def stop_environment(env_id: str, response: Response) -> Environment:
@@ -364,7 +376,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         wait_ms: int = Query(DEFAULT_WAIT_MS, alias="waitMs", ge=0),
     ) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.start, env_id)
-        env = await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=True)
+        env = await hold_op(response, env_id, env, wait, wait_ms)
         response.status_code = 200 if env.status == EnvStatus.running else 202
         return env
 
@@ -385,13 +397,14 @@ def create_app(context: ControllerContext) -> FastAPI:
     )
     async def reset_environment(
         env_id: str,
+        response: Response,
         wait: EnvWait = EnvWait.none,
         wait_ms: int = Query(DEFAULT_WAIT_MS, alias="waitMs", ge=0),
     ) -> Environment:
         # Reset always schedules an async bring-up against a wiped env folder, so it answers a fixed
         # 202 (like create/delete). The blocking validation + submit run off the loop.
         env = await anyio.to_thread.run_sync(context.env_service.reset, env_id)
-        return await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=True)
+        return await hold_op(response, env_id, env, wait, wait_ms)
 
     @app.post(
         "/environments/{env_id}/restart",
@@ -401,6 +414,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     )
     async def restart_environment(
         env_id: str,
+        response: Response,
         wait: EnvWait = EnvWait.none,
         wait_ms: int = Query(DEFAULT_WAIT_MS, alias="waitMs", ge=0),
     ) -> Environment:
@@ -408,17 +422,17 @@ def create_app(context: ControllerContext) -> FastAPI:
         # schedules a bring-up, so it never has stop's already-there 200 to answer. The validation +
         # the stop are blocking (disk + k8s), so the whole thing runs off the loop.
         env = await anyio.to_thread.run_sync(context.env_service.restart, env_id)
-        return await context.env_waiter.hold(env_id, env, wait, wait_ms, anchored=True)
+        return await hold_op(response, env_id, env, wait, wait_ms)
 
     @app.post(
         "/environments/{env_id}/repos/cleanup",
-        response_model=Environment,
+        response_model=RepoCleanupResult,
         dependencies=operator_only,
     )
-    async def cleanup_repos(env_id: str) -> Environment:
+    async def cleanup_repos(env_id: str) -> RepoCleanupResult:
         # EP-01 (slice 058, bulk since slice 103): re-detect the env's dead-weight repo copies,
-        # delete ALL of them and return the updated snapshot. Bodyless — there is nothing to
-        # select. Blocking (disk stat + rmtree), so it runs off the event loop.
+        # delete ALL of them and return the updated snapshot with the copies removed. Bodyless —
+        # there is nothing to select. Blocking (disk stat + rmtree), so it runs off the event loop.
         return await anyio.to_thread.run_sync(context.repo_cleanup_service.cleanup, env_id)
 
     @app.post("/environments/{env_id}/rename", response_model=Environment, dependencies=rename_auth)

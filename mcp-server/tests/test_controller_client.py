@@ -192,13 +192,15 @@ def test_cleanup_repo_posts_route_with_no_body_returns_env() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
         seen["content"] = request.content
-        return httpx.Response(200, json=env_json("e-1", "running"))
+        removed = [{"kind": "orphaned", "repo": "netide/Thing", "location": "netide-thing"}]
+        return httpx.Response(200, json=env_json("e-1", "running", removedCopies=removed))
 
     env = asyncio.run(make_client(handler).cleanup_repo("e-1"))
     assert seen["url"] == "http://controller:8080/environments/e-1/repos/cleanup"
     assert seen["content"] == b""  # no selector body, not an empty JSON object
     assert env.cleanup_pending is False
     assert env.issues == []
+    assert [c.location for c in env.removed_copies] == ["netide-thing"]
 
 
 def test_list_projects_gets_env_path_and_parses_rows() -> None:

@@ -32,6 +32,7 @@ from kubecoder_contracts import (
     ProjectCommandResult,
     ProjectListResponse,
     RenameEnvironmentRequest,
+    RepoCleanupResult,
     ResultEvent,
     SessionListResponse,
     SessionLogResponse,
@@ -239,15 +240,15 @@ class ControllerClient:
         resp = await self._request("POST", f"/environments/{env_id}/restart", params=params or None)
         return Environment.model_validate(resp.json())
 
-    async def cleanup_repo(self, env_id: str) -> Environment:
+    async def cleanup_repo(self, env_id: str) -> RepoCleanupResult:
         """Delete ALL the dead-weight repo copies the env currently reports — a bodyless bulk POST
         with no per-copy selector. The controller re-detects before removing, so nothing outside the
         current report is touched, and having nothing to remove is a success, not an error. Returns
-        the updated :class:`Environment` (``cleanupPending`` false once the copies are gone). A
-        ``409`` — a copy the delete guard refuses, e.g. a path escaping the env tree — is NOT
-        swallowed."""
+        the updated environment (``cleanupPending`` false once the copies are gone) with the copies
+        removed. A ``409`` — a copy the delete guard refuses, e.g. a path escaping the env tree — is
+        NOT swallowed."""
         resp = await self._request("POST", f"/environments/{env_id}/repos/cleanup")
-        return Environment.model_validate(resp.json())
+        return RepoCleanupResult.model_validate(resp.json())
 
     # --- projects ----------------------------------------------------------------------
 

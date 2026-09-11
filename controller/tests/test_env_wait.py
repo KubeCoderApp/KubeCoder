@@ -19,6 +19,7 @@ from kubecoder_contracts import (
     EnvMode,
     EnvStatus,
     EnvWait,
+    EnvWaitOutcome,
     FleetAdminCapability,
     GithubCapability,
     GithubLevel,
@@ -98,10 +99,11 @@ def test_no_wait_answers_the_callers_own_snapshot() -> None:
     async def scenario() -> None:
         hub = EnvStateHub(_refuse)
         waiter = EnvWaitService(hub, lambda _env_id: True)
-        answered = await waiter.hold(
+        held = await waiter.hold(
             ENV_ID, _env(status=EnvStatus.starting), EnvWait.none, BUDGET_MS, anchored=True
         )
-        assert answered.status == EnvStatus.starting
+        assert held.env.status == EnvStatus.starting
+        assert held.outcome is None  # nothing was asked, so there is nothing to report
         assert hub._subs == {}
 
     asyncio.run(scenario())
@@ -113,8 +115,9 @@ def test_a_running_settled_env_answers_at_once(wait: EnvWait) -> None:
         hub = EnvStateHub(_refuse)
         hub.publish(ENV_ID, _env())
         waiter = EnvWaitService(hub, lambda _env_id: False)
-        answered = await waiter.hold(ENV_ID, _env(), wait, BUDGET_MS, anchored=False)
-        assert answered.status == EnvStatus.running
+        held = await waiter.hold(ENV_ID, _env(), wait, BUDGET_MS, anchored=False)
+        assert held.env.status == EnvStatus.running
+        assert held.outcome is EnvWaitOutcome.answered
         assert hub._subs == {}  # the wait detaches whatever ends it
 
     asyncio.run(scenario())
@@ -127,8 +130,9 @@ def test_ready_answers_a_running_env_whose_setup_is_still_going() -> None:
         hub = EnvStateHub(_refuse)
         hub.publish(ENV_ID, _env(setup_running=True))
         waiter = EnvWaitService(hub, lambda _env_id: False)
-        answered = await waiter.hold(ENV_ID, _env(), EnvWait.ready, BUDGET_MS, anchored=False)
-        assert answered.setup_running is True
+        held = await waiter.hold(ENV_ID, _env(), EnvWait.ready, BUDGET_MS, anchored=False)
+        assert held.env.setup_running is True
+        assert held.outcome is EnvWaitOutcome.answered
 
     asyncio.run(scenario())
 
@@ -145,7 +149,8 @@ def test_settled_holds_until_the_setup_sequence_finishes() -> None:
         assert not held.done()
         hub.publish(ENV_ID, _env(setup_running=False))
         answered = await held
-        assert answered.setup_running is False
+        assert answered.env.setup_running is False
+        assert answered.outcome is EnvWaitOutcome.answered
 
     asyncio.run(scenario())
 
@@ -167,7 +172,7 @@ def test_settled_is_not_satisfied_before_the_workers_setup_has_been_heard_from()
         assert not held.done()
         # The worker's status lands: the sequence ran and claims it is over.
         hub.publish(ENV_ID, _env())
-        assert (await held).setup is not None
+        assert (await held).env.setup is not None
 
     asyncio.run(scenario())
 
@@ -179,8 +184,8 @@ def test_ready_answers_a_running_env_the_worker_has_not_reported_setup_for() -> 
         hub = EnvStateHub(_refuse)
         hub.publish(ENV_ID, _env(setup=None))
         waiter = EnvWaitService(hub, lambda _env_id: False)
-        answered = await waiter.hold(ENV_ID, _env(), EnvWait.ready, BUDGET_MS, anchored=False)
-        assert answered.status == EnvStatus.running
+        held = await waiter.hold(ENV_ID, _env(), EnvWait.ready, BUDGET_MS, anchored=False)
+        assert held.env.status == EnvStatus.running
 
     asyncio.run(scenario())
 
@@ -196,7 +201,7 @@ def test_a_starting_env_is_answered_by_the_state_that_makes_it_running() -> None
         await _attached(hub)
         assert not held.done()
         hub.publish(ENV_ID, _env(status=EnvStatus.running))
-        assert (await held).status == EnvStatus.running
+        assert (await held).env.status == EnvStatus.running
 
     asyncio.run(scenario())
 
@@ -210,8 +215,10 @@ def test_an_env_nothing_is_coming_to_answers_at_once(status: EnvStatus) -> None:
         hub = EnvStateHub(_refuse)
         hub.publish(ENV_ID, _env(status=status))
         waiter = EnvWaitService(hub, lambda _env_id: False)
-        answered = await waiter.hold(ENV_ID, _env(), EnvWait.settled, BUDGET_MS, anchored=False)
-        assert answered.status == status
+        held = await waiter.hold(ENV_ID, _env(), EnvWait.settled, BUDGET_MS, anchored=False)
+        assert held.env.status == status
+        # Answered, not expired: the wait ended on the env, which a caller maps to a failure.
+        assert held.outcome is EnvWaitOutcome.answered
 
     asyncio.run(scenario())
 
@@ -222,8 +229,9 @@ def test_an_expired_budget_answers_the_snapshot_with_the_predicate_unmet() -> No
         hub = EnvStateHub(_refuse)
         hub.publish(ENV_ID, _env(status=EnvStatus.starting))
         waiter = EnvWaitService(hub, lambda _env_id: False)
-        answered = await waiter.hold(ENV_ID, _env(), EnvWait.ready, 20, anchored=False)
-        assert answered.status == EnvStatus.starting
+        held = await waiter.hold(ENV_ID, _env(), EnvWait.ready, 20, anchored=False)
+        assert held.env.status == EnvStatus.starting
+        assert held.outcome is EnvWaitOutcome.not_answered
         assert hub._subs == {}
 
     asyncio.run(scenario())
@@ -248,7 +256,9 @@ def test_an_anchored_wait_is_not_satisfied_by_the_pre_bring_up_snapshot() -> Non
         # `on_settled` poke — carried by the reconciler — is the whole wake.
         pending["job"] = False
         hub.poke(ENV_ID)
-        assert (await held).status == EnvStatus.running
+        answered = await held
+        assert answered.env.status == EnvStatus.running
+        assert answered.outcome is EnvWaitOutcome.answered
 
     asyncio.run(scenario())
 
@@ -271,7 +281,54 @@ def test_an_anchored_wait_is_not_answered_by_the_stopped_moment_a_restart_passes
 
         pending["job"] = False
         hub.publish(ENV_ID, _env(status=EnvStatus.running))
-        assert (await held).status == EnvStatus.running
+        assert (await held).env.status == EnvStatus.running
+
+    asyncio.run(scenario())
+
+
+def test_an_anchored_wait_that_expires_before_the_bring_up_is_not_answered() -> None:
+    # What the reply's snapshot cannot say on its own: restart's pre-bring-up snapshot reads
+    # `running` with setup over — exactly what an answered wait carries — so only the anchor's
+    # verdict tells a caller its budget ran out before the new pod existed.
+    async def scenario() -> None:
+        hub = EnvStateHub(_refuse)
+        hub.publish(ENV_ID, _env())
+        waiter = EnvWaitService(hub, lambda _env_id: True)
+        held = await waiter.hold(ENV_ID, _env(), EnvWait.settled, 20, anchored=True)
+        assert held.env.status == EnvStatus.running
+        assert held.outcome is EnvWaitOutcome.not_answered
+
+    asyncio.run(scenario())
+
+
+def test_an_anchored_wait_that_expires_on_the_stopped_moment_is_not_answered() -> None:
+    # Restart's stop → start moment reads `stopped`, which a wait otherwise answers at once;
+    # expiring on it is still a budget run out, not an env that is down.
+    async def scenario() -> None:
+        hub = EnvStateHub(_refuse)
+        hub.publish(ENV_ID, _env(status=EnvStatus.stopped))
+        waiter = EnvWaitService(hub, lambda _env_id: True)
+        held = await waiter.hold(ENV_ID, _env(), EnvWait.ready, 20, anchored=True)
+        assert held.env.status == EnvStatus.stopped
+        assert held.outcome is EnvWaitOutcome.not_answered
+
+    asyncio.run(scenario())
+
+
+def test_an_expired_hold_is_judged_on_the_snapshot_it_answers_with() -> None:
+    # The outcome is true of the snapshot the reply carries, however the hold ended: a bring-up that
+    # finished with no wake before the deadline leaves a snapshot that satisfies the wait.
+    async def scenario() -> None:
+        hub = EnvStateHub(_refuse)
+        hub.publish(ENV_ID, _env())
+        pending = {"job": True}
+        waiter = EnvWaitService(hub, lambda _env_id: pending["job"])
+        held = asyncio.create_task(waiter.hold(ENV_ID, _env(), EnvWait.ready, 50, anchored=True))
+        await _attached(hub)
+        pending["job"] = False
+        answered = await held
+        assert answered.env.status == EnvStatus.running
+        assert answered.outcome is EnvWaitOutcome.answered
 
     asyncio.run(scenario())
 
@@ -283,8 +340,9 @@ def test_an_unanchored_wait_ignores_the_lifecycle_gate() -> None:
         hub = EnvStateHub(_refuse)
         hub.publish(ENV_ID, _env())
         waiter = EnvWaitService(hub, lambda _env_id: True)
-        answered = await waiter.hold(ENV_ID, _env(), EnvWait.settled, BUDGET_MS, anchored=False)
-        assert answered.status == EnvStatus.running
+        held = await waiter.hold(ENV_ID, _env(), EnvWait.settled, BUDGET_MS, anchored=False)
+        assert held.env.status == EnvStatus.running
+        assert held.outcome is EnvWaitOutcome.answered
 
     asyncio.run(scenario())
 
@@ -293,10 +351,12 @@ def test_an_env_that_stopped_projecting_answers_the_pre_wait_snapshot() -> None:
     async def scenario() -> None:
         hub = EnvStateHub(lambda _env_id: None)
         waiter = EnvWaitService(hub, lambda _env_id: False)
-        answered = await waiter.hold(
+        held = await waiter.hold(
             ENV_ID, _env(status=EnvStatus.deleting), EnvWait.ready, BUDGET_MS, anchored=False
         )
-        assert answered.status == EnvStatus.deleting
+        assert held.env.status == EnvStatus.deleting
+        # A snapshot that predates the wait answers nothing, whatever it reads.
+        assert held.outcome is EnvWaitOutcome.not_answered
         assert hub._subs == {}
 
     asyncio.run(scenario())

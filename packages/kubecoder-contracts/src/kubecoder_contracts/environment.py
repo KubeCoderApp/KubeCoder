@@ -86,19 +86,20 @@ class DeadWeightKind(StrEnum):
 
 
 class DeadWeightCopy(CamelModel):
-    """One dead-weight repo copy the controller detected on disk — an INTERNAL type.
+    """One dead-weight repo copy the controller detected on disk.
 
-    Deliberately not a wire shape: it is the dead-weight detector's return element
-    (`DeadWeightDetector.detect`), and the controller consumes it in two places without
-    ever putting it on the `Environment`. The store turns the detected list into one
-    `EnvIssue` warning plus `Environment.cleanup_pending`, and the repo cleanup service
-    reads `kind` + `location` to remove each copy. It stays a `CamelModel` because it is
-    still round-tripped through JSON on those paths.
+    The dead-weight detector's return element (`DeadWeightDetector.detect`), never carried on the
+    `Environment`: the store turns the detected list into one `EnvIssue` warning plus
+    `Environment.cleanup_pending`, and the repo cleanup service reads `kind` + `location` to remove
+    each copy. On the wire only in that cleanup's reply — the copies it removed
+    (`RepoCleanupResult.removed_copies`) and, on its `409`, those it left in place.
     """
 
     kind: DeadWeightKind
     repo: str  # free-form controller-authored display identity, rendered in the issue prose
-    location: str  # controller-authored on-disk locator the cleanup service consumes
+    # The path under the env's `work/` (shadowed) or the clone's name under the project's `repos/`
+    # (orphaned) — the locator the cleanup service consumes.
+    location: str
 
 
 class PodInfo(CamelModel):

@@ -15,7 +15,13 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from kubecoder_contracts import Environment, EnvironmentListResponse, EnvStatus, EnvWait
+from kubecoder_contracts import (
+    Environment,
+    EnvironmentListResponse,
+    EnvStatus,
+    EnvWait,
+    RepoCleanupResult,
+)
 
 from ..context import AdapterContext
 from ..controller_client import ControllerClient
@@ -199,11 +205,11 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
         )
 
     @mcp.tool()
-    async def cleanup_repo(env: Env) -> Environment:
+    async def cleanup_repo(env: Env) -> RepoCleanupResult:
         """Delete ALL leftover repository copies an environment currently reports — there is no
         per-copy selector, so one call removes every one of them. The controller re-detects
         immediately before removing, so the call can only reach copies it still reports as leftover
         and never a live working tree. Calling it on an environment with nothing to remove succeeds
         and changes nothing. Returns the updated environment, with `cleanupPending` false once the
-        copies are gone."""
+        copies are gone, and `removedCopies` naming each copy removed."""
         return await call_controller(controller.cleanup_repo(env))

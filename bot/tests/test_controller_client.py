@@ -242,8 +242,14 @@ def test_cleanup_repo_posts_route_with_no_body_returns_env() -> None:  # EP-01 /
         seen["url"] = str(request.url)
         seen["auth"] = request.headers.get("authorization")
         seen["content"] = request.content
-        # the updated snapshot no longer reports the cleaned copies, so nothing is pending
-        body = {**_env_json("e-1", status="running"), "issues": [], "cleanupPending": False}
+        # the updated snapshot no longer reports the cleaned copies, so nothing is pending; beside
+        # it, the copies this call removed
+        body = {
+            **_env_json("e-1", status="running"),
+            "issues": [],
+            "cleanupPending": False,
+            "removedCopies": [{"kind": "shadowed", "repo": "netide/Thing", "location": "libs/t"}],
+        }
         return httpx.Response(200, json=body)
 
     env = asyncio.run(_client(handler).cleanup_repo("e-1"))
@@ -258,6 +264,7 @@ def test_cleanup_repo_posts_route_with_no_body_returns_env() -> None:  # EP-01 /
     assert env.env_id == "e-1"
     assert env.issues == []
     assert env.cleanup_pending is False
+    assert [c.location for c in env.removed_copies] == ["libs/t"]
 
 
 def test_cleanup_repo_409_undeletable_location_raises() -> None:  # EP-01 (per-copy refusal)

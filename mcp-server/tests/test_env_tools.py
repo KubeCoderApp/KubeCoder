@@ -238,7 +238,7 @@ def test_cleanup_repo_is_a_single_arg_bulk_tool() -> None:
     # agent cannot aim it at one copy, and one call removes every copy the env reports. Exercised
     # through the real MCP protocol, which is how this suite tests the tool surface.
     seen: dict = {}
-    context = make_context(_recorder(httpx.Response(200, json=env_json()), seen))
+    context = make_context(_recorder(httpx.Response(200, json=env_json(removedCopies=[])), seen))
 
     result = call_tool(context, "cleanup_repo", {"env": "e-1"})
 

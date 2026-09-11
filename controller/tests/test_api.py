@@ -511,6 +511,7 @@ def test_create_environment_returns_202(
     assert body["status"] == "provisioning"
     env_id = body["envId"]
     assert resp.headers["location"] == f"/environments/{env_id}"
+    assert "KubeCoder-Wait" not in resp.headers  # no wait asked, nothing to report
     # the async bring-up (inline in tests) applied the per-env objects
     assert env_id in context.k8s.core_v1.pods_named
 
@@ -800,16 +801,15 @@ def test_start_with_a_wait_holds_until_the_environment_is_running(
     # start's own 200/202 rule, read over the POST-wait snapshot.
     assert resp.status_code == 200
     assert resp.json()["status"] == "running"
+    assert resp.headers["KubeCoder-Wait"] == "answered"
 
 
-def test_restart_with_a_wait_is_not_answered_by_the_pre_bring_up_snapshot(
+def _restartable_running_env(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # restart answers start's PRE-bring-up snapshot, which reads `running` with `setupRunning`
-    # false — both predicates — because the old pod is only being deleted. An unanchored wait would
-    # return at t=0 and hand the caller the 409 conflict it waited to avoid. Here the projection
-    # never changes across the bring-up (the cached pod stays Ready), so the ONLY thing that can
-    # answer this call is the gate's own settle wake.
+) -> tuple[TestClient, ControllerContext, FakeCoreV1, DeferredExecutor]:
+    """A running, settled env whose restart queues its bring-up on a DeferredExecutor — so the
+    pre-bring-up snapshot (still `running`, the old pod only being deleted) is what the call holds
+    until the test runs the job, or never, when it does not."""
     write_env(
         metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
     )
@@ -826,7 +826,18 @@ def test_restart_with_a_wait_is_not_answered_by_the_pre_bring_up_snapshot(
     seed_worker_status(
         context.worker_status_cache, "pvginkel-da-abc", setup=_SETTLED_SETUP, setup_final=True
     )
-    client = TestClient(create_app(context))
+    return TestClient(create_app(context)), context, core, executor
+
+
+def test_restart_with_a_wait_is_not_answered_by_the_pre_bring_up_snapshot(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # restart answers start's PRE-bring-up snapshot, which reads `running` with `setupRunning`
+    # false — both predicates — because the old pod is only being deleted. An unanchored wait would
+    # return at t=0 and hand the caller the 409 conflict it waited to avoid. Here the projection
+    # never changes across the bring-up (the cached pod stays Ready), so the ONLY thing that can
+    # answer this call is the gate's own settle wake.
+    client, context, core, executor = _restartable_running_env(config, settings, metadata_store)
 
     with ThreadPoolExecutor(1) as pool:
         held = pool.submit(
@@ -842,7 +853,70 @@ def test_restart_with_a_wait_is_not_answered_by_the_pre_bring_up_snapshot(
 
     assert resp.status_code == 202
     assert resp.json()["status"] == "running"
+    assert resp.headers["KubeCoder-Wait"] == "answered"
     assert ("pod", "pvginkel-da-abc") in core.deleted
+
+
+def test_a_restart_whose_wait_expires_before_its_bring_up_says_it_was_not_answered(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The case the body alone cannot tell apart from an answered wait: the pre-bring-up snapshot
+    # reads `running` with setup over. The bring-up never runs inside this budget.
+    client, _context, _core, _executor = _restartable_running_env(config, settings, metadata_store)
+
+    resp = client.post("/environments/pvginkel-da-abc/restart?wait=settled&waitMs=50", headers=AUTH)
+
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "running"
+    assert resp.headers["KubeCoder-Wait"] == "not-answered"
+
+
+def test_an_op_route_without_a_wait_writes_no_wait_header(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Absent `wait`, the route answers exactly as it did before the header existed.
+    client, _context, _core, _executor = _restartable_running_env(config, settings, metadata_store)
+
+    resp = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
+
+    assert resp.status_code == 202
+    assert "KubeCoder-Wait" not in resp.headers
+
+
+def test_a_held_create_whose_bring_up_has_not_run_says_it_was_not_answered(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    context = make_context(
+        config, settings, metadata_store, core_v1=FakeCoreV1(), executor=DeferredExecutor()
+    )
+    client = TestClient(create_app(context))
+
+    resp = client.post(
+        "/environments?wait=ready&waitMs=50", headers=AUTH, json={"repo": "pvginkel/NewThing"}
+    )
+
+    assert resp.status_code == 202
+    assert resp.headers["location"] == f"/environments/{resp.json()['envId']}"
+    assert resp.headers["KubeCoder-Wait"] == "not-answered"
+
+
+def test_a_held_reset_whose_bring_up_has_not_run_says_it_was_not_answered(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(
+        metadata_store,
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+    )
+    context = make_context(config, settings, metadata_store, executor=DeferredExecutor())
+    client = TestClient(create_app(context))
+
+    resp = client.post("/environments/pvginkel-da-abc/reset?wait=ready&waitMs=50", headers=AUTH)
+
+    assert resp.status_code == 202
+    assert resp.headers["KubeCoder-Wait"] == "not-answered"
 
 
 def test_settled_is_not_answered_before_the_workers_setup_is_known(
@@ -907,6 +981,7 @@ def test_get_with_a_wait_answers_at_once_when_the_environment_is_there(
 
     assert resp.status_code == 200
     assert resp.json()["status"] == "running"
+    assert "KubeCoder-Wait" not in resp.headers  # the report is the four op routes' alone
 
 
 def test_an_expired_wait_answers_the_snapshot_with_the_predicate_unmet(
@@ -2415,9 +2490,13 @@ def test_ep01_deletes_every_copy_and_returns_updated_env(
 
     assert resp.status_code == 200
     # the wire-level half of "returns updated env": the RESPONSE reflects the removal, not just the
-    # disk. The retired `deadWeightCopies` field carried this; the channel + flag carry it now.
+    # disk — the env's channel + flag, and beside them the copies this call removed.
     assert resp.json()["cleanupPending"] is False
     assert resp.json()["issues"] == []
+    assert sorted((c["kind"], c["location"]) for c in resp.json()["removedCopies"]) == [
+        ("orphaned", "stale-one"),
+        ("shadowed", "libs/thing"),
+    ]
     assert not copy.exists()
     assert not clone.exists()
 
@@ -2481,6 +2560,10 @@ def test_ep01_refused_copy_is_409_problem_json(
     assert resp.headers["content-type"] == "application/problem+json"
     assert resp.json()["type"] == "conflict"
     assert resp.json()["detail"].startswith("0 of 1 leftover repository copies removed;")
+    assert resp.json()["removedCopies"] == []
+    assert [(c["kind"], c["location"]) for c in resp.json()["leftInPlaceCopies"]] == [
+        ("orphaned", "escaper")
+    ]
     assert (outside / ".git").exists()  # nothing outside the tree was touched
 
 
@@ -2497,6 +2580,7 @@ def test_ep01_no_dead_weight_is_200(
     # nothing. The env came back with nothing reported and nothing left to act on.
     assert resp.json()["cleanupPending"] is False
     assert resp.json()["issues"] == []
+    assert resp.json()["removedCopies"] == []
 
 
 # --- the named-client credential lifecycle (187) -----------------------------------------

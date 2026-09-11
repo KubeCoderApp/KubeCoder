@@ -8,7 +8,10 @@ is over. An `error`, `stopped` or `deleting` env is answered at once: nothing is
 them without a new op, and parking the caller's whole budget to say "not ready" is what the wait
 exists to remove — a `deleting` one is forgotten when its teardown ends, so no later projection
 would ever arrive to answer with. An expired budget returns the snapshot with the predicate unmet —
-an answer, never an error, so the caller's move is another call.
+an answer, never an error, so the caller's move is another call. A hold reports which it was
+(:class:`Held`), and the four op routes carry that in the ``KubeCoder-Wait`` header (slice 223):
+their snapshot alone cannot tell an expired restart, which can read ``running`` or ``stopped``, from
+an answered one.
 
 **Subscribe; do not poll.** Both predicate fields move through one publisher already
 (``ChangeReconciler`` → :class:`~kubecoder_controller.env_state_stream.EnvStateHub`), so a wait is a
@@ -29,8 +32,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass
 
-from kubecoder_contracts import Environment, EnvStatus, EnvWait
+from kubecoder_contracts import Environment, EnvStatus, EnvWait, EnvWaitOutcome
 
 from .env_state_stream import EnvStateHub
 
@@ -73,6 +77,15 @@ def answerable(env: Environment, wait: EnvWait) -> bool:
     return env.setup is not None and not env.setup_running
 
 
+@dataclass(frozen=True)
+class Held:
+    """What a hold answers: the projection, and whether it answered the wait — ``None`` for
+    ``wait=none``, which asked nothing."""
+
+    env: Environment
+    outcome: EnvWaitOutcome | None
+
+
 class EnvWaitService:
     """Holds a route's response open until the env answers the caller's ``wait``."""
 
@@ -88,17 +101,20 @@ class EnvWaitService:
         wait_ms: int,
         *,
         anchored: bool,
-    ) -> Environment:
+    ) -> Held:
         """Answer with ``env_id``'s projection once ``wait`` is satisfied, the budget runs out, or —
         with ``anchored`` — the bring-up the calling route scheduled has finished and left it
-        satisfied. ``wait=none`` answers ``env``, the caller's own snapshot, having subscribed to
-        nothing: absent a wait every route behaves exactly as it did before this existed."""
+        satisfied, together with whether that projection answered the wait. ``wait=none`` answers
+        ``env``, the caller's own snapshot, having subscribed to nothing: absent a wait every route
+        behaves exactly as it did before this existed."""
         if wait is EnvWait.none:
-            return env
+            return Held(env, None)
         attached = await self._hub.subscribe(env_id)
         if attached is None:
-            return env  # the env stopped projecting under the wait; its pre-wait snapshot is all
+            # The env stopped projecting under the wait; its pre-wait snapshot is all there is.
+            return Held(env, EnvWaitOutcome.not_answered)
         sub, state = attached
+        answered = False
         try:
             async with asyncio.timeout(resolve_wait_ms(wait_ms) / 1000):
                 while not self._settled(env_id, state, wait, anchored=anchored):
@@ -109,11 +125,18 @@ class EnvWaitService:
                     fresh = self._hub.take(sub)
                     if fresh is not None:
                         state = fresh
+                answered = True
         except TimeoutError:
-            pass  # the budget is spent; the snapshot with the predicate unmet IS the answer
+            # The deadline can cancel the task after a publish woke it and before the loop took the
+            # slot, so the slot is read once more: the outcome is judged on the freshest projection,
+            # and that is the one the reply carries.
+            fresh = self._hub.take(sub)
+            if fresh is not None:
+                state = fresh
+            answered = self._settled(env_id, state, wait, anchored=anchored)
         finally:
             self._hub.unsubscribe(sub)
-        return state
+        return Held(state, EnvWaitOutcome.answered if answered else EnvWaitOutcome.not_answered)
 
     def _settled(self, env_id: str, state: Environment, wait: EnvWait, *, anchored: bool) -> bool:
         if anchored and self._job_pending(env_id):
