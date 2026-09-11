@@ -256,6 +256,27 @@ func terminalDeps(t *testing.T) (Deps, *strings.Builder) {
 	return d, errb
 }
 
+// The interactive command's own dial rides out the wait too: a sidecar that binds only once the
+// probe's window is spent still gets the session, after the probe's warning.
+func TestAttachTerminalRidesOutASidecarThePreflightGaveUpOn(t *testing.T) {
+	const window = time.Second
+	shrinkDialRetry(t, window)
+	local := redirectTerminal(t)
+	path := filepath.Join(t.TempDir(), "exec.sock")
+	daemonAfter(t, path, window+window/2)
+	d, errb := realDeps(t, path, attachExec)
+	d.Term = detectTerm
+
+	run := runOnTerminal(t, local, d, `echo served`)
+	if code := run.wait(t); code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+	local.waitFor(t, "served")
+	if !strings.Contains(errb.String(), "preflight probe could not run") {
+		t.Errorf("stderr = %q, want the probe's warning — the socket bound after the probe's window", errb.String())
+	}
+}
+
 // The copy pair, for real and in both directions: what the operator types crosses the local terminal
 // into the remote pty and the child reads it, and what the child writes comes back out on the local
 // terminal — the WHOLE stream, kilobytes of it over many read/write cycles, down to the line the child

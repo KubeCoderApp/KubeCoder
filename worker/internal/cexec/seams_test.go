@@ -191,9 +191,9 @@ func shrinkDialRetry(t *testing.T, window time.Duration) {
 	t.Cleanup(func() { dialRetryWindow = prev })
 }
 
-// A socket nothing ever serves is a TRANSPORT failure once the retry window is spent: 125, with the
-// line that distinguishes it from a remote command that happened to exit 125, still carrying the
-// dial's own error.
+// A socket nothing ever serves is a TRANSPORT failure once the probe's retry window and then the
+// command's own are spent: 125, with the line that distinguishes it from a remote command that
+// happened to exit 125, still carrying the dial's own error.
 func TestRunUnservedSocketIsATransportFailure(t *testing.T) {
 	const window = 200 * time.Millisecond
 	shrinkDialRetry(t, window)
@@ -204,8 +204,8 @@ func TestRunUnservedSocketIsATransportFailure(t *testing.T) {
 	if code := Run(d, []string{"tool", "true"}); code != exitTransport {
 		t.Fatalf("Run = %d, want %d", code, exitTransport)
 	}
-	if took := time.Since(began); took < window {
-		t.Errorf("Run failed after %s, want no sooner than the %s retry window", took, window)
+	if took := time.Since(began); took < 2*window {
+		t.Errorf("Run failed after %s, want no sooner than two %s retry windows, the probe's and the command's", took, window)
 	}
 	if !strings.Contains(errb.String(), "could not reach the") || !strings.Contains(errb.String(), "kc env restart") {
 		t.Errorf("stderr = %q, want the transport distinguisher line, framed as an environment fault", errb.String())
@@ -292,6 +292,27 @@ func TestRunRidesOutASidecarNotYetServing(t *testing.T) {
 				t.Errorf("stderr = %q, want no preflight warning for a socket that bound within the window", errb.String())
 			}
 		})
+	}
+}
+
+// The command's own dial rides out the same wait: a sidecar that binds only once the probe's window
+// is spent still serves the command, after the probe's warning.
+func TestRunCommandDialRidesOutASidecarThePreflightGaveUpOn(t *testing.T) {
+	const window = time.Second
+	shrinkDialRetry(t, window)
+	path := filepath.Join(t.TempDir(), "exec.sock")
+	daemonAfter(t, path, window+window/2)
+	tr := &pipedTransport{}
+	d, errb := realDeps(t, path, tr.exec(t))
+
+	if code := Run(d, []string{"tool", "echo", "served"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+	if tr.stdout.String() != "served\n" {
+		t.Errorf("stdout = %q, want the command's output", tr.stdout.String())
+	}
+	if !strings.Contains(errb.String(), "preflight probe could not run") {
+		t.Errorf("stderr = %q, want the probe's warning — the socket bound after the probe's window", errb.String())
 	}
 }
 
