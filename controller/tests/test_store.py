@@ -3143,6 +3143,74 @@ def test_the_setup_warning_names_every_failed_step(
     assert "npm ci" not in warning.detail
 
 
+def test_a_failed_walked_checkout_names_the_checkout_and_its_project_yaml(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A checkout the worker set up at pod start fails in that checkout's project.yaml, not in
+    # config.yaml: the entry names the checkout through the step's command and sends the fix to
+    # whichever of the two files the failing command lives in.
+    env_id = "e-setup-warn-walked"
+    store, _wsc = _running_env_with_setup(
+        config,
+        settings,
+        metadata_store,
+        env_id,
+        {
+            "overall": "failed",
+            "steps": [
+                {
+                    "name": "project-setup-Architecture",
+                    "command": "cd /work/Architecture && kc project setup",
+                    "status": "failed",
+                },
+            ],
+        },
+    )
+
+    warning = _setup_warning(store.get(env_id))
+    assert warning is not None
+    assert warning.detail == (
+        "These setup commands failed: cd /work/Architecture && kc project setup. Whatever they "
+        "install or configure is missing from the environment. Fix the file the failing command "
+        "lives in — .kubecoder/config.yaml, or that checkout's .kubecoder/project.yaml — then "
+        "restart the environment to run setup again."
+    )
+
+
+def test_two_failed_walked_checkouts_are_two_distinct_entries(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-setup-warn-walked-two"
+    store, _wsc = _running_env_with_setup(
+        config,
+        settings,
+        metadata_store,
+        env_id,
+        {
+            "overall": "failed",
+            "steps": [
+                {
+                    "name": "project-setup-Architecture",
+                    "command": "cd /work/Architecture && kc project setup",
+                    "status": "failed",
+                },
+                {
+                    "name": "project-setup-HelmCharts",
+                    "command": "cd /work/HelmCharts && kc project setup",
+                    "status": "failed",
+                },
+            ],
+        },
+    )
+
+    warning = _setup_warning(store.get(env_id))
+    assert warning is not None and warning.detail is not None
+    assert warning.detail.startswith(
+        "These setup commands failed: cd /work/Architecture && kc project setup; "
+        "cd /work/HelmCharts && kc project setup. "
+    )
+
+
 def test_a_failed_step_warns_while_later_steps_are_still_running(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

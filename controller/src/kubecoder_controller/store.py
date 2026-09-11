@@ -380,14 +380,15 @@ def _setup_failed_detail(commands: list[str]) -> str:
     The entry is the whole route to the fact on a consumer that shows nothing else (the VS Code
     extension), so it names WHICH steps failed rather than only that setup did. The commands are the
     failed steps' own command lines — the operator's ``.kubecoder/config.yaml`` text for the apt
-    and ``setup:`` steps, the literal ``kc project setup`` for a checkout the worker set up at pod
-    start — and they go on verbatim like the recovery refusal above; consumers clamp their own
-    rendering. The output stays where it already is (the card's setup section, the pod logs).
+    and ``setup:`` steps, ``cd /work/<checkout> && kc project setup`` for a checkout the worker set
+    up at pod start — and they go on verbatim like the recovery refusal above; consumers clamp their
+    own rendering. The output stays where it already is (the card's setup section, the pod logs).
     """
     return (
         f"These setup commands failed: {'; '.join(commands)}. Whatever they install or configure "
-        "is missing from the environment. Fix .kubecoder/config.yaml, then restart the environment "
-        "to run setup again."
+        "is missing from the environment. Fix the file the failing command lives in — "
+        ".kubecoder/config.yaml, or that checkout's .kubecoder/project.yaml — then restart the "
+        "environment to run setup again."
     )
 
 

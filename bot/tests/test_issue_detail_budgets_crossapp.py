@@ -112,7 +112,7 @@ DETAIL_CASES: list[DetailCase] = [
     DetailCase("store._IMAGE_BUILDER_UNAVAILABLE_DETAIL", store._IMAGE_BUILDER_UNAVAILABLE_DETAIL),
     DetailCase("store._FLEET_ADMIN_UNAVAILABLE_DETAIL", store._FLEET_ADMIN_UNAVAILABLE_DETAIL),
     DetailCase("store._STALE_WORKER_DETAIL", store._STALE_WORKER_DETAIL),
-    DetailCase("store._setup_failed_detail", store._setup_failed_detail([]), headroom=225),
+    DetailCase("store._setup_failed_detail", store._setup_failed_detail([]), headroom=135),
     DetailCase("store._tool_restarted_detail", store._tool_restarted_detail(""), headroom=176),
     DetailCase("store._SSHD_DOWN_DETAIL", store._SSHD_DOWN_DETAIL),
     DetailCase("store._SSHD_NO_IDENTITY_DETAIL", store._SSHD_NO_IDENTITY_DETAIL),
@@ -319,7 +319,10 @@ OVERRUN_CASES: list[OverrunCase] = [
         "store._setup_failed_detail",
         store._setup_failed_detail(_FAILED_SETUP_COMMANDS),
         lead="These setup commands failed:",
-        remedy="Fix .kubecoder/config.yaml, then restart the environment to run setup again.",
+        remedy=(
+            "Fix the file the failing command lives in — .kubecoder/config.yaml, or that "
+            "checkout's .kubecoder/project.yaml — then restart the environment to run setup again."
+        ),
     ),
     OverrunCase(
         "store._dead_weight_detail",
