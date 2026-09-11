@@ -17,6 +17,12 @@ from .server import build_app, select_north_gate
 
 logger = logging.getLogger(__name__)
 
+# The ceiling on uvicorn's graceful shutdown — the controller's bound (its main.py). The drain
+# waits for every open connection to close, and a client's held-open ``GET /mcp`` stream does not
+# close from this end, so unbounded it keeps a signalled pod up until Kubernetes kills it. It must
+# stay inside the pod's termination grace period — the chart sets none, so Kubernetes' 30s default.
+GRACEFUL_SHUTDOWN_TIMEOUT = 10
+
 
 class MissingClientTokenError(RuntimeError):
     """Raised at startup when the adapter's surface-① client credential is not configured."""
@@ -50,7 +56,12 @@ def main() -> None:
         settings.mcp_host,
         settings.mcp_port,
     )
-    uvicorn.run(app, host=settings.mcp_host, port=settings.mcp_port)
+    uvicorn.run(
+        app,
+        host=settings.mcp_host,
+        port=settings.mcp_port,
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT,
+    )
 
 
 if __name__ == "__main__":

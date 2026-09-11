@@ -13,6 +13,11 @@ from .context import build_context
 
 logger = logging.getLogger(__name__)
 
+# The ceiling on uvicorn's graceful shutdown — the controller's bound (its main.py). The drain
+# otherwise waits for every open connection to close before a signalled pod exits. It must stay
+# inside the pod's termination grace period — the chart sets none, so Kubernetes' 30s default.
+GRACEFUL_SHUTDOWN_TIMEOUT = 10
+
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -28,7 +33,7 @@ def main() -> None:
         len(settings.allowed_chat_ids),
         "set" if settings.bot_token else "MISSING",
     )
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    uvicorn.run(app, host="0.0.0.0", port=8080, timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT)
 
 
 if __name__ == "__main__":
