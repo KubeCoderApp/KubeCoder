@@ -70,7 +70,8 @@ class SshdHostIdentity(CamelModel):
     """
 
     private_key: str
-    # null when the CA was unreachable — a bare key still yields a running sshd
+    # null when the controller holds none — no stepCa configured, or a signing failure with no
+    # certificate in hand; a bare key still yields a running sshd
     certificate: str | None = None
 
 

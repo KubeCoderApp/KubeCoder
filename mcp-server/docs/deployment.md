@@ -50,6 +50,14 @@ The chart lives in `/work/HelmCharts/charts/kubecoder/` (`mcp-deployment.yaml`, 
   are single writers (D141, [deploy-operations.md](../../docs/operations/deploy-operations.md)); the
   adapter serves inbound only and holds no exclusive lock, so a momentary second replica races
   nothing and it keeps the default.
+- **A bounded shutdown drain.** uvicorn's graceful shutdown waits for every open connection to
+  close, and a client's held-open `GET /mcp` stream never closes from this end, so unbounded it keeps
+  a signalled pod up until Kubernetes kills it, on every deploy. `main.py` bounds the drain at
+  `GRACEFUL_SHUTDOWN_TIMEOUT = 10s` (`timeout_graceful_shutdown`), the controller's value
+  ([startup-and-daemons.md](../../controller/docs/architecture/startup-and-daemons.md#shutdown)),
+  inside the pod's termination grace — the chart sets none, so Kubernetes' 30s default. The stream
+  carries nothing on this [polling-only surface](transport.md#two-switches-both-deliberate), so
+  cutting it loses nothing.
 - **Unpinned.** No taint toleration and no storage anchor, so it schedules anywhere (D039). It talks
   to the controller over in-namespace Service DNS with `enableServiceLinks: false` (D105).
 - **HTTP probes, the pair the controller and the bot carry.** Readiness on `/readyz`, liveness on

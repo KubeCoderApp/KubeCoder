@@ -2372,7 +2372,7 @@ def test_sshd_status_certificate_absent_is_a_present_null() -> None:
 
 def test_sshd_host_identity_round_trips_with_an_optional_certificate() -> None:
     # 170 CT-02: the PUT body is the WHOLE identity every time — a required private key plus the
-    # certificate the controller holds, null when the CA was unreachable. camelCase on the wire.
+    # certificate the controller holds, null when it holds none. camelCase on the wire.
     identity = SshdHostIdentity(
         private_key="-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n",
         certificate="ssh-ed25519-cert-v01@openssh.com AAAA host\n",

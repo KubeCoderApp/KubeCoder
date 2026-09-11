@@ -27,7 +27,12 @@ With no bot token the lifespan logs a warning and does nothing else — the offl
 
 Shutdown reverses it: cancel and join the subscription under a bounded wait, stop the updater if
 running, stop the application if running, `shutdown()`, then close the HTTP clients held on the
-context.
+context. uvicorn runs that shutdown only after draining its open connections, and `main.py` bounds
+the drain at `GRACEFUL_SHUTDOWN_TIMEOUT = 10s` (`timeout_graceful_shutdown`), the controller's value
+([startup-and-daemons.md](../../../controller/docs/architecture/startup-and-daemons.md#shutdown)):
+whatever is still running then is cancelled rather than holding a signalled pod until Kubernetes
+kills it. The bound must stay inside the pod's termination grace — the chart sets none, so
+Kubernetes' 30s default.
 
 ## What the startup pull is, and is not
 

@@ -52,8 +52,9 @@ The catalog subset's json tags double as `kc catalog --output=json`'s render sha
 mirroring the controller's projection verbatim — which is why a service and a toolchain decode into
 **two** shapes rather than one shared entry: only the toolchain carries the memory limit and the home
 overlays, and a verbatim mirror cannot emit a key the controller does not.
-Claude Code's own per-process status file is read the same way — a two-field subset that ignores
-everything else, so a `claude` release adding keys cannot break the parse
+Claude Code's own per-process status file is read the same way — a four-field subset (the session
+id, the status and the file's two timestamps) that ignores everything else, so a `claude` release
+adding keys cannot break the parse
 ([sessions/restore-nudge.md](sessions/restore-nudge.md)).
 
 `projectcli.Manifest` is the one hand-written **mirror** of a contracts model — `.kubecoder/project.yaml`

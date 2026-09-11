@@ -48,8 +48,8 @@ doc — read the entry for the area you are changing.
   three that behave unusually.
 - [deployment.md](deployment.md) — the image (built from the workspace root, carrying the repo's
   one copy of the logo), the intranet Service and the optional internet-reachable one beside it, why
-  it keeps RollingUpdate where the control plane does not, the HTTP probe pair it carries, and what
-  an authorization server owes the north leg.
+  it keeps RollingUpdate where the control plane does not, its bounded shutdown drain, the HTTP probe
+  pair it carries, and what an authorization server owes the north leg.
 
 ## Testing
 
