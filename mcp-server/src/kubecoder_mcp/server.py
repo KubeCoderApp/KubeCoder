@@ -8,9 +8,12 @@ register onto one :class:`~mcp.server.fastmcp.FastMCP` via ``register_*_tools(mc
 
 Transport shape (deliberate, documented in ``docs/transport.md``):
 
-- ``stateless_http`` + ``json_response`` — the surface is request/response and **polling only**
-  (no server→client notifications, CT-18), so a buffered JSON reply per tool call suffices and a
-  stateless server needs no session affinity behind the Deployment's Service.
+- ``stateless_http`` on, ``json_response`` **off** — every tool call is a self-contained request, so
+  a stateless server needs no session affinity behind the Deployment's Service, and a ``tools/call``
+  is answered as ``text/event-stream``: headers at once, SSE comment pings until the result. **A
+  held call never goes silent on the wire** (D267): the idle timeouts on its path count silence, not
+  total time. The surface stays **polling only** (no server→client notifications, CT-18) — a ping is
+  a transport comment, not an MCP message.
 - DNS-rebinding protection **off** — that guard defends browser-facing localhost servers, and the
   north-leg boundary is the inbound gate below (``docs/authorization.md``), not a Host-header check.
 
@@ -98,7 +101,7 @@ def build_server(
         port=context.settings.mcp_port,
         streamable_http_path=STREAMABLE_HTTP_PATH,
         stateless_http=True,
-        json_response=True,
+        json_response=False,
         auth=auth,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )

@@ -12,15 +12,49 @@ protected-resource metadata, which exists only under the resource-server gate.
 
 ## Two switches, both deliberate
 
-`build_server` sets `stateless_http=True` and `json_response=True`. Together they mean each tool
-call is a self-contained request answered by a buffered JSON body — no SSE back to the client, no
-server-side session, nothing to resume.
+`build_server` sets `stateless_http=True` and `json_response=False`. Together they mean each tool
+call is a self-contained request — no server-side session, nothing to resume — answered as a
+`text/event-stream` that carries its result.
 
-This is possible only because the surface is [polling-only](adapter-shape.md): with no
+Statelessness is possible only because the surface is [polling-only](adapter-shape.md): with no
 server→client notifications there is nothing a persistent stream would carry. And it is worth
 having because a stateless server needs **no session affinity** behind the Deployment's Service —
 any replica can answer any request, so the Service can load-balance freely and a restarted pod
 loses nothing.
+
+### A held call never goes silent on the wire (D267)
+
+With `json_response` off, the SDK answers a `tools/call` with sse_starlette's `EventSourceResponse`:
+the headers go out at once, an SSE comment line (`: ping - <timestamp>`) follows every 15 seconds
+until the tool returns, and the result arrives as one `message` event that ends the stream. The call
+is still one ① call answered once ([D151](adapter-shape.md#polling-only)), and nothing is pushed: a
+comment is transport framing, which an SSE parser ignores by specification, not an MCP message.
+
+A held call — a `wait` up to its 60-minute clamp, a long-poll on a busy turn — crosses idle timeouts
+that count silence rather than total time, and a buffered JSON body is silent until the tool
+returns:
+
+- **Claude Code's embedded `fetch`.** The Bun runtime inside Claude Code aborts a request that has
+  received no bytes for about 300 seconds, with `The operation timed out.` — beneath the per-server
+  `timeout` the fleet registration sets. Over buffered JSON every in-cluster fleet call held past
+  about five minutes died, the 15-minute `wait` default included.
+- **The central nginx on the public route.** It proxies the public adapter host with a 120-second
+  `proxy_read_timeout` and `proxy_send_timeout`, both measured between successive reads or writes,
+  and with response buffering off, so each ping reaches the client as it is sent. Over buffered JSON
+  an external client's call held past about two minutes got a gateway timeout.
+
+Any byte resets both windows, so a ping every 15 seconds holds the connection open for as long as
+the call is held. The rule does not rest on either window staying what it is; what it cannot lift is
+a proxy that caps a connection's total lifetime.
+
+The interval is sse_starlette's own default — the SDK passes it none, and `FastMCP` exposes no
+setting — so a dependency upgrade could move it without a line changing here. `test_transport.py`
+pins both halves: the interval the SDK builds its response with is at most 60 seconds, half the
+central nginx's window, and pings reach the wire while a held call is still open, ahead of its
+result.
+
+The stream carries one condition of its own: the SDK refuses with **406** a `POST` whose `Accept`
+header does not name both `application/json` and `text/event-stream`. Every MCP client sends both.
 
 DNS-rebinding protection is turned **off** (`TransportSecuritySettings`). That guard exists to
 protect an MCP server bound to localhost on a developer's machine from a browser that has been

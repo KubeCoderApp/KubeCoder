@@ -4,22 +4,27 @@ Proves the env tools are reachable over the **real Streamable-HTTP transport** (
 binding) and that ``build_app`` installs exactly one of the three gates its settings select: the
 SDK's resource-server gate when OIDC is configured, the static-bearer middleware when it is not,
 and nothing when neither credential is. The OIDC tests sign with a real RSA key whose public half
-the stubbed key-set endpoint publishes; only the network under that fetch is stubbed."""
+the stubbed key-set endpoint publishes; only the network under that fetch is stubbed. A held tool
+call is pinned to answer as an event stream that pings ahead of its result (D267)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import time
+from typing import Any
 
 import httpx
 import jwt
+import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.server import streamable_http
 from mcp.types import InitializeResult
+from sse_starlette.sse import AppStatus
 from starlette.applications import Starlette
 
 from kubecoder_mcp import server
@@ -43,6 +48,15 @@ from kubecoder_mcp.server import (
 from .conftest import Handler, env_json, http_mcp_session, make_context, make_settings
 
 
+@pytest.fixture(autouse=True)
+def _no_leaked_uvicorn_exit(monkeypatch) -> None:
+    """sse_starlette patches uvicorn's ``Server.handle_exit`` at import to set the process-global
+    ``AppStatus.should_exit``, and nothing clears it: once any test in the process drives a uvicorn
+    exit (the controller's ``test_main.py`` does), every event stream here ends before its
+    result."""
+    monkeypatch.setattr(AppStatus, "should_exit", False)
+
+
 def test_env_tools_reachable_over_streamable_http() -> None:  # CT-05 over the real transport
     seen: dict = {}
 
@@ -64,6 +78,108 @@ def test_env_tools_reachable_over_streamable_http() -> None:  # CT-05 over the r
     asyncio.run(_run())
     assert seen["path"] == "/environments/e-7"
     assert seen["auth"] == "Bearer api-token"
+
+
+# --- a held call never goes silent on the wire (D267) -----------------------------------
+
+# The tightest idle window on a held call's path is the central nginx's 120 s proxy read timeout on
+# the public route; a ping at least every 60 s lands two inside it.
+PING_INTERVAL_CEILING = 60
+
+
+def test_a_held_tool_call_pings_on_the_wire_ahead_of_its_result(monkeypatch) -> None:
+    """Driven over the raw ASGI send stream: ``httpx.ASGITransport`` collects a whole body before it
+    returns, so it could not show a ping arriving before the result. The ping interval is recorded
+    as the SDK built its response, before this test shortens it to run fast — so a changed default
+    in the SDK or in sse_starlette fails the ceiling, not only a missing ping."""
+    built_intervals: list[float] = []
+
+    class RecordingEventSourceResponse(streamable_http.EventSourceResponse):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            built_intervals.append(self.ping_interval)
+            self.ping_interval = 0.01
+
+    monkeypatch.setattr(streamable_http, "EventSourceResponse", RecordingEventSourceResponse)
+
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "get_environment", "arguments": {"env": "e-7", "wait": "ready"}},
+    }
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/mcp",
+        "raw_path": b"/mcp",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"mcp.test"),
+            (b"content-type", b"application/json"),
+            (b"accept", b"application/json, text/event-stream"),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("mcp.test", 80),
+    }
+
+    async def _run() -> tuple[list[dict], list[dict]]:
+        wire: list[dict] = []
+        wire_when_answered: list[dict] = []
+        pinged = asyncio.Event()
+
+        async def held(_: httpx.Request) -> httpx.Response:
+            await pinged.wait()
+            wire_when_answered.extend(wire)
+            return httpx.Response(200, json=env_json("e-7"))
+
+        request_sent = False
+
+        async def receive() -> dict:
+            nonlocal request_sent
+            if not request_sent:
+                request_sent = True
+                return {"type": "http.request", "body": json.dumps(request).encode()}
+            await asyncio.Event().wait()  # the client stays connected
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict) -> None:
+            wire.append(message)
+            if message["type"] == "http.response.body" and message["body"].startswith(b":"):
+                pinged.set()
+
+        app = build_app(make_context(held))
+        async with app.router.lifespan_context(app):
+            try:
+                async with asyncio.timeout(5):
+                    await app(scope, receive, send)
+            except TimeoutError:
+                pytest.fail("the held call went silent: no ping reached the wire")
+        return wire, wire_when_answered
+
+    wire, wire_when_answered = asyncio.run(_run())
+
+    [interval] = built_intervals
+    assert 0 < interval <= PING_INTERVAL_CEILING
+    start = wire_when_answered[0]
+    assert start["type"] == "http.response.start"
+    assert start["status"] == 200
+    assert dict(start["headers"])[b"content-type"].startswith(b"text/event-stream")
+    assert any(m.get("body", b"").startswith(b":") for m in wire_when_answered)
+    [event] = [
+        m["body"]
+        for m in wire[len(wire_when_answered) :]
+        if m["type"] == "http.response.body" and m["body"] and not m["body"].startswith(b":")
+    ]
+    [data] = [line for line in event.decode().splitlines() if line.startswith("data: ")]
+    reply = json.loads(data.removeprefix("data: "))
+    assert reply["id"] == 1
+    assert reply["result"]["isError"] is False
+    assert reply["result"]["structuredContent"]["envId"] == "e-7"
 
 
 # --- the north-leg bearer gate (BearerAuthMiddleware) -----------------------------------
