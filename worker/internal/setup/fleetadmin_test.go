@@ -101,12 +101,8 @@ func TestFleetRegistrationWrittenForAGrantedEnvironment(t *testing.T) {
 	}
 }
 
-// The registration carries a per-server call timeout, which is what makes the adapter's own waits
-// reachable: Claude Code's streamable-HTTP client aborts a tool call's POST after
-// max(this, 60s) with no response headers, and the adapter holds the headers until the tool
-// returns — so without the key a fleet call waiting past ~60s failed client-side. It is
-// milliseconds, and it sits above the adapter's 60-minute wait clamp so the clamp is the rung a
-// caller ever hits.
+// The registration carries the per-server call timeout (fleetmcp.CallTimeoutMs) in milliseconds, and
+// it sits above the adapter's 60-minute wait clamp so the clamp is the rung a caller ever hits.
 func TestFleetRegistrationCarriesTheCallTimeout(t *testing.T) {
 	t.Setenv(fleetmcp.URLEnvVar, testAdapterURL)
 	managedDir := t.TempDir()

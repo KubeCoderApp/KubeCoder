@@ -32,14 +32,17 @@ const (
 // so a granted session carries both.
 const ServerKey = "kubecoder-fleet"
 
-// CallTimeoutMs is the per-server `timeout` the registration carries, in milliseconds — the client
-// reads this key as ms, ignores values under 1000, and aborts a tool call's POST after
-// max(timeout, 60s) when no response HEADERS have arrived. The north adapter answers in
-// `json_response` mode, holding the headers until the tool returns, so without this key every fleet
-// call waiting longer than ~60s died client-side (verified on Claude Code 2.1.261). 65 minutes: one
-// rung above the adapter's 60-minute wait clamp, so a caller hits the clamp's graceful
-// predicate-unmet answer and never this abort. It also floors out the client's separate 5-minute
-// idle timer.
+// CallTimeoutMs is the per-server `timeout` the registration carries, in milliseconds. Claude Code
+// (read from the 2.1.261 binary) ignores values under 1000 and derives its per-call timers from it:
+//   - The hard per-call timer is this value: 65 minutes, one rung above the adapter's 60-minute
+//     wait clamp, so a caller meets the clamp's graceful predicate-unmet answer first.
+//   - The idle watchdog, 300 s by default for an http server, is lifted to this value. It counts
+//     only responses and progress notifications; the adapter's keepalive pings are SSE comments,
+//     which are neither.
+//   - The transport's fetch abort is max(timeout, 60 s).
+//
+// Bun's own ~300 s fetch idle timeout is not among them: the adapter's pings hold that one off
+// (D267, mcp-server/docs/transport.md).
 const CallTimeoutMs = 65 * 60 * 1000
 
 // ConfigFile is the registration's name inside the managed dir. That directory is a per-pod
