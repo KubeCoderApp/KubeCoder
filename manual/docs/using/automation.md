@@ -43,9 +43,9 @@ notifications to consume — results come from calling tools, never from a push.
 
 **Where it is reachable:**
 
-- **From inside the cluster** — `http://kubecoder-mcp:8080/mcp` from KubeCoder's own namespace
-  (`kubecoder-prd` in this homelab), or `http://kubecoder-mcp.kubecoder-prd.svc.cluster.local:8080/mcp`
-  from another.
+- **From inside the cluster** — `http://kubecoder-mcp:8080/mcp` from KubeCoder's own namespace, or
+  `http://kubecoder-mcp.<namespace>.svc.cluster.local:8080/mcp` from another, `<namespace>` being
+  KubeCoder's.
 - **From outside** — at `https://<hostname>/mcp`, if your deployment publishes a public hostname for
   the adapter. Without one it is in-cluster only, and it is never reachable at `kubecoder.home`.
 

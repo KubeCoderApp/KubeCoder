@@ -222,11 +222,10 @@ back to the callback carrying `error=invalid_scope` means only the scope is miss
 
 ### The sign-in completes and the adapter still answers `401`
 
-The adapter refused the token it was handed, and its log says why — in KubeCoder's own namespace,
-`kubecoder-prd` in this homelab:
+The adapter refused the token it was handed, and its log says why — in KubeCoder's own namespace:
 
 ```
-kubectl -n kubecoder-prd logs deploy/kubecoder-mcp | grep "north leg"
+kubectl -n <namespace> logs deploy/kubecoder-mcp | grep "north leg"
 ```
 
 | The log line | What to change |
