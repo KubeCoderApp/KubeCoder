@@ -343,10 +343,10 @@ _STALE_WORKER_DETAIL = (
 # producer is report-only. `warning`, never `error`: the pod is up and every other container is
 # untouched, so D165's "can't start" demarcation does not apply. Keyed on the RESTART COUNT rather
 # than on a termination reason — the count catches every cause, and it is clear of the crash-loop
-# verdict, which needs a pod that has never been Ready plus `CRASH_LOOP_RESTART_THRESHOLD` restarts
-# and so never fires for a single OOMKill on a healthy pod. No status gate: the signal is the live
-# pod's own counter, so the entry rides exactly as long as the pod carrying it and clears when the
-# env is recreated.
+# verdict, which fires only while the pod is not Ready, after `CRASH_LOOP_RESTART_THRESHOLD`
+# restarts with no Ready in between, and so never fires for a single OOMKill on a healthy pod. No
+# status gate: the signal is the live pod's own counter, so the entry rides exactly as long as the
+# pod carrying it and clears when the env is recreated.
 _TOOL_RESTARTED_TITLE = "A tool container in this environment restarted"
 
 

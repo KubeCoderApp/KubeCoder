@@ -258,9 +258,11 @@ any state ─▶ deleting ─▶ (gone)
 
 involuntary pod restart (eviction/OOMKilled/drain/container crash): no restart-specific status —
                  the controller fires an `environment.restarted` event and reports the reason on
-                 `pod.restartReason`/`pod.restartExitCode`. A restart an env comes back from files
-                 NO `issues` entry: it is transient, and an entry would sit on the card until the
-                 env was restarted. Restarts that pile up with NO READY IN BETWEEN are the crash
+                 `pod.restartReason`/`pod.restartExitCode`. A restart the DEV container comes back
+                 from files NO `issues` entry: it is transient, and an entry would sit on the card
+                 until the env was restarted. A TOOL container that restarted does file one — a
+                 standing `warning` naming it, because what setup installed into it is gone until
+                 the env gets a new pod. Restarts that pile up with NO READY IN BETWEEN are the crash
                  loop below — on a pod that has never been Ready and on one that served and is now
                  looping down alike — and that one does derive `error` and explain itself
 ```

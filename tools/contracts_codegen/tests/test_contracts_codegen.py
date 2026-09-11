@@ -111,8 +111,8 @@ def _has_null_anyof(node: Any) -> bool:
     return False
 
 
-def test_schema_has_45_defs_including_problem_type() -> None:
-    # TS-04-01: exactly 45 defs, exact key set incl. ProblemType (unreachable transitively),
+def test_schema_has_49_defs_including_problem_type() -> None:
+    # TS-04-01: exactly 49 defs, exact key set incl. ProblemType (unreachable transitively),
     # the AgentNotificationForward + NotificationKind defs (slice 004), the
     # SetupStatus/SetupStep/SetupStepStatus closure reachable from WorkerStatus.setup (slice 005),
     # the SessionCwdsResponse + SessionStartRequest worker-closure shapes (slice 049), the

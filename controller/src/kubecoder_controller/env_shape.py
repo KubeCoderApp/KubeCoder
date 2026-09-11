@@ -44,7 +44,7 @@ def normalized_tools(manifest: Manifest) -> list[tuple[str, list[int], bool]]:
     targets: a ``ToolchainSelector``'s ``use`` (whose expose is the selector's; it IS a selector) or
     an inline ``ManifestTool``'s ``name`` (no expose; NOT a selector). Callers that need only the
     catalog selectors filter on the flag; callers that need every effective container name (the
-    reserved-name check, the annotation, the store's restarted-tool read) walk the whole list. A
+    reserved-name check and the store's restarted-tool read) walk the whole list. A
     bare-selector entry (no ``.name``/``.image``) never reaches a ManifestTool-shaped read."""
     result: list[tuple[str, list[int], bool]] = []
     for entry in manifest.tools:
