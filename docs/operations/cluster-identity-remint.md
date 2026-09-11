@@ -35,9 +35,9 @@ on one side and under-grants on the other.
 | --- | --- | --- |
 | ServiceAccount `kubecoder-ro` | yes | yes |
 | ServiceAccount `kubecoder-rw` | yes | yes |
-| Read binding | ClusterRoleBinding `kubecoder-ro-view` → `view` | cluster-wide `view`, and nothing more |
+| Read binding | ClusterRoleBinding `kubecoder-ro-view` → `view` | ClusterRoleBinding `kubecoder-ro-view` → `view`, and nothing more |
 | Write in `development` | RoleBinding `development/kubecoder-dev-edit` → `edit`, subject `kubecoder-ro` | **does not exist** |
-| Write binding | ClusterRoleBinding `kubecoder-rw-admin` → `cluster-admin` | `edit`, not `cluster-admin` |
+| Write binding | ClusterRoleBinding `kubecoder-rw-admin` → `cluster-admin` | ClusterRoleBinding `kubecoder-rw-edit` → `edit`, not `cluster-admin` |
 | Token Secrets | `kubecoder-ro-token`, `kubecoder-rw-token` — both `type: kubernetes.io/service-account-token`, annotated `kubernetes.io/service-account.name` | same two, same type and annotation |
 | Their data keys | `ca.crt`, `namespace`, `token` | `namespace`, `token` — **no `ca.crt`** |
 
@@ -62,13 +62,6 @@ does — so it is written down here:
 Which files exist and what each grants is this deployment's declaration —
 `controllerConfig.kubeconfigs` in `/work/HelmCharts/charts/kubecoder/values.yaml` (D085) — so read
 that list before assuming this table is still the whole set.
-
-**One thing here is inferred: dev's two binding names.** No credential KubeCoder holds can read RBAC
-objects on dev — `view` and `edit` both exclude them — so dev's bindings were established by probing
-effective rights, not by reading the objects. The *roles* in the dev column are verified that way;
-the names below are the original recipe's. Confirm them with `sudo microk8s kubectl get
-clusterrolebinding` on `srvk8sdev`, which the bootstrap path above already gives you. Everything
-else in the dev column was taken from live state.
 
 ## 1. The ServiceAccounts — identical on both clusters
 
