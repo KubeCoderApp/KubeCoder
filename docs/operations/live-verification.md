@@ -105,7 +105,10 @@ is [route-inventory.md](../../controller/docs/architecture/route-inventory.md).
 
 Prefer a **throwaway** env created against `pvginkel/KubeCoderTestRepo`: every env pod shares one
 ZFS home (D061, [shared-home.md](../platform/shared-home.md)), so envs are shared state and a
-destructive check on a real one is not recoverable.
+destructive check on a real one is not recoverable. Create it through that `POST /environments`
+route on the instance under test. The `kubecoder-fleet` MCP tools a `fleetAdmin` session holds are
+not a shortcut: they drive the control plane *this* environment runs on (kubecoder-prd), so a
+`create_environment` call there lands a real env on prd, not a throwaway on kubecoder-dev.
 
 **Shut a throwaway env down when done — do not delete it.** Stopping frees the resources and leaves
 it restartable.
