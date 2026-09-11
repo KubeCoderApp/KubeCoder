@@ -238,9 +238,9 @@ teardown that did not finish means some of what KubeCoder created may still exis
 of such a failure are in KubeCoder's own logs rather than on your card, because they would tell you
 nothing you could do anything about.
 
-**The environment's own container restarting is neither an error nor a warning.** When an
-environment's pod restarts without being asked to — an out-of-memory kill, say — and comes back up
-with a reason Kubernetes recorded, the bot sends you a message in Telegram naming that reason, with
+**The dev container restarting is neither an error nor a warning.** When the dev container
+restarts without being asked to — an out-of-memory kill, say — and comes back up with a reason
+Kubernetes recorded, the bot sends you a message in Telegram naming that reason, with
 an **Open** button onto that environment's card
 ([messages the bot sends on its own](../using/telegram.md#messages-the-bot-sends-on-its-own)).
 It is a moment rather than a standing problem: it comes back with the environment's setup re-run, so
@@ -250,6 +250,8 @@ bot was away, both pass without a message.
 
 A **tool container** restarting is the case that *does* leave something outstanding, which is why it
 gets a warning of its own ([above](#errors-and-warnings)) rather than a message that scrolls away.
+That message and its reason are the dev container's alone: a tool container's restart sends no
+message, and no reason is recorded for it — the warning says which containers restarted, not why.
 
 Those two words are about **severity**. How long an entry lasts is a separate question, and it
 turns on where the entry came from rather than on how serious it is.

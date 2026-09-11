@@ -432,12 +432,14 @@ Five kinds of message arrive without you asking:
   the message rewrites itself with whatever is still outstanding, or *No outstanding issues.* when
   nothing is. That button lives on this message alone: the environment's card lists the copies
   among its warnings, but acting on them happens here.
-- **An environment that restarted on its own** — when an environment's pod restarts without being
-  asked to and comes back up **with a reason Kubernetes recorded**, the bot posts a message naming
-  it — *Restarted: OOMKilled (exit 137)* — with a single **Open** button that jumps to that
-  environment's card. It arrives once, when it happens; the card itself says only that the
+- **An environment that restarted on its own** — when an environment's dev container restarts
+  without being asked to and comes back up **with a reason Kubernetes recorded**, the bot posts a
+  message naming it — *Restarted: OOMKilled (exit 137)* — with a single **Open** button that jumps
+  to that environment's card. It arrives once, when it happens; the card itself says only that the
   environment restarted, and stops saying even that at its next refresh. A restart that reports no
-  reason passes without a message.
+  reason passes without a message. A **tool container** restarting is not announced this way: it
+  goes on the card as a warning naming the container, with no reason recorded
+  ([errors and warnings](../behavior/lifecycle.md#errors-and-warnings)).
 - **A machine asking to be enrolled** — the approve/deny prompt above. It is the one message here
   that is about no environment at all, and the only one that waits on an answer from you.
 
