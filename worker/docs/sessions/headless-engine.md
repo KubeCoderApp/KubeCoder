@@ -131,22 +131,41 @@ the model's own plus one **delivery turn** per completed background task the CLI
 model with, so a completion queued mid-turn is never reaped with the process. The log
 **accumulates across turns** so byte offsets are monotonic; the 1h reaper (and `end`) deletes it.
 
-Which completions owe a turn is read off two fields `task_started` carries. A **backgrounded** task's
-tool_result was already answered at launch, so its completion cannot ride on it and the CLI has to
-wake the model with a turn of its own; a foreground task's completion **is** its tool_result and
-lands inline. And a task a **sub-agent** owns is delivered into that sub-agent, never into this turn.
-Each completion is charged when its own notification lands, on either side of the model's `result`,
-so a turn that ends with N backgrounded tasks in flight owes N delivery turns.
+Which completions owe a turn is read off `task_started` and `task_updated`. A **backgrounded** task's
+tool_result was already answered, so its completion cannot ride on it and the CLI has to wake the
+model with a turn of its own; a foreground task's completion **is** its tool_result and lands inline.
+A foreground task the CLI moves to the background while it runs — a Bash call that hit its timeout —
+arrives as `task_started` with `is_backgrounded: false`, then `task_updated` with
+`patch.is_backgrounded: true`, and is deliverable from then on; no patch makes a task undeliverable
+again. And a task a **sub-agent** owns is delivered into that sub-agent, never into this turn, moved
+or not. Each deliverable task's notification charges one delivery turn when it lands, on either side
+of the model's `result`, so a turn that ends with N backgrounded tasks in flight owes N delivery
+turns.
+
+The charge is blunt on purpose. The notification's `status` is never read, `stopped` included,
+because a stopped task can still be followed by a delivery turn (a memory-pressure reap, a stopped
+sub-agent holding a result) and the stream cannot tell which. A completion the model consumes inside
+its running turn — a blocking `TaskOutput`, a notification landing during another tool call — gets
+no delivery turn of its own, yet is charged one, because nothing the stream carries tells it from a
+completion that will be delivered. An over-charge costs the quiet window's 30 s; an under-charge
+closes stdin with a delivery queued and loses part of the answer.
 
 A turn can therefore end owing a delivery the CLI never sends, and nothing else would resolve it:
 stdin is held open by design, so the process does not exit and no EOF rescues the session. `runTurn`
-bounds that **one** ambiguous end — the last event was a `result`, nothing is still running, and a
-delivery is outstanding — by resolving the turn after `deliveryQuietWindow` (30 s) of silence. It is
-**not** a turn timeout: a turn with work still running is never in that state, because a live task
-heartbeats `task_progress` into the same stream; the wait restarts on every line the process emits;
-and the delivery turn's own first event disarms the window outright. The margin comes off the
-captures, where a queued delivery's next event follows its result immediately and the whole delivery
-turn takes seconds.
+bounds that **one** ambiguous end — a `result` has landed and no turn has opened since, nothing is
+still running, and a delivery is outstanding — by resolving the turn after `deliveryQuietWindow`
+(30 s) of silence, with the warning `headless turn resolved on the delivery quiet window`. The
+window arms on the last `result` even when bookkeeping trails it: `task_updated`,
+`background_tasks_changed`, `rate_limit_event`, and the `command_lifecycle` with `state: completed`
+that closes a wakeup's turn after its result. Only a turn's own events disarm it — its opener
+(`system`/`init`, or the `command_lifecycle` with `state: started` a wakeup's turn emits ahead of its
+`init`) and the conversation's messages (`assistant`, `user`, `stream_event`) — and it stays disarmed
+until that turn's `result`. An event of any other type counts as bookkeeping, because one that
+disarmed the window would leave a charged delivery holding the turn open for good. It is **not** a
+turn timeout: a turn with work still running is never in that state, because a live task heartbeats
+`task_progress` into the same stream; the wait restarts on every line the process emits; and the next
+turn's opening event disarms the window outright. The margin comes off the captures, where the whole
+delivery turn takes seconds.
 
 The response is delivered as a **replayable event stream**, not a JSON return
 (`Engine.StreamResponse(ctx, name, waitMs, offset)` → a channel of typed `Event`s the HTTP layer

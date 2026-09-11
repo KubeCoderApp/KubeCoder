@@ -168,6 +168,65 @@ func TestTurnTracker(t *testing.T) {
 			t.Fatal("one completion owes one delivery, however often the stream repeats it")
 		}
 	})
+
+	// #962 (V09): a Bash call that hits its timeout starts in the foreground and `task_updated` moves
+	// it to the background. Notified mid-turn and not consumed there, its completion is delivered in a
+	// turn of its own, which the model's own result must not be taken for.
+	t.Run("a task moved to the background owes a delivery turn", func(t *testing.T) {
+		tr := newTurnTracker()
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":false}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_updated","task_id":"a","patch":{"is_backgrounded":true}}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","status":"completed"}`))
+		if tr.observe(obj(t, `{"type":"result"}`)) {
+			t.Fatal("the model's own result is NOT terminal while the moved task's completion is queued")
+		}
+		if !tr.observe(obj(t, `{"type":"result"}`)) {
+			t.Fatal("the delivery turn's result IS terminal")
+		}
+	})
+
+	t.Run("a sub-agent's own task moved to the background owes the parent nothing", func(t *testing.T) {
+		tr := newTurnTracker()
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"inner","is_backgrounded":false,"owned_by_subagent":true}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_updated","task_id":"inner","patch":{"is_backgrounded":true}}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"inner"}`))
+		if !tr.observe(obj(t, `{"type":"result"}`)) {
+			t.Fatal("a sub-agent's own completion is delivered into it, moved or not: the result is terminal")
+		}
+	})
+
+	t.Run("no patch but the move to the background changes what a task owes", func(t *testing.T) {
+		tr := newTurnTracker()
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"fg","is_backgrounded":false}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"bg","is_backgrounded":true}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_updated","task_id":"fg","patch":{"status":"completed"}}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_updated","task_id":"bg","patch":{"is_backgrounded":false}}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"fg"}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"bg"}`))
+		if tr.observe(obj(t, `{"type":"result"}`)) {
+			t.Fatal("the backgrounded task still owes its delivery turn")
+		}
+		if !tr.observe(obj(t, `{"type":"result"}`)) {
+			t.Fatal("one delivery turn is owed, the backgrounded task's alone")
+		}
+	})
+
+	// V10: a `stopped` task can still be followed by a delivery turn, so its notification is charged
+	// like any other; the quiet window releases a charge the CLI never pays.
+	t.Run("a stopped task's notification charges a delivery like any other", func(t *testing.T) {
+		tr := newTurnTracker()
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":true}`))
+		if tr.observe(obj(t, `{"type":"result"}`)) {
+			t.Fatal("result with the task running is NOT terminal")
+		}
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","status":"stopped"}`))
+		if !tr.awaitingDelivery() {
+			t.Fatal("the stopped task's notification charged no delivery")
+		}
+		if !tr.observe(obj(t, `{"type":"result"}`)) {
+			t.Fatal("the delivery turn's result IS terminal")
+		}
+	})
 }
 
 // TestAwaitingDeliveryOnlyOnTheAmbiguousEnd (V05): the engine's quiet window may resolve exactly one
@@ -194,45 +253,108 @@ func TestAwaitingDeliveryOnlyOnTheAmbiguousEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("the delivery turn starting disarms the window", func(t *testing.T) {
-		tr := newTurnTracker()
-		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":true}`))
-		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a"}`))
-		tr.observe(obj(t, `{"type":"result"}`))
-		tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
-		if tr.awaitingDelivery() {
-			t.Fatal("the delivery turn has started: the stream is not silent after a result")
+	// #961 fault 2 (V07): bookkeeping trails a result — a wakeup's turn closes on a `command_lifecycle`
+	// that lands after its result — and disarming the window on it leaves a delivery charged that
+	// never comes holding the turn open for good. An event of a type the tracker does not know is
+	// taken as bookkeeping too.
+	t.Run("bookkeeping trailing a result leaves the window armed", func(t *testing.T) {
+		tr := owingADelivery(t)
+		for _, line := range []string{
+			`{"type":"system","subtype":"background_tasks_changed"}`,
+			`{"type":"system","subtype":"task_updated","task_id":"a","patch":{"status":"completed"}}`,
+			`{"type":"rate_limit_event"}`,
+			`{"type":"command_lifecycle","state":"completed"}`,
+			`{"type":"not_an_event_the_cli_emits_today"}`,
+		} {
+			tr.observe(obj(t, line))
+			if !tr.awaitingDelivery() {
+				t.Fatalf("%s disarmed the window", line)
+			}
+		}
+	})
+
+	// V08: the events of a new turn disarm the window, and bookkeeping inside that turn does not
+	// re-arm it — resolving a turn under way closes stdin under live work.
+	t.Run("a turn opening disarms the window until its own result", func(t *testing.T) {
+		for _, line := range []string{
+			`{"type":"system","subtype":"init"}`,
+			`{"type":"command_lifecycle","state":"started"}`,
+			`{"type":"assistant"}`,
+			`{"type":"user"}`,
+			`{"type":"stream_event"}`,
+		} {
+			tr := owingADelivery(t)
+			tr.observe(obj(t, line))
+			if tr.awaitingDelivery() {
+				t.Errorf("%s left the window armed", line)
+			}
+			tr.observe(obj(t, `{"type":"rate_limit_event"}`))
+			if tr.awaitingDelivery() {
+				t.Errorf("bookkeeping after %s re-armed the window inside a turn", line)
+			}
 		}
 	})
 }
 
-// TestTurnTrackerOverTheCaptures (V04, V13) is what proves the rule rather than asserting it: over
-// every committed capture of the real binary, the terminal result is the stream's LAST one — the
-// answer the engine reports and the point past which nothing is queued. Today's rule fired on an
-// earlier result in three of the five.
-func TestTurnTrackerOverTheCaptures(t *testing.T) {
-	captures := []string{
-		claudeshim.GoldenHeadlessSuccess,
-		claudeshim.GoldenHeadlessError,
-		claudeshim.GoldenHeadlessTask,
-		claudeshim.GoldenHeadlessTaskMidTurn,
-		claudeshim.GoldenHeadlessSubagents,
+// owingADelivery is a tracker just past the model's own result, owing the delivery of a completion
+// notified mid-turn.
+func owingADelivery(t *testing.T) *turnTracker {
+	t.Helper()
+	tr := newTurnTracker()
+	tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":true}`))
+	tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a"}`))
+	if tr.observe(obj(t, `{"type":"result"}`)) {
+		t.Fatal("the model's own result is NOT terminal while the completion is still queued")
 	}
-	for _, name := range captures {
-		t.Run(name, func(t *testing.T) {
-			body, err := claudeshim.Golden(name)
-			if err != nil {
-				t.Fatalf("reading golden %s: %v", name, err)
-			}
+	if !tr.awaitingDelivery() {
+		t.Fatal("the turn is held open by an undelivered completion and nothing else")
+	}
+	return tr
+}
+
+// captureEnd is where a capture's send ends under the tracker.
+type captureEnd int
+
+const (
+	onLastResult  captureEnd = iota // the terminal result is the stream's last
+	onFirstResult                   // the model's own result: nothing after it is owed to the send
+	onQuietWindow                   // no result is terminal, and the stream ends owing a delivery
+)
+
+// TestTurnTrackerOverTheCaptures (V04, V13) is what proves the rule rather than asserting it: over
+// every committed capture of the real binary, the tracker ends the send where the stream says the
+// work is done — for a turn that backgrounds work, the stream's LAST result, past which nothing is
+// queued.
+func TestTurnTrackerOverTheCaptures(t *testing.T) {
+	captures := []struct {
+		name string
+		end  captureEnd
+	}{
+		{claudeshim.GoldenHeadlessSuccess, onLastResult},
+		{claudeshim.GoldenHeadlessError, onLastResult},
+		{claudeshim.GoldenHeadlessTask, onLastResult},
+		{claudeshim.GoldenHeadlessTaskMidTurn, onLastResult},
+		{claudeshim.GoldenHeadlessSubagents, onLastResult},
+		// #962: the moved task's completion lands after the model's own result and is delivered.
+		{claudeshim.GoldenHeadlessTaskMoved, onLastResult},
+		// #961 fault 1 (ruling D1): the completion the model consumed inside its turn is charged a
+		// delivery the CLI never runs.
+		{claudeshim.GoldenHeadlessTaskAbsorbed, onQuietWindow},
+		// A wakeup owes the send nothing: its turn runs in a send only while something else holds it.
+		{claudeshim.GoldenHeadlessWakeup, onFirstResult},
+	}
+	for _, c := range captures {
+		t.Run(c.name, func(t *testing.T) {
 			tracker := newTurnTracker()
-			terminalAt, lastResultAt := -1, -1
-			for i, line := range splitStream(string(body)) {
+			terminalAt := -1
+			var resultsAt []int
+			for i, line := range captureLines(t, c.name) {
 				event, ok := parseObj(line)
 				if !ok {
 					t.Fatalf("line %d is not a stream-json event: %s", i+1, line)
 				}
 				if getStr(event, "type") == "result" {
-					lastResultAt = i
+					resultsAt = append(resultsAt, i)
 				}
 				if getStr(event, "type") == "system" && getStr(event, "subtype") == "task_started" {
 					if _, carried := event["is_backgrounded"]; !carried {
@@ -243,13 +365,52 @@ func TestTurnTrackerOverTheCaptures(t *testing.T) {
 					terminalAt = i
 				}
 			}
-			if terminalAt != lastResultAt {
-				t.Errorf("terminal result at event %d, want the stream's last result at %d", terminalAt+1, lastResultAt+1)
+			if len(resultsAt) == 0 {
+				t.Fatal("the capture carries no result event")
 			}
-			if tracker.awaitingDelivery() {
-				t.Error("the capture ends owing a delivery it never made")
+			want := -1
+			switch c.end {
+			case onLastResult:
+				want = resultsAt[len(resultsAt)-1]
+			case onFirstResult:
+				want = resultsAt[0]
+			}
+			if terminalAt != want {
+				t.Errorf("terminal result at event %d, want %d (0: none)", terminalAt+1, want+1)
+			}
+			if got := tracker.awaitingDelivery(); got != (c.end == onQuietWindow) {
+				t.Errorf("the capture ends awaiting a delivery = %v, want %v", got, c.end == onQuietWindow)
 			}
 		})
+	}
+}
+
+// TestQuietWindowArmsBetweenTurnsOverTheWakeupCapture (V07, V08): over card #961's sequence, the
+// window is armed right after the model's own result, disarmed from the wakeup turn's opening
+// `command_lifecycle` through that turn, and armed again from the wakeup's result on — the
+// `command_lifecycle` trailing it included.
+func TestQuietWindowArmsBetweenTurnsOverTheWakeupCapture(t *testing.T) {
+	lines := wakeupAfterAbsorbedCompletions(t)
+	var resultsAt []int
+	for i, line := range lines {
+		if event, _ := parseObj(line); getStr(event, "type") == "result" {
+			resultsAt = append(resultsAt, i)
+		}
+	}
+	if len(resultsAt) != 2 {
+		t.Fatalf("the wakeup capture carries %d results, want the model's own and the wakeup's", len(resultsAt))
+	}
+	own, wakeup := resultsAt[0], resultsAt[1]
+
+	tr := newTurnTracker()
+	for i, line := range lines {
+		event, _ := parseObj(line)
+		if tr.observe(event) {
+			t.Fatalf("event %d is terminal: two deliveries are still owed", i+1)
+		}
+		if got, want := tr.awaitingDelivery(), i == own || i >= wakeup; got != want {
+			t.Errorf("after event %d (%s) the window is armed = %v, want %v", i+1, getStr(event, "type"), got, want)
+		}
 	}
 }
 

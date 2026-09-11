@@ -15,15 +15,12 @@ import "strings"
 // has run out. A `result` that lands while the model's own work is still running is the model
 // yielding, never terminal.
 type turnTracker struct {
-	// pending holds the tasks started and not yet notified, each mapped to whether its completion has
-	// to be handed to THIS conversation in a follow-up turn of its own. Two fields `task_started`
-	// carries decide that. A backgrounded task's own tool_result was already answered at launch, so
-	// the completion cannot ride on it and the CLI has to wake the model with it; a foreground task's
-	// completion IS its tool_result and lands inline. And a task a sub-agent owns is delivered into
-	// that sub-agent, never into the parent turn. The captured four-sub-agent turn splits its eight
-	// task ids exactly that way — four dispatched Agents deliverable, each sub-agent's own Bash not —
-	// and its five results are the model's own plus one delivery per Agent.
-	pending map[string]bool
+	// pending holds the tasks started and not yet notified. Whether a task's completion has to be
+	// handed to THIS conversation in a follow-up turn of its own is task.deliverable. The captured
+	// four-sub-agent turn splits its eight task ids that way — four dispatched Agents deliverable,
+	// each sub-agent's own Bash not — and its five results are the model's own plus one delivery per
+	// Agent.
+	pending map[string]task
 
 	// notified is every id already accounted for, because the stream re-emits `task_started` for ids
 	// it has already notified and repeats a `task_notification` for the same id.
@@ -32,13 +29,27 @@ type turnTracker struct {
 	// owed is how many `result` events are still to come, and starts at one: the model's own.
 	owed int
 
-	// lastWasResult is whether the most recent event was a `result` — half of the ambiguous end
-	// awaitingDelivery reports.
-	lastWasResult bool
+	// betweenTurns is whether a `result` has landed and no turn has opened since — half of the
+	// ambiguous end awaitingDelivery reports.
+	betweenTurns bool
 }
 
+// task is what the stream has said about one running task.
+type task struct {
+	// backgrounded is set by `task_started`, or later by the `task_updated` that moves a running
+	// foreground task to the background (a Bash call that hit its timeout).
+	backgrounded    bool
+	ownedBySubagent bool
+}
+
+// deliverable reports whether the task's completion owes this conversation a delivery turn. A
+// backgrounded task's own tool_result was already answered, so the completion cannot ride on it and
+// the CLI has to wake the model with it; a foreground task's completion IS its tool_result and lands
+// inline. And a task a sub-agent owns is delivered into that sub-agent, never into the parent turn.
+func (k task) deliverable() bool { return k.backgrounded && !k.ownedBySubagent }
+
 func newTurnTracker() *turnTracker {
-	return &turnTracker{pending: map[string]bool{}, notified: map[string]bool{}, owed: 1}
+	return &turnTracker{pending: map[string]task{}, notified: map[string]bool{}, owed: 1}
 }
 
 // observe feeds one parsed stream-json event and returns true iff it is a terminal `result`.
@@ -46,7 +57,9 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 	typ := getStr(obj, "type")
 	sub := getStr(obj, "subtype")
 	id := getStr(obj, "task_id")
-	t.lastWasResult = typ == "result"
+	if opensTurn(typ, sub, obj) {
+		t.betweenTurns = false
+	}
 
 	switch {
 	case typ == "system" && sub == "task_started":
@@ -54,23 +67,38 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 		if id == "" || tracked || t.notified[id] {
 			return false // a re-emitted start would hold the turn open for work that is already over
 		}
-		t.pending[id] = getBool(obj, "is_backgrounded") && !getBool(obj, "owned_by_subagent")
+		t.pending[id] = task{
+			backgrounded:    getBool(obj, "is_backgrounded"),
+			ownedBySubagent: getBool(obj, "owned_by_subagent"),
+		}
+
+	case typ == "system" && sub == "task_updated":
+		// Only the move to the background is read: a task deliverable once stays deliverable, so no
+		// patch can take back a delivery the CLI will run.
+		k, tracked := t.pending[id]
+		if tracked && getBool(getMap(obj, "patch"), "is_backgrounded") {
+			k.backgrounded = true
+			t.pending[id] = k
+		}
 
 	case typ == "system" && sub == "task_notification":
 		// task_notification is the terminal event for a (sub-agent or background-Bash) task;
 		// task_progress is the in-flight heartbeat. An id that is not running is an untracked one, or
-		// a repeat of a notification already accounted for.
-		deliverable, tracked := t.pending[id]
+		// a repeat of a notification already accounted for. The notification's `status` is not read:
+		// a `stopped` task can still be followed by a delivery turn, and a delivery charged that never
+		// comes is released by the quiet window, where one not charged closes stdin with it queued.
+		k, tracked := t.pending[id]
 		if !tracked {
 			return false
 		}
 		delete(t.pending, id)
 		t.notified[id] = true
-		if deliverable {
+		if k.deliverable() {
 			t.owed++
 		}
 
 	case typ == "result":
+		t.betweenTurns = true
 		if t.owed > 0 {
 			t.owed--
 		}
@@ -89,12 +117,31 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 	return false
 }
 
-// awaitingDelivery reports the one ambiguous end a turn can reach: the last event was a `result`,
-// nothing is still running, and the CLI still owes a completion it has not delivered. Every other
-// hold has live work behind it — a task still running heartbeats `task_progress` into this stream —
-// so this is the only state the engine's quiet window may resolve.
+// awaitingDelivery reports the one ambiguous end a turn can reach: a `result` has landed and no turn
+// has opened since, nothing is still running, and the CLI still owes a completion it has not
+// delivered. Every other hold has live work behind it — a task still running heartbeats
+// `task_progress` into this stream — so this is the only state the engine's quiet window may resolve.
 func (t *turnTracker) awaitingDelivery() bool {
-	return t.lastWasResult && t.owed > 0 && len(t.pending) == 0
+	return t.betweenTurns && t.owed > 0 && len(t.pending) == 0
+}
+
+// opensTurn reports an event that shows a turn under way: its opener — `system`/`init`, or the
+// `command_lifecycle` with `state: started` a wakeup's turn emits ahead of its `init` — or one of the
+// conversation's own messages. Bookkeeping trails a `result` (`task_updated`,
+// `background_tasks_changed`, `rate_limit_event`, the `command_lifecycle` with `state: completed`
+// that closes a wakeup's turn), and an event of a type not named here counts as bookkeeping: one
+// that disarmed the quiet window would leave a delivery charged that never comes holding the turn
+// open for good.
+func opensTurn(typ, sub string, obj map[string]any) bool {
+	switch typ {
+	case "assistant", "user", "stream_event":
+		return true
+	case "system":
+		return sub == "init"
+	case "command_lifecycle":
+		return getStr(obj, "state") == "started"
+	}
+	return false
 }
 
 // extractSessionID returns the stream-json session id an init or result event carries (empty when
