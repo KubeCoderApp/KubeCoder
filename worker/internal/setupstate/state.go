@@ -39,6 +39,8 @@ type SetupState struct {
 	order []string
 	phase string
 	ready bool
+	// settled holds one channel per step, closed once that step can no longer change (Settled).
+	settled map[string]chan struct{}
 	// statusSignal is the worker-status freshness poke (status-changed) fired from each of the three
 	// state-writers below — the gating-machine half of the whole-/status signal (D126). The machine's
 	// phase is served on /status, so coupling the poke to its writers means every step transition and
@@ -55,14 +57,17 @@ type SetupState struct {
 func New(stepNames []string) *SetupState {
 	steps := make(map[string]contracts.ReadyStep, len(stepNames))
 	order := make([]string, 0, len(stepNames))
+	settled := make(map[string]chan struct{}, len(stepNames))
 	for _, name := range stepNames {
 		steps[name] = contracts.ReadyStep{Name: name, Status: contracts.StepStatusPending}
 		order = append(order, name)
+		settled[name] = make(chan struct{})
 	}
 	return &SetupState{
 		steps:        steps,
 		order:        order,
 		phase:        PhaseSettingUp,
+		settled:      settled,
 		statusSignal: func() {},
 	}
 }
@@ -87,17 +92,39 @@ func (s *SetupState) set(name string, status contracts.StepStatus, errMsg *strin
 }
 
 func (s *SetupState) start(name string) { s.set(name, contracts.StepStatusInProgress, nil) }
-func (s *SetupState) done(name string)  { s.set(name, contracts.StepStatusDone, nil) }
-func (s *SetupState) skip(name string)  { s.set(name, contracts.StepStatusSkipped, nil) }
+func (s *SetupState) done(name string)  { s.finish(name, contracts.StepStatusDone) }
+func (s *SetupState) skip(name string)  { s.finish(name, contracts.StepStatusSkipped) }
+
+// finish records a step's terminal status and settles it in one locked section, with one poke.
+func (s *SetupState) finish(name string, status contracts.StepStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setStepLocked(name, status, nil)
+	close(s.settled[name])
+	s.statusSignal()
+}
 
 // fail records the failed step AND the phase flip in ONE locked section, so a reader never observes a
-// failed step under a still-setting-up phase and the pair produces exactly one poke.
+// failed step under a still-setting-up phase and the pair produces exactly one poke. RunSetup stops at
+// the failure, so the failed step and every step still pending after it settle here too.
 func (s *SetupState) fail(name, errMsg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setStepLocked(name, contracts.StepStatusFailed, &errMsg)
 	s.phase = PhaseError
+	for _, n := range s.order {
+		if st := s.steps[n].Status; st != contracts.StepStatusDone && st != contracts.StepStatusSkipped {
+			close(s.settled[n])
+		}
+	}
 	s.statusSignal()
+}
+
+// Settled returns a channel closed once the named step can no longer change: it is done, skipped or
+// failed, or an earlier step failed and stopped the run before it. Only RunSetup's transitions close
+// it.
+func (s *SetupState) Settled(name string) <-chan struct{} {
+	return s.settled[name]
 }
 
 func (s *SetupState) complete() {

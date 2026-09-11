@@ -85,7 +85,7 @@ func TestAdvisoryRunOrder(t *testing.T) { // TS-01-01, TS-01-02
 		t.Fatal(err)
 	}
 	rec := &recordingRunner{}
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), gitAuthSettled(), io.Discard)
 
 	got := rec.lines()
 	want := []string{
@@ -122,7 +122,7 @@ func TestAdvisoryEmptyPackagesSkipsInstall(t *testing.T) { // TS-01-03
 	}
 	rec := &recordingRunner{}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	for _, l := range rec.lines() {
 		if strings.Contains(l, "apt-get install") {
@@ -142,7 +142,7 @@ func TestAdvisoryInstallCommandLogicalForm(t *testing.T) { // TS-01-04
 	cfg := internaltest.MakeConfig(setupOpts(t, []string{"openjdk-8-jdk", "curl"}, nil))
 	rec := &recordingRunner{}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	// apt-get install invoked once with package names as argv elements.
 	var installSpec, found = func() (specArgs []string, ok bool) {
@@ -179,7 +179,7 @@ func TestAdvisoryElevationAndShellModes(t *testing.T) { // TS-01-05, WK-05
 		t.Fatal(err)
 	}
 	rec := &recordingRunner{}
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), gitAuthSettled(), io.Discard)
 
 	// apt specs: non-shell argv beginning sudo /usr/bin/apt-get.
 	for _, s := range rec.specs[:2] {
@@ -216,7 +216,7 @@ func TestAdvisoryContinuesThroughAptUpdateFailure(t *testing.T) { // TS-01-06
 	// Fail call 0 (apt-update); the rest succeed.
 	rec := &recordingRunner{failAt: map[int]bool{0: true}, outputs: []string{"update boom"}}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	// apt-install AND the setup command still ran (continue-through).
 	if len(rec.specs) != 3 {
@@ -250,7 +250,7 @@ func TestAdvisoryContinuesThroughSetupFailure(t *testing.T) { // TS-01-07
 	// Calls: 0=apt-update (ok), 1=setup-1 (fail, apt-install is skipped → no call), 2=setup-2 (ok)
 	rec := &recordingRunner{failAt: map[int]bool{1: true}, outputs: []string{"", "setup1 boom", ""}}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	snap := holder.Snapshot()
 	steps := stepByName(snap)
@@ -277,7 +277,7 @@ func TestAdvisoryAllSucceededOverall(t *testing.T) { // TS-01-08
 	}
 	rec := &recordingRunner{}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	snap := holder.Snapshot()
 	if snap.Overall != contracts.SetupStepStatusSucceeded {
@@ -301,7 +301,7 @@ func TestAdvisoryOutputTailTruncationAndEmpty(t *testing.T) { // TS-01-09
 	// call 0 = apt-update (oversize output), call 1 = apt-install (empty output)
 	rec := &recordingRunner{outputs: []string{big, ""}}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	steps := stepByName(holder.Snapshot())
 	updTail := steps["apt-update"].OutputTail
@@ -330,8 +330,8 @@ func TestAdvisoryRunsEveryStart(t *testing.T) { // TS-01-10, WK-03
 		t.Fatal(err)
 	}
 	rec := &recordingRunner{}
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), gitAuthSettled(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), gitAuthSettled(), io.Discard)
 
 	// Each run does apt-update + apt-install + setup-1 = 3 invocations → 6 total.
 	if len(rec.specs) != 6 {
@@ -359,7 +359,7 @@ func TestAdvisoryMissingCwdIsAdvisory(t *testing.T) { // TS-01-11
 	holder := setupstatus.New()
 
 	// Must not panic.
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	// apt-update still ran (does not use the launch cwd); setup commands were NOT invoked.
 	for _, l := range rec.lines() {
@@ -399,7 +399,7 @@ func TestAdvisoryInProgressObservable(t *testing.T) { // TS-01-12
 	// A runner that snapshots the holder DURING the apt-update call captures the running state.
 	var midRun *contracts.SetupStatus
 	rec := &snapshotDuringRunner{holder: holder, snapAtCall: 0, dest: &midRun}
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	if midRun == nil {
 		t.Fatal("expected a mid-run snapshot")
@@ -432,7 +432,7 @@ func TestAdvisoryHonoursCancelledContext(t *testing.T) {
 	cancel() // already cancelled before the sequence starts
 	rec := &recordingRunner{}
 	holder := setupstatus.New()
-	RunAdvisorySetup(ctx, cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(ctx, cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	if len(rec.specs) != 0 {
 		t.Errorf("cancelled ctx should launch no subprocesses; got %v", rec.lines())
@@ -455,7 +455,7 @@ func TestAdvisoryMarksHolderFinalWhenDone(t *testing.T) {
 	// Mid-run — while apt-update is executing — the sequence is not final; by the end it is.
 	holder := setupstatus.New()
 	var midFinal bool
-	RunAdvisorySetup(context.Background(), cfg, &finalDuringRunner{holder: holder, dest: &midFinal}, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, &finalDuringRunner{holder: holder, dest: &midFinal}, holder, gitAuthSettled(), io.Discard)
 	if midFinal {
 		t.Error("holder reported final while the sequence was still running")
 	}
@@ -465,7 +465,7 @@ func TestAdvisoryMarksHolderFinalWhenDone(t *testing.T) {
 
 	// A sequence that FAILED is just as over: the flag reports the sequence, not its outcome.
 	failed := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, &recordingRunner{failAt: map[int]bool{2: true}}, failed, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, &recordingRunner{failAt: map[int]bool{2: true}}, failed, gitAuthSettled(), io.Discard)
 	status, final := failed.SnapshotFinal()
 	if !final {
 		t.Fatal("holder not final after a failed sequence finished, want final")
@@ -493,7 +493,7 @@ func TestAdvisoryReturnedOutputDrivesTail(t *testing.T) { // TS-06-03
 	cfg := internaltest.MakeConfig(setupOpts(t, []string{"curl"}, nil))
 	rec := &recordingRunner{outputs: []string{"update-output", "install-output"}}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	steps := stepByName(holder.Snapshot())
 	if steps["apt-update"].OutputTail != "update-output" {
@@ -538,7 +538,7 @@ func TestAdvisoryFiresStatusChangedOnEveryTransition(t *testing.T) { // RE-01 / 
 	holder := setupstatus.New()
 	fires := 0
 	holder.SetSignal(func() { fires++ })
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	const (
 		initialFires  = 1 // initial snapshot publish
@@ -575,7 +575,7 @@ func TestAdvisoryStatusChangedFireCountEqualsPublishCount(t *testing.T) { // RE-
 	holder := setupstatus.New()
 	fires := 0
 	holder.SetSignal(func() { fires++ })
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	const (
 		initialFires       = 1 // initial snapshot publish
@@ -598,7 +598,7 @@ func TestAdvisoryRelaysFullUntruncatedOutputIndependentOfTail(t *testing.T) { //
 	rec := &recordingRunner{outputs: []string{big, "install-output"}}
 	holder := setupstatus.New()
 	var sink bytes.Buffer
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, &sink)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), &sink)
 
 	relayed := sink.String()
 	// The full, untruncated apt-update output is present on the relay sink (WK-01).
@@ -620,7 +620,7 @@ func TestAdvisoryRelayFramingIsAttributable(t *testing.T) { // WK-01
 	// apt-update has real output; apt-install produces no output (empty-output step still framed).
 	rec := &recordingRunner{outputs: []string{"update lines", ""}}
 	var sink bytes.Buffer
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), &sink)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), gitAuthSettled(), &sink)
 
 	relayed := sink.String()
 	// Every executed step emits an attributable header and a footer carrying its outcome.
@@ -658,7 +658,7 @@ func TestAdvisoryRelayFooterShowsFailedAndSequenceContinues(t *testing.T) { // W
 	rec := &recordingRunner{failAt: map[int]bool{1: true}, outputs: []string{"", "setup1 boom", ""}}
 	holder := setupstatus.New()
 	var sink bytes.Buffer
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, &sink)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), &sink)
 
 	steps := stepByName(holder.Snapshot())
 	if steps["setup-1"].Status != contracts.SetupStepStatusFailed {
@@ -700,7 +700,7 @@ func TestAdvisoryMissingCwdRecordFailedIsNotRelayed(t *testing.T) { // WK-01
 	cfg.Env.Cwd = "does-not-exist"
 	rec := &recordingRunner{}
 	var sink bytes.Buffer
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), &sink)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), gitAuthSettled(), &sink)
 
 	relayed := sink.String()
 	// apt-update ran via runStep and is relayed (sanity: the sink is exercised, not just empty).

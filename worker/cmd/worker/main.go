@@ -343,8 +343,10 @@ func run() error {
 	// The advisory setup sequence — apt, the project-setup walk, the `setup:` commands — runs in its
 	// own background goroutine, decoupled from readiness (slice 005): the env reaches Ready
 	// independent of it, and a setup failure is recorded in the status block but never gates
-	// /readyz. It honours bgCtx for shutdown.
-	go setup.RunAdvisorySetup(bgCtx, cfg, runner, rt.SetupStatus, os.Stdout)
+	// /readyz. It honours bgCtx for shutdown. Its project walk and `setup:` lines wait for the gating
+	// chain's github-auth step to settle, so they run after the git credential is written; the gating
+	// chain never waits on it.
+	go setup.RunAdvisorySetup(bgCtx, cfg, runner, rt.SetupStatus, rt.SetupState.Settled(setup.StepGithubAuth), os.Stdout)
 
 	// The monitor reaps sessions that have ended (remove if still running, keep if was-running).
 	go sessions.RunMonitor(bgCtx)

@@ -79,7 +79,7 @@ func TestAdvisoryWalksEveryConfiguredCheckoutCarryingAManifest(t *testing.T) {
 
 	rec := &recordingRunner{}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	// No packages → apt-install is skipped without a subprocess; the walk's statements run in
 	// config order, and the env's own setup: line runs after all of them.
@@ -125,7 +125,7 @@ func TestAdvisoryWalkContinuesPastAFailingCheckout(t *testing.T) {
 	rec := &recordingRunner{failAt: map[int]bool{1: true}, outputs: []string{"", "a1 boom"}}
 	holder := setupstatus.New()
 	var sink bytes.Buffer
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, &sink)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), &sink)
 
 	wantRan := []string{"sudo /usr/bin/apt-get update", "a1", "b1", "make build"}
 	if !equalStrings(rec.lines(), wantRan) {
@@ -173,7 +173,7 @@ func TestAdvisoryWalkStatementsRunInTheCheckoutWithTheEnvHome(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: root, RepoDirs: []string{"repo"}})
 
 	rec := &recordingRunner{}
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), gitAuthSettled(), io.Discard)
 
 	var found bool
 	for _, spec := range rec.specs {
@@ -212,7 +212,7 @@ func TestAdvisoryWalkRecordsAMalformedManifestAsItsOwnFailedStep(t *testing.T) {
 
 	rec := &recordingRunner{}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
 
 	wantRan := []string{"sudo /usr/bin/apt-get update", "o1"}
 	if !equalStrings(rec.lines(), wantRan) {

@@ -41,8 +41,15 @@ const (
 // the in-progress and completed states; the last publish goes through holder.Finish, which is what
 // puts `setupFinal` on the GET /status response. It never returns an error.
 //
-// Cancellation: between steps it checks ctx; on cancellation it stops without launching further
-// subprocesses (the holder mutex makes any teardown-time overlap safe regardless).
+// The walk and the `setup:` lines after it start only once gitAuthSettled is closed — the gating
+// chain's github-auth step settling (setupstate.SetupState.Settled) — so a statement fetching a
+// private git dependency runs after the credential that step writes. A failed github-auth settles it
+// too. The apt steps before the walk do not wait. The channel is read-only here, so the gating
+// chain and /readyz never wait on this sequence.
+//
+// Cancellation: between steps, and while waiting on gitAuthSettled, it checks ctx; on cancellation
+// it stops without launching further subprocesses (the holder mutex makes any teardown-time overlap
+// safe regardless).
 //
 // Each holder publish fires the worker-status freshness signal (status-changed) from inside
 // setupstatus.Holder.Replace — coupled to the write, not driven from this call site (D097/D126). The
@@ -59,7 +66,7 @@ const (
 // paths are not relayed — the skipped apt-install and the missing-cwd recordFailed have no output
 // at all, and a walked checkout's malformed-manifest recordFailed carries its parse error to the
 // status tail alone.
-func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder, relaySink io.Writer) {
+func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder, gitAuthSettled <-chan struct{}, relaySink io.Writer) {
 	slog.Info("running advisory setup", "packages", len(cfg.Env.Packages), "setupCommands", len(cfg.Env.Setup))
 
 	var steps []contracts.SetupStep
@@ -140,6 +147,12 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 		command := "apt-get install -y " + strings.Join(cfg.Env.Packages, " ")
 		args := append([]string{"sudo", aptBin, "install", "-y"}, cfg.Env.Packages...)
 		runStep("apt-install", command, wexec.Spec{Args: args})
+	}
+
+	select {
+	case <-gitAuthSettled:
+	case <-ctx.Done():
+		return
 	}
 
 	// The `setup:` commands and the walked checkouts' statements share one environment: the worker's
