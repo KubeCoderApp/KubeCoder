@@ -371,8 +371,7 @@ resume; `agent` / `model` / `reasoningEffort` select the driven agent's paramete
 process environment — order and duplicate names are preserved (it maps 1:1 to `os.Environ()`);
 absent/empty adds no pass-through vars. `disableSlashCommands` / `strictMcpConfig` / `mcpConfig`
 carry the same-named `claude` flags into the spawned argv. The two booleans default to `false`,
-which means "do not pass the flag" — unlike the knobs above they have no env-configured default
-behind them; `mcpConfig` is an **ordered** list emitted as one `--mcp-config <value>` argv pair per
+which means "do not pass the flag"; `mcpConfig` is an **ordered** list emitted as one `--mcp-config <value>` argv pair per
 entry, each value a path or inline JSON, never comma-split and validated nowhere below `claude`
 itself (order and duplicates preserved), and absent/empty adds no `--mcp-config` flags of its
 own. On a `fleetAdmin` environment (`env.json` below) the worker **prepends** its own registration,

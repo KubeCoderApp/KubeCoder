@@ -263,8 +263,7 @@ class HeadlessCreateRequest(CamelModel):
 
     ``disable_slash_commands`` / ``strict_mcp_config`` / ``mcp_config`` carry the same-named
     ``claude`` flags into the spawned argv (slice 179). The two booleans are ``False``-defaulted
-    rather than optional: ``False`` means "do not pass the flag", and unlike the other create
-    knobs they have no env-configured default to fall back to. ``mcp_config`` is an ordered list
+    rather than optional: ``False`` means "do not pass the flag". ``mcp_config`` is an ordered list
     of ``--mcp-config`` values, each a path or inline JSON — never comma-split, order and
     duplicates preserved, and unvalidated anywhere below ``claude`` itself.
 
@@ -272,10 +271,12 @@ class HeadlessCreateRequest(CamelModel):
     ``False`` — the default, and what an absent field means — leaves the protection ON, and the
     worker passes ``claude``'s refusing cross-session settings on every turn of the session, so an
     idle headless session cannot be handed an unsolicited turn by a peer. ``True`` suppresses that
-    payload, restoring Claude Code's own peer messaging. It has no env-configured default either.
+    payload, restoring Claude Code's own peer messaging.
 
-    Absent optional fields fall back to the env's configured defaults; an absent/empty ``env``
-    adds no pass-through vars, and an absent/empty ``mcp_config`` adds no ``--mcp-config`` flags.
+    An absent ``cwd`` launches in the env's configured cwd; an absent ``agent`` / ``model`` /
+    ``reasoning_effort`` passes no flag, so ``claude``'s own configuration decides; an
+    absent/empty ``env`` adds no pass-through vars, and an absent/empty ``mcp_config`` adds no
+    ``--mcp-config`` flags.
     """
 
     cwd: str | None = None
