@@ -146,8 +146,8 @@ script waits at the door instead of calling back every few seconds. `wait` is on
 A waiting call **blocks**, for as long as its budget, and ends one of three ways:
 
 - the state you named is reached;
-- the environment reads `error` or `stopped`, which answers **at once** — neither is going anywhere
-  without another operation, so there is nothing to wait for;
+- the environment reads `error`, `stopped` or `deleting`, which answers **at once** — none of them
+  comes up without another operation, so there is nothing to wait for;
 - the budget runs out, and you get the environment as it stands.
 
 Only the first means the environment is there, and nothing in the reply marks which of the three you

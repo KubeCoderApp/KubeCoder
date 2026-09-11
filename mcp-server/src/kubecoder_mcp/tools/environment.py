@@ -41,9 +41,9 @@ Wait = Annotated[
         "the environment is `running`, so its worker-proxied surface is open and a session can "
         "start. `settled`: that plus the environment has reported its setup sequence and the "
         "sequence has finished, whether it succeeded or failed. A waiting call BLOCKS for up to "
-        "the whole `wait_ms` budget; an environment that reads `error` or `stopped` answers at "
-        "once, and an expired budget answers with the current state and the level unmet — call "
-        "again, it is not a failure."
+        "the whole `wait_ms` budget; an environment that reads `error`, `stopped` or `deleting` "
+        "answers at once, and an expired budget answers with the current state and the level "
+        "unmet — call again, it is not a failure."
     ),
 ]
 WaitMs = Annotated[

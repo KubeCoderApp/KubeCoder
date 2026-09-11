@@ -4,10 +4,11 @@
 answers with the env's own snapshot once the predicate holds, so a caller no longer watches pod
 readiness from outside the API. `ready` is status `running` — the worker-proxied gate is open and
 sessions can start; `settled` is that plus the worker's own report that its advisory setup sequence
-is over. An `error` or `stopped` env is answered at once: nothing is coming to either without a new
-op, and parking the caller's whole budget to say "not ready" is what the wait exists to remove. An
-expired budget returns the snapshot with the predicate unmet — an answer, never an error, so the
-caller's move is another call.
+is over. An `error`, `stopped` or `deleting` env is answered at once: nothing is coming to any of
+them without a new op, and parking the caller's whole budget to say "not ready" is what the wait
+exists to remove — a `deleting` one is forgotten when its teardown ends, so no later projection
+would ever arrive to answer with. An expired budget returns the snapshot with the predicate unmet —
+an answer, never an error, so the caller's move is another call.
 
 **Subscribe; do not poll.** Both predicate fields move through one publisher already
 (``ChangeReconciler`` → :class:`~kubecoder_controller.env_state_stream.EnvStateHub`), so a wait is a
@@ -51,9 +52,10 @@ def answerable(env: Environment, wait: EnvWait) -> bool:
     """Is this projection the one to answer with — the predicate met, or the env somewhere no
     predicate will be met from without a new op?
 
-    ``error`` and ``stopped`` are that second class: a stopped env is not coming up on its own, and
-    ``restart``'s own stop → start passes through a moment that reads ``stopped``, which is why an
-    op route's wait holds this behind the bring-up anchor rather than answering from it.
+    ``error``, ``stopped`` and ``deleting`` are that second class: a stopped env is not coming up
+    on its own, a deleting one ends forgotten (``EnvStateHub.forget``) with no projection after it,
+    and ``restart``'s own stop → start passes through a moment that reads ``stopped``, which is why
+    an op route's wait holds this behind the bring-up anchor rather than answering from it.
 
     ``settled`` reads the setup **blob** beside the flag. Both ride one worker-status-cache
     presence gate (``store.py``), so a ``running`` env the controller has pulled no status for
@@ -62,7 +64,7 @@ def answerable(env: Environment, wait: EnvWait) -> bool:
     that seeds the entry only starts once the env reads ``running``. The flag alone would therefore
     collapse ``settled`` into ``ready`` on every bring-up path; the blob is what separates "the
     sequence is over" from "the worker has not been heard from"."""
-    if env.status in (EnvStatus.error, EnvStatus.stopped):
+    if env.status in (EnvStatus.error, EnvStatus.stopped, EnvStatus.deleting):
         return True
     if env.status != EnvStatus.running:
         return False

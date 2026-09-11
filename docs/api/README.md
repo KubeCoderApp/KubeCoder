@@ -131,10 +131,12 @@ A `validation-error` carries an `errors` extension — the list of failing field
 a `404`, which its caller treats as success.
 
 ### Async operations & state
-Operations that provision or tear down return **`202 Accepted`** immediately with
-the current `Environment`; the terminal outcome arrives as a state frame on surface ①'s fleet
-stream, and is always observable by polling. The one synchronous refusal is the admission
-gate (`409`, [D023](../../../KubeCoderSpecs/decisions.md#d023)).
+Operations that provision or tear down return **`202 Accepted`** with the current `Environment` —
+immediately, unless the call carries a `wait`, which holds it until the environment is there or its
+budget runs out ([controller-api.md](controller-api.md#the-wait-query--holding-a-call-until-the-environment-is-there));
+the terminal outcome arrives as a state frame on surface ①'s fleet stream, and is always observable
+by polling. The one synchronous refusal is the admission gate (`409`,
+[D023](../../../KubeCoderSpecs/decisions.md#d023)).
 
 ### Listing
 List endpoints return `{ "items": [ … ] }` — except `GET /environments`, whose envelope carries a

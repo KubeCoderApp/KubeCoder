@@ -327,8 +327,9 @@ What comes back is the `Environment` **after** the wait, under each route's own 
 the first of:
 
 - the predicate holds — `200`/`202` with the env there;
-- the env reads `error`, or `stopped` — **at once**. Neither is coming without a new op, and parking
-  the caller's whole budget to answer "not ready" is what the wait exists to remove;
+- the env reads `error`, `stopped` or `deleting` — **at once**. None of them is coming without a new
+  op (a `deleting` env is forgotten when its teardown ends, so no later state would ever answer), and
+  parking the caller's whole budget to answer "not ready" is what the wait exists to remove;
 - the budget expires — the current snapshot **with the predicate unmet**, under the same status
   code. An expiry is an answer, never an error and never a gateway timeout: the caller's move is
   another call, not a failure path.
@@ -532,7 +533,8 @@ clones every missing repo itself. Query (optional): `wait`, `waitMs` —
 unanchored one would answer from the pre-bring-up snapshot below. Also reachable in-pod by the env's
 own self-action principal (`restart` is on the self-action whitelist — see Authentication), which is how a dev applies a
 config fix from inside their own environment; the answer is written before the teardown reaps the
-caller.
+caller. That holds only without a `wait`: a held answer waits for the pod that replaces the caller's,
+so an in-pod caller that passes one gets a dropped connection, not the answer.
 
 The step order **is** the contract: steps 1-3 refuse **before any mutation**, leaving the pod, its
 repos, its Services and its `issues` exactly as they were. Only step 4 can refuse after the pod is

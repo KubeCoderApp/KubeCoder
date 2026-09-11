@@ -201,9 +201,10 @@ def test_a_starting_env_is_answered_by_the_state_that_makes_it_running() -> None
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("status", [EnvStatus.error, EnvStatus.stopped])
+@pytest.mark.parametrize("status", [EnvStatus.error, EnvStatus.stopped, EnvStatus.deleting])
 def test_an_env_nothing_is_coming_to_answers_at_once(status: EnvStatus) -> None:
-    # Neither an errored nor a stopped env comes up without a new op, so parking the caller's whole
+    # No errored, stopped or deleting env comes up without a new op — a deleting one is forgotten
+    # when its teardown ends, so no projection would ever follow — so parking the caller's whole
     # budget to answer "not ready" is exactly the graceless outcome the wait exists to remove.
     async def scenario() -> None:
         hub = EnvStateHub(_refuse)

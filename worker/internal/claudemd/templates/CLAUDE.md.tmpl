@@ -51,11 +51,11 @@ sequence has finished) — with `wait_ms`, 15 minutes by default and clamped to 
 operations wait for the bring-up they scheduled, so a restart is answered from the new pod. An
 expired wait returns the environment as it stands: re-poll it, it is not a failure.
 
-**Size a wait as though it holds your turn** — here it does. A call made from a sub-agent is never
-handed back at two minutes, and a headless session backgrounds nothing unless
-`CLAUDE_AUTO_BACKGROUND_TASKS` is set in its environment. KubeCoder sets it nowhere: pass it
-through `start_headless_session`'s `env_vars` when a session you drive needs it. That tool also
-takes `agent`, `model` and `reasoning_effort`.
+**Size a wait as though it holds your turn.** Only an interactive session's own call is
+handed back at two minutes: a call made from a sub-agent never is, and a headless session
+backgrounds nothing unless `CLAUDE_AUTO_BACKGROUND_TASKS` is set in its environment. KubeCoder
+sets it nowhere: pass it through `start_headless_session`'s `env_vars` when a session you drive
+needs it. That tool also takes `agent`, `model` and `reasoning_effort`.
 
 **The two read tools drop setup output** — `list_environments` and a plain `get_environment` return
 steps named and statused with an empty `outputTail`; ask `get_environment(include_setup_output=true)`

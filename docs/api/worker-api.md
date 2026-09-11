@@ -411,8 +411,9 @@ is its own flat model:
   reconnecting client passes its last-seen `offset` back as `?offset=M` to resume exactly (`offset`
   default `0` replays the already-written log from disk).
 - `event: result` → a terminal **result event** `{ "turn": 3, "result": "…", "isError": false,
-  "interrupted": false }` — the monotonic turn number (output-side freshness) and the turn outcome.
-  Ends an unbounded stream.
+  "interrupted": false }` — the monotonic turn number (output-side freshness) and the turn outcome;
+  `result` is the turn's whole text, every result the turn produced joined in order, blank-line
+  separated. Ends an unbounded stream.
 - `event: incomplete` → the bounded-poll non-terminal end marker carrying the current
   `HeadlessStatus` (a scalar, no object model), telling the caller to re-open.
 - `: keepalive` comment heartbeats hold the connection open through quiet stretches (heartbeat
