@@ -10,8 +10,8 @@ so `aclose()` tears down every one.
 Which client a tool rides is a **correctness** property, not tuning: on the wrong client a healthy
 call is killed mid-flight and surfaces as a spurious `503 controller-unreachable`. The tests prove
 it by recording each transport separately and asserting the others saw nothing
-(`tests/test_project_tools.py:121`, `tests/test_session_tools.py:1197`,
-`tests/test_env_tools.py:319`).
+(`tests/test_project_tools.py`'s `test_run_verbs_ride_long_client_with_verb_path`, `tests/test_session_tools.py`'s `test_response_rides_dedicated_streaming_client`,
+`tests/test_env_tools.py`'s `test_wait_forwards_the_level_and_budget_on_the_long_client`).
 
 | Client | Timeout | Ridden by |
 | --- | --- | --- |

@@ -14,17 +14,17 @@ the filesystem underneath them.
 
 | # | Guarantee | Where relied on | Portability note |
 | --- | --- | --- | --- |
-| G1 | `mkdir` is atomic and fails `EEXIST` — the **only** mutex in the product | `worker/internal/setup/claudeconfig.go:91,108` | Universal on local POSIX, and atomic on NFS too |
-| G2 | `mtime` is coherent within a 10 s window, so a stale lock dir can be taken over | `claudeconfig.go:40-41,101,130-133` | Needs one clock; a client-cached network FS can miss the window |
-| G3 | Same-directory `rename` atomically replaces — the **universal write primitive** | Go `claudeconfig.go:172`, `session/registry.go:45`, `capability/sshd.go:274`, `envname/envname.go:36`; Python `metadata.py:858`, `ssh_identity.py:450,460`, `client_credentials.py:214`, `notification_cursors.py:62` | POSIX-guaranteed within one filesystem |
-| G4 | Data is ordered before the rename across a crash | **One `Sync` exists in the whole codebase** — `claudeconfig.go:200`, on that one temp file — and no directory is ever fsynced | The sharpest assumption here. ZFS and ext4 `data=ordered` give it; a filesystem that reorders would surface as a zero-length file after an unclean node stop |
-| G5 | POSIX uid/gid ownership, settable by root, symlinks not followed | `storage.py:104-106,297,322,329` | Rules out CIFS and root-squashed NFS |
-| G6 | `lstat` distinguishes a symlink from a directory, and `st_uid` is readable | `storage.py:188-190` | Rules out any FS that flattens symlinks or synthesises ownership |
-| G7 | Symlinks can be created, read back and replaced | `worker/internal/setup/vscodesettings.go:43,51`, `capability/codetunnel.go:210,220,252,262` | — |
-| G8 | Mode bits are honoured at create time | `ssh_identity.py:457` (`0o600` via `os.open`), `worker/internal/setup/github.go:125,128` | An FS that ignores modes leaks the SSH host key and the git credential file |
-| G9 | **One coherent filesystem instance** is seen by the controller and every env pod | `dead_weight.py:154,169`; the tunnel-reclaim sidecar reads `system/home/.vscode-cli-shared/token.json` through the PVC while env pods write it through hostPath ([controller-pod-containers.md](controller-pod-containers.md)) | The hard one — it forbids a per-pod copy, a sync layer or a union mount |
-| G10 | A recursive walk with a per-inode `chown` is affordable once per bring-up | `storage.py:105,297,322` (`rglob("*")` over a shared clone, `state/` and `work/`) | Performance only; a high-latency FS makes env start slow, not wrong |
-| G11 | `rmtree` is bounded by a `resolve()`-based escape guard | `storage.py:127-139` | Requires `realpath` to be truthful |
+| G1 | `mkdir` is atomic and fails `EEXIST` — the **only** mutex in the product | `worker/internal/setup/claudeconfig.go`'s `acquireClaudeLock` | Universal on local POSIX, and atomic on NFS too |
+| G2 | `mtime` is coherent within a 10 s window, so a stale lock dir can be taken over | `claudeconfig.go`'s `claudeLockStale`, `acquireClaudeLock`, `lockStale` | Needs one clock; a client-cached network FS can miss the window |
+| G3 | Same-directory `rename` atomically replaces — the **universal write primitive** | Go `claudeconfig.go`'s `atomicWriteJSON`, `session/registry.go`'s `WriteRegistry`, `capability/sshd.go`'s `writeSecret`, `envname/envname.go`'s `Write`; Python `metadata.py`'s `_atomic_write`, `ssh_identity.py`'s `_atomic_write`, `_write_private`, `client_credentials.py`'s `ClientCredentialStore._persist`, `notification_cursors.py`'s `NotificationCursorStore.record` | POSIX-guaranteed within one filesystem |
+| G4 | Data is ordered before the rename across a crash | **One `Sync` exists in the whole codebase** — `claudeconfig.go`'s `writeTempFile`, on that one temp file — and no directory is ever fsynced | The sharpest assumption here. ZFS and ext4 `data=ordered` give it; a filesystem that reorders would surface as a zero-length file after an unclean node stop |
+| G5 | POSIX uid/gid ownership, settable by root, symlinks not followed | `storage.py`'s `StorageManager.chown_shared_repo`, `_chown_state_tree`, `chown_env_work`, `_chown_to_home_uid` | Rules out CIFS and root-squashed NFS |
+| G6 | `lstat` distinguishes a symlink from a directory, and `st_uid` is readable | `storage.py`'s `StorageManager._reown_stub_mountpoints` | Rules out any FS that flattens symlinks or synthesises ownership |
+| G7 | Symlinks can be created, read back and replaced | `worker/internal/setup/vscodesettings.go`'s `LinkSharedMachineSettings`, `capability/codetunnel.go`'s `CodeTunnel.linkSharedAuth`, `RetainServer` | — |
+| G8 | Mode bits are honoured at create time | `ssh_identity.py`'s `_write_private` (`0o600` via `os.open`), `worker/internal/setup/github.go`'s `WireGithubAuth` | An FS that ignores modes leaks the SSH host key and the git credential file |
+| G9 | **One coherent filesystem instance** is seen by the controller and every env pod | `dead_weight.py`'s `DeadWeightDetector._detect`; the tunnel-reclaim sidecar reads `system/home/.vscode-cli-shared/token.json` through the PVC while env pods write it through hostPath ([controller-pod-containers.md](controller-pod-containers.md)) | The hard one — it forbids a per-pod copy, a sync layer or a union mount |
+| G10 | A recursive walk with a per-inode `chown` is affordable once per bring-up | `storage.py`'s `StorageManager.chown_shared_repo`, `_chown_state_tree`, `chown_env_work` (`rglob("*")` over a shared clone, `state/` and `work/`) | Performance only; a high-latency FS makes env start slow, not wrong |
+| G11 | `rmtree` is bounded by a `resolve()`-based escape guard | `storage.py`'s `StorageManager._bounded_rmtree` | Requires `realpath` to be truthful |
 
 ## What KubeCoder never uses
 
@@ -42,7 +42,7 @@ attributes, `mmap`, reflink/`FICLONE`/`copy_file_range`, `inotify`/`fsnotify`, a
 Three consumers write to the share without going through KubeCoder's own code, so they carry
 filesystem assumptions the table above does not cover:
 
-- **git.** The controller clones repos onto the share (`gitclient.py:127`) and the agent runs git in
+- **git.** The controller clones repos onto the share (`gitclient.py`'s `GitClient.clone_if_absent`) and the agent runs git in
   `/work` continuously. This is the largest consumer, and it uses `index.lock` via `O_EXCL`, rename
   and mode bits — the first of which the product itself never does.
 - **Claude Code's own directory lock** in the shared `~/.claude`. The worker's writes are built to
@@ -77,32 +77,32 @@ Three separate things pin the deployment to one node. Two are storage; the third
 - **Env pods carry a `placement.nodeAffinity` stamp** from `controllerConfig`, because a hostPath
   pins nothing on its own. It is not optional even on a single node: with an empty `nodeAffinity`
   the label match yields no node and `CapacityService.target_node()` raises rather than defaulting
-  to the only one (`capacity.py:93-108`).
-- **Admission is capped per node** by `nodes.<node>.maxEnvironments` (D140, `config.py:594,749`), and
+  to the only one (`capacity.py`'s `CapacityService.target_node`).
+- **Admission is capped per node** by `nodes.<node>.maxEnvironments` (D140, `config.py`'s `NodeConfig.max_environments`, `ControllerConfig.nodes`), and
   the node it counts against is resolved from those same placement labels. A node with no entry
   refuses every create and start.
 
 ## How it is mounted today
 
 The **controller** mounts the whole share through an RWO PVC that pre-binds the Terraform-owned PV by
-`volumeName` (`/work/HelmCharts/charts/kubecoder/templates/zfs-pvc.yaml:9,14`), at `/zfs`
-(`controller-deployment.yaml:131`). **Env pods get no PVC**: each mounts hostPath subtrees of the
+`volumeName` (`/work/HelmCharts/charts/kubecoder/templates/zfs-pvc.yaml`'s `accessModes`, `volumeName`), at `/zfs`
+(`controller-deployment.yaml`'s `zfs-share` volume mount). **Env pods get no PVC**: each mounts hostPath subtrees of the
 same dataset, all `DirectoryOrCreate`, with **no `subPath` on any hostPath volume and no
 `mountPropagation` anywhere** — the inventory is
 [mounts.md](../../controller/docs/kubernetes/mounts.md). The controller runs as root and is the only
-thing that creates tree entries and `chown`s them to `homeUid` (default 1000, `config.py:476`), which
-is also every env pod's `runAsUser` and `fsGroup` (`podcomposer.py:1273`).
+thing that creates tree entries and `chown`s them to `homeUid` (default 1000, `config.py`'s `StorageConfig.home_uid`), which
+is also every env pod's `runAsUser` and `fsGroup` (`podcomposer.py`'s `PodComposer._pod`).
 
 The shared home's chown is deliberately **top-directory-only** — it reconciles on every bring-up,
 because a `DirectoryOrCreate` hostPath lets the kubelet create the dir `root:root` first, but it must
-never recurse into the operator-seeded content the home holds (`storage.py:147-156`).
+never recurse into the operator-seeded content the home holds (`storage.py`'s `StorageManager.ensure_system_home`).
 
 ## The PVC-instead-of-hostPath route
 
 Replacing the env pods' hostPath mounts with PVCs is what would let a non-local storage class back
 the share, and it is a real change rather than a values edit: it touches the storage config
-(`config.py:461-491`), the layout derivation (`layout.py`), the composer's volume and mount builders
-(`podcomposer.py:1595-1748`, `_host_path` at `2413`), the env store, and the chart's storage block
+(`config.py`'s `StorageConfig`), the layout derivation (`layout.py`), the composer's volume and mount builders
+(`podcomposer.py`'s `PodComposer._volumes` and its `_*_mounts` builders — `_home_stack_mounts`, `_shared_repo_mounts`, `_shared_runtime_mounts`, `_sshd_mount`, `_image_builder_socket_mount`, `_host_path`), the env store, and the chart's storage block
 and PVC template. Three hazards are structural, not incidental:
 
 - **It needs RWX plus a per-pod `subPath`.** One RWO claim cannot serve the controller and several

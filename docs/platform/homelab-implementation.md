@@ -17,7 +17,7 @@ marketplace whose skills and agents reach an environment as operator content —
 | Slot | Homelab implementation | Where it is configured |
 | --- | --- | --- |
 | Kubernetes distribution | MicroK8s — Kubernetes `v1.35.6`, containerd `2.1.6` ([cluster-quirks.md](cluster-quirks.md)) | `/work/Ansible/ansible/roles/microk8s/` |
-| The node | `srvk8s4`, dedicated: labels `homelab.local/performance=high` + `homelab.local/storage=zpool5`, and a matching `NoSchedule` taint (D044) | `/work/Ansible/ansible/inventories/prd/host_vars/srvk8s4.yml:29-33` |
+| The node | `srvk8s4`, dedicated: labels `homelab.local/performance=high` + `homelab.local/storage=zpool5`, and a matching `NoSchedule` taint (D044) | `/work/Ansible/ansible/inventories/prd/host_vars/srvk8s4.yml`'s `k8s_node_labels`, `k8s_node_taints` |
 | Filesystem behind the share | ZFS `zpool5`; datasets `/zpool5/kubecoder` (prd) and `/zpool5/kubecoder-dev` (dev), quota-bound (D180) | `/work/HelmCharts/configs/prd/kubecoder/_shared/infrastructure.tf` ([stages.md](../operations/stages.md)) |
 | The PV the controller binds | The Terraform `static-zfs-pv` module, with `kubernetes.io/hostname` affinity — the placement anchor (D039) | `/work/HelmCharts/terraform-modules/static-zfs-pv/main.tf` ([node-placement.md](node-placement.md)) |
 | The Helm chart + values | `charts/kubecoder`, with one overlay per stage | `/work/HelmCharts/configs/prd/kubecoder/{dev,prd}/values.yaml` |
@@ -26,8 +26,8 @@ marketplace whose skills and agents reach an environment as operator content —
 | DNS for `<env-id>.home` | A dnsmasq controller watching the `dns.webathome.org/hostname` Service annotation | `/work/HelmCharts/configs/prd/dnsmasq/`; the suffix is `controllerConfig.exposure.dnsSuffix` and the annotation key `controllerConfig.exposure.serviceAnnotations`, both defaulting to these homelab values (D191) |
 | Secret delivery | External Secrets Operator against OpenBao — ClusterSecretStore `openbao-prd`, leaves under `eso/prd/kubecoder/<stage>/*` | chart `externalSecrets.secrets` ([secrets.md](../conventions/secrets.md)) |
 | Image registry | `registry:5000` — the operator's own images only, not a mirror | [cluster-quirks.md](cluster-quirks.md) |
-| SSH host-certificate CA | step-ca at `https://ca.home`, provisioner `kubecoder-jwk`, one for both stages; the chart mounts its root into the controller pod rather than the image baking it, and a configured `stepCa` refuses startup without it | `configs/prd/kubecoder/prd/values.yaml:72-74`; chart `controller-ca-configmap.yaml` renders `files/ca/homelab-root.crt` (a symlink to HelmCharts' own root) and `controller-deployment.yaml` hands the mounted path over as `KUBECODER_STEP_CA_ROOT` |
-| Pod-log deep links | Headlamp | `controllerConfig.headlampLogsUrl`, `configs/prd/kubecoder/prd/values.yaml:52` |
+| SSH host-certificate CA | step-ca at `https://ca.home`, provisioner `kubecoder-jwk`, one for both stages; the chart mounts its root into the controller pod rather than the image baking it, and a configured `stepCa` refuses startup without it | `configs/prd/kubecoder/prd/values.yaml`'s `controllerConfig.sshd.stepCa`; chart `controller-ca-configmap.yaml` renders `files/ca/homelab-root.crt` (a symlink to HelmCharts' own root) and `controller-deployment.yaml` hands the mounted path over as `KUBECODER_STEP_CA_ROOT` |
+| Pod-log deep links | Headlamp | `configs/prd/kubecoder/prd/values.yaml`'s `controllerConfig.headlampLogsUrl` |
 | Build and deploy | Jenkins | [pipeline-dependencies.md](../operations/pipeline-dependencies.md) |
 | Dev image, toolchain images, samba, tunnel-reclaim | `/work/DockerImages` — `kube-coder-dev`, `kube-coder-dev-local-home`, the `kube-coder-*-toolchain` set, `samba`, `kube-coder-tunnel-reclaim` | chart `controllerConfig.images` / `toolchains` / `samba`; what KubeCoder may say about their contents is [toolchain-scope.md](../conventions/toolchain-scope.md) (D217) |
 | Operator agent content | `/work/KubeCoderConfig`, installed into the shared `~/.claude` tier | [operator-skills.md](operator-skills.md) (D162) |
@@ -39,14 +39,14 @@ patch code or a chart template rather than set a value — the concrete list a p
 
 | What | Where |
 | --- | --- |
-| The homelab annotation literals on the controller's **own** front door — the env Services take theirs from config | chart `controller-service.yaml:7,10-13` and `mcp-public-service.yaml:11,13-14` |
-| `type: LoadBalancer` with `externalTrafficPolicy: Local`, with no Service-type key | `podcomposer.py:1139,1142` |
-| The registry host as a template literal rather than a value | chart `controller-deployment.yaml:44`, `bot-deployment.yaml:28`, `mcp-deployment.yaml:24` |
-| The exact-match toleration key in the chart template (D215) | chart `controller-deployment.yaml:38` |
-| The homelab root certificate, shipped and mounted unconditionally (the SSH host-certificate CA row above) — a step-ca rooted anywhere else means swapping the chart's own certificate file or editing the templates, not setting a value; running no host CA at all *is* a value, `controllerConfig.sshd.stepCa` left out | chart `files/ca/homelab-root.crt`, `controller-ca-configmap.yaml`, `controller-deployment.yaml:56-57,144-146,224-226` |
+| The homelab annotation literals on the controller's **own** front door — the env Services take theirs from config | chart `controller-service.yaml`'s `metadata.annotations` and `mcp-public-service.yaml`'s `metadata.annotations` |
+| `type: LoadBalancer` with `externalTrafficPolicy: Local`, with no Service-type key | `podcomposer.py`'s `PodComposer._service` |
+| The registry host as a template literal rather than a value | chart `controller-deployment.yaml`'s `containers[].image`, `bot-deployment.yaml`'s `containers[].image`, `mcp-deployment.yaml`'s `containers[].image` |
+| The exact-match toleration key in the chart template (D215) | chart `controller-deployment.yaml`'s `tolerations` entry |
+| The homelab root certificate, shipped and mounted unconditionally (the SSH host-certificate CA row above) — a step-ca rooted anywhere else means swapping the chart's own certificate file or editing the templates, not setting a value; running no host CA at all *is* a value, `controllerConfig.sshd.stepCa` left out | chart `files/ca/homelab-root.crt`, `controller-ca-configmap.yaml`, `controller-deployment.yaml`'s `KUBECODER_STEP_CA_ROOT` env entry, the `ca` volume mount and the `ca` volume's `configMap` reference |
 
-The default git author `kubecoder@homelab.local` (`worker/internal/setup/github.go:20`) is a homelab
-literal too, but it already reads `GIT_USER_EMAIL` first (`github.go:92`), so it is the shape the
+The default git author `kubecoder@homelab.local` (`worker/internal/setup/github.go`'s `defaultGitUserEmail`) is a homelab
+literal too, but it already reads `GIT_USER_EMAIL` first (`github.go`'s `WireGithubAuth`), so it is the shape the
 rows above are missing rather than another entry on the list.
 
 The manual's published address is that shape too: the built site does carry the homelab origin in its

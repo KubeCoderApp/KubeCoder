@@ -16,7 +16,7 @@ The two start verbs are deliberately **two verbs, not one with an `interactive` 
 sessions with different capabilities, so a boolean would hide the branch that actually matters. The
 suite pins that split and both asymmetries by asserting the two schemas by equality —
 `{env, project, cwd, initial_prompt}` interactive, `{env, project, cwd, resume, agent, model,
-reasoning_effort, env_vars}` headless (`tests/test_session_tools.py:225-251`).
+reasoning_effort, env_vars}` headless (`tests/test_session_tools.py`'s `test_two_distinct_start_verbs_no_interactive_boolean`).
 
 ## The handle is the name, never a UUID
 

@@ -45,7 +45,7 @@ controller **holds open** ([session tools](session-tools.md),
 once, so it costs the surface neither a subscription nor a second predicate: the readiness judgement
 is the controller's (D151). This is a promise to
 the client, not an implementation detail, so the test suite asserts that no registered tool name
-looks like a push (`tests/test_session_tools.py:217-222`).
+looks like a push (`tests/test_session_tools.py`'s `test_polling_only_no_notification_tool`).
 
 That promise is what lets the transport be [stateless](transport.md), which in turn is what lets the
 Deployment scale and sit behind an ordinary Service.
@@ -67,7 +67,7 @@ Startup is four constructors, each taking the previous one's product
    [gate](transport.md) the settings select — which covers every path but those five;
    `uvicorn.run` serves it.
 
-`main` **fails fast** when `KUBECODER_CLIENT_TOKEN` is unset (`main.py:32-34`) rather than starting a
+`main` **fails fast** when `KUBECODER_CLIENT_TOKEN` is unset (`main.py`'s `_require_client_token`) rather than starting a
 server whose every tool call would fail: the adapter is nothing without the ① bearer, and a startup
 error names the missing Secret while a first-tool-call error would not.
 

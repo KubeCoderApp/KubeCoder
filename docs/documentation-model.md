@@ -35,7 +35,9 @@ everywhere; only the *content* differs. There is no rigid per-document template 
   superseded, rewrite the doc; don't append a changelog. No slice numbers: a slice is the vehicle a
   change arrived on, not a property of the design.
 - **Ground every claim.** Document what is true in the code and specs, with enough specificity to be
-  checkable. Don't document aspirational or invented conventions.
+  checkable. Don't document aspirational or invented conventions. Cite code by **symbol** —
+  `server.py`'s `select_north_gate` — never by line number: a line range goes stale on any insertion
+  above it and keeps resolving, to the wrong code, so nothing reads as broken.
 
 Scope rule: design belongs to the subproject it describes. Design that spans subprojects, or
 describes the system as a whole (the components, the wire surfaces, shared conventions, the

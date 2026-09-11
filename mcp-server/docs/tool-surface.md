@@ -11,7 +11,7 @@ calls each in turn. Adding a family is one module and one line — no transport 
 | Session | `tools/session.py` | the lifecycle and headless-drive tools — see [session tools](session-tools.md) |
 
 The full set is pinned by an **equality** assertion, not a subset check
-(`tests/test_session_tools.py:209-214`), so adding or renaming a tool is a deliberate act that fails
+(`tests/test_session_tools.py`'s `test_registers_the_full_tool_surface`), so adding or renaming a tool is a deliberate act that fails
 the suite until the expectation moves with it.
 
 ## Nothing about a tool is declared twice
@@ -40,7 +40,7 @@ Two things carry the human-readable half:
   from `tools/environment.py`, so the env identifier is described once for all 24 tools that take
   it.
 
-The server itself also carries `instructions` (`server.py:53-56`) — the orientation the client sees
+The server itself also carries `instructions` (`server.py`'s `SERVER_INSTRUCTIONS`) — the orientation the client sees
 before any tool: what the server is for, and that every tool names its environment explicitly.
 
 ## Every tool names its environment (D153)
@@ -67,7 +67,7 @@ Three places deviate, all **presentation** — none of them re-declares a wire m
 - **`list_projects`** returns `{project, description, cwd}` rows and drops `ProjectView.repo`, which
   is noise in the common case. The `repo` key is added back **only** to rows whose `project` name
   collides across the env's repos — a `root` per cloned repo, typically — so the disambiguator
-  appears exactly where it disambiguates (`tools/project.py:40-57`).
+  appears exactly where it disambiguates (`tools/project.py`'s `_project_rows`).
 - **The session tools** return the adapter's own small models, because the handle and status they
   present are bridged rather than passed through ([session tools](session-tools.md)).
 - **`list_environments` and `get_environment`** return the same `Environment` with every setup

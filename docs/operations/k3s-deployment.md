@@ -33,7 +33,7 @@ What k3s bundles, and what KubeCoder does with it:
 
 - **Traefik** — IngressClass `traefik`, the default class; the ingress controller step 6 targets.
 - **CoreDNS** — required; controller and env pods resolve Services by name.
-- **metrics-server** — optional; node metrics reads degrade to unknown without it (`k8s.py:366,378`).
+- **metrics-server** — optional; node metrics reads degrade to unknown without it (`k8s.py`'s `K8sClient.read_node_memory_usage`, `list_pod_memory_usage`).
 - **ServiceLB** — usable, not assumed: it publishes a LoadBalancer Service through a hostPort, so **two
   LB Services on the same port cannot coexist on one node** — exactly the shape a per-env LoadBalancer
   takes, and why the default here is Ingress + NodePort. `--disable=servicelb` is fine.
@@ -46,12 +46,12 @@ with a `volumes[].image` source and an `ls` of the mount is enough; empty means 
 ## 3. Storage
 
 One directory on the data disk — say `/srv/kubecoder` — owned `1000:1000` (the controller's `homeUid`,
-`config.py:476`). Everything KubeCoder persists lives under it: per-env `work/` and `state/`, home
+`config.py`'s `StorageConfig.home_uid`). Everything KubeCoder persists lives under it: per-env `work/` and `state/`, home
 overlays, sidecar data, and the shared home at `<share>/system/home`. The requirement is a set of
 guarantees, not a filesystem product — [storage-requirements.md](../platform/storage-requirements.md)
 states them; ZFS, ext4 and xfs on a local disk all qualify. The chart creates a local PersistentVolume
 and PVC from that host path for the controller, or binds an existing claim you name; env pods use no
-PVC at all, hostPath-mounting subtrees of the same directory (`podcomposer.py:2413`), which is what
+PVC at all, hostPath-mounting subtrees of the same directory (`podcomposer.py`'s `_host_path`), which is what
 makes controller and env pods see one coherent filesystem.
 
 > **Gap 1** — no chart in this repo yet; today's lives in the operator's HelmCharts repo and hard-binds
@@ -111,8 +111,8 @@ The controller sits behind a standard `Ingress` on class `traefik` at the host i
 set it — and **ssh / samba** as NodePorts (or a LoadBalancer where one exists, subject to step 2's
 ServiceLB caveat).
 
-> **Gap 4** — env Services are hard-coded `type: LoadBalancer` (`podcomposer.py:1139`), and each
-> offloaded HTTP port gets a ClusterIP front Service of its own (`podcomposer.py:1150-1190`);
+> **Gap 4** — env Services are hard-coded `type: LoadBalancer` (`podcomposer.py`'s `PodComposer._service`), and each
+> offloaded HTTP port gets a ClusterIP front Service of its own (`podcomposer.py`'s `PodComposer._front_services`);
 > Ingress-based exposure does not exist.
 
 DNS for the wildcard `*.<suffix>` is **undecided**:
@@ -175,7 +175,7 @@ whose `grant.name` an environment could never override. Each offence names the k
 the full list is [config-model.md](../../controller/docs/config/config-model.md#startup-guards).
 
 > **Gap 10** — an empty `placement` does not work today: `CapacityService.target_node()` resolves
-> the node from the placement labels and raises when they match nothing (`capacity.py:93-111`), so a
+> the node from the placement labels and raises when they match nothing (`capacity.py`'s `CapacityService.target_node`), so a
 > single untainted node still needs a label pair and a matching `placement.nodeAffinity`.
 
 ## 8. Seed the shared home
