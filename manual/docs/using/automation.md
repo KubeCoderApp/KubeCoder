@@ -38,8 +38,11 @@ an environment read reports the state of each, so a client can tell whether eith
 ### Pointing a client at it
 
 The adapter speaks MCP **Streamable HTTP** at the path `/mcp`. The server is stateless and answers
-each tool call with a buffered JSON response: no session affinity to arrange, and no server-side
-notifications to consume — results come from calling tools, never from a push.
+each tool call as an event stream (`text/event-stream`): the headers go out at once, a keepalive
+comment follows every 15 seconds while the tool runs, and the result arrives as one event that ends
+the stream. A request must accept both `application/json` and `text/event-stream`, as every MCP
+client's does. There is no session affinity to arrange, and no server-side notifications to consume
+— results come from calling tools, never from a push.
 
 **Where it is reachable:**
 
@@ -310,16 +313,16 @@ whole budget you gave it.
 [from inside the cluster](#pointing-a-client-at-it), nothing between the client and the adapter cuts
 a wait short of the hour the adapter allows, so what ends a long call is the budget — unless the
 client gives up first. Reached at a **published hostname** instead, the call also crosses whatever
-reverse proxy your deployment puts in front of it, and that proxy's own read timeout ends the call
-whatever budget you asked for — often after a minute or two. Check it before sizing a wait in
-minutes from outside, or ask for a budget that fits inside it and call again.
+reverse proxy your deployment puts in front of it. A read timeout that counts idle time between
+reads does not end the call, because the adapter's keepalive comments reset it. A proxy that caps a
+connection's total lifetime ends the call at that cap, whatever budget you asked for. Check yours
+before sizing a wait in minutes from outside, or ask for a budget that fits inside it and call again.
 
 A client built on Claude Code needs its per-server `timeout` (milliseconds) raised past the budget
-you intend to ask for: it abandons a tool call whose
-response has not begun after 60 seconds, or after that `timeout` when it is larger, and every
-response here is sent in one piece once the tool finishes. In a
-[`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) environment that timeout is set
-for you, well above the hour.
+you intend to ask for. That value is its hard limit on one tool call. It also lifts the watchdog
+that abandons a call with no response or progress for 5 minutes by default — and a keepalive
+comment is neither. In a [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin)
+environment that timeout is set for you, well above the hour.
 
 **Do not count on getting control back while it waits.** Claude Code hands a session's own
 still-running tool call back after two minutes and delivers the result later as a notification — but

@@ -125,14 +125,16 @@ plus a `setup` block with `setupRunning` false, since `status` reads `running` u
 going and `setupRunning` reads false before the environment has reported any.
 `get_session_response`'s turn long-poll shares that same budget.
 
-None of it reaches a caller by itself. Claude Code aborts a tool call's POST after
-`max(per-server timeout, 60s)` when no response *headers* have arrived, and the adapter answers in
-`json_response` mode, which holds the headers until the tool returns — so without a registration
-timeout every fleet call waiting past roughly a minute dies client-side. The registration carries
-one: `fleetmcp.CallTimeoutMs`, **65 minutes**, a rung above the adapter's 60-minute clamp, so what
-a caller meets is the clamp's predicate-unmet answer rather than that abort (verified on Claude
-Code 2.1.261). It also floors out the client's separate 5-minute idle timer. Every hop between the
-adapter and the controller is looser again — the [ingress ladder](controller-ingress.md).
+None of it reaches a caller by itself. Claude Code's per-server `timeout` sets two timers on a tool
+call: the hard per-call timer is the value itself, and the idle watchdog, 300 s by default for an
+http server, is lifted to it. The watchdog counts only responses and progress notifications, and
+the adapter's keepalive pings are SSE comments, which are neither
+([transport.md](../../mcp-server/docs/transport.md#a-held-call-never-goes-silent-on-the-wire-d267),
+D267). So without a registration timeout every fleet call waiting past five minutes dies
+client-side. The registration carries one: `fleetmcp.CallTimeoutMs`, **65 minutes**, a rung above
+the adapter's 60-minute clamp, so what a caller meets is the clamp's predicate-unmet answer rather
+than either timer (verified on Claude Code 2.1.261). Every hop between the adapter and the
+controller is looser again — the [ingress ladder](controller-ingress.md).
 
 ### Whether a long call hands control back
 

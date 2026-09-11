@@ -42,9 +42,10 @@ KubeCoder's north adapter in front of this pod's Claude, under the server key `k
 endpoint comes from the pod variable the controller projects and its bearer stays a `${VAR}`
 reference the file never resolves, so the token is never written to disk. Its remaining key is a
 per-server call `timeout` (`fleetmcp.CallTimeoutMs`, 65 minutes expressed in milliseconds), which is
-what makes a fleet tool's own wait usable at all: without it Claude Code's streamable-HTTP client
-aborts a tool call whose response headers have not arrived within a minute, and the north adapter
-holds those headers until the tool returns. `internal/fleetmcp` owns the path, the two variable
+what makes a fleet tool's own wait usable at all: it is Claude Code's hard per-call timer, and it
+lifts the idle watchdog (300 s by default for an http server), which counts only responses and
+progress notifications — never the north adapter's keepalive pings — so without it a wait past five
+minutes dies client-side. `internal/fleetmcp` owns the path, the two variable
 names, the timeout and the content; nothing else in the worker spells them
 ([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)).
 
