@@ -173,8 +173,9 @@ Code and product conventions:
 - [operations/ci-gates.md](operations/ci-gates.md) — the six gates `Build-Main` runs before it builds
   any image, plus the two that ride inside the image builds.
 - [operations/deploy-hazards.md](operations/deploy-hazards.md) — the six recurring deploy failure
-  modes and the one silent no-op, all following from two structural facts: the strict config-key
-  coupling in both directions, and the rollout skew window between independently-rolling Deployments.
+  modes and the one silent no-op: the strict config-key coupling in both directions, the half-deploy
+  of any chart edit that needs newer image content (a probe path, a flag) and its prd order, and the
+  rollout skew window between independently-rolling Deployments.
 - [operations/config-key-rollout.md](operations/config-key-rollout.md) — sequencing a coupled
   `controllerConfig` key change across the two repos and the two stages: the add and remove orderings
   a defaulting key allows (D191), what they close and what they leave to the value's own

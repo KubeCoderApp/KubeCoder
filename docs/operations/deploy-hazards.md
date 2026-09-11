@@ -91,6 +91,12 @@ App code lives in `/work/KubeCoder`, the chart in `/work/HelmCharts`, and they h
 triggers. When a change spans both, whichever lands first carries only one half of a coupled pair
 and the new controller pod crashloops until the second half arrives.
 
+The pair is not only a config key and its field: **any chart edit that references something only a
+newer image provides** is one — a probe path the image starts serving, a flag or environment variable
+it starts reading. Its failure is that edit's own: an `httpGet` probe aimed at a path the running
+image 404s drops the pod out of its Service on readiness and restarts it into `CrashLoopBackOff` on
+liveness.
+
 **That is an outage, and CI still reports success.** The controller runs `replicas: 1` under
 `Recreate` ([deploy-operations.md](deploy-operations.md)), so the old pod is gone before the
 replacement is tried — a crashlooping new pod leaves the stage with no controller at all, and the
@@ -100,7 +106,8 @@ bot and the adapter with nothing to call. The pipeline does not notice: its `dep
 without `--wait`. **A half-deploy leaves a green Jenkins build over a crashlooping ReplicaSet and
 nothing serving.**
 
-**Playbook, and it is direction-dependent.** *Adding* a key: push **KubeCoder first** — it builds the
+**Playbook, and it is direction-dependent.** *Adding* a key, or a chart edit that needs new image
+content: push **KubeCoder first** — it builds the
 new image and moves `dev-latest` — then push **HelmCharts**, whose deploy resolves the *new* digest
 against the *new* chart value and heals atomically. *Removing* a key that **defaults** inverts that:
 the chart push goes first, because the intermediate state that boots is the one where the key is
@@ -114,8 +121,12 @@ healing deploy may sit for minutes; that is queueing, not a hang.
 changes what an env **pod** carries — a mount, a port, an `env.json` field — a healthy controller is
 only half of it: the running env pods keep the shape they were composed with until each is next
 recreated. On prd the two
-halves move through two separately-triggered pipelines and cannot land in one action at all — which
-is the whole subject of [config-key-rollout.md](config-key-rollout.md).
+halves move through two separately-triggered pipelines and cannot land in one action at all: prd's
+image moves only through `Deploy-PRD`, and a chart push reconciles prd whichever stage it was aimed
+at ([deploy-operations.md](deploy-operations.md)). For image content that settles the order —
+**`Deploy-PRD` first, the chart push last**, because the push that flips dev flips prd with it. For
+a config key the order turns on whether the key defaults, which is the whole subject of
+[config-key-rollout.md](config-key-rollout.md).
 
 ## A defaulting key can still refuse startup, when a guard pairs it with something outside the file
 

@@ -44,7 +44,11 @@ plugin's `run-loop.md`). What a chart or image change costs once it *is* deploye
 - **Ordering buys reviewability, not live consistency.** Nothing in a sibling repo takes effect
   until a push and a deploy, so the intermediate states between phases never run anywhere. Where
   two halves must reach the cluster in one deploy, say so in the plan's requirements rather than
-  encoding it in phase order.
+  encoding it in phase order. On prd they cannot: its image moves only through `Deploy-PRD` and its
+  chart through any chart push ([deploy-hazards.md](../operations/deploy-hazards.md)). A chart edit
+  that references new image content — a probe path, a flag the image starts reading — therefore
+  holds the chart repo under `plan.md`'s `## Push holds` until `Deploy-PRD` has run; a config key
+  follows [config-key-rollout.md](../operations/config-key-rollout.md).
 - Commits in a sibling repo go **straight to its `main`** on merge, **staged by name** — the
   sibling repos are working trees shared with parallel sessions.
 - **A plaintext credential never enters a sibling repo.** What a phase may commit there is material
