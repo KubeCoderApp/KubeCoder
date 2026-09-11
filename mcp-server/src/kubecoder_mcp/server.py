@@ -34,12 +34,15 @@ Transport shape (deliberate, documented in ``docs/transport.md``):
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from enum import StrEnum
+from typing import Any
 
 from mcp.server.auth.provider import TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ContentBlock
 from starlette.applications import Starlette
 
 from .auth import BearerAuthMiddleware
@@ -47,6 +50,7 @@ from .branding import PUBLIC_PATHS, SERVER_ICON, register_public_routes
 from .config import OidcSettings, Settings
 from .context import AdapterContext
 from .health import HEALTH_PATHS, register_health_routes
+from .in_flight import InFlightCalls
 from .token_verifier import InboundTokenVerifier, build_jwks_http_client
 from .tools.environment import register_env_tools
 from .tools.project import register_project_tools
@@ -81,6 +85,19 @@ def select_north_gate(settings: Settings) -> NorthGate:
     return NorthGate.NONE
 
 
+class _AdapterMCP(FastMCP):
+    """FastMCP whose every tool call runs under the process's :class:`InFlightCalls`."""
+
+    def __init__(self, in_flight: InFlightCalls, **settings: Any) -> None:
+        self._in_flight = in_flight
+        super().__init__(**settings)
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        return await self._in_flight.run(super().call_tool(name, arguments))
+
+
 def build_server(
     context: AdapterContext,
     *,
@@ -92,8 +109,9 @@ def build_server(
     ``auth`` and ``token_verifier`` are passed together or not at all — the SDK refuses either
     alone.
     """
-    mcp = FastMCP(
-        SERVER_NAME,
+    mcp = _AdapterMCP(
+        context.in_flight,
+        name=SERVER_NAME,
         instructions=SERVER_INSTRUCTIONS,
         icons=[SERVER_ICON],
         token_verifier=token_verifier,

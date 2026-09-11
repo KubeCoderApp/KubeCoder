@@ -32,6 +32,7 @@ from .controller_client import (
     RESPONSE_STREAM_TIMEOUT,
     ControllerClient,
 )
+from .in_flight import InFlightCalls
 
 
 @dataclass
@@ -44,6 +45,8 @@ class AdapterContext:
     # dedicated long-read client — an env call carrying `wait=ready|settled`, held for the wait
     env_wait_controller: ControllerClient
     http_clients: list[httpx.AsyncClient] = field(default_factory=list)
+    # the tool calls running now — the server's shutdown cuts those still held (main.py)
+    in_flight: InFlightCalls = field(default_factory=InFlightCalls)
 
     async def aclose(self) -> None:
         for client in self.http_clients:
