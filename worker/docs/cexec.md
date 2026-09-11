@@ -84,6 +84,17 @@ usage error rather than as an opaque transport failure. A socket that resolves b
 is an environment fault one step later and says so, as a transport failure (125) rather than a setup
 error ([cli-exit-codes.md](cli-exit-codes.md)).
 
+That verdict waits out a sidecar still coming up. A tool sidecar is a native sidecar with no startup
+probe, so a command run at pod start — a walked checkout's setup statement — can reach its socket
+before the daemon has bound it, or while the previous container's socket file is still there and
+refusing ([exec-socket.md](exec-socket.md#filesystem-reachability-is-the-whole-boundary)). Every dial
+`cexec` makes, the preflight probe's and the command's own, therefore retries a missing or refusing
+socket every 100 ms for up to 3 s (`dialExecSocket`, `seams.go`), then returns the last dial error;
+any other dial error returns at once. The window is shorter than the
+[preflight's](cexec-tool-activation.md#the-on-connect-preflight) bound, so a socket that binds inside
+it leaves the probe time to run. A sidecar that never serves costs about 6 s before the 125 — the
+probe's window, which warns, then the command's own. The `kaniko` client dials once.
+
 `cexec` reads no `.kubecoder/config.yaml`, makes no controller call and no Kubernetes call, so every
 one of these is decided from the activation map and this env's own config alone. A **service**
 sidecar has no entry in that map, so its name lands in the not-available case like any other name

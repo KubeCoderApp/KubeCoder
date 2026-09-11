@@ -43,7 +43,7 @@ the root [`docs/`](../../docs/index.md).
 - [cexec.md](cexec.md) — run a command in a sibling container: the two-phase grammar and the shell a
   bare invocation opens, the argv-exact remote command (D214), how the activation channel's socket
   path decides which containers are reachable at all and how its three failures are told apart, the
-  cwd mirror, terminal/signal handling (D079), and its equivalence when run from inside a sidecar.
+  bounded dial retry that rides out a sidecar not yet serving, the cwd mirror, terminal/signal handling (D079), and its equivalence when run from inside a sidecar.
 - [exec-socket.md](exec-socket.md) — the transport under it (D192): the `cexecd` daemon as the tool
   container's command and `kanikod` as its second mode, one-connection-one-command, stdio as passed
   descriptors (`SCM_RIGHTS`) with the pty master coming back, the bounded wait for `started`, the
@@ -108,10 +108,12 @@ the root [`docs/`](../../docs/index.md).
 ## Setup (`setup/`)
 
 - [setup/state-machine.md](setup/state-machine.md) — the ordered gating steps driving `/readyz`, the
-  first-failure-stops rule, and what sits deliberately outside the machine.
+  first-failure-stops rule, the per-step settled signal, and what sits deliberately outside the
+  machine.
 - [setup/advisory.md](setup/advisory.md) — the apt + project-setup + `setup:` phase that returns no
   error and so cannot gate readiness, its walk over every configured checkout carrying a manifest
-  (D263), its 4 KiB tails, the framed pod-log relay (D108), and the terminal publish that marks the
+  (D263) — after the git credential, each checkout's setup one environment at a time (D266) — its
+  4 KiB tails, the framed pod-log relay (D108), and the terminal publish that marks the
   sequence over.
 - [setup/github-auth.md](setup/github-auth.md) — git identity, the token-gated credential store, and
   the read-before-write rule that keeps steady state lock-free (D109).

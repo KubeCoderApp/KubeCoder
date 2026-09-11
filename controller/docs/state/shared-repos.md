@@ -109,7 +109,9 @@ denial on the reflog. There is no controller-side substitute for the same reason
 
 Several env pods of one project can hold the same clone open at once, and that needs nothing designed
 against it: git takes `$GIT_DIR/gc.pid` for the duration of a collection, so a concurrent auto-gc on
-the same clone declines rather than racing.
+the same clone declines rather than racing. Their pod-start setup is the concurrent run that is
+designed against: the worker runs a checkout's setup statements under a lock in its `.git`, one env
+at a time ([advisory.md](../../../worker/docs/setup/advisory.md), D266).
 
 So the only controller-side **git** write into a shared clone is the initial clone itself, immediately
 followed by the recursive chown above: a present clone is never pulled, fetched or reset (D045), and

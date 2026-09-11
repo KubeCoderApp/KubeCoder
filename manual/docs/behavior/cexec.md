@@ -72,8 +72,10 @@ cexec: this environment cannot report which tools it has, so "esp-idf" cannot be
 Restart it from outside instead — **Restart** on the environment's Telegram card, or any other
 [route that rebuilds the pod](restart.md).
 
-A name that resolves to a container that will not answer fails one step further on instead: exit
-**125**, with a line naming the tool and saying the environment is at fault — a restart again. Two
+A tool container that is still starting — a new pod's first moments — gets a few seconds to start
+answering, so a command sent then waits for it rather than failing. A name that resolves to a
+container that still will not answer fails one step further on instead: after about six seconds,
+exit **125**, with a line naming the tool and saying the environment is at fault — a restart again. Two
 lines come out on that path, because [the check `kc cexec` makes first](#the-checks-it-makes-first)
 could not reach the container either; the second one is the failure.
 

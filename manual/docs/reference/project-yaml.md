@@ -259,4 +259,16 @@ and it needs no `kc project setup` line of its own.
 
 A failing project setup does not fail the environment: it comes up anyway, and the step is reported
 in the environment's setup status with a
-[warning](../behavior/lifecycle.md#errors-and-warnings) naming the command that failed.
+[warning](../behavior/lifecycle.md#errors-and-warnings) naming the command that failed — for a
+checkout's own setup, `cd /work/<checkout> && kc project setup`, so you can tell which checkout it
+was.
+
+Pod start runs each checkout's setup only once the environment's GitHub credential is in place, so a
+setup that fetches a private dependency over git can use it — when
+[`capabilities.github`](config-yaml.md#capabilitiesgithub) grants one.
+
+A [`shared: true`](config-yaml.md#repos) repository is one checkout that every environment of the
+project mounts, so environments starting at the same time take turns at its setup. Each one runs the
+whole setup in its turn; one that arrives while another is running it waits for that one to finish,
+and its step shows as running meanwhile. It waits up to 30 minutes — past that, its step fails with
+none of the setup run.

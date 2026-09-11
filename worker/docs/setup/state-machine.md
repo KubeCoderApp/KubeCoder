@@ -68,3 +68,10 @@ locked section, so a reader never sees a failed step under a `setting-up` phase.
 never observes a half-written step. `runtime.SetupReport()` is the single accessor, and it answers
 `{ready: false, phase: "setting-up"}` when the state has not been installed yet — a request landing
 before `BuildSteps` finishes gets a truthful not-ready answer rather than a nil dereference.
+
+`Settled(name)` is the one read that waits: a channel per step, closed once that step can no longer
+change — done, skipped or failed, or still pending when an earlier failure stopped the run, since the
+failure settles the failed step and every step not yet done or skipped. Only `RunSetup`'s transitions
+close it. The advisory sequence waits on `github-auth`'s before its walk
+([advisory.md](advisory.md#the-walk-waits-for-the-git-credential)); nothing here waits on the
+advisory sequence.
