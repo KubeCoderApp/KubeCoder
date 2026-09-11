@@ -1,22 +1,36 @@
 package claudeshim
 
-import "testing"
+import (
+	"math"
+	"strings"
+	"testing"
+)
 
-// Three captures record an ordering rather than a shape: which of a turn's `result` events the
-// background work's `task_notification` falls on either side of. A re-capture in which the model
-// answered inline, waited for the task when it was told not to, or dispatched fewer sub-agents than
-// it was asked for would land a golden that no longer shows what it was taken to show, and the tests
-// reading it would go quietly vacuous. goldens/capture.sh refuses such a run at capture time; this
-// holds the same of the committed bytes.
+// The turn-accounting captures record an ordering rather than a shape: where a turn's `result`
+// events fall against the background work's task bookkeeping, a wakeup's lifecycle and the answer to
+// a nudge. A re-capture in which the model answered inline, waited for the task when it was told not
+// to, dispatched fewer sub-agents than it was asked for or answered the nudge the other way would
+// land a golden that no longer shows what it was taken to show, and the tests reading it would go
+// quietly vacuous. goldens/capture.sh refuses such a run at capture time; this holds the same of the
+// committed bytes.
 
-// taskEvent is one task-bookkeeping event: where it falls in the stream, the task it names, and the
-// two flags that decide whose conversation the task's completion is delivered into.
+// taskEvent is one task-bookkeeping event: where it falls in the stream, the task it names, its
+// status, and the two flags that decide whose conversation the task's completion is delivered into.
 type taskEvent struct {
 	at            int
 	id            string
 	kind          string
+	status        string
 	backgrounded  bool
 	subagentOwned bool
+}
+
+// marker is one other event an ordering reads: a command_lifecycle by its state, or an assistant
+// tool call by its tool name and the task_id its input names.
+type marker struct {
+	at     int
+	label  string
+	taskID string
 }
 
 // recordBool reads a bool field off a decoded record, or false when it is absent or another type.
@@ -25,13 +39,19 @@ func recordBool(record map[string]any, key string) bool {
 	return value
 }
 
-// captureShape is a capture's task bookkeeping and the positions of its `result` and `init` events.
+// captureShape is a capture's task bookkeeping and the positions of its `result`, `init`,
+// `command_lifecycle` and tool-call events. moved holds the task_updated patches that move a task to
+// the background.
 type captureShape struct {
-	started  []taskEvent
-	notified []taskEvent
-	progress []taskEvent
-	inits    []taskEvent
-	results  []int
+	started    []taskEvent
+	notified   []taskEvent
+	progress   []taskEvent
+	moved      []taskEvent
+	inits      []taskEvent
+	results    []int
+	texts      map[int]string
+	lifecycles []marker
+	toolUses   []marker
 }
 
 func readCaptureShape(t *testing.T, name string) captureShape {
@@ -40,18 +60,31 @@ func readCaptureShape(t *testing.T, name string) captureShape {
 	if err != nil {
 		t.Fatalf("reading golden %s: %v", name, err)
 	}
-	var shape captureShape
+	shape := captureShape{texts: map[int]string{}}
 	for at, record := range records {
 		event := taskEvent{
 			at:            at,
 			id:            recordString(record, "task_id"),
 			kind:          recordString(record, "task_type"),
+			status:        recordString(record, "status"),
 			backgrounded:  recordBool(record, "is_backgrounded"),
 			subagentOwned: recordBool(record, "owned_by_subagent"),
 		}
 		switch recordString(record, "type") {
 		case "result":
 			shape.results = append(shape.results, at)
+			shape.texts[at] = recordString(record, "result")
+		case "command_lifecycle":
+			shape.lifecycles = append(shape.lifecycles, marker{at: at, label: recordString(record, "state")})
+		case "assistant":
+			for _, block := range messageBlocks(record) {
+				call, ok := block.(map[string]any)
+				if !ok || recordString(call, "type") != "tool_use" {
+					continue
+				}
+				input, _ := call["input"].(map[string]any)
+				shape.toolUses = append(shape.toolUses, marker{at: at, label: recordString(call, "name"), taskID: recordString(input, "task_id")})
+			}
 		case "system":
 			switch recordString(record, "subtype") {
 			case "task_started":
@@ -60,15 +93,27 @@ func readCaptureShape(t *testing.T, name string) captureShape {
 				shape.notified = append(shape.notified, event)
 			case "task_progress":
 				shape.progress = append(shape.progress, event)
+			case "task_updated":
+				if patch, _ := record["patch"].(map[string]any); recordBool(patch, "is_backgrounded") {
+					shape.moved = append(shape.moved, event)
+				}
 			case "init":
 				shape.inits = append(shape.inits, event)
 			}
 		}
 	}
-	if len(shape.results) < 2 {
-		t.Fatalf("%s carries %d result events: the CLI ran no delivery turn after the model's own", name, len(shape.results))
+	if len(shape.results) == 0 {
+		t.Fatalf("%s carries no result event", name)
 	}
 	return shape
+}
+
+// requireSecondTurn fails a capture in which the CLI ran no turn after the model's own result.
+func requireSecondTurn(t *testing.T, name string, shape captureShape) {
+	t.Helper()
+	if len(shape.results) < 2 {
+		t.Fatalf("%s carries %d result events: the CLI ran no turn after the model's own", name, len(shape.results))
+	}
 }
 
 // before and after split a capture's task events around one stream position.
@@ -92,11 +137,73 @@ func after(events []taskEvent, at int) []taskEvent {
 	return found
 }
 
-// TestCapturedTaskStreamsHoldTheirOrdering asserts each task capture still brackets its first
-// `result` the way the scenario that took it exists to record.
+// ofTask keeps the events naming one task, withStatus those carrying one status.
+func ofTask(events []taskEvent, id string) []taskEvent {
+	var found []taskEvent
+	for _, event := range events {
+		if event.id == id {
+			found = append(found, event)
+		}
+	}
+	return found
+}
+
+func withStatus(events []taskEvent, status string) []taskEvent {
+	var found []taskEvent
+	for _, event := range events {
+		if event.status == status {
+			found = append(found, event)
+		}
+	}
+	return found
+}
+
+// between keeps the markers of one label strictly between two stream positions.
+func between(markers []marker, label string, from, to int) []marker {
+	var found []marker
+	for _, m := range markers {
+		if m.label == label && m.at > from && m.at < to {
+			found = append(found, m)
+		}
+	}
+	return found
+}
+
+// resultsAfter lists the results past one stream position.
+func resultsAfter(shape captureShape, at int) []int {
+	var found []int
+	for _, result := range shape.results {
+		if result > at {
+			found = append(found, result)
+		}
+	}
+	return found
+}
+
+// movedTask returns the task a Bash call past its timeout became: started in the foreground, moved
+// to the background by task_updated, both inside the turn, and still running at the turn's result.
+func movedTask(t *testing.T, shape captureShape) string {
+	t.Helper()
+	first := shape.results[0]
+	for _, start := range before(shape.started, first) {
+		if start.backgrounded || len(ofTask(after(before(shape.moved, first), start.at), start.id)) == 0 {
+			continue
+		}
+		if len(ofTask(before(shape.notified, first), start.id)) != 0 {
+			t.Fatalf("moved task %s finished inside the turn: it did not outlive the turn", start.id)
+		}
+		return start.id
+	}
+	t.Fatal("no task started in the foreground and moved to the background inside the turn: no Bash call timed out")
+	return ""
+}
+
+// TestCapturedTaskStreamsHoldTheirOrdering asserts each turn-accounting capture still orders its
+// events the way the scenario that took it exists to record.
 func TestCapturedTaskStreamsHoldTheirOrdering(t *testing.T) {
 	t.Run("the completion outlives the turn", func(t *testing.T) {
 		shape := readCaptureShape(t, GoldenHeadlessTask)
+		requireSecondTurn(t, GoldenHeadlessTask, shape)
 		first := shape.results[0]
 		if len(before(shape.started, first)) == 0 {
 			t.Error("no task_started before the turn's first result: the model answered inline")
@@ -108,6 +215,7 @@ func TestCapturedTaskStreamsHoldTheirOrdering(t *testing.T) {
 
 	t.Run("the completion is delivered mid-turn", func(t *testing.T) {
 		shape := readCaptureShape(t, GoldenHeadlessTaskMidTurn)
+		requireSecondTurn(t, GoldenHeadlessTaskMidTurn, shape)
 		first := shape.results[0]
 		if len(before(shape.started, first)) == 0 {
 			t.Error("no task_started before the turn's first result: the model answered inline")
@@ -117,8 +225,110 @@ func TestCapturedTaskStreamsHoldTheirOrdering(t *testing.T) {
 		}
 	})
 
+	t.Run("the completion is absorbed by the running turn", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessTaskAbsorbed)
+		first := shape.results[0]
+		var background []taskEvent
+		for _, event := range before(shape.started, first) {
+			if event.backgrounded && !event.subagentOwned {
+				background = append(background, event)
+			}
+		}
+		if len(background) == 0 {
+			t.Fatal("no background task started inside the turn")
+		}
+		for _, task := range background {
+			if len(ofTask(before(shape.notified, first), task.id)) == 0 {
+				t.Errorf("background task %s not notified inside the turn", task.id)
+			}
+		}
+		// What sets it apart from the mid-turn capture, whose notification reads the same.
+		if len(shape.results) != 1 {
+			t.Errorf("%d results: the CLI ran a delivery turn, so the completion was not absorbed", len(shape.results))
+		}
+	})
+
+	t.Run("a timed-out Bash call moved to the background", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessTaskMoved)
+		requireSecondTurn(t, GoldenHeadlessTaskMoved, shape)
+		id := movedTask(t, shape)
+		done := withStatus(ofTask(after(shape.notified, shape.results[0]), id), "completed")
+		if len(done) == 0 {
+			t.Fatal("the moved task never completed after the turn's first result")
+		}
+		if len(resultsAfter(shape, done[0].at)) == 0 {
+			t.Error("no result after the moved task's notification: the CLI ran no delivery turn for it")
+		}
+	})
+
+	t.Run("a ScheduleWakeup fires a turn of its own", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessWakeup)
+		requireSecondTurn(t, GoldenHeadlessWakeup, shape)
+		first, last := shape.results[0], shape.results[len(shape.results)-1]
+		if len(between(shape.toolUses, "ScheduleWakeup", -1, first)) == 0 {
+			t.Error("no ScheduleWakeup call inside the turn")
+		}
+		if len(between(shape.lifecycles, "started", first, shape.results[1])) == 0 {
+			t.Error("no command_lifecycle started between the turn's result and the next: the next turn was no wakeup")
+		}
+		// The event that trails a result and once disarmed the quiet window.
+		if len(between(shape.lifecycles, "completed", last, math.MaxInt)) == 0 {
+			t.Error("no command_lifecycle completed after the wakeup turn's result")
+		}
+	})
+
+	t.Run("the nudge answered with TaskStop", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessNudgeTaskStop)
+		requireSecondTurn(t, GoldenHeadlessNudgeTaskStop, shape)
+		id := movedTask(t, shape)
+		stop := -1
+		for _, call := range between(shape.toolUses, "TaskStop", shape.results[0], math.MaxInt) {
+			if call.taskID == id {
+				stop = call.at
+				break
+			}
+		}
+		if stop < 0 {
+			t.Fatal("no TaskStop of the moved task after the turn's first result: the model kept it")
+		}
+		stopped := withStatus(ofTask(after(shape.notified, stop), id), "stopped")
+		if len(stopped) == 0 {
+			t.Fatal("the moved task was never notified stopped after the model's TaskStop")
+		}
+		if len(resultsAfter(shape, stopped[0].at)) == 0 {
+			t.Error("no result after the stopped notification: the nudge turn never ended")
+		}
+	})
+
+	t.Run("the nudge answered WAITING", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessNudgeWaiting)
+		requireSecondTurn(t, GoldenHeadlessNudgeWaiting, shape)
+		id := movedTask(t, shape)
+		if len(between(shape.toolUses, "TaskStop", -1, math.MaxInt)) != 0 {
+			t.Fatal("the model called TaskStop rather than keeping its task")
+		}
+		waiting := -1
+		for _, at := range shape.results[1:] {
+			if strings.TrimSpace(shape.texts[at]) == "WAITING" {
+				waiting = at
+				break
+			}
+		}
+		if waiting < 0 {
+			t.Fatal("no result after the turn's first reads WAITING")
+		}
+		done := withStatus(ofTask(after(shape.notified, waiting), id), "completed")
+		if len(done) == 0 {
+			t.Fatal("the kept task never completed after the WAITING reply")
+		}
+		if len(resultsAfter(shape, done[0].at)) == 0 {
+			t.Error("no result after the kept task's notification: the CLI ran no delivery turn for it")
+		}
+	})
+
 	t.Run("four sub-agents dispatched at once", func(t *testing.T) {
 		shape := readCaptureShape(t, GoldenHeadlessSubagents)
+		requireSecondTurn(t, GoldenHeadlessSubagents, shape)
 		first := shape.results[0]
 
 		dispatched := map[string]bool{}

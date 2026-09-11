@@ -12,13 +12,16 @@ import (
 // goldenFS holds the captures of the real binary, taken by goldens/capture.sh, which records the
 // binary each one came from in goldens/provenance.json — per capture, so the record says which
 // binary each golden answers for. The shim emits their bodies rather than authored ones, so the
-// worker's readers see the real binary's shapes. The two turn-accounting streams are the exception
-// the shim does not script: they are evidence about where a turn's terminal result falls, read
-// through Golden below.
+// worker's readers see the real binary's shapes. The turn-accounting streams are the exception the
+// shim does not script: they are evidence about where a turn's terminal result falls, read through
+// Golden below.
 // capture.sh and provenance.json are the record, not inputs, and are not embedded.
 //
 //go:embed goldens/headless_success.jsonl goldens/headless_error.jsonl goldens/headless_task.jsonl
 //go:embed goldens/headless_task_midturn.jsonl goldens/headless_subagents.jsonl
+//go:embed goldens/headless_task_moved.jsonl goldens/headless_task_absorbed.jsonl
+//go:embed goldens/headless_wakeup.jsonl
+//go:embed goldens/headless_nudge_taskstop.jsonl goldens/headless_nudge_waiting.jsonl
 //go:embed goldens/transcript_headless.jsonl goldens/transcript_interactive.jsonl
 //go:embed goldens/status_interactive.json
 //go:embed goldens/hook_session_start_startup.json goldens/hook_session_start_resume.json
@@ -34,6 +37,11 @@ const (
 	GoldenHeadlessTask            = "headless_task.jsonl"
 	GoldenHeadlessTaskMidTurn     = "headless_task_midturn.jsonl"
 	GoldenHeadlessSubagents       = "headless_subagents.jsonl"
+	GoldenHeadlessTaskMoved       = "headless_task_moved.jsonl"
+	GoldenHeadlessTaskAbsorbed    = "headless_task_absorbed.jsonl"
+	GoldenHeadlessWakeup          = "headless_wakeup.jsonl"
+	GoldenHeadlessNudgeTaskStop   = "headless_nudge_taskstop.jsonl"
+	GoldenHeadlessNudgeWaiting    = "headless_nudge_waiting.jsonl"
 	GoldenTranscriptHeadless      = "transcript_headless.jsonl"
 	GoldenTranscriptInteractive   = "transcript_interactive.jsonl"
 	GoldenStatusInteractive       = "status_interactive.json"

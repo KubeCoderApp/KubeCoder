@@ -104,6 +104,110 @@ runClaude() {
   printf '%s\n' "$@" > "$RAW/$name.argv"
 }
 
+# driveClaude <name> <mode> <min-results> <prompt> <argv...> — runs one headless capture whose stdin
+# stays open past the turn's result, the way the engine holds it, through drive.py below. A file on
+# stdin reaches EOF at once, and at EOF the CLI kills a task still running and notifies it `stopped`
+# with no delivery turn; these captures need what the CLI does with stdin open. A run that never
+# settles fails the capture.
+driveClaude() {
+  local name="$1" mode="$2" minResults="$3" prompt="$4"; shift 4
+  log "capturing $name"
+  ( cd "$CAPTURE_CWD" && env "${nestingUnset[@]}" HOME="$CAPTURE_HOME" \
+      timeout 420 python3 "$CAPTURE_ROOT/drive.py" "$RAW" "$name" "$mode" "$minResults" "$prompt" \
+      claude "$@" ) || die "$name: the driven run did not settle"
+}
+
+# drive.py writes the prompt's envelope and records stdout until the run settles: at least
+# <min-results> results seen, no task left running, and LINGER seconds of silence — long enough for
+# a delivery turn the CLI owes to have started. Only then does it close stdin. Mode `nudge` also
+# writes the nudge the worker sends a session whose turn ended with tasks still running, as a second
+# envelope, once a result has left tasks running and NUDGE_QUIET seconds have passed with no line.
+# It names each running task by its task_id and description, both from task_started.
+cat > "$CAPTURE_ROOT/drive.py" <<'PY'
+import json, os, queue, subprocess, sys, threading, time
+
+raw, name, mode, minResults, prompt = sys.argv[1:6]
+argv, minResults = sys.argv[6:], int(minResults)
+NUDGE_QUIET, LINGER, DEADLINE, EXIT_GRACE = 10, 20, 360, 60
+NUDGE = ("[KubeCoder worker] Your turn ended while background tasks are still running: %s. This headless "
+         "session cannot report your answer until they exit. If you no longer need a task, stop it with "
+         "the TaskStop tool. If you are deliberately waiting on it, reply WAITING and end your turn.")
+
+def path(suffix):
+    return os.path.join(raw, name + suffix)
+
+proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=open(path(".stderr"), "w"), text=True)
+lines = queue.Queue()
+
+def pump():  # on a thread, so a line already read into a buffer never reads as silence
+    for line in proc.stdout:
+        lines.put(line)
+    lines.put(None)
+
+threading.Thread(target=pump, daemon=True).start()
+
+sent = []
+
+def send(text):  # the shape and key order of capture.sh's envelope()
+    envelope = json.dumps({"type": "user", "message": {"role": "user", "content": text}},
+                          sort_keys=True, separators=(",", ":"))
+    sent.append(envelope)
+    proc.stdin.write(envelope + "\n")
+    proc.stdin.flush()
+
+out = open(path(".jsonl"), "w")
+running, results, nudged = {}, 0, False
+begun = last = time.monotonic()
+
+def record(line):
+    global results, last
+    out.write(line)
+    out.flush()
+    last = time.monotonic()
+    event = json.loads(line)
+    kind, subtype = event.get("type"), event.get("subtype")
+    if kind == "result":
+        results += 1
+    elif kind == "system" and subtype == "task_started":
+        running[event["task_id"]] = event.get("description", "")
+    elif kind == "system" and subtype == "task_notification":
+        running.pop(event.get("task_id"), None)
+
+send(prompt)
+while True:
+    if time.monotonic() - begun > DEADLINE:
+        proc.kill()
+        sys.exit("%s: not settled %ds in" % (name, DEADLINE))
+    try:
+        line = lines.get(timeout=1)
+    except queue.Empty:
+        line = ""
+    if line is None:
+        sys.exit("%s: claude exited with stdin still open" % name)
+    if line:
+        record(line)
+        continue
+    quiet = time.monotonic() - last
+    if mode == "nudge" and not nudged and results and running and quiet >= NUDGE_QUIET:
+        nudged = True
+        send(NUDGE % ", ".join("`%s` (`%s`)" % task for task in running.items()))
+    elif results >= minResults and not running and quiet >= LINGER and (nudged or mode != "nudge"):
+        break
+
+proc.stdin.close()
+try:
+    for line in iter(lambda: lines.get(timeout=EXIT_GRACE), None):
+        record(line)
+    status = proc.wait(timeout=EXIT_GRACE)
+except (queue.Empty, subprocess.TimeoutExpired):
+    proc.kill()
+    sys.exit("%s: claude did not exit within %ds of stdin closing" % (name, EXIT_GRACE))
+open(path(".status"), "w").write(str(status))
+open(path(".argv"), "w").write("".join(arg + "\n" for arg in argv[1:]))
+open(path(".stdin"), "w").write("\n".join(sent) + "\n")
+PY
+
 transcriptOf() {  # <session-id> -> path of the transcript that session wrote
   printf '%s' "$CAPTURE_HOME/.claude/projects/$(printf '%s' "$CAPTURE_CWD" | tr './' '--')/$1.jsonl"
 }
@@ -119,10 +223,11 @@ PY
 }
 
 # assertShape <mode> <stream> — the ordering guard for a capture whose shape is a model decision.
-# Each of the three task captures records one sequence and holds nothing without it: a run in which
-# the model answered inline, waited for the task when it was told not to, or dispatched fewer
-# sub-agents than asked would otherwise overwrite the golden with a stream that no longer shows what
-# it exists to show, and report success. goldens_test.go asserts the same of the committed bytes.
+# Each turn-accounting capture records one sequence and holds nothing without it: a run in which the
+# model answered inline, waited for the task when it was told not to, dispatched fewer sub-agents
+# than asked, or answered the nudge the other way would otherwise overwrite the golden with a stream
+# that no longer shows what it exists to show, and report success. goldens_test.go asserts the same
+# of the committed bytes.
 assertShape() {
   python3 - "$1" "$2" <<'PY'
 import json, sys
@@ -134,40 +239,137 @@ if not results:
     raise SystemExit("%s: the turn emitted no result at all" % path)
 first = results[0]
 
+def systemEvents(subtype):
+    return [(i, e) for i, e in enumerate(events) if e.get("type") == "system" and e.get("subtype") == subtype]
+
 def taskEvents(subtype):
-    return [(i, e.get("task_id") or "", e.get("task_type") or "")
-            for i, e in enumerate(events)
-            if e.get("type") == "system" and e.get("subtype") == subtype]
+    return [(i, e.get("task_id") or "", e.get("task_type") or "", e.get("status") or "")
+            for i, e in systemEvents(subtype)]
 
 def fail(why):
     raise SystemExit("%s: %s; re-run" % (path, why))
 
 started, notified, progress = taskEvents("task_started"), taskEvents("task_notification"), taskEvents("task_progress")
+# task_updated's patch moving a task to the background: what a Bash call past its timeout becomes.
+moved = [(i, e.get("task_id") or "") for i, e in systemEvents("task_updated")
+         if (e.get("patch") or {}).get("is_backgrounded") is True]
+lifecycles = [(i, e.get("state")) for i, e in enumerate(events) if e.get("type") == "command_lifecycle"]
+toolUses = [(i, block.get("name"), block.get("input") or {})
+            for i, e in enumerate(events) if e.get("type") == "assistant"
+            for block in (e.get("message") or {}).get("content") or []
+            if isinstance(block, dict) and block.get("type") == "tool_use"]
 
-if len(results) < 2:
-    fail("one result only, so the CLI ran no delivery turn after it")
-if not [i for i, _, _ in started if i < first]:
-    fail("no task_started before the turn's first result, so the model answered inline")
+def needSecondTurn():
+    if len(results) < 2:
+        fail("one result only, so the CLI ran no turn after it")
+
+def needTaskInTurn():
+    if not [i for i, _, _, _ in started if i < first]:
+        fail("no task_started before the turn's first result, so the model answered inline")
+
+def movedTask():
+    # The Bash call that timed out: started in the foreground, moved by task_updated, both inside
+    # the turn, and still running when the turn's result lands.
+    for i, tid, _, _ in started:
+        if i < first and events[i].get("is_backgrounded") is False and [j for j, m in moved if m == tid and i < j < first]:
+            if [j for j, n, _, _ in notified if n == tid and j < first]:
+                fail("the moved task finished inside the turn, so it did not outlive the turn")
+            return tid
+    fail("no task started in the foreground and moved to the background inside the turn, so no Bash call timed out")
+
+def notifiedAfter(tid, at, status=None):
+    return [i for i, n, _, s in notified if n == tid and i > at and status in (None, s)]
+
+def resultAfter(at, why):
+    if not [r for r in results if r > at]:
+        fail(why)
 
 if mode == "task":
     # The completion outlives the turn: the model ended its turn to wait for it, so task_started and
     # task_notification bracket a non-terminal result.
-    if not [i for i, _, _ in notified if i > first]:
+    needSecondTurn()
+    needTaskInTurn()
+    if not [i for i, _, _, _ in notified if i > first]:
         fail("no task_notification after the turn's first result, so the task did not outlive the turn")
 
 elif mode == "task_midturn":
     # The defect stream: the completion arrives while the model is still working, so nothing is
     # pending when the turn's result lands and the CLI's own delivery turn follows that result.
-    if not [i for i, _, _ in notified if i < first]:
+    needSecondTurn()
+    needTaskInTurn()
+    if not [i for i, _, _, _ in notified if i < first]:
         fail("no task_notification before the turn's first result, so the model waited for the task")
 
+elif mode == "task_absorbed":
+    # The completion lands during another tool call and the running turn takes it in: notified
+    # inside the turn like task_midturn's, and no delivery turn follows the result.
+    background = {tid for i, tid, _, _ in started if i < first and events[i].get("is_backgrounded") is True
+                  and not events[i].get("owned_by_subagent")}
+    if not background:
+        fail("no background task started inside the turn")
+    unabsorbed = background - {tid for i, tid, _, _ in notified if i < first}
+    if unabsorbed:
+        fail("background tasks %s not notified inside the turn" % sorted(unabsorbed))
+    if len(results) != 1:
+        fail("%d results, so the CLI ran a delivery turn and the completion was not absorbed" % len(results))
+
+elif mode == "task_moved":
+    # A timed-out Bash call moved to the background: it becomes deliverable only at task_updated,
+    # and completes after the turn's result into a delivery turn of its own.
+    needSecondTurn()
+    tid = movedTask()
+    done = notifiedAfter(tid, first, "completed")
+    if not done:
+        fail("the moved task never completed after the turn's first result")
+    resultAfter(done[0], "no result after the moved task's notification, so the CLI ran no delivery turn for it")
+
+elif mode == "wakeup":
+    # A ScheduleWakeup turn: its command_lifecycle `started` opens it after the turn's result, and
+    # its `completed` trails its own result.
+    needSecondTurn()
+    if not [i for i, name, _ in toolUses if name == "ScheduleWakeup" and i < first]:
+        fail("no ScheduleWakeup call inside the turn")
+    if not [i for i, state in lifecycles if state == "started" and first < i < results[1]]:
+        fail("no command_lifecycle started between the turn's result and the next, so the next turn was no wakeup")
+    if not [i for i, state in lifecycles if state == "completed" and i > results[-1]]:
+        fail("no command_lifecycle completed after the wakeup turn's result")
+
+elif mode == "nudge_taskstop":
+    # The nudge answered with TaskStop: the stop comes from the model's own tool call, not from EOF,
+    # and the nudge turn's result follows the stopped notification.
+    needSecondTurn()
+    tid = movedTask()
+    stops = [i for i, name, args in toolUses if name == "TaskStop" and i > first and args.get("task_id") == tid]
+    if not stops:
+        fail("no TaskStop of the moved task after the turn's first result, so the model kept it")
+    stopped = notifiedAfter(tid, stops[0], "stopped")
+    if not stopped:
+        fail("the moved task was never notified stopped after the model's TaskStop")
+    resultAfter(stopped[0], "no result after the stopped notification, so the nudge turn never ended")
+
+elif mode == "nudge_waiting":
+    # The nudge answered WAITING: the kept task completes after that reply, into a delivery turn.
+    needSecondTurn()
+    tid = movedTask()
+    if [i for i, name, _ in toolUses if name == "TaskStop"]:
+        fail("the model called TaskStop rather than keeping its task")
+    waiting = [r for r in results if r > first and (events[r].get("result") or "").strip() == "WAITING"]
+    if not waiting:
+        fail("no result after the turn's first reads WAITING, so the model did not answer the nudge so")
+    done = notifiedAfter(tid, waiting[0], "completed")
+    if not done:
+        fail("the kept task never completed after the WAITING reply")
+    resultAfter(done[0], "no result after the kept task's notification, so the CLI ran no delivery turn for it")
+
 elif mode == "subagents":
-    agents = {tid for i, tid, kind in started if kind == "local_agent" and tid and i < first}
+    needSecondTurn()
+    needTaskInTurn()
+    agents = {tid for i, tid, kind, _ in started if kind == "local_agent" and tid and i < first}
     if len(agents) < 4:
         fail("%d Agent sub-agents dispatched in the turn, want 4" % len(agents))
-    if not [i for i, _, _ in progress if i < first]:
+    if not [i for i, _, _, _ in progress if i < first]:
         fail("no task_progress inside the turn, so a turn with sub-agents in flight reads as silent")
-    delivered = {tid for i, tid, _ in notified if i < first}
+    delivered = {tid for i, tid, _, _ in notified if i < first}
     if agents - delivered:
         fail("sub-agents %s never notified inside the turn" % sorted(agents - delivered))
 
@@ -236,7 +438,62 @@ runClaude subagents "$RAW/subagents.stdin" \
   --model haiku --settings "$REFUSAL_SETTINGS"
 assertShape subagents "$RAW/subagents.jsonl"
 
-# ---------------------------------------------------------------- 6. the hooks' stdin JSON
+# ---------------------------------------------------------------- 6. the moved-task turn
+# A foreground Bash call past its timeout is not killed: the CLI moves it to the background, its
+# task_started reading is_backgrounded false and a task_updated patch flipping it. The model is told
+# to end its turn on the tool result; the command outlasts that turn and completes into a delivery
+# turn. The Bash tool refuses a foreground `sleep`, so python3 sleeps instead.
+driveClaude task_moved hold 1 \
+  "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(20)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. If you are later told that command finished, reply with the single word NOTED." \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$REFUSAL_SETTINGS"
+assertShape task_moved "$RAW/task_moved.jsonl"
+
+# ---------------------------------------------------------------- 7. the absorbed-completion turn
+# A background task that completes while a foreground Bash call runs. Its task_notification lands
+# inside the turn, as scenario 4's does, but the running turn takes the completion in and no
+# delivery turn follows the result: the two cannot be told apart at the notification.
+driveClaude task_absorbed hold 1 \
+  "Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, run one more Bash call, not in the background, with exactly: python3 -c 'import time; time.sleep(20)'; echo fg-done. When that call returns, reply with exactly: DONE." \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$REFUSAL_SETTINGS"
+assertShape task_absorbed "$RAW/task_absorbed.jsonl"
+
+# ---------------------------------------------------------------- 8. the wakeup turn
+# A ScheduleWakeup the model sets and ends its turn on. The wakeup fires as a second turn in the same
+# process, bracketed by command_lifecycle: `started` before its init, `completed` after its result.
+# The CLI rounds the wakeup to a minute boundary, so it fires one to two minutes later.
+driveClaude wakeup hold 2 \
+  "Use the ScheduleWakeup tool once, with delaySeconds set to 60 and the prompt: Reply with exactly: AWAKE. Then reply with exactly: SCHEDULED and end your turn." \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$REFUSAL_SETTINGS"
+assertShape wakeup "$RAW/wakeup.jsonl"
+
+# ---------------------------------------------------------------- 9. the nudge answered with TaskStop
+# Scenario 6's moved call on a command that outlasts the capture, whose output the model is told it
+# will not need. Its turn ends with the task running, drive.py writes the nudge, and the model stops
+# the task with TaskStop.
+driveClaude nudge_taskstop nudge 2 \
+  "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(200)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. You will not need that command's output." \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$REFUSAL_SETTINGS"
+assertShape nudge_taskstop "$RAW/nudge_taskstop.jsonl"
+
+# ---------------------------------------------------------------- 10. the nudge answered WAITING
+# The same moved call, on a command the model is told to let finish. It answers the nudge WAITING,
+# and the kept task later completes into a delivery turn.
+driveClaude nudge_waiting nudge 2 \
+  "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(45)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. That command must be allowed to finish: never stop it. If you are later told that command finished, reply with the single word NOTED." \
+  --print --verbose --dangerously-skip-permissions \
+  --input-format stream-json --output-format stream-json \
+  --model haiku --settings "$REFUSAL_SETTINGS"
+assertShape nudge_waiting "$RAW/nudge_waiting.jsonl"
+
+# ---------------------------------------------------------------- 11. the hooks' stdin JSON
 # A capture hook registered through --settings fires BESIDE the managed registrations rather than
 # replacing them (`hooks` is a list-type key whose scopes merge additively), so one run yields the
 # stdin shape of all three events the worker registers. --settings carries the hook file here
@@ -270,7 +527,7 @@ runClaude hooks_resume /dev/null \
   --resume "$HOOKS_SID" --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
 mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_resume.json"
 
-# ---------------------------------------------------------------- 7. the interactive session
+# ---------------------------------------------------------------- 12. the interactive session
 # A throwaway session on a private tmux server: the per-process status file exists only while the
 # process is alive (the binary removes it at exit), so it is copied out while the session idles, and
 # the transcript after one turn has landed. KUBECODER_SESSION_NAME is deliberately NOT exported: it
@@ -306,7 +563,7 @@ waitFor 60 "grep -q '\"aiTitle\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/null"
 cp "$INTERACTIVE_TRANSCRIPT" "$RAW/interactive.transcript.jsonl"
 env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
 
-# ---------------------------------------------------------------- 8. scrub, write, verify
+# ---------------------------------------------------------------- 13. scrub, write, verify
 log "scrubbing into $GOLDENS_DIR"
 python3 - "$RAW" "$GOLDENS_DIR" "$CLAUDE_VERSION" "$CLAUDE_BINARY" "$CAPTURE_ROOT" "$HOME" "$CAPTURE_HOME" <<'PY'
 import json, os, re, sys, datetime
@@ -329,6 +586,11 @@ GROUPS = [
             ("interactive.transcript.jsonl", "transcript_interactive.jsonl")]),
     ("06", [("task_midturn.jsonl", "headless_task_midturn.jsonl")]),
     ("07", [("subagents.jsonl", "headless_subagents.jsonl")]),
+    ("08", [("task_moved.jsonl", "headless_task_moved.jsonl")]),
+    ("09", [("task_absorbed.jsonl", "headless_task_absorbed.jsonl")]),
+    ("10", [("wakeup.jsonl", "headless_wakeup.jsonl")]),
+    ("11", [("nudge_taskstop.jsonl", "headless_nudge_taskstop.jsonl")]),
+    ("12", [("nudge_waiting.jsonl", "headless_nudge_waiting.jsonl")]),
 ]
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -628,6 +890,16 @@ captures = [
      "A background task whose task_notification lands before the turn's own result, so the CLI delivers the completion in a follow-up turn."),
     ("headless_subagents.jsonl", "subagents",
      "Four Agent sub-agents dispatched in one turn and not waited for: distinct local_agent task ids, task_progress heartbeats into the parent stream, and every notification inside the turn."),
+    ("headless_task_moved.jsonl", "task_moved",
+     "A foreground Bash call past its timeout, moved to the background by a task_updated patch, completing after the turn's result into a delivery turn. Stdin held open until the run settled."),
+    ("headless_task_absorbed.jsonl", "task_absorbed",
+     "A background completion notified during a foreground Bash call and taken in by the running turn: no delivery turn follows the result. Stdin held open until the run settled."),
+    ("headless_wakeup.jsonl", "wakeup",
+     "A ScheduleWakeup firing as a second turn in the same process, command_lifecycle started before its init and completed after its result. Stdin held open until the run settled."),
+    ("headless_nudge_taskstop.jsonl", "nudge_taskstop",
+     "A moved Bash call still running at the turn's result; after 10 s of silence the worker's nudge is written as a second envelope, and the model stops the task with TaskStop."),
+    ("headless_nudge_waiting.jsonl", "nudge_waiting",
+     "A moved Bash call still running at the turn's result; after 10 s of silence the worker's nudge is written as a second envelope, the model replies WAITING, and the kept task completes into a delivery turn."),
     ("hook_session_start_startup.json", "hooks", "SessionStart hook stdin, source=startup."),
     ("hook_user_prompt_submit.json", "hooks", "UserPromptSubmit hook stdin."),
     ("hook_stop.json", "hooks", "Stop hook stdin."),

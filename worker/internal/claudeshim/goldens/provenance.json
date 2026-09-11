@@ -17,7 +17,7 @@
   },
   "captures": [
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "headless_success.jsonl",
@@ -41,7 +41,7 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hello from the capture\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "transcript_headless.jsonl",
@@ -65,7 +65,7 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hello from the capture\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "headless_error.jsonl",
@@ -89,7 +89,7 @@
       "stdin": "{\"message\":{\"content\":\"hello\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "headless_task.jsonl",
@@ -113,7 +113,7 @@
       "stdin": "{\"message\":{\"content\":\"Use the Bash tool with run_in_background set to true to run exactly: sleep 6. Then wait for it to finish and tell me it is done. Do not use any other tool.\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "headless_task_midturn.jsonl",
@@ -137,7 +137,7 @@
       "stdin": "{\"message\":{\"content\":\"Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, use the Bash tool four more times in sequence to run exactly: echo one, then echo two, then echo three, then echo four. Then reply with exactly: all five ran.\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "headless_subagents.jsonl",
@@ -161,7 +161,127 @@
       "stdin": "{\"message\":{\"content\":\"Use the Agent tool four times in a single message to dispatch four sub-agents at once. Give the four sub-agents exactly these prompts: \\\"Run the Bash command: sleep 6; echo alpha\\\", \\\"Run the Bash command: sleep 6; echo bravo\\\", \\\"Run the Bash command: sleep 6; echo charlie\\\", \\\"Run the Bash command: sleep 6; echo delta\\\". Do not wait for any of them to finish: end your turn immediately after dispatching all four, replying with exactly: four dispatched.\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
+      "golden": "headless_task_moved.jsonl",
+      "run": "task_moved",
+      "note": "A foreground Bash call past its timeout, moved to the background by a task_updated patch, completing after the turn's result into a delivery turn. Stdin held open until the run settled.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Run exactly one Bash tool call: command \\\"python3 -c 'import time; time.sleep(20)'\\\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. If you are later told that command finished, reply with the single word NOTED.\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "capturedAt": "2026-09-11T20:05:39Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
+      "golden": "headless_task_absorbed.jsonl",
+      "run": "task_absorbed",
+      "note": "A background completion notified during a foreground Bash call and taken in by the running turn: no delivery turn follows the result. Stdin held open until the run settled.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, run one more Bash call, not in the background, with exactly: python3 -c 'import time; time.sleep(20)'; echo fg-done. When that call returns, reply with exactly: DONE.\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "capturedAt": "2026-09-11T20:05:39Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
+      "golden": "headless_wakeup.jsonl",
+      "run": "wakeup",
+      "note": "A ScheduleWakeup firing as a second turn in the same process, command_lifecycle started before its init and completed after its result. Stdin held open until the run settled.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Use the ScheduleWakeup tool once, with delaySeconds set to 60 and the prompt: Reply with exactly: AWAKE. Then reply with exactly: SCHEDULED and end your turn.\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "capturedAt": "2026-09-11T20:05:39Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
+      "golden": "headless_nudge_taskstop.jsonl",
+      "run": "nudge_taskstop",
+      "note": "A moved Bash call still running at the turn's result; after 10 s of silence the worker's nudge is written as a second envelope, and the model stops the task with TaskStop.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Run exactly one Bash tool call: command \\\"python3 -c 'import time; time.sleep(200)'\\\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. You will not need that command's output.\",\"role\":\"user\"},\"type\":\"user\"}\n{\"message\":{\"content\":\"[KubeCoder worker] Your turn ended while background tasks are still running: `t00000001` (`python3 -c 'import time; time.sleep(200)'`). This headless session cannot report your answer until they exit. If you no longer need a task, stop it with the TaskStop tool. If you are deliberately waiting on it, reply WAITING and end your turn.\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "capturedAt": "2026-09-11T20:05:39Z",
+      "claudeVersion": "2.1.261 (Claude Code)",
+      "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
+      "golden": "headless_nudge_waiting.jsonl",
+      "run": "nudge_waiting",
+      "note": "A moved Bash call still running at the turn's result; after 10 s of silence the worker's nudge is written as a second envelope, the model replies WAITING, and the kept task completes into a delivery turn.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Run exactly one Bash tool call: command \\\"python3 -c 'import time; time.sleep(45)'\\\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. That command must be allowed to finish: never stop it. If you are later told that command finished, reply with the single word NOTED.\",\"role\":\"user\"},\"type\":\"user\"}\n{\"message\":{\"content\":\"[KubeCoder worker] Your turn ended while background tasks are still running: `t00000001` (`python3 -c 'import time; time.sleep(45)'`). This headless session cannot report your answer until they exit. If you no longer need a task, stop it with the TaskStop tool. If you are deliberately waiting on it, reply WAITING and end your turn.\",\"role\":\"user\"},\"type\":\"user\"}"
+    },
+    {
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "hook_session_start_startup.json",
@@ -185,7 +305,7 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hi\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "hook_user_prompt_submit.json",
@@ -209,7 +329,7 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hi\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "hook_stop.json",
@@ -233,7 +353,7 @@
       "stdin": "{\"message\":{\"content\":\"Reply with exactly: hi\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "hook_session_start_resume.json",
@@ -259,7 +379,7 @@
       "stdin": null
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "status_interactive.json",
@@ -285,7 +405,7 @@
       "stdin": null
     },
     {
-      "capturedAt": "2026-09-10T18:27:52Z",
+      "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",
       "golden": "transcript_interactive.jsonl",

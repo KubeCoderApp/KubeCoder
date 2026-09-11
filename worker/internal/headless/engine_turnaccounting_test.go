@@ -61,7 +61,7 @@ func TestTurnOutlivesAMidTurnCompletion(t *testing.T) {
 	if result.Result == nil {
 		t.Fatal("the turn resolved with no result text")
 	}
-	want := "all five ran\n\nThe background sleep task has completed. All five commands have run as requested."
+	want := "all five ran\n\nThe background `sleep 3` command has completed successfully."
 	if got := *result.Result; got != want {
 		t.Errorf("result = %q, want the model's own answer then the delivery turn's: %q", got, want)
 	}
@@ -86,10 +86,10 @@ func TestTurnOutlivesFourDispatchedSubagents(t *testing.T) {
 	}
 	want := strings.Join([]string{
 		"four dispatched",
-		`Agent "Execute sleep and echo alpha" completed — printed "alpha" after the 6-second delay.`,
-		`Agent "Execute sleep and echo bravo" completed — printed "bravo" after the 6-second delay.`,
-		`Agent "Execute sleep and echo charlie" completed — printed "charlie" after the 6-second delay.`,
-		"Agent \"Execute sleep and echo delta\" completed — printed \"delta\" after the 6-second delay.\n\nAll four agents have finished.",
+		`Agent "Run alpha command" completed: executed successfully with output "alpha".`,
+		`Agent "Run bravo command" completed: executed successfully with output "bravo".`,
+		`Agent "Run charlie command" completed: executed successfully with output "charlie".`,
+		"Agent \"Run delta command\" completed: executed successfully with output \"delta\".\n\nAll four sub-agents have now completed:\n- **alpha**: ✓ completed\n- **bravo**: ✓ completed\n- **charlie**: ✓ completed\n- **delta**: ✓ completed\n\nEach agent successfully slept for 6 seconds and printed its assigned word.",
 	}, "\n\n")
 	if got := *result.Result; got != want {
 		t.Errorf("result = %q, want every delivery in order, ending on the fourth sub-agent's", got)
