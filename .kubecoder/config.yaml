@@ -38,7 +38,7 @@ capabilities:
   # docs/operations/live-verification.md drives live checks against kubecoder-dev
   # and kubecoder-prd — recreating envs, cycling pods, reading logs and events.
   # Both namespaces are on the prd cluster, and a read-only kubeconfig cannot do
-  # any of it. kubeDevWrite stays absent on purpose: ~/.kube/config-dev addresses
+  # any of it. kubeDevWrite stays absent on purpose: ~/.kube/config-dev-write addresses
   # a different homelab cluster and is never the one KubeCoder-dev lives on.
   kubePrdWrite: true
   fleetAdmin: true

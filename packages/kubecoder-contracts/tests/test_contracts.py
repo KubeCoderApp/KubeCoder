@@ -1887,6 +1887,7 @@ def test_worker_env_config_rejects_unknown_key() -> None:
 def test_worker_env_config_kubeconfigs_round_trip() -> None:
     # CN-02/CN-03: the projected kubeconfig entries round-trip on the worker-input contract,
     # each carrying the file's name under ~/.kube and the deployment's description of it.
+    default_desc = "read-only on both clusters plus read-write in prd's development namespace"
     cfg = WorkerEnvConfig.model_validate(
         {
             "envId": "pvginkel-designassistant-a3efb1",
@@ -1895,7 +1896,10 @@ def test_worker_env_config_kubeconfigs_round_trip() -> None:
             "memoryLimit": "9Gi",
             "github": {"level": "rw"},
             "kubeconfigs": [
-                {"file": "config", "description": "read-only on both clusters"},
+                {
+                    "file": "config",
+                    "description": default_desc,
+                },
                 {"file": "config-prd-write", "description": "an elevated prd-write kubeconfig"},
             ],
         }
@@ -1903,7 +1907,10 @@ def test_worker_env_config_kubeconfigs_round_trip() -> None:
     assert [entry.file for entry in cfg.kubeconfigs] == ["config", "config-prd-write"]
     assert cfg.kubeconfigs[1].description == "an elevated prd-write kubeconfig"
     wire = cfg.model_dump(by_alias=True)
-    assert wire["kubeconfigs"][0] == {"file": "config", "description": "read-only on both clusters"}
+    assert wire["kubeconfigs"][0] == {
+        "file": "config",
+        "description": default_desc,
+    }
 
 
 def test_worker_env_config_kubeconfigs_default_empty() -> None:
