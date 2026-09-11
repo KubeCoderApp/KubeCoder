@@ -285,7 +285,7 @@ func TestLocalRoutesUnauthenticated(t *testing.T) {
 // handler answers 204 (no token).
 func TestLocalReportStartedDecodesAndForwards(t *testing.T) {
 	fake := &internaltest.FakeSessions{}
-	body := `{"name":"claude","sessionId":"sess-9","cwd":"/work/proj/sub","source":"resume","lastActivityAt":"2026-06-19T12:00:00Z"}`
+	body := `{"name":"claude","sessionId":"sess-9","cwd":"/work/proj/sub","lastActivityAt":"2026-06-19T12:00:00Z"}`
 	rec := doBody(t, localHandler(fake), "POST", "/local/sessions/started", body)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204", rec.Code)
@@ -295,7 +295,7 @@ func TestLocalReportStartedDecodesAndForwards(t *testing.T) {
 	}
 	got := fake.ReportStartedCalls[0]
 	if got.Name != "claude" || got.SessionId != "sess-9" || got.Cwd != "/work/proj/sub" ||
-		got.Source != "resume" || got.LastActivityAt != "2026-06-19T12:00:00Z" {
+		got.LastActivityAt != "2026-06-19T12:00:00Z" {
 		t.Errorf("ReportStarted got = %+v, want all fields decoded from the body", got)
 	}
 }

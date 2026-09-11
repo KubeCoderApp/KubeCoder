@@ -415,7 +415,6 @@ func (m *Manager) ReportStarted(report runtime.SessionReport) {
 	r := Report{
 		SessionId:      report.SessionId,
 		Cwd:            report.Cwd,
-		Source:         report.Source,
 		LastActivityAt: report.LastActivityAt,
 	}
 	m.holder.Put(report.Name, r)

@@ -143,7 +143,6 @@ type SessionReport struct {
 	Name           string
 	SessionId      string
 	Cwd            string
-	Source         string
 	LastActivityAt string
 }
 

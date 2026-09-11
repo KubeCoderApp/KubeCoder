@@ -16,14 +16,12 @@ const ReportRoutePath = "/local/sessions/started"
 const ReportURL = "http://127.0.0.1:44556" + ReportRoutePath
 
 // Report is the worker-internal started-session report the SessionStart hook POSTs (decoded
-// forgivingly) and the daemon folds into the registry. It mirrors the old on-disk marker's fields
-// minus the file encoding; it is a worker-owned, non-wire shape (the
+// forgivingly) and the daemon folds into the registry. It is a worker-owned, non-wire shape (the
 // localclient.StartRequest precedent, D082) — NOT a kubecoder-contracts type, so it adds no
-// contract/drift-gate change. Only sessionId + cwd + lastActivityAt fold into the registry.
+// contract/drift-gate change.
 type Report struct {
 	SessionId      string
 	Cwd            string
-	Source         string
 	LastActivityAt string
 }
 

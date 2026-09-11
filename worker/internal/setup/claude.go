@@ -44,7 +44,7 @@ func mergeMCPServer(data map[string]any) {
 
 // hookScript is the SessionStart hook: on every startup/resume it builds a started-session report
 // (its name from $KUBECODER_SESSION_NAME — the name the worker injects at launch — plus the
-// sessionId/cwd/source Claude assigns and a timestamp) and POSTs it over loopback HTTP to the
+// sessionId/cwd Claude assigns and a timestamp) and POSTs it over loopback HTTP to the
 // worker's localhost report endpoint (reportURL), so the daemon folds the authoritative id + cwd +
 // timestamp into the registry and --resumes it after a pod restart (D041). The POST is best-effort
 // with a bounded ~5s total retry (to absorb a not-yet-bound listener or a transient blip): on
@@ -66,7 +66,6 @@ report="$(printf '%%s' "$input" | jq -c --arg name "$KUBECODER_SESSION_NAME" --a
   name: $name,
   sessionId: .session_id,
   cwd: .cwd,
-  source: .source,
   lastActivityAt: $ts
 }')"
 i=0

@@ -217,7 +217,6 @@ func TestReportStartedRegistryWriteFailureLoggedOnce(t *testing.T) {
 		Name:           "claude",
 		SessionId:      "hook-id",
 		Cwd:            "/work/proj",
-		Source:         "startup",
 		LastActivityAt: "2026-06-19T13:30:00Z",
 	})
 

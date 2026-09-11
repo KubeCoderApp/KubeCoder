@@ -82,5 +82,5 @@ session name, the launch cwd, the HOME override, the argv and the session id —
 `claude` and the mode is `interactive`. The two that plant a hook also wait on a report: they install
 the worker's **own** SessionStart hook script, pointed at an `httptest.Server` and registered through
 the production `hookRegistration`, and assert what the shim really made that script POST — the fresh
-launch its name, session id, cwd, `source` `startup` and an RFC3339 `lastActivityAt`; the resume
-launch `source` `resume` and the session id the `--resume` argv named.
+launch its name, session id, cwd and an RFC3339 `lastActivityAt`; the resume launch the session id
+the `--resume` argv named.

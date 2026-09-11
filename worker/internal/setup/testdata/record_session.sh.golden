@@ -7,7 +7,6 @@ report="$(printf '%s' "$input" | jq -c --arg name "$KUBECODER_SESSION_NAME" --ar
   name: $name,
   sessionId: .session_id,
   cwd: .cwd,
-  source: .source,
   lastActivityAt: $ts
 }')"
 i=0

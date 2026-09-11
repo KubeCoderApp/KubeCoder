@@ -88,7 +88,6 @@ type startedSessionReport struct {
 	Name           string `json:"name"`
 	SessionId      string `json:"sessionId"`
 	Cwd            string `json:"cwd"`
-	Source         string `json:"source"`
 	LastActivityAt string `json:"lastActivityAt"`
 }
 
@@ -328,9 +327,6 @@ func TestSpawnSessionLaunchChainAgainstRealTmux(t *testing.T) {
 	if report.Cwd != cwd {
 		t.Errorf("reported cwd = %q, want the launch cwd %q", report.Cwd, cwd)
 	}
-	if report.Source != "startup" {
-		t.Errorf("reported source = %q, want startup (a fresh launch never resumes)", report.Source)
-	}
 	if _, err := time.Parse(time.RFC3339, report.LastActivityAt); err != nil {
 		t.Errorf("reported lastActivityAt = %q, want an RFC3339 stamp (%v)", report.LastActivityAt, err)
 	}
@@ -343,7 +339,7 @@ func TestSpawnSessionLaunchChainAgainstRealTmux(t *testing.T) {
 // a cd that would take two arguments and fail. launchTmux is the entry point because the resume
 // DECISION logic above it (survival poll, fresh fallback) keeps its own seams — what is under test
 // here is the argv and the env it is launched with. The report the session's SessionStart hook sends
-// is the resume shape: `source` `resume` and the id the argv named.
+// carries the id the argv named.
 func TestLaunchTmuxResumeArgvReachesTheRealClaude(t *testing.T) {
 	srv := tmuxtest.New(t)
 	home := t.TempDir()
@@ -380,9 +376,6 @@ func TestLaunchTmuxResumeArgvReachesTheRealClaude(t *testing.T) {
 	}
 
 	report := probe.awaitReport(t)
-	if report.Source != "resume" {
-		t.Errorf("reported source = %q, want resume", report.Source)
-	}
 	if report.SessionId != "8c1f-abc" {
 		t.Errorf("reported sessionId = %q, want the id --resume named", report.SessionId)
 	}
