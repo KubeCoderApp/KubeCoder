@@ -1,32 +1,36 @@
 """Environment MCP tools (CT-05) — "everything the Telegram bot includes".
 
 list / get / create / delete / stop / kill / start / reset / rename / restart / repos-cleanup,
-each an
-MCP tool over the **existing** surface-① environment endpoints (no new controller/worker surface).
-Every tool carries the explicit ``env`` identifier the ① route needs (CT-20 — there is no implicit
-"current env"); arg/return shapes reuse the ``kubecoder_contracts`` models verbatim (CT-21). Reach
-envs **only** via surface ① (CT-19) — the client never dials the worker.
+each an MCP tool over the surface-① environment endpoints. Every tool carries the explicit ``env``
+identifier the ① route needs (CT-20 — there is no implicit "current env"). Replies follow D265
+(``docs/tool-surface.md``): ``get_environment`` returns the contracts ``Environment``,
+``list_environments`` headline rows, and every operation its own result. Reach envs **only** via
+surface ① (CT-19) — the client never dials the worker.
 """
 
 from __future__ import annotations
 
-from typing import Annotated
+from enum import StrEnum
+from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import Field
+from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import BaseModel, Field
 
 from kubecoder_contracts import (
+    DeadWeightCopy,
     Environment,
-    EnvironmentListResponse,
     EnvStatus,
     EnvWait,
-    RepoCleanupResult,
+    EnvWaitOutcome,
+    IssueSeverity,
+    SetupStepStatus,
 )
 
 from ..context import AdapterContext
-from ..controller_client import ControllerClient
+from ..controller_client import ControllerClient, ControllerError, EnvOpReply
 from ..waits import WAIT_MS_DEFAULT, WAIT_MS_MAX, clamp_wait_ms
-from .errors import call_controller
+from .errors import call_controller, to_tool_error
 
 # Reusable arg annotation for the env identifier every tool binds to (CT-20).
 Env = Annotated[
@@ -52,6 +56,23 @@ Wait = Annotated[
         "unmet — call again, it is not a failure."
     ),
 ]
+OperationWait = Annotated[
+    EnvWait,
+    Field(
+        description="Hold the call until the environment is there, instead of answering the moment "
+        "the operation is recorded — so a driver waits here rather than watching the pod from "
+        "outside. `none` (the default) answers at once. `ready`: the environment is `running`, so "
+        "its worker-proxied surface is open and a session can start. `settled`: that plus the "
+        "environment has reported its setup sequence and the sequence has finished, whether it "
+        "succeeded or failed. A waiting call BLOCKS for up to the whole `wait_ms` budget. The "
+        "reply's `wait_ended` says how it ended: `reached-ready` / `reached-settled`; `failed` — "
+        "the environment reads `error`, `stopped` or `deleting`, which answers at once (`status` "
+        "says which); `expired` — the budget ran out and the bring-up is still going, which is not "
+        "a failure: call `get_environment` with a wait to keep waiting; `no-wait` when `wait` is "
+        "`none`. A failed setup step never makes it `failed` — setup is advisory, and the step "
+        "rides `failed_setup_steps`."
+    ),
+]
 WaitMs = Annotated[
     int,
     Field(
@@ -73,14 +94,161 @@ IncludeSetupOutput = Annotated[
 ]
 
 
+# --- reply shapes (D265) ------------------------------------------------------------------
+
+
+class SetupHeadline(BaseModel):
+    """A list row's setup: the overall state and the names of the steps that failed."""
+
+    overall: SetupStepStatus
+    failed_steps: list[str]
+
+
+class IssueHeadline(BaseModel):
+    severity: IssueSeverity
+    title: str
+
+
+class EnvironmentRow(BaseModel):
+    """One ``list_environments`` headline. ``setup`` is ``None`` until the env reports one."""
+
+    env_id: str
+    name: str | None
+    repo: str
+    status: EnvStatus
+    status_reason: str | None
+    setup: SetupHeadline | None
+    issues: list[IssueHeadline]
+
+
+class EnvironmentList(BaseModel):
+    """The fleet list: headline ``items`` beside ``unprojectable``, the ids whose record ① holds
+    but could not read on this call (D248)."""
+
+    items: list[EnvironmentRow]
+    unprojectable: list[str]
+
+
+class WaitEnded(StrEnum):
+    """How an operation's ``wait`` ended — ①'s ``KubeCoder-Wait`` answer, mapped."""
+
+    reached_ready = "reached-ready"
+    reached_settled = "reached-settled"
+    failed = "failed"
+    expired = "expired"
+    no_wait = "no-wait"
+
+
+class FailedSetupStep(BaseModel):
+    name: str
+    output: str
+
+
+class OperationResult(BaseModel):
+    """What a create / start / reset / restart did. The failure detail — ``failed_setup_steps`` and
+    the titles in ``error_issues`` — is filled whenever the environment carries a failure, whatever
+    ``wait_ended`` reads."""
+
+    env_id: str
+    name: str | None
+    wait_ended: WaitEnded
+    status: EnvStatus
+    status_reason: str | None
+    failed_setup_steps: list[FailedSetupStep]
+    error_issues: list[str]
+
+
+class RenameResult(BaseModel):
+    """The display name before and after; ``None`` is no name, which is what a clear leaves."""
+
+    old_name: str | None
+    new_name: str | None
+
+
+class CleanupResult(BaseModel):
+    removed_copies: list[DeadWeightCopy]
+
+
+# ① answers a held wait at once on an env in one of these; an answered wait in any other status
+# reached the level asked (EnvWaitOutcome).
+_WAIT_FAILED_STATUSES = frozenset({EnvStatus.error, EnvStatus.stopped, EnvStatus.deleting})
+_WAIT_REACHED = {EnvWait.ready: WaitEnded.reached_ready, EnvWait.settled: WaitEnded.reached_settled}
+
+
 def _without_setup_output(env: Environment) -> Environment:
     """``env`` with every setup step's ``output_tail`` blanked, names and statuses untouched — they
-    are the failed-step signal. Presentation only: a copy of the same contracts ``Environment``
-    (CT-21), so the declared reply shape is what ① answers."""
+    are the failed-step signal. A copy of the same contracts ``Environment``, so the declared reply
+    shape is what ① answers."""
     if env.setup is None:
         return env
     steps = [step.model_copy(update={"output_tail": ""}) for step in env.setup.steps]
     return env.model_copy(update={"setup": env.setup.model_copy(update={"steps": steps})})
+
+
+def _row(env: Environment) -> EnvironmentRow:
+    setup = (
+        None
+        if env.setup is None
+        else SetupHeadline(
+            overall=env.setup.overall,
+            failed_steps=[s.name for s in env.setup.steps if s.status is SetupStepStatus.failed],
+        )
+    )
+    return EnvironmentRow(
+        env_id=env.env_id,
+        name=env.name,
+        repo=env.repo,
+        status=env.status,
+        status_reason=env.status_reason,
+        setup=setup,
+        issues=[IssueHeadline(severity=i.severity, title=i.title) for i in env.issues],
+    )
+
+
+def _wait_ended(wait: EnvWait, reply: EnvOpReply) -> WaitEnded:
+    if reply.wait_outcome is None:
+        return WaitEnded.no_wait
+    if reply.wait_outcome is EnvWaitOutcome.not_answered:
+        return WaitEnded.expired
+    if reply.environment.status in _WAIT_FAILED_STATUSES:
+        return WaitEnded.failed
+    return _WAIT_REACHED[wait]
+
+
+def _operation_result(wait: EnvWait, reply: EnvOpReply) -> OperationResult:
+    env = reply.environment
+    steps = env.setup.steps if env.setup is not None else []
+    return OperationResult(
+        env_id=env.env_id,
+        name=env.name,
+        wait_ended=_wait_ended(wait, reply),
+        status=env.status,
+        status_reason=env.status_reason,
+        failed_setup_steps=[
+            FailedSetupStep(name=s.name, output=s.output_tail)
+            for s in steps
+            if s.status is SetupStepStatus.failed
+        ],
+        error_issues=[i.title for i in env.issues if i.severity is IssueSeverity.error],
+    )
+
+
+def _copies_prose(copies: list[Any]) -> str:
+    rendered = [DeadWeightCopy.model_validate(copy) for copy in copies]
+    return "; ".join(f"{c.location} ({c.kind.value} copy of {c.repo})" for c in rendered) or "none"
+
+
+def _cleanup_refusal(exc: ControllerError) -> ToolError:
+    """A refused cleanup's tool error. ①'s partial refusal (the ``409`` carrying the
+    ``removedCopies`` / ``leftInPlaceCopies`` extensions) does not roll back, so the message names
+    both sides; any other refusal renders as every tool's does."""
+    error = to_tool_error(exc)
+    extensions = exc.problem.model_extra or {}
+    if "leftInPlaceCopies" not in extensions:
+        return error
+    removed = _copies_prose(extensions["removedCopies"])
+    left = _copies_prose(extensions["leftInPlaceCopies"])
+    return ToolError(f"{error} Removed: {removed}. Left in place: {left}.")
 
 
 def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
@@ -98,17 +266,19 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
     async def list_environments(
         status: Annotated[EnvStatus | None, Field(description="Optional status filter.")] = None,
         repo: Annotated[str | None, Field(description="Optional `owner/name` repo filter.")] = None,
-    ) -> EnvironmentListResponse:
-        """List the dev environments, optionally filtered by status and/or repo. Returns the fleet
-        envelope: `items`, the environments that projected, beside `unprojectable`, the ids of
-        environments whose record is present but could not be read on this call — they are missing
-        from `items` and are not gone. The `status`/`repo` filters never narrow `unprojectable`.
-        Setup steps arrive with their names and statuses but an EMPTY output tail — this call never
-        carries setup output, whatever the steps printed; `get_environment` with
-        `include_setup_output` is where one environment's output comes from."""
+    ) -> EnvironmentList:
+        """List the dev environments, optionally filtered by status and/or repo — headlines only.
+        Returns `{items, unprojectable}`. Each item is
+        `{env_id, name, repo, status, status_reason, setup, issues}`: `setup` is
+        `{overall, failed_steps}` (the names of the steps that failed; null until the environment
+        reports a setup), and `issues` is each open issue's `{severity, title}`. Everything else —
+        pod, services, ports, endpoints, capabilities, setup steps and their output, issue detail,
+        the logs link — is `get_environment`'s. `unprojectable` holds the ids of environments whose
+        record is present but could not be read on this call — they are missing from `items` and
+        are not gone. The `status`/`repo` filters never narrow `unprojectable`."""
         response = await call_controller(controller.list_environments(status=status, repo=repo))
-        return response.model_copy(
-            update={"items": [_without_setup_output(env) for env in response.items]}
+        return EnvironmentList(
+            items=[_row(env) for env in response.items], unprojectable=response.unprojectable
         )
 
     @mcp.tool()
@@ -131,52 +301,73 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
     @mcp.tool()
     async def create_environment(
         repo: Annotated[str, Field(description="The `owner/name` repo to spin up an env for.")],
-        wait: Wait = EnvWait.none,
+        wait: OperationWait = EnvWait.none,
         wait_ms: WaitMs = WAIT_MS_DEFAULT,
-    ) -> Environment:
-        """Create a new dev environment for a repo. Provisioning is async — the returned env starts
-        in an early status and reaches `running` shortly after — so an unattended run passes a
-        `wait` and is answered when the environment is there."""
-        return await call_controller(
+    ) -> OperationResult:
+        """Create a new dev environment for a repo. Provisioning is async, so an unattended run
+        passes a `wait` and is answered when the environment is there. Returns this operation's
+        result, not the environment record:
+        `{env_id, name, wait_ended, status, status_reason, failed_setup_steps, error_issues}` —
+        `wait` explains `wait_ended`; `failed_setup_steps` (each `{name, output}`) and
+        `error_issues` (the error issues' titles) are filled whenever the environment carries a
+        failure. `get_environment` reads the rest."""
+        reply = await call_controller(
             client_for(wait).create_environment(repo, wait, clamp_wait_ms(wait_ms))
         )
+        return _operation_result(wait, reply)
 
     @mcp.tool()
-    async def delete_environment(env: Env) -> Environment | None:
-        """Delete an environment (tear down its pod + objects). An already-gone env is treated as
-        success and returns no environment."""
-        return await call_controller(controller.delete_environment(env))
+    async def delete_environment(env: Env) -> dict[str, str]:
+        """Delete an environment (tear down its pod + objects). Returns `{}`; an environment that is
+        already gone is the same success."""
+        await call_controller(controller.delete_environment(env))
+        return {}
 
     @mcp.tool()
-    async def stop_environment(env: Env) -> Environment:
-        """Stop a running environment gracefully (the pod is scaled down; storage is kept)."""
-        return await call_controller(controller.stop_environment(env))
+    async def stop_environment(env: Env) -> dict[str, str]:
+        """Stop a running environment gracefully (the pod is scaled down; storage is kept). Returns
+        `{}`."""
+        await call_controller(controller.stop_environment(env))
+        return {}
 
     @mcp.tool()
-    async def kill_environment(env: Env) -> Environment:
-        """Force-stop an environment (force-delete the pod). Use when a graceful stop is stuck."""
-        return await call_controller(controller.kill_environment(env))
+    async def kill_environment(env: Env) -> dict[str, str]:
+        """Force-stop an environment (force-delete the pod). Use when a graceful stop is stuck.
+        Returns `{}`."""
+        await call_controller(controller.kill_environment(env))
+        return {}
 
     @mcp.tool()
     async def start_environment(
-        env: Env, wait: Wait = EnvWait.none, wait_ms: WaitMs = WAIT_MS_DEFAULT
-    ) -> Environment:
+        env: Env, wait: OperationWait = EnvWait.none, wait_ms: WaitMs = WAIT_MS_DEFAULT
+    ) -> OperationResult:
         """Start a stopped environment back up. With a `wait` the answer comes from the bring-up
-        this call scheduled, so an environment reported `ready`/`settled` is one whose new pod is
-        actually there."""
-        return await call_controller(
+        this call scheduled, so a reached `ready`/`settled` is one whose new pod is actually there.
+        Returns this operation's result, not the environment record:
+        `{env_id, name, wait_ended, status, status_reason, failed_setup_steps, error_issues}` —
+        `wait` explains `wait_ended`; `failed_setup_steps` (each `{name, output}`) and
+        `error_issues` (the error issues' titles) are filled whenever the environment carries a
+        failure. `get_environment` reads the rest."""
+        reply = await call_controller(
             client_for(wait).start_environment(env, wait, clamp_wait_ms(wait_ms))
         )
+        return _operation_result(wait, reply)
 
     @mcp.tool()
     async def reset_environment(
-        env: Env, wait: Wait = EnvWait.none, wait_ms: WaitMs = WAIT_MS_DEFAULT
-    ) -> Environment:
+        env: Env, wait: OperationWait = EnvWait.none, wait_ms: WaitMs = WAIT_MS_DEFAULT
+    ) -> OperationResult:
         """Reset an environment — recompose from its manifest and restart it fresh. With a `wait`
-        the answer comes from the bring-up this call scheduled, never the pod it replaces."""
-        return await call_controller(
+        the answer comes from the bring-up this call scheduled, never the pod it replaces. Returns
+        this operation's result, not the environment record:
+        `{env_id, name, wait_ended, status, status_reason, failed_setup_steps, error_issues}` —
+        `wait` explains `wait_ended`; `failed_setup_steps` (each `{name, output}`) and
+        `error_issues` (the error issues' titles) are filled whenever the environment carries a
+        failure. `get_environment` reads the rest."""
+        reply = await call_controller(
             client_for(wait).reset_environment(env, wait, clamp_wait_ms(wait_ms))
         )
+        return _operation_result(wait, reply)
 
     @mcp.tool()
     async def rename_environment(
@@ -185,31 +376,44 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
             str,
             Field(description="The new display name; the empty string clears it back to the id."),
         ],
-    ) -> Environment:
+    ) -> RenameResult:
         """Set, change, or clear an environment's display name. A name already used by another env
-        is rejected (a `name-conflict` tool error)."""
-        return await call_controller(controller.rename_environment(env, name))
+        is rejected (a `name-conflict` tool error). Returns `{old_name, new_name}` — null for no
+        name, which is what a clear leaves."""
+        before = await call_controller(controller.get_environment(env))
+        after = await call_controller(controller.rename_environment(env, name))
+        return RenameResult(old_name=before.name, new_name=after.name)
 
     @mcp.tool()
     async def restart_environment(
-        env: Env, wait: Wait = EnvWait.none, wait_ms: WaitMs = WAIT_MS_DEFAULT
-    ) -> Environment:
+        env: Env, wait: OperationWait = EnvWait.none, wait_ms: WaitMs = WAIT_MS_DEFAULT
+    ) -> OperationResult:
         """Apply a running environment's current on-disk `.kubecoder/config.yaml` by recreating its
         pod. The controller validates the config first, so a faulty one is refused — with the full
         composition error — while the old pod keeps running. Refused on an environment that is not
-        running. Without a `wait` the answer is the pre-restart snapshot, which still reads
+        running. Without a `wait` the reported `status` is the pre-restart one, which still reads
         `running` because the old pod is only being deleted; with one, it is the pod this restart
-        brought up."""
-        return await call_controller(
+        brought up. Returns this operation's result, not the environment record:
+        `{env_id, name, wait_ended, status, status_reason, failed_setup_steps, error_issues}` —
+        `wait` explains `wait_ended`; `failed_setup_steps` (each `{name, output}`) and
+        `error_issues` (the error issues' titles) are filled whenever the environment carries a
+        failure. `get_environment` reads the rest."""
+        reply = await call_controller(
             client_for(wait).restart_environment(env, wait, clamp_wait_ms(wait_ms))
         )
+        return _operation_result(wait, reply)
 
     @mcp.tool()
-    async def cleanup_repo(env: Env) -> RepoCleanupResult:
+    async def cleanup_repo(env: Env) -> CleanupResult:
         """Delete ALL leftover repository copies an environment currently reports — there is no
         per-copy selector, so one call removes every one of them. The controller re-detects
         immediately before removing, so the call can only reach copies it still reports as leftover
-        and never a live working tree. Calling it on an environment with nothing to remove succeeds
-        and changes nothing. Returns the updated environment, with `cleanupPending` false once the
-        copies are gone, and `removedCopies` naming each copy removed."""
-        return await call_controller(controller.cleanup_repo(env))
+        and never a live working tree. Returns `{removed_copies}`, each `{kind, repo, location}` —
+        `[]` when there was nothing to remove, which is a success that changes nothing. A copy whose
+        location the controller will not delete is left in place and fails the call; the others are
+        removed regardless, and the error names both the copies removed and those left in place."""
+        try:
+            result = await controller.cleanup_repo(env)
+        except ControllerError as exc:
+            raise _cleanup_refusal(exc) from exc
+        return CleanupResult(removed_copies=result.removed_copies)

@@ -290,7 +290,8 @@ def test_start_headless_returns_name_not_empty_session_id() -> None:
     result = call_tool(context, "start_headless_session", {"env": ENV})
 
     assert result.isError is False
-    assert result.structuredContent == {"session_id": "claude-3"}  # not the empty ① session_id
+    # not the empty ① session_id
+    assert result.structuredContent == {"session_id": "claude-3", "agent": None, "model": None}
 
 
 def test_start_headless_returns_name_not_the_resumed_conversation_id() -> None:
@@ -309,8 +310,54 @@ def test_start_headless_returns_name_not_the_resumed_conversation_id() -> None:
     result = call_tool(context, "start_headless_session", {"env": ENV, "resume": "conv-42"})
 
     assert result.isError is False
-    assert result.structuredContent == {"session_id": "claude-3"}
+    assert result.structuredContent == {"session_id": "claude-3", "agent": None, "model": None}
     assert "conv-42" not in json.dumps(result.structuredContent)
+
+
+def test_start_headless_reports_the_agent_and_model_it_launched_with() -> None:
+    # The launch values the create snapshot carries — what the caller passed, not a resolved one.
+    handler = _route(
+        [],
+        {
+            ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                200, json=snapshot_json(name="claude-3", agent="reviewer", model="claude-opus-5")
+            )
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context,
+        "start_headless_session",
+        {"env": ENV, "agent": "reviewer", "model": "claude-opus-5"},
+    )
+
+    assert result.structuredContent == {
+        "session_id": "claude-3",
+        "agent": "reviewer",
+        "model": "claude-opus-5",
+    }
+
+
+def test_start_headless_says_claude_decides_an_absent_launch_knob() -> None:
+    # Nothing in KubeCoder resolves an omitted agent/model/effort — the worker passes no flag — so
+    # no description may call it an environment default.
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+    properties = _tool_input_schema(context, "start_headless_session")["properties"]
+
+    async def _description() -> str:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            return next(t.description for t in tools.tools if t.name == "start_headless_session")
+
+    description = asyncio.run(_description())
+
+    for knob in ("agent", "model", "reasoning_effort"):
+        assert "Claude's own configuration" in properties[knob]["description"], knob
+        assert "configured default" not in properties[knob]["description"], knob
+    assert "Claude's own default" in description
+    assert "{session_id, agent, model}" in description
+    assert "configured default" not in description
 
 
 def test_incoming_session_id_hits_the_name_path() -> None:  # session_id → ① {name} path param
@@ -372,6 +419,11 @@ def test_get_session_headless_surfaces_fine_status() -> None:
         "cwd": "/work/App",
         "status": "busy",  # the fine HeadlessStatus, surfaced directly
         "mode": "headless",
+        "last_activity_at": "2026-06-16T18:40:11Z",
+        "attached": None,
+        "turn": None,
+        "agent": None,
+        "model": None,
     }
 
 
@@ -424,11 +476,39 @@ def test_get_session_carries_the_snapshot_title() -> None:
     assert result.structuredContent["title"] == "Reviewing the deploy chart"
 
 
-def test_both_session_readers_emit_the_same_shape() -> None:  # one model, not two shapes
+def test_get_session_widens_the_list_row_to_the_whole_snapshot() -> None:  # D265: gets carry all
     context = make_context(lambda request: httpx.Response(200, json=env_json()))
-    expected = ["session_id", "conversation_id", "title", "cwd", "status", "mode"]
-    assert _session_info_fields(context, "list_sessions") == expected
-    assert _session_info_fields(context, "get_session") == expected
+    row = ["session_id", "conversation_id", "title", "cwd", "status", "mode"]
+    assert _session_info_fields(context, "list_sessions") == row
+    assert _session_info_fields(context, "get_session") == [
+        *row,
+        "last_activity_at",
+        "attached",
+        "turn",
+        "agent",
+        "model",
+    ]
+
+
+def test_get_session_carries_the_rest_of_the_snapshot() -> None:
+    headless = snapshot_json(status="busy", turn=3, agent="reviewer", model="claude-opus-5")
+    context = make_context(lambda request: httpx.Response(200, json=headless))
+
+    result = call_tool(context, "get_session", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent["turn"] == 3
+    assert result.structuredContent["agent"] == "reviewer"
+    assert result.structuredContent["model"] == "claude-opus-5"
+    assert result.structuredContent["attached"] is None
+
+    interactive = snapshot_json(name="claude", mode="interactive", status=None, attached=True)
+    context = make_context(lambda request: httpx.Response(200, json=interactive))
+
+    result = call_tool(context, "get_session", {"env": ENV, "session_id": "claude"})
+
+    assert result.structuredContent["attached"] is True
+    assert result.structuredContent["turn"] is None
+    assert result.structuredContent["agent"] is None
 
 
 # --- start-cwd resolution (M2) ---------------------------------------------------------

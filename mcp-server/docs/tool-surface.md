@@ -18,7 +18,9 @@ the suite until the expectation moves with it.
 
 A tool is an `async def` decorated with `@mcp.tool()`. Its **signature** becomes the input schema and
 its **return annotation** becomes the output schema, both derived by FastMCP from the pydantic types
-— which are the `kubecoder_contracts` wire models. There is no second copy of a name, an argument
+— the `kubecoder_contracts` wire models, or the adapter's own reply models where
+[D265](#replies-gets-carry-everything-lists-carry-headlines-operations-report-their-own-result-d265)
+shapes the reply. There is no second copy of a name, an argument
 list or a schema anywhere in the adapter, and none in the client either: the client reads them off
 the live `tools/list`.
 
@@ -36,7 +38,7 @@ Two things carry the human-readable half:
 - **`Annotated[T, Field(description=...)]` describes an argument.** Descriptions shared across tools
   are module-level aliases rather than repeated literals: `Env`, `Project`, and the session family's
   `SessionId` / `ExpectConversationId` / the `Start*` launch arguments, and the env family's
-  `Wait` / `WaitMs` / `IncludeSetupOutput`. `tools/project.py` and `tools/session.py` import `Env`
+  `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput`. `tools/project.py` and `tools/session.py` import `Env`
   from `tools/environment.py`, so the env identifier is described once for all 24 tools that take
   it.
 
@@ -54,32 +56,62 @@ over one stateless connection — with an implicit current env, two interleaved 
 it, and a stateless transport could not hold it anyway. Explicit `env` also makes every tool call
 self-contained in the transcript, so a call can be read, retried or replayed on its own.
 
-## Where output is shaped, and where it is not
+## Replies: gets carry everything, lists carry headlines, operations report their own result (D265)
 
-Return the contracts model whenever it fits, and return it whole: the env tools return
-`Environment`, `list_environments` the `EnvironmentListResponse` envelope — `items` beside
-`unprojectable`, the ids whose record the controller holds but could not read on that call (D248) — and the
-project verbs return `ProjectCommandResult`, unshaped. A model annotation is also what makes the
-structured result an object of its own: FastMCP wraps a bare `list` return under a `result` key, so
-unwrapping an envelope to its items would cost the caller the field names *and* the second class.
-Three places deviate, all **presentation** — none of them re-declares a wire model:
+The rule, in the operator's words:
 
-- **`list_projects`** returns `{project, description, cwd}` rows and drops `ProjectView.repo`, which
-  is noise in the common case. The `repo` key is added back **only** to rows whose `project` name
-  collides across the env's repos — a `root` per cloned repo, typically — so the disambiguator
-  appears exactly where it disambiguates (`tools/project.py`'s `_project_rows`).
-- **The session tools** return the adapter's own small models, because the handle and status they
-  present are bridged rather than passed through ([session tools](session-tools.md)).
-- **`list_environments` and `get_environment`** return the same `Environment` with every setup
-  step's `outputTail` **blanked** — a `model_copy`, so the declared reply shape is still exactly
-  ①'s. Step names and statuses are untouched, since they are the failed-step signal; only the
-  captured output goes, because a many-step env carries up to 4 KB per step and a long fleet pass
-  paid for all of it on every call. `list_environments` never carries a tail at all;
-  `get_environment` carries one only under `include_setup_output`. **The other nine env tools do not
-  deviate** — a lifecycle verb returns ①'s `Environment` unshaped, tails included, because the
-  reader is where the cost repeats. Blanking rather than dropping is forced by the field being a
-  non-optional `str` — which is why both docstrings say a blank tail means *suppressed*, not a step
-  that printed nothing (`tools/environment.py`).
+> - get's get everything (optionally some extended content behind flags).
+> - list's get the headlines. name, status, and maybe a few more items that are high value. Enough
+>   not to get too many 1+N scenarios.
+> - the rest get terse responses, unless the tool obviously wants to return more data (read file,
+>   bash tool call, etc).
+>
+> Rationale: the model knows it can call a get for state, so a terse ok/failed reply is usually the
+> better one.
 
-Tools whose ① call returns no content return `{}` rather than null, so the client always gets an
-object.
+An operation with nothing to report answers a plain OK. One that produced a result reports *that
+result*, never the get or the list row: returning the `get` result is "a lazy escape hatch" — the
+caller asked for an operation and wants to know how it went. Every tool's description states its
+reply shape, because the description is all a caller reads before it calls.
+
+- **Gets.** `get_environment` returns ①'s `Environment` whole, with one extension behind a flag:
+  every setup step's `outputTail` comes back **blanked** unless `include_setup_output` is set. The
+  blanking is a `model_copy`, so the declared shape is still exactly ①'s. Step names and statuses
+  stay, since they are the failed-step signal; only the captured output goes, at up to 4 KB per
+  step. Blanking rather than dropping is forced by the field being a non-optional `str`, which is
+  why the description says a blank tail means *suppressed*. `get_session` returns the whole status
+  snapshot, bridged ([session tools](session-tools.md)).
+- **Lists.** `list_environments` returns `{items, unprojectable}`. An item is a headline: env id,
+  name, repo, status, status reason, setup's overall state with the names of the steps that failed,
+  and each open issue's severity and title. Everything else is `get_environment`'s.
+  `unprojectable` stays beside the items: the ids whose record the controller holds but could not
+  read on that call (D248). `list_sessions` returns the session row. `list_projects` returns
+  `{project, description, cwd}` rows and adds `ProjectView.repo` back **only** to rows whose
+  `project` name collides across the env's repos — a `root` per cloned repo, typically — so the
+  disambiguator appears exactly where it disambiguates (`tools/project.py`'s `_project_rows`).
+- **Operations.**
+  - `create`, `start`, `reset` and `restart_environment` report
+    `{env_id, name, wait_ended, status, status_reason, failed_setup_steps, error_issues}`.
+    `wait_ended` is ①'s `KubeCoder-Wait` answer mapped, never the adapter's own judgement: no wait
+    asked is `no-wait`, `not-answered` is `expired`, `answered` on an env reading `error`, `stopped`
+    or `deleting` is `failed`, and any other `answered` is `reached-ready` or `reached-settled` —
+    the level the call asked for, which ① does not echo. The failure detail — each failed setup
+    step's name and output, the error issues' titles — rides whenever the env carries one, not only
+    on `failed`: setup is advisory, so a failed step arrives on a `reached-settled` result.
+  - `delete`, `stop` and `kill_environment` return `{}`, a delete of an env already gone included.
+  - `rename_environment` returns `{old_name, new_name}`. The old name is read before the rename,
+    as the session tools read before they act.
+  - `cleanup_repo` returns `{removed_copies}`. A partial refusal is a tool error, as every ①
+    refusal is, and its message names the copies removed and those left in place (the `409`'s
+    extensions).
+  - `start_headless_session` returns the handle with the agent and model the session launched
+    with; `start_session` the handle alone.
+  - The project verbs return `ProjectCommandResult` unshaped — a command's output is what the
+    caller asked for.
+  - A tool whose operation has nothing to report returns `{}` rather than null, so the client
+    always gets an object.
+
+A reply is the adapter's own small model unless a contracts model *is* the shape. A model
+annotation is also what makes the structured result an object of its own: FastMCP wraps a bare
+`list` return under a `result` key, so an envelope such as `{items, unprojectable}` keeps its field
+names *and* its second class.

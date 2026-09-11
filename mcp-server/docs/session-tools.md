@@ -88,9 +88,10 @@ session rather than seeding a turn — `resume` picks a conversation up
 
 Beside `resume`, `start_headless_session` carries four launch knobs onto the ① create body:
 `agent`, `model`, `reasoning_effort` (camelCased to `reasoningEffort` on the wire) and `env_vars`.
-Each is optional and each absent one falls back to the environment's configured default — a create
-that asks for none of the six knobs sends **no body at all**, which is the same call the tool made
-before they existed.
+Each is optional. An absent `agent`, `model` or `reasoning_effort` is not sent at all, so nothing in
+KubeCoder picks one: Claude's own configuration in the environment decides. A create that asks for
+none of the six knobs sends **no body at all**, which is the same call the tool made before they
+existed.
 
 The pass-through list is `env_vars` and not `env`, because `env` is the environment id on every tool
 (D153). It is an ordered list of `NAME=VALUE` strings merged onto the spawned `claude` process

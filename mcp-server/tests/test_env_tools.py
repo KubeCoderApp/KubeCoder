@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from kubecoder_contracts import EnvWait
+from kubecoder_contracts import ENV_WAIT_OUTCOME_HEADER, EnvWait
 from kubecoder_mcp.context import build_context
 from kubecoder_mcp.waits import WAIT_MS_DEFAULT, WAIT_MS_MAX
 
@@ -82,6 +82,20 @@ def _recorder(response: httpx.Response, seen: dict) -> object:
         return response
 
     return handler
+
+
+def _held(outcome: str, body: dict | None = None) -> httpx.Response:
+    """①'s answer to a call that held a wait: the body plus the `KubeCoder-Wait` header."""
+    return httpx.Response(200, json=body or env_json(), headers={ENV_WAIT_OUTCOME_HEADER: outcome})
+
+
+def _tool_descriptions(context: Any) -> dict[str, str]:
+    async def _run() -> dict[str, str]:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            return {t.name: t.description for t in tools.tools}
+
+    return asyncio.run(_run())
 
 
 def test_registers_the_env_tools() -> None:  # CT-05 — the env family is registered
@@ -159,6 +173,16 @@ def test_create_environment_sends_repo() -> None:
     assert seen["method"] == "POST"
     assert seen["path"] == "/environments"
     assert json.loads(seen["body"]) == {"repo": "pvginkel/DesignAssistant"}
+    # The operation's own result and nothing else — never the environment record (D265).
+    assert result.structuredContent == {
+        "env_id": "e-1",
+        "name": None,
+        "wait_ended": "no-wait",
+        "status": "running",
+        "status_reason": None,
+        "failed_setup_steps": [],
+        "error_issues": [],
+    }
 
 
 def test_list_environments_returns_the_whole_envelope_and_passes_filter() -> None:
@@ -199,23 +223,73 @@ def test_lifecycle_tools_post_expected_paths() -> None:
         assert seen["path"] == path
 
 
-def test_rename_sends_name_body() -> None:
-    seen: dict = {}
-    context = make_context(
-        _recorder(httpx.Response(200, json=env_json("e-1", "running", name="My Env")), seen)
-    )
+def test_stop_kill_delete_reply_with_a_plain_ok() -> None:
+    # D265: an operation with nothing to report answers `{}` — whatever ① put in the body.
+    for tool, method in [
+        ("stop_environment", "POST"),
+        ("kill_environment", "POST"),
+        ("delete_environment", "DELETE"),
+    ]:
+        seen: dict = {}
+        context = make_context(
+            _recorder(httpx.Response(202, json=env_json(setup=SETUP_BLOB)), seen)
+        )
+        result = call_tool(context, tool, {"env": "e-1"})
+        assert result.isError is False, tool
+        assert seen["method"] == method, tool
+        assert result.structuredContent == {}, tool
+
+
+def _rename_handler(seen: list, before: dict, after: dict, after_status: int = 200) -> object:
+    """The read-then-rename pair: the GET answers ``before``, the rename POST ``after``."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.content))
+        if request.method == "GET":
+            return httpx.Response(200, json=before)
+        return httpx.Response(after_status, json=after)
+
+    return handler
+
+
+def test_rename_reads_the_old_name_then_reports_both() -> None:
+    seen: list = []
+    context = make_context(_rename_handler(seen, env_json(name="Old Env"), env_json(name="My Env")))
 
     result = call_tool(context, "rename_environment", {"env": "e-1", "name": "My Env"})
 
     assert result.isError is False
-    assert seen["path"] == "/environments/e-1/rename"
-    assert json.loads(seen["body"]) == {"name": "My Env"}
-    assert result.structuredContent["name"] == "My Env"
+    assert [(method, path) for method, path, _ in seen] == [
+        ("GET", "/environments/e-1"),
+        ("POST", "/environments/e-1/rename"),
+    ]
+    assert json.loads(seen[1][2]) == {"name": "My Env"}
+    assert result.structuredContent == {"old_name": "Old Env", "new_name": "My Env"}
 
 
-def test_restart_is_a_bodyless_tool_returning_the_environment() -> None:
-    # Slice 152: there is no mode left to choose, and the tool posts the bodyless route, returning
-    # the Environment like every other lifecycle tool. Its only other arguments are the wait pair
+def test_rename_reports_no_name_as_null_on_either_side() -> None:
+    # A first naming has no old name and a clear leaves no new one; both read as absent.
+    for before, after, name, expected in [
+        (env_json(), env_json(name="Fresh"), "Fresh", {"old_name": None, "new_name": "Fresh"}),
+        (env_json(name="Old Env"), env_json(), "", {"old_name": "Old Env", "new_name": None}),
+    ]:
+        context = make_context(_rename_handler([], before, after))
+        result = call_tool(context, "rename_environment", {"env": "e-1", "name": name})
+        assert result.structuredContent == expected, name
+
+
+def test_rename_conflict_is_a_tool_error() -> None:
+    conflict = {"type": "name-conflict", "title": "Name already in use", "status": 409}
+    context = make_context(_rename_handler([], env_json(name="Old Env"), conflict, 409))
+
+    result = call_tool(context, "rename_environment", {"env": "e-1", "name": "Taken"})
+
+    assert "name-conflict" in tool_error_text(result)
+
+
+def test_restart_is_a_bodyless_tool_reporting_its_result() -> None:
+    # Slice 152: there is no mode left to choose, and the tool posts the bodyless route, reporting
+    # its result like the other waited operations. Its only other arguments are the wait pair
     # (slice 216), which rides the query string.
     seen: dict = {}
     context = make_context(_recorder(httpx.Response(202, json=env_json("e-1", "running")), seen))
@@ -225,7 +299,7 @@ def test_restart_is_a_bodyless_tool_returning_the_environment() -> None:
     assert result.isError is False
     assert seen["path"] == "/environments/e-1/restart"
     assert not seen["body"]
-    assert result.structuredContent["envId"] == "e-1"
+    assert result.structuredContent["env_id"] == "e-1"
     assert set(_tool_input_schema(context, "restart_environment")["properties"]) == {
         "env",
         "wait",
@@ -238,13 +312,72 @@ def test_cleanup_repo_is_a_single_arg_bulk_tool() -> None:
     # agent cannot aim it at one copy, and one call removes every copy the env reports. Exercised
     # through the real MCP protocol, which is how this suite tests the tool surface.
     seen: dict = {}
-    context = make_context(_recorder(httpx.Response(200, json=env_json(removedCopies=[])), seen))
+    context = make_context(
+        _recorder(httpx.Response(200, json=env_json(removedCopies=REMOVED_COPIES)), seen)
+    )
 
     result = call_tool(context, "cleanup_repo", {"env": "e-1"})
 
     assert result.isError is False
     assert seen["path"] == "/environments/e-1/repos/cleanup"
     assert seen["body"] == b""  # bodyless: there is no per-copy selector to send
+    assert result.structuredContent == {"removed_copies": REMOVED_COPIES}
+
+
+def test_cleanup_repo_with_nothing_to_remove_reports_an_empty_list() -> None:
+    context = make_context(lambda request: httpx.Response(200, json=env_json(removedCopies=[])))
+
+    result = call_tool(context, "cleanup_repo", {"env": "e-1"})
+
+    assert result.structuredContent == {"removed_copies": []}
+
+
+def _cleanup_conflict(removed: list, left: list) -> httpx.Response:
+    return httpx.Response(
+        409,
+        json={
+            "type": "conflict",
+            "title": "some leftover repository copies could not be removed",
+            "status": 409,
+            "detail": f"{len(removed)} of {len(removed) + len(left)} leftover repository copies "
+            f"removed; {len(left)} left in place",
+            "removedCopies": removed,
+            "leftInPlaceCopies": left,
+        },
+        headers={"content-type": "application/problem+json"},
+    )
+
+
+def test_cleanup_repo_partial_refusal_names_both_sides() -> None:
+    # The refusal does not roll back, so the tool error has to say what is already gone as well as
+    # what stayed — ①'s two extension members, not only its count prose.
+    context = make_context(lambda request: _cleanup_conflict(REMOVED_COPIES, LEFT_COPIES))
+
+    text = tool_error_text(call_tool(context, "cleanup_repo", {"env": "e-1"}))
+
+    assert "conflict" in text
+    assert "1 of 2 leftover repository copies removed" in text
+    assert "Removed: netide-thing (orphaned copy of netide/Thing)." in text
+    assert "Left in place: App-escape (shadowed copy of pvginkel/App)." in text
+
+
+def test_cleanup_repo_refusal_that_removed_nothing_says_so() -> None:
+    context = make_context(lambda request: _cleanup_conflict([], LEFT_COPIES))
+
+    text = tool_error_text(call_tool(context, "cleanup_repo", {"env": "e-1"}))
+
+    assert "Removed: none." in text
+    assert "Left in place: App-escape (shadowed copy of pvginkel/App)." in text
+
+
+def test_cleanup_repo_other_refusals_map_like_every_tool() -> None:
+    gone = {"type": "not-found", "title": "environment 'e-1' not found", "status": 404}
+    context = make_context(lambda request: httpx.Response(404, json=gone))
+
+    text = tool_error_text(call_tool(context, "cleanup_repo", {"env": "e-1"}))
+
+    assert "not-found" in text
+    assert "Left in place" not in text
 
 
 def test_cleanup_repo_takes_no_selector_arguments() -> None:
@@ -256,14 +389,14 @@ def test_cleanup_repo_takes_no_selector_arguments() -> None:
     assert schema["required"] == ["env"]
 
 
-def test_delete_already_gone_is_success_with_no_env() -> None:
+def test_delete_already_gone_is_the_same_plain_ok() -> None:
     gone = {"type": "not-found", "title": "gone", "status": 404}
     context = make_context(lambda request: httpx.Response(404, json=gone))
 
     result = call_tool(context, "delete_environment", {"env": "e-1"})
 
     assert result.isError is False  # 404-on-delete is success
-    assert result.structuredContent == {"result": None}
+    assert result.structuredContent == {}
 
 
 def test_problem_json_becomes_tool_error_with_type_slug() -> None:  # CT: ① refusal → MCP tool error
@@ -327,7 +460,7 @@ def test_wait_forwards_the_level_and_budget_on_the_long_client() -> None:
         wait_seen: dict = {}
         context = make_context(
             _recorder(httpx.Response(200, json=env_json()), default_seen),
-            env_wait_handler=_recorder(httpx.Response(200, json=env_json()), wait_seen),
+            env_wait_handler=_recorder(_held("answered"), wait_seen),
         )
 
         result = call_tool(context, tool, {**args, "wait": "settled"})
@@ -366,7 +499,7 @@ def test_over_long_wait_ms_is_clamped_to_the_cap_not_refused() -> None:
     wait_seen: dict = {}
     context = make_context(
         _recorder(httpx.Response(200, json=env_json()), {}),
-        env_wait_handler=_recorder(httpx.Response(200, json=env_json()), wait_seen),
+        env_wait_handler=_recorder(_held("answered"), wait_seen),
     )
 
     result = call_tool(
@@ -381,12 +514,113 @@ def test_expired_wait_is_an_answer_not_an_error() -> None:
     # An expired budget comes back as the route's own success carrying the current state with the
     # level unmet. The adapter hands that to the caller as a normal result — the caller re-polls,
     # so treating it as a failure here would cost a driver the whole point of the wait.
-    context = make_context(lambda request: httpx.Response(202, json=env_json(status="starting")))
+    context = make_context(lambda request: _held("not-answered", env_json(status="starting")))
 
     result = call_tool(context, "start_environment", {"env": "e-1", "wait": "settled"})
 
     assert result.isError is False
     assert result.structuredContent["status"] == "starting"
+    assert result.structuredContent["wait_ended"] == "expired"
+
+
+# The four operations that report how their wait ended (D265).
+OPERATION_TOOLS = [(tool, args) for tool, args, _m, _p in WAIT_TOOLS if tool != "get_environment"]
+
+# (wait, ①'s KubeCoder-Wait, status, wait_ended). The adapter maps the header and judges nothing:
+# the two not-answered snapshots reading `running` and `stopped` are a restart's pre-bring-up and
+# stop→start moments, which only the header tells apart from a reached level or a failure.
+WAIT_ENDINGS = [
+    ("ready", "answered", "running", "reached-ready"),
+    ("settled", "answered", "running", "reached-settled"),
+    ("settled", "answered", "error", "failed"),
+    ("ready", "answered", "stopped", "failed"),
+    ("settled", "answered", "deleting", "failed"),
+    ("settled", "not-answered", "running", "expired"),
+    ("ready", "not-answered", "stopped", "expired"),
+    ("settled", "not-answered", "starting", "expired"),
+]
+
+
+def test_wait_ended_is_the_controllers_answer_mapped() -> None:
+    for tool, args in OPERATION_TOOLS:
+        for wait, outcome, status, ended in WAIT_ENDINGS:
+            case = (tool, wait, outcome, status)
+            context = make_context(_recorder(_held(outcome, env_json(status=status)), {}))
+
+            result = call_tool(context, tool, {**args, "wait": wait})
+
+            assert result.isError is False, case
+            assert result.structuredContent["wait_ended"] == ended, case
+            assert result.structuredContent["status"] == status, case
+
+
+def test_a_call_without_a_wait_reports_no_wait_whatever_the_status() -> None:
+    for tool, args in OPERATION_TOOLS:
+        context = make_context(lambda request: httpx.Response(202, json=env_json(status="error")))
+
+        result = call_tool(context, tool, args)
+
+        assert result.structuredContent["wait_ended"] == "no-wait", tool
+        assert result.structuredContent["status"] == "error", tool
+
+
+# A sequence that ran on past two failures (the worker records every step and continues).
+SETUP_TWO_FAILED = {
+    "overall": "failed",
+    "steps": [
+        {
+            "name": "apt-install",
+            "command": "apt-get install -y postgresql-client",
+            "status": "failed",
+            "outputTail": "E: Unable to locate package postgresql-client",
+        },
+        {"name": "npm-ci", "command": "npm ci", "status": "succeeded", "outputTail": "added 12"},
+        {
+            "name": "backend",
+            "command": "kc project setup",
+            "status": "failed",
+            "outputTail": "exit 2",
+        },
+    ],
+}
+ISSUES = [
+    {"severity": "error", "title": "Image pull failed", "detail": "manifest unknown"},
+    {"severity": "warning", "title": "Leftover repository copies", "detail": "2 copies"},
+]
+
+
+def test_a_settled_bring_up_with_failed_steps_carries_their_output() -> None:
+    # Setup is advisory — a failed step never turns the env `error` — so the case the failure detail
+    # exists for arrives as `reached-settled`. Only failed steps and error issues ride.
+    body = env_json(name="My Env", setup=SETUP_TWO_FAILED, issues=ISSUES)
+    context = make_context(lambda request: _held("answered", body))
+
+    result = call_tool(context, "start_environment", {"env": "e-1", "wait": "settled"})
+
+    assert result.structuredContent == {
+        "env_id": "e-1",
+        "name": "My Env",
+        "wait_ended": "reached-settled",
+        "status": "running",
+        "status_reason": None,
+        "failed_setup_steps": [
+            {"name": "apt-install", "output": "E: Unable to locate package postgresql-client"},
+            {"name": "backend", "output": "exit 2"},
+        ],
+        "error_issues": ["Image pull failed"],
+    }
+
+
+def test_the_failure_detail_rides_without_a_wait_too() -> None:
+    body = env_json(status="error", statusReason="ImagePullBackOff", issues=ISSUES)
+    context = make_context(lambda request: httpx.Response(202, json=body))
+
+    result = call_tool(context, "reset_environment", {"env": "e-1"})
+
+    assert result.structuredContent["wait_ended"] == "no-wait"
+    assert result.structuredContent["status_reason"] == "ImagePullBackOff"
+    assert result.structuredContent["error_issues"] == ["Image pull failed"]
+    assert result.structuredContent["failed_setup_steps"] == []
 
 
 def test_wait_argument_is_the_contracts_enum() -> None:
@@ -430,6 +664,26 @@ def test_wait_description_carries_the_levels_and_the_expiry() -> None:
     for phrase in ("BLOCKS", "not a failure", "answers at once"):
         assert phrase in wait_description
     assert str(WAIT_MS_MAX) in budget
+
+
+def test_operation_wait_description_names_every_ending() -> None:
+    # A driver learns what `wait_ended` can read from the argument that produces it.
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
+
+    for tool, _args in OPERATION_TOOLS:
+        description = _tool_input_schema(context, tool)["properties"]["wait"]["description"]
+        for phrase in (
+            "BLOCKS",
+            "wait_ended",
+            "reached-ready",
+            "reached-settled",
+            "`failed`",
+            "`expired`",
+            "not a failure",
+            "no-wait",
+            "failed_setup_steps",
+        ):
+            assert phrase in description, (tool, phrase)
 
 
 def test_build_context_gives_the_wait_a_long_read_client() -> None:
@@ -502,25 +756,53 @@ def test_get_environment_with_no_setup_status_is_unchanged() -> None:
     assert result.structuredContent["setup"] is None
 
 
-def test_list_environments_never_carries_setup_output() -> None:
-    # The fleet list is the reply a long pass makes most often, and it has no opt-in: every item's
-    # tails are blank, whatever the steps printed. The envelope's second class survives the shaping.
+def test_list_environments_rows_are_headlines() -> None:
+    # The fleet list is the reply a long pass makes most often: each row is the headline and
+    # nothing else — no pod, logs link, step list, output or issue detail, all `get_environment`'s.
+    # The envelope's second class survives the shaping.
+    full = env_json(
+        "e-1",
+        name="My Env",
+        statusReason="waiting for pod",
+        setup=SETUP_BLOB,
+        issues=ISSUES,
+        pod={"phase": "Running", "ready": True},
+        logsUrl="https://logs.home/e-1",
+    )
     response = httpx.Response(
-        200,
-        json={
-            "items": [env_json("e-1", setup=SETUP_BLOB), env_json("e-2", setup=SETUP_BLOB)],
-            "unprojectable": ["e-3"],
-        },
+        200, json={"items": [full, env_json("e-2", status="stopped")], "unprojectable": ["e-3"]}
     )
     context = make_context(_recorder(response, {}))
 
     result = call_tool(context, "list_environments", {})
 
     assert result.isError is False
-    for item in result.structuredContent["items"]:
-        assert [step["name"] for step in item["setup"]["steps"]] == ["apt-install", "npm-ci"]
-        assert [step["outputTail"] for step in item["setup"]["steps"]] == ["", ""]
-    assert result.structuredContent["unprojectable"] == ["e-3"]
+    assert result.structuredContent == {
+        "items": [
+            {
+                "env_id": "e-1",
+                "name": "My Env",
+                "repo": "pvginkel/DesignAssistant",
+                "status": "running",
+                "status_reason": "waiting for pod",
+                "setup": {"overall": "failed", "failed_steps": ["apt-install"]},
+                "issues": [
+                    {"severity": "error", "title": "Image pull failed"},
+                    {"severity": "warning", "title": "Leftover repository copies"},
+                ],
+            },
+            {
+                "env_id": "e-2",
+                "name": None,
+                "repo": "pvginkel/DesignAssistant",
+                "status": "stopped",
+                "status_reason": None,
+                "setup": None,
+                "issues": [],
+            },
+        ],
+        "unprojectable": ["e-3"],
+    }
 
 
 def test_only_get_environment_offers_the_setup_output_opt_in() -> None:
@@ -540,18 +822,59 @@ def test_only_get_environment_offers_the_setup_output_opt_in() -> None:
     )
 
 
-def test_both_descriptions_say_a_blank_tail_means_suppressed() -> None:
-    # A caller cannot tell "no output" from "output suppressed" by looking at the reply, so both
-    # tool descriptions have to say which call carries the tails and how to ask for them.
+def test_get_environment_description_says_a_blank_tail_means_suppressed() -> None:
+    # A caller cannot tell "no output" from "output suppressed" by looking at the reply, so the one
+    # tool that carries setup steps has to say which call carries the tails and how to ask for them.
     context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
 
-    list_description = _tool_description(context, "list_environments")
     get_description = _tool_description(context, "get_environment")
     opt_in = _tool_input_schema(context, "get_environment")["properties"]["include_setup_output"][
         "description"
     ]
 
-    assert "include_setup_output" in list_description
     assert "include_setup_output" in get_description
-    assert "EMPTY" in list_description and "EMPTY" in get_description
+    assert "EMPTY" in get_description
     assert "suppressed" in opt_in
+
+
+# --- reply shapes (D265) ----------------------------------------------------------------
+
+REMOVED_COPIES = [{"kind": "orphaned", "repo": "netide/Thing", "location": "netide-thing"}]
+LEFT_COPIES = [{"kind": "shadowed", "repo": "pvginkel/App", "location": "App-escape"}]
+
+# Each reshaped env tool and what its description must name — the text a model reads is the only
+# place it learns the reply's shape before it calls.
+_RESULT_FIELDS = ["wait_ended", "failed_setup_steps", "error_issues", "get_environment"]
+RESHAPED_DESCRIPTIONS = {
+    "list_environments": ["env_id", "status_reason", "failed_steps", "get_environment"],
+    "create_environment": _RESULT_FIELDS,
+    "start_environment": _RESULT_FIELDS,
+    "reset_environment": _RESULT_FIELDS,
+    "restart_environment": _RESULT_FIELDS,
+    "delete_environment": ["`{}`"],
+    "stop_environment": ["`{}`"],
+    "kill_environment": ["`{}`"],
+    "rename_environment": ["old_name", "new_name"],
+    "cleanup_repo": ["removed_copies", "left in place"],
+}
+
+
+def test_every_reshaped_description_states_its_reply_shape() -> None:
+    descriptions = _tool_descriptions(make_context(_recorder(httpx.Response(200), {})))
+
+    for tool, phrases in RESHAPED_DESCRIPTIONS.items():
+        for phrase in phrases:
+            assert phrase in descriptions[tool], (tool, phrase)
+        for stale in ("updated environment", "returned env", "EMPTY", "output tail"):
+            assert stale not in descriptions[tool], (tool, stale)
+
+
+def test_only_get_environment_declares_the_environment_record() -> None:
+    # A clean break: no operation or list keeps an `Environment`-shaped reply, so no output schema
+    # but the get's carries the record's fields.
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), {}))
+
+    for tool in EXPECTED_ENV_TOOLS:
+        schema = json.dumps(_tool_output_schema(context, tool))
+        assert ("envId" in schema) is (tool == "get_environment"), tool
+        assert ("outputTail" in schema) is (tool == "get_environment"), tool

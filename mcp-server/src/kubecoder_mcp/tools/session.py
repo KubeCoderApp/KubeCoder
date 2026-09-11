@@ -56,6 +56,7 @@ its absence is honest, not a fabricated ``null``.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
@@ -130,22 +131,22 @@ StartResume = Annotated[
 StartAgent = Annotated[
     str | None,
     Field(
-        description="Optional agent for the headless session to drive. Absent ⇒ the "
-        "environment's configured default."
+        description="Optional agent for the headless session to drive. Absent ⇒ none is passed, "
+        "and Claude's own configuration in the environment decides."
     ),
 ]
 StartModel = Annotated[
     str | None,
     Field(
-        description="Optional model for the headless session to drive. Absent ⇒ the "
-        "environment's configured default."
+        description="Optional model for the headless session to drive. Absent ⇒ none is passed, "
+        "and Claude's own configuration in the environment decides."
     ),
 ]
 StartReasoningEffort = Annotated[
     str | None,
     Field(
-        description="Optional reasoning-effort level for the headless session. Absent ⇒ the "
-        "environment's configured default."
+        description="Optional reasoning-effort level for the headless session. Absent ⇒ none is "
+        "passed, and Claude's own configuration in the environment decides."
     ),
 ]
 StartEnvVars = Annotated[
@@ -197,6 +198,29 @@ class SessionInfo(BaseModel):
     cwd: str
     status: str
     mode: str
+
+
+class HeadlessStartResult(BaseModel):
+    """``start_headless_session``'s reply: the handle (M1) and the agent and model the session was
+    launched with — the values the create passed, ``None`` for one it did not pass, which leaves the
+    choice to Claude's own configuration in the environment."""
+
+    session_id: str
+    agent: str | None
+    model: str | None
+
+
+class SessionDetail(SessionInfo):
+    """``get_session``'s reply: the ``list_sessions`` row plus the rest of the status snapshot.
+    ``attached`` is interactive-only; ``turn``, ``agent`` and ``model`` are headless-only, ``None``
+    on the other kind — ``agent`` / ``model`` are the launch values ``start_headless_session``
+    reports."""
+
+    last_activity_at: datetime
+    attached: bool | None
+    turn: int | None
+    agent: str | None
+    model: str | None
 
 
 class SessionResponse(BaseModel):
@@ -371,22 +395,26 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
         model: StartModel = None,
         reasoning_effort: StartReasoningEffort = None,
         env_vars: StartEnvVars = None,
-    ) -> StartResult:
+    ) -> HeadlessStartResult:
         """Launch a **headless** (non-interactive) Claude session, driven programmatically via the
         drive tools. Give `project` OR `cwd` to pick the launch directory, or neither for the env's
         root; passing both is an error. Give `resume` — a `conversation_id` from `get_session` or
         `list_sessions` — to carry that conversation on instead of starting a fresh one; that is how
         work survives a pod restart, which drops the session but not the transcript. Give `agent`,
-        `model` and `reasoning_effort` to choose what the session drives with — each falls back to
-        the environment's configured default when absent — and `env_vars` to hand its `claude`
-        process environment variables, which default to none. Returns the session handle."""
+        `model` and `reasoning_effort` to choose what the session drives with — an absent one is
+        left to Claude's own configuration in the environment — and `env_vars` to hand its `claude`
+        process environment variables, which default to none. Returns
+        `{session_id, agent, model}`: the session handle, and the agent and model it was launched
+        with — null for one you did not pass, meaning Claude's own default in that environment."""
         resolved = await _resolve_cwd(controller, env, project, cwd)
         snapshot = await call_controller(
             controller.create_headless_session(
                 env, resolved, resume, agent, model, reasoning_effort, _validated_env_vars(env_vars)
             )
         )
-        return StartResult(session_id=snapshot.name)
+        return HeadlessStartResult(
+            session_id=snapshot.name, agent=snapshot.agent, model=snapshot.model
+        )
 
     @mcp.tool()
     async def list_sessions(env: Env) -> list[SessionInfo]:
@@ -424,27 +452,35 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
             ),
         ] = 0,
         expect_conversation_id: ExpectConversationId = None,
-    ) -> SessionInfo:
+    ) -> SessionDetail:
         """Get one session's current state, with optional wake-on-idle. `status` for a headless
         session is the fine `starting | idle | busy | interrupting | ended | error`; for an
         interactive session it is the coarse `running`. Returns
-        `{session_id, conversation_id, title, cwd, status, mode}`, where `title` is the session's
-        human-readable name, derived by the worker from the Claude transcript and falling back to
-        the session name when the transcript yields none. `conversation_id` is the Claude
-        conversation a **headless** session is bound to — hand it to `start_headless_session` as
-        `resume` to carry that conversation on. It is null for an interactive session, and for a
-        headless one until its first turn mints an id (a session created with `resume` carries it
-        from create); re-read it whenever you need it, because a `/clear` in the session mints a new
-        one."""
+        `{session_id, conversation_id, title, cwd, status, mode, last_activity_at, attached, turn,
+        agent, model}`, where `title` is the session's human-readable name, derived by the worker
+        from the Claude transcript and falling back to the session name when the transcript yields
+        none. `conversation_id` is the Claude conversation a **headless** session is bound to — hand
+        it to `start_headless_session` as `resume` to carry that conversation on. It is null for an
+        interactive session, and for a headless one until its first turn mints an id (a session
+        created with `resume` carries it from create); re-read it whenever you need it, because a
+        `/clear` in the session mints a new one. `attached` (a terminal is attached) is set for an
+        interactive session only; `turn` (the current turn number), `agent` and `model` for a
+        headless one only — `agent` and `model` are the values it was launched with, null for one
+        not passed, meaning Claude's own default in that environment."""
         snapshot = await call_controller(controller.get_session_status(env, session_id, wait_ms))
         _assert_conversation(env, snapshot, expect_conversation_id)
-        return SessionInfo(
+        return SessionDetail(
             session_id=snapshot.name,
             conversation_id=snapshot.session_id,
             title=snapshot.title,
             cwd=snapshot.cwd,
             status=_snapshot_status(snapshot),
             mode=snapshot.mode.value,
+            last_activity_at=snapshot.last_activity_at,
+            attached=snapshot.attached,
+            turn=snapshot.turn,
+            agent=snapshot.agent,
+            model=snapshot.model,
         )
 
     @mcp.tool()

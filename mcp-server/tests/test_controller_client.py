@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from kubecoder_contracts import EnvStatus
+from kubecoder_contracts import ENV_WAIT_OUTCOME_HEADER, EnvStatus, EnvWait, EnvWaitOutcome
 from kubecoder_mcp.controller_client import ControllerError
 
 from .conftest import env_json, make_client
@@ -33,13 +33,38 @@ def test_create_sends_bearer_and_repo_returns_environment() -> None:
         seen["body"] = request.content
         return httpx.Response(202, json=env_json())
 
-    env = asyncio.run(make_client(handler).create_environment("pvginkel/DesignAssistant"))
+    reply = asyncio.run(make_client(handler).create_environment("pvginkel/DesignAssistant"))
 
     assert seen["method"] == "POST"
     assert seen["url"] == "http://controller:8080/environments"
     assert seen["auth"] == "Bearer api-token"
     assert b'"repo":"pvginkel/DesignAssistant"' in seen["body"]
-    assert env.env_id == "e-1"
+    assert reply.environment.env_id == "e-1"
+    assert reply.wait_outcome is None
+
+
+def test_a_held_operation_carries_the_wait_header_and_an_unheld_one_none() -> None:
+    # The four op routes answer a held call with `KubeCoder-Wait`; the client is where the header
+    # is read, since the tool layer only ever sees what the client returns.
+    for method_name, args in [
+        ("create_environment", ("pvginkel/x",)),
+        ("start_environment", ("e-1",)),
+        ("reset_environment", ("e-1",)),
+        ("restart_environment", ("e-1",)),
+    ]:
+        for outcome in EnvWaitOutcome:
+
+            def handler(_request: httpx.Request, value: str = outcome.value) -> httpx.Response:
+                return httpx.Response(
+                    200, json=env_json(), headers={ENV_WAIT_OUTCOME_HEADER: value}
+                )
+
+            client = make_client(handler)
+            reply = asyncio.run(getattr(client, method_name)(*args, EnvWait.settled, 1000))
+            assert reply.wait_outcome is outcome, (method_name, outcome)
+
+        unheld = make_client(lambda _request: httpx.Response(202, json=env_json()))
+        assert asyncio.run(getattr(unheld, method_name)(*args)).wait_outcome is None, method_name
 
 
 def test_list_environments_passes_filters_and_parses_the_envelope() -> None:
@@ -60,7 +85,7 @@ def test_list_environments_passes_filters_and_parses_the_envelope() -> None:
     assert fleet.unprojectable == ["e-2"]
 
 
-def _check_lifecycle_post(method_name: str, expected_path: str, status: str) -> None:
+def _check_lifecycle_post(method_name: str, expected_path: str, status: str) -> object:
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -69,18 +94,20 @@ def _check_lifecycle_post(method_name: str, expected_path: str, status: str) -> 
         seen["auth"] = request.headers.get("authorization")
         return httpx.Response(202, json=env_json("e-1", status))
 
-    env = asyncio.run(getattr(make_client(handler), method_name)("e-1"))
+    result = asyncio.run(getattr(make_client(handler), method_name)("e-1"))
     assert seen["method"] == "POST"
     assert seen["url"] == f"http://controller:8080{expected_path}"
     assert seen["auth"] == "Bearer api-token"
-    assert env.env_id == "e-1"
+    return result
 
 
 def test_get_stop_kill_start_reset_hit_expected_paths() -> None:
-    _check_lifecycle_post("stop_environment", "/environments/e-1/stop", "stopping")
-    _check_lifecycle_post("kill_environment", "/environments/e-1/kill", "stopping")
-    _check_lifecycle_post("start_environment", "/environments/e-1/start", "starting")
-    _check_lifecycle_post("reset_environment", "/environments/e-1/reset", "starting")
+    assert _check_lifecycle_post("stop_environment", "/environments/e-1/stop", "stopping").env_id
+    assert _check_lifecycle_post("kill_environment", "/environments/e-1/kill", "stopping").env_id
+    started = _check_lifecycle_post("start_environment", "/environments/e-1/start", "starting")
+    assert started.environment.env_id == "e-1"
+    reset = _check_lifecycle_post("reset_environment", "/environments/e-1/reset", "starting")
+    assert reset.environment.env_id == "e-1"
 
 
 def test_get_environment_gets_path() -> None:
@@ -155,7 +182,7 @@ def test_restart_posts_the_bodyless_route_and_parses_the_environment() -> None:
     result = asyncio.run(make_client(handler).restart_environment("e-1"))
     assert seen["url"] == "http://controller:8080/environments/e-1/restart"
     assert not seen["body"]
-    assert result.env_id == "e-1"
+    assert result.environment.env_id == "e-1"
 
 
 def test_restart_refusal_carries_the_composition_error_to_the_caller() -> None:

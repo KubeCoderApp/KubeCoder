@@ -17,14 +17,18 @@ already-gone env is success (the controller returns 404 and treats 404-on-delete
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import httpx
 
 from kubecoder_contracts import (
+    ENV_WAIT_OUTCOME_HEADER,
     CreateEnvironmentRequest,
     Environment,
     EnvironmentListResponse,
     EnvStatus,
     EnvWait,
+    EnvWaitOutcome,
     HeadlessCreateRequest,
     HeadlessSendRequest,
     Problem,
@@ -88,6 +92,16 @@ class ControllerError(Exception):
         self.status = status
         self.problem = problem
         super().__init__(f"{status} {problem.type}: {problem.title}")
+
+
+@dataclass(frozen=True)
+class EnvOpReply:
+    """A create / start / reset / restart's answer: ①'s ``Environment`` and, on a call that held a
+    ``wait``, its ``KubeCoder-Wait`` header — ``None`` on a call that did not wait, which ① answers
+    with no such header."""
+
+    environment: Environment
+    wait_outcome: EnvWaitOutcome | None
 
 
 class ControllerClient:
@@ -154,6 +168,13 @@ class ControllerClient:
         exactly as it did before the wait existed. ``wait_ms`` arrives clamped by the tool layer."""
         return {} if wait is EnvWait.none else {"wait": wait.value, "waitMs": wait_ms}
 
+    @staticmethod
+    def _env_op_reply(resp: httpx.Response, wait: EnvWait) -> EnvOpReply:
+        outcome = (
+            None if wait is EnvWait.none else EnvWaitOutcome(resp.headers[ENV_WAIT_OUTCOME_HEADER])
+        )
+        return EnvOpReply(Environment.model_validate(resp.json()), outcome)
+
     async def list_environments(
         self, status: EnvStatus | None = None, repo: str | None = None
     ) -> EnvironmentListResponse:
@@ -180,11 +201,11 @@ class ControllerClient:
 
     async def create_environment(
         self, repo: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
-    ) -> Environment:
+    ) -> EnvOpReply:
         body = CreateEnvironmentRequest(repo=repo).model_dump(by_alias=True)
         params = self._wait_params(wait, wait_ms)
         resp = await self._request("POST", "/environments", params=params or None, json=body)
-        return Environment.model_validate(resp.json())
+        return self._env_op_reply(resp, wait)
 
     async def stop_environment(self, env_id: str) -> Environment:
         resp = await self._request("POST", f"/environments/{env_id}/stop")
@@ -196,17 +217,17 @@ class ControllerClient:
 
     async def start_environment(
         self, env_id: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
-    ) -> Environment:
+    ) -> EnvOpReply:
         params = self._wait_params(wait, wait_ms)
         resp = await self._request("POST", f"/environments/{env_id}/start", params=params or None)
-        return Environment.model_validate(resp.json())
+        return self._env_op_reply(resp, wait)
 
     async def reset_environment(
         self, env_id: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
-    ) -> Environment:
+    ) -> EnvOpReply:
         params = self._wait_params(wait, wait_ms)
         resp = await self._request("POST", f"/environments/{env_id}/reset", params=params or None)
-        return Environment.model_validate(resp.json())
+        return self._env_op_reply(resp, wait)
 
     async def rename_environment(self, env_id: str, name: str) -> Environment:
         """Set / change / clear an env's display name. The empty string is sent verbatim for a clear
@@ -229,7 +250,7 @@ class ControllerClient:
 
     async def restart_environment(
         self, env_id: str, wait: EnvWait = EnvWait.none, wait_ms: int = WAIT_MS_DEFAULT
-    ) -> Environment:
+    ) -> EnvOpReply:
         """Apply the env's on-disk config by recreating its pod — a bodyless POST answering the
         pre-bring-up snapshot, or, under a ``wait``, the pod this restart brought up: ① anchors the
         predicate to the bring-up the call scheduled, so the pre-restart snapshot (still `running`
@@ -238,7 +259,7 @@ class ControllerClient:
         renders title + detail."""
         params = self._wait_params(wait, wait_ms)
         resp = await self._request("POST", f"/environments/{env_id}/restart", params=params or None)
-        return Environment.model_validate(resp.json())
+        return self._env_op_reply(resp, wait)
 
     async def cleanup_repo(self, env_id: str) -> RepoCleanupResult:
         """Delete ALL the dead-weight repo copies the env currently reports — a bodyless bulk POST
@@ -313,8 +334,9 @@ class ControllerClient:
         knobs the fleet surface exposes — ``cwd``, ``resume`` (the prior conversation id the worker
         hands ``claude`` as ``--resume``), ``agent``, ``model``, ``reasoning_effort`` and the
         ``NAME=VALUE`` ``env_vars`` pass-through — ride as the camelCase body; a create that asks
-        for none of them carries no body at all, so the worker launches on the env's configured
-        defaults. Returns the create :class:`StatusSnapshot`; the usable handle is its ``name``, and
+        for none of them carries no body at all. Returns the create :class:`StatusSnapshot`,
+        whose ``agent`` / ``model`` are the values sent, ``None`` for one not sent; the usable
+        handle is its ``name``, and
         its ``session_id`` is the conversation the session is bound to — the ``resume`` id when one
         was given, else empty until the first turn mints one."""
         request = HeadlessCreateRequest(
