@@ -295,16 +295,21 @@ func TestFleetAccessSection(t *testing.T) {
 func TestFleetDriveGuidance(t *testing.T) {
 	on := render(t, Context{EnvId: "e", Cwd: "c", GithubLevel: "rw", FleetAdmin: true})
 	for _, want := range []string{
-		// The waits: both levels, the budget, whose bring-up answers, and that expiry is normal.
+		// The waits: both levels, the budget, whose bring-up answers, and that expiry is normal and is
+		// re-polled through the read, not by re-issuing the operation.
 		"`wait_ms`, 15 minutes by default and clamped to 60",
 		"the worker has reported its setup sequence",
 		"the bring-up they scheduled",
-		"re-poll it, it is not a failure",
+		"`wait_ended: expired`",
+		"is not a failure: re-poll with `get_environment`",
+		// The reply shapes (D265): state is the read's, not an operation's or a list row's.
+		"Operations report their own result",
+		"`list_environments` rows are headlines",
 		// The hand-back a driver here cannot count on, and the variable that buys it back.
 		"handed back at two minutes",
 		"`CLAUDE_AUTO_BACKGROUND_TASKS`",
 		"`env_vars`",
-		// The knobs a headless session is driven with, and the one call that carries setup output.
+		// The knobs a headless session is driven with, and the opt-in that carries setup output.
 		"`agent`, `model` and `reasoning_effort`",
 		"include_setup_output=true",
 		// The restart recipe, in the conditions the controller actually returns.
@@ -315,6 +320,13 @@ func TestFleetDriveGuidance(t *testing.T) {
 	} {
 		if !strings.Contains(on, want) {
 			t.Errorf("fleet drive guidance missing %q", want)
+		}
+	}
+	// The pre-D265 shapes are gone: no operation answers with the environment as it stands, and no
+	// list carries a setup step's tail.
+	for _, stale := range []string{"as it stands", "`outputTail`"} {
+		if strings.Contains(on, stale) {
+			t.Errorf("fleet drive guidance still teaches a replaced reply shape (%q)", stale)
 		}
 	}
 	// The guidance is gated with the section it belongs to: an environment with no fleet reach is not
