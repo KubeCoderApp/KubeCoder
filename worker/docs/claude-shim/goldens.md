@@ -51,11 +51,12 @@ Every nested launch runs with the `CLAUDECODE` / `CLAUDE_CODE_CHILD_SESSION` nes
 from the child environment; with them set the binary refuses or misreports the session.
 
 The script **needs a dev container** — the Go toolchain sidecar has no `claude` — so it is never a
-gate step. It is self-verifying instead: it fails if a golden does not parse, if a value of a shape
-the scrub maps or any of the content it redacts survived the scrub, or if a task capture's stream no
-longer brackets its `result` the way the scenario that takes it exists to record — a run the model answered differently would
-otherwise land a hollow golden and report success. `goldens_test.go` holds that last one of the
-committed bytes too. The script rewrites `provenance.json` on every run.
+gate step. It is self-verifying instead, and writes nothing unless every file passes: it fails if a
+golden does not parse, if a value of a shape the scrub maps or any of the content it redacts survived
+the scrub, or if a task capture's stream no longer brackets its `result` the way the scenario that
+takes it exists to record — a run the model answered differently would otherwise land a hollow
+golden and report success. `goldens_test.go` holds the committed bytes to that last one too, and
+`goldens_redaction_test.go` to the redaction. The script rewrites `provenance.json` on every run.
 
 ## When a re-capture is owed
 
@@ -103,9 +104,10 @@ what a record says:
 - **the whole-payload attachments** a transcript carries: `prompt_snapshot`, a verbatim snapshot of
   the system prompt and the tool schemas around it; `session_context`, the account's own details;
   and `instructions`, the instruction files the machine's managed policy contributes, its
-  `/etc/claude-code/CLAUDE.md` verbatim among them. Every string in the attachment becomes `""`, the
-  keys and the record around them kept, and the record's own `rendered` array goes with it: it
-  repeats the same payload as the prose the session read;
+  `/etc/claude-code/CLAUDE.md` verbatim among them. Every value in the attachment is blanked to its
+  type's zero — `""`, `0`, `false` — its keys, its `type` fields and the record around it kept, and
+  the record's own `rendered` array goes with it: it repeats the same payload as the prose the
+  session read;
 - **the account's connector inventory**, in both shapes it occupies: the `mcp__claude_ai_…` tool
   names in an `init` record's `tools[]` and in a `deferred_tools_delta` attachment, and the
   connectors' display names in `mcp_servers[]` and in that attachment's pending and failed lists. One
@@ -124,6 +126,13 @@ what a record says:
 every record it captured stays honest about what the binary emits. Nothing a worker parser reads
 changes shape or value, and a blanked record is the only one re-serialised — every other line keeps
 the bytes it was captured with.
+
+**What the redaction misses fails the run.** Its verification does not reuse the patterns that
+redact. Every occurrence of the `mcp__claude_ai_` and `claude.ai ` prefixes must continue as a
+synthetic, so a connector named only inside a sentence — where nothing marks where the name ends —
+or carrying a character the renamer's pattern lacks stops the capture instead of shipping; and a
+blanked payload must hold nothing but zeros. `goldens_redaction_test.go` makes both checks again,
+apart from the script, of the committed bytes.
 
 ## What the captures turned out to hold
 

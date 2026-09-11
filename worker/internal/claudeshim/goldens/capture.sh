@@ -374,8 +374,10 @@ REDACTED_ATTACHMENTS = ("prompt_snapshot", "session_context", "instructions")
 # One connector map for the whole run rather than one per capture group — a connector is the same
 # connector in every capture — and both shapes go through it, so a tool name and the server entry it
 # belongs to still agree after the redaction.
-CONNECTOR_TOOL_RE = re.compile(r"mcp__claude_ai_(\w+?)__(\w+)")
-CONNECTOR_NAME_RE = re.compile(r"claude\.ai ([A-Za-z0-9][A-Za-z0-9 ]*)")
+# An MCP tool name may carry `-` as well as word characters; a display name is only ever matched as
+# a whole string, so it may carry anything after the prefix.
+CONNECTOR_TOOL_RE = re.compile(r"mcp__claude_ai_([\w-]+?)__([\w-]+)")
+CONNECTOR_NAME_RE = re.compile(r"claude\.ai (\S.*)")
 # The synthetic home is the capture home rather than a placeholder because the shim's replayer
 # rewrites that prefix into the environment's own home (worker/internal/claudeshim/goldens.go,
 # replacer.text): a redacted path replays inside the environment instead of naming the machine the
@@ -396,19 +398,28 @@ def recordsOf(name, text):  # one JSON object per line, or one per file
         return [json.loads(line) for line in text.splitlines() if line.strip()]
     return [json.loads(text)]
 
-def liveStrings(node):  # every string a blanked payload must no longer hold
-    if isinstance(node, dict):
-        return [s for key, value in node.items() if key != "type" for s in liveStrings(value)]
-    if isinstance(node, list):
-        return [s for value in node for s in liveStrings(value)]
-    return [node] if isinstance(node, str) and node else []
+# What a blanked scalar becomes. A number or a flag can be an account detail as surely as a string
+# can, so every scalar goes to its type's zero; null holds nothing.
+def zeroOf(node):
+    if isinstance(node, bool):
+        return False
+    if isinstance(node, (int, float)):
+        return 0
+    return "" if isinstance(node, str) else node
 
-def blanked(node):  # the same walk, writing "" wherever liveStrings would report
+def liveValues(node):  # every value a blanked payload must no longer hold
+    if isinstance(node, dict):
+        return [v for key, value in node.items() if key != "type" for v in liveValues(value)]
+    if isinstance(node, list):
+        return [v for value in node for v in liveValues(value)]
+    return [] if node == zeroOf(node) else [node]
+
+def blanked(node):  # the same walk, writing the zero wherever liveValues would report
     if isinstance(node, dict):
         return {key: value if key == "type" else blanked(value) for key, value in node.items()}
     if isinstance(node, list):
         return [blanked(value) for value in node]
-    return "" if isinstance(node, str) else node
+    return zeroOf(node)
 
 def rendersRedacted(node):  # a record whose `rendered` prose repeats the attachment beside it
     attachment = node.get("attachment")
@@ -452,8 +463,9 @@ def redactionMap(text):
         name = "mcp__claude_ai_%s__%s" % (token, tool)
         if name not in renames:
             renames[name] = "mcp__claude_ai_%s__tool_%04d" % (connector(token), len(renames) + 1)
-    # A display name is renamed only where it is the whole of a captured string — where the binary
-    # lists the server — and never inside a sentence that happens to name it.
+    # A display name is learned only from a string that is wholly one — where the binary lists the
+    # server — because inside a sentence nothing marks where the name ends. Once learned it is
+    # replaced everywhere, sentences included; a name that appears only inside one fails verify.
     for line in text.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -518,6 +530,7 @@ def scrubGroup(group, files):
     for value in BRIDGE_RE.findall(joined):
         assign("bridge", value, lambda n: "%024d" % n)
 
+    scrubbedTexts = {}
     for src, dst in files:
         text = texts[src]
         # Longest first: an id that contains another as a substring must not be half-replaced.
@@ -528,8 +541,8 @@ def scrubGroup(group, files):
         text = re.sub(r'("pidDomain"\s*:\s*)"[^"]*"', r'\g<1>"%s"' % SYNTHETIC_PID_DOMAIN, text)
         text = re.sub(r'("tmux"\s*:\s*)"[^"]*"', r'\g<1>"%s"' % SYNTHETIC_TMUX, text)
         text = re.sub(r"/tmp/cc-socks/\d+\.sock", SYNTHETIC_SOCKET, text)
-        open(os.path.join(out, dst), "w").write(redact(text))
-    return [dst for _, dst in files], literals
+        scrubbedTexts[dst] = redact(text)
+    return scrubbedTexts, literals
 
 # The attachments are blanked before either map is built, so no identifier and no connector name is
 # minted from a payload that does not survive the redaction.
@@ -537,14 +550,14 @@ rawTexts = {src: blankAttachments(open(os.path.join(raw, src)).read())
             for _, files in GROUPS for src, _ in files}
 renames = redactionMap("\n".join(rawTexts.values()))
 
-written, scrubbed = [], {}
+goldens, scrubbed = {}, {}
 for group, files in GROUPS:
-    names, literals = scrubGroup(group, files)
-    written += names
+    texts, literals = scrubGroup(group, files)
+    goldens.update(texts)
     scrubbed.update(literals)
 
-# Verification: every written file parses, no value of a shape the scrub maps survived it, and none
-# of the redacted content did either — a run that leaves any of it in fails instead of writing it.
+# Verification: every file parses, no value of a shape the scrub maps survived it, and none of the
+# redacted content did either — a run that leaves any of it in fails before it writes a single file.
 def verify(name, text):
     records = recordsOf(name, text)
     for value in UUID_RE.findall(text):
@@ -559,13 +572,17 @@ def verify(name, text):
             raise SystemExit("%s still carries a live bridge session id: %s" % (name, value))
     if re.search(r"/tmp/cc-socks/(?!424242\.sock)", text):
         raise SystemExit("%s still carries a live messaging socket path" % name)
-    for token, tool in CONNECTOR_TOOL_RE.findall(text):
-        if not (re.fullmatch(r"connector_\d\d", token) and re.fullmatch(r"tool_\d{4}", tool)):
-            raise SystemExit("%s still carries a live connector tool name: mcp__claude_ai_%s__%s"
-                             % (name, token, tool))
-    for value in re.findall(r'"claude\.ai ([^"]*)"', text):
-        if not re.fullmatch(r"connector \d\d", value):
-            raise SystemExit("%s still carries a live connector name: claude.ai %s" % (name, value))
+    # Anchored on the prefix each connector shape carries rather than on the name after it, so the
+    # check does not share the renamer's patterns: whatever they miss — a name inside a sentence, a
+    # token with a character they lack — still fails the run.
+    survivor = re.search(r"mcp__claude_ai_(?!connector_\d\d__tool_\d{4}(?![\w-]))", text)
+    if survivor:
+        raise SystemExit("%s still carries a live connector tool name: %.60s"
+                         % (name, text[survivor.start():]))
+    survivor = re.search(r"claude\.ai (?!connector \d\d(?![A-Za-z0-9]))", text)
+    if survivor:
+        raise SystemExit("%s still carries a live connector name: %.60s"
+                         % (name, text[survivor.start():]))
     if realHome in text:
         raise SystemExit("%s still carries the capture machine's home: %s" % (name, realHome))
     for record in records:
@@ -573,18 +590,18 @@ def verify(name, text):
             if not isinstance(node, dict):
                 continue
             if node.get("type") in REDACTED_ATTACHMENTS:
-                live = liveStrings(node)
+                live = liveValues(node)
                 if live:
                     raise SystemExit("%s still carries a live %s payload: %.60s"
                                      % (name, node["type"], live[0]))
             if rendersRedacted(node):
-                live = liveStrings(node["rendered"])
+                live = liveValues(node["rendered"])
                 if live:
                     raise SystemExit("%s still carries a rendered %s payload: %.60s"
                                      % (name, node["attachment"]["type"], live[0]))
 
-for name in written:
-    verify(name, open(os.path.join(out, name)).read())
+for name, text in goldens.items():
+    verify(name, text)
 
 def argvOf(name):
     path = os.path.join(raw, name + ".argv")
@@ -670,7 +687,8 @@ for value in sorted(scrubbed, key=len, reverse=True):
     text = text.replace(value, scrubbed[value])
 text = redact(text)
 verify("provenance.json", text)
-open(os.path.join(out, "provenance.json"), "w").write(text)
-print("wrote %d goldens + provenance.json" % len(written))
+for name, body in {**goldens, "provenance.json": text}.items():
+    open(os.path.join(out, name), "w").write(body)
+print("wrote %d goldens + provenance.json" % len(goldens))
 PY
 log "done"
