@@ -67,11 +67,12 @@ still comes back `401` until the account's `sub` is in the list.
 
 ### Checking the adapter's end
 
-With the values in place the adapter publishes its protected-resource metadata on the public host:
+With the values in place the adapter publishes its protected-resource metadata on its public host —
+`<adapter-host>` below, with `<issuer>` standing for the issuer identifier:
 
 ```
-$ curl -s https://kubecoder-mcp.ginbov.nl/.well-known/oauth-protected-resource/mcp
-{"resource":"https://kubecoder-mcp.ginbov.nl/mcp","authorization_servers":["https://auth.ginbov.nl/realms/homelab"],"scopes_supported":["kubecoder-mcp"],"bearer_methods_supported":["header"]}
+$ curl -s https://<adapter-host>/.well-known/oauth-protected-resource/mcp
+{"resource":"https://<adapter-host>/mcp","authorization_servers":["<issuer>"],"scopes_supported":["kubecoder-mcp"],"bearer_methods_supported":["header"]}
 ```
 
 `resource` is `publicUrl`, `authorization_servers` is `issuerUrl` and `scopes_supported` is
@@ -79,7 +80,7 @@ $ curl -s https://kubecoder-mcp.ginbov.nl/.well-known/oauth-protected-resource/m
 `401` pointing at it:
 
 ```
-www-authenticate: Bearer error="invalid_token", error_description="Authentication required", resource_metadata="https://kubecoder-mcp.ginbov.nl/.well-known/oauth-protected-resource/mcp"
+www-authenticate: Bearer error="invalid_token", error_description="Authentication required", resource_metadata="https://<adapter-host>/.well-known/oauth-protected-resource/mcp"
 ```
 
 That header is how a connector discovers where to sign in.
@@ -90,9 +91,9 @@ rather than walking up to whatever the parent domain serves.
 
 ## Setting it up in Keycloak
 
-The homelab's authorization server is Keycloak: realm `homelab` at `https://auth.ginbov.nl`, in
-front of the adapter at `https://kubecoder-mcp.ginbov.nl`. What follows is the setup that produced
-a working connection there.
+What follows is a Keycloak setup that has produced a working connection, written against
+placeholders you substitute: the Keycloak server at `https://<keycloak-host>`, the realm `<realm>`
+on it that holds the client, and the adapter's public host `<adapter-host>`.
 
 ### 1. Create the client
 
@@ -125,7 +126,7 @@ together with the client id.
 
 ### 2. Bind the audience
 
-Every access token has to carry `https://kubecoder-mcp.ginbov.nl/mcp` — the `audience` value — in
+Every access token has to carry `https://<adapter-host>/mcp` — the `audience` value — in
 its `aud` claim. Keycloak does not read the authorization request's `resource` parameter, so an
 **Audience** mapper is what puts it there: mapper type **Audience**, *Included Custom Audience* the
 adapter's URL, *Add to access token* **on**, *Add to ID token* off. Other audiences beside it, such
@@ -160,10 +161,10 @@ Put it in the chart, with the rest of the block:
 ```yaml
 mcp:
   oidc:
-    issuerUrl: https://auth.ginbov.nl/realms/homelab
-    jwksUrl: https://auth.ginbov.nl/realms/homelab/protocol/openid-connect/certs
-    audience: https://kubecoder-mcp.ginbov.nl/mcp
-    publicUrl: https://kubecoder-mcp.ginbov.nl/mcp
+    issuerUrl: https://<keycloak-host>/realms/<realm>
+    jwksUrl: https://<keycloak-host>/realms/<realm>/protocol/openid-connect/certs
+    audience: https://<adapter-host>/mcp
+    publicUrl: https://<adapter-host>/mcp
     scope: kubecoder-mcp
     allowedSubjects: ["<your user's ID>"]
 ```
@@ -174,7 +175,7 @@ Everyone who signs in needs their own id in that list.
 
 On claude.ai: **Settings → Connectors → Add custom connector**.
 
-- **Remote MCP server URL:** `https://kubecoder-mcp.ginbov.nl/mcp` — the `publicUrl` value, with
+- **Remote MCP server URL:** `https://<adapter-host>/mcp` — the `publicUrl` value, with
   its `/mcp` path.
 - Open **Advanced settings** and paste the **OAuth Client ID** (`kubecoder-mcp`) and the
   **Client Secret** from the Keycloak client's Credentials tab.
@@ -213,7 +214,7 @@ The scope the adapter advertises does not exist in the realm, or is not assigned
 
 ```
 curl -o /dev/null -w '%{http_code} %{redirect_url}\n' \
-  "https://auth.ginbov.nl/realms/homelab/protocol/openid-connect/auth?client_id=kubecoder-mcp&response_type=code&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&scope=kubecoder-mcp%20offline_access&state=probe&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"
+  "https://<keycloak-host>/realms/<realm>/protocol/openid-connect/auth?client_id=kubecoder-mcp&response_type=code&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&scope=kubecoder-mcp%20offline_access&state=probe&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"
 ```
 
 `200` is Keycloak's login page: the client, the redirect URI and the scope all check out. A `302`
