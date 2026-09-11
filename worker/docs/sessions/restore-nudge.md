@@ -18,9 +18,13 @@ is the single place in the worker that knows it exists, and only a boolean verdi
 
 - **Match on the `sessionId` inside the file, never on the pid in its name.** `~/.claude` is the
   fleet's shared home (D061), so the directory holds every env pod's files and pids collide across
-  pods. Two files may legitimately carry one `sessionId` — a live one plus an earlier pod's leftover
-  — and either claiming work is enough, since the directory offers no ordering saying which is
-  current.
+  pods.
+- **Judge a session by its newest file only.** A pod killed mid-turn leaves its file behind at its
+  last status, carrying the same `sessionId` as every later file for that conversation. Each file
+  stamps itself (`updatedAt`, `statusUpdatedAt`, epoch milliseconds); the newer of the two is the
+  file's recency, and only the most recent file's status counts, so a dead pod's leftover `shell`
+  never outvotes the live file's `idle`. Files tied on recency, including those carrying neither
+  stamp, cannot be told apart, and any of them claiming work wins.
 - **"Still working" is the allowlist `status ∈ {busy, shell}`**: the model mid-turn, or a finished
   turn whose harness-tracked background shell was still running and whose completion notification
   dies with the pod. Everything else reads as not working — `idle`, `waiting` (a finished turn parked

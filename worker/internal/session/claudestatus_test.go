@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -129,19 +130,46 @@ func TestClaudeActivityDegradesOnEveryBrokenShape(t *testing.T) {
 	})
 }
 
-// Two files can carry the SAME sessionId — a pod's live file plus an earlier pod's leftover — and the
-// directory says nothing about which is current, so any file claiming work wins.
-func TestClaudeActivityDuplicateSessionIdPrefersWorking(t *testing.T) {
+// Two files can carry the SAME sessionId — the live pod's plus the leftover of a pod killed mid-turn —
+// and only the newest one, by the file's own updatedAt/statusUpdatedAt, is judged, whatever the
+// listing order. Files tied on that stamp cannot be told apart, so any of them claiming work wins.
+func TestClaudeActivityDuplicateSessionIdJudgesNewestFile(t *testing.T) {
+	stamped := func(id, status string, updatedAt, statusUpdatedAt int) string {
+		return fmt.Sprintf(`{"sessionId":%q,"status":%q,"updatedAt":%d,"statusUpdatedAt":%d}`,
+			id, status, updatedAt, statusUpdatedAt)
+	}
 	cfg := &config.Config{}
 	dir := useClaudeHome(t, cfg)
-	writeStatusFile(t, dir, "41.json", `{"sessionId":"sess-1","status":"idle"}`)
-	writeStatusFile(t, dir, "42.json", `{"sessionId":"sess-1","status":"busy"}`)
-	writeStatusFile(t, dir, "43.json", `{"sessionId":"sess-2","status":"busy"}`)
-	writeStatusFile(t, dir, "44.json", `{"sessionId":"sess-2","status":"idle"}`)
+	// A stale shell file listed before, then after, a newer idle one.
+	writeStatusFile(t, dir, "137981.json", stamped("sess-stale-first", "shell", 1000, 1000))
+	writeStatusFile(t, dir, "138.json", stamped("sess-stale-first", "idle", 2000, 2000))
+	writeStatusFile(t, dir, "41.json", stamped("sess-stale-last", "idle", 2000, 2000))
+	writeStatusFile(t, dir, "42.json", stamped("sess-stale-last", "shell", 1000, 1000))
+	// A newer busy file outranks a stale idle one.
+	writeStatusFile(t, dir, "43.json", stamped("sess-busy-newest", "idle", 1000, 1000))
+	writeStatusFile(t, dir, "44.json", stamped("sess-busy-newest", "busy", 2000, 2000))
+	// The newer of a file's two stamps is its recency.
+	writeStatusFile(t, dir, "45.json", stamped("sess-updated-later", "shell", 3000, 1000))
+	writeStatusFile(t, dir, "46.json", stamped("sess-updated-later", "idle", 2000, 2000))
+	// Any stamped file is newer than one carrying neither stamp.
+	writeStatusFile(t, dir, "47.json", `{"sessionId":"sess-unstamped","status":"busy"}`)
+	writeStatusFile(t, dir, "48.json", stamped("sess-unstamped", "idle", 1000, 1000))
+	// A tie: any file claiming work wins.
+	writeStatusFile(t, dir, "49.json", stamped("sess-tie", "idle", 1000, 1000))
+	writeStatusFile(t, dir, "50.json", stamped("sess-tie", "busy", 1000, 1000))
 
 	activity := readClaudeActivity(cfg.Home)
-	if !activity.wasWorking("claude", "sess-1") || !activity.wasWorking("claude-2", "sess-2") {
-		t.Error("a session with any file claiming work must read as working, whatever the file order")
+	for id, want := range map[string]bool{
+		"sess-stale-first":   false,
+		"sess-stale-last":    false,
+		"sess-busy-newest":   true,
+		"sess-updated-later": true,
+		"sess-unstamped":     false,
+		"sess-tie":           true,
+	} {
+		if got := activity.wasWorking("claude", id); got != want {
+			t.Errorf("wasWorking(%q) = %v, want %v", id, got, want)
+		}
 	}
 }
 

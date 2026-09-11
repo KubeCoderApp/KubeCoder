@@ -30,13 +30,28 @@ const claudeStatusSubdir = "sessions"
 // no evidence, never to a false claim.
 var workingStatuses = map[string]bool{"busy": true, "shell": true}
 
-// claudeStatusFile is the minimal projection of one status file: the id to match on and the status
-// to judge. Status is a POINTER because "no status field at all" is a real shape seen live (subagent
+// claudeStatusFile is the minimal projection of one status file: the id to match on, the status to
+// judge, and the file's own epoch-millisecond stamps that order it against other files for the same
+// session. Status is a POINTER because "no status field at all" is a real shape seen live (subagent
 // processes write one), distinct from a present-but-empty value. Unknown fields are ignored, so a
 // forward-compatible file never breaks the parse.
 type claudeStatusFile struct {
-	SessionId string  `json:"sessionId"`
-	Status    *string `json:"status"`
+	SessionId       string  `json:"sessionId"`
+	Status          *string `json:"status"`
+	UpdatedAt       int64   `json:"updatedAt"`
+	StatusUpdatedAt int64   `json:"statusUpdatedAt"`
+}
+
+// recency is the newest instant the file records about itself; a file carrying neither stamp is 0,
+// older than any stamped file.
+func (f claudeStatusFile) recency() int64 {
+	return max(f.UpdatedAt, f.StatusUpdatedAt)
+}
+
+// sessionEvidence is the newest file seen so far for one sessionId: its recency and its verdict.
+type sessionEvidence struct {
+	at      int64
+	working bool
 }
 
 // claudeActivity is a snapshot of the status directory reduced to what the registry needs:
@@ -62,6 +77,7 @@ func readClaudeActivity(home string) claudeActivity {
 		return activity
 	}
 
+	newest := map[string]sessionEvidence{}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
@@ -86,9 +102,21 @@ func readClaudeActivity(home string) claudeActivity {
 				"path", path, "sessionId", f.SessionId)
 			continue
 		}
-		// OR rather than overwrite: a leftover file from an earlier pod can carry the same sessionId as
-		// the live one, and the directory offers no ordering that says which of the two is current.
-		activity[f.SessionId] = activity[f.SessionId] || workingStatuses[*f.Status]
+		// A pod killed mid-turn leaves its file behind at its last status, carrying the same sessionId
+		// as every later file for that conversation: only the newest file speaks for the session.
+		// Files tied on recency cannot be told apart, so any of them claiming work wins — the verdict
+		// never depends on the listing order.
+		at, working := f.recency(), workingStatuses[*f.Status]
+		seen, ok := newest[f.SessionId]
+		switch {
+		case !ok || at > seen.at:
+			newest[f.SessionId] = sessionEvidence{at: at, working: working}
+		case at == seen.at:
+			newest[f.SessionId] = sessionEvidence{at: at, working: seen.working || working}
+		}
+	}
+	for id, e := range newest {
+		activity[id] = e.working
 	}
 
 	slog.Info("read Claude's status directory", "dir", dir, "sessions", len(activity))
