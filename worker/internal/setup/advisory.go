@@ -66,10 +66,11 @@ func projectSetupCommand(dir string) string {
 // Each executed step's combined stdout/stderr is also relayed in full and untruncated to relaySink
 // (os.Stdout at the production call site — the env pod's dev-container log), framed with a
 // self-attributable header/footer (slice 041, R7). This is purely additive to the 4 KiB status tail
-// (which stays unchanged) and never gates readiness or alters the sequence; the non-subprocess
-// paths are not relayed — the skipped apt-install and the missing-cwd recordFailed have no output
-// at all, and a walked checkout's malformed-manifest recordFailed carries its parse error to the
-// status tail alone.
+// (which stays unchanged) and never gates readiness or alters the sequence. A step opened by begin
+// is relayed even when it runs nothing, as a walked checkout whose lock wait expires or errors
+// does; a step recorded without begin is not — the skipped apt-install and the missing-cwd
+// recordFailed have no output at all, and a walked checkout's malformed-manifest recordFailed
+// carries its parse error to the status tail alone.
 func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder, gitAuthSettled <-chan struct{}, relaySink io.Writer) {
 	slog.Info("running advisory setup", "packages", len(cfg.Env.Packages), "setupCommands", len(cfg.Env.Setup))
 
