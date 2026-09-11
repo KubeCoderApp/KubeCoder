@@ -172,7 +172,9 @@ with, it does.
   The reply carries the handle with the agent and model passed — null for one left to Claude's own
   configuration in that environment.
 - **A turn's reply carries every text that turn produced**, joined in order, so a close-out written
-  before the turn backgrounded a wait is not hidden behind a later, shorter result.
+  before the turn backgrounded a wait is not hidden behind a later, shorter result. The worker's own
+  exchange with the session — its nudge about background tasks left running — stays out of it
+  ([headless-engine.md](../../worker/docs/sessions/headless-engine.md)).
 
 ### When an environment restarts under a session being driven
 

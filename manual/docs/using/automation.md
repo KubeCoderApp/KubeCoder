@@ -302,7 +302,37 @@ Conventions for writing a session client:
 - **`text` is the whole turn.** A turn that answers more than once — one that puts work in the
   background and picks it up again — is reported with every text it produced, in order and separated
   by blank lines, so a close-out it wrote early is in there beside its parting line rather than
-  replaced by it.
+  replaced by it. One exchange is left out: the environment's own question about [background work
+  left running](#a-turn-that-leaves-background-work-running).
+
+### A turn that leaves background work running
+
+A turn is not done while work Claude started in the background is still running — a command it put
+there, a command that outlived its timeout and was moved there, a sub-agent it did not wait for. The
+turn stays `running` until that work ends, whether you poll `get_session_response` or wait on
+[`kc session send`](#headless-sessions-from-a-script).
+
+When Claude has given its answer and the session then produces no output at all for a full minute
+with such a task still running, the environment writes one message into the session, naming each
+task by its id and description:
+
+> [KubeCoder worker] Your turn ended while background tasks are still running: `<id>`
+> (`<description>`). This headless session cannot report your answer until they exit. If you no
+> longer need a task, stop it with the TaskStop tool. If you are deliberately waiting on it, reply
+> WAITING and end your turn.
+
+- **Each task is asked about once.** A task Claude keeps is taken as intended: the turn runs until
+  it finishes, and nothing on the environment's side stops the task or ends the turn. The only limit
+  is yours — `interrupt_session`, or killing the `send`.
+- **A sub-agent still working is in practice never asked about**, because it keeps reporting
+  progress, so the session is not silent for a minute.
+- **The exchange stays out of the answer.** Claude's reply to that message is left out of `text`,
+  and out of what `send` prints, wherever the environment can tell it apart from the rest of the
+  turn; a reply of exactly `WAITING` always is. What Claude says when a task it kept finishes is in
+  there as usual.
+- **A task stopped in answer costs about 30 seconds.** The turn reports done some 30 seconds after
+  Claude's reply, rather than at once.
+- **The activity log records it**, as a `[nudge]` line naming the tasks.
 
 ### A call that blocks for minutes
 
@@ -415,7 +445,9 @@ it, whether or not you passed `--mcp-config`; `--strict-mcp-config` is what supp
 is the only way to create a headless session in a granted environment that cannot reach the fleet.
 
 [`send`](../reference/cli/kc-session-send.md) is **synchronous**: it posts the prompt, waits
-through the whole turn, and prints the answer to stdout (or to `--response-file`). The prompt
+through the whole turn, and prints the answer to stdout (or to `--response-file`); a turn that
+[leaves background work running](#a-turn-that-leaves-background-work-running) holds it until that
+work ends. The prompt
 comes from `--prompt-file` or from stdin — piped or redirected; running it empty-handed on a
 terminal is an immediate error, not a hang. Progress stays out of your pipeline: the condensed
 activity log goes to stderr, and only under `-v`. A turn that ends in an error (or interrupted)

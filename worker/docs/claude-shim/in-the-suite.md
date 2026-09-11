@@ -38,8 +38,11 @@ drives the second turn's `--resume`, and the title is derived off the transcript
 of the spawn seam — the fake the engine tests drive, and `osSpawn` plus the binary. A property only
 the fake has is a property `runTurn` must not rely on; a property only the real one has is a hole in
 the fake. The scenarios are what `runTurn` takes for granted: whole ordered lines up to the terminal
-result, a process that outlives that result until stdin is closed, and a `Kill` that closes the line
-stream. The teardown property is split in two — `CloseStdin` alone ends the process with a clean
+result, a process that outlives that result until stdin is closed, a message written into that open
+stdin answered by a turn of its own that opens on `system`/`init` — the worker's nudge rides it
+([../sessions/headless-engine.md](../sessions/headless-engine.md)) — and a `Kill` that closes the line
+stream. The scripted spawner answers a written message with `shimTurn`'s turn for it, less the hook
+pair a process reports once, at session start. The teardown property is split in two — `CloseStdin` alone ends the process with a clean
 `Wait`, `Kill` alone closes the line stream — because `runTurn`'s CloseStdin-then-Kill order races
 SIGTERM against the exit, and the status that leaves behind is not the engine's business.
 

@@ -134,7 +134,8 @@ events to human-readable lines with elapsed stamps (`[init] Session started …`
 result keeps the bare `Done (…)`. The ported `turnTracker` tells a genuinely-**terminal** `result`
 from the **background-yield** boundaries one prompt emits — it counts the results a turn still owes,
 the model's own plus one **delivery turn** per completed background task the CLI has to wake the
-model with, so a completion queued mid-turn is never reaped with the process. The log
+model with, and one for each nudge the worker writes (below), so a completion queued mid-turn is never
+reaped with the process. The log
 **accumulates across turns** so byte offsets are monotonic; the 1h reaper (and `end`) deletes it.
 
 Which completions owe a turn is read off `task_started` and `task_updated`. A **backgrounded** task's

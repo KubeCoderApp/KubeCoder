@@ -155,7 +155,8 @@ the root [`docs/`](../../docs/index.md).
   left un-nudged (D200).
 - [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the
   queue-less status machine, the one conversation id a session is bound to, how a turn is counted
-  terminal and the single bounded wait behind that, the whole-turn reply a resolution buffers, the
+  terminal and the single bounded wait behind that, the one nudge a task the model left running
+  gets, the whole-turn reply a resolution buffers and the nudge exchange it leaves out, the
   replayable on-disk log with its offset stream, the idle reaper, pod-restart non-survival and the
   boot sweep (D149/D150), and why a headless turn refuses inbound peer messages unless the create
   opted in (D241).
@@ -209,9 +210,9 @@ the root [`docs/`](../../docs/index.md).
 - [claude-shim/modes.md](claude-shim/modes.md) — what each mode then does: the headless turn loop
   ended by EOF and its two-prefix scripting table, the interactive start order and its never-`busy`
   status file, and the command-hook discovery both modes share.
-- [claude-shim/goldens.md](claude-shim/goldens.md) — the twelve captures of the real binary, the
-  dev-container-only `capture.sh` that takes them and the `provenance.json` that records what
-  produced them, the standing chore that catches drift from the real binary, the textual per-group
+- [claude-shim/goldens.md](claude-shim/goldens.md) — the seventeen captures of the real binary, the
+  dev-container-only `capture.sh` that takes them (holding stdin open for the ones a stdin EOF would
+  distort) and the `provenance.json` that records what produced them, the standing chore that catches drift from the real binary, the textual per-group
   scrub with its synthetic values and the redaction that blanks machine- and account-specific
   payloads, and what the captures turned out to hold.
 - [claude-shim/templating.md](claude-shim/templating.md) — how a capture becomes one run's output:

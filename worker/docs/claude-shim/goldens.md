@@ -7,9 +7,9 @@ value the shim authors rather than replays is what a *failing* hook reports, bec
 hook succeeded ([modes.md](modes.md)). How a capture becomes one run's output is
 [templating.md](templating.md).
 
-`internal/claudeshim/goldens/` holds the twelve captures, the `capture.sh` that produced them, and a
+`internal/claudeshim/goldens/` holds the seventeen captures, the `capture.sh` that produced them, and a
 `provenance.json` recording, per capture, the binary and date it came from and its argv, stdin and
-exit status. They sit **beside** the library: `goldens.go` embeds the twelve and exports
+exit status. They sit **beside** the library: `goldens.go` embeds the seventeen and exports
 `Golden(name)` plus a `Golden…` constant per name, so a reader package's agreement test parses the
 raw capture through that accessor and the import direction stays one-way. `capture.sh` and `provenance.json` are the record, not
 inputs, and are not embedded.
@@ -21,6 +21,11 @@ inputs, and are not embedded.
 | `headless_task.jsonl` | one backgrounded `Bash` call, so `task_started` / `task_notification` bracket a non-terminal result |
 | `headless_task_midturn.jsonl` | the same call with a shorter sleep and the model told to keep working: the `task_notification` lands *before* the turn's `result`, and the CLI delivers the completion in a follow-up turn of its own |
 | `headless_subagents.jsonl` | four `Agent` sub-agents dispatched in one turn and not waited for: four `local_agent` task ids, `task_progress` heartbeats, and every notification inside the turn |
+| `headless_task_moved.jsonl` | a foreground `Bash` call past its timeout, which the CLI moves to the background rather than killing: `task_started` reads `is_backgrounded: false` and a `task_updated` patch flips it, both before the turn's `result`; the completion is notified after it and delivered in a turn of its own |
+| `headless_task_absorbed.jsonl` | a backgrounded `Bash` call that completes while a foreground one runs: its notification lands inside the turn, the running turn takes the completion in, and the stream ends on the one `result` with no delivery turn |
+| `headless_wakeup.jsonl` | a `ScheduleWakeup` the model ends its turn on, firing a second turn in the same process: a `command_lifecycle` with `state: started` ahead of that turn's `init`, and one with `state: completed` after its `result`, as the stream's last event |
+| `headless_nudge_taskstop.jsonl` | a moved call still running at the model's `result`, then the worker's nudge as a second envelope: the nudge's turn opens on `init`, stops the task with `TaskStop` (a `task_updated` to `status: killed`, then a `stopped` notification) and ends on its own `result`, with no delivery turn after it |
+| `headless_nudge_waiting.jsonl` | the same call, the nudge answered with a `result` of exactly `WAITING`; the kept task then completes into a delivery turn |
 | `transcript_headless.jsonl` | the transcript that successful turn wrote |
 | `transcript_interactive.jsonl` | an interactive session's transcript after one turn |
 | `status_interactive.json` | the `~/.claude/sessions/<pid>.json` of an idle interactive session, copied while it was alive |
@@ -28,7 +33,7 @@ inputs, and are not embedded.
 
 ## What `capture.sh` does
 
-One run produces all twelve, into a throwaway `HOME` under the fixed capture root
+One run produces all seventeen, into a throwaway `HOME` under the fixed capture root
 `/tmp/claude-shim-capture`. Fixed rather than overridable because the captures embed it — `cwd`,
 `transcript_path`, the transcript's project directory — so a re-capture diffs only where the binary's
 output actually changed. The script owns that tree and wipes it on start.
@@ -39,6 +44,16 @@ two the interactive launch parks on a first-run wizard and never writes a status
 
 - **The headless captures** are driven with `buildArgv`'s list verbatim, including the cross-session
   refusal payload it passes as `--settings`, and the worker's own one-line user envelope on stdin.
+  `runClaude` feeds that envelope from a file, so stdin reaches EOF at once — and at EOF the CLI
+  kills a task still running and notifies it `stopped` with no delivery turn. The moved, absorbed,
+  wakeup and nudge captures need what the CLI does with stdin held open, as the engine holds it, so
+  they go through `driveClaude` instead: its `drive.py` writes the envelope and closes stdin only once
+  the run settles — at least the results the scenario needs, no task still running, and 20 s with no
+  line. In `nudge` mode it also writes the worker's nudge as a second envelope, once a result has left
+  tasks running and 10 s have passed with no line, naming each task by its `task_started` `task_id`
+  and `description`. The engine waits 60 s; the stream carries no timestamps, so the longer wait
+  would record nothing different. Every envelope a run wrote lands in `provenance.json`'s `stdin`,
+  and a driven run that never settles fails the capture.
 - **The hook bodies** come from a hook of the script's own, registered through `--settings`, which
   fires *beside* the managed registrations rather than replacing them — the same additive merge the
   shim itself implements — so one run yields all three events' stdin.
@@ -78,7 +93,7 @@ and whole events no worker parser reads stay in.
 
 | Shape | Synthetic value |
 | --- | --- |
-| uuid | `00000000-0000-4000-8000-<group><10 digits>`, `<group>` being `01` success, `02` error, `03` task, `04` hooks, `05` interactive, `06` mid-turn task, `07` sub-agents |
+| uuid | `00000000-0000-4000-8000-<group><10 digits>`, `<group>` being `01` success, `02` error, `03` task, `04` hooks, `05` interactive, `06` mid-turn task, `07` sub-agents, `08` moved task, `09` absorbed completion, `10` wakeup, `11` nudge answered with `TaskStop`, `12` nudge answered `WAITING` |
 | `msg_` / `req_` / `toolu_` ids | the prefix plus 24 digits |
 | task id | `t` plus 8 digits |
 | the claude.ai bridge session, in both its shapes (`cse_…`, `/code/session_…`) | 24 digits |
@@ -144,8 +159,9 @@ Taken as captured, not corrected:
   four of `headless_subagents.jsonl`'s eight have it, and none of the Bash-task captures do;
 - every headless stream opens with a `hook_started` / `hook_response` pair *before* `init`, because
   the capture container had a managed hook registered;
-- `thinking_tokens`, `task_updated` and `background_tasks_changed` have no worker reader, as the
-  transcripts' bookkeeping records do not, and are replayed unchanged;
+- `thinking_tokens` and `background_tasks_changed` have no worker reader, as the transcripts'
+  bookkeeping records do not, and `task_updated` has one field's: the turn tracker reads
+  `patch.is_backgrounded` and nothing else. All three are replayed unchanged;
 - a sub-agent's own tool calls surface in the **parent** stream: the four `local_agent` tasks and the
   four `local_bash` tasks they started are eight `task_started` ids in one turn, and every one of
   them is notified there too — the four `Agent` tasks marked `is_backgrounded`, the four the
