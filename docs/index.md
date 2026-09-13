@@ -24,7 +24,7 @@ working in.
 
 `architecture/kubecoder.yaml` is not a topic doc: it is the hand-authored architecture artifact
 (component identities, wire surfaces, dependency edges) that `Jenkinsfile.architecture` validates and
-archives for the homelab federation. Its `kubecoder-{controller,bot,mcp}` id hints are load-bearing.
+archives for the homelab federation. Its `kubecoder-{controller,bot,mcp,manual}` id hints are load-bearing.
 
 ## Wire contracts (`api/`)
 

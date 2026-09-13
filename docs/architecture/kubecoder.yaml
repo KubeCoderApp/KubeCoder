@@ -1,12 +1,16 @@
 # KubeCoder — hand-authored producer artifact.
 #
-# The logical control plane: the five in-house «SoftwareProduct» identities
-# (controller, bot, mcp, worker, and the desktop VS Code extension), the wire
-# surface each realizes, and the dependency edges between them and out to
-# third-party SaaS. HelmCharts deploys
+# The logical control plane: the six in-house «SoftwareProduct» identities
+# (controller, bot, mcp, worker, the desktop VS Code extension, and the operator
+# manual), the wire surface each realizes, and the dependency edges between them
+# and out to third-party SaaS. HelmCharts deploys
 # the prd instances and owns those + the public ingress; it references these
 # product ids (by hint, resolved to UUID from the published dataset), so the
-# hints kubecoder-{controller,bot,mcp} are load-bearing — do not rename.
+# hints kubecoder-{controller,bot,mcp,manual} are load-bearing — do not rename.
+#
+# The controller pod's other two sidecars get no product here: kubecoder-ingress
+# is stock nginx with a baked routing config (it is ss:nginx, not a KubeCoder
+# product), and kube-coder-tunnel-reclaim is built and owned by DockerImages.
 #
 # External SaaS (GitHub, Anthropic, Telegram, VS Code Dev Tunnels) live in the
 # Architecture repo's external-services.yaml and are referenced by UUID; the
@@ -78,6 +82,20 @@ applicationComponents:
       first one outside the cluster. Served and self-updated from
       kubecoder.home (D230); holds no business logic, never dials the worker.
     introduced: 2026-08-29
+    lifecycle: active
+    stereotype: SoftwareProduct
+    sourceRepository: git:pvginkel/KubeCoder
+    logo: kubecoder
+
+  - id: app:kubecoder-manual,954e5463-f946-446a-b71d-d87c8392ca46
+    label: KubeCoder Operator Manual
+    summary: >-
+      The operator manual (D158) — the MkDocs site built strict from manual/ —
+      served by nginx under /help/ as the controller pod's manual sidecar,
+      beside the desktop extension's packaged VSIX and version manifest under
+      /desktop/. One image serves every stage; the served origin is stamped per
+      instance at container start (D178).
+    introduced: 2026-07-14
     lifecycle: active
     stereotype: SoftwareProduct
     sourceRepository: git:pvginkel/KubeCoder
