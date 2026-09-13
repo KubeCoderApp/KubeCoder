@@ -38,8 +38,9 @@ doc — read the entry for the area you are changing.
 
 ## Serving and running it
 
-- [transport.md](transport.md) — the Streamable-HTTP surface at `/mcp`: why stateless plus JSON
-  responses, why DNS-rebinding protection is off, the mechanics of the three inbound gates, of which
+- [transport.md](transport.md) — the Streamable-HTTP surface at `/mcp`: why stateless, why a tool
+  call answers as an event stream that pings until its result (D267), why DNS-rebinding protection
+  is off, the mechanics of the three inbound gates, of which
   a running adapter installs exactly one, and the five paths beside them that take no credential
   under any gate — the root page and both favicon paths (D256), and the two Kubernetes probes.
 - [authorization.md](authorization.md) — the two asymmetric legs: the unrestricted client credential
@@ -50,7 +51,8 @@ doc — read the entry for the area you are changing.
   three that behave unusually.
 - [deployment.md](deployment.md) — the image (built from the workspace root, carrying the repo's
   one copy of the logo), the intranet Service and the optional internet-reachable one beside it, why
-  it keeps RollingUpdate where the control plane does not, its bounded shutdown drain, the HTTP probe
+  it keeps RollingUpdate where the control plane does not, its bounded shutdown drain and the tool
+  error it answers a call still in flight with, the HTTP probe
   pair it carries, and what an authorization server owes the north leg.
 
 ## Testing

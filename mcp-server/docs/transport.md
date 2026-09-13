@@ -22,6 +22,12 @@ having because a stateless server needs **no session affinity** behind the Deplo
 any replica can answer any request, so the Service can load-balance freely and a restarted pod
 loses nothing.
 
+DNS-rebinding protection is turned **off** (`TransportSecuritySettings`). That guard exists to
+protect an MCP server bound to localhost on a developer's machine from a browser that has been
+tricked into calling it. Nothing reaches this adapter that way — a client dials it by its in-cluster
+Service name, or by the public hostname a stage puts in front of it — and a `Host`-header check would
+reject legitimate in-cluster names. The boundary is the gate below.
+
 ### A held call never goes silent on the wire (D267)
 
 With `json_response` off, the SDK answers a `tools/call` with sse_starlette's `EventSourceResponse`:
@@ -56,11 +62,8 @@ result.
 The stream carries one condition of its own: the SDK refuses with **406** a `POST` whose `Accept`
 header does not name both `application/json` and `text/event-stream`. Every MCP client sends both.
 
-DNS-rebinding protection is turned **off** (`TransportSecuritySettings`). That guard exists to
-protect an MCP server bound to localhost on a developer's machine from a browser that has been
-tricked into calling it. Nothing reaches this adapter that way — a client dials it by its in-cluster
-Service name, or by the public hostname a stage puts in front of it — and a `Host`-header check would
-reject legitimate in-cluster names. The boundary is the gate below.
+A stream that ends before its result leaves the client nothing to resume from, so the pod's shutdown
+answers every call still in flight before it closes ([deployment](deployment.md#in-the-cluster)).
 
 ## The inbound gate — one of three, never two stacked
 

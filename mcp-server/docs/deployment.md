@@ -50,14 +50,27 @@ The chart lives in `/work/HelmCharts/charts/kubecoder/` (`mcp-deployment.yaml`, 
   are single writers (D141, [deploy-operations.md](../../docs/operations/deploy-operations.md)); the
   adapter serves inbound only and holds no exclusive lock, so a momentary second replica races
   nothing and it keeps the default.
-- **A bounded shutdown drain.** uvicorn's graceful shutdown waits for every open connection to
-  close, and a client's held-open `GET /mcp` stream never closes from this end, so unbounded it keeps
-  a signalled pod up until Kubernetes kills it, on every deploy. `main.py` bounds the drain at
-  `GRACEFUL_SHUTDOWN_TIMEOUT = 10s` (`timeout_graceful_shutdown`), the controller's value
+- **A bounded shutdown drain that answers every call.** uvicorn's graceful shutdown waits for every
+  open connection to close, and a client's held-open `GET /mcp` stream never closes from this end, so
+  unbounded it keeps a signalled pod up until Kubernetes kills it, on every deploy. `main.py` bounds
+  the drain at `GRACEFUL_SHUTDOWN_TIMEOUT = 10s` (`timeout_graceful_shutdown`), the controller's value
   ([startup-and-daemons.md](../../controller/docs/architecture/startup-and-daemons.md#shutdown)),
-  inside the pod's termination grace — the chart sets none, so Kubernetes' 30s default. The stream
+  inside the pod's termination grace — the chart sets none, so Kubernetes' 30s default. That stream
   carries nothing on this [polling-only surface](transport.md#two-switches-both-deliberate), so
   cutting it loses nothing.
+
+  A tool call's stream does carry something. It answers on an
+  [event stream](transport.md#a-held-call-never-goes-silent-on-the-wire-d267) whose headers are
+  already sent, and with no event store a stream that ends without its result gives an MCP client
+  nothing to resume from and no error to fail the call on: the client waits out its own per-call
+  timeout. So a call still running `CALL_DRAIN_SECONDS = 5s` into shutdown is cancelled and answers a
+  tool error — *The MCP adapter shut down before this call returned. Retry it; a call that changes an
+  environment may already have taken effect.* (`_DrainingServer` in `main.py`, `in_flight.py`) —
+  while a call that returns inside those five seconds answers as usual. The cut stays under the 10s
+  bound, at which uvicorn cancels whatever is left unanswered. For the same reason
+  `build_uvicorn_server` turns sse_starlette's automatic drain off: left on, it ends every event
+  stream within half a second of SIGTERM, before its result. A process that dies without the signal —
+  an OOM kill, a lost node — answers nothing, and its callers wait out their timeout.
 - **Unpinned.** No taint toleration and no storage anchor, so it schedules anywhere (D039). It talks
   to the controller over in-namespace Service DNS with `enableServiceLinks: false` (D105).
 - **HTTP probes, the pair the controller and the bot carry.** Readiness on `/readyz`, liveness on

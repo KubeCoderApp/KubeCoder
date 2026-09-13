@@ -354,6 +354,12 @@ that abandons a call with no response or progress for 5 minutes by default — a
 comment is neither. In a [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin)
 environment that timeout is set for you, well above the hour.
 
+**A call held while the adapter restarts ends with an error.** When KubeCoder is redeployed, or its
+MCP adapter otherwise shuts down, a call still running five seconds later returns the tool error
+*The MCP adapter shut down before this call returned.* Call it again — but if it was an operation
+that changes an environment, it may already have taken effect, so read the environment with
+`get_environment` before repeating it.
+
 **Do not count on getting control back while it waits.** Claude Code hands a session's own
 still-running tool call back after two minutes and delivers the result later as a notification — but
 that is conditional, and the shapes automation usually takes are the exceptions:

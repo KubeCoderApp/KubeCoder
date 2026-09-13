@@ -56,16 +56,17 @@ Startup is four constructors, each taking the previous one's product
 (`main.py`, `context.py`, `server.py`):
 
 1. `load_settings()` reads the whole [configuration](configuration.md) from the pod environment.
-2. `build_context(settings)` builds `AdapterContext` — the settings plus the three controller
-   clients and the list of raw `httpx` clients backing them
-   ([why three](http-timeouts.md)). `aclose()` tears down every registered client.
+2. `build_context(settings)` builds `AdapterContext` — the settings, the four controller clients and
+   the list of raw `httpx` clients backing them ([why four](http-timeouts.md)), and the registry of
+   tool calls in flight that shutdown answers ([deployment](deployment.md#in-the-cluster)).
+   `aclose()` tears down every registered client.
 3. `build_server(context)` creates the one `FastMCP`, registers every
    [tool family](tool-surface.md) onto it, and adds the three
    [public routes](transport.md#the-public-face) and the [two probes](transport.md#the-two-probes)
    beside them.
 4. `build_app(context)` wraps that in the Streamable-HTTP ASGI app behind the one inbound
    [gate](transport.md) the settings select — which covers every path but those five;
-   `uvicorn.run` serves it.
+   `build_uvicorn_server(app, context)` puts it under the uvicorn server `main` runs.
 
 `main` **fails fast** when `KUBECODER_CLIENT_TOKEN` is unset (`main.py`'s `_require_client_token`) rather than starting a
 server whose every tool call would fail: the adapter is nothing without the ① bearer, and a startup
