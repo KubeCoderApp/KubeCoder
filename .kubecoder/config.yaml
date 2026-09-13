@@ -23,6 +23,9 @@ repos:
   # The chart that deploys KubeCoder (charts/kubecoder plus the per-stage values
   # under configs/prd/kubecoder/{dev,prd}).
   - url: https://github.com/pvginkel/HelmCharts
+  # KubeCoder's Argo CD deploy repo: the chart, its Terraform and the per-stage
+  # config under config/{dev,prd} — the chart's home from the cutover on.
+  - url: https://github.com/pvginkel/KubeCoderDeploy
   # The Claude plugin this environment's own tooling comes from, including the
   # onboarding skill that authored this file.
   - url: https://github.com/pvginkel/KubeCoderConfig
