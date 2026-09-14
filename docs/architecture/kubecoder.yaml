@@ -204,10 +204,6 @@ relations:
     type: Assignment
 
   # ---- capabilities ----
-  - id: rel:kubecoder-mcp-realizes-cap-mcp
-    source: app:kubecoder-mcp,2ecc48f5-6fae-4bec-bc10-51a84dfb006e
-    target: cap:mcp
-    type: Realization
   # controller consumes container-orchestration (in-cluster service account; no
   # env-var locator, so no boundBy — matches certbot / nginx-configurator).
   - id: rel:kubecoder-controller-consumes-k8s
