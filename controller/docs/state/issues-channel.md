@@ -48,7 +48,7 @@ untouched.
 | the [upgrade roll](../lifecycle/upgrade-roll.md) failing to recreate an env | `error` |
 | the [poison-record repair](metadata-repair.md), whose reseeded record *is* one `error` entry | `error` |
 
-**A `detail` is curated operator prose, or nothing at all** (#268), on both halves of the channel.
+**A `detail` is curated operator prose, or nothing at all**, on both halves of the channel.
 Both prose fields are read off a card by the operator, and a recorded error's `detail` is
 additionally promoted to the env's `status_reason` rider, so whatever a producer passes reaches the
 chat on two surfaces. A `str(exc)` is right only where the exception is one this tree raises and

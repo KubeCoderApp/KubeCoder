@@ -73,7 +73,7 @@ authenticated (WK-05).
 Only the login is shared across envs. `code_tunnel.json` (the tunnel identity) and `agent-host-token`
 **persist per-env**: `.vscode-cli-data` is a per-env durable overlay, so the identity survives a pod
 restart — a restart reuses the same tunnel id, and two concurrently-running envs still keep
-**distinct** ids because their home subtrees are distinct (#65). On `Start` the worker deletes the
+**distinct** ids because their home subtrees are distinct. On `Start` the worker deletes the
 stale tunnel **lock** (below); the host-token is **left in place** — it persists with the folder and
 the worker does no special host-token handling on Start.
 

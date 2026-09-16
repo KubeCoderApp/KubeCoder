@@ -71,7 +71,7 @@ clone the project's other environments work in. They bound what samba *itself* t
 undo the root plus shared-PID exposure above. The **operational**
 mitigation is to keep the SMB exposure as narrow as the operator's own reach: LAN-only, never public,
 authenticated with the operator's own credential. A proper isolation design — dropping root, or
-removing the shared-PID exposure for this path — is an open follow-up, Triage card #137.
+removing the shared-PID exposure for this path — is an open follow-up.
 
 ## Image
 

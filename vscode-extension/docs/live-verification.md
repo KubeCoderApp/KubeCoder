@@ -47,7 +47,7 @@ Everything downstream of `createTerminal` belongs to the host. Five things are o
 - the tab **follows Claude Code's live title** and keeps updating as Claude changes it. That a
   nameless tab renders the OSC title at all is operator-attested, not derivable from this repo — and
   whether it lands there rather than in `${sequence}` depends on
-  `terminal.integrated.tabs.title` (Triage #278);
+  `terminal.integrated.tabs.title`;
 - opening panels leaves **no `kc session attach` line in `~/.bash_history`** — read the file after a
   panel opens rather than trusting the visible scrollback;
 - what the panel does when attach exits **non-zero**. Exit `3` (the session never appeared inside

@@ -33,7 +33,11 @@ everywhere; only the *content* differs. There is no rigid per-document template 
 - **State the design as it is.** A topic doc reads as "how it works and why," not "what we decided on
   date X." Rationale is welcome; a chronological log is not. **No tombstones** — when a convention is
   superseded, rewrite the doc; don't append a changelog. No slice numbers: a slice is the vehicle a
-  change arrived on, not a property of the design.
+  change arrived on, not a property of the design. No tracker references either — no card or issue
+  number, id or URL: a tracker item is a working handle for transient material (slices, close-out
+  reports, handovers, commits), and a topic doc states the state of the world in its own words; a
+  follow-up that exists is found by searching the tracker for those words. Touching a doc that
+  carries one, remove the reference and keep the fact it was attached to.
 - **Ground every claim.** Document what is true in the code and specs, with enough specificity to be
   checkable. Don't document aspirational or invented conventions. Cite code by **symbol** —
   `server.py`'s `select_north_gate` — never by line number: a line range goes stale on any insertion

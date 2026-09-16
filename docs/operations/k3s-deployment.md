@@ -2,8 +2,8 @@
 
 This doc is the **target deployment shape**: how one fresh VM becomes a KubeCoder deployment once the
 dependency gaps are closed. Pieces that do not exist yet are marked inline as `> **Gap n** — …`, each
-pointing at that gap's entry in `../KubeCoderSpecs/handovers/k3s-deployment-gaps.md` (Triage
-card #732). The operator ruled that this file **may describe unbuilt pieces** — a deliberate exception
+pointing at that gap's entry in `../KubeCoderSpecs/handovers/k3s-deployment-gaps.md`.
+The operator ruled that this file **may describe unbuilt pieces** — a deliberate exception
 to the documentation model's "ground every claim" rule, confined to this file. **When a gap closes,
 delete its note here.** What the product requires of a cluster is
 [dependencies.md](../platform/dependencies.md); the filesystem guarantees behind step 3 are
