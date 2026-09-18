@@ -42,18 +42,27 @@ Two things carry the human-readable half:
   once for all 24 tools that take it.
 
 The server itself also carries `instructions` (`server.py`'s `SERVER_INSTRUCTIONS`) — the orientation the client sees
-before any tool: what the server is for, and that every tool names its environment explicitly.
+before any tool: what the server is for, that every environment, session and project tool names its
+environment explicitly, and that the timer tools name a repo instead.
 
-## Every tool names its environment (D153)
+## Every tool names its target explicitly (D153)
 
 There is no server-side "current environment" and no way to set one. Every tool that acts on an
-environment takes an explicit `env` argument; `list_environments`, which targets no single
-environment, is the only exception.
+environment takes an explicit `env` argument. Two classes of tool take none:
 
-The reason is the client. An autonomous agent fans out across several environments concurrently
-over one stateless connection — with an implicit current env, two interleaved calls would race for
-it, and a stateless transport could not hold it anyway. Explicit `env` also makes every tool call
-self-contained in the transcript, so a call can be read, retried or replayed on its own.
+- **`list_environments`**, which targets no single environment.
+- **The timer family** — `list_timers`, `get_timer`, `create_timer`, `delete_timer`, `run_timer`.
+  A timer belongs to a project, named by its `repo`, and not to an environment: each run picks one
+  of that project's environments when it falls due. `create_timer` names the `repo`, `list_timers`
+  optionally filters on one, and the rest name the timer by its id. The operator's reason: "timers
+  are associated with repos because I want to have flexibility in where they're executed. That's
+  by design."
+
+The reason for the rule is the client. An autonomous agent fans out across several environments
+concurrently over one stateless connection — with an implicit current env, two interleaved calls
+would race for it, and a stateless transport could not hold it anyway. An explicit target also makes
+every tool call self-contained in the transcript, so a call can be read, retried or replayed on its
+own.
 
 ## Replies: gets carry everything, lists carry headlines, operations report their own result (D265)
 

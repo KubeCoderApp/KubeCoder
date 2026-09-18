@@ -1,0 +1,186 @@
+"""Timer MCP tools — the per-project scheduled prompts, managed across every project.
+
+list / get / create / delete / run-now, each over the operator's surface-① ``/timers`` routes. A
+timer belongs to a project, named by its ``repo``, never to an environment: each run picks one of
+the project's environments when it falls due, so no tool here takes an ``env`` (D153's second
+exception class, ``docs/tool-surface.md``). Replies follow D265: ``get_timer`` returns the contracts
+``Timer``, ``list_timers`` headline rows, and each operation its own result. A run's outcome is read
+back with ``get_timer``; the family never subscribes.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Annotated
+
+from mcp.server.fastmcp import FastMCP
+from pydantic import BaseModel, Field
+
+from kubecoder_contracts import CreateTimerRequest, Timer
+
+from ..context import AdapterContext
+from .errors import call_controller
+
+TimerId = Annotated[
+    str,
+    Field(description="The timer's id — a `list_timers` row's `timer_id`, or `create_timer`'s."),
+]
+
+
+# --- reply shapes (D265) ------------------------------------------------------------------
+
+
+class TimerOutcome(StrEnum):
+    """How a timer's last run ended: its last success, or its last failure's outcome."""
+
+    succeeded = "succeeded"
+    skipped = "skipped"
+    failed = "failed"
+
+
+class TimerRow(BaseModel):
+    """One ``list_timers`` headline. ``last_run_at`` / ``last_outcome`` come from the more recent
+    of the timer's last success and last failure — ``None`` on a timer that has never run."""
+
+    timer_id: str
+    title: str
+    repo: str
+    schedule: str
+    next_run_at: datetime | None
+    last_run_at: datetime | None
+    last_outcome: TimerOutcome | None
+
+
+class CreatedTimer(BaseModel):
+    timer_id: str
+    next_run_at: datetime | None
+
+
+def _schedule(timer: Timer) -> str:
+    if timer.cron is not None:
+        return f"cron {timer.cron}"
+    assert timer.at is not None  # a Timer carries exactly one of `at` / `cron`
+    return f"at {timer.at.isoformat()}"
+
+
+def _row(timer: Timer) -> TimerRow:
+    # A timer's runs never overlap, so the later start is the later run.
+    runs: list[tuple[datetime, TimerOutcome]] = []
+    if timer.last_success is not None:
+        runs.append((timer.last_success.started_at, TimerOutcome.succeeded))
+    if timer.last_failure is not None:
+        failure = timer.last_failure
+        runs.append((failure.started_at, TimerOutcome(failure.outcome.value)))
+    last_run_at, last_outcome = max(runs, key=lambda run: run[0], default=(None, None))
+    return TimerRow(
+        timer_id=timer.timer_id,
+        title=timer.title,
+        repo=timer.repo,
+        schedule=_schedule(timer),
+        next_run_at=timer.next_run_at,
+        last_run_at=last_run_at,
+        last_outcome=last_outcome,
+    )
+
+
+def register_timer_tools(mcp: FastMCP, context: AdapterContext) -> None:
+    """Register the timer tool family onto ``mcp``, bound to ``context``'s default controller."""
+    controller = context.controller
+
+    @mcp.tool()
+    async def list_timers(
+        repo: Annotated[
+            str | None,
+            Field(description="Optional `owner/Name` repo filter: that project's timers alone."),
+        ] = None,
+    ) -> list[TimerRow]:
+        """List the timers — prompts run on a schedule — of every project, or of one `repo`'s;
+        headlines only. Each row is
+        `{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome}`: `schedule` is
+        `cron <expression>` or, for a one-off, `at <time>`; `next_run_at` is null once a one-off's
+        run is consumed; `last_run_at` and `last_outcome` (`succeeded`, `skipped` or `failed`) are
+        the more recent of the timer's last success and last failure, null on a timer that has
+        never run. The prompt, the run in flight and each run's detail — why it was skipped or
+        failed, where it ran, its result — are `get_timer`'s."""
+        timers = await call_controller(controller.list_timers(repo))
+        return [_row(timer) for timer in timers]
+
+    @mcp.tool()
+    async def get_timer(timer_id: TimerId) -> Timer:
+        """Get one timer whole: its schedule and the `timezone` its cron is read in, the prompt,
+        `model` / `reasoningEffort`, `nextRunAt`, the run in flight (`running`), and the last-run
+        record split in two — `lastSuccess`, and `lastFailure`, whose `outcome` is `skipped` or
+        `failed` with a `reason` and, for an `in-use` skip, each environment judged and why."""
+        return await call_controller(controller.get_timer(timer_id))
+
+    @mcp.tool()
+    async def create_timer(
+        repo: Annotated[
+            str,
+            Field(description="The `owner/Name` repo whose project the timer belongs to."),
+        ],
+        title: Annotated[str, Field(description="A short title, at most 64 characters.")],
+        prompt: Annotated[str, Field(description="The prompt each run sends.")],
+        at: Annotated[
+            str | None,
+            Field(
+                description="A one-off run time: an RFC 3339 date-time with an offset, e.g. "
+                "`2026-09-20T09:00:00+02:00`. Give this or `cron`, not both."
+            ),
+        ] = None,
+        cron: Annotated[
+            str | None,
+            Field(
+                description="A recurring schedule: a five-field cron expression (minute, hour, "
+                "day of month, month, day of week), read in the deployment's timezone. Give this "
+                "or `at`, not both."
+            ),
+        ] = None,
+        model: Annotated[
+            str | None,
+            Field(
+                description="Optional model for each run's session. Absent ⇒ none is passed, and "
+                "Claude's own configuration in the environment decides."
+            ),
+        ] = None,
+        reasoning_effort: Annotated[
+            str | None,
+            Field(
+                description="Optional reasoning-effort level for each run's session. Absent ⇒ "
+                "none is passed, and Claude's own configuration in the environment decides."
+            ),
+        ] = None,
+    ) -> CreatedTimer:
+        """Create a timer: a prompt run on a schedule as a headless session in one of the `repo`
+        project's environments — the first one free when it falls due, or a stopped one started
+        for it; a run with no environment to use is skipped. No environment of the project needs
+        to exist. Give exactly one of `at` or `cron`. Returns `{timer_id, next_run_at}`;
+        `get_timer` reads the rest. A refused field is a tool error naming it."""
+        request = CreateTimerRequest(
+            repo=repo,
+            title=title,
+            prompt=prompt,
+            at=at,
+            cron=cron,
+            model=model,
+            reasoning_effort=reasoning_effort,
+        )
+        timer = await call_controller(controller.create_timer(request))
+        return CreatedTimer(timer_id=timer.timer_id, next_run_at=timer.next_run_at)
+
+    @mcp.tool()
+    async def delete_timer(timer_id: TimerId) -> dict[str, str]:
+        """Delete a timer, so none of its later runs happens. Returns `{}`; an unknown id is a
+        `not-found` tool error."""
+        await call_controller(controller.delete_timer(timer_id))
+        return {}
+
+    @mcp.tool()
+    async def run_timer(timer_id: TimerId) -> dict[str, str]:
+        """Run a timer once, now — the same pick of environment and turn as a scheduled run,
+        leaving its schedule where it was. Returns `{}` once the run is accepted; its outcome lands
+        in `get_timer`'s `lastSuccess` or `lastFailure`. Refused with a `conflict` tool error while
+        the timer's run is in flight."""
+        await call_controller(controller.run_timer(timer_id))
+        return {}

@@ -55,11 +55,14 @@ from .token_verifier import InboundTokenVerifier, build_jwks_http_client
 from .tools.environment import register_env_tools
 from .tools.project import register_project_tools
 from .tools.session import register_session_tools
+from .tools.timer import register_timer_tools
 
 SERVER_NAME = "kubecoder-mcp"
 SERVER_INSTRUCTIONS = (
     "KubeCoder MCP adapter — drive KubeCoder dev environments over the controller REST boundary. "
-    "Every environment/session/project tool takes an explicit `env` identifier."
+    "Every environment, session and project tool takes an explicit `env` identifier. The timer "
+    "tools take none: a timer belongs to a project, named by its `repo`, and each run picks one of "
+    "that project's environments."
 )
 STREAMABLE_HTTP_PATH = "/mcp"
 
@@ -126,6 +129,7 @@ def build_server(
     register_env_tools(mcp, context)
     register_project_tools(mcp, context)
     register_session_tools(mcp, context)
+    register_timer_tools(mcp, context)
     register_public_routes(mcp)
     register_health_routes(mcp)
     return mcp

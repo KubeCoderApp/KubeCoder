@@ -24,6 +24,7 @@ import httpx
 from kubecoder_contracts import (
     ENV_WAIT_OUTCOME_HEADER,
     CreateEnvironmentRequest,
+    CreateTimerRequest,
     Environment,
     EnvironmentListResponse,
     EnvStatus,
@@ -31,6 +32,7 @@ from kubecoder_contracts import (
     EnvWaitOutcome,
     HeadlessCreateRequest,
     HeadlessSendRequest,
+    ListResponse,
     Problem,
     ProjectCommandRequest,
     ProjectCommandResult,
@@ -43,6 +45,7 @@ from kubecoder_contracts import (
     SessionOpResult,
     SessionStartRequest,
     StatusSnapshot,
+    Timer,
 )
 
 from .waits import WAIT_MS_DEFAULT
@@ -296,6 +299,34 @@ class ControllerClient:
         )
         resp = await self._request("POST", f"/environments/{env_id}/projects/{verb}", json=body)
         return ProjectCommandResult.model_validate(resp.json())
+
+    # --- timers ------------------------------------------------------------------------
+
+    async def list_timers(self, repo: str | None = None) -> list[Timer]:
+        """Every project's timers in creation order, or only ``repo``'s (compared by slug)."""
+        params = {"repo": repo} if repo is not None else None
+        resp = await self._request("GET", "/timers", params=params)
+        return ListResponse[Timer].model_validate(resp.json()).items
+
+    async def get_timer(self, timer_id: str) -> Timer:
+        resp = await self._request("GET", f"/timers/{timer_id}")
+        return Timer.model_validate(resp.json())
+
+    async def create_timer(self, request: CreateTimerRequest) -> Timer:
+        """Create a timer for the project ``request.repo`` names. An absent optional stays off the
+        wire; ① applies every content rule, the one-of ``at`` / ``cron`` included."""
+        body = request.model_dump(mode="json", by_alias=True, exclude_none=True)
+        resp = await self._request("POST", "/timers", json=body)
+        return Timer.model_validate(resp.json())
+
+    async def delete_timer(self, timer_id: str) -> None:
+        """Delete a timer. Unlike an env's delete, an unknown id (404) raises."""
+        await self._request("DELETE", f"/timers/{timer_id}")
+
+    async def run_timer(self, timer_id: str) -> Timer:
+        """Start an extra run of the timer now (``202``); a run already in flight is a ``409``."""
+        resp = await self._request("POST", f"/timers/{timer_id}/run")
+        return Timer.model_validate(resp.json())
 
     # --- sessions (shared lifecycle) ---------------------------------------------------
 

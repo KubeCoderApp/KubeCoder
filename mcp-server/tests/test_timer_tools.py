@@ -1,0 +1,425 @@
+"""Timer MCP tools (R5, D153's second exception class), driven through the real MCP protocol.
+
+Each test drives a tool with a recording ``httpx.MockTransport`` behind the real controller client
+and asserts the ① ``/timers`` route it hit, the body or query it built, the operator bearer, the
+D265 reply, and that a problem+json refusal surfaces as an MCP tool error (``isError``)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+from .conftest import call_tool, list_tool_names, make_context, mcp_session, tool_error_text
+
+EXPECTED_TIMER_TOOLS = sorted(
+    ["list_timers", "get_timer", "create_timer", "delete_timer", "run_timer"]
+)
+
+
+def timer_json(timer_id: str = "t-1", **extra: Any) -> dict[str, Any]:
+    """A minimal valid cron ``Timer`` wire body (camelCase) that has never run."""
+    return {
+        "timerId": timer_id,
+        "repo": "pvginkel/KubeCoder",
+        "title": "Nightly triage",
+        "prompt": "Triage the open issues.",
+        "cron": "0 3 * * *",
+        "timezone": "Europe/Amsterdam",
+        "createdAt": "2026-09-18T10:00:00+02:00",
+        "nextRunAt": "2026-09-19T03:00:00+02:00",
+        **extra,
+    }
+
+
+def success_json(started_at: str) -> dict[str, Any]:
+    return {
+        "scheduledFor": started_at,
+        "startedAt": started_at,
+        "endedAt": started_at,
+        "envId": "e-1",
+        "sessionName": "claude-2",
+        "result": "Done.",
+    }
+
+
+def failure_json(started_at: str, outcome: str, reason: str) -> dict[str, Any]:
+    return {
+        "scheduledFor": started_at,
+        "startedAt": started_at,
+        "endedAt": started_at,
+        "outcome": outcome,
+        "reason": reason,
+        "judged": [{"envId": "e-1", "detail": "session claude-2 is working"}],
+    }
+
+
+def _recorder(response: httpx.Response, seen: list[httpx.Request]) -> Any:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return response
+
+    return handler
+
+
+def _problem(status: int, type_: str, title: str, detail: str | None = None) -> httpx.Response:
+    body: dict[str, Any] = {"type": type_, "title": title, "status": status}
+    if detail is not None:
+        body["detail"] = detail
+    return httpx.Response(status, json=body, headers={"content-type": "application/problem+json"})
+
+
+def _tools(context: Any) -> dict[str, Any]:
+    async def _run() -> dict[str, Any]:
+        async with mcp_session(context) as session:
+            return {t.name: t for t in (await session.list_tools()).tools}
+
+    return asyncio.run(_run())
+
+
+def test_registers_the_timer_tools() -> None:
+    context = make_context(lambda request: httpx.Response(200, json={"items": []}))
+    assert set(EXPECTED_TIMER_TOOLS).issubset(set(list_tool_names(context)))
+
+
+def test_no_timer_tool_takes_an_env() -> None:  # D153: the family names a repo, not an env
+    tools = _tools(make_context(lambda request: httpx.Response(200, json={"items": []})))
+
+    for name in EXPECTED_TIMER_TOOLS:
+        assert "env" not in tools[name].inputSchema["properties"], name
+    assert set(tools["list_timers"].inputSchema["properties"]) == {"repo"}
+    assert tools["create_timer"].inputSchema["required"] == ["repo", "title", "prompt"]
+    for name in ("get_timer", "delete_timer", "run_timer"):
+        assert set(tools[name].inputSchema["properties"]) == {"timer_id"}, name
+
+
+# --- list_timers -------------------------------------------------------------------------
+
+
+def test_list_timers_gets_every_project_with_the_bearer() -> None:
+    seen: list[httpx.Request] = []
+    body = {"items": [timer_json("t-1"), timer_json("t-2", repo="pvginkel/HelmCharts")]}
+    context = make_context(_recorder(httpx.Response(200, json=body), seen))
+
+    result = call_tool(context, "list_timers", {})
+
+    assert result.isError is False
+    [request] = seen
+    assert request.method == "GET"
+    assert request.url.path == "/timers"
+    assert dict(request.url.params) == {}
+    assert request.headers["authorization"] == "Bearer api-token"
+    assert [row["timer_id"] for row in result.structuredContent["result"]] == ["t-1", "t-2"]
+
+
+def test_list_timers_passes_the_repo_filter() -> None:
+    seen: list[httpx.Request] = []
+    context = make_context(_recorder(httpx.Response(200, json={"items": []}), seen))
+
+    result = call_tool(context, "list_timers", {"repo": "pvginkel/KubeCoder"})
+
+    assert result.isError is False
+    assert dict(seen[0].url.params) == {"repo": "pvginkel/KubeCoder"}
+    assert result.structuredContent["result"] == []
+
+
+def test_list_timers_rows_are_headlines() -> None:
+    body = {"items": [timer_json(lastSuccess=success_json("2026-09-18T03:00:00+02:00"))]}
+    context = make_context(lambda request: httpx.Response(200, json=body))
+
+    [row] = call_tool(context, "list_timers", {}).structuredContent["result"]
+
+    # Headlines only (D265): the prompt, the zone and the records' detail are get_timer's.
+    assert row == {
+        "timer_id": "t-1",
+        "title": "Nightly triage",
+        "repo": "pvginkel/KubeCoder",
+        "schedule": "cron 0 3 * * *",
+        "next_run_at": "2026-09-19T03:00:00+02:00",
+        "last_run_at": "2026-09-18T03:00:00+02:00",
+        "last_outcome": "succeeded",
+    }
+
+
+def test_a_consumed_one_off_lists_its_time_and_no_next_run() -> None:
+    body = {
+        "items": [
+            timer_json(
+                cron=None,
+                at="2026-09-18T09:00:00+02:00",
+                nextRunAt=None,
+                lastFailure=failure_json("2026-09-18T09:00:00+02:00", "skipped", "in-use"),
+            )
+        ]
+    }
+    context = make_context(lambda request: httpx.Response(200, json=body))
+
+    [row] = call_tool(context, "list_timers", {}).structuredContent["result"]
+
+    assert row["schedule"] == "at 2026-09-18T09:00:00+02:00"
+    assert row["next_run_at"] is None
+    assert (row["last_run_at"], row["last_outcome"]) == ("2026-09-18T09:00:00+02:00", "skipped")
+
+
+@pytest.mark.parametrize(
+    ("success_at", "failure", "expected"),
+    [
+        (None, None, (None, None)),
+        ("2026-09-18T03:00:00+02:00", None, ("2026-09-18T03:00:00+02:00", "succeeded")),
+        (
+            None,
+            ("2026-09-18T03:00:00+02:00", "failed", "timeout"),
+            ("2026-09-18T03:00:00+02:00", "failed"),
+        ),
+        (
+            "2026-09-18T03:00:00+02:00",
+            ("2026-09-17T03:00:00+02:00", "failed", "turn-error"),
+            ("2026-09-18T03:00:00+02:00", "succeeded"),
+        ),
+        (
+            "2026-09-16T03:00:00+02:00",
+            ("2026-09-17T03:00:00+02:00", "skipped", "no-capacity"),
+            ("2026-09-17T03:00:00+02:00", "skipped"),
+        ),
+        # Offsets differ: the later instant wins, not the later wall-clock reading.
+        (
+            "2026-09-18T04:00:00+02:00",
+            ("2026-09-18T03:30:00+00:00", "failed", "controller-error"),
+            ("2026-09-18T03:30:00Z", "failed"),
+        ),
+    ],
+)
+def test_the_last_run_is_the_more_recent_of_success_and_failure(
+    success_at: str | None, failure: tuple[str, str, str] | None, expected: tuple[Any, Any]
+) -> None:
+    extra: dict[str, Any] = {}
+    if success_at is not None:
+        extra["lastSuccess"] = success_json(success_at)
+    if failure is not None:
+        extra["lastFailure"] = failure_json(*failure)
+    context = make_context(
+        lambda request: httpx.Response(200, json={"items": [timer_json(**extra)]})
+    )
+
+    [row] = call_tool(context, "list_timers", {}).structuredContent["result"]
+
+    assert (row["last_run_at"], row["last_outcome"]) == expected
+
+
+# --- get_timer ---------------------------------------------------------------------------
+
+
+def test_get_timer_answers_the_whole_timer() -> None:
+    seen: list[httpx.Request] = []
+    body = timer_json(
+        model="opus",
+        reasoningEffort="high",
+        lastSuccess=success_json("2026-09-17T03:00:00+02:00"),
+        lastFailure=failure_json("2026-09-18T03:00:00+02:00", "skipped", "in-use"),
+    )
+    context = make_context(_recorder(httpx.Response(200, json=body), seen))
+
+    result = call_tool(context, "get_timer", {"timer_id": "t-1"})
+
+    assert result.isError is False
+    assert (seen[0].method, seen[0].url.path) == ("GET", "/timers/t-1")
+    content = result.structuredContent
+    assert content["prompt"] == "Triage the open issues."
+    assert content["timezone"] == "Europe/Amsterdam"
+    assert content["reasoningEffort"] == "high"
+    assert content["lastSuccess"]["result"] == "Done."
+    assert content["lastFailure"]["reason"] == "in-use"
+    assert content["lastFailure"]["judged"] == [
+        {"envId": "e-1", "detail": "session claude-2 is working"}
+    ]
+
+
+def test_get_timer_unknown_id_is_a_tool_error() -> None:
+    context = make_context(lambda request: _problem(404, "not-found", "Timer not found"))
+
+    result = call_tool(context, "get_timer", {"timer_id": "t-9"})
+
+    assert "not-found" in tool_error_text(result)
+
+
+# --- create_timer ------------------------------------------------------------------------
+
+
+def test_create_timer_posts_the_camelcase_body_and_reports_id_and_next_run() -> None:
+    seen: list[httpx.Request] = []
+    context = make_context(_recorder(httpx.Response(200, json=timer_json("t-7")), seen))
+
+    result = call_tool(
+        context,
+        "create_timer",
+        {
+            "repo": "pvginkel/KubeCoder",
+            "title": "Nightly triage",
+            "prompt": "Triage the open issues.",
+            "cron": "0 3 * * *",
+            "model": "opus",
+            "reasoning_effort": "high",
+        },
+    )
+
+    assert result.isError is False
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/timers")
+    assert request.headers["authorization"] == "Bearer api-token"
+    assert json.loads(request.content) == {
+        "repo": "pvginkel/KubeCoder",
+        "title": "Nightly triage",
+        "prompt": "Triage the open issues.",
+        "cron": "0 3 * * *",
+        "model": "opus",
+        "reasoningEffort": "high",
+    }
+    # The operation's own result, never the Timer (D265).
+    assert result.structuredContent == {
+        "timer_id": "t-7",
+        "next_run_at": "2026-09-19T03:00:00+02:00",
+    }
+
+
+def test_create_timer_one_off_keeps_its_offset_and_omits_what_was_not_given() -> None:
+    seen: list[httpx.Request] = []
+    body = timer_json(
+        cron=None, at="2026-09-20T09:00:00+02:00", nextRunAt="2026-09-20T09:00:00+02:00"
+    )
+    context = make_context(_recorder(httpx.Response(200, json=body), seen))
+
+    result = call_tool(
+        context,
+        "create_timer",
+        {
+            "repo": "pvginkel/KubeCoder",
+            "title": "Once",
+            "prompt": "p",
+            "at": "2026-09-20T09:00:00+02:00",
+        },
+    )
+
+    assert result.isError is False
+    assert json.loads(seen[0].content) == {
+        "repo": "pvginkel/KubeCoder",
+        "title": "Once",
+        "prompt": "p",
+        "at": "2026-09-20T09:00:00+02:00",
+    }
+
+
+def test_create_timer_refusal_is_a_tool_error_with_its_detail() -> None:
+    context = make_context(
+        lambda request: _problem(
+            422, "validation-error", "Validation failed", "cron: not a five-field expression"
+        )
+    )
+
+    result = call_tool(
+        context,
+        "create_timer",
+        {"repo": "pvginkel/KubeCoder", "title": "t", "prompt": "p", "cron": "* * *"},
+    )
+
+    text = tool_error_text(result)
+    assert "validation-error" in text
+    assert "cron: not a five-field expression" in text
+
+
+def test_create_timer_at_without_an_offset_is_refused_before_the_controller() -> None:
+    # The body is the contracts request model, so ①'s own rule for `at` refuses it here.
+    seen: list[httpx.Request] = []
+    context = make_context(_recorder(httpx.Response(200, json=timer_json()), seen))
+
+    result = call_tool(
+        context,
+        "create_timer",
+        {"repo": "pvginkel/KubeCoder", "title": "t", "prompt": "p", "at": "2026-09-20T09:00:00"},
+    )
+
+    assert "at" in tool_error_text(result)
+    assert seen == []
+
+
+# --- delete_timer / run_timer ------------------------------------------------------------
+
+
+def test_delete_timer_deletes_and_replies_with_a_plain_ok() -> None:
+    seen: list[httpx.Request] = []
+    context = make_context(_recorder(httpx.Response(204), seen))
+
+    result = call_tool(context, "delete_timer", {"timer_id": "t-1"})
+
+    assert result.isError is False
+    assert (seen[0].method, seen[0].url.path) == ("DELETE", "/timers/t-1")
+    assert seen[0].headers["authorization"] == "Bearer api-token"
+    assert result.structuredContent == {}
+
+
+def test_delete_timer_unknown_id_is_a_tool_error_not_a_success() -> None:
+    # Unlike an env's delete, a missing timer is not swallowed: a mistyped id must not read as done.
+    context = make_context(lambda request: _problem(404, "not-found", "Timer not found"))
+
+    result = call_tool(context, "delete_timer", {"timer_id": "t-9"})
+
+    assert "not-found" in tool_error_text(result)
+
+
+def test_run_timer_posts_the_run_and_replies_with_a_plain_ok() -> None:
+    seen: list[httpx.Request] = []
+    running = {
+        "scheduledFor": "2026-09-18T12:00:00+02:00",
+        "startedAt": "2026-09-18T12:00:00+02:00",
+        "startedEnvironment": False,
+    }
+    context = make_context(_recorder(httpx.Response(202, json=timer_json(running=running)), seen))
+
+    result = call_tool(context, "run_timer", {"timer_id": "t-1"})
+
+    assert result.isError is False
+    assert (seen[0].method, seen[0].url.path) == ("POST", "/timers/t-1/run")
+    assert seen[0].content == b""
+    assert result.structuredContent == {}
+
+
+def test_run_timer_while_running_is_a_conflict_tool_error() -> None:
+    context = make_context(
+        lambda request: _problem(409, "conflict", "Conflict", "the timer's run is in flight")
+    )
+
+    result = call_tool(context, "run_timer", {"timer_id": "t-1"})
+
+    text = tool_error_text(result)
+    assert "conflict" in text
+    assert "the timer's run is in flight" in text
+
+
+def test_transport_failure_is_a_tool_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    result = call_tool(make_context(handler), "list_timers", {})
+
+    assert "controller-unreachable" in tool_error_text(result)
+
+
+# --- descriptions (D265) -----------------------------------------------------------------
+
+REPLY_SHAPES = {
+    "list_timers": ["timer_id", "schedule", "next_run_at", "last_run_at", "last_outcome"],
+    "get_timer": ["lastSuccess", "lastFailure"],
+    "create_timer": ["`{timer_id, next_run_at}`"],
+    "delete_timer": ["`{}`"],
+    "run_timer": ["`{}`", "get_timer"],
+}
+
+
+def test_every_timer_description_states_its_reply_shape() -> None:
+    tools = _tools(make_context(lambda request: httpx.Response(200, json={"items": []})))
+
+    for name, phrases in REPLY_SHAPES.items():
+        for phrase in phrases:
+            assert phrase in tools[name].description, (name, phrase)
