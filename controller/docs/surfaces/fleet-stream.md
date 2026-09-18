@@ -2,8 +2,9 @@
 
 `GET /stream` — one subscription carrying the controller's projection of **every** environment, so a
 fleet-wide client holds one connection however many envs exist and re-reads nothing. `FleetStreamHub`
-(`fleet_stream.py`) is the fan-out; its frames come from the reconciler's chokepoint
-([change-reconciler.md](change-reconciler.md)), so this surface observes nothing itself. The routes, payloads and status
+(`fleet_stream.py`) is the fan-out; its environment frames come from the reconciler's chokepoint
+([change-reconciler.md](change-reconciler.md)) and its timer frames from the timer store's commits
+([store.md](../timers/store.md)), so this surface observes nothing itself. The routes, payloads and status
 codes are the contract's (`../../../docs/api/controller-api.md`, §`GET /stream`); this doc is the
 mechanism behind them.
 
@@ -17,13 +18,14 @@ Every frame rides one `event:`-tagged SSE stream, and the `: keepalive` interval
 `KEEPALIVE_SECONDS` **imported** from `env_state_stream` — one definition, because the two streams
 sit behind one ingress and a drift between them would be a drift against one read timeout.
 
-## Four channels, four policies
+## Five channels, five policies
 
 `state` and `gone` are the **state channel**: coalescing, unidentified, never replayed.
 `notification` is the **notification channel**: ordered, identified, replayed. `enrollment` is the
 **enrollment channel**: not env-keyed, coalescing by request id, and seeded on connect. `sessions` is
 the **session channel**: env-keyed and coalescing like the state channel, but seeded like the
-enrollment one. They ride one
+enrollment one. `timer` and `timer-gone` are the **timer channel**: keyed and coalescing by timer id,
+and seeded on connect like the session channel. They ride one
 subscription because a client wants one connection, not because they behave alike — the policy split
 is the point, and it is what keeps a snapshot a later fetch could recover from being paid for like a
 fact no fetch can.
@@ -65,7 +67,7 @@ That is the accepted cost of deciding display at the client (D225,
 rides no frame — the same whole-`Environment` comparison the per-env hub runs, seeded for every env
 by `baseline()` before the socket opens. `_last_sessions` is the session channel's own gate, held
 beside it and compared independently, which is what lets a Claude turn move the set and wake nobody's
-env card.
+env card. `_last_timers` is the timer channel's, keyed by timer id rather than env.
 
 `forget` drops **both** entries and publishes the departure, so the second of the two vanish paths to
 run for one teardown — the reconcile whose projection is gone, and the delete path — finds nothing
@@ -111,6 +113,29 @@ precedes the set that goes with it. That is a within-drain order and nothing mor
 state channel opens with nothing while the session slots are full, so a fresh subscriber's first
 session frames name envs no `state` frame has described — its own `GET /environments` is what
 describes them.
+
+## The timer channel
+
+Every [timer](../timers/store.md) of every project, whole, whenever the timer store commits a change
+to it, and a `timer-gone` carrying its id once it is deleted. Timers belong to projects, not to
+environments, so the channel holds no env-keyed slot and a `gone` frame says nothing about them.
+
+- **Fed the whole set on every commit.** `publish_timers` is the timer store's observer, called under
+  the store's lock, so frames follow commit order and no write wires a publish of its own. The hub's
+  `_last_timers` is the gate: a timer equal to what was last published rides no frame, and an id
+  missing from the set is a deletion. The call only writes slots and wakes subscribers, so it never
+  blocks the store's lock.
+- **Its own slot per subscriber**, `dict[timer_id, Timer | None]`, read like the state channel's:
+  a timer to send, `None` for a deletion. Coalescing is latest-wins per timer.
+- **Unidentified and never replayed**, on the state channel's rule (D024).
+- **Seeded on connect under the registration lock**, on the session channel's rule, so a timer
+  published concurrently goes out as one frame, not two.
+- **A deletion rides once and leaves the seed.** Dropping the id from `_last_timers` keeps it out of
+  every later seed. A timer created and deleted before a subscriber drained reaches it as the
+  `timer-gone` alone, which the contract tells a client to treat as nothing to do.
+
+Within one drain pass the timer frames follow the state and session frames and precede the enrollment
+and notification ones.
 
 ## The notification channel: a bounded in-memory log
 

@@ -16,10 +16,11 @@ module rather than being filed under whichever surface came first.
   `RepoCleanupResult`, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node capacity, the
   `/catalog` view, the generic `ListResponse[T]` envelope and the fleet's own
   `EnvironmentListResponse`, the named-client credential lifecycle (the client list, the mint pair,
-  and the enrollment request / ticket / status trio), and
-  the fleet stream's four non-`Environment` frame payloads — `EnvironmentGone` (`{envId}`),
-  `EnvironmentSessions` (`{envId, sessions}`), `AgentNotification` (`{envId, message}`) and
-  `PendingClientEnrollment`, each carrying the fact and nothing a client already holds.
+  and the enrollment request / ticket / status trio), the timers (the `Timer` resource with its
+  `running`, success and failure records, and the two create requests), and the fleet stream's five
+  non-`Environment` frame payloads — `EnvironmentGone` (`{envId}`), `EnvironmentSessions`
+  (`{envId, sessions}`), `AgentNotification` (`{envId, message}`), `PendingClientEnrollment` and
+  `TimerGone` (`{timerId}`), each carrying the fact and nothing a client already holds.
 
 ## Surface ③ — worker REST
 

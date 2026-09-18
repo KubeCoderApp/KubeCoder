@@ -62,9 +62,10 @@ provides is what the **suites** run on.
 **Only what the two closures reach trips this gate, not every contract change.** The Go projection is
 scoped to `ROOT_MODELS` in `tools/contracts_codegen/__main__.py` — the worker REST / input / SSE root
 models — plus `ProblemType`, merged in separately because `Problem.type` is typed `str` and so is
-unreachable transitively. The TypeScript projection has twenty roots of its own (`TS_ROOT_MODELS`)
-and emits their full closure, which reaches most of surface ① — shapes the Go side never sees:
-`Environment`, `EnvStatus`, `PortType`, `EnvironmentGone`, `EnvironmentSessions`, `CapacityView`, the
+unreachable transitively. The TypeScript projection has twenty-two roots of its own
+(`TS_ROOT_MODELS`) and emits their full closure, which reaches most of surface ① — shapes the Go side
+never sees: `Environment`, `EnvStatus`, `PortType`, `EnvironmentGone`, `EnvironmentSessions`,
+`Timer`, `TimerGone`, `CapacityView`, the
 repo-discovery and enrollment bodies and the list envelopes (`EnvironmentListResponse` and the
 generic `ListResponse[T]`) all produce a `.d.ts` diff and zero Go diff. The fleet stream's
 `AgentNotification` and `PendingClientEnrollment` are in neither closure and produce no diff at all — note that surface ③'s similarly named `AgentNotificationForward` **is** a Go root

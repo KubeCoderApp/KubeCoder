@@ -57,11 +57,13 @@ by itself, and until both have happened no minted credential resolves and neithe
 Re-attempting the read while the store holds a never-read set, and refusing the client routes
 outright until the file is readable, were both weighed and refused.
 
-The two share-backed stores beside this one — the [notification cursors](../surfaces/fleet-stream.md)
-and the [repo MRU](../state/storage-and-metadata.md) — tell the same absent-from-unreadable apart and
-log the same way, but keep their read-modify-writes. What separates them is what a lost record costs:
-a lost cursor costs a client the notifications published while it was away and a lost MRU refills on
-the next create, where a destroyed credential record de-enrols a machine for good.
+The [notification cursors](../surfaces/fleet-stream.md) and the
+[repo MRU](../state/storage-and-metadata.md), two share-backed stores beside this one, tell the same
+absent-from-unreadable apart and log the same way, but keep their read-modify-writes. What separates
+them is what a lost record costs: a lost cursor costs a client the notifications published while it
+was away and a lost MRU refills on the next create, where a destroyed credential record de-enrols a
+machine for good. The [timer store](../timers/store.md) follows this store's rule instead, refusing
+its writes rather than writing an empty set over the timers still on disk.
 
 ## Minted credentials resolve without a restart
 

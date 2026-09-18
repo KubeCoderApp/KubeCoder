@@ -137,6 +137,7 @@ start — logging the problem and exiting — when:
 - [`github`](#github)'s `cloneHost` is not a bare host name: a scheme, a path or a space in the
   value refuses startup rather than leaving every clone token-less and every shared repository URL
   refused;
+- the [`timers`](#timers) block's `runTimeoutMinutes` is not a whole number above zero;
 - [`sshd`](#sshd) carries a `stepCa` block without both halves of the signing call in the
   controller's environment — the provisioner password, and a `KUBECODER_STEP_CA_ROOT` naming a CA
   root certificate the controller can read. Missing either one would leave every environment
@@ -212,7 +213,8 @@ internalBaseUrl: http://kubecoder-controller:8080
 # unset means an environment carries no logs link at all. Never validated.
 headlampLogsUrl: https://headlamp.home/c/main/pods/kubecoder-prd/{env_id}/logs
 
-# The IANA timezone projected into every dev container as TZ. Never validated.
+# The IANA timezone projected into every dev container as TZ, and the zone every
+# timer's cron is read in. Never validated.
 timezone: Europe/Amsterdam
 
 # The most VS Code tunnel reservations KubeCoder holds at once. Default 10; headroom
@@ -375,6 +377,10 @@ sshd:
 codeTunnel:
   enabled: true                       # default false
   autoStart: false                    # default false; only read when enabled
+
+# OPTIONAL. Timers, the scheduled prompts KubeCoder runs. An absent block is every default.
+timers:
+  runTimeoutMinutes: 60               # default 60; must be above 0. One value for every timer
 ```
 
 ## Key reference
@@ -436,6 +442,9 @@ bake one, so this is where an environment's local time comes from.
 - Default: `Europe/Amsterdam`.
 - **Deliberately never validated.** Unlike the two base URLs, a bogus or empty value is passed
   through as written and shows up as a wrong clock inside the pod, not as a startup failure.
+- It is also the zone every [timer](../behavior/timers.md)'s `cron` is read in. A value KubeCoder
+  cannot resolve as a zone makes timers read `cron` in UTC instead, logged as an error in the
+  controller's log. That still does not stop the controller from starting.
 
 ### `maxTunnels`
 
@@ -1081,6 +1090,21 @@ exactly `enabled: false` and no environment gets one.
   [`maxTunnels`](#maxtunnels) of them across every environment, and at that ceiling an environment
   can come up without a tunnel — [the reservation
   limit](../behavior/tunnel.md#stopping-restarting-and-the-reservation-limit).
+
+### `timers`
+
+**Optional.** The deployment's [timers](../behavior/timers.md): prompts KubeCoder runs on a schedule,
+each as a headless Claude session in one of a project's environments. An absent block is every
+default.
+
+| Key | Meaning |
+| --- | --- |
+| `runTimeoutMinutes` | how long one run's turn may take, counted from the moment its prompt is sent, before the run interrupts it and records it as failed with `timeout`. Default `60`; must be a whole number above `0` |
+
+- **One value covers every timer.** There is no per-timer timeout.
+- **Starting an environment does not count against it.** A run that has to start a stopped
+  environment first sends its prompt only once the environment is up, and the timeout starts
+  then.
 
 ## What this file defines, and what selects it
 

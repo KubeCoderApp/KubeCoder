@@ -29,10 +29,11 @@ than memorising the roster:
   `EnvironmentStore` projection over them, the two state-stream hubs and the notification cursor
   store;
 - **services the routes call** — environment, rename, sessions, projects, tunnel, repos, repo
-  cleanup, capacity;
+  cleanup, capacity, timers;
 - **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations,
-  the SSH host-identity service and its loop, the upgrade roll, the pod-alive observer, the
-  last-Ready watermark observer, the departure detector and the notification manager;
+  the SSH host-identity service and its loop, the timer scheduler and its loop, the upgrade roll, the
+  pod-alive observer, the last-Ready watermark observer, the departure detector and the notification
+  manager;
 - **the process's shutdown mark** — one `ShutdownMark` per context, armed from uvicorn's signal
   handler and read by the stuck-env pass ([startup-and-daemons.md](startup-and-daemons.md));
 - **owned resources the lifespan must close** — the bring-up executor and the `httpx` clients.
@@ -53,12 +54,13 @@ dependency), `errors.py` (the problem+json handlers). Routes touch no cluster an
 kill / start / delete / reset / restart), `env_gate.py` (the per-env lifecycle gate, D127),
 `rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`; the credential lifecycle
 `client_credentials.py` (the minted-credential store on the share) and `client_enrollment.py` (the
-parked enrollment requests, process state);
+parked enrollment requests, process state); the timers `timers.py` (`TimerService`) over
+`timer_store.py` (the timer store on the share);
 the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
 `dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`,
-beside `shutdown.py` — the one-way mark the first of them reads;
+`timer_scheduler.py`, beside `shutdown.py` — the one-way mark the first of them reads;
 and the outbound
 `change_reconciler.py` `ChangeReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the
 two hubs the reconciler feeds — `EnvStateHub` (`env_state_stream.py`) and `FleetStreamHub`

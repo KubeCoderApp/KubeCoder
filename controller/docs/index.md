@@ -28,13 +28,13 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [architecture/route-inventory.md](architecture/route-inventory.md) — the complete surface-① table:
   every route with its auth class and whether it answers synchronously or 202s, which five take the
   optional `wait`/`waitMs` pair, including the two state streams, the headless-drive and
-  project-command proxies, the client-credential and enrollment routes, `kill`, `restart`, `rename`
-  and `repos/cleanup`.
+  project-command proxies, the client-credential and enrollment routes, the two timer families,
+  `kill`, `restart`, `rename` and `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
   named-client set and their opaque per-client credentials (D224), how a bearer resolves and reaches
   a handler, the default-deny self-action guard, why the open surface is wider than the routes this
-  API declares, the unauthenticated `/catalog` (D182) and the env self-read whitelist (D184), plus
-  the per-hop outbound tokens (D004).
+  API declares, the unauthenticated `/catalog` (D182), the env self-read whitelist (D184) and the
+  `timers` self-action scoped to the env's own project, plus the per-hop outbound tokens (D004).
 - [architecture/client-credentials.md](architecture/client-credentials.md) — the named-client
   credential lifecycle (D227): the chart-provisioned half beside the durable hashed store on the
   share, why a minted credential resolves and a revoked one stops without a restart, one record per
@@ -61,9 +61,9 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env then the
   departure detector's arming, notifications, the SSH host-identity loop, then the upgrade roll
-  spawned behind the socket bind), the three kinds of concurrency, the bring-up executor and
-  `BRINGUP_WORKERS`, the shutdown mark armed at the signal, the bounded connection drain, and the
-  shutdown order.
+  spawned behind the socket bind, and the timer loop behind the roll), the three kinds of
+  concurrency, the bring-up executor and `BRINGUP_WORKERS`, the shutdown mark armed at the signal,
+  the bounded connection drain, and the shutdown order.
 
 ## Configuration (`config/`)
 
@@ -178,8 +178,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [state/storage-and-metadata.md](state/storage-and-metadata.md) — the on-disk layout: the pool
   nested per project (D122), the env folder's `home/` / `sidecars/` / `work/` tiers (D096),
   `ensure_env` and the per-tier chown policy, enumeration under the nested layout, and the small
-  deployment-wide files beside it — the repo MRU, the notification cursors and the minted client
-  credentials.
+  deployment-wide files beside it — the repo MRU, the notification cursors, the minted client
+  credentials and the timers.
 - [state/ssh-host-identity.md](state/ssh-host-identity.md) — the controller-owned SSH host key and
   its step-ca certificate (D218): where the pair lives beside `metadata.json` and why the key raises
   where the certificate re-signs, the `step` call with the root the deployment must name and the
@@ -286,8 +286,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   with the three cases it degrades through rather than refusing a connect (and the one of them that
   is a fault and says so), the enrollment channel
   that is env-less, coalesced by request id and seeded on connect so no parked request is stranded,
-  and the session channel that carries an env's whole session set on a frame of its own rather than on
-  the projection (D233).
+  the session channel that carries an env's whole session set on a frame of its own rather than on
+  the projection (D233), and the timer channel fed from the timer store's commits.
 - [surfaces/env-state-stream.md](surfaces/env-state-stream.md) — surface ①'s per-env pushed
   environment state (D216): the SSE route an in-pod client holds instead of re-reading, the hub fed
   from the reconciler's chokepoint and its own whole-`Environment` change gate, the rename and
@@ -303,6 +303,22 @@ changing. Plan-writers assemble a slice's required reading from here.
   (D074): the two forwards and the refresh's one further consumer (the pod-start SSH host-identity
   push), this channel's ownership of the worker-status cache entry (D097/D099),
   and the per-env subscriber and its manager.
+
+## Timers (`timers/`)
+
+- [timers/store.md](timers/store.md) — how the controller holds per-project scheduled prompts: the
+  project named by `repo` and compared by slug, the env-scoped family resolving it from the env's
+  record, the one `system/timers.json` read once and written under one lock, the unreadable file that
+  refuses writes, the create rule shared with repo and rename validation and held at the read, the
+  deployment zone `cron` is read in, and the commit observer that feeds the fleet stream.
+- [timers/schedule.md](timers/schedule.md) — the timer loop: the minute tick behind the boot upgrade
+  roll, the pass that consumes the latest due occurrence (at most one missed), the overlap consume
+  that records nothing, run now and its in-lock `409`, one-off retirement a week after the last run,
+  the boot pass over runs a restart lost, and what shutdown cancels.
+- [timers/runs.md](timers/runs.md) — one timer run (D268): never wait, the pick in visible-name order
+  and the live session read rather than the cache, per-run claims, starting a stopped env with the
+  start's own admission check as the capacity probe, the in-process headless turn and its reason
+  mapping and result clamp, the guarded stop that follows every start, and the record.
 
 ## Design owned by adjacent scopes
 

@@ -1,6 +1,6 @@
 # Startup, shutdown and the daemon loops
 
-The FastAPI lifespan brings six subsystems up in a fixed order, then tears them down. The order is
+The FastAPI lifespan brings seven subsystems up in a fixed order, then tears them down. The order is
 load-bearing — several steps read the live pod cache and would silently do nothing against a cold
 one — so this doc is its single home; the docs for the individual subsystems describe what each pass
 *does* and link here for where it sits. What gets *built* (and by whom) is
@@ -43,6 +43,10 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
    *returns* — so awaiting it here would hold `:8080` closed for the whole roll, with every probe
    getting connection-refused rather than a `503`. Nothing is awaited after the spawn, so the pass
    cannot begin until the socket is open ([upgrade-roll.md](../lifecycle/upgrade-roll.md)).
+7. **The timer loop** is started behind the roll: `timer_loop.start(after=roll)` creates its task and
+   awaits nothing. The task waits for the roll to finish, because a timer run started under it would
+   lose its pod mid-turn. It then runs its boot pass over the runs the last controller lost, and
+   only then its first tick ([schedule.md](../timers/schedule.md)).
 
 Two correctness predecessors are what keep the roll after steps 1 and 3 rather than at the top of
 the lifespan. Run before the watch, it reads every env pod-less and rolls **nothing** — the exact
@@ -82,7 +86,9 @@ wrong one is how the event loop stalls:
   them through `loop.call_soon_threadsafe` rather than touching a task directly. **The SSH
   host-identity loop is a task for the sibling reason** — its pass ends in a call on the shared
   async worker client — and hops its own blocking work (the share, the `step` subprocess) off the
-  loop from inside the pass.
+  loop from inside the pass. **The timer loop is a task for the same reason**: every timer run drives
+  headless sessions on that client, and each run is a task of its own, so a long turn never holds the
+  tick.
 
 ## The bring-up executor
 
@@ -124,10 +130,10 @@ issue on.
 
 The background upgrade roll is joined **first**, ahead of every other step: its `stop` → `start`
 ops submit to the bring-up executor, which the lines below shut down. The watch stops next, then the
-stuck-env and tunnel-reservation loops. The SSH host-identity loop is cancelled after
-them and
-**ahead of the notification subscribers**, because an in-flight pass holds the worker client the
-teardown goes on to close. The notification subscribers are then cancelled and joined under a bounded
+stuck-env and tunnel-reservation loops. The timer loop is stopped after them, cancelling its tick
+and every run in flight, because a run drives the worker clients the teardown closes. The SSH
+host-identity loop is cancelled next, **ahead of the notification subscribers**, because an
+in-flight pass holds the worker client the teardown goes on to close. The notification subscribers are then cancelled and joined under a bounded
 wait. The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
 blocking the pod's termination grace on one is not worth it. Last, the five async `httpx` clients are closed, followed by the
 tunnel-reclaim sidecar's synchronous client, which is closed rather than awaited

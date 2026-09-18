@@ -135,7 +135,7 @@ An environment the run did not start is never stopped by it.
   [`notification`](../using/automation.md#notification-reaching-you) tool among them. A run that
   succeeds tells you nothing by itself. To hear from it, ask for a notification in the prompt.
 - **One run timeout covers every timer.** It is `timers.runTimeoutMinutes` in the deployment's
-  [`controller.yaml`](../reference/controller-yaml.md), 60 minutes when unset, and there is no
+  [`controller.yaml`](../reference/controller-yaml.md#timers), 60 minutes when unset, and there is no
   per-timer timeout. It counts from the moment the prompt is sent, so starting the environment does
   not count against it. A turn still going when it runs out is interrupted, and the run fails.
 - **The session is ended when the run is done**, in every outcome, and its log goes with it. The

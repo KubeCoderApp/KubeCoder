@@ -1,6 +1,6 @@
 # The surface-① route table
 
-Every route `create_app` declares — 45 of them — with its authorization class and its success shape.
+Every route `create_app` declares — 53 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
 [auth.md](auth.md); the three open redirects have their own doc,
@@ -29,7 +29,7 @@ Different surface, different table — nothing here is cross-checked against it.
 | `GET /environments` | list, optionally filtered by `status` and `repo`, in the fleet's own envelope — `items` plus the `unprojectable` env-ids it could not project ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)) | operator | `200` |
 | `GET /environments/{envId}` | one environment snapshot; optional `wait=ready\|settled` + `waitMs` hold it until the env is there | operator · env `read` (D184) | `200`, `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
 | `GET /environments/{envId}/state` | that snapshot **pushed**: an SSE stream carrying the whole `Environment` on connect and on every change ([env-state-stream.md](../surfaces/env-state-stream.md)) | operator · env `read` | `200` `text/event-stream`, or before the first byte `404` only where the share holds no record, `503 environment-unreadable` where it holds one that would not read |
-| `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `sessions` / `notification` / `enrollment` frames, no env snapshot on connect — though the enrollment and session channels are seeded ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
+| `GET /stream` | the whole fleet **pushed**: one SSE stream of `state` / `gone` / `sessions` / `notification` / `enrollment` / `timer` / `timer-gone` frames, no env snapshot on connect — though the enrollment, session and timer channels are seeded ([fleet-stream.md](../surfaces/fleet-stream.md)) | operator | `200` `text/event-stream`, always — nothing is looked up |
 | `POST /environments` | create from an `owner/Name` repo and schedule bring-up; optional `wait`, `waitMs` | operator | `202` + `Location` |
 | `POST /environments/{envId}/stop` | tear the pod down, keep folder/Service/IP | operator · env `stop` | `200` if already stopped, else `202` |
 | `POST /environments/{envId}/kill` | force-tear the pod down at zero grace — the wedged-env escape hatch (D111) | operator | `200` if already stopped, else `202` |
@@ -117,6 +117,24 @@ fault stands.
 Minting is route-only: no `kc` command and no bot control mints, so a credential is never written
 into Telegram history. The bot offers list and revoke
 ([../../../bot/docs/runtime/handler-topology.md](../../../bot/docs/runtime/handler-topology.md)).
+
+## Timers
+
+Per-project scheduled prompts ([store.md](../timers/store.md)): two families over one store. The
+fleet's names any project by `repo`; the environment's serves only the project that env's record
+names, so another project's timer is a `404` there. Every timer write answers `409` while the store's
+file is present and unreadable, ahead of any `404`.
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `GET /timers` | every timer, in creation order; an optional `repo` narrows it to one project, compared by slug | operator | `200` |
+| `POST /timers` | create a timer for `repo`'s project | operator | `200` `Timer`, `422` on a rule of the create, `409` |
+| `GET /timers/{timerId}` | one timer | operator | `200` `Timer`, `404` |
+| `DELETE /timers/{timerId}` | delete it; a run in flight finishes | operator | `204`, `404`, `409` |
+| `POST /timers/{timerId}/run` | run it now, leaving its schedule alone ([schedule.md](../timers/schedule.md)) | operator | `202` `Timer`, `404`, `409` also while its run is in flight |
+| `GET /environments/{envId}/timers` | the timers of the env's project | operator · env `timers` | `200`, `404` with no env record |
+| `POST /environments/{envId}/timers` | create one for the env's project; the body names no repo | operator · env `timers` | as `POST /timers`, plus `404` with no env record |
+| `DELETE /environments/{envId}/timers/{timerId}` | delete one of the env's project's timers | operator · env `timers` | as `DELETE /timers/{timerId}`, the `404` also for another project's timer or no env record |
 
 ## Repos, profiles, capacity, catalog, logs
 

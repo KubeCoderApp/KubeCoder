@@ -5,8 +5,8 @@ rule that a **consuming app must also apply, to its own surface**, is different:
 public name from `__init__.py` like any model, so the system holds one definition instead of a copy
 per consumer. A second hardcoded list in a consumer is a drift bug that has not fired yet.
 
-Three names are exported under this rule today. All three are imported by the controller; nothing in
-the bot, the mcp-server, or the worker needs them.
+Four names are exported under this rule today. The controller imports all four, the bot imports
+`visible_name_key`, and nothing in the mcp-server or the worker needs any of them.
 
 ## `is_platform_env_name` — which env-var names an author may not declare
 
@@ -42,3 +42,18 @@ it (D134).
 **The order is load-bearing.** `tcp/udp` yields TCP before UDP because the composer emits the
 `<base>-tcp` servicePort before `<base>-udp`; a consumer relying on positional order would break if
 this were a set.
+
+## `visible_name_key` — the order environments are listed and picked in
+
+`environment.py`. A sort key over an environment's **visible label**, which is the display name where
+one is set and the env id otherwise. It compares the way an operator reads: case-insensitively, with
+runs of digits compared as numbers (`env2` before `env10`, `aRepo` before `Zed`), and with ties
+broken on the raw label, so the order is total and never depends on the order its input arrived in.
+The bot sorts its env list and `/capacity`'s rows by it
+([button-rows.md](../../../bot/docs/ux/button-rows.md)). The controller's timer scheduler picks a
+project's environments in that same order
+([runs.md](../../../controller/docs/timers/runs.md)), so an environment sits in the same place
+wherever it is listed or picked.
+
+It takes the label rather than an `Environment` because its callers hold different things: the
+env list holds an env, while the capacity view holds a capacity row joined to a label map.

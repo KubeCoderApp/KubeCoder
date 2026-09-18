@@ -207,6 +207,6 @@ and a file that is not there or not readable reports no sessions rather than fai
 The two sources differ in kind, and that is the point. The live set carries both tmux-backed and
 headless sessions; the registry carries the tmux-backed ones only, because a headless session is an
 in-memory reservation the worker never persists — so a stopped env promises no session that would not
-come back. The rule runs the same way for a **running** env whose worker has gone unreachable: its
+come back. Every registry row reads `working: false`: the registry holds no live verdict. The rule runs the same way for a **running** env whose worker has gone unreachable: its
 cache entry is evicted too, so it shows no headless rows until that worker answers again.
 

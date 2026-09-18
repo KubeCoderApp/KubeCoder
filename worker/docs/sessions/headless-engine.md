@@ -228,11 +228,14 @@ reaped mid-turn**. Errors are logged-and-continued (a background-loop swallow, p
 ## The engine pokes the controller
 
 The engine holds the shared payload-less `status-changed` closure (`statusSignal`, wired once from
-`main.go` through `SetStatusSignal`) and fires it wherever it knows the env's session **set** moved or
-a turn resolved: `Create`, `End` (a no-op `End` for an unknown name pokes nothing), `finishTurn`, and
-**once per `ReapIdle` sweep that actually reaped**. `appendLog` fires nothing — a poke per streamed
-chunk would be a storm. So a headless session reaches the controller on the same terms an interactive
-one does, and `/status` carries it ([../api/notifications.md](../api/notifications.md)).
+`main.go` through `SetStatusSignal`) and fires it wherever it knows the env's session **set** moved,
+a turn started or was interrupted, or a turn resolved: `Create`, `Send` (after the flip to `busy`; a
+refused send pokes nothing), `Interrupt` (only of a `busy` turn), `End` (a no-op `End` for an unknown
+name pokes nothing), `finishTurn`, and **once per `ReapIdle` sweep that actually reaped**. The three
+turn sites are the moves of a view's [`working`](working.md), so a turn pokes at its send and again
+at its resolution. `appendLog` fires nothing — a poke per streamed chunk would be a storm. So a
+headless session reaches the controller on the same terms an interactive one does, and `/status`
+carries it ([../api/notifications.md](../api/notifications.md)).
 
 Teardown (`End` and reap) sets a **`detached` generation flag** on the session under the lock
 **before** it deletes the log and releases the name. An in-flight turn goroutine still holds the old

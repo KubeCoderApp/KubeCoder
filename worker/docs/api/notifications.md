@@ -43,7 +43,7 @@ no caller to answer to, and a dropped one self-heals, because the controller pul
 as the stream establishes (D126).
 
 It is **fired from inside the producers' state-writers** (D126), so a `/status`-visible change and its
-signal are one operation and cannot drift apart. Six producers, twelve sites:
+signal are one operation and cannot drift apart. Six producers, fourteen sites:
 
 - the **session registry writer** — the single write funnel, firing only after a successful persist,
   under the manager lock;
@@ -55,9 +55,11 @@ signal are one operation and cannot drift apart. Six producers, twelve sites:
 - the **advisory setup-status holder's** replace, under its own mutex, after the store;
 - the **gating setup state machine's** three writers — the per-step status write, the failure, and the
   completion that flips the phase to `ready`;
-- the **headless engine's** four — `Create`, `End` (a no-op `End` for an unknown name pokes nothing),
-  `finishTurn`, and **once per `ReapIdle` sweep that actually reaped**, a payload-less poke needing no
-  more than one for a batch. `appendLog` fires nothing: a poke per streamed chunk would be a storm
+- the **headless engine's** six — `Create`, `Send` and `Interrupt` (each only when it moves the
+  session's status: a refused send and an interrupt with no busy turn poke nothing), `End` (a no-op
+  `End` for an unknown name pokes nothing), `finishTurn`, and **once per `ReapIdle` sweep that
+  actually reaped**, a payload-less poke needing no more than one for a batch. `appendLog` fires
+  nothing: a poke per streamed chunk would be a storm
   ([../sessions/headless-engine.md](../sessions/headless-engine.md)).
 
 The two setup producers are different types with confusingly similar names: the *advisory* holder

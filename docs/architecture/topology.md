@@ -135,7 +135,7 @@ delivered alongside the controller's base URL — **never** the surface-③ cont
 validates, which is a separate credential travelling the other way.
 `kc catalog` presents no token at all, `GET /catalog` being an open route (D182). The controller
 resolves the bearer to an **env-scoped principal** authorized only on its own env's whitelisted
-self-actions — the in-pod verb set `restart`, `stop`, `rename`, `read` — and default-denied
+self-actions — the in-pod verb set `restart`, `stop`, `rename`, `read`, `timers` — and default-denied
 everywhere else, so what that token reaches is bounded by that guard rather than by which program
 presents it
 ([controller auth.md](../../controller/docs/architecture/auth.md), D102/D184).

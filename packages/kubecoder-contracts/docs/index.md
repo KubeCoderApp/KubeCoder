@@ -12,8 +12,8 @@ per doc — read the entry for the area you are changing.
   optional serializes as a present `null` key (D083), the `StrEnum` name-vs-slug rule and the closed
   sets (D084), and the rule that the wire model leads while the projection adapts (D165).
 - [shared-rules.md](shared-rules.md) — a rule more than one layer must agree on is exported from
-  this package rather than copied into each consumer: the two env-var-name predicates and the
-  `PortType` → L4 mapping.
+  this package rather than copied into each consumer: the two env-var-name predicates, the
+  `PortType` → L4 mapping and the visible-name order environments are listed and picked in.
 
 ## The surfaces
 
@@ -46,7 +46,7 @@ per doc — read the entry for the area you are changing.
   pytest mirror and the guards riding with it (D133), and what a worker-closure change costs you.
 - [typescript-codegen.md](typescript-codegen.md) — the generated TypeScript declarations both VS
   Code extensions' wire types come from (D223): one projection emitted byte-identically into two
-  consumers, the twenty roots and their closure, direct emission with neither normalization pass,
+  consumers, the twenty-two roots and their closure, direct emission with neither normalization pass,
   presence and nullability as two independent rules, and the gate's two halves (byte-compare and a
   `tsc` per consumer).
 

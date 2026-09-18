@@ -137,6 +137,10 @@ the root [`docs/`](../../docs/index.md).
   (D069/D070).
 - [sessions/last-activity.md](sessions/last-activity.md) — why `lastActivityAt` comes from transcript
   message **records** and never the file mtime, the discriminator, and the read cost (D164).
+- [sessions/working.md](sessions/working.md) — the required `working` on every session view (D269):
+  what counts as use and what does not (an attached client), the interactive verdict off one quiet
+  status-directory snapshot per list and its cost, the headless verdict, and why the controller's
+  cached copy can lag the live one.
 - [sessions/session-title.md](sessions/session-title.md) — the required, never-empty `title` on every
   view and snapshot: Claude's own resume-list algorithm over an `(mtime, size)`-memoized whole-file
   read, the memo folded onto the registry and seeded back from it at boot, one derivation on every

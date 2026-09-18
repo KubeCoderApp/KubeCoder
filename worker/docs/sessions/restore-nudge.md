@@ -15,6 +15,7 @@ plumbed down from the controller and nothing branches on one.
 `sessionId` and its live `status`. That file is **private and undocumented** — no contract covers it
 and its shape is pinned to whatever `claude` the image ships — so `internal/session/claudestatus.go`
 is the single place in the worker that knows it exists, and only a boolean verdict leaves that file.
+The same reader, logging quietly, also feeds every session list's live [`working`](working.md).
 
 - **Match on the `sessionId` inside the file, never on the pid in its name.** `~/.claude` is the
   fleet's shared home (D061), so the directory holds every env pod's files and pids collide across

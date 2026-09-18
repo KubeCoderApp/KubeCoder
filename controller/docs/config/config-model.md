@@ -34,7 +34,9 @@ this deployment projects under `~/.kube` (D085,
 `internalBaseUrl` and the optional `headlampLogsUrl`; the
 `exposure` block that names and publishes an environment
 ([env-exposure.md](../kubernetes/env-exposure.md)); `maxTunnels`
-([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); and the projected `timezone`. It
+([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); the optional `timers` block, whose
+`runTimeoutMinutes` bounds every timer run's turn ([runs.md](../timers/runs.md)); and the projected
+`timezone`, which timers also read `cron` in ([store.md](../timers/store.md)). It
 does **not** carry the secret catalog — the admissible secret names are the key set of the live
 ESO-materialised catalog Secret, read per composition
 ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)), so only that Secret's *name*

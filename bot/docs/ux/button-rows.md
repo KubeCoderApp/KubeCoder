@@ -107,10 +107,11 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
   withheld set adds no byte. A withheld env is named in the text and not given a row — the render is
   handed its id, and an id is no projection to label a button with.
   The rows are ordered by the **visible name** — the display label the row itself shows, so a rename
-  moves the env — compared case-insensitively and with runs of digits read as numbers (`env2` before
-  `env10`, `aRepo` before `Zed`), ties broken on the raw label so the order is total. The sort is in
-  `render.py` and therefore covers `/ls` and the `Envs` tap alike, and it replaces the controller's
-  own list order. `_visible_name_key` takes the **rendered label** rather than an `Environment`,
+  moves the env — through the contracts package's shared `visible_name_key`: case-insensitive, with
+  runs of digits read as numbers (`env2` before `env10`), and the order a timer run picks a project's
+  environments in ([shared-rules.md](../../../packages/kubecoder-contracts/docs/shared-rules.md)).
+  The sort is in `render.py` and therefore covers `/ls` and the `Envs` tap alike, and it replaces the
+  controller's own list order. The key takes the **rendered label** rather than an `Environment`,
   which is what lets `/capacity`'s per-env rows sort by the same comparison: those rows hold a
   `CapacityEnvironment` joined to the handler's label map
   ([status-formatting.md](status-formatting.md)) — the handler builds it with the same

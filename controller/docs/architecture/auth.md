@@ -82,7 +82,7 @@ keyed by the client that made the call.
 
 Authorization is expressed as **data**. A route declares its self-action, or `None` for
 operator-only, and `WHITELIST_SELF_ACTIONS` holds the permitted set — **the in-pod verb set**:
-`restart`, `stop`, `rename`, `read`. A recognized env principal is authorized **only** on a
+`restart`, `stop`, `rename`, `read`, `timers`. A recognized env principal is authorized **only** on a
 whitelisted self-action **and only** when the route's `{env_id}` matches the principal's own env.
 Everything else is refused before the action runs:
 
@@ -104,7 +104,10 @@ the same token it restarts with. The route already carries `{env_id}`, so the ex
 governs it unchanged and the `Environment` response shape is untouched. The
 [pushed env-state stream](../surfaces/env-state-stream.md) rides that same entry rather than adding
 one: it serves the same resource, and a second self-action would be a second name for one
-capability.
+capability. `timers` is one entry for the three env-scoped timer routes. They carry `{env_id}`, so
+the own-env check governs them, and they then serve only the project that env's record names. So an
+in-pod caller never names a repository and cannot reach another project's timers
+([store.md](../timers/store.md)).
 
 The controller delivers the token to the pod as the `KUBECODER_ENV_TOKEN` secretKeyRef and its own
 in-cluster origin as the plain `KUBECODER_CONTROLLER_URL` env var — those two plus the env-id the pod

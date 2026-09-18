@@ -34,8 +34,9 @@ The poke exists because nothing else would notice an in-pod status change: the
 worker pokes over the channel the controller already holds open. The producers fire it as the
 `/status` document moves (D126 — the producer list is the worker's
 [notifications doc](../../../worker/docs/api/notifications.md) to own), which includes a Claude **turn
-boundary**, since a session's derived title and last activity move with one. That is the cadence this
-controller pays: a poke per turn per session, each answered by one `/status` pull. The change gate
+boundary**, since a session's derived title, last activity and `working` move with one. That is the
+cadence this controller pays: a poke at each end of a turn, per session, each answered by one
+`/status` pull. The change gate
 turns any
 resulting projected change into a pushed frame ([change-reconciler.md](change-reconciler.md), D166), so the operator's card
 stays fresh during normal operation rather than just the setup line.

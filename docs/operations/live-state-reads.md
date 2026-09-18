@@ -29,8 +29,9 @@ env-id. Under the project slug:
 
 System state lives beside the project directories, under `/zfs/system/`: the single shared home
 `home/` (mounted `/home/ubuntu` on every env pod, D061), the repo MRU `recents.json`, the fleet
-stream's per-client positions `notification-cursors.json`, and the minted surface-① credentials
-`client-credentials.json` — names and one-way digests, never a credential. Full semantics:
+stream's per-client positions `notification-cursors.json`, the minted surface-① credentials
+`client-credentials.json` — names and one-way digests, never a credential — and every project's
+timers with their run records, `timers.json`. Full semantics:
 [storage-and-metadata.md](../../controller/docs/state/storage-and-metadata.md).
 
 This is how you confirm an overlay was created or deduped, a sidecar data directory was made, or a
