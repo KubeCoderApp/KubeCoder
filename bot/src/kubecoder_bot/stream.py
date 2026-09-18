@@ -37,6 +37,8 @@ from kubecoder_contracts import (
     EnvironmentGone,
     EnvironmentSessions,
     PendingClientEnrollment,
+    Timer,
+    TimerGone,
 )
 
 from .events import EventRenderer
@@ -59,6 +61,8 @@ Frame = (
     | EnvironmentSessions
     | AgentNotification
     | PendingClientEnrollment
+    | Timer
+    | TimerGone
 )
 
 # The wire's ``event:`` field → the model its ``data:`` carries.
@@ -68,6 +72,8 @@ _FRAME_MODELS: dict[str, type[Frame]] = {
     "sessions": EnvironmentSessions,
     "notification": AgentNotification,
     "enrollment": PendingClientEnrollment,
+    "timer": Timer,
+    "timer-gone": TimerGone,
 }
 
 
@@ -205,6 +211,10 @@ class FleetSubscriber:
             await self._events.handle_notification(frame)
         elif isinstance(frame, PendingClientEnrollment):
             await self._events.handle_enrollment(frame)
+        elif isinstance(frame, Timer):
+            await self._events.handle_timer(frame)
+        elif isinstance(frame, TimerGone):
+            await self._events.handle_timer_gone(frame.timer_id)
 
     @staticmethod
     def _parse(name: str, raw: str) -> Frame | None:

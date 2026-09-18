@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import html
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
@@ -44,6 +44,10 @@ from kubecoder_contracts import (
     SessionView,
     SetupStatus,
     SetupStepStatus,
+    Timer,
+    TimerFailure,
+    TimerFailureOutcome,
+    TimerFailureReason,
     TunnelState,
     TunnelStatus,
     visible_name_key,
@@ -1312,6 +1316,99 @@ def restart_notification(env: Environment) -> RenderedMessage:
         f"<b>{esc(display_label(env))}</b>\n{line}",
         [[button("Open", cb(CB_ENV, env.env_id))]],
     )
+
+
+# --- the timer skip / failure broadcast -------------------------------------------------
+
+_TIMER_OUTCOME_HEAD = {
+    TimerFailureOutcome.skipped: "⏭ Timer skipped",
+    TimerFailureOutcome.failed: "❌ Timer failed",
+}
+
+# The skip reasons' words. They name no environment: the judged lines under the headline do.
+_TIMER_SKIP_WORDS = {
+    TimerFailureReason.in_use: "every environment was in use",
+    TimerFailureReason.no_environment: "the project has no environment",
+    TimerFailureReason.no_capacity: "no capacity to start an environment",
+}
+
+# The failed reasons' words: with ``{env}``, the visible name of the environment the run reached,
+# and without one — a `controller-restarted` or `controller-error` record can carry no `envId`.
+_TIMER_FAILED_WORDS = {
+    TimerFailureReason.start: ("could not start {env}", "could not start an environment"),
+    TimerFailureReason.worker_unreachable: (
+        "could not reach the worker in {env}",
+        "could not reach the worker",
+    ),
+    TimerFailureReason.timeout: ("timed out in {env}", "timed out"),
+    TimerFailureReason.turn_error: (
+        "the turn ended in an error in {env}",
+        "the turn ended in an error",
+    ),
+    TimerFailureReason.controller_restarted: (
+        "lost to a controller restart in {env}",
+        "lost to a controller restart",
+    ),
+    TimerFailureReason.controller_error: (
+        "the controller hit an unexpected error in {env}",
+        "the controller hit an unexpected error",
+    ),
+}
+
+# The judged environments listed before the "… and N more" tail, and each one's `detail` budget:
+# the detail is the controller's prose, and a start refusal's carries a problem title off the wire.
+_TIMER_JUDGED_CAP = 5
+_TIMER_DETAIL_BUDGET = 200
+
+
+def timer_reason(failure: TimerFailure, labels: Mapping[str, str]) -> str:
+    """A failure record's reason in words, HTML-escaped — the one rendering of a reason, which
+    every timer screen shares. ``labels`` maps env_id → display label; an env absent from it is
+    named by its env_id. The words name the environment the run reached only when the record
+    carries one; a `timeout` states no duration, since nothing on the record bounds the run
+    timeout."""
+    skip = _TIMER_SKIP_WORDS.get(failure.reason)
+    if skip is not None:
+        return skip
+    reached, unreached = _TIMER_FAILED_WORDS[failure.reason]
+    if failure.env_id is None:
+        return unreached
+    return reached.format(env=esc(labels.get(failure.env_id, failure.env_id)))
+
+
+def timer_judged_lines(failure: TimerFailure, labels: Mapping[str, str]) -> list[str]:
+    """One line per environment the run judged and could not use — its display label (``labels``,
+    else its env_id) and the controller's own ``detail`` — capped at :data:`_TIMER_JUDGED_CAP` with
+    a single "… and N more" tail."""
+    shown = failure.judged[:_TIMER_JUDGED_CAP]
+    lines = [
+        f"• {esc(labels.get(j.env_id, j.env_id))}: "
+        f"{_clamp_escaped(j.detail, _TIMER_DETAIL_BUDGET, keep='start')}"
+        for j in shown
+    ]
+    remaining = len(failure.judged) - len(shown)
+    if remaining > 0:
+        lines.append(f"… and {remaining} more")
+    return lines
+
+
+def timer_failure_notification(
+    timer: Timer, failure: TimerFailure, labels: Mapping[str, str]
+) -> RenderedMessage:
+    """The standalone message for a timer run the bot watched end in ``lastFailure``
+    (``events.py``): "⏭ Timer skipped" or "❌ Timer failed", the timer's title and repo, and the
+    reason in words (:func:`timer_reason`), followed by the judged environments when the run judged
+    any (:func:`timer_judged_lines`).
+
+    No control: the message is a fresh, UNTRACKED broadcast and names no environment's card."""
+    head = (
+        f"{_TIMER_OUTCOME_HEAD[failure.outcome]}: {esc(timer.title)} · {esc(timer.repo)}"
+        f" — {timer_reason(failure, labels)}"
+    )
+    judged = timer_judged_lines(failure, labels)
+    if judged:
+        head += ":"
+    return RenderedMessage("\n".join([head, *judged]))
 
 
 # --- code-tunnel ------------------------------------------------------------------------

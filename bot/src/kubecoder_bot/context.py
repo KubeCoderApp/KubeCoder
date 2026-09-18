@@ -28,6 +28,7 @@ from .handlers import register_handlers
 from .sessions import SessionSets
 from .state import BotState
 from .stream import FleetSubscriber
+from .timers import TimerSet
 
 
 @dataclass
@@ -81,9 +82,10 @@ def build_context(settings: Settings) -> BotContext:
     # One store, two readers: the renderer folds each pushed session set into it, the handler
     # layer renders the Sessions screen from it.
     sessions = SessionSets()
+    timers = TimerSet()
     if settings.bot_token:
         application = build_application(settings, controller, state, sessions)
-        renderer = EventRenderer(application, state, settings, controller, sessions)
+        renderer = EventRenderer(application, state, settings, controller, sessions, timers)
         stream = FleetSubscriber(renderer, open_stream=controller.open_stream)
     else:
         application = None

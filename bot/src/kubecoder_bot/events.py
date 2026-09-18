@@ -1,15 +1,16 @@
 """Rendering the controller's pushed environment state to Telegram.
 
 This is **not** a Telegram handler — it is driven by the fleet subscription
-(:mod:`kubecoder_bot.stream`), which hands each frame it reads to one of the five entry points
+(:mod:`kubecoder_bot.stream`), which hands each frame it reads to one of the seven entry points
 below: ``state`` to :meth:`EventRenderer.handle_state`, ``gone`` to
 :meth:`EventRenderer.handle_gone`, ``sessions`` to :meth:`EventRenderer.handle_sessions`,
-``notification`` to :meth:`EventRenderer.handle_notification` and ``enrollment`` to
-:meth:`EventRenderer.handle_enrollment` — the one kind that names no env at all. The env-keyed
-kinds edit that env's tracked message(s) in place, or broadcast a fresh message to the
-allow-listed chats for an env the bot hasn't rendered yet (created out-of-band, or seen
-post-restart) — R4/R7. A state frame carries the whole environment and is idempotent, so a
-redelivered one renders the same card and there is nothing to de-duplicate.
+``notification`` to :meth:`EventRenderer.handle_notification`, ``enrollment`` to
+:meth:`EventRenderer.handle_enrollment`, and ``timer`` / ``timer-gone`` to
+:meth:`EventRenderer.handle_timer` / :meth:`EventRenderer.handle_timer_gone` — the three kinds
+that name no env. The env-keyed kinds edit that env's tracked message(s) in place, or broadcast a
+fresh message to the allow-listed chats for an env the bot hasn't rendered yet (created
+out-of-band, or seen post-restart) — R4/R7. A state frame carries the whole environment and is
+idempotent, so a redelivered one renders the same card and there is nothing to de-duplicate.
 
 An env's **session screens** are edited into that same tracked message, so a ``state`` frame
 skips a message showing one rather than replacing the operator's screen with the env card; the
@@ -43,6 +44,7 @@ from kubecoder_contracts import (
     Environment,
     EnvironmentSessions,
     PendingClientEnrollment,
+    Timer,
 )
 
 from . import render
@@ -54,6 +56,7 @@ from .render import RenderedMessage
 from .sessions import SessionSets, render_headless, render_sessions
 from .stash import WORKFLOW_INTERRUPTED
 from .state import BotState, SessionScreen
+from .timers import TimerSet
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +67,7 @@ class EventRenderer:
     (:meth:`seed`), since a frame carries one env while the decisions taken here are made against
     all of them.
 
-    The five entry points are driven from the subscription's single task, one frame at a time and
+    The seven entry points are driven from the subscription's single task, one frame at a time and
     in arrival order: that is why nothing here serializes per env. The concurrency that remains is
     a Telegram handler rendering beside them — a separate task — which is what
     ``BotState.list_lock`` covers."""
@@ -76,6 +79,7 @@ class EventRenderer:
         settings: Settings,
         controller: ControllerClient,
         sessions: SessionSets,
+        timers: TimerSet,
     ) -> None:
         self.bot = application.bot
         # The Application itself, for the per-chat ``chat_data`` a re-rendered Sessions list
@@ -86,6 +90,7 @@ class EventRenderer:
         self.settings = settings
         self.controller = controller
         self._sessions = sessions
+        self._timers = timers
         self._fleet = FleetView()
 
     async def seed(self) -> None:
@@ -112,7 +117,12 @@ class EventRenderer:
         takes an arrival word and no path broadcasts. The process's first connect therefore renders
         nothing at all — nothing is tracked and no chat is showing a list. The re-render is
         unconditional rather than change-aware: Telegram answers an identical edit "message is not
-        modified", which :func:`~kubecoder_bot.messaging.send_or_edit` swallows."""
+        modified", which :func:`~kubecoder_bot.messaging.send_or_edit` swallows.
+
+        The held timers are dropped here rather than fetched: the stream seeds them itself, as one
+        ``timer`` frame each after this returns, and :meth:`handle_timer` adopts each of those as a
+        first sighting — silently (:meth:`~kubecoder_bot.timers.TimerSet.clear`)."""
+        self._timers.clear()
         fleet = await self.controller.list_environments()
         envs, degraded = fleet.items, set(fleet.unprojectable)
         # Departures BEFORE the fleet is replaced: the deleted line's label and repo are read from
@@ -238,6 +248,31 @@ class EventRenderer:
         closed."""
         await self._broadcast_fresh(render.enrollment_prompt(request))
 
+    async def handle_timer(self, timer: Timer) -> None:
+        """Render one ``timer`` frame: adopt the timer and, when the frame is a run the bot watched
+        end in ``lastFailure`` — skipped or failed — broadcast it standalone to every allow-listed
+        chat. A success, a run starting and a timer first seen here announce nothing
+        (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
+
+        The message names each environment by its visible name, read from the fleet the bot holds;
+        one it does not hold is named by its env id."""
+        failure = self._timers.observe(timer)
+        if failure is None:
+            return
+        env_ids = {judged.env_id for judged in failure.judged}
+        if failure.env_id is not None:
+            env_ids.add(failure.env_id)
+        labels = {}
+        for env_id in env_ids:
+            env = self._fleet.environment(env_id)
+            labels[env_id] = render.display_label_or(env.name if env else None, env_id)
+        await self._broadcast_fresh(render.timer_failure_notification(timer, failure, labels))
+
+    async def handle_timer_gone(self, timer_id: str) -> None:
+        """Render one ``timer-gone`` frame: the timer is dropped from those the bot holds. It
+        announces nothing, and one the bot does not hold is nothing to do."""
+        self._timers.forget(timer_id)
+
     async def _refresh_env_list(self) -> None:
         """Re-render every chat's tracked env-list message from the fleet the bot holds, so the
         list a chat is showing follows both statuses and membership without the operator asking
@@ -325,7 +360,8 @@ class EventRenderer:
 
     async def _broadcast_fresh(self, rendered: RenderedMessage) -> None:
         """Post a standalone message *fresh + untracked* to every allow-listed chat — the path the
-        issues notification (D165), the restart broadcast and the enrollment prompt (187) take.
+        issues notification (D165), the restart broadcast, the enrollment prompt (187) and the timer
+        skip / failure message take.
 
         Untracked on purpose: the tracked card is ``BotState._env_messages``, and tracking one of
         these would re-point the env's later lifecycle edits at it and orphan the real detail card.

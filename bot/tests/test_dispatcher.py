@@ -27,6 +27,8 @@ from kubecoder_contracts import (
     SessionMode,
     SessionOpResult,
     SessionState,
+    TimerFailureReason,
+    TimerRunning,
     TunnelState,
     TunnelStatus,
 )
@@ -51,12 +53,15 @@ from .conftest import (
     make_env,
     make_session,
     make_settings,
+    make_timer,
     name_conflict_error,
     ready_env,
     repo_cleanup_conflict_error,
     repo_item,
     restarted_env,
     scored,
+    timer_failure,
+    timer_success,
 )
 
 # The serialized action-bar reply keyboard a fresh intro send carries (BT-01).
@@ -5305,3 +5310,113 @@ def test_an_enrollment_frame_broadcasts_the_prompt_to_every_allowed_chat(control
         assert d.state.messages_for("vscode-laptop") == []
 
     drive(controller, body, settings=settings)
+
+
+# --- 228: the timer channel's skip / failure broadcast -----------------------------------------
+
+
+def _named_fleet() -> list[Environment]:
+    return [make_env("e-1", name="KubeCoder-1"), make_env("e-2", name="KubeCoder-2")]
+
+
+def test_an_observed_in_use_skip_broadcasts_loud_with_its_judged_lines(controller) -> None:  # V03
+    # The D2 ruling's shape, off a timer the bot holds: title · repo, the reason in words, and each
+    # judged environment by the name the operator sees, with the controller's own detail. Every
+    # allow-listed chat gets a fresh copy, loud, and none is adopted as an env card.
+    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+
+    async def body(d) -> None:
+        await d.seed(*_named_fleet())
+        await d.timer_frame(make_timer())
+        failure = timer_failure(
+            judged=[("e-1", "session claude-2 is working"), ("e-2", "its setup is still running")]
+        )
+        await d.timer_frame(make_timer(last_failure=failure))
+        sends = d.rec.of("sendMessage")
+        assert sorted(p["chat_id"] for p in sends) == sorted([CHAT_ID, OTHER_CHAT_ID])
+        for p in sends:
+            assert p["text"] == (
+                "⏭ Timer skipped: Nightly triage · pvginkel/KubeCoder — every environment was in"
+                " use:\n• KubeCoder-1: session claude-2 is working\n"
+                "• KubeCoder-2: its setup is still running"
+            )
+            assert not p.get("disable_notification")  # LOUD: falsy-or-absent
+            assert "reply_markup" not in p
+        assert d.state.messages_for("e-1") == []  # untracked
+
+    drive(controller, body, settings=settings)
+
+
+def test_an_observed_failure_names_the_environment_it_reached(controller) -> None:  # V12
+    # A timeout states no minutes (plan review r1 Q1): nothing on the record bounds the run timeout.
+    async def body(d) -> None:
+        await d.seed(*_named_fleet())
+        await d.timer_frame(make_timer())
+        failure = timer_failure(TimerFailureReason.timeout, env_id="e-1")
+        await d.timer_frame(make_timer(last_failure=failure))
+        sends = d.rec.of("sendMessage")
+        assert [p["text"] for p in sends] == [
+            "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — timed out in KubeCoder-1"
+        ]
+        assert not sends[0].get("disable_notification")
+
+    drive(controller, body)
+
+
+def test_an_environment_the_bot_does_not_hold_is_named_by_its_env_id(controller) -> None:  # V03
+    async def body(d) -> None:
+        await d.seed(*_named_fleet())
+        await d.timer_frame(make_timer())
+        failure = timer_failure(
+            TimerFailureReason.no_capacity,
+            judged=[("e-1", "not running (stopped)"), ("e-9", "not running (stopped)")],
+        )
+        await d.timer_frame(make_timer(last_failure=failure))
+        assert d.rec.last_text() == (
+            "⏭ Timer skipped: Nightly triage · pvginkel/KubeCoder — no capacity to start an"
+            " environment:\n• KubeCoder-1: not running (stopped)\n• e-9: not running (stopped)"
+        )
+
+    drive(controller, body)
+
+
+def test_a_success_a_run_starting_and_a_redelivery_broadcast_nothing(controller) -> None:  # V13
+    # Open question 3's ruling: a finished run is not announced, nor is a run starting; and a frame
+    # that leaves `lastFailure` as the bot holds it ended no failed run.
+    async def body(d) -> None:
+        await d.seed(*_named_fleet())
+        failure = timer_failure()
+        await d.timer_frame(make_timer(last_failure=failure))
+        running = TimerRunning(
+            scheduled_for=failure.ended_at, started_at=failure.ended_at, started_environment=False
+        )
+        started = make_timer(last_failure=failure).model_copy(update={"running": running})
+        await d.timer_frame(started)
+        await d.timer_frame(make_timer(last_failure=failure, last_success=timer_success()))
+        await d.timer_frame(make_timer(last_failure=failure, last_success=timer_success()))
+        assert d.rec.of("sendMessage") == []
+
+    drive(controller, body)
+
+
+def test_a_first_seen_timer_and_a_re_seed_broadcast_nothing(controller) -> None:  # V13 / V21
+    # A timer the bot first learns of carries runs that ended before it was reading (D225), and a
+    # (re)connect's seed makes every timer a first sighting again.
+    async def body(d) -> None:
+        await d.seed(*_named_fleet())
+        await d.timer_frame(make_timer(last_failure=timer_failure()))
+        await d.seed(*_named_fleet())
+        failure = timer_failure(TimerFailureReason.controller_error)
+        await d.timer_frame(make_timer(last_failure=failure))
+        assert d.rec.of("sendMessage") == []
+
+    drive(controller, body)
+
+
+def test_a_timer_gone_for_a_timer_not_held_renders_nothing(controller) -> None:  # V13
+    async def body(d) -> None:
+        await d.timer_gone_frame("never-held")
+        assert d.rec.of("sendMessage") == []
+        assert d.rec.of("editMessageText") == []
+
+    drive(controller, body)

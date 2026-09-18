@@ -16,6 +16,7 @@ import pytest
 from kubecoder_bot import render
 from kubecoder_bot.render import cb
 from kubecoder_bot.stream import BACKOFF_BASE_SECONDS, FleetSubscriber
+from kubecoder_contracts import TimerFailureReason
 
 from .conftest import (
     CHAT_ID,
@@ -27,10 +28,14 @@ from .conftest import (
     make_enrollment,
     make_env,
     make_session,
+    make_timer,
     notification_frame_lines,
     ready_env,
     sessions_frame_lines,
     state_frame_lines,
+    timer_failure,
+    timer_frame_lines,
+    timer_gone_frame_lines,
 )
 
 
@@ -151,6 +156,52 @@ def test_a_reconnect_re_announces_a_still_pending_request(controller) -> None:  
         sends = d.rec.of("sendMessage")
         assert len(sends) == 2
         assert sends[0]["reply_markup"] == sends[1]["reply_markup"]
+
+    drive(controller, body)
+
+
+def test_a_timer_frame_reaches_its_own_handler(controller) -> None:  # 228 V03
+    # The first frame adopts the timer silently; the second, its run ended in `lastFailure`, is
+    # what only `handle_timer` turns into the skip message.
+    async def body(d) -> None:
+        skipped = make_timer(last_failure=timer_failure(TimerFailureReason.no_environment))
+        lines = [*timer_frame_lines(make_timer()), *timer_frame_lines(skipped)]
+        await _consume(d, FakeStream(lines))
+        sends = d.rec.of("sendMessage")
+        assert [p["chat_id"] for p in sends] == [CHAT_ID]
+        assert sends[0]["text"].startswith("⏭ Timer skipped: Nightly triage")
+
+    drive(controller, body)
+
+
+def test_a_timer_gone_frame_reaches_its_own_handler(controller) -> None:  # 228 V13
+    async def body(d) -> None:
+        lines = [
+            *timer_frame_lines(make_timer("a")),
+            *timer_frame_lines(make_timer("b")),
+            *timer_gone_frame_lines("a"),
+            *timer_gone_frame_lines("never-held"),
+        ]
+        await _consume(d, FakeStream(lines))
+        assert [t.timer_id for t in d.timers.timers()] == ["b"]
+        assert d.rec.of("sendMessage") == []  # a departure announces nothing
+
+    drive(controller, body)
+
+
+def test_a_reconnect_replaces_the_held_timers(controller) -> None:  # 228 V21 (A1)
+    # The timer seed carries no end marker, so the clear at the connect's seed is what drops a timer
+    # deleted while the stream was down; and every timer the new connection seeds is a first
+    # sighting, so a record that moved while the bot was away announces nothing.
+    async def body(d) -> None:
+        moved = make_timer("a", last_failure=timer_failure())
+        stream = FakeStream(
+            [*timer_frame_lines(make_timer("a")), *timer_frame_lines(make_timer("b"))],
+            timer_frame_lines(moved),
+        )
+        await _consume(d, stream, stop_after=2)
+        assert [t.timer_id for t in d.timers.timers()] == ["a"]
+        assert d.rec.of("sendMessage") == []
 
     drive(controller, body)
 

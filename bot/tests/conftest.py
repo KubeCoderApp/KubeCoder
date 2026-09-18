@@ -46,6 +46,7 @@ from kubecoder_bot.events import EventRenderer
 from kubecoder_bot.sessions import SessionSets
 from kubecoder_bot.state import BotState
 from kubecoder_bot.stream import FleetSubscriber
+from kubecoder_bot.timers import TimerSet
 from kubecoder_contracts import (
     AgentNotification,
     Capabilities,
@@ -82,6 +83,13 @@ from kubecoder_contracts import (
     SetupStepStatus,
     SshdCapability,
     Storage,
+    Timer,
+    TimerFailure,
+    TimerFailureOutcome,
+    TimerFailureReason,
+    TimerGone,
+    TimerJudgedEnvironment,
+    TimerSuccess,
     TunnelStatus,
 )
 
@@ -265,6 +273,7 @@ class Driver:
     settings: Settings
     events: EventRenderer
     session_sets: SessionSets
+    timers: TimerSet
 
     async def message(
         self, text: str, *, chat_id: int = CHAT_ID, chat_type: str = "private"
@@ -326,6 +335,15 @@ class Driver:
         """Deliver one ``notification`` frame — an agent's message to a human."""
         await self.events.handle_notification(AgentNotification(env_id=env_id, message=message))
 
+    async def timer_frame(self, timer: Timer) -> None:
+        """Deliver one ``timer`` frame — the whole timer, pushed on its creation and every later
+        write, and once per timer on connect."""
+        await self.events.handle_timer(timer)
+
+    async def timer_gone_frame(self, timer_id: str) -> None:
+        """Deliver one ``timer-gone`` frame — the timer was deleted."""
+        await self.events.handle_timer_gone(timer_id)
+
     async def seed(self, *envs: Environment, unprojectable: list[str] | None = None) -> None:
         """Seed the fleet the bot holds through its production entry point — the startup fetch.
         The envs become the controller's answer to ``list_environments`` too, so a handler that
@@ -368,10 +386,13 @@ async def bot_app(
     state = BotState()
     rec = rec or RecordingRequest()
     session_sets = SessionSets()
+    timers = TimerSet()
     app = build_application(  # type: ignore[arg-type]
         settings, controller, state, session_sets, request=rec
     )
-    events = EventRenderer(app, state, settings, controller, session_sets)  # type: ignore[arg-type]
+    events = EventRenderer(  # type: ignore[arg-type]
+        app, state, settings, controller, session_sets, timers
+    )
     await app.initialize()
     try:
         yield Driver(
@@ -382,6 +403,7 @@ async def bot_app(
             settings=settings,
             events=events,
             session_sets=session_sets,
+            timers=timers,
         )
     finally:
         await app.shutdown()
@@ -649,6 +671,68 @@ def make_enrollment(
         name=name,
         verification_code=verification_code,
         replaces_existing=replaces_existing,
+    )
+
+
+_TIMER_AT = datetime(2026, 9, 19, 1, 0, tzinfo=UTC)
+
+
+def make_timer(
+    timer_id: str = "3f9a1c2e",
+    *,
+    title: str = "Nightly triage",
+    repo: str = "pvginkel/KubeCoder",
+    last_success: TimerSuccess | None = None,
+    last_failure: TimerFailure | None = None,
+) -> Timer:
+    """A cron timer as the controller pushes it — never run unless a record is passed."""
+    return Timer(
+        timer_id=timer_id,
+        repo=repo,
+        title=title,
+        prompt="Triage the open issues.",
+        cron="0 3 * * *",
+        timezone="Europe/Amsterdam",
+        created_at=_TIMER_AT,
+        next_run_at=_TIMER_AT,
+        last_success=last_success,
+        last_failure=last_failure,
+    )
+
+
+def timer_failure(
+    reason: TimerFailureReason = TimerFailureReason.in_use,
+    *,
+    env_id: str | None = None,
+    judged: list[tuple[str, str]] | None = None,
+    ended_at: datetime = _TIMER_AT,
+) -> TimerFailure:
+    """A ``lastFailure`` record, its outcome the one the contract pairs with ``reason``;
+    ``judged`` is ``(env_id, detail)`` pairs."""
+    skips = {
+        TimerFailureReason.in_use,
+        TimerFailureReason.no_environment,
+        TimerFailureReason.no_capacity,
+    }
+    return TimerFailure(
+        scheduled_for=_TIMER_AT,
+        started_at=_TIMER_AT,
+        ended_at=ended_at,
+        outcome=TimerFailureOutcome.skipped if reason in skips else TimerFailureOutcome.failed,
+        reason=reason,
+        env_id=env_id,
+        judged=[TimerJudgedEnvironment(env_id=e, detail=d) for e, d in judged or []],
+    )
+
+
+def timer_success(env_id: str = "e-1", *, ended_at: datetime = _TIMER_AT) -> TimerSuccess:
+    return TimerSuccess(
+        scheduled_for=_TIMER_AT,
+        started_at=_TIMER_AT,
+        ended_at=ended_at,
+        env_id=env_id,
+        session_name="claude-3",
+        result="Triaged four issues.",
     )
 
 
@@ -1013,6 +1097,14 @@ def enrollment_frame_lines(request: PendingClientEnrollment) -> list[str]:
     return sse_frame("enrollment", request.model_dump_json(by_alias=True))
 
 
+def timer_frame_lines(timer: Timer) -> list[str]:
+    return sse_frame("timer", timer.model_dump_json(by_alias=True))
+
+
+def timer_gone_frame_lines(timer_id: str) -> list[str]:
+    return sse_frame("timer-gone", TimerGone(timer_id=timer_id).model_dump_json(by_alias=True))
+
+
 def make_app_context(
     controller: FakeController,
     *,
@@ -1032,7 +1124,9 @@ def make_app_context(
     app = build_application(  # type: ignore[arg-type]
         settings, controller, state, session_sets, request=rec
     )
-    events = EventRenderer(app, state, settings, controller, session_sets)  # type: ignore[arg-type]
+    events = EventRenderer(  # type: ignore[arg-type]
+        app, state, settings, controller, session_sets, TimerSet()
+    )
     stream = stream or FakeStream(park=True)
     context = BotContext(
         settings=settings,

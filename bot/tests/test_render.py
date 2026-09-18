@@ -27,6 +27,7 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStep,
     SetupStepStatus,
+    TimerFailureReason,
     TunnelState,
     TunnelStatus,
 )
@@ -39,10 +40,12 @@ from .conftest import (
     make_enrollment,
     make_env,
     make_session,
+    make_timer,
     ready_env,
     repo_item,
     restarted_env,
     scored,
+    timer_failure,
 )
 
 
@@ -3745,3 +3748,105 @@ def test_enrollment_terminals_carry_no_controls() -> None:  # 187 V11
     assert "approved" in render.enrollment_approved().text
     assert "denied" in render.enrollment_denied().text
     assert "already answered" in render.enrollment_closed().text
+
+
+# --- 228: a timer failure record's words ------------------------------------------------------
+
+_LABELS = {"e-1": "KubeCoder-1"}
+
+
+@pytest.mark.parametrize(
+    ("reason", "reached", "unreached"),
+    [
+        (TimerFailureReason.in_use, "every environment was in use", None),
+        (TimerFailureReason.no_environment, "the project has no environment", None),
+        (TimerFailureReason.no_capacity, "no capacity to start an environment", None),
+        (TimerFailureReason.start, "could not start KubeCoder-1", "could not start an environment"),
+        (
+            TimerFailureReason.worker_unreachable,
+            "could not reach the worker in KubeCoder-1",
+            "could not reach the worker",
+        ),
+        (TimerFailureReason.timeout, "timed out in KubeCoder-1", "timed out"),
+        (
+            TimerFailureReason.turn_error,
+            "the turn ended in an error in KubeCoder-1",
+            "the turn ended in an error",
+        ),
+        (
+            TimerFailureReason.controller_restarted,
+            "lost to a controller restart in KubeCoder-1",
+            "lost to a controller restart",
+        ),
+        (
+            TimerFailureReason.controller_error,
+            "the controller hit an unexpected error in KubeCoder-1",
+            "the controller hit an unexpected error",
+        ),
+    ],
+)
+def test_every_timer_failure_reason_has_its_words(reason, reached, unreached) -> None:  # 228 V12
+    # A skip's words never name an environment — its judged lines do; a failure's name the one the
+    # run reached, and read whole without one (a controller-error before the pick carries none).
+    assert render.timer_reason(timer_failure(reason, env_id="e-1"), _LABELS) == reached
+    assert render.timer_reason(timer_failure(reason), _LABELS) == (unreached or reached)
+
+
+def test_the_reason_table_covers_every_reason_on_the_wire() -> None:  # 228 V12
+    worded = set(render._TIMER_SKIP_WORDS) | set(render._TIMER_FAILED_WORDS)
+    assert worded == set(TimerFailureReason)
+
+
+@pytest.mark.parametrize(
+    ("reason", "head"),
+    [
+        (TimerFailureReason.no_environment, "⏭ Timer skipped"),
+        (TimerFailureReason.controller_error, "❌ Timer failed"),
+    ],
+)
+def test_the_notification_heads_with_the_outcome(reason, head) -> None:  # 228 V03 / V12
+    msg = render.timer_failure_notification(make_timer(), timer_failure(reason), {})
+    assert msg.text == f"{head}: Nightly triage · pvginkel/KubeCoder — " + render.timer_reason(
+        timer_failure(reason), {}
+    )
+    assert msg.buttons == []
+
+
+def test_a_start_failure_lists_its_judged_environment() -> None:  # 228 V12
+    failure = timer_failure(
+        TimerFailureReason.start, env_id="e-1", judged=[("e-1", "error after its start")]
+    )
+    msg = render.timer_failure_notification(make_timer(), failure, _LABELS)
+    assert msg.text == (
+        "❌ Timer failed: Nightly triage · pvginkel/KubeCoder — could not start KubeCoder-1:\n"
+        "• KubeCoder-1: error after its start"
+    )
+
+
+def test_the_judged_lines_are_capped_with_a_tail() -> None:  # 228 V03 — "and N more"
+    judged = [(f"e-{i}", "not running (stopped)") for i in range(1, 9)]
+    lines = render.timer_judged_lines(timer_failure(judged=judged), _LABELS)
+    assert len(lines) == render._TIMER_JUDGED_CAP + 1
+    assert lines[0] == "• KubeCoder-1: not running (stopped)"
+    assert lines[-1] == f"… and {8 - render._TIMER_JUDGED_CAP} more"
+
+
+def test_the_timer_notification_escapes_and_clamps_what_rides_the_wire() -> None:  # 228 V03
+    long_detail = "x" * 1000
+    failure = timer_failure(judged=[("e-1", long_detail)])
+    msg = render.timer_failure_notification(make_timer(title="<b>&"), failure, {"e-1": "<i>"})
+    assert msg.text.startswith("⏭ Timer skipped: &lt;b&gt;&amp; · ")
+    assert "• &lt;i&gt;: " in msg.text
+    assert len(msg.text.splitlines()[1]) < 250  # the detail is clamped
+
+
+def test_the_worst_case_timer_notification_fits_telegram() -> None:  # 228 V03
+    # Every free string at its bound, each one escaping at the widest substitution: a 64-char title
+    # and display names (the rename rule), a GitHub-maximal repo, capped judged lines whose details
+    # overrun their budget.
+    wide = "'" * 64
+    judged = [(f"e-{i}", "'" * 1000) for i in range(10)]
+    labels = {f"e-{i}": wide for i in range(10)}
+    failure = timer_failure(TimerFailureReason.in_use, env_id="e-0", judged=judged)
+    timer = make_timer(title=wide, repo=f"{'o' * 39}/{'n' * 100}")
+    assert len(render.timer_failure_notification(timer, failure, labels).text) < 4096
