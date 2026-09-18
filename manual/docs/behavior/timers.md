@@ -55,11 +55,10 @@ reads every timer's `cron` in UTC instead.
 KubeCoder checks every timer once a minute, so a run starts up to a minute after its time. Beyond
 that:
 
-- **After KubeCoder itself restarts**, its first check waits until it has finished restarting the
-  running environments. A new KubeCoder version restarts all of them.
-- **An occurrence missed while KubeCoder was down runs late, once.** At most one missed occurrence is
-  caught up, the most recent one. A daily 03:00 timer runs once when KubeCoder is back after a
-  weekend down, and an hourly one runs once, for the latest hour, after five hours down.
+- **An occurrence missed while KubeCoder was down comes due late, once**, at KubeCoder's first
+  check. Only the most recent missed occurrence does: a daily 03:00 timer comes due once when
+  KubeCoder is back after a weekend down, and an hourly one once, for the latest hour, after five
+  hours down.
 - **A stopped environment has to be started first.** The prompt is sent only once the environment
   is up and its setup has finished.
 
@@ -192,9 +191,9 @@ Timers and their records survive a restart of KubeCoder and every new version of
 
 A run in flight does not survive one. It is not resumed and not run again. A new KubeCoder version
 also restarts every running environment, which takes the run's session with it. When KubeCoder is
-back, and has finished restarting the running environments, it records that run as failed with
-`controller-restarted`. It then ends the run's session if the session survived, and gives an
-environment the run had started the same guarded stop. No run starts before then.
+back, it records that run as failed with `controller-restarted`. It then ends the run's session if
+the session survived, and gives an environment the run had started the same guarded stop. No run
+starts before then.
 
 ## A one-off is kept for a week
 
