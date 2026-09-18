@@ -60,9 +60,10 @@ from .tools.timer import register_timer_tools
 SERVER_NAME = "kubecoder-mcp"
 SERVER_INSTRUCTIONS = (
     "KubeCoder MCP adapter — drive KubeCoder dev environments over the controller REST boundary. "
-    "Every environment, session and project tool takes an explicit `env` identifier. The timer "
-    "tools take none: a timer belongs to a project, named by its `repo`, and each run picks one of "
-    "that project's environments."
+    "Every environment, session and project tool takes an explicit `env` identifier, except "
+    "`create_environment`, which names the `repo` to create one for. The timer tools take none: a "
+    "timer belongs to a project, named by its `repo`, and each run picks one of that project's "
+    "environments."
 )
 STREAMABLE_HTTP_PATH = "/mcp"
 

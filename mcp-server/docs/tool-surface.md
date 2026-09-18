@@ -43,14 +43,16 @@ Two things carry the human-readable half:
 
 The server itself also carries `instructions` (`server.py`'s `SERVER_INSTRUCTIONS`) — the orientation the client sees
 before any tool: what the server is for, that every environment, session and project tool names its
-environment explicitly, and that the timer tools name a repo instead.
+environment explicitly, and that `create_environment` and the timer tools name a repo instead.
 
 ## Every tool names its target explicitly (D153)
 
 There is no server-side "current environment" and no way to set one. Every tool that acts on an
-environment takes an explicit `env` argument. Two classes of tool take none:
+environment takes an explicit `env` argument. Three take none:
 
 - **`list_environments`**, which targets no single environment.
+- **`create_environment`**, whose environment does not exist yet: it names the `repo` to create one
+  for.
 - **The timer family** — `list_timers`, `get_timer`, `create_timer`, `delete_timer`, `run_timer`.
   A timer belongs to a project, named by its `repo`, and not to an environment: each run picks one
   of that project's environments when it falls due. `create_timer` names the `repo`, `list_timers`

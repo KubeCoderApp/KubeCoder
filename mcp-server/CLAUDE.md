@@ -22,8 +22,8 @@ loopback inside an env pod.
 - **Never re-declare a tool name, argument or schema.** Type hints on the tool signature *are* the
   schema, derived from the contracts models.
 - **Every tool names its target explicitly.** An environment, session or project tool takes an
-  `env`; a timer tool takes a `repo` or a timer id, never an `env` (D153). There is no "current
-  environment".
+  `env`, `create_environment` excepted, which names a `repo`; a timer tool takes a `repo` or a timer
+  id, never an `env` (D153). There is no "current environment".
 - **Polling only.** No notification, subscribe or watch tool, and nothing pushed to the client.
 - **Ride the right HTTP client.** The project run verbs use `project_controller`, the response
   long-poll uses `sessions_stream_controller`, an env call that actually waits uses
