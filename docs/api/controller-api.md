@@ -1249,8 +1249,9 @@ in effect.
 
 `running`, `lastSuccess` and `lastFailure` are `null` on a timer that has never run. In
 `lastFailure`, `outcome` ∈ `{ skipped, failed }`, `reason` ∈ `{ in-use, no-environment,
-no-capacity, start, worker-unreachable, timeout, controller-restarted, turn-error }`, and `judged`
-lists the environments a run considered and could not use, each `{ envId, detail }`.
+no-capacity, start, worker-unreachable, timeout, controller-restarted, turn-error,
+controller-error }`, and `judged` lists the environments a run considered and could not use, each
+`{ envId, detail }`.
 
 ### How a timer runs
 
@@ -1307,6 +1308,7 @@ run's `scheduledFor` beside its `startedAt` shows how late it started. A one-off
   | `failed` / `timeout` | the turn outran the run timeout; the run interrupted it | the environment / the session / `[]` |
   | `failed` / `turn-error` | the turn ended in an error or was interrupted by someone else (its text in `result`), or the worker refused one of the run's session calls | the environment / the session / `[]` |
   | `failed` / `controller-restarted` | the controller restarted while the run was in flight | the environment / the session, as `running` had them / `[]` |
+  | `failed` / `controller-error` | the controller hit an error it does not handle; the traceback is in its log | the environment, if the run reached one / the session, if created / `[]` |
 
   A skip consumes its occurrence like any run: it is not retried or queued.
 - **Deleting a timer whose run is in flight** stops its later occurrences only. The run finishes

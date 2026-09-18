@@ -31,6 +31,12 @@ scheduled for the moment it was asked for. A run then:
 5. **records** ``lastSuccess`` or ``lastFailure`` and clears ``running``, which publishes. A timer
    deleted mid-run stays deleted, and the outcome is discarded.
 
+**A run that raises** outside the endings above is settled from how far it got: its session is
+ended if it created one, an environment it started gets the guarded stop, and it is recorded
+``failed / controller-error`` with the environment and session it reached. Each of those steps
+that raises is logged and the next still runs, so only a share refusing the record's write leaves
+``running`` set.
+
 **A run's claim.** From its pick until the run is done with the environment, the run holds a claim
 on it that every other pick honours, whatever the worker reports: a freshly created headless
 session reads idle until its prompt is sent, so a live read alone would let two runs take one
@@ -43,16 +49,17 @@ its lost run still holds.
 **The boot pass** (:meth:`TimerScheduler.recover`) handles the runs a previous controller left in
 flight — the ``running`` records the store held when the scheduler was built. Each is recorded
 ``failed / controller-restarted`` and its session is stopped if it survived the restart. An
-environment it started is claimed, and gets the guarded stop as a task of its own. A run is never
-re-attached. No run starts before the boot pass is done: the loop ticks only after it, and a run
-asked for earlier waits for it.
+environment it started is claimed, and gets the guarded stop as a task of its own. A step that
+raises for one lost run is logged, and that run's later steps and every other lost run still run.
+A run is never re-attached. No run starts before the boot pass is done: the loop ticks only after
+it, and a run asked for earlier waits for it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import aclosing, suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -124,6 +131,17 @@ class _Claim:
         self.timer_id = timer_id
 
 
+class _Progress:
+    """How far a run got — the environment and session it reached, and the cleanup it still owes
+    them: what a run that raised is settled from."""
+
+    def __init__(self) -> None:
+        self.env_id: str | None = None
+        self.session_name: str | None = None
+        self.session_open = False  # the session exists and has not been ended
+        self.stop_owed = False  # the run started env_id and its guarded stop has not returned
+
+
 def clamp_result(text: str) -> str:
     """``text`` within :data:`RESULT_LIMIT_BYTES`, keeping its tail when it is longer."""
     raw = text.encode()
@@ -183,22 +201,30 @@ class TimerScheduler:
         for timer in lost:
             run = timer.running
             assert run is not None  # in_flight answers only the timers whose run is set
+            logger.warning(
+                "timer %s: the run scheduled for %s was lost to a controller restart",
+                timer.timer_id,
+                run.scheduled_for.isoformat(),
+            )
             record = self._failure(
                 run,
                 TimerFailureReason.controller_restarted,
                 env_id=run.env_id,
                 session_name=run.session_name,
             )
-            await anyio.to_thread.run_sync(self._timers.finish, timer.timer_id, record)
-            logger.warning(
-                "timer %s: the run scheduled for %s was lost to a controller restart",
+            await _logged(
+                anyio.to_thread.run_sync(self._timers.finish, timer.timer_id, record),
+                "timer %s: the lost run's outcome could not be recorded",
                 timer.timer_id,
-                run.scheduled_for.isoformat(),
             )
             if run.env_id is None:
                 continue
             if run.session_name is not None:
-                await self._end_lost(timer.timer_id, run.env_id, run.session_name)
+                await _logged(
+                    self._end_lost(timer.timer_id, run.env_id, run.session_name),
+                    "timer %s: ending the lost run's session raised",
+                    timer.timer_id,
+                )
             if run.started_environment:
                 claim = _Claim(timer.timer_id)
                 self._claims[run.env_id] = claim
@@ -253,14 +279,44 @@ class TimerScheduler:
             run.scheduled_for.isoformat(),
         )
         claim = _Claim(timer.timer_id)
+        progress = _Progress()
         try:
-            record = await self._execute(timer, run, claim)
+            record = await self._execute(timer, run, claim, progress)
             _log_outcome(timer.timer_id, record)
             await anyio.to_thread.run_sync(self._timers.finish, timer.timer_id, record)
         except Exception:  # noqa: BLE001 — one run's fault must not reach the loop
-            logger.exception("timer %s: the run raised and recorded no outcome", timer.timer_id)
+            logger.exception("timer %s: the run raised an error it does not handle", timer.timer_id)
+            await self._settle_raised(timer.timer_id, run, claim, progress)
         finally:
             self._release(claim)
+
+    async def _settle_raised(
+        self, timer_id: str, run: TimerRunning, claim: _Claim, progress: _Progress
+    ) -> None:
+        """End a run that raised outside the endings it maps: end its session, give an environment
+        it started the guarded stop, and record it ``failed / controller-error``."""
+        env_id, name = progress.env_id, progress.session_name
+        if progress.session_open:
+            assert env_id is not None and name is not None
+            await _logged(
+                self._end(env_id, name), "timer %s: ending the run's session raised", timer_id
+            )
+        if progress.stop_owed:
+            assert env_id is not None
+            await _logged(
+                self._guarded_stop(claim, env_id, name),
+                "timer %s: the run's guarded stop raised",
+                timer_id,
+            )
+        record = self._failure(
+            run, TimerFailureReason.controller_error, env_id=env_id, session_name=name
+        )
+        _log_outcome(timer_id, record)
+        await _logged(
+            anyio.to_thread.run_sync(self._timers.finish, timer_id, record),
+            "timer %s: the run's outcome could not be recorded",
+            timer_id,
+        )
 
     async def _stop_lost(self, claim: _Claim, env_id: str, own_session: str | None) -> None:
         try:
@@ -271,7 +327,7 @@ class TimerScheduler:
             self._release(claim)
 
     async def _execute(
-        self, timer: StoredTimer, run: TimerRunning, claim: _Claim
+        self, timer: StoredTimer, run: TimerRunning, claim: _Claim, progress: _Progress
     ) -> TimerSuccess | TimerFailure:
         async with self._pick_lock:
             candidates = await anyio.to_thread.run_sync(self._candidates, timer.repo)
@@ -280,13 +336,14 @@ class TimerScheduler:
             env_id, judged = await self._pick(claim, candidates)
             to_start = None if env_id is not None else await self._pick_stopped(claim, candidates)
         if env_id is not None:
+            progress.env_id = env_id
             await anyio.to_thread.run_sync(
                 partial(self._timers.update_running, timer.timer_id, env_id=env_id)
             )
-            return await self._drive(timer, run, env_id)
+            return await self._drive(timer, run, env_id, progress)
         if to_start is None:
             return self._failure(run, TimerFailureReason.in_use, judged=judged)
-        return await self._start(timer, run, claim, to_start, judged)
+        return await self._start(timer, run, claim, to_start, judged, progress)
 
     def _candidates(self, repo: str) -> list[Environment]:
         """The project's environments in visible-name order: the display name, else the env id."""
@@ -374,6 +431,7 @@ class TimerScheduler:
         claim: _Claim,
         env_id: str,
         judged: list[TimerJudgedEnvironment],
+        progress: _Progress,
     ) -> TimerSuccess | TimerFailure:
         """Start ``env_id`` for the run and, once it has settled, drive the run there. Whatever
         follows the start, the run ends in :meth:`_guarded_stop`."""
@@ -384,6 +442,8 @@ class TimerScheduler:
                 return self._failure(run, TimerFailureReason.no_capacity, judged=judged)
             return self._start_failed(run, env_id, exc.problem.title)
         logger.info("timer %s: starting %s for its run", timer.timer_id, env_id)
+        progress.env_id = env_id
+        progress.stop_owed = True
         await anyio.to_thread.run_sync(
             partial(
                 self._timers.update_running,
@@ -392,8 +452,9 @@ class TimerScheduler:
                 started_environment=True,
             )
         )
-        record = await self._on_started(timer, run, claim, starting, judged)
+        record = await self._on_started(timer, run, claim, starting, judged, progress)
         await self._guarded_stop(claim, env_id, record.session_name)
+        progress.stop_owed = False
         return record
 
     async def _on_started(
@@ -403,6 +464,7 @@ class TimerScheduler:
         claim: _Claim,
         starting: Environment,
         judged: list[TimerJudgedEnvironment],
+        progress: _Progress,
     ) -> TimerSuccess | TimerFailure:
         env_id = starting.env_id
         held = await self._waiter.hold(
@@ -421,7 +483,7 @@ class TimerScheduler:
             after = TimerJudgedEnvironment(env_id=env_id, detail=f"after its start: {detail}")
             rejudged = [after if j.env_id == env_id else j for j in judged]
             return self._failure(run, TimerFailureReason.in_use, env_id=env_id, judged=rejudged)
-        return await self._drive(timer, run, env_id)
+        return await self._drive(timer, run, env_id, progress)
 
     def _start_failed(self, run: TimerRunning, env_id: str, detail: str) -> TimerFailure:
         return self._failure(
@@ -481,7 +543,7 @@ class TimerScheduler:
         return held.env
 
     async def _drive(
-        self, timer: StoredTimer, run: TimerRunning, env_id: str
+        self, timer: StoredTimer, run: TimerRunning, env_id: str, progress: _Progress
     ) -> TimerSuccess | TimerFailure:
         request = HeadlessCreateRequest(model=timer.model, reasoning_effort=timer.reasoning_effort)
         try:
@@ -489,6 +551,8 @@ class TimerScheduler:
         except ProblemException as exc:
             return self._failure(run, _problem_reason(timer.timer_id, exc), env_id=env_id)
         name = session.name
+        progress.session_name = name
+        progress.session_open = True
         await anyio.to_thread.run_sync(
             partial(self._timers.update_running, timer.timer_id, session_name=name)
         )
@@ -502,6 +566,7 @@ class TimerScheduler:
         except ProblemException as exc:
             reason = _problem_reason(timer.timer_id, exc)
         await self._end(env_id, name)
+        progress.session_open = False
         if result is None:
             assert reason is not None
             return self._failure(run, reason, env_id=env_id, session_name=name)
@@ -695,6 +760,14 @@ async def _read_result(
         except httpx.TransportError as exc:
             logger.info("timer run: the response stream dropped: %r", exc)
     return None, offset
+
+
+async def _logged(work: Awaitable[object], message: str, *args: object) -> None:
+    """Await ``work``; an error it raises is logged with its traceback and goes no further."""
+    try:
+        await work
+    except Exception:  # noqa: BLE001 — the caller's next step runs regardless
+        logger.exception(message, *args)
 
 
 def _problem_reason(timer_id: str, exc: ProblemException) -> TimerFailureReason:

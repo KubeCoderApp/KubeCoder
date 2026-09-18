@@ -41,9 +41,11 @@ from kubecoder_contracts import (
     SessionView,
     StatusSnapshot,
     Timer,
+    TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
     TimerJudgedEnvironment,
+    TimerSuccess,
 )
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
@@ -1237,6 +1239,131 @@ def test_clamp_result_keeps_short_text_and_never_splits_a_character() -> None:
     assert len(clamped.encode()) <= RESULT_LIMIT_BYTES
 
 
+# --- a run that raises -------------------------------------------------------------------------
+
+UNPARSEABLE_RESULT = b"event: result\ndata: not json\n\n"
+
+
+def test_a_run_that_raises_records_controller_error_and_ends_what_it_began(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Ruling D1 (B7): a result the controller cannot parse is no ending the run maps. The run ends
+    # its session, gives the environment it started the guarded stop, records controller-error
+    # with how far it got and clears `running` — so the next occurrence runs, not overlaps.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
+    h.add_env(BETA, name="beta", running=False)
+    timer = h.create(cron="*/5 * * * *")
+    h.streams.default = [UNPARSEABLE_RESULT]
+
+    asyncio.run(h.run_at(AT))
+
+    read = h.timer(timer.timer_id)
+    assert read.running is None
+    assert read.last_success is None
+    assert read.last_failure is not None
+    assert read.last_failure.model_dump() == {
+        "scheduled_for": AT,
+        "started_at": AT,
+        "ended_at": AT,
+        "outcome": TimerFailureOutcome.failed,
+        "reason": TimerFailureReason.controller_error,
+        "env_id": BETA,
+        "session_name": "claude-1",
+        "result": None,
+        "judged": [],
+    }
+    assert h.published(timer.timer_id) == read
+    # The run, its session ended, then the guarded stop's own live read.
+    assert h.worker.ops(BETA) == ["list", "create", "send", "stop", "list"]
+    assert h.stopped == [BETA]
+    [raised] = [r for r in caplog.records if r.exc_info and timer.timer_id in r.getMessage()]
+    assert "does not handle" in raised.getMessage()
+
+    h.worker.sessions[ALPHA] = []
+    h.streams.default = [result_frame()]
+    asyncio.run(h.run_at(AT + timedelta(minutes=5)))
+
+    success = h.timer(timer.timer_id).last_success
+    assert success is not None
+    assert (success.scheduled_for, success.env_id) == (AT + timedelta(minutes=5), ALPHA)
+
+
+def test_a_run_that_raises_before_its_session_records_the_environment_it_picked(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Ruling D1: the record carries the environment and session as far as the run got, and an
+    # environment the run only picked is not the run's to stop.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    timer = h.create()
+
+    async def create_headless(_env_id: str, _request: HeadlessCreateRequest) -> StatusSnapshot:
+        raise RuntimeError("the create broke")
+
+    h.sessions.create_headless = create_headless  # type: ignore[method-assign]
+
+    asyncio.run(h.run_at(AT))
+
+    failure = h.timer(timer.timer_id).last_failure
+    assert failure is not None
+    assert (failure.outcome, failure.reason, failure.env_id, failure.session_name) == (
+        TimerFailureOutcome.failed,
+        TimerFailureReason.controller_error,
+        ALPHA,
+        None,
+    )
+    assert h.timer(timer.timer_id).running is None
+    assert h.worker.ops(ALPHA) == ["list"]
+    assert h.stopped == []
+
+
+@pytest.mark.parametrize("refusals", [1, None])
+def test_a_refused_record_write_is_logged_and_retried_as_controller_error(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+    refusals: int | None,
+) -> None:
+    # Ruling D1: the record's write is part of the run. A refusal is recorded controller-error by
+    # the next write; a share that refuses every write leaves `running` set, and neither the run's
+    # task nor the pass dies of it.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    timer = h.create()
+    real_finish = h.context.timers.finish
+    writes: list[TimerSuccess | TimerFailure] = []
+
+    def finish(timer_id: str, record: TimerSuccess | TimerFailure) -> None:
+        writes.append(record)
+        if refusals is None or len(writes) <= refusals:
+            raise OSError("the share refused the write")
+        real_finish(timer_id, record)
+
+    h.context.timers.finish = finish  # type: ignore[method-assign]
+
+    asyncio.run(h.run_at(AT))
+
+    assert [type(record) for record in writes] == [TimerSuccess, TimerFailure]
+    assert h.worker.ops(ALPHA) == ["list", "create", "send", "stop"]
+    read = h.timer(timer.timer_id)
+    if refusals is None:
+        assert read.running is not None
+        assert read.last_failure is None
+        assert any("could not be recorded" in r.getMessage() for r in caplog.records)
+    else:
+        assert read.running is None
+        assert read.last_failure is not None
+        assert (read.last_failure.reason, read.last_failure.session_name) == (
+            TimerFailureReason.controller_error,
+            "claude-1",
+        )
+
+
 # --- a timer deleted mid-run ------------------------------------------------------------------
 
 
@@ -1614,6 +1741,80 @@ def test_the_boot_pass_cleans_up_after_a_lost_run_whose_timer_is_gone(
     assert h.published(timer.timer_id) is None
     assert h.worker.ops(BETA)[-2:] == ["stop", "list"]
     assert h.stopped == [BETA]
+
+
+@pytest.mark.parametrize("failing", ["record", "session end"])
+def test_a_boot_pass_step_that_raises_for_one_lost_run_strands_no_other(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    failing: str,
+) -> None:
+    # Ruling D1 (B11): each lost run is settled on its own. The first one's record write or
+    # session end raises a non-Problem error; its later steps still run, and the lost run after it
+    # is recorded, its session ended and the environment it started stopped.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA, name="Alpha", running=False)
+    h.add_env(BETA, name="beta", running=False)
+    first = h.create(title="First")
+    second = h.create(title="Second")
+    h.settles = [EnvStatus.running, EnvStatus.running]
+    h.streams.default = [HANG]
+
+    async def crash() -> None:
+        await h.tick_at(AT)
+        await _until(lambda: len(h.worker.sent) == 2)
+        await h.scheduler.stop()
+
+    asyncio.run(crash())
+    timers, scheduler = h.restarted()
+    assert [timer.timer_id for timer in timers.in_flight()] == [first.timer_id, second.timer_id]
+    lost = {
+        timer.timer_id: timer.running for timer in timers.in_flight() if timer.running is not None
+    }
+    first_run, second_run = lost[first.timer_id], lost[second.timer_id]
+    assert first_run.env_id is not None
+    assert second_run.env_id is not None
+    if failing == "record":
+        real_finish = timers.finish
+
+        def finish(timer_id: str, record: TimerSuccess | TimerFailure) -> None:
+            if timer_id == first.timer_id:
+                raise OSError("the share refused the write")
+            real_finish(timer_id, record)
+
+        timers.finish = finish  # type: ignore[method-assign]
+    else:
+        real_stop = h.sessions.stop
+
+        async def stop(env_id: str, name: str) -> None:
+            if name == first_run.session_name:
+                raise RuntimeError("the session end broke")
+            await real_stop(env_id, name)
+
+        h.sessions.stop = stop  # type: ignore[method-assign]
+
+    asyncio.run(_recover(scheduler))
+
+    read = timers.get(second.timer_id)
+    assert read.running is None
+    assert read.last_failure is not None
+    assert (read.last_failure.reason, read.last_failure.env_id, read.last_failure.session_name) == (
+        TimerFailureReason.controller_restarted,
+        second_run.env_id,
+        second_run.session_name,
+    )
+    assert h.published(second.timer_id) == read
+    assert h.worker.ops(second_run.env_id)[-2:] == ["stop", "list"]
+    assert sorted(h.stopped) == sorted([ALPHA, BETA])
+    recorded = timers.get(first.timer_id)
+    if failing == "record":
+        assert recorded.running is not None
+        assert h.worker.ops(first_run.env_id)[-2:] == ["stop", "list"]
+    else:
+        assert recorded.running is None
+        assert recorded.last_failure is not None
+        assert recorded.last_failure.reason is TimerFailureReason.controller_restarted
 
 
 # --- the loop -----------------------------------------------------------------------------

@@ -546,7 +546,7 @@ export type TimerFailureOutcome = "skipped" | "failed";
  * Why a run ended in `lastFailure`. The first three are `skipped` reasons, the rest `failed`
  * ones.
  */
-export type TimerFailureReason = "in-use" | "no-environment" | "no-capacity" | "start" | "worker-unreachable" | "timeout" | "controller-restarted" | "turn-error";
+export type TimerFailureReason = "in-use" | "no-environment" | "no-capacity" | "start" | "worker-unreachable" | "timeout" | "controller-restarted" | "turn-error" | "controller-error";
 
 /**
  * The fleet stream's timer departure frame (`event: timer-gone`): the timer behind `timerId`

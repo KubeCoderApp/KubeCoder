@@ -374,6 +374,7 @@ class TimerFailureReason(StrEnum):
     timeout = "timeout"
     controller_restarted = "controller-restarted"
     turn_error = "turn-error"
+    controller_error = "controller-error"
 
 
 class TimerJudgedEnvironment(CamelModel):
