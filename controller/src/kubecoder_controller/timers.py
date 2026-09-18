@@ -14,6 +14,10 @@ effect.
 
 Every change the store commits is pushed on the fleet stream's timer channel, each timer projected
 as a read answers it: the service observes its store from construction on.
+
+The scheduler (``timer_scheduler.py``) consumes due occurrences and writes run records through this
+service: :meth:`TimerService.run_pass` marks a due timer's run started, and a run ends in
+:meth:`TimerService.finish`.
 """
 
 from __future__ import annotations
@@ -21,12 +25,21 @@ from __future__ import annotations
 import logging
 import secrets
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
 
-from kubecoder_contracts import CreateEnvironmentTimerRequest, ProblemType, Timer
+from kubecoder_contracts import (
+    CreateEnvironmentTimerRequest,
+    ProblemType,
+    Timer,
+    TimerFailure,
+    TimerRunning,
+    TimerSuccess,
+)
 
 from . import naming
 from .environment_service import require_repo_format
@@ -65,6 +78,21 @@ def next_occurrence(timer: StoredTimer, zone: ZoneInfo) -> datetime | None:
         return timer.at if timer.last_scheduled_for is None else None
     base = timer.last_scheduled_for or timer.created_at
     return croniter(timer.cron, base.astimezone(zone)).get_next(datetime).astimezone(UTC)
+
+
+def due_occurrence(timer: StoredTimer, zone: ZoneInfo, now: datetime) -> datetime | None:
+    """The occurrence a pass at ``now`` consumes, else ``None`` when the timer is not due: the
+    latest occurrence at or before ``now``, so after downtime at most one missed occurrence runs."""
+    first = next_occurrence(timer, zone)
+    if first is None or first > now:
+        return None
+    if timer.cron is None:
+        return first
+    # croniter's get_prev answers the occurrence strictly before its base: a base one microsecond
+    # on includes an occurrence falling exactly at `now`.
+    base = (now + timedelta(microseconds=1)).astimezone(zone)
+    latest = croniter(timer.cron, base).get_prev(datetime).astimezone(UTC)
+    return max(first, latest)
 
 
 def project_slug(repo: str) -> str:
@@ -163,6 +191,53 @@ class TimerService:
         slug = self._env_project(env_id)
         self._delete(timer_id, lambda timer: project_slug(timer.repo) == slug)
 
+    # --- the scheduler's writes ---------------------------------------------------------
+
+    def run_pass(self, now: datetime) -> list[StoredTimer]:
+        """Consume every occurrence due at ``now``, and answer the timers whose run this pass
+        started, each with ``running`` set.
+
+        A timer whose run is still in flight has its occurrence consumed and nothing more: no
+        second run and no record (the overlap rule). The moved ``lastScheduledFor`` still commits,
+        and so publishes."""
+        started: list[StoredTimer] = []
+        for timer in self._store.list():
+            changed = self._store.update(timer.timer_id, partial(self._consume, now=now))
+            if changed is None:
+                continue
+            before, after = changed
+            if before.running is None and after.running is not None:
+                started.append(after)
+        return started
+
+    def update_running(self, timer_id: str, **fields: Any) -> None:
+        """Write ``fields`` into the timer's ``running`` record. A timer deleted mid-run stays
+        deleted."""
+        self._store.update(timer_id, partial(_with_running, fields=fields))
+
+    def finish(self, timer_id: str, record: TimerSuccess | TimerFailure) -> None:
+        """Record a run's outcome and clear ``running``. A timer deleted mid-run stays deleted, and
+        the outcome is discarded."""
+        field = "last_success" if isinstance(record, TimerSuccess) else "last_failure"
+        self._store.update(
+            timer_id, lambda timer: timer.model_copy(update={field: record, "running": None})
+        )
+
+    def _consume(self, timer: StoredTimer, now: datetime) -> StoredTimer:
+        occurrence = due_occurrence(timer, self._zone, now)
+        if occurrence is None:
+            return timer
+        if timer.running is not None:
+            logger.info(
+                "timer %s: the occurrence of %s is not scheduled — the run of %s is in flight",
+                timer.timer_id,
+                occurrence.isoformat(),
+                timer.running.scheduled_for.isoformat(),
+            )
+            return timer.model_copy(update={"last_scheduled_for": occurrence})
+        running = TimerRunning(scheduled_for=occurrence, started_at=now, started_environment=False)
+        return timer.model_copy(update={"last_scheduled_for": occurrence, "running": running})
+
     # --- helpers -------------------------------------------------------------------------
 
     def project(self, timer: StoredTimer) -> Timer:
@@ -215,6 +290,12 @@ class TimerService:
             timer_id = secrets.token_hex(TIMER_ID_BYTES)
             if self._store.get(timer_id) is None:
                 return timer_id
+
+
+def _with_running(timer: StoredTimer, fields: dict[str, Any]) -> StoredTimer:
+    if timer.running is None:
+        return timer
+    return timer.model_copy(update={"running": timer.running.model_copy(update=fields)})
 
 
 def _default_when_empty(value: str | None) -> str | None:

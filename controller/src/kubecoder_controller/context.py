@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -41,6 +42,7 @@ from .ssh_identity import SshHostIdentityLoop, SshHostIdentityService, build_ste
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .stuck_env import StuckEnvLoop, StuckEnvService
+from .timer_scheduler import TimerLoop, TimerScheduler
 from .timer_store import TimerStore
 from .timers import TimerService
 from .tunnel import TunnelService
@@ -110,6 +112,10 @@ class ControllerContext:
     ssh_identity_loop: SshHostIdentityLoop
     # 227 — the per-project timers, on the share beside the minted client credentials.
     timers: TimerService
+    # 227 — runs a due timer in its project's first available environment. The loop is started
+    # behind the boot upgrade roll (app.py); run-now drives the scheduler directly.
+    timer_scheduler: TimerScheduler
+    timer_loop: TimerLoop
     env_service: EnvironmentService | None = None
     # The sync httpx client behind the reclaim sidecar actuator — closed by the lifespan.
     # ``None`` in tests, whose fake reclaim client owns no connection pool.
@@ -258,6 +264,17 @@ def build_context(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
     )
 
+    # 227 — the timer scheduler drives headless sessions in-process on the session service, and
+    # starts nothing before the lifespan hands its loop the boot upgrade roll to wait on.
+    timer_scheduler = TimerScheduler(
+        timers,
+        store,
+        env_service,
+        session_service,
+        run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
+    )
+    timer_loop = TimerLoop(timer_scheduler)
+
     # 170 — the controller-owned SSH host identity: the key on the share, the step-ca certificate
     # over it, and the surface-③ push. Built before the notification manager, whose /status re-pull
     # is the pod-start trigger for the same push; the renewal tick is the loop's.
@@ -398,6 +415,8 @@ def build_context(
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
         timers=timers,
+        timer_scheduler=timer_scheduler,
+        timer_loop=timer_loop,
         env_service=env_service,
         tunnel_reclaim_client=tunnel_reclaim_client,
         tunnel_service=tunnel_service,

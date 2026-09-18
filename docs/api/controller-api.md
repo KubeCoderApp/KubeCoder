@@ -848,6 +848,11 @@ and pushes nothing.
   deletion; a deleted timer is left out of every later seed. A timer created and deleted before a
   subscriber drained reaches it as the `timer-gone` alone, so a client treats a `timer-gone` for a
   timer it does not hold as nothing to do.
+- **A run's end is a change of `lastSuccess` or `lastFailure`.** A frame that leaves both as the
+  client holds them ended no run, whatever else it moved: a run starting, its `running` record
+  filling in, or an occurrence consumed while a run is in flight
+  ([How a timer runs](#how-a-timer-runs)). A client that announces outcomes announces on that change
+  alone.
 
 ---
 
@@ -1246,6 +1251,48 @@ in effect.
 `lastFailure`, `outcome` ∈ `{ skipped, failed }`, `reason` ∈ `{ in-use, no-environment,
 no-capacity, start, worker-unreachable, timeout, controller-restarted, turn-error }`, and `judged`
 lists the environments a run considered and could not use, each `{ envId, detail }`.
+
+### How a timer runs
+
+The controller checks every timer once a minute; after a controller start, its first check waits
+for the start's upgrade roll of running environments to finish. A timer is **due** when its next
+occurrence is at or before now. The pass **consumes** the occurrence: `lastScheduledFor` moves to the latest
+occurrence at or before now, so after controller downtime at most one missed occurrence runs, and a
+run's `scheduledFor` beside its `startedAt` shows how late it started. A one-off's occurrence is its
+`at`.
+
+- **The run starts.** The controller sets `running` — `scheduledFor`, `startedAt`,
+  `startedEnvironment: false` — in the same write that consumes the occurrence. It fills `envId`
+  once it has picked an environment and `sessionName` once the run's session exists. Nothing else
+  sets `running`, and the write recording the run's outcome clears it.
+- **An occurrence due while `running` is set is not scheduled.** It is consumed — `lastScheduledFor`
+  moves and the timer's frame is pushed, so `nextRunAt` stays right — and nothing is written to
+  `lastSuccess` or `lastFailure`.
+- **The environment.** Candidates are the project's environments, matched by slug, in natural,
+  case-insensitive order of their visible name (the display name, else the env id). The run takes
+  the first **available** one: `running`, in `normal` mode, with no lifecycle job in flight, its
+  setup finished, taken by no other run, and with no session `working` on a live read of its
+  worker's session list, made when the run picks. Two runs never share an environment: a run holds
+  the one it picked until it is done with it.
+- **The turn** is a standard headless session: created with the timer's `model` and
+  `reasoningEffort` (no agent, no environment variables, `strictMcpConfig` false), the prompt sent,
+  and read to the turn's result. `controllerConfig.timers.runTimeoutMinutes` (default 60) bounds the
+  turn from the send. The run ends its session in every outcome that created one.
+- **The record.** A turn that completes lands in `lastSuccess`, its `result` the turn's text clamped
+  to 4096 bytes of UTF-8 (a longer text keeps its tail, behind `…`). Every other ending lands in
+  `lastFailure`:
+
+  | `outcome` / `reason` | When | `envId` / `sessionName` / `judged` |
+  | --- | --- | --- |
+  | `skipped` / `no-environment` | the project has no environment | null / null / `[]` |
+  | `skipped` / `in-use` | none of its environments is available | null / null / each environment and why |
+  | `failed` / `worker-unreachable` | the worker did not answer, or the environment stopped under the run | the environment / the session, if created / `[]` |
+  | `failed` / `timeout` | the turn outran the run timeout; the run interrupted it | the environment / the session / `[]` |
+  | `failed` / `turn-error` | the turn ended in an error or was interrupted by someone else (its text in `result`), or the worker refused one of the run's session calls | the environment / the session / `[]` |
+
+  A skip consumes its occurrence like any run: it is not retried or queued.
+- **Deleting a timer whose run is in flight** stops its later occurrences only. The run finishes
+  and ends its session, and its outcome is discarded: no read or frame shows the timer again.
 
 ### `GET /timers` — list
 `200` → `{ "items": [ <Timer>, … ] }`: every timer of every project, in creation order. An optional

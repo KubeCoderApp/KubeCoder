@@ -27,7 +27,7 @@ failures stay ``502 worker-unreachable``.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager
 from typing import TypeVar
 from urllib.parse import quote
@@ -178,7 +178,7 @@ class SessionService:
 
     async def response(
         self, env_id: str, name: str, wait_ms: int | None, offset: int | None
-    ) -> AsyncIterator[bytes]:
+    ) -> AsyncGenerator[bytes]:
         """The response-SSE passthrough (CT-30) — surface ①'s one *passthrough* stream, as
         against the server-originated env-state stream (``env_state_stream.py``).
 
@@ -214,7 +214,7 @@ class SessionService:
     @staticmethod
     async def _passthrough(
         cm: AbstractAsyncContextManager[httpx.Response], upstream: httpx.Response
-    ) -> AsyncIterator[bytes]:
+    ) -> AsyncGenerator[bytes]:
         """Yield the upstream SSE bytes verbatim, closing the httpx stream on exit (normal end
         OR the ① caller's disconnect, which closes this generator)."""
         try:

@@ -10,19 +10,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
 
+from kubecoder_contracts import TimerFailure, TimerFailureOutcome, TimerFailureReason, TimerSuccess
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.timer_store import StoredTimer, TimerStore
-from kubecoder_controller.timers import MAX_PROMPT_LENGTH
+from kubecoder_controller.timers import MAX_PROMPT_LENGTH, due_occurrence
 
 from .conftest import make_context, write_env
 
@@ -449,3 +451,105 @@ def test_the_timers_on_the_share_seed_a_subscriber_on_connect(
         assert await _quiet(stream)
 
     asyncio.run(scenario())
+
+
+# --- the scheduler's writes ---------------------------------------------------------------
+
+AMSTERDAM = ZoneInfo("Europe/Amsterdam")
+
+
+def _stored(**fields: Any) -> StoredTimer:
+    values: dict[str, Any] = {
+        "timer_id": "0a1b2c3d",
+        "repo": ENV_REPO,
+        "title": "Seeded",
+        "prompt": "Go.",
+        "cron": "0 3 * * *",
+        "created_at": NOW,
+    }
+    values.update(fields)
+    return StoredTimer.model_validate(values)
+
+
+def test_a_cron_occurrence_is_due_from_its_own_minute_on() -> None:
+    # 03:00 in Amsterdam on 19 September is 01:00 UTC.
+    occurrence = datetime(2026, 9, 19, 1, 0, tzinfo=UTC)
+    timer = _stored()
+    assert due_occurrence(timer, AMSTERDAM, occurrence - timedelta(microseconds=1)) is None
+    assert due_occurrence(timer, AMSTERDAM, occurrence) == occurrence
+    assert due_occurrence(timer, AMSTERDAM, occurrence + timedelta(seconds=59)) == occurrence
+
+
+def test_after_downtime_the_latest_missed_occurrence_is_the_one_consumed() -> None:
+    # V12: three days down, one run — scheduled for the latest occurrence, not the first missed.
+    now = datetime(2026, 9, 22, 6, 0, tzinfo=UTC)
+    assert due_occurrence(_stored(), AMSTERDAM, now) == datetime(2026, 9, 22, 1, 0, tzinfo=UTC)
+
+
+def test_a_one_off_is_due_at_its_at_until_consumed() -> None:
+    at = datetime(2026, 9, 18, 9, 0, tzinfo=UTC)
+    timer = _stored(cron=None, at=at)
+    assert due_occurrence(timer, AMSTERDAM, at - timedelta(seconds=1)) is None
+    assert due_occurrence(timer, AMSTERDAM, at + timedelta(days=2)) == at
+    consumed = _stored(cron=None, at=at, last_scheduled_for=at)
+    assert due_occurrence(consumed, AMSTERDAM, at + timedelta(days=2)) is None
+
+
+def test_run_pass_starts_a_due_run_and_only_consumes_one_due_during_a_run(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V12 / ruling B2: the second pass finds the run still in flight, moves the marker and records
+    # nothing.
+    _seed(metadata_store, cron="*/5 * * * *")
+    service = _context(config, settings, metadata_store).timers
+    first, second = NOW + timedelta(minutes=5), NOW + timedelta(minutes=10)
+
+    assert service.run_pass(NOW) == []
+    [started] = service.run_pass(first)
+    assert started.last_scheduled_for == first
+    assert started.running is not None
+    assert (started.running.scheduled_for, started.running.started_at) == (first, first)
+    assert started.running.started_environment is False
+
+    assert service.run_pass(second) == []
+    read = service.get("0a1b2c3d")
+    assert read.last_scheduled_for == second
+    assert read.running == started.running
+    assert (read.last_success, read.last_failure) == (None, None)
+
+
+def test_finish_records_the_outcome_and_clears_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    _seed(metadata_store, cron="*/5 * * * *")
+    service = _context(config, settings, metadata_store).timers
+    at = NOW + timedelta(minutes=5)
+    service.run_pass(at)
+    service.update_running("0a1b2c3d", env_id=ENV_ID, session_name="claude-2")
+    running = service.get("0a1b2c3d").running
+    assert running is not None
+    assert (running.env_id, running.session_name) == (ENV_ID, "claude-2")
+
+    success = TimerSuccess(
+        scheduled_for=at,
+        started_at=at,
+        ended_at=at,
+        env_id=ENV_ID,
+        session_name="claude-2",
+        result="Done.",
+    )
+    service.finish("0a1b2c3d", success)
+    read = service.get("0a1b2c3d")
+    assert (read.running, read.last_success, read.last_failure) == (None, success, None)
+
+    service.run_pass(at + timedelta(minutes=5))
+    failure = TimerFailure(
+        scheduled_for=at,
+        started_at=at,
+        ended_at=at,
+        outcome=TimerFailureOutcome.skipped,
+        reason=TimerFailureReason.no_environment,
+    )
+    service.finish("0a1b2c3d", failure)
+    read = service.get("0a1b2c3d")
+    assert (read.running, read.last_success, read.last_failure) == (None, success, failure)

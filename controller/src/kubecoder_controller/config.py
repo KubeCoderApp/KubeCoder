@@ -658,6 +658,15 @@ class CodeTunnelConfig(ConfigModel):
     auto_start: bool = False
 
 
+class TimersConfig(ConfigModel):
+    """The deployment's timers (slice 227) — scheduled prompts the controller runs as headless
+    sessions. An absent block is every default."""
+
+    # How long one run's turn may take, from its prompt being sent to its result, before the run
+    # interrupts it and records ``failed / timeout``. One value for every timer.
+    run_timeout_minutes: int = Field(default=60, gt=0)
+
+
 # The grant names ``kubeconfigs`` may not use: the fields ``ManifestCapabilities`` declares itself,
 # which its ``extra="allow"`` free-form grant keys can therefore never carry — under either
 # authoring key, since ``ManifestBase`` sets ``populate_by_name`` and ``fleet_admin`` populates the
@@ -782,6 +791,8 @@ class ControllerConfig(ConfigModel):
     # gets a ``CodeTunnelConfig`` without a None check. No values file declares it on either
     # stage, so this default is what both deployments actually run on.
     code_tunnel: CodeTunnelConfig = Field(default_factory=CodeTunnelConfig)
+    # Optional-with-default so an existing config without the block parses (no chart value sets it).
+    timers: TimersConfig = Field(default_factory=TimersConfig)
 
     @field_validator("kubeconfigs")
     @classmethod

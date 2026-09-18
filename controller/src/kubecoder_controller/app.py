@@ -198,6 +198,10 @@ def create_app(context: ControllerContext) -> FastAPI:
         # surface-① op can take an env's job slot ahead of the walk, and gate 3 then skips that env
         # (loudly, if its pod is stale) rather than fighting the job.
         roll = asyncio.create_task(_run_upgrade_roll(context))
+        # 227 — the timer loop ticks only once the roll above has finished: the roll restarts
+        # running envs, and a run started under it would lose its pod mid-turn. Starting it awaits
+        # nothing.
+        context.timer_loop.start(after=roll)
         try:
             yield
         finally:
@@ -207,6 +211,9 @@ def create_app(context: ControllerContext) -> FastAPI:
             context.watch.stop()
             context.stuck_env_loop.stop()
             context.tunnel_reservation_loop.stop()
+            # Ahead of the clients below: a timer run drives the worker clients this teardown
+            # closes.
+            await context.timer_loop.stop()
             # Ahead of the notification subscribers and the clients below: an in-flight pass holds
             # the worker client this teardown goes on to close.
             await context.ssh_identity_loop.stop()

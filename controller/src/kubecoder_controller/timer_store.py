@@ -170,6 +170,21 @@ class TimerStore:
             self._commit(kept)
         return True
 
+    def update(
+        self, timer_id: str, change: Callable[[StoredTimer], StoredTimer]
+    ) -> tuple[StoredTimer, StoredTimer] | None:
+        """Replace the timer under ``timer_id`` with ``change`` of it, under the lock: ``(before,
+        after)``, else ``None`` when there is no such timer, so a timer deleted meanwhile stays
+        deleted. An ``after`` equal to ``before`` commits nothing."""
+        with self._lock:
+            before = self.get(timer_id)
+            if before is None:
+                return None
+            after = change(before)
+            if after != before:
+                self._commit(tuple(after if t.timer_id == timer_id else t for t in self._timers))
+        return before, after
+
     def _refuse_unread_write(self) -> None:
         if self._unread:
             raise TimerStoreUnreadable(

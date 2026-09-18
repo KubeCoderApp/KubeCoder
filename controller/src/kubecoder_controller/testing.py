@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -967,6 +967,7 @@ def make_context(
     )
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.stuck_env import StuckEnvLoop, StuckEnvService
+    from kubecoder_controller.timer_scheduler import TimerLoop, TimerScheduler
     from kubecoder_controller.timer_store import TimerStore
     from kubecoder_controller.timers import TimerService
     from kubecoder_controller.tunnel import TunnelService
@@ -1082,6 +1083,18 @@ def make_context(
     rename_service = RenameService(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
     )
+
+    # 227 — the timer scheduler, wired as the production root (context.py) on the same clock as the
+    # timers: a test drives a pass through ``timer_scheduler.tick_once()``.
+    timer_scheduler = TimerScheduler(
+        timers,
+        store,
+        env_service,
+        session_service,
+        run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
+        **timer_kwargs,
+    )
+    timer_loop = TimerLoop(timer_scheduler)
 
     # 170 — the SSH host-identity service + its renewal loop, wired exactly as the production
     # root (context.py) but with NO step-ca client: a driven app must never shell out to `step`.
@@ -1210,6 +1223,8 @@ def make_context(
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
         timers=timers,
+        timer_scheduler=timer_scheduler,
+        timer_loop=timer_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,

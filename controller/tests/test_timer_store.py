@@ -192,3 +192,30 @@ def test_the_observer_is_handed_the_set_now_and_every_committed_set_after(tmp_pa
     assert store.delete("ffffffff", _anything) is False
     assert store.delete("0a1b2c3d", _anything) is True
     assert seen == [["0a1b2c3d"], ["0a1b2c3d", "1f2e3d4c"], ["1f2e3d4c"]]
+
+
+def test_update_replaces_one_timer_and_commits_only_a_change(tmp_path: Path) -> None:
+    # The scheduler's write: a run record lands on the timer in place, a no-op writes nothing, and a
+    # timer deleted meanwhile is not re-created by the write that would have updated it.
+    store = TimerStore(tmp_path)
+    store.add(_timer("0a1b2c3d"))
+    store.add(_timer("1f2e3d4c"))
+    seen: list[tuple[StoredTimer, ...]] = []
+    store.observe(seen.append)
+    seen.clear()
+
+    changed = store.update("0a1b2c3d", lambda t: t.model_copy(update={"last_scheduled_for": T0}))
+
+    assert changed is not None
+    before, after = changed
+    assert (before.last_scheduled_for, after.last_scheduled_for) == (None, T0)
+    assert [t.timer_id for t in store.list()] == ["0a1b2c3d", "1f2e3d4c"]
+    assert TimerStore(tmp_path).get("0a1b2c3d") == after
+    assert len(seen) == 1
+
+    assert store.update("0a1b2c3d", lambda t: t) == (after, after)
+    assert len(seen) == 1
+
+    store.delete("0a1b2c3d", _anything)
+    assert store.update("0a1b2c3d", lambda t: t.model_copy(update={"title": "Back"})) is None
+    assert [t.timer_id for t in TimerStore(tmp_path).list()] == ["1f2e3d4c"]

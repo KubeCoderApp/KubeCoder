@@ -907,6 +907,30 @@ def test_max_tunnels_honored_when_set() -> None:
     assert config.max_tunnels == 4
 
 
+# --- slice 227: timers.runTimeoutMinutes (the one run timeout) -----------------------------
+
+
+def test_timers_run_timeout_defaults_to_an_hour_when_absent() -> None:
+    # SAMPLE_CONFIG has no `timers` block: an existing config without it still loads.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.timers.run_timeout_minutes == 60
+
+
+def test_timers_run_timeout_honored_when_set() -> None:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["timers"] = {"runTimeoutMinutes": 15}
+    config = ControllerConfig.model_validate(data)
+    assert config.timers.run_timeout_minutes == 15
+
+
+@pytest.mark.parametrize("value", [0, -5])
+def test_timers_run_timeout_must_be_positive(value: int) -> None:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["timers"] = {"runTimeoutMinutes": value}
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+
+
 # --- slice 085: headlampLogsUrl + the logs-redirect link builder (D171) -----------------
 
 
