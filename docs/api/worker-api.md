@@ -630,7 +630,7 @@ server — **D002 holds**; this adds to the worker's surface, it does not supers
   with it: an interactive session pokes on its
   prompt-submit and answer-complete hooks ([Turn-boundary poke](#turn-boundary-poke)), a headless one
   from the turn boundaries its engine already holds in-process — a send, an interrupt and the turn's
-  resolution, each of which moves its `working`. That poke carries no payload and is
+  resolution. That poke carries no payload and is
   never itself the data source — it is a pure **cache-invalidation** signal
   ([D126](../../../KubeCoderSpecs/decisions.md#d126)/[D097](../../../KubeCoderSpecs/decisions.md#d097)/[D099](../../../KubeCoderSpecs/decisions.md#d099)); the
   `kind` set is extensible later.

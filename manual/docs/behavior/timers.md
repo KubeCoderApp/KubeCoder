@@ -149,11 +149,11 @@ An environment the run did not start is never stopped by it.
   environment.
 - **Last success**: the most recent run that completed, with the occurrence it ran for, when it
   started and ended, its environment and session name, and Claude's final reply. A reply longer than
-  4,096 bytes keeps its last 4,096 bytes, behind a `…`.
+  4,096 bytes keeps only its end, behind a `…`, 4,096 bytes in all.
 - **Last failure**: the most recent run that was skipped or failed, with the same facts plus its
-  outcome and reason. A skip, and a failed start, also list each environment the run looked at and
-  why it could not use it: which session was working, that its setup was still running, that it was
-  not running, and so on.
+  outcome and reason. A skip also lists each environment the run looked at and why it could not use
+  it: which session was working, that its setup was still running, that it was not running, and so
+  on. A failed start names the environment it started and what went wrong with it.
 
 Only the latest of each is kept. There is no longer history.
 
