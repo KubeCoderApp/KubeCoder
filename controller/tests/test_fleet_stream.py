@@ -4,8 +4,9 @@ The route-level assertions live in ``test_api.py`` and the feed's in ``test_chan
 the policies that only exist a layer down — nothing on connect, one subscription carrying every env,
 coalescing per env, the departure frame, the notification channel's opposite policy (identified,
 ordered, replayed from a controller-held cursor), the enrollment channel's third one (not
-env-keyed, seeded on connect from what is still parked) and the session channel's fourth (env-keyed
-and coalescing like the state one, seeded on connect like the enrollment one) — are here.
+env-keyed, seeded on connect from what is still parked), the session channel's fourth (env-keyed
+and coalescing like the state one, seeded on connect like the enrollment one) and the timer
+channel's fifth (keyed by timer id, fed the whole set and seeded with it) — are here.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from kubecoder_contracts import (
     SessionView,
     SshdCapability,
     Storage,
+    Timer,
 )
 from kubecoder_controller.client_credentials import IssuedCredential
 from kubecoder_controller.client_enrollment import PendingEnrollments
@@ -771,6 +773,140 @@ def test_a_session_frame_carries_no_identity(tmp_path: Path) -> None:
         stream = await hub.open(BOT)
         hub.publish_sessions(ENV_A, _sessions("claude"))
         assert set(_fields(await anext(stream))) == {"event", "data"}
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+# --- the timer channel (slice 227) ------------------------------------------------------
+
+TIMER_A = "0a1b2c3d"
+TIMER_B = "1f2e3d4c"
+
+
+def _timer(timer_id: str = TIMER_A, *, title: str = "Nightly triage") -> Timer:
+    return Timer(
+        timer_id=timer_id,
+        repo="pvginkel/DesignAssistant",
+        title=title,
+        prompt="Triage.",
+        cron="0 3 * * *",
+        timezone="Europe/Amsterdam",
+        created_at=datetime(2026, 9, 18, 8, 0, tzinfo=UTC),
+        next_run_at=datetime(2026, 9, 19, 1, 0, tzinfo=UTC),
+    )
+
+
+def test_a_timer_rides_its_own_frame_whole_and_unidentified(tmp_path: Path) -> None:
+    # V09: `timer` carries the whole resource, with no `id:` and so no cursor to resume from.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish_timers([_timer()])
+
+        frame = await anext(stream)
+        assert set(_fields(frame)) == {"event", "data"}
+        assert _kind(frame) == "timer"
+        assert _payload(frame) == _timer().model_dump(mode="json", by_alias=True)
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_subscriber_is_seeded_with_every_timer_on_connect(tmp_path: Path) -> None:
+    # V09: the seed is every timer the hub holds, before any further change.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish_timers([_timer(TIMER_A), _timer(TIMER_B)])
+
+        stream = await hub.open(BOT)
+        seeded = [await anext(stream), await anext(stream)]
+        assert [_kind(f) for f in seeded] == ["timer", "timer"]
+        assert {_payload(f)["timerId"] for f in seeded} == {TIMER_A, TIMER_B}
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_only_the_timers_that_moved_ride_a_frame(tmp_path: Path) -> None:
+    # The store hands over the whole set on every commit; the hub's gate is what keeps a change
+    # to one timer from re-sending the others, and an unchanged set from sending anything.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish_timers([_timer(TIMER_A), _timer(TIMER_B)])
+        stream = await hub.open(BOT)
+        await anext(stream)
+        await anext(stream)
+
+        hub.publish_timers([_timer(TIMER_A), _timer(TIMER_B, title="Renamed")])
+        frame = await anext(stream)
+        assert (_payload(frame)["timerId"], _payload(frame)["title"]) == (TIMER_B, "Renamed")
+        hub.publish_timers([_timer(TIMER_A), _timer(TIMER_B, title="Renamed")])
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_timer_missing_from_the_set_rides_timer_gone_once(tmp_path: Path) -> None:
+    # V15: a deleted timer's last word is `timer-gone` carrying its id alone, sent once, and a
+    # subscriber attaching afterwards is not seeded with it.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish_timers([_timer(TIMER_A), _timer(TIMER_B)])
+        stream = await hub.open(BOT)
+        await anext(stream)
+        await anext(stream)
+
+        hub.publish_timers([_timer(TIMER_A)])
+        frame = await anext(stream)
+        assert (_kind(frame), _payload(frame)) == ("timer-gone", {"timerId": TIMER_B})
+        hub.publish_timers([_timer(TIMER_A)])
+        assert await _quiet(stream)
+        await stream.aclose()
+
+        later = await hub.open(BOT)
+        assert _payload(await anext(later))["timerId"] == TIMER_A
+        assert await _quiet(later)
+        await later.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_pending_timer_coalesces_latest_wins_and_a_deletion_overrides_it(
+    tmp_path: Path,
+) -> None:
+    # One slot per timer id: a subscriber that has not drained is sent the latest value only, and
+    # a deletion landing on a pending change leaves the departure alone.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        stream = await hub.open(BOT)
+        hub.publish_timers([_timer(TIMER_A, title="first"), _timer(TIMER_B)])
+        hub.publish_timers([_timer(TIMER_A, title="second"), _timer(TIMER_B)])
+        hub.publish_timers([_timer(TIMER_A, title="second")])
+
+        first, second = await anext(stream), await anext(stream)
+        assert (_kind(first), _payload(first)["title"]) == ("timer", "second")
+        assert (_kind(second), _payload(second)) == ("timer-gone", {"timerId": TIMER_B})
+        assert await _quiet(stream)
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_the_timer_seed_and_a_concurrent_change_are_one_frame(tmp_path: Path) -> None:
+    # The seed is taken under the registration lock, so a change published right after lands in
+    # the seeded slot — latest wins, one frame, never the stale seeded value.
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.publish_timers([_timer(title="before")])
+        stream = await hub.open(BOT)
+        hub.publish_timers([_timer(title="after")])
+
+        assert _payload(await anext(stream))["title"] == "after"
+        assert await _quiet(stream)
         await stream.aclose()
 
     asyncio.run(scenario())

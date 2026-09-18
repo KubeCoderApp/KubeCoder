@@ -996,12 +996,6 @@ def make_context(
     # 187 — the real pending set unless a test needs a narrower one (a fake clock to age a request
     # past its TTL, a capacity of one to reach the cap).
     pending_enrollments = enrollments or PendingEnrollments()
-    # 227 — the timers on the tmp share, wired as the production root (context.py); ``timer_clock``
-    # pins the moment a create stamps.
-    timer_kwargs: dict[str, Any] = {} if timer_clock is None else {"clock": timer_clock}
-    timers = TimerService(
-        TimerStore(metadata_store.root), metadata_store, timezone=config.timezone, **timer_kwargs
-    )
     storage = StorageManager(config)
     detector = DeadWeightDetector(metadata_store, storage, config.github.clone_host)
     store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache, detector)
@@ -1017,6 +1011,16 @@ def make_context(
     # 187 — IDENTICAL to the production root (context.py), and assigned on the injected recording
     # hub too, so a test that records the stream sees the same connect seed a real client gets.
     fleet_stream_hub.pending_enrollments = pending_enrollments.pending
+    # 227 — the timers on the tmp share, wired as the production root (context.py), fleet hub
+    # included; ``timer_clock`` pins the moment a create stamps.
+    timer_kwargs: dict[str, Any] = {} if timer_clock is None else {"clock": timer_clock}
+    timers = TimerService(
+        TimerStore(metadata_store.root),
+        metadata_store,
+        fleet_stream_hub,
+        timezone=config.timezone,
+        **timer_kwargs,
+    )
     reconciler = ChangeReconciler(store, env_state_hub, fleet_stream_hub)
     # 063 — the poison-record repair's own publish, IDENTICAL to the production root (context.py).
     metadata_store.on_quarantine = reconciler.publish_repaired

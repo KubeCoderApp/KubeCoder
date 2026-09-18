@@ -70,6 +70,16 @@ coalescing like the state channel, but seeded like the enrollment one:
   overwrites the seeded slot instead of riding a second frame.
 - **Whole-set, never a delta**, and an env that departs drops its session slot with its state slot:
   the ``gone`` frame is that env's last word on either channel.
+
+A fifth kind rides it too — **timer frames** (``event: timer`` / ``event: timer-gone``, slice 227):
+a timer's whole resource whenever the timer store commits a change to it, and its id once it is
+deleted. It is keyed and coalesced per timer id, never replayed, and seeded on connect with every
+timer the hub holds, which is the session channel's rule:
+
+- **Fed the whole set on every commit** (:meth:`FleetStreamHub.publish_timers`), under the store's
+  lock, so frames follow commit order and a write needs no wiring of its own. The hub's own gate
+  picks out the timers that moved, and a timer missing from the set is a departure.
+- **A departure drops the timer from the seed** and rides the wire once, as ``timer-gone``.
 """
 
 from __future__ import annotations
@@ -87,6 +97,8 @@ from kubecoder_contracts import (
     EnvironmentSessions,
     PendingClientEnrollment,
     SessionView,
+    Timer,
+    TimerGone,
 )
 
 from .client_enrollment import EnrollmentRequest
@@ -122,6 +134,16 @@ def _sessions_frame(env_id: str, sessions: list[SessionView]) -> bytes:
     worker listed them."""
     payload = EnvironmentSessions(env_id=env_id, sessions=sessions).model_dump_json(by_alias=True)
     return b"event: sessions\ndata: " + payload.encode() + b"\n\n"
+
+
+def _timer_frame(timer: Timer) -> bytes:
+    """One SSE frame carrying the whole timer, as ``GET /timers/{timerId}`` answers it."""
+    return b"event: timer\ndata: " + timer.model_dump_json(by_alias=True).encode() + b"\n\n"
+
+
+def _timer_gone_frame(timer_id: str) -> bytes:
+    payload = TimerGone(timer_id=timer_id).model_dump_json(by_alias=True)
+    return b"event: timer-gone\ndata: " + payload.encode() + b"\n\n"
 
 
 def _notification_frame(entry_id: int, note: AgentNotification) -> bytes:
@@ -176,9 +198,12 @@ class _Subscriber:
     share it: ``pending``'s two values *are* its two meanings — a projection to send, ``None`` for a
     departure — so an env holding a session set and a state change at once needs a slot per channel
     to hold both.
+
+    ``timers`` is the fifth channel's slot, keyed by timer id and read the way ``pending`` is: a
+    ``Timer`` to send, ``None`` for a deletion.
     """
 
-    __slots__ = ("client", "cursor", "enrollments", "loop", "pending", "sessions", "wake")
+    __slots__ = ("client", "cursor", "enrollments", "loop", "pending", "sessions", "timers", "wake")
 
     def __init__(self, loop: asyncio.AbstractEventLoop, client: str, cursor: int) -> None:
         self.loop = loop
@@ -187,6 +212,7 @@ class _Subscriber:
         self.pending: dict[str, Environment | None] = {}
         self.enrollments: dict[str, EnrollmentRequest] = {}
         self.sessions: dict[str, list[SessionView]] = {}
+        self.timers: dict[str, Timer | None] = {}
         self.wake = asyncio.Event()
 
 
@@ -213,6 +239,9 @@ class FleetStreamHub:
         # doubles as "did this hub ever carry this env", which is what makes a departure ride the
         # wire exactly once.
         self._last_sessions: dict[str, list[SessionView]] = {}
+        # Every timer as last published, by id — the timer channel's change gate and its connect
+        # seed. A timer missing from it has been deleted, or never existed.
+        self._last_timers: dict[str, Timer] = {}
         # The notification log and the id it last handed out. Ids are monotonic within THIS process
         # and restart at 1 with it, which is the case a persisted cursor has to degrade through.
         self._log: deque[tuple[int, AgentNotification]] = deque(maxlen=log_limit)
@@ -279,6 +308,29 @@ class FleetStreamHub:
         for sub in subs:
             self._wake(sub)
 
+    def publish_timers(self, timers: Sequence[Timer]) -> None:
+        """Hand the whole timer set to every subscriber: a frame for each timer that is new or
+        changed, and a departure for each one the set no longer holds.
+
+        Called by the timer store on every commit with its lock held, so it must not block: it
+        writes slots and wakes, as :meth:`publish` does, whether or not anyone is draining."""
+        current = {timer.timer_id: timer for timer in timers}
+        with self._lock:
+            moved: dict[str, Timer | None] = {
+                timer_id: timer
+                for timer_id, timer in current.items()
+                if self._last_timers.get(timer_id) != timer
+            }
+            moved.update((timer_id, None) for timer_id in self._last_timers.keys() - current.keys())
+            if not moved:
+                return
+            self._last_timers = current
+            subs = list(self._subs)
+            for sub in subs:
+                sub.timers.update(moved)
+        for sub in subs:
+            self._wake(sub)
+
     def publish_notification(self, env_id: str, message: str) -> None:
         """Append one agent notification to the log and wake every subscriber.
 
@@ -326,11 +378,12 @@ class FleetStreamHub:
             sub = _Subscriber(loop, client, cursor)
             self._subs.add(sub)
             replay = bool(self._log) and self._log[-1][0] > cursor
-            # The session seed rides the registration lock rather than a read after it: the sets
-            # live in this hub, so seed and register are one atomic step and a set published
+            # The session and timer seeds ride the registration lock rather than a read after it:
+            # both live in this hub, so seed and register are one atomic step and a value published
             # concurrently lands in the same slot — latest wins, one frame.
             sub.sessions.update(self._last_sessions)
-            seeded_sessions = bool(sub.sessions)
+            sub.timers.update(self._last_timers)
+            seeded = bool(sub.sessions or sub.timers)
         # Read AFTER registration, so a request parked between the two reaches this subscriber
         # through its slot as well as through this snapshot — same request id, so one frame.
         seed = self.pending_enrollments()
@@ -338,7 +391,7 @@ class FleetStreamHub:
             with self._lock:
                 for request in seed:
                     sub.enrollments[request.request_id] = request
-        if replay or seed or seeded_sessions:
+        if replay or seed or seeded:
             # Nothing else will wake this subscriber if no further frame is ever published, and what
             # it missed — or is still owed an answer on — is owed to it now.
             sub.wake.set()
@@ -362,6 +415,7 @@ class FleetStreamHub:
                 with self._lock:
                     drained, sub.pending = sub.pending, {}
                     session_sets, sub.sessions = sub.sessions, {}
+                    timer_changes, sub.timers = sub.timers, {}
                     announced, sub.enrollments = sub.enrollments, {}
                     missed = [entry for entry in self._log if entry[0] > sub.cursor]
                 for env_id, env in drained.items():
@@ -373,6 +427,8 @@ class FleetStreamHub:
                 # — its own `GET /environments` is what describes them.
                 for env_id, sessions in session_sets.items():
                     yield _sessions_frame(env_id, sessions)
+                for timer_id, timer in timer_changes.items():
+                    yield _timer_frame(timer) if timer is not None else _timer_gone_frame(timer_id)
                 for request in announced.values():
                     yield _enrollment_frame(request)
                 if missed:

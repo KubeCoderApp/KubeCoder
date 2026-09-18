@@ -11,6 +11,9 @@ record, and a timer of any other project is not found there.
 the deployment's ``timezone``, resolved once at construction; a name that does not resolve falls
 back to UTC with an error log rather than refusing startup, and every read echoes the zone in
 effect.
+
+Every change the store commits is pushed on the fleet stream's timer channel, each timer projected
+as a read answers it: the service observes its store from construction on.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from kubecoder_contracts import CreateEnvironmentTimerRequest, ProblemType, Time
 from . import naming
 from .environment_service import require_repo_format
 from .errors import ProblemException
+from .fleet_stream import FleetStreamHub
 from .metadata import MetadataStore
 from .rename_service import require_display_name
 from .timer_store import StoredTimer, TimerStore, TimerStoreUnreadable
@@ -80,6 +84,7 @@ class TimerService:
         self,
         store: TimerStore,
         metadata_store: MetadataStore,
+        stream: FleetStreamHub,
         *,
         timezone: str,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -88,6 +93,8 @@ class TimerService:
         self._meta = metadata_store
         self._zone = resolve_timezone(timezone)
         self._clock = clock
+        self._stream = stream
+        store.observe(self._publish)
 
     @property
     def zone(self) -> ZoneInfo:
@@ -184,6 +191,9 @@ class TimerService:
             last_success=timer.last_success,
             last_failure=timer.last_failure,
         )
+
+    def _publish(self, timers: tuple[StoredTimer, ...]) -> None:
+        self._stream.publish_timers([self.project(t) for t in timers])
 
     def _delete(self, timer_id: str, in_scope: Callable[[StoredTimer], bool]) -> None:
         try:

@@ -83,6 +83,7 @@ EXPECTED_TS_DEFS = {
     "TimerFailure",
     "TimerFailureOutcome",
     "TimerFailureReason",
+    "TimerGone",
     "TimerJudgedEnvironment",
     "TimerRunning",
     "TimerSuccess",
@@ -148,6 +149,7 @@ def test_roots_are_the_shared_consumer_set_and_not_the_worker_subset() -> None:
         "ClientEnrollmentTicket",
         "ClientEnrollmentStatus",
         "Timer",
+        "TimerGone",
         "Problem",
         "WorkerEnvConfig",
     ]
@@ -167,6 +169,7 @@ def test_roots_are_the_shared_consumer_set_and_not_the_worker_subset() -> None:
         "ListResponse[ScoredRepoItem]",
         "RenameEnvironmentRequest",
         "Timer",
+        "TimerGone",
     ]
 
 

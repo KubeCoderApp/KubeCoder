@@ -152,3 +152,18 @@ def test_an_entry_that_does_not_read_is_dropped_and_the_rest_read(
     # The set was read, so writes are taken; the dropped entries leave the file with the next one.
     store.add(_timer("2a2a2a2a"))
     assert [t.timer_id for t in TimerStore(tmp_path).list()] == ["0a1b2c3d", "2a2a2a2a"]
+
+
+def test_the_observer_is_handed_the_set_now_and_every_committed_set_after(tmp_path: Path) -> None:
+    # The seam the fleet stream is fed through: every write reaches the observer, a write that
+    # changes nothing does not, and the first call is the set as it already stands.
+    TimerStore(tmp_path).add(_timer("0a1b2c3d"))
+    store = TimerStore(tmp_path)
+    seen: list[list[str]] = []
+    store.observe(lambda timers: seen.append([t.timer_id for t in timers]))
+    assert seen == [["0a1b2c3d"]]
+
+    store.add(_timer("1f2e3d4c"))
+    assert store.delete("ffffffff", _anything) is False
+    assert store.delete("0a1b2c3d", _anything) is True
+    assert seen == [["0a1b2c3d"], ["0a1b2c3d", "1f2e3d4c"], ["1f2e3d4c"]]

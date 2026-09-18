@@ -549,6 +549,14 @@ export type TimerFailureOutcome = "skipped" | "failed";
 export type TimerFailureReason = "in-use" | "no-environment" | "no-capacity" | "start" | "worker-unreachable" | "timeout" | "controller-restarted" | "turn-error";
 
 /**
+ * The fleet stream's timer departure frame (`event: timer-gone`): the timer behind `timerId`
+ * no longer exists. The whole payload, as `EnvironmentGone` is for an env.
+ */
+export interface TimerGone {
+  timerId: string;
+}
+
+/**
  * One environment a run considered and could not use, and why — the evidence a skip carries.
  */
 export interface TimerJudgedEnvironment {

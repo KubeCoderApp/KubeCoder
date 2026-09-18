@@ -445,3 +445,10 @@ class Timer(CamelModel):
     running: TimerRunning | None = None
     last_success: TimerSuccess | None = None
     last_failure: TimerFailure | None = None
+
+
+class TimerGone(CamelModel):
+    """The fleet stream's timer departure frame (`event: timer-gone`): the timer behind `timerId`
+    no longer exists. The whole payload, as `EnvironmentGone` is for an env."""
+
+    timer_id: str

@@ -7,6 +7,8 @@ What the share holds is ``test_timer_store.py``; which principal reaches the env
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.timer_store import StoredTimer, TimerStore
 from kubecoder_controller.timers import MAX_PROMPT_LENGTH
@@ -36,11 +39,16 @@ OTHER_REPO = "netide/Thing"
 CRON_BODY = {"repo": ENV_REPO, "title": "Nightly triage", "prompt": "Triage.", "cron": "0 3 * * *"}
 
 
+def _context(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> ControllerContext:
+    return make_context(config, settings, metadata_store, timer_clock=lambda: NOW)
+
+
 def _client(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> TestClient:
-    context = make_context(config, settings, metadata_store, timer_clock=lambda: NOW)
-    return TestClient(create_app(context))
+    return TestClient(create_app(_context(config, settings, metadata_store)))
 
 
 def _create(client: TestClient, **fields: Any) -> dict[str, Any]:
@@ -357,3 +365,70 @@ def test_the_env_family_answers_not_found_for_an_env_with_no_record(
     ):
         assert response.status_code == 404, response.text
         assert response.json()["type"] == "not-found"
+
+
+# --- the fleet stream's timer channel --------------------------------------------------
+
+
+def _frame(raw: bytes) -> tuple[str, dict[str, Any]]:
+    fields = dict(line.split(": ", 1) for line in raw.decode().strip().splitlines())
+    return fields["event"], json.loads(fields["data"])
+
+
+async def _quiet(stream: Any) -> bool:
+    """Whether ``stream`` writes nothing for a moment; it ends the stream."""
+    try:
+        await asyncio.wait_for(anext(stream), 0.05)
+    except TimeoutError:
+        return True
+    return False
+
+
+def test_every_timer_write_rides_the_fleet_stream_as_a_read_answers_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V08 / V09: both families' creates and deletes each push one frame, a `timer` carrying the
+    # resource exactly as `GET /timers/{timerId}` answers it; a refused write pushes nothing.
+    write_env(metadata_store, ENV_ID, ENV_REPO)
+    context = _context(config, settings, metadata_store)
+    client = TestClient(create_app(context))
+
+    async def scenario() -> None:
+        stream = await context.fleet_stream_hub.open("bot")
+        fleet = _create(client)
+        assert _frame(await anext(stream)) == (
+            "timer",
+            client.get(f"/timers/{fleet['timerId']}", headers=BOT).json(),
+        )
+        own = client.post(f"/environments/{ENV_ID}/timers", headers=BOT, json=_env_body()).json()
+        assert _frame(await anext(stream)) == ("timer", own)
+
+        assert client.delete(f"/timers/{fleet['timerId']}", headers=BOT).status_code == 204
+        assert _frame(await anext(stream)) == ("timer-gone", {"timerId": fleet["timerId"]})
+        deleted = client.delete(f"/environments/{ENV_ID}/timers/{own['timerId']}", headers=BOT)
+        assert deleted.status_code == 204
+        assert _frame(await anext(stream)) == ("timer-gone", {"timerId": own["timerId"]})
+
+        refused = client.post("/timers", headers=BOT, json={**CRON_BODY, "title": " "})
+        assert refused.status_code == 422
+        assert await _quiet(stream)
+
+    asyncio.run(scenario())
+
+
+def test_the_timers_on_the_share_seed_a_subscriber_on_connect(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V09: what the controller read off the share at startup is on the stream before any write.
+    seeded = _seed(metadata_store)
+    context = _context(config, settings, metadata_store)
+
+    async def scenario() -> None:
+        stream = await context.fleet_stream_hub.open("bot")
+        assert _frame(await anext(stream)) == (
+            "timer",
+            context.timers.project(seeded).model_dump(mode="json", by_alias=True),
+        )
+        assert await _quiet(stream)
+
+    asyncio.run(scenario())

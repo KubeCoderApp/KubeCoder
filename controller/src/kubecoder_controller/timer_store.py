@@ -18,6 +18,9 @@ read or decoded, or holds no ``timers`` list — is logged as an error and reads
 every write is refused with :class:`TimerStoreUnreadable` for the life of the process rather than
 persisted over the timers still on disk. Startup is never refused over it. An entry that does not
 read as a timer is dropped from the set with an error naming it; the next write leaves it out.
+
+**One observer sees every change** (:meth:`TimerStore.observe`): it is handed the set as it stands,
+then each set a write commits, all under the lock, so it sees them in commit order.
 """
 
 from __future__ import annotations
@@ -76,6 +79,10 @@ class StoredTimer(BaseModel):
         return self
 
 
+def _unobserved(_timers: tuple[StoredTimer, ...]) -> None:
+    """The observer of a store nobody has called :meth:`TimerStore.observe` on."""
+
+
 class TimerStoreUnreadable(RuntimeError):
     """The file was present at startup and no timer list could be read from it, so this process
     holds no set it may write over it."""
@@ -92,10 +99,18 @@ class TimerStore:
         timers = self._read_share()
         self._unread = timers is None
         self._timers: tuple[StoredTimer, ...] = tuple(timers or ())
+        self._observer: Callable[[tuple[StoredTimer, ...]], None] = _unobserved
 
     @property
     def path(self) -> Path:
         return self._root / SYSTEM_SUBDIR / TIMERS_FILENAME
+
+    def observe(self, observer: Callable[[tuple[StoredTimer, ...]], None]) -> None:
+        """Hand ``observer`` the set as it stands now, then every set a write commits, each call
+        under the lock. It replaces any earlier observer, and must not block."""
+        with self._lock:
+            self._observer = observer
+            observer(self._timers)
 
     def list(self) -> tuple[StoredTimer, ...]:
         """Every timer, in creation order."""
@@ -132,8 +147,8 @@ class TimerStore:
             )
 
     def _commit(self, timers: tuple[StoredTimer, ...]) -> None:
-        """Write ``timers`` to the share, then make them the process's set — the one path every
-        change takes. The caller holds the lock."""
+        """Write ``timers`` to the share, make them the process's set and hand them to the observer
+        — the one path every change takes. The caller holds the lock."""
         path = self.path
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"timers": [t.model_dump(mode="json", by_alias=True) for t in timers]}
@@ -141,6 +156,7 @@ class TimerStore:
         tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         tmp.replace(path)
         self._timers = timers
+        self._observer(timers)
 
     def _read_share(self) -> list[StoredTimer] | None:
         """The stored timers, ``[]`` for an absent file, ``None`` for a present one that yielded no

@@ -157,9 +157,6 @@ def build_context(
     # the shadowed record here rather than leaving the resolver two matches to arbitrate.
     client_credentials = ClientCredentialStore(metadata_store.root, settings.clients.names)
     enrollments = PendingEnrollments()
-    # 227 — the per-project timers, read off the share once here; the timezone their cron is read
-    # in is the deployment's own.
-    timers = TimerService(TimerStore(metadata_store.root), metadata_store, timezone=config.timezone)
     storage = StorageManager(config)
     # 058 — the dead-weight detector (shared-repo model): injected into the store so every
     # projection derives its dead-weight warning and `cleanup_pending` from a fresh detection, and
@@ -185,6 +182,12 @@ def build_context(
     # because the pending set is composed above this hub; unwired, a reconnecting subscriber would
     # be told nothing about a request still waiting for its answer.
     fleet_stream_hub.pending_enrollments = enrollments.pending
+    # 227 — the per-project timers, read off the share once here; the timezone their cron is read
+    # in is the deployment's own. Composed after the fleet hub, which the service seeds with every
+    # timer here and feeds every change after.
+    timers = TimerService(
+        TimerStore(metadata_store.root), metadata_store, fleet_stream_hub, timezone=config.timezone
+    )
     reconciler = ChangeReconciler(store, env_state_hub, fleet_stream_hub)
     # 063 — a poison ``metadata.json`` is repaired at the read and the REPAIR is what pushes the
     # repaired projection: the reads that most often meet one reconcile nothing afterwards, so

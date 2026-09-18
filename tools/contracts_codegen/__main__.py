@@ -92,6 +92,7 @@ from kubecoder_contracts import (
     StatusSnapshot,
     StepStatus,
     Timer,
+    TimerGone,
     TunnelState,
     TunnelStatus,
     WorkerCodeTunnel,
@@ -148,7 +149,8 @@ SCHEMA_ROOT_REF = "#/$defs/WorkerStatus"
 # today are not what scopes it. The desktop extension is what carries the controller-side half
 # here — the envelopes it fetches through (the fleet's own, which also names what the controller
 # could not project, and the generic `items` one), the fleet stream's departure frame, capacity,
-# repo discovery, the tunnel status, the session bodies, the enrollment handshake and the timer.
+# repo discovery, the tunnel status, the session bodies, the enrollment handshake, and the timer
+# with its stream departure frame.
 TS_ROOT_MODELS: tuple[type[BaseModel], ...] = (
     EnvironmentListResponse,
     ListResponse[RepoItem],
@@ -169,6 +171,7 @@ TS_ROOT_MODELS: tuple[type[BaseModel], ...] = (
     ClientEnrollmentTicket,
     ClientEnrollmentStatus,
     Timer,
+    TimerGone,
     Problem,
     WorkerEnvConfig,
 )

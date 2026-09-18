@@ -686,8 +686,8 @@ so this action never reaches them.
 One connection carrying the controller's projection of **every** environment: the whole
 `Environment` as a frame whenever that env's projection changes, a frame saying so when an env is
 gone, and — each on its own policy — the agent notifications no fetch of that state could hand a
-client back, the client-enrollment requests waiting for an operator's answer, and each env's whole
-Claude Code session set whenever it changes. `text/event-stream`; a `: keepalive` comment line every
+client back, the client-enrollment requests waiting for an operator's answer, each env's whole
+Claude Code session set whenever it changes, and every timer whenever it changes. `text/event-stream`; a `: keepalive` comment line every
 20s keeps an idle stream inside the ingress's read timeout. This is how a fleet-wide client — the bot, a dashboard — holds the fleet
 without polling: it keeps the state it was last pushed and re-reads nothing.
 
@@ -706,15 +706,18 @@ Each frame's kind is its SSE `event:` field; its `data:` is one line of compact 
 | `notification` | `{ "envId": "…", "message": "…" }` | the agent in that env addressed a message to a human |
 | `enrollment` | `PendingClientEnrollment` — `{ "requestId": "…", "name": "…", "verificationCode": "…", "replacesExisting": false }` | a machine holding no credential asked to be enrolled under `name`, and the request is parked for an operator's answer |
 | `sessions` | `EnvironmentSessions` — `{ "envId": "…", "sessions": [ <session view>, … ] }` | this env's whole Claude Code session set, both kinds |
+| `timer` | `Timer` — the same JSON `GET /timers/{timerId}` returns | this timer, whole |
+| `timer-gone` | `TimerGone` — `{ "timerId": "…" }` | the timer no longer exists |
 
 `state` and `gone` are the **state channel**, under the policy below. `notification` is the
 **notification channel**, under the opposite one — [The notification channel](#the-notification-channel).
 `enrollment` is the **enrollment channel**, under a third — [The enrollment channel](#the-enrollment-channel).
 `sessions` is the **session channel**, under a fourth — [The session channel](#the-session-channel).
+`timer` and `timer-gone` are the **timer channel**, under a fifth — [The timer channel](#the-timer-channel).
 
-- **Nothing on connect.** The **state channel** opens carrying no snapshot (the enrollment and
-  session channels do not share this — both are seeded); the client's own `GET /environments` is its
-  reconcile.
+- **Nothing on connect.** The **state channel** opens carrying no snapshot (the enrollment, session
+  and timer channels do not share this — each is seeded); the client's own `GET /environments` is
+  its reconcile.
   **Subscribe first, then fetch** — a change landing between the two is not lost, because a `state`
   frame carries full state and is idempotent, so that frame and the fetch converge in either order.
   A `gone` frame does **not** have that symmetry: it carries no state to re-apply, so a fetch
@@ -825,6 +828,26 @@ other session's — so a turn boundary moves no `state` frame.
   set, and ending a session is what takes a row off it.
 - **The `gone` frame is that env's last word on this channel too.** A departure drops the env's set,
   and no session frame follows it.
+
+### The timer channel
+
+Every [timer](#timers--per-project-scheduled-prompts) of every project, pushed whenever the
+controller commits a change to it — its creation, its deletion, and any later write to it — as the
+same `Timer` a read answers, `nextRunAt` included. A write the controller refuses changes nothing
+and pushes nothing.
+
+- **Whole, never a delta, coalescing per timer id, latest-wins.** A frame replaces what a subscriber
+  holds for that timer, and a client that stops draining holds one pending value per timer rather
+  than a queue. A write that leaves a timer as it was pushes no frame for it.
+- **Unidentified and never replayed.** No `id:` field, no cursor, no resume — the state channel's
+  rule ([D024](../../../KubeCoderSpecs/decisions.md#d024)).
+- **Seeded on connect.** A subscriber attaching is sent one `timer` frame per timer the controller
+  holds, before any further change — every project's, in no promised order. The seed and a change
+  published concurrently are **one** frame, not two.
+- **A `timer-gone` frame carries the timer id and nothing else**, and rides the wire **once** per
+  deletion; a deleted timer is left out of every later seed. A timer created and deleted before a
+  subscriber drained reaches it as the `timer-gone` alone, so a client treats a `timer-gone` for a
+  timer it does not hold as nothing to do.
 
 ---
 
@@ -1188,6 +1211,8 @@ timers. A file that is present and produced no timer list is logged as an error 
 startup: every list reads empty, and every create and delete answers `409 conflict` titled `the
 timer store is unreadable` rather than being written over the timers still on the share, until the
 file is readable **and** the controller has been restarted.
+
+Every change to a timer is pushed on the fleet stream's [timer channel](#the-timer-channel).
 
 ### Resource: `Timer`
 
