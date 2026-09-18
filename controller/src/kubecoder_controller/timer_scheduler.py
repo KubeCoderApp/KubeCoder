@@ -21,9 +21,10 @@ the tick. A run then:
    reopening the stream when it ends short of one. ``timers.runTimeoutMinutes`` bounds the turn
    from the send; on expiry the turn is interrupted. The session is ended in every outcome that
    created one.
-4. **stops** an environment the run started, in every outcome after the start, unless it is still
-   in use (the guarded stop): claimed by another run, a lifecycle job in flight, or a session other
-   than the run's own working on a live read.
+4. **stops** an environment the run started, in every outcome after the start (the guarded stop).
+   It holds until no lifecycle job on the environment is pending and it has come up or come to
+   rest, then stops it unless it is not ``running``, another run claims it, or a live read finds a
+   session other than the run's own working.
 5. **records** ``lastSuccess`` or ``lastFailure`` and clears ``running``, which publishes. A timer
    deleted mid-run stays deleted, and the outcome is discarded.
 
@@ -32,19 +33,22 @@ on it that every other pick honours, whatever the worker reports: a freshly crea
 session reads idle until its prompt is sent, so a live read alone would let two runs take one
 environment. Picks are serialised, so the runs one pass starts pick in the order it started them.
 An environment a run is starting is claimed too: a start re-submits a bring-up for any environment
-not yet ``running``, so the claim is what keeps a second run from starting it again.
+not yet ``running``, so the claim is what keeps a second run from starting it again. A claim is
+one run's, not its timer's: the timer's next run can start while the boot pass's guarded stop of
+its lost run still holds.
 
 **The boot pass** (:meth:`TimerScheduler.recover`) handles the runs a previous controller left in
 flight — the ``running`` records the store held when the scheduler was built. Each is recorded
-``failed / controller-restarted``; its session is stopped if it survived the restart, and an
-environment it started gets the guarded stop. A run is never re-attached.
+``failed / controller-restarted`` and its session is stopped if it survived the restart. An
+environment it started is claimed, and gets the guarded stop as a task of its own. A run is never
+re-attached.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
 from contextlib import aclosing, suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -105,6 +109,13 @@ _JOB_IN_FLIGHT = {
 }
 
 
+class _Claim:
+    """One run's hold on the environment it picked or started. Compared by identity."""
+
+    def __init__(self, timer_id: str) -> None:
+        self.timer_id = timer_id
+
+
 def clamp_result(text: str) -> str:
     """``text`` within :data:`RESULT_LIMIT_BYTES`, keeping its tail when it is longer."""
     raw = text.encode()
@@ -139,18 +150,21 @@ class TimerScheduler:
         self._run_timeout = run_timeout
         self._clock = clock
         self._reopen_delay = reopen_delay
-        # env id → the id of the timer whose run holds it. Touched on the event loop only.
-        self._claims: dict[str, str] = {}
+        # env id → the claim of the run that holds it. Touched on the event loop only.
+        self._claims: dict[str, _Claim] = {}
         self._pick_lock = asyncio.Lock()
         self._runs: set[asyncio.Task[None]] = set()
         # The runs a previous controller left in flight: nothing in this process has run yet.
         self._lost = timers.in_flight()
 
-    async def recover(self) -> None:
+    async def recover(self) -> list[asyncio.Task[None]]:
         """The boot pass over the runs a previous controller left in flight. It must finish before
         the first :meth:`tick_once`, which would otherwise read their ``running`` as a run in
-        flight and consume every occurrence as overlap."""
+        flight and consume every occurrence as overlap. Answers the guarded stops it started: the
+        boot upgrade roll restarts a running environment, so one a lost run started can still be
+        coming up."""
         lost, self._lost = self._lost, []
+        stops: list[asyncio.Task[None]] = []
         for timer in lost:
             run = timer.running
             assert run is not None  # in_flight answers only the timers whose run is set
@@ -171,19 +185,23 @@ class TimerScheduler:
             if run.session_name is not None:
                 await self._end_lost(timer.timer_id, run.env_id, run.session_name)
             if run.started_environment:
-                await self._guarded_stop(timer.timer_id, run.env_id, run.session_name)
+                claim = _Claim(timer.timer_id)
+                self._claims[run.env_id] = claim
+                stop = self._stop_lost(claim, run.env_id, run.session_name)
+                stops.append(self._spawn(stop, f"timer-stop-{timer.timer_id}"))
+        return stops
 
     async def tick_once(self) -> list[asyncio.Task[None]]:
         """Consume every due occurrence, and start a run for each timer that had none in flight.
         Answers the runs started."""
         started = await anyio.to_thread.run_sync(self._timers.run_pass, self._clock())
-        tasks: list[asyncio.Task[None]] = []
-        for timer in started:
-            task = asyncio.create_task(self._run(timer), name=f"timer-run-{timer.timer_id}")
-            self._runs.add(task)
-            task.add_done_callback(self._runs.discard)
-            tasks.append(task)
-        return tasks
+        return [self._spawn(self._run(timer), f"timer-run-{timer.timer_id}") for timer in started]
+
+    def _spawn(self, work: Coroutine[None, None, None], name: str) -> asyncio.Task[None]:
+        task = asyncio.create_task(work, name=name)
+        self._runs.add(task)
+        task.add_done_callback(self._runs.discard)
+        return task
 
     async def stop(self) -> None:
         """Cancel every run in flight. A cancelled run records nothing and ends no session."""
@@ -204,24 +222,33 @@ class TimerScheduler:
             timer.timer_id,
             run.scheduled_for.isoformat(),
         )
+        claim = _Claim(timer.timer_id)
         try:
-            record = await self._execute(timer, run)
+            record = await self._execute(timer, run, claim)
             _log_outcome(timer.timer_id, record)
             await anyio.to_thread.run_sync(self._timers.finish, timer.timer_id, record)
         except Exception:  # noqa: BLE001 — one run's fault must not reach the loop
             logger.exception("timer %s: the run raised and recorded no outcome", timer.timer_id)
         finally:
-            self._release(timer.timer_id)
+            self._release(claim)
 
-    async def _execute(self, timer: StoredTimer, run: TimerRunning) -> TimerSuccess | TimerFailure:
+    async def _stop_lost(self, claim: _Claim, env_id: str, own_session: str | None) -> None:
+        try:
+            await self._guarded_stop(claim, env_id, own_session)
+        except Exception:  # noqa: BLE001 — one run's fault must not reach the loop
+            logger.exception("timer %s: the lost run's guarded stop raised", claim.timer_id)
+        finally:
+            self._release(claim)
+
+    async def _execute(
+        self, timer: StoredTimer, run: TimerRunning, claim: _Claim
+    ) -> TimerSuccess | TimerFailure:
         async with self._pick_lock:
             candidates = await anyio.to_thread.run_sync(self._candidates, timer.repo)
             if not candidates:
                 return self._failure(run, TimerFailureReason.no_environment)
-            env_id, judged = await self._pick(timer.timer_id, candidates)
-            to_start = (
-                None if env_id is not None else await self._pick_stopped(timer.timer_id, candidates)
-            )
+            env_id, judged = await self._pick(claim, candidates)
+            to_start = None if env_id is not None else await self._pick_stopped(claim, candidates)
         if env_id is not None:
             await anyio.to_thread.run_sync(
                 partial(self._timers.update_running, timer.timer_id, env_id=env_id)
@@ -229,7 +256,7 @@ class TimerScheduler:
             return await self._drive(timer, run, env_id)
         if to_start is None:
             return self._failure(run, TimerFailureReason.in_use, judged=judged)
-        return await self._start(timer, run, to_start, judged)
+        return await self._start(timer, run, claim, to_start, judged)
 
     def _candidates(self, repo: str) -> list[Environment]:
         """The project's environments in visible-name order: the display name, else the env id."""
@@ -238,22 +265,22 @@ class TimerScheduler:
         return sorted(envs, key=lambda env: visible_name_key(env.name or env.env_id))
 
     async def _pick(
-        self, timer_id: str, candidates: Sequence[Environment]
+        self, claim: _Claim, candidates: Sequence[Environment]
     ) -> tuple[str | None, list[TimerJudgedEnvironment]]:
-        """Claim the first available candidate for ``timer_id``'s run: its env id, else ``None``,
+        """Claim the first available candidate for ``claim``'s run: its env id, else ``None``,
         with every candidate judged before it and why."""
         judged: list[TimerJudgedEnvironment] = []
         for env in candidates:
-            detail = self._unavailable(env, timer_id) or await self._working(env.env_id)
+            detail = self._unavailable(env, claim) or await self._working(env.env_id)
             if detail is None:
-                self._claims[env.env_id] = timer_id
+                self._claims[env.env_id] = claim
                 return env.env_id, judged
             judged.append(TimerJudgedEnvironment(env_id=env.env_id, detail=detail))
         return None, judged
 
-    async def _pick_stopped(self, timer_id: str, candidates: Sequence[Environment]) -> str | None:
-        """Claim the first candidate a run may start for ``timer_id``: ``stopped``, in normal mode,
-        with no recorded error, and claimed by no other run. Its env id, else ``None``."""
+    async def _pick_stopped(self, claim: _Claim, candidates: Sequence[Environment]) -> str | None:
+        """Claim the first candidate ``claim``'s run may start: ``stopped``, in normal mode, with no
+        recorded error, and claimed by no other run. Its env id, else ``None``."""
         for env in candidates:
             if (
                 env.env_id in self._claims
@@ -264,14 +291,14 @@ class TimerScheduler:
             meta = await anyio.to_thread.run_sync(self._meta.read, env.env_id)
             if meta is None or meta.has_error:
                 continue
-            self._claims[env.env_id] = timer_id
+            self._claims[env.env_id] = claim
             return env.env_id
         return None
 
-    def _unavailable(self, env: Environment, timer_id: str) -> str | None:
-        """Why ``env`` cannot take ``timer_id``'s run, as far as the controller's own state tells;
+    def _unavailable(self, env: Environment, claim: _Claim) -> str | None:
+        """Why ``env`` cannot take ``claim``'s run, as far as the controller's own state tells;
         else ``None``."""
-        claimed = self._claimed_by_another(env.env_id, timer_id)
+        claimed = self._claimed_by_another(env.env_id, claim)
         if claimed is not None:
             return claimed
         # `running` is derived only for an env with no recorded error (status.derive_status).
@@ -286,11 +313,11 @@ class TimerScheduler:
             return "its setup is still running"
         return None
 
-    def _claimed_by_another(self, env_id: str, timer_id: str) -> str | None:
+    def _claimed_by_another(self, env_id: str, claim: _Claim) -> str | None:
         holder = self._claims.get(env_id)
-        if holder is None or holder == timer_id:
+        if holder is None or holder is claim:
             return None
-        return f"taken by the run of timer {holder}"
+        return f"taken by the run of timer {holder.timer_id}"
 
     async def _working(self, env_id: str, besides: str | None = None) -> str | None:
         """The live read: why ``env_id``'s sessions — all but ``besides`` — keep it from taking a
@@ -314,6 +341,7 @@ class TimerScheduler:
         self,
         timer: StoredTimer,
         run: TimerRunning,
+        claim: _Claim,
         env_id: str,
         judged: list[TimerJudgedEnvironment],
     ) -> TimerSuccess | TimerFailure:
@@ -334,14 +362,15 @@ class TimerScheduler:
                 started_environment=True,
             )
         )
-        record = await self._on_started(timer, run, starting, judged)
-        await self._guarded_stop(timer.timer_id, env_id, record.session_name)
+        record = await self._on_started(timer, run, claim, starting, judged)
+        await self._guarded_stop(claim, env_id, record.session_name)
         return record
 
     async def _on_started(
         self,
         timer: StoredTimer,
         run: TimerRunning,
+        claim: _Claim,
         starting: Environment,
         judged: list[TimerJudgedEnvironment],
     ) -> TimerSuccess | TimerFailure:
@@ -356,7 +385,7 @@ class TimerScheduler:
             )
         if held.env.status is not EnvStatus.running:
             return self._start_failed(run, env_id, f"{held.env.status} after its start")
-        detail = self._unavailable(held.env, timer.timer_id) or await self._working(env_id)
+        detail = self._unavailable(held.env, claim) or await self._working(env_id)
         if detail is not None:
             # The started environment keeps its place among the judged, with its new verdict.
             after = TimerJudgedEnvironment(env_id=env_id, detail=f"after its start: {detail}")
@@ -372,14 +401,18 @@ class TimerScheduler:
             judged=[TimerJudgedEnvironment(env_id=env_id, detail=detail)],
         )
 
-    async def _guarded_stop(self, timer_id: str, env_id: str, own_session: str | None) -> None:
-        """Stop ``env_id``, which ``timer_id``'s run started, unless something else is using it:
-        another run's claim, a lifecycle job in flight, or — on a live read — a working session
-        other than ``own_session``. An environment the read cannot reach is left as it is."""
-        job = self._env_service.job_in_flight(env_id)
+    async def _guarded_stop(self, claim: _Claim, env_id: str, own_session: str | None) -> None:
+        """Stop ``env_id``, which ``claim``'s run started, once it is at rest (:meth:`_at_rest`),
+        unless it is not ``running`` or something else is using it: another run's claim, or — on a
+        live read — a working session other than ``own_session``. An environment the read cannot
+        reach is left as it is."""
+        timer_id = claim.timer_id
+        env = await self._at_rest(env_id)
+        if env is None:
+            return
         detail = (
-            self._claimed_by_another(env_id, timer_id)
-            or (_JOB_IN_FLIGHT[job] if job is not None else None)
+            (f"it is {env.status}" if env.status is not EnvStatus.running else None)
+            or self._claimed_by_another(env_id, claim)
             or await self._working(env_id, besides=own_session)
         )
         if detail is not None:
@@ -398,6 +431,21 @@ class TimerScheduler:
             )
             return
         logger.info("timer %s: stopped %s, which its run started", timer_id, env_id)
+
+    async def _at_rest(self, env_id: str) -> Environment | None:
+        """``env_id`` once no lifecycle job on it is pending and it reads ``running``,
+        ``stopped``, ``error`` or ``deleting``, holding for as long as that takes; ``None`` once it
+        is gone."""
+        while True:
+            env = await anyio.to_thread.run_sync(self._envs.get, env_id)
+            if env is None:
+                return None
+            held = await self._waiter.hold(
+                env_id, env, EnvWait.ready, DEFAULT_WAIT_MS, anchored=True
+            )
+            if held.outcome is EnvWaitOutcome.answered:
+                return held.env
+            logger.info("%s is not at rest yet (%s); holding on", env_id, held.env.status)
 
     async def _drive(
         self, timer: StoredTimer, run: TimerRunning, env_id: str
@@ -533,8 +581,8 @@ class TimerScheduler:
             judged=judged or [],
         )
 
-    def _release(self, timer_id: str) -> None:
-        for env_id in [env for env, holder in self._claims.items() if holder == timer_id]:
+    def _release(self, claim: _Claim) -> None:
+        for env_id in [env for env, holder in self._claims.items() if holder is claim]:
             del self._claims[env_id]
 
 

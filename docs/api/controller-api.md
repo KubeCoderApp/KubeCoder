@@ -1283,8 +1283,9 @@ run's `scheduledFor` beside its `startedAt` shows how late it started. A one-off
   live again, as above; an environment taken meanwhile is not used. With no environment to start,
   the run is skipped `in-use`.
 - **Stopping it afterwards.** An environment the run started is stopped once the run is done with
-  it, whatever the run's outcome and even when its timer was deleted mid-run, unless something
-  else is using it: another run holds it, a lifecycle job is in flight on it, or a live read of its
+  it, whatever the run's outcome and even when its timer was deleted mid-run. The stop first waits
+  until no lifecycle job on it is pending and it has come up or come to rest, then leaves it if it
+  is not `running` or something else is using it: another run holds it, or a live read of its
   sessions finds one `working` other than the run's own. An environment that read cannot reach is
   left as it is, and one the run did not start is never stopped.
 - **The turn** is a standard headless session: created with the timer's `model` and
@@ -1313,7 +1314,7 @@ run's `scheduledFor` beside its `startedAt` shows how late it started. A one-off
   restart's upgrade roll has finished, and before the first check, the controller records every
   timer whose `running` is set `failed` / `controller-restarted` and clears `running`. It then ends
   the run's session if that survived the restart, and gives an environment the run had started the
-  same guarded stop.
+  same guarded stop, holding it from every run until that is done.
 
 ### `GET /timers` — list
 `200` → `{ "items": [ <Timer>, … ] }`: every timer of every project, in creation order. An optional
