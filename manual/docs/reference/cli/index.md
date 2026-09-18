@@ -39,3 +39,7 @@ candidates of its own.
 | [`kc session send`](kc-session-send.md) | Send a prompt to a headless session and stream its response synchronously |
 | [`kc session status`](kc-session-status.md) | Show a session's status (both kinds); --output=json emits the raw snapshot |
 | [`kc status`](kc-status.md) | Check system health: the worker daemon and the controller (reachable + authenticated) |
+| [`kc timer`](kc-timer.md) | This project's timers — scheduled prompts (create / list / delete) |
+| [`kc timer create`](kc-timer-create.md) | Create a timer for this project; prints it |
+| [`kc timer delete`](kc-timer-delete.md) | Delete one of this project's timers by id |
+| [`kc timer list`](kc-timer-list.md) | List this project's timers (id, schedule, next run, last success, last failure, title); --output=json emits each whole |

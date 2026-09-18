@@ -88,6 +88,9 @@ These commands wrap this environment:
 - **`kc env describe`** — a full rundown of *this* environment: the tool containers
   and services available (what each is for, plus their ports, passwords and memory
   limits).
+- **`kc timer`** — this project's timers, prompts run on a schedule: `create`
+  (once with `--at` or on a `--cron` schedule; the prompt from `--prompt-file`,
+  `-` for stdin), `list` (next and last runs), `delete <id>`.
 - **`cexec <tool> <cmd…>`** — run a command in a sibling tool container, in your
   current directory (e.g. `cexec <tool> npm run build`). Arguments are passed
   exactly as given, like `kubectl exec`; for compound commands use

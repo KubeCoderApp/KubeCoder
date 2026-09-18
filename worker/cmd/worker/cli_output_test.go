@@ -11,6 +11,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
+	"github.com/pvginkel/KubeCoder/worker/internal/timercli"
 )
 
 // --- slice 098 R3: an unrecognised --output value is a usage rejection at EVERY carrier ---
@@ -74,6 +75,17 @@ func outputCarriers() []outputCarrier {
 			orig := catalogRun
 			t.Cleanup(func() { catalogRun = orig })
 			catalogRun = func(_ catalogcli.Deps, jsonOutput bool) int {
+				rec.calls++
+				rec.json = jsonOutput
+				return 0
+			}
+			return rec
+		}},
+		{"timer list", []string{"timer", "list"}, func(t *testing.T) *outputSeamCall {
+			rec := &outputSeamCall{}
+			orig := timerList
+			t.Cleanup(func() { timerList = orig })
+			timerList = func(_ timercli.Deps, jsonOutput bool) int {
 				rec.calls++
 				rec.json = jsonOutput
 				return 0

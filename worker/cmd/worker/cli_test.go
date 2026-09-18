@@ -70,7 +70,7 @@ func TestTopLevelCommandSet(t *testing.T) {
 	for _, c := range root.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"session", "env", "project", "catalog", "status", "cexec", "help"} {
+	for _, want := range []string{"session", "env", "project", "catalog", "status", "timer", "cexec", "help"} {
 		if !got[want] {
 			t.Errorf("top-level command %q missing; have %v", want, names(root.Commands()))
 		}
@@ -80,10 +80,10 @@ func TestTopLevelCommandSet(t *testing.T) {
 			t.Errorf("top-level command %q must NOT exist (serve is retired; the daemon runs under the `worker` name)", gone)
 		}
 	}
-	// our six commands (session/env/project/catalog/status/cexec) plus cobra's built-in help; nothing
-	// else at the top level (no serve).
-	if len(root.Commands()) != 7 {
-		t.Errorf("top-level command count = %d (%v), want exactly 7 (session/env/project/catalog/status/cexec/help)",
+	// our seven commands (session/env/project/catalog/status/timer/cexec) plus cobra's built-in help;
+	// nothing else at the top level (no serve).
+	if len(root.Commands()) != 8 {
+		t.Errorf("top-level command count = %d (%v), want exactly 8 (session/env/project/catalog/status/timer/cexec/help)",
 			len(root.Commands()), names(root.Commands()))
 	}
 }

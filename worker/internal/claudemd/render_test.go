@@ -105,6 +105,8 @@ func TestToolingSection(t *testing.T) {
 			"the KubeCoder CLI for introspection and configuration.",
 			"`kc project info` lists what's configured",
 			"a full rundown of",
+			"- **`kc timer`** — this project's timers",
+			"the prompt from `--prompt-file`",
 			"run a command in a sibling tool container, in your",
 			"Arguments are passed\n  exactly as given, like `kubectl exec`",
 		} {
@@ -271,6 +273,10 @@ func TestFleetAccessSection(t *testing.T) {
 		"**`fleetAdmin`**",
 		"**whole fleet**",
 		"name the environment you mean",
+		// Two ways to make a timer, told apart: kc for this project, the adapter for any.
+		"`kc timer` acts on this\nenvironment's own project alone",
+		"`create_timer`",
+		"name a `repo` and reach every project",
 	} {
 		if !strings.Contains(on, want) {
 			t.Errorf("fleet access section missing %q", want)

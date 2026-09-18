@@ -1,6 +1,6 @@
 // Package controllerclient is the worker's outbound HTTP client to the controller's inbound REST
 // API (surface ①). It serves the in-pod, operator- and agent-invoked `kc` CLIs — `env restart`, `env
-// stop` and `env rename` (D101), `env describe`, `catalog`, and `status` — never the long-lived
+// stop` and `env rename` (D101), `env describe`, `catalog`, `status` and `timer` — never the long-lived
 // worker server, which still originates no controller call (there is no worker->controller surface
 // on the serve path; D002). It is deliberately SEPARATE from localclient (which is localhost-only and
 // documents itself as the only caller) so the two surfaces — and their two distinct bearer tokens —
@@ -9,7 +9,7 @@
 // The authenticated methods present the per-env SELF-ACTION token (KUBECODER_ENV_TOKEN) as the
 // bearer; Catalog presents NO token (GET /catalog is an open route, D182). The client never touches
 // the control token. It is stdlib-only and decodes each response into a worker-LOCAL shape —
-// CatalogView, Environment, Problem — none of which is in the worker codegen closure, so there is
+// CatalogView, Environment, Timer, Problem — none of which is in the worker codegen closure, so there is
 // no internal/contracts change and the drift gate is unaffected.
 package controllerclient
 
@@ -23,7 +23,7 @@ import (
 )
 
 // LifecycleStatus is the wire-status classification the two request-less lifecycle self-actions —
-// `env restart` and `env stop` — switch on to map exit codes.
+// `env restart` and `env stop` — and the `kc timer` verbs switch on to map exit codes.
 type LifecycleStatus int
 
 const (
@@ -435,7 +435,12 @@ func (c *HTTPClient) lifecycle(envId, action string) LifecycleResponse {
 	if resp.StatusCode/100 == 2 {
 		return LifecycleResponse{Status: LifecycleOK}
 	}
+	return lifecycleFailure(resp)
+}
 
+// lifecycleFailure classifies a non-2xx answer into the lifecycle verbs' outcomes, which the `kc
+// timer` verbs share.
+func lifecycleFailure(resp *http.Response) LifecycleResponse {
 	out := LifecycleResponse{Problem: decodeProblem(resp), HTTPStatus: resp.StatusCode}
 	if unavailable(resp.StatusCode, out.Problem) {
 		out.Status = LifecycleUnavailable

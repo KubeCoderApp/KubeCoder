@@ -202,6 +202,15 @@ func TestDocumentlessServiceUnavailableIsUniformAcrossTheVerbs(t *testing.T) {
 	if res := c.SelfRead(testEnvID); res.Status != controllerclient.EnvReadUnavailable {
 		t.Errorf("self-read = %v, want EnvReadUnavailable", res.Status)
 	}
+	if res := c.ListTimers(testEnvID); res.Status != controllerclient.LifecycleUnavailable {
+		t.Errorf("timer list = %v, want LifecycleUnavailable", res.Status)
+	}
+	if res := c.CreateTimer(testEnvID, controllerclient.CreateTimerRequest{}); res.Status != controllerclient.LifecycleUnavailable {
+		t.Errorf("timer create = %v, want LifecycleUnavailable", res.Status)
+	}
+	if res := c.DeleteTimer(testEnvID, "x"); res.Status != controllerclient.LifecycleUnavailable {
+		t.Errorf("timer delete = %v, want LifecycleUnavailable", res.Status)
+	}
 }
 
 // `secret-catalog-unavailable` is a real 503 the controller composes and sends as a problem

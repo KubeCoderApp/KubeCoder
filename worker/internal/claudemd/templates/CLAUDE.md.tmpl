@@ -67,6 +67,9 @@ environment is not running: `get_environment` with `wait: settled`, then
 back `error` or `stopped`, the environment did not return: report that instead of retrying. A
 `session-busy` 409 is a different signal — that session is mid-turn.
 
+**Timers: `kc timer` for this project, `create_timer` for any other.** `kc timer` acts on this
+environment's own project alone; the MCP timer tools name a `repo` and reach every project.
+
 {{ end -}}
 ## Commits & notifications
 
@@ -142,6 +145,9 @@ These commands wrap this environment:
 - **`kc env describe`** — a full rundown of *this* environment: the tool containers
   and services available (what each is for, plus their ports, passwords and memory
   limits).
+- **`kc timer`** — this project's timers, prompts run on a schedule: `create`
+  (once with `--at` or on a `--cron` schedule; the prompt from `--prompt-file`,
+  `-` for stdin), `list` (next and last runs), `delete <id>`.
 - **`cexec <tool> <cmd…>`** — run a command in a sibling tool container, in your
   current directory (e.g. `cexec <tool> npm run build`). Arguments are passed
   exactly as given, like `kubectl exec`; for compound commands use

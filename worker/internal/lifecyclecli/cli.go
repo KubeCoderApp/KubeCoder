@@ -68,24 +68,31 @@ func act(d Deps, verb, accepted string, call func(controllerclient.LifecycleClie
 	}
 
 	res := call(d.Client, d.EnvId)
-	switch res.Status {
-	case controllerclient.LifecycleOK:
+	if res.Status == controllerclient.LifecycleOK {
 		fmt.Fprintln(d.Out, accepted)
 		return 0
+	}
+	return Failure(d.Err, verb, res)
+}
+
+// Failure writes a failed answer's message to w, led by verb, and returns its exit code. It is every
+// outcome but LifecycleOK, and the `kc timer` verbs share it.
+func Failure(w io.Writer, verb string, res controllerclient.LifecycleResponse) int {
+	switch res.Status {
 	case controllerclient.LifecycleRefused:
-		cliproblem.Report(d.Err, verb+" refused", res.Problem, res.HTTPStatus, res.Err)
+		cliproblem.Report(w, verb+" refused", res.Problem, res.HTTPStatus, res.Err)
 		return 3
 	case controllerclient.LifecycleForbidden:
-		fmt.Fprintf(d.Err, "%s forbidden: this env's self-action token is not authorized for the request\n", verb)
+		fmt.Fprintf(w, "%s forbidden: this env's self-action token is not authorized for the request\n", verb)
 		return 4
 	case controllerclient.LifecycleUnavailable:
-		fmt.Fprintln(d.Err, "controller unreachable:", cliproblem.Unavailable)
+		fmt.Fprintln(w, "controller unreachable:", cliproblem.Unavailable)
 		return 5
 	case controllerclient.LifecycleTransport:
-		fmt.Fprintln(d.Err, "controller unreachable:", res.Err)
+		fmt.Fprintln(w, "controller unreachable:", res.Err)
 		return 5
 	default: // LifecycleOther
-		cliproblem.Report(d.Err, verb+" failed", res.Problem, res.HTTPStatus, res.Err)
+		cliproblem.Report(w, verb+" failed", res.Problem, res.HTTPStatus, res.Err)
 		return 1
 	}
 }

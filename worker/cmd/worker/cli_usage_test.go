@@ -11,6 +11,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
+	"github.com/pvginkel/KubeCoder/worker/internal/timercli"
 )
 
 // --- slice 081: no `kc` rejection is ever silent ---
@@ -43,6 +44,7 @@ func stubAllSeams(t *testing.T) *int {
 	origHeadless, origSend := createHeadlessSession, sendSession
 	origInterrupt, origStatus, origEnd := interruptSession, statusSession, endSession
 	origSessionList := listSessions
+	origTimerCreate, origTimerList, origTimerDelete := timerCreate, timerList, timerDelete
 	t.Cleanup(func() {
 		connectSession, attachSession = origConnect, origAttach
 		cexecRun = origCexec
@@ -51,6 +53,7 @@ func stubAllSeams(t *testing.T) *int {
 		createHeadlessSession, sendSession = origHeadless, origSend
 		interruptSession, statusSession, endSession = origInterrupt, origStatus, origEnd
 		listSessions = origSessionList
+		timerCreate, timerList, timerDelete = origTimerCreate, origTimerList, origTimerDelete
 	})
 
 	var calls int
@@ -70,6 +73,9 @@ func stubAllSeams(t *testing.T) *int {
 	statusSession = func(sessioncli.DriveDeps, string, bool) int { return bump() }
 	endSession = func(sessioncli.DriveDeps, string) int { return bump() }
 	listSessions = func(sessioncli.ListDeps, bool) int { return bump() }
+	timerCreate = func(timercli.Deps, timercli.CreateArgs) int { return bump() }
+	timerList = func(timercli.Deps, bool) int { return bump() }
+	timerDelete = func(timercli.Deps, string) int { return bump() }
 	return &calls
 }
 
@@ -141,9 +147,31 @@ func TestUsageRejectionsPrintDiagnostic(t *testing.T) {
 		{"env rename without a name", []string{"env", "rename"},
 			[]string{"accepts 1 arg(s), received 0"}, "kc env rename"},
 
+		// --- timer: the flag rules cobra enforces before create's RunE, and the positional rules ---
+		{"timer create without a title", []string{"timer", "create", "--cron", "* * * * *", "--prompt-file", "-"},
+			[]string{"required flag", "title"}, "kc timer create"},
+		{"timer create without a prompt file", []string{"timer", "create", "--title", "t", "--cron", "* * * * *"},
+			[]string{"required flag", "prompt-file"}, "kc timer create"},
+		{"timer create with neither --at nor --cron", []string{"timer", "create", "--title", "t", "--prompt-file", "-"},
+			[]string{"at least one of the flags", "at", "cron"}, "kc timer create"},
+		{"timer create with both --at and --cron", []string{"timer", "create", "--title", "t", "--prompt-file", "-",
+			"--at", "2026-09-20T09:00:00+02:00", "--cron", "* * * * *"},
+			[]string{"none of the others can be", "at", "cron"}, "kc timer create"},
+		{"timer create with the prompt as a positional", []string{"timer", "create", "--title", "t", "--cron", "* * * * *",
+			"--prompt-file", "-", "do the thing"},
+			[]string{"unknown command", "do the thing"}, "kc timer create"},
+		{"timer list stray positional", []string{"timer", "list", "strayarg"},
+			[]string{"unknown command", "strayarg"}, "kc timer list"},
+		{"timer delete without an id", []string{"timer", "delete"},
+			[]string{"accepts 1 arg(s), received 0"}, "kc timer delete"},
+		{"timer delete with two ids", []string{"timer", "delete", "a", "b"},
+			[]string{"accepts 1 arg(s), received 2"}, "kc timer delete"},
+
 		// --- the category parents: a typo'd subcommand rejects rather than succeeding (slice 098) ---
 		{"env stray token", []string{"env", "bogus"},
 			[]string{"unknown command", "bogus"}, "kc env"},
+		{"timer stray token", []string{"timer", "bogus"},
+			[]string{"unknown command", "bogus"}, "kc timer"},
 		{"project stray token", []string{"project", "bogus"},
 			[]string{"unknown command", "bogus"}, "kc project"},
 
@@ -264,6 +292,9 @@ func TestSuccessPathsPrintNothingExtra(t *testing.T) {
 		{[]string{"env", "restart"}, 0},
 		{[]string{"env", "stop"}, 0},
 		{[]string{"env", "rename", "newname"}, 0},
+		{[]string{"timer", "create", "--title", "t", "--cron", "0 3 * * *", "--prompt-file", "-"}, 0},
+		{[]string{"timer", "list", "--output", "json"}, 0},
+		{[]string{"timer", "delete", "3f9a1c2e"}, 0},
 		{[]string{"project", "build", "--project", "a,b", "-v"}, 0},
 		{[]string{"project", "list", "--output", "json"}, 0},
 		{[]string{"project", "info"}, 0},

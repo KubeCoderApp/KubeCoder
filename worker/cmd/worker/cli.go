@@ -20,6 +20,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
+	"github.com/pvginkel/KubeCoder/worker/internal/timercli"
 )
 
 // exit is the single exit-code seam used at every exit site (the dispatch arms, the cexec symlink
@@ -74,6 +75,12 @@ var (
 	catalogDeps = catalogcli.NewDeps
 	statusRun   = statuscli.Run
 	statusDeps  = statuscli.NewDeps
+
+	// The `kc timer` verbs (slice 228): this env's project's timers over the env-scoped routes.
+	timerCreate = timercli.Create
+	timerList   = timercli.List
+	timerDelete = timercli.Delete
+	timerDeps   = timercli.NewDeps
 
 	// The headless-drive subcommand seams (slice 075): each maps a `kc session` verb to its
 	// sessioncli decision function so the registration/flag-plumbing is unit-testable with a fake.
@@ -197,6 +204,7 @@ func newRootCmd() *cobra.Command {
 		newProjectCmd(),
 		newCatalogCmd(),
 		newTopStatusCmd(),
+		newTimerCmd(),
 		newCexecCmd(),
 	)
 	return root
@@ -792,6 +800,104 @@ func newTopStatusCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(statusRun(statusDeps()))
+			return nil
+		},
+	}
+}
+
+// newTimerCmd builds the `timer` category parent over `create`, `list` and `delete`. Its Args+RunE
+// pair is load-bearing as newEnvCmd's is: bare `kc timer` renders the help and exits 0, a typo'd
+// `kc timer <unknown>` is the resolved-command rejection, exit 2.
+func newTimerCmd() *cobra.Command {
+	timer := &cobra.Command{
+		Use:   "timer",
+		Short: "This project's timers — scheduled prompts (create / list / delete)",
+		Long: "timer manages the timers of this environment's own project: prompts the controller runs on a " +
+			"schedule, once at a set time or on a cron schedule, in an environment of the project. `create` adds " +
+			"one, `list` shows each with its next run and its last success and failure, `delete` removes one. " +
+			"Every verb acts on this project alone and names no repository; a timer of another project is not " +
+			"found.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
+	}
+	timer.AddCommand(newTimerCreateCmd(), newTimerListCmd(), newTimerDeleteCmd())
+	return timer
+}
+
+// newTimerCreateCmd builds `kc timer create`. The prompt comes from --prompt-file (stdin under `-`),
+// never a positional — a multi-line prompt is the wrong shape for a shell word — so NoArgs makes a
+// stray token a usage error. The flag rules cobra enforces before RunE, each exit 2: --title and
+// --prompt-file required, exactly one of --at and --cron. Everything else about a timer is the
+// controller's to refuse.
+func newTimerCreateCmd() *cobra.Command {
+	var a timercli.CreateArgs
+	cmd := &cobra.Command{
+		Use:   "create --title <title> (--at <time> | --cron <expr>) --prompt-file <path|->",
+		Short: "Create a timer for this project; prints it",
+		Long: "create adds a timer to this environment's own project: the prompt, read from --prompt-file (or " +
+			"from stdin with `--prompt-file -`), runs once at --at, an RFC 3339 time with an offset, or on the " +
+			"five-field --cron schedule, read in the deployment's timezone. --model and --reasoning-effort choose " +
+			"the run's; absent, the engine's default applies. The controller validates the timer and refuses an " +
+			"invalid one with its reason.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(timerCreate(timerDeps(), a))
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&a.Title, "title", "", "the timer's title")
+	f.StringVar(&a.At, "at", "", "run once, at this RFC 3339 time with an offset (e.g. 2026-09-20T09:00:00+02:00)")
+	f.StringVar(&a.Cron, "cron", "", "run on this five-field cron schedule (minute hour day-of-month month day-of-week)")
+	f.StringVar(&a.PromptFile, "prompt-file", "", "read the prompt from this file, or from stdin with -")
+	f.StringVar(&a.Model, "model", "", "the model the run uses (default: the engine's)")
+	f.StringVar(&a.ReasoningEffort, "reasoning-effort", "", "the reasoning effort the run uses (default: the engine's)")
+	_ = cmd.MarkFlagRequired("title")
+	_ = cmd.MarkFlagRequired("prompt-file")
+	cmd.MarkFlagsOneRequired("at", "cron")
+	cmd.MarkFlagsMutuallyExclusive("at", "cron")
+	return cmd
+}
+
+// newTimerListCmd builds `kc timer list`: a table of the project's timers, or under --output=json each
+// timer whole as the controller answered it. An unrecognised --output value is its own exit-2
+// rejection via checkOutputValue.
+func newTimerListCmd() *cobra.Command {
+	var output string
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List this project's timers (id, schedule, next run, last success, last failure, title); --output=json emits each whole",
+		Long: "list shows this environment's own project's timers: each one's id (what `kc timer delete` takes), " +
+			"its schedule, its next run, its last successful run and its last skipped or failed run with the " +
+			"reason, and its title. Times read in the timer's own timezone, with their offset. --output=json " +
+			"emits every timer whole, prompt included.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !checkOutputValue(cmd, output) {
+				return nil
+			}
+			exit(timerList(timerDeps(), output == outputJSON))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&output, "output", "", outputFlagUsage)
+	_ = cmd.RegisterFlagCompletionFunc("output", outputValueCompletion)
+	return cmd
+}
+
+// newTimerDeleteCmd builds `kc timer delete <timer-id>`; ExactArgs(1) makes the wrong positional count
+// a usage error.
+func newTimerDeleteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete <timer-id>",
+		Short: "Delete one of this project's timers by id",
+		Long: "delete removes one of this environment's own project's timers, by the id `kc timer list` shows; " +
+			"none of its later occurrences runs. An id that names no timer of this project is not found.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(timerDelete(timerDeps(), args[0]))
 			return nil
 		},
 	}

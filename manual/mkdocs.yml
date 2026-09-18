@@ -118,6 +118,10 @@ nav:
           - kc session send: reference/cli/kc-session-send.md
           - kc session status: reference/cli/kc-session-status.md
           - kc status: reference/cli/kc-status.md
+          - kc timer: reference/cli/kc-timer.md
+          - kc timer create: reference/cli/kc-timer-create.md
+          - kc timer delete: reference/cli/kc-timer-delete.md
+          - kc timer list: reference/cli/kc-timer-list.md
   - Behavior:
       - Restarting an environment: behavior/restart.md
       - Stopping, resetting, deleting: behavior/lifecycle.md

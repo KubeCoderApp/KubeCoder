@@ -18,6 +18,7 @@ Available Commands:
   project     Run a repo's curated build/test/lint/setup automation (reads .kubecoder/project.yaml)
   session     Connect to Claude sessions (smart default / --new / --ui picker / attach)
   status      Check system health: the worker daemon and the controller (reachable + authenticated)
+  timer       This project's timers — scheduled prompts (create / list / delete)
 
 Flags:
   -h, --help   help for kc
