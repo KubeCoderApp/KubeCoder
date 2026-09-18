@@ -16,8 +16,10 @@ Every change the store commits is pushed on the fleet stream's timer channel, ea
 as a read answers it: the service observes its store from construction on.
 
 The scheduler (``timer_scheduler.py``) consumes due occurrences and writes run records through this
-service: :meth:`TimerService.run_pass` marks a due timer's run started, and a run ends in
-:meth:`TimerService.finish`.
+service: :meth:`TimerService.run_pass` marks a due timer's run started, :meth:`TimerService.run_now`
+an extra one the operator asked for, and a run ends in :meth:`TimerService.finish`. A one-off whose
+occurrence is consumed is kept :data:`ONE_OFF_RETENTION` from its last run, so its outcome stays
+readable; then :meth:`TimerService.retire` deletes it.
 """
 
 from __future__ import annotations
@@ -55,6 +57,8 @@ logger = logging.getLogger(__name__)
 MAX_PROMPT_LENGTH = 65_536
 
 TIMER_ID_BYTES = 4
+
+ONE_OFF_RETENTION = timedelta(days=7)
 
 
 def resolve_timezone(name: str) -> ZoneInfo:
@@ -214,6 +218,42 @@ class TimerService:
                 started.append(after)
         return started
 
+    def run_now(self, timer_id: str) -> StoredTimer:
+        """Mark an extra run of the timer started, and answer the timer with ``running`` set. The
+        schedule is left alone: ``lastScheduledFor`` does not move, and the run is scheduled for
+        the moment it was asked for. ``404`` for an unknown timer, ``409`` while a run is in
+        flight."""
+        try:
+            changed = self._store.update(timer_id, partial(_start_run, now=self._clock()))
+        except TimerStoreUnreadable as exc:
+            raise _store_unreadable(exc) from exc
+        if changed is None:
+            raise _timer_not_found(timer_id)
+        before, after = changed
+        if before.running is not None:
+            raise ProblemException(
+                409,
+                ProblemType.conflict,
+                f"timer {timer_id!r} has a run in flight",
+                detail=f"the run scheduled for {before.running.scheduled_for.isoformat()}",
+            )
+        return after
+
+    def retire(self, now: datetime) -> list[str]:
+        """Delete every one-off whose occurrence is consumed and whose last run ended
+        :data:`ONE_OFF_RETENTION` or more before ``now``, and answer their ids. A timer whose run
+        is in flight is kept."""
+        retired: list[str] = []
+        for timer in self._store.list():
+            if self._store.delete(timer.timer_id, partial(_expired, now=now)):
+                logger.info(
+                    "timer %s: a one-off %d days past its last run is deleted",
+                    timer.timer_id,
+                    ONE_OFF_RETENTION.days,
+                )
+                retired.append(timer.timer_id)
+        return retired
+
     def update_running(self, timer_id: str, **fields: Any) -> None:
         """Write ``fields`` into the timer's ``running`` record. A timer deleted mid-run stays
         deleted."""
@@ -294,6 +334,23 @@ class TimerService:
             timer_id = secrets.token_hex(TIMER_ID_BYTES)
             if self._store.get(timer_id) is None:
                 return timer_id
+
+
+def _start_run(timer: StoredTimer, now: datetime) -> StoredTimer:
+    if timer.running is not None:
+        return timer
+    running = TimerRunning(scheduled_for=now, started_at=now, started_environment=False)
+    return timer.model_copy(update={"running": running})
+
+
+def _expired(timer: StoredTimer, now: datetime) -> bool:
+    """Whether ``timer`` is a one-off past its retention: its occurrence consumed, no run in flight,
+    and its last run — else the consumed occurrence — ended :data:`ONE_OFF_RETENTION` before
+    ``now``."""
+    if timer.cron is not None or timer.last_scheduled_for is None or timer.running is not None:
+        return False
+    ends = [r.ended_at for r in (timer.last_success, timer.last_failure) if r is not None]
+    return max([timer.last_scheduled_for, *ends]) + ONE_OFF_RETENTION <= now
 
 
 def _with_running(timer: StoredTimer, fields: dict[str, Any]) -> StoredTimer:

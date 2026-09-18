@@ -128,6 +128,8 @@ def test_an_unreadable_file_reads_as_none_and_refuses_every_write(
         store.add(_timer())
     with pytest.raises(TimerStoreUnreadable):
         store.delete("0a1b2c3d", _anything)
+    with pytest.raises(TimerStoreUnreadable):
+        store.update("0a1b2c3d", lambda timer: timer)
     assert path.read_bytes() == content
 
 

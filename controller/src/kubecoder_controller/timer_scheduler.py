@@ -3,7 +3,9 @@ available environment of its project.
 
 A pass (:meth:`TimerScheduler.tick_once`) consumes every due occurrence through
 :meth:`TimerService.run_pass` and starts each run as a task of its own, so a long turn never holds
-the tick. A run then:
+the tick; it then deletes the one-offs past their retention (:meth:`TimerService.retire`). An extra
+run the operator asks for (:meth:`TimerScheduler.run_now`) is the same run, started at once and
+scheduled for the moment it was asked for. A run then:
 
 1. **picks** an environment. Candidates are the project's environments, matched by slug, in the
    shared visible-name order; the pick is the first one available. An environment is available
@@ -42,7 +44,8 @@ its lost run still holds.
 flight — the ``running`` records the store held when the scheduler was built. Each is recorded
 ``failed / controller-restarted`` and its session is stopped if it survived the restart. An
 environment it started is claimed, and gets the guarded stop as a task of its own. A run is never
-re-attached.
+re-attached. No run starts before the boot pass is done: the loop ticks only after it, and a run
+asked for earlier waits for it.
 """
 
 from __future__ import annotations
@@ -161,6 +164,7 @@ class TimerScheduler:
         self._runs: set[asyncio.Task[None]] = set()
         # The runs a previous controller left in flight: nothing in this process has run yet.
         self._lost = timers.in_flight()
+        self._recovered = asyncio.Event()
 
     async def recover(self) -> list[asyncio.Task[None]]:
         """The boot pass over the runs a previous controller left in flight. It must finish before
@@ -168,6 +172,12 @@ class TimerScheduler:
         flight and consume every occurrence as overlap. Answers the guarded stops it started: the
         boot upgrade roll restarts a running environment, so one a lost run started can still be
         coming up."""
+        try:
+            return await self._recover()
+        finally:
+            self._recovered.set()
+
+    async def _recover(self) -> list[asyncio.Task[None]]:
         lost, self._lost = self._lost, []
         stops: list[asyncio.Task[None]] = []
         for timer in lost:
@@ -181,7 +191,7 @@ class TimerScheduler:
             )
             await anyio.to_thread.run_sync(self._timers.finish, timer.timer_id, record)
             logger.warning(
-                "timer %s: the run for the occurrence of %s was lost to a controller restart",
+                "timer %s: the run scheduled for %s was lost to a controller restart",
                 timer.timer_id,
                 run.scheduled_for.isoformat(),
             )
@@ -197,10 +207,25 @@ class TimerScheduler:
         return stops
 
     async def tick_once(self) -> list[asyncio.Task[None]]:
-        """Consume every due occurrence, and start a run for each timer that had none in flight.
-        Answers the runs started."""
-        started = await anyio.to_thread.run_sync(self._timers.run_pass, self._clock())
-        return [self._spawn(self._run(timer), f"timer-run-{timer.timer_id}") for timer in started]
+        """Consume every due occurrence, start a run for each timer that had none in flight, and
+        delete the one-offs past their retention. Answers the runs started."""
+        now = self._clock()
+        started = await anyio.to_thread.run_sync(self._timers.run_pass, now)
+        runs = [self._spawn(self._run(timer), f"timer-run-{timer.timer_id}") for timer in started]
+        await anyio.to_thread.run_sync(self._timers.retire, now)
+        return runs
+
+    async def run_now(self, timer_id: str) -> StoredTimer:
+        """Start an extra run of the timer, as :meth:`TimerService.run_now` marks it, and answer the
+        timer with ``running`` set. The run itself waits for the boot pass."""
+        timer = await anyio.to_thread.run_sync(self._timers.run_now, timer_id)
+        logger.info("timer %s: a run now was asked for", timer_id)
+        self._spawn(self._run_once_recovered(timer), f"timer-run-{timer_id}")
+        return timer
+
+    async def _run_once_recovered(self, timer: StoredTimer) -> None:
+        await self._recovered.wait()
+        await self._run(timer)
 
     def _spawn(self, work: Coroutine[None, None, None], name: str) -> asyncio.Task[None]:
         task = asyncio.create_task(work, name=name)
@@ -223,7 +248,7 @@ class TimerScheduler:
         run = timer.running
         assert run is not None  # run_pass answers only the timers whose run it started
         logger.info(
-            "timer %s: run for the occurrence of %s started",
+            "timer %s: run scheduled for %s started",
             timer.timer_id,
             run.scheduled_for.isoformat(),
         )

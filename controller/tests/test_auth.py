@@ -1040,10 +1040,11 @@ def test_env_token_is_refused_on_another_envs_timers_and_on_the_fleet_family(
         client.post("/timers", headers=own, json={**TIMER_BODY, "repo": "netide/Thing"}),
         client.get(f"/timers/{theirs.timer_id}", headers=own),
         client.delete(f"/timers/{theirs.timer_id}", headers=own),
+        client.post(f"/timers/{theirs.timer_id}/run", headers=own),
     ):
         assert response.status_code == 403, response.request.url
         assert response.json()["type"] == "forbidden"
-    assert context.timers.list() == [theirs]
+    assert context.timers.list() == [theirs]  # the refused run set no `running`
 
 
 def _timer_request() -> Any:

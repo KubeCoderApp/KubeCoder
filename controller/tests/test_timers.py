@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,15 +19,21 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from kubecoder_contracts import TimerFailure, TimerFailureOutcome, TimerFailureReason, TimerSuccess
+from kubecoder_contracts import (
+    TimerFailure,
+    TimerFailureOutcome,
+    TimerFailureReason,
+    TimerRunning,
+    TimerSuccess,
+)
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.timer_store import StoredTimer, TimerStore
-from kubecoder_controller.timers import MAX_PROMPT_LENGTH, due_occurrence
+from kubecoder_controller.timers import MAX_PROMPT_LENGTH, ONE_OFF_RETENTION, due_occurrence
 
-from .conftest import make_context, write_env
+from .conftest import make_context, parked_watch, write_env
 
 BOT = {"Authorization": "Bearer test-token"}  # sample_settings' `bot` client
 
@@ -300,11 +307,63 @@ def test_an_unreadable_store_refuses_writes_ahead_of_not_found(
         client.delete("/timers/0a1b2c3d", headers=BOT),
         client.post(f"/environments/{ENV_ID}/timers", headers=BOT, json=_env_body()),
         client.delete(f"/environments/{ENV_ID}/timers/0a1b2c3d", headers=BOT),
+        client.post("/timers/0a1b2c3d/run", headers=BOT),
     ):
         assert response.status_code == 409, response.text
         assert response.json()["type"] == "conflict"
         assert response.json()["title"] == "the timer store is unreadable"
     assert path.read_text(encoding="utf-8") == "{not json"
+
+
+# --- run now ---------------------------------------------------------------------------
+
+
+def test_run_now_answers_202_with_the_run_set_and_409_while_it_is_in_flight(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V17: the run is scheduled for the moment it was asked for, and the schedule does not move.
+    # Without the lifespan no boot pass runs, so the run stays in flight.
+    client = _client(config, settings, metadata_store)
+    created = _create(client)
+
+    response = client.post(f"/timers/{created['timerId']}/run", headers=BOT)
+
+    assert response.status_code == 202, response.text
+    running = TimerRunning(scheduled_for=NOW, started_at=NOW, started_environment=False)
+    assert response.json() == {**created, "running": running.model_dump(mode="json", by_alias=True)}
+    again = client.post(f"/timers/{created['timerId']}/run", headers=BOT)
+    assert (again.status_code, again.json()["type"]) == (409, "conflict")
+    assert client.get(f"/timers/{created['timerId']}", headers=BOT).json() == response.json()
+
+    missing = client.post("/timers/ffffffff/run", headers=BOT)
+    assert (missing.status_code, missing.json()["type"]) == (404, "not-found")
+
+
+def _until_run_ends(client: TestClient, timer_id: str) -> dict[str, Any]:
+    deadline = time.monotonic() + 5
+    while True:
+        read = client.get(f"/timers/{timer_id}", headers=BOT).json()
+        if read["running"] is None:
+            return read
+        assert time.monotonic() < deadline, read
+        time.sleep(0.01)
+
+
+def test_run_now_runs_through_the_scheduler_and_records_its_outcome(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V17: under the lifespan the run goes through the scheduler's pick — here a project with no
+    # environment — and its outcome lands in `lastFailure` like any run's.
+    context = _context(config, settings, metadata_store)
+    with parked_watch(context.watch), TestClient(create_app(context)) as client:
+        created = _create(client)
+        assert client.post(f"/timers/{created['timerId']}/run", headers=BOT).status_code == 202
+        read = _until_run_ends(client, created["timerId"])
+
+    failure = read["lastFailure"]
+    assert (failure["outcome"], failure["reason"]) == ("skipped", "no-environment")
+    assert failure["scheduledFor"] == "2026-09-18T08:00:00Z"
+    assert read == {**created, "lastFailure": failure}
 
 
 # --- the env family --------------------------------------------------------------------
@@ -553,3 +612,68 @@ def test_finish_records_the_outcome_and_clears_running(
     service.finish("0a1b2c3d", failure)
     read = service.get("0a1b2c3d")
     assert (read.running, read.last_success, read.last_failure) == (None, success, failure)
+
+
+def _success(ended_at: datetime) -> TimerSuccess:
+    return TimerSuccess(
+        scheduled_for=NOW,
+        started_at=NOW,
+        ended_at=ended_at,
+        env_id=ENV_ID,
+        session_name="claude-1",
+        result="Done.",
+    )
+
+
+def test_a_fired_one_off_is_retired_a_week_after_its_last_run_and_publishes_its_going(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V11: readable, outcome included, for seven days from its last run; then deleted off the
+    # share, and `timer-gone` pushed.
+    ended = NOW + timedelta(hours=1)
+    _seed(metadata_store, cron=None, at=NOW, last_scheduled_for=NOW, last_success=_success(ended))
+    context = _context(config, settings, metadata_store)
+    service = context.timers
+
+    async def scenario() -> None:
+        stream = await context.fleet_stream_hub.open("bot")
+        assert _frame(await anext(stream))[0] == "timer"  # the seed
+        assert service.retire(ended + ONE_OFF_RETENTION - timedelta(seconds=1)) == []
+        assert service.get("0a1b2c3d").last_success == _success(ended)
+        assert service.retire(ended + ONE_OFF_RETENTION) == ["0a1b2c3d"]
+        assert _frame(await anext(stream)) == ("timer-gone", {"timerId": "0a1b2c3d"})
+
+    asyncio.run(scenario())
+
+    assert service.list() == []
+    assert TimerStore(metadata_store.root).list() == ()
+
+
+def test_retention_counts_from_the_last_run_and_spares_what_can_still_run(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V11: the later of the two records starts the week, else the consumed occurrence; a cron
+    # timer, a one-off whose `at` is still ahead and one whose run is in flight are never retired.
+    failed = TimerFailure(
+        scheduled_for=NOW,
+        started_at=NOW,
+        ended_at=NOW + timedelta(days=3),
+        outcome=TimerFailureOutcome.failed,
+        reason=TimerFailureReason.turn_error,
+    )
+    in_flight = TimerRunning(scheduled_for=NOW, started_at=NOW, started_environment=False)
+    fired = {"cron": None, "at": NOW, "last_scheduled_for": NOW, "last_success": _success(NOW)}
+    _seed(metadata_store, timer_id="0a1b2c3d", **fired, last_failure=failed)
+    _seed(metadata_store, timer_id="1b2c3d4e", last_scheduled_for=NOW, last_success=_success(NOW))
+    ahead = NOW + timedelta(days=30)
+    _seed(metadata_store, timer_id="2c3d4e5f", cron=None, at=ahead, last_success=_success(NOW))
+    _seed(metadata_store, timer_id="3d4e5f6a", **fired, running=in_flight)
+    later = NOW + timedelta(days=1)
+    _seed(metadata_store, timer_id="4e5f6a7b", cron=None, at=later, last_scheduled_for=later)
+    service = _context(config, settings, metadata_store).timers
+
+    assert service.retire(NOW + ONE_OFF_RETENTION) == []
+    assert service.retire(later + ONE_OFF_RETENTION) == ["4e5f6a7b"]
+    assert service.retire(NOW + timedelta(days=3) + ONE_OFF_RETENTION) == ["0a1b2c3d"]
+    assert service.retire(NOW + timedelta(days=60)) == []
+    assert [t.timer_id for t in service.list()] == ["1b2c3d4e", "2c3d4e5f", "3d4e5f6a"]

@@ -1265,6 +1265,173 @@ def test_a_timer_deleted_mid_run_finishes_its_run_and_does_not_come_back(
     assert h.published(timer.timer_id) is None
 
 
+# --- run now and retention ---------------------------------------------------------------------
+
+
+async def _run_now(h: Harness, timer_id: str) -> Timer:
+    """A run now once the boot pass is done, and the run to its end: the timer as the route answers
+    it."""
+    await h.scheduler.recover()
+    answered = await h.scheduler.run_now(timer_id)
+    await asyncio.gather(*h.scheduler._runs)
+    return h.context.timers.project(answered)
+
+
+def test_run_now_takes_the_same_pick_and_start_and_leaves_the_schedule_alone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V17: an extra run, scheduled for the moment it was asked for, through the pick and the start
+    # a due occurrence takes; `lastScheduledFor` and `nextRunAt` do not move.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
+    h.add_env(BETA, name="beta", running=False)
+    created = h.create(cron="0 3 * * *")
+    asked = NOW + timedelta(minutes=1)
+    h.clock.now = asked
+
+    answered = asyncio.run(_run_now(h, created.timer_id))
+
+    assert answered.running is not None
+    assert (answered.running.scheduled_for, answered.running.started_at) == (asked, asked)
+    assert answered.running.started_environment is False
+    assert (answered.last_scheduled_for, answered.next_run_at) == (None, created.next_run_at)
+    assert h.started == [BETA]
+    assert h.stopped == [BETA]
+    read = h.timer(created.timer_id)
+    assert read.running is None
+    assert read.last_success is not None
+    assert (read.last_success.scheduled_for, read.last_success.env_id) == (asked, BETA)
+    assert (read.last_scheduled_for, read.next_run_at) == (None, created.next_run_at)
+    assert h.published(created.timer_id) == read
+
+
+def test_a_pending_one_off_still_fires_at_its_at_after_a_run_now(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V17: the run now is not the one-off's occurrence.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    timer = h.create()
+
+    asyncio.run(_run_now(h, timer.timer_id))
+
+    read = h.timer(timer.timer_id)
+    assert read.last_success is not None
+    assert read.last_success.scheduled_for == NOW
+    assert (read.last_scheduled_for, read.next_run_at) == (None, AT)
+
+    asyncio.run(h.run_at(AT))
+
+    read = h.timer(timer.timer_id)
+    assert read.last_success is not None
+    assert read.last_success.scheduled_for == AT
+    assert (read.last_scheduled_for, read.next_run_at) == (AT, None)
+    assert len(h.worker.created) == 2
+
+
+def test_an_occurrence_due_during_a_run_now_is_consumed_and_records_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V17 / ruling B2: the overlap rule, as for a scheduled run — the marker moves and publishes,
+    # nothing is recorded, and the occurrence never runs.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    timer = h.create(cron="*/5 * * * *")
+    gate = Gate()
+    h.streams.default = [gate, result_frame()]
+    due = NOW + timedelta(minutes=5)
+
+    async def scenario() -> None:
+        await h.scheduler.recover()
+        await h.scheduler.run_now(timer.timer_id)
+        [run] = h.scheduler._runs
+        await _until(lambda: len(h.worker.sent) == 1)
+        assert await h.tick_at(due) == []
+        read = h.timer(timer.timer_id)
+        assert read.last_scheduled_for == due
+        assert read.next_run_at == NOW + timedelta(minutes=10)
+        assert read.running is not None
+        assert read.running.scheduled_for == NOW
+        assert (read.last_success, read.last_failure) == (None, None)
+        assert h.published(timer.timer_id) == read
+        gate.open()
+        await run
+
+    asyncio.run(scenario())
+
+    read = h.timer(timer.timer_id)
+    assert read.last_success is not None
+    assert read.last_success.scheduled_for == NOW
+    assert read.last_scheduled_for == due
+    assert len(h.worker.created) == 1
+
+
+def test_a_run_now_waits_for_the_boot_pass_and_a_lost_run_is_in_flight_until_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V16 / V17: no run starts before the boot pass, which follows the roll; a timer whose run the
+    # last controller lost still reads `running`, so its run now is a 409 until the pass records it.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    lost = h.create(cron="0 3 * * *", title="lost")
+    fresh = h.create(cron="0 3 * * *", title="fresh")
+    h.context.timers.run_now(lost.timer_id)  # the last controller's run, never finished
+    timers, scheduler = h.restarted()
+
+    async def scenario() -> None:
+        with pytest.raises(ProblemException) as refused:
+            await scheduler.run_now(lost.timer_id)
+        assert (refused.value.problem.status, refused.value.problem.type) == (409, "conflict")
+        await scheduler.run_now(fresh.timer_id)
+        await asyncio.sleep(0.05)
+        assert h.worker.calls == []
+        await scheduler.recover()
+        await asyncio.gather(*scheduler._runs)
+
+    asyncio.run(scenario())
+
+    assert timers.get(fresh.timer_id).last_success is not None
+    lost_failure = timers.get(lost.timer_id).last_failure
+    assert lost_failure is not None
+    assert lost_failure.reason is TimerFailureReason.controller_restarted
+
+
+def test_a_fired_one_off_is_deleted_a_week_after_its_last_run_and_never_mid_run(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V11: the pass deletes a fired one-off seven days after its last run — a run now restarts the
+    # week, and one in flight when the week is up keeps it — and the deletion publishes.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    timer = h.create()
+    asyncio.run(h.run_at(AT))
+    week = AT + timedelta(days=7)
+    gate = Gate()
+    h.streams.default = [gate, result_frame()]
+    h.clock.now = week - timedelta(minutes=1)
+
+    async def scenario() -> None:
+        await h.scheduler.recover()
+        await h.scheduler.run_now(timer.timer_id)
+        [run] = h.scheduler._runs
+        await _until(lambda: len(h.worker.sent) == 2)
+        assert await h.tick_at(week) == []
+        assert h.timer(timer.timer_id).running is not None
+        gate.open()
+        await run
+
+    asyncio.run(scenario())
+
+    success = h.timer(timer.timer_id).last_success
+    assert success is not None
+    assert success.ended_at == week
+    asyncio.run(h.tick_at(week + timedelta(days=7) - timedelta(seconds=1)))
+    assert h.published(timer.timer_id) == h.timer(timer.timer_id)
+    asyncio.run(h.tick_at(week + timedelta(days=7)))
+    assert h.context.timers.list() == []
+    assert h.published(timer.timer_id) is None
+
+
 # --- the boot pass ------------------------------------------------------------------------------
 
 

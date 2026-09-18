@@ -783,6 +783,13 @@ def create_app(context: ControllerContext) -> FastAPI:
         await anyio.to_thread.run_sync(context.timers.delete, timer_id)
         return Response(status_code=204)
 
+    # `async def`: the run it starts is a task on the event loop the scheduler's runs share.
+    @app.post(
+        "/timers/{timer_id}/run", response_model=Timer, status_code=202, dependencies=operator_only
+    )
+    async def run_timer(timer_id: str) -> Timer:
+        return context.timers.project(await context.timer_scheduler.run_now(timer_id))
+
     @app.get(
         "/environments/{env_id}/timers",
         response_model=ListResponse[Timer],

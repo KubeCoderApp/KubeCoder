@@ -175,7 +175,9 @@ class TimerStore:
     ) -> tuple[StoredTimer, StoredTimer] | None:
         """Replace the timer under ``timer_id`` with ``change`` of it, under the lock: ``(before,
         after)``, else ``None`` when there is no such timer, so a timer deleted meanwhile stays
-        deleted. An ``after`` equal to ``before`` commits nothing."""
+        deleted. An ``after`` equal to ``before`` commits nothing. Raises
+        :class:`TimerStoreUnreadable` when the file was never read, ahead of the ``None``."""
+        self._refuse_unread_write()
         with self._lock:
             before = self.get(timer_id)
             if before is None:
