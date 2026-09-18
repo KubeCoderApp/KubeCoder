@@ -191,7 +191,11 @@ class TimerService:
         slug = self._env_project(env_id)
         self._delete(timer_id, lambda timer: project_slug(timer.repo) == slug)
 
-    # --- the scheduler's writes ---------------------------------------------------------
+    # --- the scheduler's reads and writes ------------------------------------------------
+
+    def in_flight(self) -> list[StoredTimer]:
+        """Every timer whose ``running`` is set."""
+        return [timer for timer in self._store.list() if timer.running is not None]
 
     def run_pass(self, now: datetime) -> list[StoredTimer]:
         """Consume every occurrence due at ``now``, and answer the timers whose run this pass

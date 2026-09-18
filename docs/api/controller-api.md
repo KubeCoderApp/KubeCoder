@@ -1263,8 +1263,9 @@ run's `scheduledFor` beside its `startedAt` shows how late it started. A one-off
 
 - **The run starts.** The controller sets `running` — `scheduledFor`, `startedAt`,
   `startedEnvironment: false` — in the same write that consumes the occurrence. It fills `envId`
-  once it has picked an environment and `sessionName` once the run's session exists. Nothing else
-  sets `running`, and the write recording the run's outcome clears it.
+  once it has picked an environment (setting `startedEnvironment` when the run starts it) and
+  `sessionName` once the run's session exists. Nothing else sets `running`, and the write recording
+  the run's outcome clears it.
 - **An occurrence due while `running` is set is not scheduled.** It is consumed — `lastScheduledFor`
   moves and the timer's frame is pushed, so `nextRunAt` stays right — and nothing is written to
   `lastSuccess` or `lastFailure`.
@@ -1274,6 +1275,18 @@ run's `scheduledFor` beside its `startedAt` shows how late it started. A one-off
   setup finished, taken by no other run, and with no session `working` on a live read of its
   worker's session list, made when the run picks. Two runs never share an environment: a run holds
   the one it picked until it is done with it.
+- **Starting one.** When none is available, the run starts the first environment, in the same
+  order, that is `stopped`, in `normal` mode, with no recorded error and held by no other run — an
+  environment another run is starting is held by that run. The start is
+  `POST /environments/{envId}/start`'s own, admission check included. The run then waits for the
+  environment to settle (`wait=settled` on the wait's default budget, 15 minutes) and reads it
+  live again, as above; an environment taken meanwhile is not used. With no environment to start,
+  the run is skipped `in-use`.
+- **Stopping it afterwards.** An environment the run started is stopped once the run is done with
+  it, whatever the run's outcome and even when its timer was deleted mid-run, unless something
+  else is using it: another run holds it, a lifecycle job is in flight on it, or a live read of its
+  sessions finds one `working` other than the run's own. An environment that read cannot reach is
+  left as it is, and one the run did not start is never stopped.
 - **The turn** is a standard headless session: created with the timer's `model` and
   `reasoningEffort` (no agent, no environment variables, `strictMcpConfig` false), the prompt sent,
   and read to the turn's result. `controllerConfig.timers.runTimeoutMinutes` (default 60) bounds the
@@ -1285,14 +1298,22 @@ run's `scheduledFor` beside its `startedAt` shows how late it started. A one-off
   | `outcome` / `reason` | When | `envId` / `sessionName` / `judged` |
   | --- | --- | --- |
   | `skipped` / `no-environment` | the project has no environment | null / null / `[]` |
-  | `skipped` / `in-use` | none of its environments is available | null / null / each environment and why |
+  | `skipped` / `in-use` | none of its environments is available and none can be started, or the environment it started was taken meanwhile | null, or the started environment / null / each environment and why |
+  | `skipped` / `no-capacity` | none of its environments is available, and admission refused starting a stopped one | null / null / each environment and why |
+  | `failed` / `start` | the start was refused otherwise, or the started environment did not settle: it came up `error` or `stopped`, or was not settled within 15 minutes | the environment / null / that environment and why |
   | `failed` / `worker-unreachable` | the worker did not answer, or the environment stopped under the run | the environment / the session, if created / `[]` |
   | `failed` / `timeout` | the turn outran the run timeout; the run interrupted it | the environment / the session / `[]` |
   | `failed` / `turn-error` | the turn ended in an error or was interrupted by someone else (its text in `result`), or the worker refused one of the run's session calls | the environment / the session / `[]` |
+  | `failed` / `controller-restarted` | the controller restarted while the run was in flight | the environment / the session, as `running` had them / `[]` |
 
   A skip consumes its occurrence like any run: it is not retried or queued.
 - **Deleting a timer whose run is in flight** stops its later occurrences only. The run finishes
   and ends its session, and its outcome is discarded: no read or frame shows the timer again.
+- **A controller restart loses a run in flight**, and nothing re-attaches to it. Once the
+  restart's upgrade roll has finished, and before the first check, the controller records every
+  timer whose `running` is set `failed` / `controller-restarted` and clears `running`. It then ends
+  the run's session if that survived the restart, and gives an environment the run had started the
+  same guarded stop.
 
 ### `GET /timers` — list
 `200` → `{ "items": [ <Timer>, … ] }`: every timer of every project, in creation order. An optional

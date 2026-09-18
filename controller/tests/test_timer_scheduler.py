@@ -4,7 +4,9 @@ environment of its project.
 The worker is faked at the session service's seam, as ``test_sessions.py`` fakes it: a
 ``WorkerClient`` stand-in and a scripted response-stream source under a real ``SessionService``, so
 the run's in-process drive goes through the same pre-flight (env status, pod IP, control token) a
-surface-① call does. Which occurrence is due is ``test_timers.py``'s.
+surface-① call does. A start is faked at ``EnvironmentService.start`` and the ① wait on it, which
+brings the environment up; the stop is the real one. Which occurrence is due is
+``test_timers.py``'s.
 """
 
 from __future__ import annotations
@@ -24,9 +26,16 @@ from fastapi.testclient import TestClient
 
 from kubecoder_contracts import (
     CreateEnvironmentTimerRequest,
+    Environment,
+    EnvIssue,
     EnvMode,
+    EnvStatus,
+    EnvWait,
+    EnvWaitOutcome,
     HeadlessCreateRequest,
     HeadlessStatus,
+    IssueSeverity,
+    ProblemType,
     SessionListResponse,
     SessionMode,
     SessionView,
@@ -40,6 +49,8 @@ from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext, build_context
 from kubecoder_controller.env_gate import JobKind
+from kubecoder_controller.env_wait import DEFAULT_WAIT_MS, Held
+from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp, MetadataStore
@@ -51,6 +62,8 @@ from kubecoder_controller.timer_scheduler import (
     TimerScheduler,
     clamp_result,
 )
+from kubecoder_controller.timer_store import TimerStore
+from kubecoder_controller.timers import TimerService
 from kubecoder_controller.worker_client import WorkerUnreachable
 
 from .conftest import (
@@ -122,6 +135,7 @@ class FakeWorker:
         self.envs: dict[str, str] = {}  # pod IP → env id
         self.sessions: dict[str, list[SessionView]] = {}  # env id → the live list
         self.unreachable: set[str] = set()  # env ids whose worker does not answer
+        self.gone: set[str] = set()  # session names a stop answers 404 for
         self.fail_on: set[str] = set()  # ops that answer unreachable
         self.calls: list[tuple[str, str, str | None]] = []  # (op, env id, session name)
         self.created: list[tuple[str, HeadlessCreateRequest | None]] = []
@@ -165,6 +179,10 @@ class FakeWorker:
 
     async def stop_session(self, pod_ip: str, _token: str, name: str) -> None:
         self._do("stop", pod_ip, name)
+        if name in self.gone:
+            request = httpx.Request("DELETE", f"http://{pod_ip}/sessions/{name}")
+            response = httpx.Response(404, request=request)
+            raise httpx.HTTPStatusError("not found", request=request, response=response)
 
 
 class _Upstream:
@@ -216,8 +234,87 @@ class Harness:
     clock: Clock
     worker: FakeWorker
     streams: FakeStreams
-    scheduler: TimerScheduler
+    sessions: SessionService
+    scheduler: TimerScheduler = field(init=False)
     ips: list[str] = field(default_factory=list)
+    # A start: the env ids started, and the refusal a start answers with instead.
+    started: list[str] = field(default_factory=list)
+    start_refusal: ProblemException | None = None
+    # The ① wait on a start: each hold, the gate it holds on, and what it answers — `running`
+    # brings the env up with ``settle_sessions``; `error` / `stopped` answer the env so; `None`
+    # answers the budget run out.
+    holds: list[tuple[str, EnvWait, int, bool]] = field(default_factory=list)
+    settle_gate: Gate | None = None
+    settle: EnvStatus | None = EnvStatus.running
+    settle_sessions: Sequence[SessionView] = ()
+    stopped: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        service = self.context.env_service
+        real_stop = service.stop
+
+        def stop(env_id: str) -> Environment:
+            self.stopped.append(env_id)
+            return real_stop(env_id)
+
+        service.start = self._start  # type: ignore[method-assign]
+        service.stop = stop  # type: ignore[method-assign]
+
+    def new_scheduler(
+        self, timers: TimerService, run_timeout: timedelta = timedelta(minutes=60)
+    ) -> TimerScheduler:
+        return TimerScheduler(
+            timers,
+            self.context.store,
+            self.context.metadata_store,
+            self.context.env_service,  # type: ignore[arg-type]
+            self,  # type: ignore[arg-type]
+            self.sessions,
+            run_timeout=run_timeout,
+            clock=self.clock,
+            reopen_delay=0,
+        )
+
+    def restarted(self) -> tuple[TimerService, TimerScheduler]:
+        """A controller restart's timers, read back off the share, and its scheduler."""
+        timers = TimerService(
+            TimerStore(self.context.metadata_store.root),
+            self.context.metadata_store,
+            self.context.fleet_stream_hub,
+            timezone=self.context.config.timezone,
+            clock=self.clock,
+        )
+        return timers, self.new_scheduler(timers)
+
+    def _start(self, env_id: str) -> Environment:
+        if self.start_refusal is not None:
+            raise self.start_refusal
+        self.started.append(env_id)
+        meta = self.context.metadata_store
+        meta.write(meta.read(env_id).model_copy(update={"op": EnvOp.start}))
+        env = self.context.store.get(env_id)
+        assert env is not None
+        return env
+
+    async def hold(
+        self, env_id: str, env: Environment, wait: EnvWait, wait_ms: int, *, anchored: bool
+    ) -> Held:
+        self.holds.append((env_id, wait, wait_ms, anchored))
+        if self.settle_gate is not None:
+            await self.settle_gate.event.wait()
+        meta = self.context.metadata_store
+        if self.settle is EnvStatus.running:
+            self._bring_up(env_id, self.settle_sessions)
+        elif self.settle is EnvStatus.error:
+            meta.append_issue(
+                env_id, EnvIssue(severity=IssueSeverity.error, title="the bring-up failed")
+            )
+        elif self.settle is EnvStatus.stopped:
+            meta.write(meta.read(env_id).model_copy(update={"op": EnvOp.stop}))
+        answered = self.settle is not None
+        fresh = self.context.store.get(env_id)
+        assert fresh is not None
+        return Held(fresh, EnvWaitOutcome.answered if answered else EnvWaitOutcome.not_answered)
 
     def add_env(
         self,
@@ -227,6 +324,7 @@ class Harness:
         name: str | None = None,
         running: bool = True,
         mode: EnvMode = EnvMode.normal,
+        errored: bool = False,
         sessions: Sequence[SessionView] = (),
     ) -> None:
         meta = self.context.metadata_store
@@ -237,8 +335,16 @@ class Harness:
                 update={"name": name, "mode": mode, "recovery_refusal": refusal}
             )
         )
-        if not running:
-            return
+        if errored:
+            meta.append_issue(
+                env_id, EnvIssue(severity=IssueSeverity.error, title="the bring-up failed")
+            )
+        if running:
+            self._bring_up(env_id, sessions)
+
+    def _bring_up(self, env_id: str, sessions: Sequence[SessionView]) -> None:
+        meta = self.context.metadata_store
+        meta.write(meta.read(env_id).model_copy(update={"op": EnvOp.start}))
         pod_ip = f"10.0.0.{len(self.ips) + 1}"
         self.ips.append(pod_ip)
         self.context.cache.set_pod(
@@ -292,16 +398,9 @@ def _harness(
         worker,  # type: ignore[arg-type]
         streams,  # type: ignore[arg-type]
     )
-    scheduler = TimerScheduler(
-        context.timers,
-        context.store,
-        context.env_service,  # type: ignore[arg-type]
-        sessions,
-        run_timeout=run_timeout,
-        clock=clock,
-        reopen_delay=0,
-    )
-    return Harness(context, core, clock, worker, streams, scheduler)
+    h = Harness(context, core, clock, worker, streams, sessions)
+    h.scheduler = h.new_scheduler(context.timers, run_timeout)
+    return h
 
 
 async def _until(predicate: Callable[[], bool]) -> None:
@@ -426,9 +525,10 @@ def test_no_available_environment_skips_in_use_and_names_each_one_judged(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V03 / V05: a skip records why every candidate was passed over, in pick order, and consumes
-    # the occurrence — a later pass does not run it again.
+    # the occurrence — a later pass does not run it again. The one stopped environment has a
+    # recorded error, so there is none to start either.
     h = _harness(config, settings, metadata_store)
-    h.add_env("pvginkel-kubecoder-00000a", name="a-stopped", running=False)
+    h.add_env("pvginkel-kubecoder-00000a", name="a-stopped", running=False, errored=True)
     h.add_env("pvginkel-kubecoder-00000b", name="b-recovery", mode=EnvMode.recovery)
     h.add_env(
         "pvginkel-kubecoder-00000c",
@@ -582,6 +682,278 @@ def test_a_run_whose_environment_another_run_holds_skips_in_use(
     third = h.create(title="Third", at=AT + timedelta(minutes=1))
     asyncio.run(h.run_at(AT + timedelta(minutes=1)))
     assert h.timer(third.timer_id).last_success is not None
+
+
+# --- starting a stopped environment ------------------------------------------------------------
+
+
+def test_a_stopped_environment_is_started_for_the_run_and_stopped_after_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V05 / V06: no running environment is available, so the run starts the stopped one, holds for
+    # it to settle, reads it live again, runs there, and stops it once nothing else is using it.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
+    h.add_env(BETA, name="beta", running=False)
+    timer = h.create()
+    gate = Gate()
+    h.streams.default = [gate, result_frame("Started and done.")]
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(AT)
+        await _until(lambda: len(h.worker.sent) == 1)
+        running = h.timer(timer.timer_id).running
+        assert running is not None
+        assert (running.env_id, running.session_name, running.started_environment) == (
+            BETA,
+            "claude-1",
+            True,
+        )
+        gate.open()
+        await run
+
+    asyncio.run(scenario())
+
+    assert h.started == [BETA]
+    assert h.holds == [(BETA, EnvWait.settled, DEFAULT_WAIT_MS, True)]
+    # The re-check after the wait, the run, then the guarded stop's own live read.
+    assert h.worker.ops(BETA) == ["list", "create", "send", "stop", "list"]
+    assert h.stopped == [BETA]
+    assert h.context.metadata_store.read(BETA).op is EnvOp.stop
+    success = h.timer(timer.timer_id).last_success
+    assert success is not None
+    assert (success.env_id, success.result) == (BETA, "Started and done.")
+
+
+def test_the_start_takes_the_first_stopped_normal_unerrored_candidate_in_name_order(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    h = _harness(config, settings, metadata_store)
+    h.add_env("pvginkel-kubecoder-00000a", name="a-recovery", running=False, mode=EnvMode.recovery)
+    h.add_env("pvginkel-kubecoder-00000b", name="b-errored", running=False, errored=True)
+    h.add_env("pvginkel-kubecoder-00000d", name="d-stopped", running=False)
+    h.add_env("pvginkel-kubecoder-00000c", name="C-stopped", running=False)
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))
+
+    assert h.started == ["pvginkel-kubecoder-00000c"]
+    success = h.timer(timer.timer_id).last_success
+    assert success is not None
+    assert success.env_id == "pvginkel-kubecoder-00000c"
+
+
+@pytest.mark.parametrize(
+    ("refusal", "outcome", "reason"),
+    [
+        (
+            ProblemException(409, ProblemType.admission_blocked, "node n is at its limit"),
+            TimerFailureOutcome.skipped,
+            TimerFailureReason.no_capacity,
+        ),
+        (
+            ProblemException(409, ProblemType.conflict, "environment is being deleted"),
+            TimerFailureOutcome.failed,
+            TimerFailureReason.start,
+        ),
+    ],
+)
+def test_a_start_refused_records_no_capacity_for_admission_and_start_otherwise(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    refusal: ProblemException,
+    outcome: TimerFailureOutcome,
+    reason: TimerFailureReason,
+) -> None:
+    # V05: the start's own admission check is the probe — it refuses before the start changes
+    # anything. A refused start is not the run's to stop.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    h.start_refusal = refusal
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))
+
+    read = h.timer(timer.timer_id)
+    failure = read.last_failure
+    assert failure is not None
+    assert (failure.outcome, failure.reason) == (outcome, reason)
+    if reason is TimerFailureReason.no_capacity:
+        assert failure.env_id is None
+        assert failure.judged == [
+            TimerJudgedEnvironment(env_id=BETA, detail="not running (stopped)")
+        ]
+    else:
+        assert failure.env_id == BETA
+        assert failure.judged == [
+            TimerJudgedEnvironment(env_id=BETA, detail="environment is being deleted")
+        ]
+    assert (h.holds, h.stopped, h.worker.calls) == ([], [], [])
+    assert read.running is None
+
+
+@pytest.mark.parametrize(
+    ("settle", "detail"),
+    [
+        (EnvStatus.error, "error after its start"),
+        (EnvStatus.stopped, "stopped after its start"),
+        (None, "not settled 15 minutes after its start (starting)"),
+    ],
+)
+def test_a_start_that_does_not_settle_records_failed_start(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    settle: EnvStatus | None,
+    detail: str,
+) -> None:
+    # V05: an answer of error or stopped, or none within the wait, is `failed / start`; the
+    # guarded stop reads no running environment and leaves it as it is.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    h.settle = settle
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))
+
+    failure = h.timer(timer.timer_id).last_failure
+    assert failure is not None
+    assert (failure.outcome, failure.reason) == (
+        TimerFailureOutcome.failed,
+        TimerFailureReason.start,
+    )
+    assert (failure.env_id, failure.session_name) == (BETA, None)
+    assert failure.judged == [TimerJudgedEnvironment(env_id=BETA, detail=detail)]
+    assert h.worker.calls == []
+    assert h.stopped == []
+
+
+def test_an_environment_taken_during_its_start_skips_in_use_and_is_left_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V05 / V06: the live read after the wait finds a session working; the skip names the started
+    # environment in its place among the judged, and the guarded stop leaves it to its user.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
+    h.settle_sessions = [session_view("vim", working=True)]
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))
+
+    failure = h.timer(timer.timer_id).last_failure
+    assert failure is not None
+    assert (failure.outcome, failure.reason, failure.env_id) == (
+        TimerFailureOutcome.skipped,
+        TimerFailureReason.in_use,
+        BETA,
+    )
+    assert failure.judged == [
+        TimerJudgedEnvironment(env_id=ALPHA, detail="session claude is working"),
+        TimerJudgedEnvironment(env_id=BETA, detail="after its start: session vim is working"),
+    ]
+    assert h.worker.created == []
+    assert h.worker.ops(BETA) == ["list", "list"]
+    assert h.stopped == []
+
+
+@pytest.mark.parametrize(
+    ("during_the_run", "stopped"),
+    [
+        ("another session works", False),
+        ("the run's own session still reads working", True),
+        ("a teardown is in flight", False),
+    ],
+)
+def test_the_guarded_stop_counts_every_session_but_the_runs_own(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    during_the_run: str,
+    stopped: bool,
+) -> None:
+    # V06: an environment the run started is stopped only when nothing else is using it.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    timer = h.create()
+    gate = Gate()
+    h.streams.default = [gate, result_frame()]
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(AT)
+        await _until(lambda: len(h.worker.sent) == 1)
+        if during_the_run == "another session works":
+            h.worker.sessions[BETA] = [session_view("claude", working=True)]
+        elif during_the_run == "the run's own session still reads working":
+            h.worker.sessions[BETA] = [
+                session_view("claude-1", mode=SessionMode.headless, working=True)
+            ]
+        else:
+            in_flight = {BETA: JobKind.teardown}
+            h.context.env_service.job_in_flight = in_flight.get  # type: ignore[union-attr, method-assign]
+        gate.open()
+        await run
+
+    asyncio.run(scenario())
+
+    assert h.timer(timer.timer_id).last_success is not None
+    assert h.stopped == ([BETA] if stopped else [])
+
+
+def test_an_environment_another_run_is_starting_is_never_started_again(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V18 / ruling A3: a start re-submits a bring-up for any environment not yet running, so the
+    # first run's claim is all that keeps the second from starting it again.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    first = h.create(title="First")
+    second = h.create(title="Second")
+    h.settle_gate = Gate()
+
+    async def scenario() -> None:
+        runs = await h.tick_at(AT)
+        await _until(lambda: h.timer(second.timer_id).last_failure is not None)
+        assert h.settle_gate is not None
+        h.settle_gate.open()
+        await asyncio.gather(*runs)
+
+    asyncio.run(scenario())
+
+    assert h.started == [BETA]
+    failure = h.timer(second.timer_id).last_failure
+    assert failure is not None
+    assert (failure.reason, failure.env_id) == (TimerFailureReason.in_use, None)
+    assert failure.judged == [
+        TimerJudgedEnvironment(env_id=BETA, detail=f"taken by the run of timer {first.timer_id}")
+    ]
+    assert h.timer(first.timer_id).last_success is not None
+    assert h.stopped == [BETA]
+
+
+def test_a_timer_deleted_mid_run_still_stops_the_environment_it_started(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V15 / ruling D1: the run finishes normally, guarded stop included.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    timer = h.create()
+    gate = Gate()
+    h.streams.default = [gate, result_frame()]
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(AT)
+        await _until(lambda: len(h.worker.sent) == 1)
+        h.context.timers.delete(timer.timer_id)
+        gate.open()
+        await run
+
+    asyncio.run(scenario())
+
+    assert h.stopped == [BETA]
+    assert h.context.timers.list() == []
+    assert h.published(timer.timer_id) is None
 
 
 # --- overlap and missed occurrences -------------------------------------------------------
@@ -830,7 +1202,147 @@ def test_a_timer_deleted_mid_run_finishes_its_run_and_does_not_come_back(
     assert h.published(timer.timer_id) is None
 
 
+# --- the boot pass ------------------------------------------------------------------------------
+
+
+def test_the_boot_pass_records_a_lost_run_ends_its_session_and_stops_the_env_it_started(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V16: a crash leaves the pod and the run's session alive. The next controller records the run
+    # lost, ends the session, and gives the environment the run started its guarded stop.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    timer = h.create()
+    h.streams.default = [HANG]
+
+    async def crash() -> None:
+        await h.tick_at(AT)
+        await _until(lambda: len(h.worker.sent) == 1)
+        await h.scheduler.stop()  # the run dies with its controller, `running` still set
+
+    asyncio.run(crash())
+    h.clock.now = AT + timedelta(minutes=3)
+    timers, scheduler = h.restarted()
+
+    asyncio.run(scheduler.recover())
+
+    read = timers.get(timer.timer_id)
+    assert read.running is None
+    assert read.last_failure is not None
+    assert read.last_failure.model_dump() == {
+        "scheduled_for": AT,
+        "started_at": AT,
+        "ended_at": AT + timedelta(minutes=3),
+        "outcome": TimerFailureOutcome.failed,
+        "reason": TimerFailureReason.controller_restarted,
+        "env_id": BETA,
+        "session_name": "claude-1",
+        "result": None,
+        "judged": [],
+    }
+    assert h.published(timer.timer_id) == read
+    assert h.worker.ops(BETA)[-2:] == ["stop", "list"]
+    assert h.stopped == [BETA]
+
+    # The pass runs once: the next boot has nothing left to recover.
+    asyncio.run(scheduler.recover())
+    assert h.stopped == [BETA]
+
+
+def test_the_boot_pass_leaves_an_env_the_run_did_not_start_and_a_session_already_gone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V16: a deploy rolls the environment and takes the session with it; the run is recorded all
+    # the same, and an environment the run only picked is not the run's to stop.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(ALPHA, name="Alpha")
+    timer = h.create()
+    h.streams.default = [HANG]
+
+    async def crash() -> None:
+        await h.tick_at(AT)
+        await _until(lambda: len(h.worker.sent) == 1)
+        await h.scheduler.stop()
+
+    asyncio.run(crash())
+    h.worker.gone.add("claude-1")
+    timers, scheduler = h.restarted()
+
+    asyncio.run(scheduler.recover())
+
+    failure = timers.get(timer.timer_id).last_failure
+    assert failure is not None
+    assert (failure.reason, failure.env_id, failure.session_name) == (
+        TimerFailureReason.controller_restarted,
+        ALPHA,
+        "claude-1",
+    )
+    assert h.worker.ops(ALPHA)[-1] == "stop"
+    assert h.stopped == []
+
+
+def test_the_boot_pass_cleans_up_after_a_lost_run_whose_timer_is_gone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Ruling D1 holds across a restart: a timer deleted before the boot pass stays deleted, and
+    # its lost run's session and environment are cleaned up all the same.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    timer = h.create()
+    h.streams.default = [HANG]
+
+    async def crash() -> None:
+        await h.tick_at(AT)
+        await _until(lambda: len(h.worker.sent) == 1)
+        await h.scheduler.stop()
+
+    asyncio.run(crash())
+    timers, scheduler = h.restarted()
+    timers.delete(timer.timer_id)
+
+    asyncio.run(scheduler.recover())
+
+    assert timers.list() == []
+    assert h.published(timer.timer_id) is None
+    assert h.worker.ops(BETA)[-2:] == ["stop", "list"]
+    assert h.stopped == [BETA]
+
+
 # --- the loop -----------------------------------------------------------------------------
+
+
+def test_the_loop_runs_the_boot_pass_once_the_roll_is_done_and_before_the_first_tick(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V16: the boot pass runs before the first tick picks anything.
+    h = _harness(config, settings, metadata_store)
+    order: list[str] = []
+    ticked = asyncio.Event()
+
+    async def recover() -> None:
+        order.append("recover")
+
+    async def tick() -> list[asyncio.Task[None]]:
+        order.append("tick")
+        ticked.set()
+        return []
+
+    h.scheduler.recover = recover  # type: ignore[method-assign]
+    h.scheduler.tick_once = tick  # type: ignore[method-assign]
+    loop = TimerLoop(h.scheduler, tick=3600)
+
+    async def scenario() -> None:
+        roll: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        loop.start(after=roll)
+        await asyncio.sleep(0.05)
+        assert order == []
+        roll.set_result(None)
+        await asyncio.wait_for(ticked.wait(), timeout=5)
+        await loop.stop()
+
+    asyncio.run(scenario())
+
+    assert order == ["recover", "tick"]
 
 
 def test_the_loop_ticks_only_once_the_boot_roll_is_done(
@@ -914,7 +1426,9 @@ def test_both_composition_roots_wire_the_scheduler(
         assert scheduler._timers is context.timers
         assert scheduler._sessions is context.session_service
         assert scheduler._envs is context.store
+        assert scheduler._meta is context.metadata_store
         assert scheduler._env_service is context.env_service
+        assert scheduler._waiter is context.env_waiter
         assert scheduler._run_timeout == timedelta(minutes=60)
 
 

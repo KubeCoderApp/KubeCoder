@@ -269,7 +269,9 @@ def build_context(
     timer_scheduler = TimerScheduler(
         timers,
         store,
+        metadata_store,
         env_service,
+        env_waiter,
         session_service,
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
     )
