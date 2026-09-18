@@ -73,7 +73,7 @@ never holds the env back and leaves this `ReadyzReport` shape and its `status` v
   "sessions": [                               // the env's WHOLE session set, both kinds; key ABSENT when empty
     { "name": "claude", "title": "Reviewing the deploy chart", "state": "running",
       "mode": "interactive", "cwd": "/work/DesignAssistant",
-      "lastActivityAt": "2026-06-16T18:40:11Z" }
+      "lastActivityAt": "2026-06-16T18:40:11Z", "working": true }
   ],
   "setup": {                                  // advisory per-step setup status; absent until the worker writes it
     "overall": "succeeded",                   // running | succeeded | failed — never skipped at the overall level
@@ -90,8 +90,9 @@ never holds the env back and leaves this `ReadyzReport` shape and its `status` v
 }
 ```
 `sessions` is the env's **whole** Claude session set — the same [session view](#sessions-surface-③)
-`GET /sessions` serves, unified across both kinds and in that route's **by-name** order — so one
-`/status` pull answers the set and no second call is owed. The key is **absent** when the set is
+`GET /sessions` serves, unified across both kinds and in that route's **by-name** order, its
+`working` computed when the document is served — so one `/status` pull answers the set and no
+second call is owed. The key is **absent** when the set is
 empty, under the same `omitempty` rule as `GET /sessions`; read the absent key as `[]`.
 
 No `services` block ([D029](../../../KubeCoderSpecs/decisions.md#d029)). The `setup` block is **advisory/observability
@@ -209,8 +210,8 @@ KubeCoder tracks **many** Claude sessions per env, all restored on the next boot
   tmux. `was-running` **never** surfaces on a live list.
 
 A single **session view** shape — `name`, `title`, `state`, `mode`, `cwd`, `lastActivityAt`,
-`sessionId` — is reused by the surface-③ list **and** the localhost list. One model only; no
-consumer re-declares it.
+`working`, `sessionId` — is reused by the surface-③ list **and** the localhost list. One model only;
+no consumer re-declares it.
 
 - `cwd` — the session's recorded working directory as the **absolute path under `/work`** (e.g.
   `/work/DesignAssistant`), a truthful per-session fact (D081); this absolute output form is distinct
@@ -231,6 +232,13 @@ consumer re-declares it.
   time and **not the transcript file's mtime** (D164 — Claude Code appends untimestamped bookkeeping
   records, notably on every resume). An older instant is returned **as-is, never clamped** to a
   resume; a most-recently-active-first list orders on this derived value.
+- `working` — **required**: whether the session is working right now, computed when the list (or the
+  `/status` document) is served, never cached. An **interactive** session is working when Claude
+  Code's own status for its conversation is `busy` (mid-turn) or `shell` (a finished turn with a
+  background shell still running) and its tmux is alive; every other status (`idle`, `waiting`, a
+  value a later `claude` introduces), no status to match, and a dead tmux read as not working, and
+  an attached tmux client plays no part. A **headless** session is working while a turn is in
+  flight — engine status `busy` or `interrupting`.
 - `sessionId` — the **Claude conversation the session is bound to**: the `resume` id when the create
   was given one, else empty until the first turn mints one. **Headless-only** — the interactive
   projection leaves it unset. It carries exactly the meaning the
@@ -244,10 +252,10 @@ consumer re-declares it.
 { "sessions": [
     { "name": "claude",   "title": "Reviewing the deploy chart",  "state": "running",
       "mode": "interactive", "cwd": "/work/DesignAssistant",
-      "lastActivityAt": "2026-06-16T18:40:11Z" },
+      "lastActivityAt": "2026-06-16T18:40:11Z", "working": true },
     { "name": "claude-2", "title": "Porting the title algorithm", "state": "stopped",
       "mode": "headless",    "cwd": "/work/DesignAssistant",
-      "lastActivityAt": "2026-06-16T18:10:02Z", "sessionId": "8c1f…" }
+      "lastActivityAt": "2026-06-16T18:10:02Z", "working": false, "sessionId": "8c1f…" }
   ] }
 ```
 **The empty list is a bare `{}`.** The worker's Go projection carries `omitempty` on the list field,
@@ -467,7 +475,7 @@ hooks'. Each route below names its own caller.
 // GET /local/sessions — the session view
 { "name": "claude", "title": "Reviewing the deploy chart", "state": "running",
   "mode": "interactive", "cwd": "/work/DesignAssistant",
-  "lastActivityAt": "2026-06-16T18:40:11Z" }
+  "lastActivityAt": "2026-06-16T18:40:11Z", "working": false }
 ```
 
 ### Viewer-presence claim channel ([D202](../../../KubeCoderSpecs/decisions.md#d202))
@@ -621,7 +629,8 @@ server — **D002 holds**; this adds to the worker's surface, it does not supers
   boundary** is one of those changes, because a session's derived `title` and `lastActivityAt` move
   with it: an interactive session pokes on its
   prompt-submit and answer-complete hooks ([Turn-boundary poke](#turn-boundary-poke)), a headless one
-  from the turn boundaries its engine already holds in-process. That poke carries no payload and is
+  from the turn boundaries its engine already holds in-process — a send, an interrupt and the turn's
+  resolution, each of which moves its `working`. That poke carries no payload and is
   never itself the data source — it is a pure **cache-invalidation** signal
   ([D126](../../../KubeCoderSpecs/decisions.md#d126)/[D097](../../../KubeCoderSpecs/decisions.md#d097)/[D099](../../../KubeCoderSpecs/decisions.md#d099)); the
   `kind` set is extensible later.

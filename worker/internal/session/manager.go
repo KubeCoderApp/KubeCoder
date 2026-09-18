@@ -830,7 +830,7 @@ func (m *Manager) upsert(state *contracts.RuntimeState, entry contracts.SessionE
 
 // List returns the registry reconciled against live tmux: each SessionView's state is derived
 // purely from tmux liveness (alive => running, dead => stopped); the persisted was-running is
-// NEVER surfaced. lastActivityAt and the title are both derived here — neither is a
+// NEVER surfaced. lastActivityAt, the title and working are all derived here — none is a
 // localhost-only enrichment: each field means the same thing on every surface, so the surface-③
 // pod-IP list carries the same title the localhost list does and it travels north through the
 // controller to the bot and the MCP adapter (slice 126). An empty registry yields an empty
@@ -839,16 +839,12 @@ func (m *Manager) upsert(state *contracts.RuntimeState, entry contracts.SessionE
 // stated there.
 //
 // The registry read + tmux-liveness snapshot happen under m.mu (listTargets); the per-entry
-// transcript reads happen after it is RELEASED, so this path never holds the mutex across file I/O
-// (WK-08) — the same snapshot-then-enrich shape as ListLocal. Views keep registry order (the
-// surface-③ list is unordered; the cross-kind coordinator sorts the merged list by name).
+// transcript reads and the status-directory read happen after it is RELEASED, so this path never
+// holds the mutex across file I/O (WK-08) — the same snapshot-then-enrich shape as ListLocal. Views
+// keep registry order (the surface-③ list is unordered; the cross-kind coordinator sorts the merged
+// list by name).
 func (m *Manager) List() contracts.SessionListResponse {
-	targets := m.listTargets()
-	views := make([]contracts.SessionView, 0, len(targets))
-	for _, tg := range targets {
-		views = append(views, m.enrich(tg))
-	}
-	return contracts.SessionListResponse{Sessions: views}
+	return contracts.SessionListResponse{Sessions: m.listViews()}
 }
 
 // liveView derives the live SessionView for an entry exactly as List does: state from tmux
@@ -879,27 +875,31 @@ type enrichTarget struct {
 	sessionId string
 }
 
-// enrich derives the base view's two transcript-derived fields. lastActivityAt: the instant of the
-// last MESSAGE RECORD in the transcript (never the file's mtime — D164), or the stored timestamp
-// itself as the fallback (the base view already carries it, so the fallback needs no separate
-// field). Title: Claude's own resume-list title, else the session name (title.go — never empty).
-// It is the SINGLE enrich step every interactive view path runs, which is what makes both fields
-// mean the same thing on all of them. Caller must NOT hold m.mu — these are the transcript reads.
-func (m *Manager) enrich(tg enrichTarget) contracts.SessionView {
+// enrich derives the base view's two transcript-derived fields and its working verdict.
+// lastActivityAt: the instant of the last MESSAGE RECORD in the transcript (never the file's mtime —
+// D164), or the stored timestamp itself as the fallback (the base view already carries it, so the
+// fallback needs no separate field). Title: Claude's own resume-list title, else the session name
+// (title.go — never empty). Working: the list's status-directory snapshot says the row's
+// conversation is busy or shell, and its tmux is alive; an attached tmux client plays no part. It
+// is the SINGLE enrich step every interactive view path runs, which is what makes these fields mean
+// the same thing on all of them. Caller must NOT hold m.mu — these are the transcript reads.
+func (m *Manager) enrich(tg enrichTarget, status claudeActivity) contracts.SessionView {
 	v := tg.view
 	v.LastActivityAt = m.activity.LastActivity(tg.sessionId, v.Cwd, v.LastActivityAt)
 	v.Title = m.titler.Title(v.Name, tg.sessionId, v.Cwd)
+	v.Working = v.State == contracts.SessionStateRunning && status.isWorking(tg.sessionId)
 	return v
 }
 
 // ListLocal is the localhost list: the same views as List — the same tmux-liveness snapshot and
-// the same off-lock enrichment (lastActivityAt + title) — differing in ORDER ONLY, MOST-RECENTLY-
-// ACTIVE FIRST (so the picker renders in picker order from one call). Ties keep the snapshot's
-// registry order (the sort is stable).
+// the same off-lock enrichment (lastActivityAt, title, working) — differing in ORDER ONLY,
+// MOST-RECENTLY-ACTIVE FIRST (so the picker renders in picker order from one call). Ties keep the
+// snapshot's registry order (the sort is stable).
 //
 // The base views (incl. TmuxAlive) + per-entry transcript keys are snapshotted under the mutex
 // (listTargets), the mutex is then RELEASED, and both transcript reads — the lastActivityAt and
-// title derivations — are computed off it, so the transcript file I/O never holds m.mu (WK-08).
+// title derivations — and the status-directory read are computed off it, so the file I/O never
+// holds m.mu (WK-08).
 // The sort runs off the lock too, and keys on the DERIVED lastActivityAt: the list must be
 // ordered by what it displays, not by the stored timestamp it fell back from.
 //
@@ -909,24 +909,36 @@ func (m *Manager) enrich(tg enrichTarget) contracts.SessionView {
 // (title.go). Neither holds the lock, so the cost is this caller's latency, never contention. The
 // reads are left separate because folding an uncached bounded read into a memoized whole-file one
 // would give one of the two the wrong caching behavior. Accepted deliberately; measure before
-// folding.
+// folding. On top of those, every list reads Claude's whole status directory once — a listing plus
+// one small read and parse per file — and that directory is the fleet's shared one, holding a file
+// per live `claude` process in every env pod: the cost grows with the fleet's live processes, not
+// with this env's sessions.
 func (m *Manager) ListLocal() contracts.SessionListResponse {
-	targets := m.listTargets()
-	views := make([]contracts.SessionView, 0, len(targets))
-	for _, tg := range targets {
-		views = append(views, m.enrich(tg))
-	}
+	views := m.listViews()
 	sort.SliceStable(views, func(i, j int) bool {
 		return views[i].LastActivityAt.After(views[j].LastActivityAt)
 	})
 	return contracts.SessionListResponse{Sessions: views}
 }
 
+// listViews is both list paths' shared body: the locked snapshot (listTargets), then — off the lock —
+// ONE status-directory snapshot consulted for every row (the reader's own rule; claudestatus.go) and
+// the per-row enrich, in registry order.
+func (m *Manager) listViews() []contracts.SessionView {
+	targets := m.listTargets()
+	status := listClaudeActivity(m.cfg.Home)
+	views := make([]contracts.SessionView, 0, len(targets))
+	for _, tg := range targets {
+		views = append(views, m.enrich(tg, status))
+	}
+	return views
+}
+
 // listTargets snapshots the base live views (incl. TmuxAlive) + per-entry transcript keys under the
 // mutex, in registry order — it does NOT sort, because the sort key (the derived lastActivityAt) is
 // not known until the caller has enriched off the lock. The lock is released by defer so a panic in
-// read()/liveView() never leaks m.mu. Shared by both list paths (List and ListLocal), so the
-// snapshot rule is one rule.
+// read()/liveView() never leaks m.mu. Shared by both list paths through listViews, so the snapshot
+// rule is one rule.
 func (m *Manager) listTargets() []enrichTarget {
 	m.mu.Lock()
 	defer m.mu.Unlock()

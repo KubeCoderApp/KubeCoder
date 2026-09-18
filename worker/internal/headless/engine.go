@@ -152,8 +152,9 @@ type Engine struct {
 	// statusSignal is the worker-status freshness poke (status-changed) — the SAME shared closure the
 	// interactive manager's registry-write funnel fires, injected by main.go via SetStatusSignal
 	// (NewEngine's signature stays stable; in-package tests set the field directly). It fires where
-	// this engine knows its session SET changed (Create / End / ReapIdle) or a turn resolved
-	// (finishTurn), so a headless session reaches the controller on the same terms an interactive one
+	// this engine knows its session SET changed (Create / End / ReapIdle), a turn started (Send) or
+	// was interrupted (Interrupt), or a turn resolved (finishTurn) — the moves of a view's `working`
+	// among them — so a headless session reaches the controller on the same terms an interactive one
 	// does. It is NOT fired per streamed chunk (appendLog): a poke per chunk would be a storm.
 	statusSignal func()
 }
@@ -237,9 +238,9 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 }
 
 // Send delivers one message to a session. It rejects a busy/interrupting/starting session with
-// ErrBusy (NO enqueue), flips status to busy SYNCHRONOUSLY, resets the buffered result, and starts
-// the turn goroutine — returning immediately (the send/response split). An unknown name is
-// ErrUnknownSession.
+// ErrBusy (NO enqueue), flips status to busy SYNCHRONOUSLY, resets the buffered result, pokes the
+// controller, and starts the turn goroutine — returning immediately (the send/response split). An
+// unknown name is ErrUnknownSession.
 func (e *Engine) Send(name, message string) error {
 	e.mu.Lock()
 	s, ok := e.sessions[name]
@@ -275,6 +276,7 @@ func (e *Engine) Send(name, message string) error {
 	e.signal(s)
 	e.mu.Unlock()
 
+	e.statusSignal()
 	go e.runTurn(s, turnCtx, argv, cwd, passthroughEnv, message)
 	return nil
 }
@@ -477,8 +479,8 @@ func (e *Engine) setSessionID(s *sessionState, id string) {
 }
 
 // Interrupt kills the in-flight turn's process and marks the message interrupted (interrupting →
-// idle once the turn goroutine resolves). It is a no-op-safe on an idle session. An unknown name is
-// ErrUnknownSession.
+// idle once the turn goroutine resolves), poking the controller. It is a no-op-safe on an idle
+// session, poking nothing. An unknown name is ErrUnknownSession.
 func (e *Engine) Interrupt(name string) error {
 	e.mu.Lock()
 	s, ok := e.sessions[name]
@@ -498,6 +500,7 @@ func (e *Engine) Interrupt(name string) error {
 	e.signal(s)
 	e.mu.Unlock()
 
+	e.statusSignal()
 	if cancel != nil {
 		cancel()
 	}
@@ -683,11 +686,11 @@ func (e *Engine) End(name string) error {
 	return nil
 }
 
-// ListViews exposes the live headless sessions as SessionViews (mode = headless, state = running)
-// for the cross-kind merge, sorted by name for a stable order. The base views are snapshotted under
-// e.mu; the mutex is then RELEASED and each view's title is derived off it — the manager's
-// snapshot-then-enrich shape, built here because the engine's other fields are all in-memory and
-// never needed an off-lock step. Each view carries every key the derivation needs (name, cwd and the
+// ListViews exposes the live headless sessions as SessionViews (mode = headless, state = running,
+// working while a turn is in flight — busy or interrupting) for the cross-kind merge, sorted by name
+// for a stable order. The base views are snapshotted under e.mu; the mutex is then RELEASED and each
+// view's title is derived off it — the manager's snapshot-then-enrich shape, built here because the
+// engine's other fields are all in-memory and never needed an off-lock step. Each view carries every key the derivation needs (name, cwd and the
 // bound conversation id), so the enrich step reads nothing under the lock.
 func (e *Engine) ListViews() []contracts.SessionView {
 	e.mu.Lock()
@@ -699,6 +702,7 @@ func (e *Engine) ListViews() []contracts.SessionView {
 			Mode:           contracts.SessionModeHeadless,
 			Cwd:            s.cwd,
 			LastActivityAt: s.lastRequest.UTC(),
+			Working:        s.status == contracts.HeadlessStatusBusy || s.status == contracts.HeadlessStatusInterrupting,
 		}
 		if s.sessionID != "" {
 			id := s.sessionID

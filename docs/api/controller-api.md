@@ -791,10 +791,12 @@ slot in the state channel's per-env map.
 
 An environment's **whole** Claude Code session set, both kinds, carrying the same session views
 `GET /environments/{envId}/sessions` serves and no field beyond them. It is pushed whenever the set
-changes — which includes a Claude **turn boundary**, since a session's `title` and `lastActivityAt`
-move with one. The set is **not** a field on `Environment` ([D233](../../../KubeCoderSpecs/decisions.md#d233)), and no
-field on `Environment` reports a session's liveness — the boot `claude` session's own state rides
-this channel like every other session's — so a turn boundary moves no `state` frame.
+changes — which includes a Claude **turn boundary**, since a session's `title`, `lastActivityAt` and
+`working` move with one, and a headless session's send and interrupt. A frame's `working` is the
+worker's verdict as of the `/status` pull behind it, not a live read. The set is **not** a field on
+`Environment` ([D233](../../../KubeCoderSpecs/decisions.md#d233)), and no field on `Environment`
+reports a session's liveness — the boot `claude` session's own state rides this channel like every
+other session's — so a turn boundary moves no `state` frame.
 
 - **Whole-set, never a delta, coalescing per env, latest-wins.** A frame replaces what a subscriber
   holds for that env, and a client that stops draining holds one pending set per env rather than a
@@ -817,8 +819,9 @@ this channel like every other session's — so a turn boundary moves no `state` 
   would promise a session the next boot does not bring back. Every row of it carries
   `state: running` — the field is live liveness, the registry's own status is the restore
   disambiguator, and a row that ran when the pod went down is exactly what comes back — so a
-  consumer tints those rows by the **environment's** status, never by the row's. Starting the
-  environment is what replaces the set, and ending a session is what takes a row off it.
+  consumer tints those rows by the **environment's** status, never by the row's. Every row carries
+  `working: false`: no live worker stands behind it. Starting the environment is what replaces the
+  set, and ending a session is what takes a row off it.
 - **The `gone` frame is that env's last word on this channel too.** A departure drops the env's set,
   and no session frame follows it.
 
@@ -939,13 +942,16 @@ display label, forwarded verbatim:
 { "sessions": [
     { "name": "claude",   "title": "Reviewing the deploy chart",  "state": "running",
       "mode": "interactive", "cwd": "/work/DesignAssistant",
-      "lastActivityAt": "2026-06-16T18:40:11Z", "sessionId": null },
+      "lastActivityAt": "2026-06-16T18:40:11Z", "working": true, "sessionId": null },
     { "name": "claude-2", "title": "Porting the title algorithm", "state": "stopped",
       "mode": "headless",    "cwd": "/work/DesignAssistant",
-      "lastActivityAt": "2026-06-16T18:10:02Z", "sessionId": "8c1f…" }
+      "lastActivityAt": "2026-06-16T18:10:02Z", "working": false, "sessionId": "8c1f…" }
   ] }
 ```
-`state` ∈ `{ running, stopped }` — the worker's derived liveness. `sessionId` is the Claude
+`state` ∈ `{ running, stopped }` — the worker's derived liveness. `working` is whether the session is
+working right now — mid-turn or, interactive only, with a background shell still running — which
+the worker computes when it serves this read; its rule is
+[`worker-api.md`](worker-api.md#sessions-surface-③)'s. `sessionId` is the Claude
 conversation the session is bound to — headless-only, and the meaning
 [`worker-api.md`](worker-api.md#status-snapshot-shape-both-kinds) states. An env with no sessions answers
 `{"sessions": []}`: the key is **always present** here, where the worker's own surface drops it from

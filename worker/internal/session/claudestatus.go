@@ -5,9 +5,11 @@ package session
 // working. That file is PRIVATE and undocumented — no contract covers it and its shape is pinned to
 // whatever `claude` the image ships (it has already drifted between versions) — so nothing outside
 // this file may come to depend on it. Everything else consumes only the boolean verdict produced
-// here, which is what the registry row's optional `wasWorking` records.
+// here: the registry row's optional `wasWorking` records it, and every session list projects it live
+// as the view's `working`.
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -58,21 +60,47 @@ type sessionEvidence struct {
 // sessionId -> was that session still working. A raw status string never escapes this file.
 type claudeActivity map[string]bool
 
-// readClaudeActivity takes ONE snapshot of Claude's status directory under home. Callers snapshot
-// once and consult it for every row: a status file is named by its process's pid and a new pod's pid
-// namespace hands out the previous pod's numbers again, so once the first session has been
-// relaunched, re-reading could find a session still queued behind it with its leftover overwritten.
+// claudeStatusDir is Claude's status directory under home.
+func claudeStatusDir(home string) string {
+	return filepath.Join(home, ".claude", claudeStatusSubdir)
+}
+
+// readClaudeActivity takes ONE snapshot of Claude's status directory under home for the restore path.
+// Callers snapshot once and consult it for every row: a status file is named by its process's pid and
+// a new pod's pid namespace hands out the previous pod's numbers again, so once the first session has
+// been relaunched, re-reading could find a session still queued behind it with its leftover
+// overwritten.
 //
 // It never fails. Every degradation — no directory, an unreadable file, unparseable JSON, a file
-// carrying no sessionId, a file carrying no status — is logged and dropped, leaving that session
-// with no entry, which resolves to "was not working". The miss direction is always the harmless one.
+// carrying no sessionId, a file carrying no status — is logged at Warn and dropped, leaving that
+// session with no entry, which resolves to "was not working". The miss direction is always the
+// harmless one.
 func readClaudeActivity(home string) claudeActivity {
-	dir := filepath.Join(home, ".claude", claudeStatusSubdir)
+	activity := scanClaudeActivity(home, slog.LevelWarn)
+	slog.Info("read Claude's status directory", "dir", claudeStatusDir(home), "sessions", len(activity))
+	return activity
+}
+
+// listClaudeActivity is readClaudeActivity for the session-list path, which every surface-③ list,
+// `/status` pull and localhost list takes once: the same snapshot and verdicts, with no summary line
+// and every degradation logged at Debug. A status-less file is a shape live `claude` processes write,
+// and the directory is the fleet's shared one, so a Warn per degraded file would repeat on every list
+// served.
+func listClaudeActivity(home string) claudeActivity {
+	return scanClaudeActivity(home, slog.LevelDebug)
+}
+
+// scanClaudeActivity reads the status directory once, logging each degradation at degraded.
+func scanClaudeActivity(home string, degraded slog.Level) claudeActivity {
+	dir := claudeStatusDir(home)
 	activity := claudeActivity{}
+	logDegraded := func(msg string, args ...any) {
+		slog.Log(context.Background(), degraded, msg, args...)
+	}
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		slog.Warn("cannot read Claude's status directory; no session can be shown to have been working",
+		logDegraded("cannot read Claude's status directory; no session can be shown to have been working",
 			"dir", dir, "error", err)
 		return activity
 	}
@@ -85,20 +113,20 @@ func readClaudeActivity(home string) claudeActivity {
 		path := filepath.Join(dir, e.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
-			slog.Warn("unreadable Claude status file; its session cannot be judged", "path", path, "error", err)
+			logDegraded("unreadable Claude status file; its session cannot be judged", "path", path, "error", err)
 			continue
 		}
 		var f claudeStatusFile
 		if err := json.Unmarshal(data, &f); err != nil {
-			slog.Warn("unparseable Claude status file; its session cannot be judged", "path", path, "error", err)
+			logDegraded("unparseable Claude status file; its session cannot be judged", "path", path, "error", err)
 			continue
 		}
 		if f.SessionId == "" {
-			slog.Warn("Claude status file carries no sessionId; it cannot be matched to a registry row", "path", path)
+			logDegraded("Claude status file carries no sessionId; it cannot be matched to a registry row", "path", path)
 			continue
 		}
 		if f.Status == nil {
-			slog.Warn("Claude status file carries no status; its session cannot be judged",
+			logDegraded("Claude status file carries no status; its session cannot be judged",
 				"path", path, "sessionId", f.SessionId)
 			continue
 		}
@@ -118,8 +146,6 @@ func readClaudeActivity(home string) claudeActivity {
 	for id, e := range newest {
 		activity[id] = e.working
 	}
-
-	slog.Info("read Claude's status directory", "dir", dir, "sessions", len(activity))
 	return activity
 }
 
@@ -140,4 +166,10 @@ func (a claudeActivity) wasWorking(name, sessionID string) bool {
 	}
 	slog.Info("recorded session activity evidence", "name", name, "sessionId", sessionID, "wasWorking", working)
 	return working
+}
+
+// isWorking is the list path's per-row verdict: wasWorking without its per-row log. A row with no
+// recorded sessionId, or whose sessionId has no usable status file, is not working.
+func (a claudeActivity) isWorking(sessionID string) bool {
+	return a[sessionID]
 }

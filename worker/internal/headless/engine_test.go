@@ -1127,9 +1127,9 @@ func TestSessionSetChangePokes(t *testing.T) {
 	}
 }
 
-// CT-P3-05: a resolved turn pokes exactly ONCE — the turn boundary that moves the session's title and
-// lastActivityAt (V04) — and the streamed chunks that got it there poke not at all (a poke per chunk
-// would be a storm).
+// CT-P3-05: a turn pokes exactly TWICE — once as it is sent (its `working` moves) and once as it
+// resolves, the turn boundary that moves the session's title and lastActivityAt (V04) — and the
+// streamed chunks between them poke not at all (a poke per chunk would be a storm).
 func TestResolvedTurnPokesOncePerTurnNotPerChunk(t *testing.T) {
 	e, sp, c := pokingEngine(t)
 	snap, err := e.Create(contracts.HeadlessCreateRequest{})
@@ -1137,7 +1137,7 @@ func TestResolvedTurnPokesOncePerTurnNotPerChunk(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	runOneTurn(t, e, sp, snap.Name, "sess-1", "ok")
-	c.waitFor(t, 2, "resolved turn")
+	c.waitFor(t, 3, "resolved turn")
 
 	// The turn really did stream chunks through appendLog (init + result lines), so "one poke" is a
 	// per-turn poke and not a missing one.
@@ -1152,7 +1152,7 @@ func TestResolvedTurnPokesOncePerTurnNotPerChunk(t *testing.T) {
 	if res == nil || res.Turn != 1 {
 		t.Fatalf("terminal result = %+v, want turn 1", res)
 	}
-	if c.count() != 2 {
-		t.Fatalf("pokes for create + one turn = %d, want 2 (one per turn, none per chunk)", c.count())
+	if c.count() != 3 {
+		t.Fatalf("pokes for create + one turn = %d, want 3 (two per turn, none per chunk)", c.count())
 	}
 }
