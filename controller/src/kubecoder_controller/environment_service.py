@@ -98,6 +98,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def require_repo_format(repo: str) -> None:
+    """Refuse ``422 validation-error`` unless ``repo`` is an ``owner/Name`` reference — the rule
+    every surface-① body naming a repository applies."""
+    owner, _, name = repo.partition("/")
+    if not owner or not name or "/" in name:
+        raise ProblemException(
+            422, ProblemType.validation_error, "repo must be in 'owner/Name' form"
+        )
+
+
 CONTROL_TOKEN_BYTES = 32
 # The self-action token is minted with the same machinery as the control token but is a distinct,
 # independent credential (surface ① env-scoped bearer vs surface ③ worker bearer), so it gets its
@@ -202,7 +213,7 @@ class EnvironmentService:
     def create(self, repo: str) -> Environment:
         """Validate synchronously, then schedule async bring-up. Returns the provisioning
         ``Environment`` (the route answers ``202`` + ``Location``)."""
-        self._require_repo_format(repo)
+        require_repo_format(repo)
         self._require_whitelisted(repo)
         self._capacity.check_admission()
 
@@ -1092,13 +1103,6 @@ class EnvironmentService:
         except KeyError:
             return False
         return True
-
-    def _require_repo_format(self, repo: str) -> None:
-        owner, _, name = repo.partition("/")
-        if not owner or not name or "/" in name:
-            raise ProblemException(
-                422, ProblemType.validation_error, "repo must be in 'owner/Name' form"
-            )
 
     def _require_whitelisted(self, repo: str) -> None:
         owner = repo.split("/", 1)[0]

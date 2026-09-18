@@ -79,6 +79,13 @@ EXPECTED_TS_DEFS = {
     "SshdCapability",
     "SshdState",
     "Storage",
+    "Timer",
+    "TimerFailure",
+    "TimerFailureOutcome",
+    "TimerFailureReason",
+    "TimerJudgedEnvironment",
+    "TimerRunning",
+    "TimerSuccess",
     "TunnelState",
     "TunnelStatus",
     "WorkerCodeTunnel",
@@ -140,6 +147,7 @@ def test_roots_are_the_shared_consumer_set_and_not_the_worker_subset() -> None:
         "EnrollClientRequest",
         "ClientEnrollmentTicket",
         "ClientEnrollmentStatus",
+        "Timer",
         "Problem",
         "WorkerEnvConfig",
     ]
@@ -158,6 +166,7 @@ def test_roots_are_the_shared_consumer_set_and_not_the_worker_subset() -> None:
         "ListResponse[RepoItem]",
         "ListResponse[ScoredRepoItem]",
         "RenameEnvironmentRequest",
+        "Timer",
     ]
 
 

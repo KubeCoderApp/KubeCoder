@@ -1,0 +1,187 @@
+"""The durable store of timers — per-project scheduled prompts — on the ZFS share (slice 227).
+
+One deployment-wide file beside the notification cursors and the minted client credentials, the
+share's idiom for durable state too small for a database (D046/D061)::
+
+    <zfs>/system/timers.json   # {"timers": [<StoredTimer>, ...]}, in creation order
+
+Deployment-wide rather than under each project's ``<slug>/`` directory because a timer belongs to a
+project that may have no environment at all, and the fleet-wide list is then one read.
+
+**The file is read once, at construction**, and the process's copy is authoritative from then on:
+the controller is a single replica, so every write goes through this instance. A write is a
+whole-file read-modify-write under one lock, persisted tmp-then-replace, so a reader of the share
+sees the old file or the new one, never a partial one.
+
+**An absent file is no timers.** A file that is *there* and yields no timer list — it could not be
+read or decoded, or holds no ``timers`` list — is logged as an error and reads as no timers, and
+every write is refused with :class:`TimerStoreUnreadable` for the life of the process rather than
+persisted over the timers still on disk. Startup is never refused over it. An entry that does not
+read as a timer is dropped from the set with an error naming it; the next write leaves it out.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic.alias_generators import to_camel
+
+from kubecoder_contracts import TimerFailure, TimerRunning, TimerSuccess
+
+from .config import SYSTEM_SUBDIR
+
+logger = logging.getLogger(__name__)
+
+TIMERS_FILENAME = "timers.json"
+
+# What an unreadable file costs, said the same way in the log and on the wire.
+UNREADABLE_TIMERS_CONSEQUENCE = (
+    "no timer is listed or run, and no timer is created or deleted, until the file is readable "
+    "and the controller has been restarted"
+)
+
+
+class StoredTimer(BaseModel):
+    """A timer as the share holds it: the wire ``Timer`` less what a read computes (``nextRunAt``)
+    or echoes from the deployment (``timezone``)."""
+
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, extra="ignore", frozen=True
+    )
+
+    timer_id: str
+    repo: str
+    title: str
+    prompt: str
+    at: datetime | None = None
+    cron: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+    created_at: datetime
+    last_scheduled_for: datetime | None = None
+    running: TimerRunning | None = None
+    last_success: TimerSuccess | None = None
+    last_failure: TimerFailure | None = None
+
+    @model_validator(mode="after")
+    def _one_schedule(self) -> StoredTimer:
+        if (self.at is None) == (self.cron is None):
+            raise ValueError(f"timer {self.timer_id!r} carries not exactly one of `at` or `cron`")
+        return self
+
+
+class TimerStoreUnreadable(RuntimeError):
+    """The file was present at startup and no timer list could be read from it, so this process
+    holds no set it may write over it."""
+
+
+class TimerStore:
+    """Every timer of the deployment, held in memory and persisted to the share on each write."""
+
+    def __init__(self, zfs_root: Path) -> None:
+        self._root = zfs_root
+        # ONE file holding every timer, so one lock: each write is a read-modify-write over the
+        # whole set, and two writers at once would otherwise lose one of the two updates.
+        self._lock = threading.Lock()
+        timers = self._read_share()
+        self._unread = timers is None
+        self._timers: tuple[StoredTimer, ...] = tuple(timers or ())
+
+    @property
+    def path(self) -> Path:
+        return self._root / SYSTEM_SUBDIR / TIMERS_FILENAME
+
+    def list(self) -> tuple[StoredTimer, ...]:
+        """Every timer, in creation order."""
+        return self._timers
+
+    def get(self, timer_id: str) -> StoredTimer | None:
+        return next((t for t in self._timers if t.timer_id == timer_id), None)
+
+    def add(self, timer: StoredTimer) -> None:
+        """Persist a new timer. Raises :class:`TimerStoreUnreadable` when the file was never
+        read."""
+        self._refuse_unread_write()
+        with self._lock:
+            self._commit((*self._timers, timer))
+
+    def delete(self, timer_id: str, in_scope: Callable[[StoredTimer], bool]) -> bool:
+        """Drop the timer under ``timer_id`` if ``in_scope`` admits it; ``False`` when there is no
+        such timer in scope. Raises :class:`TimerStoreUnreadable` when the file was never read —
+        ahead of the ``False``, which would be an answer about a set this process never saw."""
+        self._refuse_unread_write()
+        with self._lock:
+            kept = tuple(t for t in self._timers if t.timer_id != timer_id or not in_scope(t))
+            if len(kept) == len(self._timers):
+                return False
+            self._commit(kept)
+        return True
+
+    def _refuse_unread_write(self) -> None:
+        if self._unread:
+            raise TimerStoreUnreadable(
+                f"{SYSTEM_SUBDIR}/{TIMERS_FILENAME} on the share is present and could not be "
+                f"read, so the controller holds no timer set to write over it: "
+                f"{UNREADABLE_TIMERS_CONSEQUENCE}"
+            )
+
+    def _commit(self, timers: tuple[StoredTimer, ...]) -> None:
+        """Write ``timers`` to the share, then make them the process's set — the one path every
+        change takes. The caller holds the lock."""
+        path = self.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"timers": [t.model_dump(mode="json", by_alias=True) for t in timers]}
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+        self._timers = timers
+
+    def _read_share(self) -> list[StoredTimer] | None:
+        """The stored timers, ``[]`` for an absent file, ``None`` for a present one that yielded no
+        timer list."""
+        path = self.path
+        if not path.is_file():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            logger.error(
+                "%s is present and could not be read: %s",
+                path,
+                UNREADABLE_TIMERS_CONSEQUENCE,
+                exc_info=True,
+            )
+            return None
+        entries = data.get("timers") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            logger.error("%s holds no list of timers: %s", path, UNREADABLE_TIMERS_CONSEQUENCE)
+            return None
+        timers: list[StoredTimer] = []
+        for index, entry in enumerate(entries):
+            try:
+                timer = StoredTimer.model_validate(entry)
+            except ValidationError as exc:
+                logger.error(
+                    "%s: timer entry %d does not read and is dropped; the next timer write "
+                    "leaves it out of the file: %s",
+                    path,
+                    index,
+                    exc,
+                )
+                continue
+            if any(t.timer_id == timer.timer_id for t in timers):
+                logger.error(
+                    "%s: timer entry %d repeats the id %s and is dropped",
+                    path,
+                    index,
+                    timer.timer_id,
+                )
+                continue
+            timers.append(timer)
+        return timers

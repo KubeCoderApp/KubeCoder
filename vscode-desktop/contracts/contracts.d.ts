@@ -496,6 +496,89 @@ export interface Storage {
   envFolder: string;
 }
 
+/**
+ * A per-project scheduled prompt — the resource `/timers` and `/environments/{envId}/timers`
+ * serve.
+ *
+ * Exactly one of `at` / `cron` is set. `timezone` is the zone `cron` is read in, the
+ * deployment's own; `nextRunAt` is computed on every read and never stored. `running`,
+ * `lastSuccess` and `lastFailure` are null on a timer that has never run.
+ */
+export interface Timer {
+  timerId: string;
+  repo: string;
+  title: string;
+  prompt: string;
+  at?: string | null;
+  cron?: string | null;
+  timezone: string;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  createdAt: string;
+  nextRunAt?: string | null;
+  lastScheduledFor?: string | null;
+  running?: TimerRunning | null;
+  lastSuccess?: TimerSuccess | null;
+  lastFailure?: TimerFailure | null;
+}
+
+/**
+ * The last run that was skipped or failed.
+ */
+export interface TimerFailure {
+  scheduledFor: string;
+  startedAt: string;
+  endedAt: string;
+  outcome: TimerFailureOutcome;
+  reason: TimerFailureReason;
+  envId?: string | null;
+  sessionName?: string | null;
+  result?: string | null;
+  judged?: TimerJudgedEnvironment[];
+}
+
+/**
+ * How a run that did not succeed ended.
+ */
+export type TimerFailureOutcome = "skipped" | "failed";
+
+/**
+ * Why a run ended in `lastFailure`. The first three are `skipped` reasons, the rest `failed`
+ * ones.
+ */
+export type TimerFailureReason = "in-use" | "no-environment" | "no-capacity" | "start" | "worker-unreachable" | "timeout" | "controller-restarted" | "turn-error";
+
+/**
+ * One environment a run considered and could not use, and why — the evidence a skip carries.
+ */
+export interface TimerJudgedEnvironment {
+  envId: string;
+  detail: string;
+}
+
+/**
+ * The run in flight.
+ */
+export interface TimerRunning {
+  scheduledFor: string;
+  startedAt: string;
+  envId?: string | null;
+  sessionName?: string | null;
+  startedEnvironment: boolean;
+}
+
+/**
+ * The last run whose turn completed without error.
+ */
+export interface TimerSuccess {
+  scheduledFor: string;
+  startedAt: string;
+  endedAt: string;
+  envId: string;
+  sessionName: string;
+  result: string;
+}
+
 export type TunnelState = "inactive" | "starting" | "login_required" | "active";
 
 export interface TunnelStatus {

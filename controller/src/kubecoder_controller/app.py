@@ -45,6 +45,8 @@ from kubecoder_contracts import (
     ClientItem,
     ClientSource,
     CreateEnvironmentRequest,
+    CreateEnvironmentTimerRequest,
+    CreateTimerRequest,
     EnrollClientRequest,
     Environment,
     EnvironmentListResponse,
@@ -70,6 +72,7 @@ from kubecoder_contracts import (
     SessionStartRequest,
     SshdState,
     StatusSnapshot,
+    Timer,
     TunnelStatus,
 )
 
@@ -78,6 +81,7 @@ from .auth import (
     SELF_ACTION_RENAME,
     SELF_ACTION_RESTART,
     SELF_ACTION_STOP,
+    SELF_ACTION_TIMERS,
     ClientPrincipal,
     current_principal,
     make_self_action_guard,
@@ -236,14 +240,15 @@ def create_app(context: ControllerContext) -> FastAPI:
     # Surface ① resolves a bearer to a principal and authorizes per route (D102): a named client's
     # opaque credential resolves to an unrestricted client principal; a per-env self-action token is
     # authorized only on its own env's whitelisted self-action. Every guarded route is operator-only
-    # except the four the whitelist names; the guard reads {env_id} from request.path_params (None
-    # on env-less routes).
+    # except those declaring a whitelisted self-action; the guard reads {env_id} from
+    # request.path_params (None on env-less routes).
     guard = make_self_action_guard(context)
     operator_only = [Depends(guard(None))]
     restart_auth = [Depends(guard(SELF_ACTION_RESTART))]
     stop_auth = [Depends(guard(SELF_ACTION_STOP))]
     rename_auth = [Depends(guard(SELF_ACTION_RENAME))]
     read_auth = [Depends(guard(SELF_ACTION_READ))]
+    timers_auth = [Depends(guard(SELF_ACTION_TIMERS))]
 
     # --- health ------------------------------------------------------------------------
 
@@ -746,6 +751,50 @@ def create_app(context: ControllerContext) -> FastAPI:
     @app.get("/capacity", response_model=CapacityView, dependencies=operator_only)
     async def capacity() -> CapacityView:
         return await anyio.to_thread.run_sync(context.capacity.capacity)
+
+    # --- timers (per-project scheduled prompts, 227) ------------------------------------
+    # Two families over one store. `/timers` is the fleet's, operator-only, and names any project by
+    # `repo`. `/environments/{env_id}/timers` is also an env's own (`timers` self-action): it names
+    # no repo and serves only the env's project, so a timer id of any other project is a 404 there,
+    # never a 403. Reads are in-memory; a create or delete writes the share, so it runs off the
+    # loop, as does the env family's read of the env's record.
+
+    @app.get("/timers", response_model=ListResponse[Timer], dependencies=operator_only)
+    def list_timers(repo: str | None = None) -> ListResponse[Timer]:
+        return ListResponse[Timer](items=context.timers.list(repo))
+
+    @app.post("/timers", response_model=Timer, dependencies=operator_only)
+    async def create_timer(body: CreateTimerRequest) -> Timer:
+        return await anyio.to_thread.run_sync(context.timers.create, body.repo, body)
+
+    @app.get("/timers/{timer_id}", response_model=Timer, dependencies=operator_only)
+    def get_timer(timer_id: str) -> Timer:
+        return context.timers.get(timer_id)
+
+    @app.delete("/timers/{timer_id}", status_code=204, dependencies=operator_only)
+    async def delete_timer(timer_id: str) -> Response:
+        await anyio.to_thread.run_sync(context.timers.delete, timer_id)
+        return Response(status_code=204)
+
+    @app.get(
+        "/environments/{env_id}/timers",
+        response_model=ListResponse[Timer],
+        dependencies=timers_auth,
+    )
+    async def list_environment_timers(env_id: str) -> ListResponse[Timer]:
+        items = await anyio.to_thread.run_sync(context.timers.list_for_env, env_id)
+        return ListResponse[Timer](items=items)
+
+    @app.post("/environments/{env_id}/timers", response_model=Timer, dependencies=timers_auth)
+    async def create_environment_timer(env_id: str, body: CreateEnvironmentTimerRequest) -> Timer:
+        return await anyio.to_thread.run_sync(context.timers.create_for_env, env_id, body)
+
+    @app.delete(
+        "/environments/{env_id}/timers/{timer_id}", status_code=204, dependencies=timers_auth
+    )
+    async def delete_environment_timer(env_id: str, timer_id: str) -> Response:
+        await anyio.to_thread.run_sync(context.timers.delete_for_env, env_id, timer_id)
+        return Response(status_code=204)
 
     # --- clients (the named-client credential lifecycle, 187) ---------------------------
     # Surface ①'s named clients come in two halves, and both are listed here: the chart-provisioned

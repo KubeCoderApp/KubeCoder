@@ -26,6 +26,8 @@ from kubecoder_contracts import (
     CatalogToolchainView,
     CatalogView,
     CodeTunnelCapability,
+    CreateEnvironmentTimerRequest,
+    CreateTimerRequest,
     DeadWeightCopy,
     DeadWeightKind,
     Endpoints,
@@ -94,6 +96,12 @@ from kubecoder_contracts import (
     SshdStatus,
     StatusSnapshot,
     Storage,
+    Timer,
+    TimerFailure,
+    TimerFailureOutcome,
+    TimerFailureReason,
+    TimerJudgedEnvironment,
+    TimerRunning,
     ToolchainSelector,
     TunnelState,
     TunnelStatus,
@@ -4426,3 +4434,78 @@ def test_project_command_result_requires_all_fields() -> None:
     # All three fields are required — none carry error semantics beyond ok/exitCode.
     with pytest.raises(ValidationError):
         ProjectCommandResult.model_validate({"ok": True, "exitCode": 0})  # missing output
+
+
+# --- timers (slice 227) -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2026-09-20T09:00:00Z", datetime(2026, 9, 20, 9, 0, tzinfo=UTC)),
+        ("2026-09-20T11:00:00+02:00", datetime(2026, 9, 20, 9, 0, tzinfo=UTC)),
+    ],
+)
+def test_a_timer_request_takes_at_as_a_date_time_with_an_offset(
+    raw: str, expected: datetime
+) -> None:
+    body = {"title": "t", "prompt": "p", "at": raw}
+    assert CreateEnvironmentTimerRequest.model_validate(body).at == expected
+    assert CreateTimerRequest.model_validate({**body, "repo": "o/N"}).at == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["2026-09-20T09:00:00", "2026-09-20", 1789894800, "1789894800", "tomorrow"],
+    ids=["no-offset", "date-only", "unix-number", "unix-string", "prose"],
+)
+def test_a_timer_request_refuses_an_at_that_is_not_an_rfc3339_instant(raw: object) -> None:
+    # pydantic's own datetime would read a number, or a numeric string, as a unix timestamp.
+    with pytest.raises(ValidationError):
+        CreateEnvironmentTimerRequest.model_validate({"title": "t", "prompt": "p", "at": raw})
+
+
+def test_the_env_family_request_names_no_repo() -> None:
+    # The env family resolves the project from the env's record; a body naming one is refused.
+    with pytest.raises(ValidationError):
+        CreateEnvironmentTimerRequest.model_validate(
+            {"title": "t", "prompt": "p", "cron": "0 3 * * *", "repo": "o/N"}
+        )
+    with pytest.raises(ValidationError):
+        CreateTimerRequest.model_validate({"title": "t", "prompt": "p", "cron": "0 3 * * *"})
+
+
+def test_a_timer_serialises_camel_case_with_its_nulls_present() -> None:
+    at = datetime(2026, 9, 18, 8, 0, tzinfo=UTC)
+    timer = Timer(
+        timer_id="3f9a1c2e",
+        repo="pvginkel/KubeCoder",
+        title="Nightly triage",
+        prompt="Triage.",
+        cron="0 3 * * *",
+        timezone="Europe/Amsterdam",
+        created_at=at,
+        running=TimerRunning(scheduled_for=at, started_at=at, started_environment=True),
+        last_failure=TimerFailure(
+            scheduled_for=at,
+            started_at=at,
+            ended_at=at,
+            outcome=TimerFailureOutcome.skipped,
+            reason=TimerFailureReason.no_capacity,
+            judged=[TimerJudgedEnvironment(env_id="e-1", detail="stopped")],
+        ),
+    )
+    wire = timer.model_dump(mode="json", by_alias=True)
+    assert wire["timerId"] == "3f9a1c2e"
+    assert (wire["at"], wire["nextRunAt"], wire["lastSuccess"]) == (None, None, None)
+    assert wire["running"] == {
+        "scheduledFor": "2026-09-18T08:00:00Z",
+        "startedAt": "2026-09-18T08:00:00Z",
+        "envId": None,
+        "sessionName": None,
+        "startedEnvironment": True,
+    }
+    assert wire["lastFailure"]["outcome"] == "skipped"
+    assert wire["lastFailure"]["reason"] == "no-capacity"
+    assert wire["lastFailure"]["judged"] == [{"envId": "e-1", "detail": "stopped"}]
+    assert Timer.model_validate(wire) == timer

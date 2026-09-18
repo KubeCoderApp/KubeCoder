@@ -21,10 +21,10 @@ Surface ① resolves a presented bearer to a **principal** and authorizes per ro
   authorization rests on the full-token match.
 
 A **default-deny self-action guard** then authorizes an env-scoped principal **only** on a
-whitelisted self-action route (``restart``, ``stop``, ``rename`` and ``read``) and **only** when the
-route's ``{env_id}`` is the principal's own env. Everything else → ``403 forbidden``;
-absent/garbage/unknown → ``401 unauthenticated``. The whitelist is data so each new self-action is
-one added entry, never a guard rewrite.
+whitelisted self-action route (``restart``, ``stop``, ``rename``, ``read`` and ``timers``) and
+**only** when the route's ``{env_id}`` is the principal's own env. Everything else →
+``403 forbidden``; absent/garbage/unknown → ``401 unauthenticated``. The whitelist is data so each
+new self-action is one added entry, never a guard rewrite.
 
 The resolved principal is put on ``request.state.principal`` and read back by
 :func:`current_principal`, so a handler can key per-caller state by the client name that let the
@@ -70,13 +70,21 @@ CONTROL_TOKEN_KEY = "controlToken"
 # (default-deny). ``restart`` is the pod-recreating verb an in-pod dev needs to apply a config fix
 # from inside their own environment; ``stop`` joins it so a dev can shut their env down without
 # leaving it. ``reset`` is deliberately NOT a member — it refuses any env that is not ``stopped``,
-# and a stopped env has no pod to call from.
+# and a stopped env has no pod to call from. ``timers`` (slice 227) covers the timers of the env's
+# own project, which the routes resolve from the env's record.
 SELF_ACTION_RESTART = "restart"
 SELF_ACTION_STOP = "stop"
 SELF_ACTION_RENAME = "rename"
 SELF_ACTION_READ = "read"
+SELF_ACTION_TIMERS = "timers"
 WHITELIST_SELF_ACTIONS = frozenset(
-    {SELF_ACTION_RESTART, SELF_ACTION_STOP, SELF_ACTION_RENAME, SELF_ACTION_READ}
+    {
+        SELF_ACTION_RESTART,
+        SELF_ACTION_STOP,
+        SELF_ACTION_RENAME,
+        SELF_ACTION_READ,
+        SELF_ACTION_TIMERS,
+    }
 )
 
 # The documented env-id charset: ``<slug>-<6hex>`` is lowercase-alnum + ``-`` only (naming.py — the

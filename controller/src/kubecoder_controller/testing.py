@@ -936,6 +936,7 @@ def make_context(
     fleet_hub: Any | None = None,
     reclaim_client: Any | None = None,
     enrollments: Any | None = None,
+    timer_clock: Any | None = None,
     booting: bool = False,
 ) -> ControllerContext:
     """A wired controller context over the fakes. ``booting=True`` composes it as the process has
@@ -966,6 +967,8 @@ def make_context(
     )
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.stuck_env import StuckEnvLoop, StuckEnvService
+    from kubecoder_controller.timer_store import TimerStore
+    from kubecoder_controller.timers import TimerService
     from kubecoder_controller.tunnel import TunnelService
     from kubecoder_controller.tunnel_reservations import (
         TunnelReservationLoop,
@@ -993,6 +996,12 @@ def make_context(
     # 187 — the real pending set unless a test needs a narrower one (a fake clock to age a request
     # past its TTL, a capacity of one to reach the cap).
     pending_enrollments = enrollments or PendingEnrollments()
+    # 227 — the timers on the tmp share, wired as the production root (context.py); ``timer_clock``
+    # pins the moment a create stamps.
+    timer_kwargs: dict[str, Any] = {} if timer_clock is None else {"clock": timer_clock}
+    timers = TimerService(
+        TimerStore(metadata_store.root), metadata_store, timezone=config.timezone, **timer_kwargs
+    )
     storage = StorageManager(config)
     detector = DeadWeightDetector(metadata_store, storage, config.github.clone_host)
     store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache, detector)
@@ -1196,6 +1205,7 @@ def make_context(
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
+        timers=timers,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,

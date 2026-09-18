@@ -38,6 +38,24 @@ logger = logging.getLogger(__name__)
 MAX_NAME_LENGTH = 64
 
 
+def require_display_name(trimmed: str, what: str) -> None:
+    """The display-name rule (A4) over an already-trimmed, non-empty value: refuse
+    ``422 validation-error`` past :data:`MAX_NAME_LENGTH` characters or on a control character.
+    ``what`` names the field in the refusal."""
+    if len(trimmed) > MAX_NAME_LENGTH:
+        raise ProblemException(
+            422,
+            ProblemType.validation_error,
+            f"{what} must be at most {MAX_NAME_LENGTH} characters",
+        )
+    # ``str.isprintable()`` rejects a newline / tab / control char while allowing interior ASCII
+    # spaces (A4) — exactly the single-line, prompt-safe rule we want.
+    if not trimmed.isprintable():
+        raise ProblemException(
+            422, ProblemType.validation_error, f"{what} must not contain control characters"
+        )
+
+
 class RenameService:
     def __init__(
         self,
@@ -66,20 +84,7 @@ class RenameService:
         clear = trimmed == ""
 
         if not clear:
-            if len(trimmed) > MAX_NAME_LENGTH:
-                raise ProblemException(
-                    422,
-                    ProblemType.validation_error,
-                    f"display name must be at most {MAX_NAME_LENGTH} characters",
-                )
-            # ``str.isprintable()`` rejects a newline / tab / control char while allowing interior
-            # ASCII spaces (A4) — exactly the single-line, prompt-safe rule we want.
-            if not trimmed.isprintable():
-                raise ProblemException(
-                    422,
-                    ProblemType.validation_error,
-                    "display name must not contain control characters",
-                )
+            require_display_name(trimmed, "display name")
 
         meta = self._meta.read(env_id)
         if meta is None:

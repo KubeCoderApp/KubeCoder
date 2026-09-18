@@ -1,0 +1,355 @@
+"""Timers on surface ① (slice 227): the fleet family ``/timers`` and the env family
+``/environments/{envId}/timers``, driven through the real app.
+
+What the share holds is ``test_timer_store.py``; which principal reaches the env family is
+``test_auth.py``.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from kubecoder_controller.app import create_app
+from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.metadata import MetadataStore
+from kubecoder_controller.timer_store import StoredTimer, TimerStore
+from kubecoder_controller.timers import MAX_PROMPT_LENGTH
+
+from .conftest import make_context, write_env
+
+BOT = {"Authorization": "Bearer test-token"}  # sample_settings' `bot` client
+
+# 10:00 in Amsterdam (CEST, +02:00), the sample deployment's zone.
+NOW = datetime(2026, 9, 18, 8, 0, tzinfo=UTC)
+
+ENV_ID = "pvginkel-kubecoder-a3efb1"
+ENV_REPO = "pvginkel/KubeCoder"
+OTHER_ENV_ID = "netide-thing-def"
+OTHER_REPO = "netide/Thing"
+
+CRON_BODY = {"repo": ENV_REPO, "title": "Nightly triage", "prompt": "Triage.", "cron": "0 3 * * *"}
+
+
+def _client(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> TestClient:
+    context = make_context(config, settings, metadata_store, timer_clock=lambda: NOW)
+    return TestClient(create_app(context))
+
+
+def _create(client: TestClient, **fields: Any) -> dict[str, Any]:
+    response = client.post("/timers", headers=BOT, json={**CRON_BODY, **fields})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _seed(metadata_store: MetadataStore, **fields: Any) -> StoredTimer:
+    values: dict[str, Any] = {
+        "timer_id": "0a1b2c3d",
+        "repo": ENV_REPO,
+        "title": "Seeded",
+        "prompt": "Go.",
+        "cron": "0 3 * * *",
+        "created_at": NOW,
+    }
+    values.update(fields)
+    timer = StoredTimer.model_validate(values)
+    TimerStore(metadata_store.root).add(timer)
+    return timer
+
+
+# --- the resource ----------------------------------------------------------------------
+
+
+def test_a_cron_timer_reads_its_next_run_in_the_deployment_zone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V02 / V10: the whole resource on create, `nextRunAt` computed, the zone echoed. 03:00 in
+    # Amsterdam the next morning is 01:00 UTC.
+    timer = _create(_client(config, settings, metadata_store), title="  Nightly triage ")
+    assert len(timer.pop("timerId")) == 8
+    assert timer == {
+        "repo": ENV_REPO,
+        "title": "Nightly triage",
+        "prompt": "Triage.",
+        "at": None,
+        "cron": "0 3 * * *",
+        "timezone": "Europe/Amsterdam",
+        "model": None,
+        "reasoningEffort": None,
+        "createdAt": "2026-09-18T08:00:00Z",
+        "nextRunAt": "2026-09-19T01:00:00Z",
+        "lastScheduledFor": None,
+        "running": None,
+        "lastSuccess": None,
+        "lastFailure": None,
+    }
+
+
+def test_a_one_off_reads_its_at_in_utc_as_its_next_run(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    timer = _create(
+        _client(config, settings, metadata_store), cron=None, at="2026-09-20T09:00:00+02:00"
+    )
+    assert timer["at"] == "2026-09-20T07:00:00Z"
+    assert timer["nextRunAt"] == "2026-09-20T07:00:00Z"
+    assert timer["cron"] is None
+
+
+def test_the_cron_is_stored_normalised_and_empty_engine_parameters_are_the_defaults(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client = _client(config, settings, metadata_store)
+    defaults = _create(client, cron="  */15   9-17 * *  1-5 ", model="", reasoningEffort="  ")
+    assert defaults["cron"] == "*/15 9-17 * * 1-5"
+    assert (defaults["model"], defaults["reasoningEffort"]) == (None, None)
+    chosen = _create(client, model=" opus ", reasoningEffort="high")
+    assert (chosen["model"], chosen["reasoningEffort"]) == ("opus", "high")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"at": "2026-09-20T09:00:00Z"}, id="at-and-cron"),
+        pytest.param({"cron": None}, id="neither"),
+        pytest.param({"cron": "0 0 3 * * *"}, id="seconds-field"),
+        pytest.param({"cron": "@daily"}, id="alias"),
+        pytest.param({"cron": "61 * * * *"}, id="out-of-range"),
+        pytest.param({"cron": "0 0 31 2 *"}, id="never-fires"),
+        pytest.param({"cron": None, "at": "2026-09-20T09:00:00"}, id="at-without-offset"),
+        pytest.param({"cron": None, "at": 1789894800}, id="at-as-unix-number"),
+        pytest.param({"cron": None, "at": "1789894800"}, id="at-as-unix-string"),
+        pytest.param({"title": ""}, id="title-empty"),
+        pytest.param({"title": "   "}, id="title-blank"),
+        pytest.param({"title": "x" * 65}, id="title-too-long"),
+        pytest.param({"title": "two\nlines"}, id="title-control-char"),
+        pytest.param({"prompt": ""}, id="prompt-empty"),
+        pytest.param({"prompt": " \n "}, id="prompt-blank"),
+        pytest.param({"prompt": "x" * (MAX_PROMPT_LENGTH + 1)}, id="prompt-too-long"),
+        pytest.param({"repo": "KubeCoder"}, id="repo-no-owner"),
+        pytest.param({"repo": "pvginkel/Kube/Coder"}, id="repo-two-slashes"),
+        pytest.param({"enabled": True}, id="unknown-field"),
+    ],
+)
+def test_a_create_that_breaks_a_rule_is_refused_and_stores_nothing(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    fields: dict[str, Any],
+) -> None:
+    # V02: every refusal is `422 validation-error`, whether the request model or the timer rules
+    # refuse it.
+    client = _client(config, settings, metadata_store)
+    response = client.post("/timers", headers=BOT, json={**CRON_BODY, **fields})
+    assert response.status_code == 422, response.text
+    assert response.json()["type"] == "validation-error"
+    assert client.get("/timers", headers=BOT).json() == {"items": []}
+
+
+def test_a_title_at_the_display_name_cap_is_taken(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    timer = _create(_client(config, settings, metadata_store), title="x" * 64)
+    assert timer["title"] == "x" * 64
+
+
+def test_no_environment_of_the_project_needs_to_exist(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Design § 2: runs of such a timer are skipped, the timer itself is not refused.
+    assert metadata_store.list_env_ids() == []
+    assert _create(_client(config, settings, metadata_store), repo="someone/Else")["repo"] == (
+        "someone/Else"
+    )
+
+
+# --- nextRunAt -------------------------------------------------------------------------
+
+
+def test_next_run_follows_the_last_consumed_occurrence_across_a_dst_change(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # 03:00 CEST on 24 October is 01:00 UTC; the clocks go back that night, so the next 03:00 is
+    # CET, 02:00 UTC — the zone is read, not a fixed offset.
+    _seed(metadata_store, last_scheduled_for=datetime(2026, 10, 24, 1, 0, tzinfo=UTC))
+    timer = _client(config, settings, metadata_store).get("/timers/0a1b2c3d", headers=BOT).json()
+    assert timer["lastScheduledFor"] == "2026-10-24T01:00:00Z"
+    assert timer["nextRunAt"] == "2026-10-25T02:00:00Z"
+
+
+def test_a_consumed_one_off_has_no_next_run(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    at = datetime(2026, 9, 18, 7, 0, tzinfo=UTC)
+    _seed(metadata_store, cron=None, at=at, last_scheduled_for=at)
+    timer = _client(config, settings, metadata_store).get("/timers/0a1b2c3d", headers=BOT).json()
+    assert (timer["at"], timer["nextRunAt"]) == ("2026-09-18T07:00:00Z", None)
+
+
+def test_an_unresolvable_timezone_reads_cron_in_utc_and_says_so(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The key is an unvalidated pass-through: an error log, never a startup refusal.
+    bogus = config.model_copy(update={"timezone": "Not/AZone"})
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.timers"):
+        client = _client(bogus, settings, metadata_store)
+    assert any("Not/AZone" in r.getMessage() for r in caplog.records)
+    timer = _create(client)
+    assert (timer["timezone"], timer["nextRunAt"]) == ("UTC", "2026-09-19T03:00:00Z")
+
+
+# --- the fleet family ------------------------------------------------------------------
+
+
+def test_the_fleet_list_holds_every_project_and_filters_by_the_project_slug(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V08: one list across all projects, in creation order. The filter matches the project, so a
+    # case-different reference to the same repository finds its timers.
+    client = _client(config, settings, metadata_store)
+    first = _create(client, title="first")
+    other = _create(client, repo=OTHER_REPO, title="other")
+    cased = _create(client, repo="PVGinkel/kubecoder", title="cased")
+
+    listed = client.get("/timers", headers=BOT).json()["items"]
+    assert [t["timerId"] for t in listed] == [first["timerId"], other["timerId"], cased["timerId"]]
+    filtered = client.get("/timers", headers=BOT, params={"repo": "pvginkel/KUBECODER"}).json()
+    assert [t["timerId"] for t in filtered["items"]] == [first["timerId"], cased["timerId"]]
+
+
+def test_get_and_delete_one_timer(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client = _client(config, settings, metadata_store)
+    kept = _create(client, title="kept")
+    gone = _create(client, title="gone")
+
+    assert client.get(f"/timers/{gone['timerId']}", headers=BOT).json() == gone
+    response = client.delete(f"/timers/{gone['timerId']}", headers=BOT)
+    assert (response.status_code, response.content) == (204, b"")
+
+    missing = client.get(f"/timers/{gone['timerId']}", headers=BOT)
+    assert (missing.status_code, missing.json()["type"]) == (404, "not-found")
+    again = client.delete(f"/timers/{gone['timerId']}", headers=BOT)
+    assert (again.status_code, again.json()["type"]) == (404, "not-found")
+    assert client.get("/timers", headers=BOT).json()["items"] == [kept]
+
+
+def test_timers_survive_a_controller_restart(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V19: a new controller process over the same share reads the same timers back.
+    created = _create(_client(config, settings, metadata_store))
+    restarted = _client(config, settings, metadata_store)
+    assert restarted.get("/timers", headers=BOT).json()["items"] == [created]
+
+
+def test_an_unreadable_store_refuses_writes_ahead_of_not_found(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(metadata_store, ENV_ID, ENV_REPO)
+    path = Path(metadata_store.root) / "system" / "timers.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json", encoding="utf-8")
+    client = _client(config, settings, metadata_store)
+
+    assert client.get("/timers", headers=BOT).json() == {"items": []}
+    for response in (
+        client.post("/timers", headers=BOT, json=CRON_BODY),
+        client.delete("/timers/0a1b2c3d", headers=BOT),
+        client.post(f"/environments/{ENV_ID}/timers", headers=BOT, json=_env_body()),
+        client.delete(f"/environments/{ENV_ID}/timers/0a1b2c3d", headers=BOT),
+    ):
+        assert response.status_code == 409, response.text
+        assert response.json()["type"] == "conflict"
+        assert response.json()["title"] == "the timer store is unreadable"
+    assert path.read_text(encoding="utf-8") == "{not json"
+
+
+# --- the env family --------------------------------------------------------------------
+
+
+def _env_body(**fields: Any) -> dict[str, Any]:
+    body = {k: v for k, v in CRON_BODY.items() if k != "repo"}
+    return {**body, **fields}
+
+
+def _two_projects(metadata_store: MetadataStore) -> None:
+    write_env(metadata_store, ENV_ID, ENV_REPO)
+    write_env(metadata_store, OTHER_ENV_ID, OTHER_REPO)
+
+
+def test_the_env_family_lists_only_the_envs_project(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01: the project comes from the env's record and matches by slug.
+    _two_projects(metadata_store)
+    client = _client(config, settings, metadata_store)
+    own = _create(client, title="own")
+    _create(client, repo=OTHER_REPO, title="other")
+    cased = _create(client, repo="PVGinkel/kubecoder", title="cased")
+
+    listed = client.get(f"/environments/{ENV_ID}/timers", headers=BOT).json()["items"]
+    assert [t["timerId"] for t in listed] == [own["timerId"], cased["timerId"]]
+
+
+def test_the_env_family_creates_for_the_envs_own_repo_and_names_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    _two_projects(metadata_store)
+    client = _client(config, settings, metadata_store)
+    response = client.post(f"/environments/{ENV_ID}/timers", headers=BOT, json=_env_body())
+    assert response.status_code == 200, response.text
+    assert response.json()["repo"] == ENV_REPO
+    assert response.json()["nextRunAt"] == "2026-09-19T01:00:00Z"
+
+    named = client.post(
+        f"/environments/{ENV_ID}/timers", headers=BOT, json=_env_body(repo=OTHER_REPO)
+    )
+    assert (named.status_code, named.json()["type"]) == (422, "validation-error")
+    blank = client.post(f"/environments/{ENV_ID}/timers", headers=BOT, json=_env_body(title=" "))
+    assert (blank.status_code, blank.json()["type"]) == (422, "validation-error")
+
+
+def test_the_env_family_cannot_see_or_delete_another_projects_timer(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01: a timer of another project is not found here — 404, never 403 — and survives the try.
+    _two_projects(metadata_store)
+    client = _client(config, settings, metadata_store)
+    own = _create(client)
+    other = _create(client, repo=OTHER_REPO)
+
+    refused = client.delete(f"/environments/{ENV_ID}/timers/{other['timerId']}", headers=BOT)
+    assert (refused.status_code, refused.json()["type"]) == (404, "not-found")
+    assert client.get(f"/timers/{other['timerId']}", headers=BOT).status_code == 200
+
+    deleted = client.delete(f"/environments/{ENV_ID}/timers/{own['timerId']}", headers=BOT)
+    assert deleted.status_code == 204
+    assert [t["timerId"] for t in client.get("/timers", headers=BOT).json()["items"]] == [
+        other["timerId"]
+    ]
+
+
+def test_the_env_family_answers_not_found_for_an_env_with_no_record(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client = _client(config, settings, metadata_store)
+    _create(client)
+    for response in (
+        client.get(f"/environments/{ENV_ID}/timers", headers=BOT),
+        client.post(f"/environments/{ENV_ID}/timers", headers=BOT, json=_env_body()),
+        client.delete(f"/environments/{ENV_ID}/timers/0a1b2c3d", headers=BOT),
+    ):
+        assert response.status_code == 404, response.text
+        assert response.json()["type"] == "not-found"

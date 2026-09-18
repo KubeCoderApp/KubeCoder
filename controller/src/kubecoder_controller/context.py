@@ -41,6 +41,8 @@ from .ssh_identity import SshHostIdentityLoop, SshHostIdentityService, build_ste
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .stuck_env import StuckEnvLoop, StuckEnvService
+from .timer_store import TimerStore
+from .timers import TimerService
 from .tunnel import TunnelService
 from .tunnel_reservations import (
     ReclaimSidecarClient,
@@ -106,6 +108,8 @@ class ControllerContext:
     tunnel_reservation_loop: TunnelReservationLoop
     ssh_identity: SshHostIdentityService
     ssh_identity_loop: SshHostIdentityLoop
+    # 227 — the per-project timers, on the share beside the minted client credentials.
+    timers: TimerService
     env_service: EnvironmentService | None = None
     # The sync httpx client behind the reclaim sidecar actuator — closed by the lifespan.
     # ``None`` in tests, whose fake reclaim client owns no connection pool.
@@ -153,6 +157,9 @@ def build_context(
     # the shadowed record here rather than leaving the resolver two matches to arbitrate.
     client_credentials = ClientCredentialStore(metadata_store.root, settings.clients.names)
     enrollments = PendingEnrollments()
+    # 227 — the per-project timers, read off the share once here; the timezone their cron is read
+    # in is the deployment's own.
+    timers = TimerService(TimerStore(metadata_store.root), metadata_store, timezone=config.timezone)
     storage = StorageManager(config)
     # 058 — the dead-weight detector (shared-repo model): injected into the store so every
     # projection derives its dead-weight warning and `cleanup_pending` from a fresh detection, and
@@ -387,6 +394,7 @@ def build_context(
         tunnel_reservation_loop=tunnel_reservation_loop,
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
+        timers=timers,
         env_service=env_service,
         tunnel_reclaim_client=tunnel_reclaim_client,
         tunnel_service=tunnel_service,

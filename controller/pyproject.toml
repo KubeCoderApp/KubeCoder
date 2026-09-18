@@ -14,6 +14,7 @@ dependencies = [
     "anyio>=4",
     # ed25519 host-key generation + SSH certificate parsing for the ssh transport (slice 170).
     "cryptography>=45",
+    "croniter>=6.2.4",
 ]
 
 [project.scripts]

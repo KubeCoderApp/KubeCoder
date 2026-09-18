@@ -3,10 +3,10 @@
 Drives the guard through the real FastAPI app (``TestClient`` + ``FakeCoreV1``) — no cluster, no
 network. Every **named client** is unrestricted and resolves to its own principal (CT-04); an
 env-scoped principal is authorized ONLY on its own env's whitelisted self-actions — ``restart``,
-``stop``, ``rename`` and ``read``, the in-pod verb set ruled once in slice 152 (CT-05). Every other
-outcome is a 403
-(recognized env principal, non-whitelisted/cross-env — CT-06/CT-07) or a 401 (absent / garbage /
-charset-invalid / unknown-env / wrong-body — CT-08).
+``stop``, ``rename`` and ``read``, the in-pod verb set ruled once in slice 152 (CT-05), and
+``timers`` (slice 227). Every other outcome is a 403 (recognized env principal,
+non-whitelisted/cross-env — CT-06/CT-07) or a 401 (absent / garbage / charset-invalid / unknown-env
+/ wrong-body — CT-08).
 """
 
 from __future__ import annotations
@@ -976,3 +976,77 @@ def test_the_guard_scans_both_halves_even_when_the_static_one_matched(
     client = TestClient(create_app(context))
     assert client.get("/environments", headers=BOT).status_code == 200
     assert scanned == ["test-token"]
+
+
+# --- slice 227: `timers` joins the whitelist (the env's own project's timers) ------------
+
+TIMER_BODY = {"title": "Nightly triage", "prompt": "Triage.", "cron": "0 3 * * *"}
+
+
+def _timers_setup(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    core: FakeCoreV1,
+) -> Any:
+    """ENV_ID and OTHER_ENV_ID recorded, each its own project, with ENV_ID's token seeded."""
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant")
+    write_env(metadata_store, OTHER_ENV_ID, "netide/Thing")
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    return make_context(config, settings, metadata_store, core_v1=core)
+
+
+def test_env_token_manages_its_own_projects_timers(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01: the env's own token creates, lists and deletes timers of its own project, which the
+    # route resolves from the env's record — the body names no repo.
+    from fastapi.testclient import TestClient
+
+    context = _timers_setup(config, settings, metadata_store, FakeCoreV1())
+    client = TestClient(create_app(context))
+    own = _bearer(_env_token(ENV_ID))
+
+    created = client.post(f"/environments/{ENV_ID}/timers", headers=own, json=TIMER_BODY)
+    assert created.status_code == 200, created.text
+    assert created.json()["repo"] == "pvginkel/DesignAssistant"
+    listed = client.get(f"/environments/{ENV_ID}/timers", headers=own)
+    assert listed.status_code == 200
+    assert listed.json()["items"] == [created.json()]
+    timer_id = created.json()["timerId"]
+    assert client.delete(f"/environments/{ENV_ID}/timers/{timer_id}", headers=own).status_code == (
+        204
+    )
+    assert context.timers.list() == []
+
+
+def test_env_token_is_refused_on_another_envs_timers_and_on_the_fleet_family(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01: `timers` is an own-env self-action like the rest — another env's timer routes are a 403
+    # before anything runs, and the fleet family, which names any project, is operator-only.
+    from fastapi.testclient import TestClient
+
+    context = _timers_setup(config, settings, metadata_store, FakeCoreV1())
+    client = TestClient(create_app(context))
+    theirs = context.timers.create("netide/Thing", _timer_request())
+    own = _bearer(_env_token(ENV_ID))
+
+    for response in (
+        client.get(f"/environments/{OTHER_ENV_ID}/timers", headers=own),
+        client.post(f"/environments/{OTHER_ENV_ID}/timers", headers=own, json=TIMER_BODY),
+        client.delete(f"/environments/{OTHER_ENV_ID}/timers/{theirs.timer_id}", headers=own),
+        client.get("/timers", headers=own),
+        client.post("/timers", headers=own, json={**TIMER_BODY, "repo": "netide/Thing"}),
+        client.get(f"/timers/{theirs.timer_id}", headers=own),
+        client.delete(f"/timers/{theirs.timer_id}", headers=own),
+    ):
+        assert response.status_code == 403, response.request.url
+        assert response.json()["type"] == "forbidden"
+    assert context.timers.list() == [theirs]
+
+
+def _timer_request() -> Any:
+    from kubecoder_contracts import CreateEnvironmentTimerRequest
+
+    return CreateEnvironmentTimerRequest.model_validate(TIMER_BODY)

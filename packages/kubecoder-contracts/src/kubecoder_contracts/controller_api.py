@@ -1,5 +1,5 @@
 """Surface ① request/response models that are not the `Environment` itself:
-create request, repo discovery, profiles, capacity, catalog, and the generic list envelope.
+create request, repo discovery, profiles, capacity, catalog, timers, and the generic list envelope.
 See docs/api/controller-api.md.
 """
 
@@ -7,8 +7,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import Field
+from pydantic import AwareDatetime, BeforeValidator, Field
 
 from ._base import CamelModel
 from .environment import DeadWeightCopy, Environment, EnvStatus, PortType
@@ -313,3 +314,134 @@ class CatalogView(CamelModel):
     toolchains: list[CatalogToolchainView] = Field(default_factory=list)
     secrets: list[str] = Field(default_factory=list)
     profiles: list[str] = Field(default_factory=list)
+
+
+def _iso_datetime(value: object) -> object:
+    """Parse an ISO 8601 string ahead of the aware-datetime check, so a unix timestamp — which
+    pydantic's own datetime parsing would take, number or numeric string — is refused rather than
+    read as seconds since the epoch."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            pass
+    raise ValueError("must be an RFC 3339 date-time with an offset")
+
+
+class CreateEnvironmentTimerRequest(CamelModel):
+    """`POST /environments/{envId}/timers` — a timer for the environment's own project, which the
+    route resolves from the environment's record: the body names no repo, and `extra="forbid"`
+    refuses one.
+
+    Exactly one of `at` (a one-off) or `cron` (a five-field expression read in the deployment's
+    timezone). An absent or empty `model` / `reasoningEffort` leaves the engine's own default.
+    The controller applies the content rules — see `docs/api/controller-api.md` § Timers.
+    """
+
+    title: str
+    prompt: str
+    at: Annotated[AwareDatetime, BeforeValidator(_iso_datetime)] | None = None
+    cron: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+
+
+class CreateTimerRequest(CreateEnvironmentTimerRequest):
+    """`POST /timers` — a timer for any project, named by `repo` in `owner/Name` form. No
+    environment of that project needs to exist."""
+
+    repo: str
+
+
+class TimerFailureOutcome(StrEnum):
+    """How a run that did not succeed ended."""
+
+    skipped = "skipped"
+    failed = "failed"
+
+
+class TimerFailureReason(StrEnum):
+    """Why a run ended in `lastFailure`. The first three are `skipped` reasons, the rest `failed`
+    ones."""
+
+    in_use = "in-use"
+    no_environment = "no-environment"
+    no_capacity = "no-capacity"
+    start = "start"
+    worker_unreachable = "worker-unreachable"
+    timeout = "timeout"
+    controller_restarted = "controller-restarted"
+    turn_error = "turn-error"
+
+
+class TimerJudgedEnvironment(CamelModel):
+    """One environment a run considered and could not use, and why — the evidence a skip carries."""
+
+    env_id: str
+    detail: str
+
+
+class TimerRunning(CamelModel):
+    """The run in flight."""
+
+    scheduled_for: datetime
+    started_at: datetime
+    env_id: str | None = None  # null until the run has picked an environment
+    session_name: str | None = None  # null until the run's session exists
+    # Whether this run started its environment, which is what makes it the run's to stop again.
+    started_environment: bool
+
+
+class TimerSuccess(CamelModel):
+    """The last run whose turn completed without error."""
+
+    scheduled_for: datetime
+    started_at: datetime
+    ended_at: datetime
+    env_id: str
+    session_name: str
+    result: str  # the turn's final text, clamped
+
+
+class TimerFailure(CamelModel):
+    """The last run that was skipped or failed."""
+
+    scheduled_for: datetime
+    started_at: datetime
+    ended_at: datetime
+    outcome: TimerFailureOutcome
+    reason: TimerFailureReason
+    env_id: str | None = None  # null when the run never reached an environment
+    session_name: str | None = None  # null when the run never created a session
+    result: str | None = None  # the turn's final text, clamped; null when there was none
+    judged: list[TimerJudgedEnvironment] = Field(default_factory=list)
+
+
+class Timer(CamelModel):
+    """A per-project scheduled prompt — the resource `/timers` and `/environments/{envId}/timers`
+    serve.
+
+    Exactly one of `at` / `cron` is set. `timezone` is the zone `cron` is read in, the
+    deployment's own; `nextRunAt` is computed on every read and never stored. `running`,
+    `lastSuccess` and `lastFailure` are null on a timer that has never run.
+    """
+
+    timer_id: str
+    repo: str  # owner/Name; environments match it by slug
+    title: str
+    prompt: str
+    at: datetime | None = None
+    cron: str | None = None
+    timezone: str
+    model: str | None = None  # null: the engine's default
+    reasoning_effort: str | None = None  # null: the engine's default
+    created_at: datetime
+    # The next occurrence after `lastScheduledFor`, else after `createdAt`; a one-off's is its `at`
+    # until that occurrence is consumed, then null.
+    next_run_at: datetime | None = None
+    last_scheduled_for: datetime | None = None  # the last occurrence consumed
+    running: TimerRunning | None = None
+    last_success: TimerSuccess | None = None
+    last_failure: TimerFailure | None = None

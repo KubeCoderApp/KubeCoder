@@ -23,11 +23,12 @@ bearer to a **principal**:
 - a **per-env self-action token** `"<env-id>.<secret>"` (delivered into the env pod, see
   [worker-api.md](worker-api.md)) → an **env-scoped** principal authorized **only** on a whitelisted
   self-action route **and only** when the route's `{envId}` is the token's own env. The whitelist is
-  **default-deny** and holds **`restart`**, **`stop`**, **`rename`** and **`read`** (the env's own
+  **default-deny** and holds **`restart`**, **`stop`**, **`rename`**, **`read`** (the env's own
   state, both ways it is served: `GET /environments/{envId}` and the pushed
-  `GET /environments/{envId}/state` stream) — each callable by an env principal only for its own
-  env. Everything else, `reset` included, is operator-only: callable by any named client, never by
-  an env principal.
+  `GET /environments/{envId}/state` stream) and **`timers`** (the timers of the env's own project,
+  through the env-scoped family of [Timers](#timers--per-project-scheduled-prompts)) — each
+  callable by an env principal only for its own env. Everything else, `reset` and the fleet-wide
+  `/timers` included, is operator-only: callable by any named client, never by an env principal.
 
 A client credential is **fully opaque** — it carries no structure, nothing parses one, and no client
 name is readable out of the string. The name lives in the controller's record of the client, not in
@@ -1167,6 +1168,107 @@ the allocatable and committed figures and `null` usage fields — "no reading", 
 
 ---
 
+## Timers — per-project scheduled prompts
+
+A **timer** is a prompt the controller runs on a schedule. It belongs to a **project**, not to an
+environment: `repo` (`owner/Name`) names it, and projects compare by slug — the lowercased
+`owner-name` an env-id is built from ([D027](../../../KubeCoderSpecs/decisions.md#d027)) — so a
+case-different reference to the same repository names the same project. No environment of the
+project needs to exist for a timer to be created.
+
+Two route families serve one set of timers. **`/timers`** is operator-only and names any project.
+**`/environments/{envId}/timers…`** also admits that environment's own self-action token (`timers`,
+Authentication above): it names no repo, resolves the project from the environment's own record,
+and serves that project's timers only — a timer of any other project answers `404` there, never
+`403`.
+
+Timers live in one deployment-wide file on the share, `system/timers.json`, which the controller
+reads **once, at startup**, so every timer survives a controller restart. An absent file is no
+timers. A file that is present and produced no timer list is logged as an error and never refuses
+startup: every list reads empty, and every create and delete answers `409 conflict` titled `the
+timer store is unreadable` rather than being written over the timers still on the share, until the
+file is readable **and** the controller has been restarted.
+
+### Resource: `Timer`
+
+```jsonc
+{
+  "timerId": "3f9a1c2e",                  // opaque, assigned on create
+  "repo": "pvginkel/KubeCoder",           // owner/Name — the project
+  "title": "Nightly triage",
+  "prompt": "…",
+  "at": null,                             // a one-off's instant, in UTC …
+  "cron": "0 3 * * *",                    // … or a five-field cron expression; exactly one of the two is set
+  "timezone": "Europe/Amsterdam",         // the zone `cron` is read in: the deployment's, never per timer
+  "model": null,                          // null: the engine's default
+  "reasoningEffort": null,                // null: the engine's default
+  "createdAt": "2026-09-18T08:00:00Z",
+  "nextRunAt": "2026-09-19T01:00:00Z",    // computed on every read, never stored
+  "lastScheduledFor": null,               // the last occurrence consumed
+  "running": null,                        // { scheduledFor, startedAt, envId, sessionName, startedEnvironment }
+  "lastSuccess": null,                    // { scheduledFor, startedAt, endedAt, envId, sessionName, result }
+  "lastFailure": null                     // { scheduledFor, startedAt, endedAt, outcome, reason, envId, sessionName, result, judged }
+}
+```
+
+`nextRunAt` is the next occurrence after `lastScheduledFor`, else after `createdAt`. A one-off has
+one occurrence, its `at`: `nextRunAt` is `at` until that occurrence is consumed, then `null`. `cron`
+is read in `controllerConfig.timezone`. A value the controller cannot resolve as a zone falls back to
+UTC with an error log and no startup refusal, and `timezone` then reads `UTC`: it is always the zone
+in effect.
+
+`running`, `lastSuccess` and `lastFailure` are `null` on a timer that has never run. In
+`lastFailure`, `outcome` ∈ `{ skipped, failed }`, `reason` ∈ `{ in-use, no-environment,
+no-capacity, start, worker-unreachable, timeout, controller-restarted, turn-error }`, and `judged`
+lists the environments a run considered and could not use, each `{ envId, detail }`.
+
+### `GET /timers` — list
+`200` → `{ "items": [ <Timer>, … ] }`: every timer of every project, in creation order. An optional
+`?repo=owner/Name` narrows the list to that repository's project, compared by slug.
+
+### `POST /timers` — create
+```jsonc
+{ "repo": "pvginkel/KubeCoder", "title": "Nightly triage", "prompt": "…",
+  "cron": "0 3 * * *",                          // or "at": "2026-09-20T09:00:00+02:00" — exactly one
+  "model": "opus", "reasoningEffort": "high" }  // optional; absent, null or empty → the engine's default
+```
+`200` → the `Timer`, with its `title` trimmed and its `cron` normalised to single spaces.
+
+- `422 validation-error` iff `repo` is not in `owner/Name` form; the body does not carry exactly one
+  of `at` and `cron`; `at` is not an RFC 3339 date-time with an offset (a unix timestamp is refused);
+  `cron` is not five fields — minute, hour, day of month, month, day of week, with no seconds field
+  and no `@` alias — or croniter refuses it, or it never fires; `title` is empty after trimming, over
+  64 characters or carries a control character (the display-name rule of `rename`, except that an
+  empty title is refused rather than a clear); `prompt` is empty or blank, or over 65,536
+  characters; or the body carries a field not shown here.
+- `409 conflict` iff the timer store is unreadable (above).
+
+### `GET /timers/{timerId}` — get one
+`200` → the `Timer`; `404 not-found` for an unknown id.
+
+### `DELETE /timers/{timerId}` — delete
+No body. `204`: the timer is gone, and none of its later occurrences runs.
+
+- `404 not-found` for an unknown id.
+- `409 conflict` iff the timer store is unreadable — ahead of the `404`, which would deny a timer out
+  of a set this process never read.
+
+### `GET /environments/{envId}/timers` — the environment's project's timers
+`200` → `{ "items": [ <Timer>, … ] }`: the timers of the project the environment's record names, in
+creation order. `404 not-found` when the share holds no record of the environment.
+
+### `POST /environments/{envId}/timers` — create one for the environment's project
+The `POST /timers` body without `repo`; a body naming one is a `422`. `200` → the `Timer`, whose
+`repo` is the environment's own. The rules, the `422`s and the `409` are `POST /timers`'s, and
+`404 not-found` answers an environment with no record.
+
+### `DELETE /environments/{envId}/timers/{timerId}` — delete one of the environment's project's timers
+No body. `204` as `DELETE /timers/{timerId}`. `404 not-found` alike for an environment with no
+record, an unknown timer id, and a timer of another project. `409 conflict` iff the timer store is
+unreadable, ahead of the timer's `404`.
+
+---
+
 ## Clients — the named-client credential lifecycle
 
 Surface ①'s named clients, both halves as Authentication above states them: the chart-provisioned
@@ -1407,14 +1509,14 @@ startup until the chart delivered the value.
 
 | Code | When |
 |---|---|
-| `200` | read; idempotent no-op; tunnel state; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
+| `200` | read; idempotent no-op; tunnel state; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
 | `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a headless turn send, passed through with no body. A `wait=ready\|settled` call answers under the same rule, over the snapshot the wait ended on — so a satisfied wait on `/start` is the `200`, and an **expired** one is still the route's own code carrying the current state, never a timeout status |
-| `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied |
+| `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied; a timer deleted |
 | `307` | the three open redirects: `tunnel/open` and `ssh/open` → the worker's raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |
-| `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, or a manifest on restart that is present-but-invalid **or absent from the checkout** (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value or catalog-declared service key the catalog does not hold, the `github` level's own catalog key when the manifest asks for that level, and a `capabilities` grant name the deployment's `kubeconfigs` do not declare). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |
+| `422` | `validation-error` — the only malformed-request code this surface uses (there is no `400`): a request model that fails validation (unknown field, wrong type, missing required, out-of-range query), `repo` not in `owner/Name` form, a rename over 64 chars or carrying a control character, a client name that is blank, over 40 chars or outside `[a-z0-9][a-z0-9._-]*` after normalisation, a timer create that breaks a rule of [`POST /timers`](#post-timers--create), or a manifest on restart that is present-but-invalid **or absent from the checkout** (present-but-invalid includes a `profile`, `services` entry, `tools[].use`, `secrets` value or catalog-declared service key the catalog does not hold, the `github` level's own catalog key when the manifest asks for that level, and a `capabilities` grant name the deployment's `kubeconfigs` do not declare). A bad/missing *manifest* on create is not one (default dropped in, or the env brought up in `recovery` mode with an `error` entry on `issues`) |
 | `401`/`403` | bad/wrong-surface token; a self-action token for another env; `namespace-not-whitelisted` |
-| `404` | unknown env (`not-found`) — the worker-proxied gate's first term, and restart's. On the env resource's two `read` routes — `GET /environments/{envId}` and its `/state` stream — that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. Also: a revoke naming no store record, and an approve/deny of an enrollment request that is no longer pending |
-| `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename to a name already in use is the distinct `name-conflict` slug; a headless turn sent while one is in flight is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full |
+| `404` | unknown env (`not-found`) — the worker-proxied gate's first term, and restart's. On the env resource's two `read` routes — `GET /environments/{envId}` and its `/state` stream — that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. Also: a revoke naming no store record, an approve/deny of an enrollment request that is no longer pending, an unknown timer, and on the env-scoped timer routes an environment with no record or a timer of another project |
+| `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename to a name already in use is the distinct `name-conflict` slug; a headless turn sent while one is in flight is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full; a timer create or delete while the timer store's file is present and this process read no timer list from it |
 | `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, sessions incl. headless, projects): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
 | `503` | an upstream dependency the controller needs is not usable: on `restart`, the ESO-materialised secret catalog cannot be read (or omits a catalog key the deployment's own `controllerConfig.kubeconfigs` declare) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}` and its `/state` stream answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
 | `500` | `internal` — including any worker-origin failure the session, project and code-tunnel families do not map to a code above |
