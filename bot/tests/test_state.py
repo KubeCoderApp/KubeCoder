@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kubecoder_bot.state import BotState, SessionScreen
+from kubecoder_bot.state import BotState, SessionScreen, TimerClaim, TimerScreen
 
 
 def test_env_message_tracking_latest_wins_per_chat() -> None:
@@ -84,3 +84,49 @@ def test_untracking_a_departed_env_drops_its_session_screens() -> None:
     state.untrack_env("env-1")
     assert state.session_screens("env-1") == []
     assert state.session_screens("env-2") == [(10, 101, SessionScreen.listing)]
+
+
+# --- 228: the Timers screens --------------------------------------------------------------------
+
+_LISTING = TimerClaim(TimerScreen.listing)
+_DETAIL = TimerClaim(TimerScreen.detail, "3f9a1c2e", "ab12cd34", "0")
+
+
+def test_a_timer_screen_claim_is_keyed_on_the_message() -> None:
+    state = BotState()
+    state.track_timer_screen(chat_id=10, message_id=100, claim=_LISTING)
+    state.track_timer_screen(chat_id=10, message_id=101, claim=_DETAIL)
+    assert state.timer_screens() == [(10, 100, _LISTING), (10, 101, _DETAIL)]
+    state.track_timer_screen(chat_id=10, message_id=101, claim=_LISTING)  # latest wins
+    assert state.timer_screens() == [(10, 100, _LISTING), (10, 101, _LISTING)]
+
+
+def test_a_timer_screen_is_one_view_among_the_others() -> None:
+    # Claiming a message for a Timers screen releases the env list, env card and session screen
+    # claims on it — else the next state frame rewrites the Timers screen into its old view — and
+    # claiming it for any of those releases the Timers screen.
+    state = BotState()
+    state.track_list_message(chat_id=10, message_id=100)
+    state.track_message("env-1", chat_id=10, message_id=101)
+    state.track_session_screen("env-1", chat_id=10, message_id=101, screen=SessionScreen.listing)
+    state.track_timer_screen(chat_id=10, message_id=100, claim=_LISTING)
+    state.track_timer_screen(chat_id=10, message_id=101, claim=_LISTING)
+    assert state.list_messages() == []
+    assert state.messages_for("env-1") == []
+    assert not state.holds_session_screen(10, 101)
+
+    state.track_list_message(chat_id=10, message_id=100)
+    state.track_message("env-1", chat_id=10, message_id=101)
+    assert state.timer_screens() == []
+
+
+def test_releasing_a_message_drops_every_claim_on_it() -> None:
+    # The Home hub is a view no frame re-renders: the message it lands on holds nothing.
+    state = BotState()
+    state.track_list_message(chat_id=10, message_id=100)
+    state.release_message(10, 100)
+    assert state.list_messages() == []
+    state.track_timer_screen(chat_id=10, message_id=100, claim=_DETAIL)
+    state.track_timer_screen(chat_id=10, message_id=101, claim=_LISTING)
+    state.release_message(10, 100)
+    assert state.timer_screens() == [(10, 101, _LISTING)]

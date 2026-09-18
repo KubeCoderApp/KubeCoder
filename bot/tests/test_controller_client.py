@@ -624,6 +624,72 @@ def test_revoke_client_404_and_409_raise_not_swallowed() -> None:  # 187 V26
         assert exc.problem.type == "conflict"
 
 
+# --- timers (228) -------------------------------------------------------------------------
+
+_TIMER_JSON = {
+    "timerId": "3f9a1c2e",
+    "repo": "pvginkel/KubeCoder",
+    "title": "Nightly triage",
+    "prompt": "Triage the open issues.",
+    "cron": "0 3 * * *",
+    "timezone": "Europe/Amsterdam",
+    "createdAt": "2026-09-18T08:00:00Z",
+    "nextRunAt": "2026-09-19T01:00:00Z",
+    "running": {
+        "scheduledFor": "2026-09-18T09:00:00Z",
+        "startedAt": "2026-09-18T09:00:00Z",
+        "startedEnvironment": False,
+    },
+}
+
+
+def test_delete_timer_deletes_the_timer_path_returns_none() -> None:  # 228 V06
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(204)
+
+    assert asyncio.run(_client(handler).delete_timer("3f9a1c2e")) is None
+    assert (seen["method"], seen["url"]) == ("DELETE", "http://controller:8080/timers/3f9a1c2e")
+    assert seen["auth"] == "Bearer api-token"
+
+
+def test_run_timer_posts_the_bodyless_run_route_and_parses_the_timer() -> None:  # 228 V06
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["body"] = request.content
+        return httpx.Response(202, json=_TIMER_JSON)
+
+    timer = asyncio.run(_client(handler).run_timer("3f9a1c2e"))
+    assert (seen["method"], seen["url"]) == ("POST", "http://controller:8080/timers/3f9a1c2e/run")
+    assert seen["body"] == b""
+    assert timer.timer_id == "3f9a1c2e" and timer.running is not None
+
+
+@pytest.mark.parametrize(
+    ("status", "slug"), [(404, "not-found"), (409, "conflict")], ids=["unknown", "in-flight"]
+)
+def test_a_refused_timer_call_raises_never_swallowed(status: int, slug: str) -> None:  # 228 V06
+    # Unlike delete_environment, a 404 is a refusal here too: the screen the operator tapped no
+    # longer describes the timers. Run now's 409 while a run is in flight raises the same way.
+    def refused(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"type": slug, "title": "refused", "status": status})
+
+    for call in (
+        lambda c: c.delete_timer("3f9a1c2e"),
+        lambda c: c.run_timer("3f9a1c2e"),
+    ):
+        with pytest.raises(ControllerError) as caught:
+            asyncio.run(call(_client(refused)))
+        assert (caught.value.status, caught.value.problem.type) == (status, slug)
+
+
 # --- client enrollment (187) --------------------------------------------------------------
 
 # A 22-character request id — what ``secrets.token_urlsafe(16)`` produces, the width the controller

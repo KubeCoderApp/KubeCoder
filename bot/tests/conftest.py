@@ -89,6 +89,7 @@ from kubecoder_contracts import (
     TimerFailureReason,
     TimerGone,
     TimerJudgedEnvironment,
+    TimerRunning,
     TimerSuccess,
     TunnelStatus,
 )
@@ -388,7 +389,7 @@ async def bot_app(
     session_sets = SessionSets()
     timers = TimerSet()
     app = build_application(  # type: ignore[arg-type]
-        settings, controller, state, session_sets, request=rec
+        settings, controller, state, session_sets, timers, request=rec
     )
     events = EventRenderer(  # type: ignore[arg-type]
         app, state, settings, controller, session_sets, timers
@@ -682,10 +683,13 @@ def make_timer(
     *,
     title: str = "Nightly triage",
     repo: str = "pvginkel/KubeCoder",
+    next_run_at: datetime | None = _TIMER_AT,
+    running: TimerRunning | None = None,
     last_success: TimerSuccess | None = None,
     last_failure: TimerFailure | None = None,
 ) -> Timer:
-    """A cron timer as the controller pushes it — never run unless a record is passed."""
+    """A cron timer as the controller pushes it — ``0 3 * * *`` read in Amsterdam, next due at
+    03:00 there — never run unless a record is passed."""
     return Timer(
         timer_id=timer_id,
         repo=repo,
@@ -694,9 +698,17 @@ def make_timer(
         cron="0 3 * * *",
         timezone="Europe/Amsterdam",
         created_at=_TIMER_AT,
-        next_run_at=_TIMER_AT,
+        next_run_at=next_run_at,
+        running=running,
         last_success=last_success,
         last_failure=last_failure,
+    )
+
+
+def timer_running(env_id: str | None = None) -> TimerRunning:
+    """A run in flight, begun at the fixture's instant; ``env_id`` once the run has picked one."""
+    return TimerRunning(
+        scheduled_for=_TIMER_AT, started_at=_TIMER_AT, env_id=env_id, started_environment=False
     )
 
 
@@ -783,6 +795,17 @@ def repo_cleanup_conflict_error() -> ControllerError:
         title="Some copies were left in place",
         status=409,
         detail="removed 1 of 2 copies; 1 was left in place",
+    )
+    return ControllerError(409, problem)
+
+
+def timer_in_flight_error(timer_id: str = "3f9a1c2e") -> ControllerError:
+    """The ``409`` run now answers while the timer's run is in flight."""
+    problem = Problem(
+        type="conflict",
+        title=f"timer {timer_id!r} has a run in flight",
+        status=409,
+        detail="the run scheduled for 2026-09-19T01:00:00+00:00",
     )
     return ControllerError(409, problem)
 
@@ -1020,6 +1043,19 @@ class FakeController:
         self.resolved_enrollments.add(request_id)
         return True
 
+    async def delete_timer(self, timer_id: str) -> None:
+        # The real route answers 204 and pushes the departure on the stream; neither is modelled
+        # here, so what a screen shows next comes from the frame a test delivers.
+        self._record(("delete_timer", timer_id))
+        if "delete_timer" in self.raise_on:
+            raise self.raise_on["delete_timer"]
+
+    async def run_timer(self, timer_id: str) -> Timer:
+        self._record(("run_timer", timer_id))
+        if "run_timer" in self.raise_on:
+            raise self.raise_on["run_timer"]
+        return make_timer(timer_id, running=timer_running())
+
     async def capacity(self) -> Any:
         self._guard("capacity")
         return self.capacity_view
@@ -1121,11 +1157,12 @@ def make_app_context(
     rec = rec or RecordingRequest()
     state = BotState()
     session_sets = SessionSets()
+    timers = TimerSet()
     app = build_application(  # type: ignore[arg-type]
-        settings, controller, state, session_sets, request=rec
+        settings, controller, state, session_sets, timers, request=rec
     )
     events = EventRenderer(  # type: ignore[arg-type]
-        app, state, settings, controller, session_sets, TimerSet()
+        app, state, settings, controller, session_sets, timers
     )
     stream = stream or FakeStream(park=True)
     context = BotContext(

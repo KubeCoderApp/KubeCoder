@@ -46,6 +46,8 @@ from .conftest import (
     restarted_env,
     scored,
     timer_failure,
+    timer_running,
+    timer_success,
 )
 
 
@@ -227,17 +229,23 @@ def test_intro_reads_as_an_introduction_not_a_command_reference() -> None:  # sl
     assert "/create" not in text and "/ls" not in text and "/capacity" not in text
 
 
-def test_home_hub_carries_the_four_routes_and_no_reply_keyboard() -> None:  # 211 V02/V03
+def test_home_hub_carries_the_five_routes_and_no_reply_keyboard() -> None:  # 211 V02/V03, 228 V06
     # The hub is a screen of its own precisely because Telegram permits one reply_markup per
-    # message: it carries the four inline routes the action bar has no room for, and NO reply
-    # keyboard — one set here would win over the buttons in send_or_edit and drop them.
+    # message: it carries the five inline routes the action bar has no room for, and NO reply
+    # keyboard — one set here would win over the buttons in send_or_edit and drop them. Timers
+    # sits between Environments and Capacity, as the desktop's views do.
     msg = render.home()
     assert "Home" in msg.text
     assert msg.reply_keyboard is None
-    assert _flat_text(msg) == ["Create", "Environments", "Capacity", "Clients"]
+    assert [[b.text for b in row] for row in msg.buttons] == [
+        ["Create", "Environments"],
+        ["Timers", "Capacity"],
+        ["Clients"],
+    ]
     assert _flat_data(msg) == [
         cb(render.CB_MENU, "create"),
         cb(render.CB_MENU, "ls"),
+        cb(render.CB_MENU, "tmr"),
         cb(render.CB_MENU, "cap"),
         cb(render.CB_CLIENTS),
     ]
@@ -259,6 +267,8 @@ def test_home_spells_out_what_the_action_bar_shortens() -> None:  # 211 V03
         render.env_list([]),
         render.clients_view([make_client("vscode-laptop")], token="ab12cd34"),
         render.clients_view([], token="ab12cd34"),
+        render.timers_view([make_timer()], token="ab12cd34", now=_NOW),
+        render.timers_view([], token="ab12cd34", now=_NOW),
     ],
 )
 def test_top_level_screens_back_out_to_home(msg: render.RenderedMessage) -> None:  # 211 V01/V04
@@ -3850,3 +3860,216 @@ def test_the_worst_case_timer_notification_fits_telegram() -> None:  # 228 V03
     failure = timer_failure(TimerFailureReason.in_use, env_id="e-0", judged=judged)
     timer = make_timer(title=wide, repo=f"{'o' * 39}/{'n' * 100}")
     assert len(render.timer_failure_notification(timer, failure, labels).text) < 4096
+
+
+# --- 228: the Timers screens --------------------------------------------------------------------
+
+# The fixture timer runs at 01:00 UTC on 19 Sep — 03:00 in Amsterdam, the zone its cron is read in.
+# This "now" is 02:30 there on the same day.
+_TIMER_NOW = datetime(2026, 9, 19, 0, 30, tzinfo=UTC)
+_TIMER_LABELS = {"e-1": "KubeCoder-1", "e-2": "KubeCoder-2"}
+
+
+def _row(timer, now: datetime = _TIMER_NOW) -> str:
+    return _flat_text(render.timers_view([timer], token="ab12cd34", now=now))[0]
+
+
+@pytest.mark.parametrize(
+    ("now", "shown"),
+    [
+        (_TIMER_NOW, "03:00"),
+        # 22:30 UTC on the 18th is already the 19th in Amsterdam: "today" is the timer's zone's
+        (datetime(2026, 9, 18, 22, 30, tzinfo=UTC), "03:00"),
+        (datetime(2026, 9, 18, 12, 0, tzinfo=UTC), "19 Sep 03:00"),
+        (datetime(2025, 12, 31, 12, 0, tzinfo=UTC), "19 Sep 2026 03:00"),
+    ],
+)
+def test_a_timer_time_reads_in_its_own_zone_unlabelled(now, shown) -> None:  # 228 V14
+    # A `0 3 * * *` timer reads 03:00 — no zone named — with its date when it is not today there.
+    assert _row(make_timer(), now) == f"🕒 Nightly triage · pvginkel/KubeCoder · {shown}"
+
+
+def test_a_timer_with_no_next_run_says_so() -> None:  # 228 V08
+    assert _row(make_timer(next_run_at=None)).endswith(" · no next run")
+
+
+_EARLIER = datetime(2026, 9, 18, 1, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("timer", "icon"),
+    [
+        (make_timer(), "🕒"),
+        (make_timer(last_success=timer_success()), "🕒"),
+        (make_timer(last_failure=timer_failure()), "⏭"),
+        (make_timer(last_failure=timer_failure(TimerFailureReason.timeout, env_id="e-1")), "❌"),
+        # the more recent record decides, by when each run started
+        (
+            make_timer(
+                last_success=timer_success(),
+                last_failure=timer_failure().model_copy(update={"started_at": _EARLIER}),
+            ),
+            "🕒",
+        ),
+        (
+            make_timer(
+                last_success=timer_success().model_copy(update={"started_at": _EARLIER}),
+                last_failure=timer_failure(TimerFailureReason.turn_error),
+            ),
+            "❌",
+        ),
+        (make_timer(running=timer_running(), last_failure=timer_failure()), "⏳"),
+    ],
+)
+def test_a_timer_row_icon_follows_its_latest_run(timer, icon) -> None:  # 228 V06 / V08
+    assert _row(timer).startswith(f"{icon} Nightly triage · ")
+
+
+def test_the_timers_list_addresses_each_row_by_index_under_its_generation() -> None:  # 228 V06
+    # D146 form 3, the clients screen's shape: the row carries the render's generation token and its
+    # index, never the timer id; the list backs out to Home and carries no Refresh — the stream
+    # re-renders it.
+    timers = [make_timer("a1"), make_timer("b2", title="Weekly", repo="pvginkel/Other")]
+    msg = render.timers_view(timers, token="ab12cd34", now=_TIMER_NOW)
+    assert msg.text == "<b>Timers</b> (2)"
+    assert _flat_data(msg) == [
+        cb2(render.CB_TIMER, "ab12cd34", "0"),
+        cb2(render.CB_TIMER, "ab12cd34", "1"),
+        cb(render.CB_MENU, "home"),
+    ]
+    assert _flat_text(msg)[1] == "🕒 Weekly · pvginkel/Other · 03:00"
+    assert "Refresh" not in _flat_text(msg)
+
+
+def test_an_empty_timers_list_says_so_and_backs_out() -> None:  # 228 V06
+    msg = render.timers_view([], token="ab12cd34", now=_TIMER_NOW)
+    assert msg.text == "<b>No timers</b>\nNo project has a timer."
+    assert _flat_data(msg) == [cb(render.CB_MENU, "home")]
+
+
+def _detail(timer, labels=_TIMER_LABELS) -> render.RenderedMessage:
+    return render.timer_detail(timer, token="ab12cd34", index="1", labels=labels, now=_TIMER_NOW)
+
+
+def test_the_timer_detail_splits_the_last_success_from_the_last_failure() -> None:  # 228 V06/V08
+    # "The last-run record is split over successful and failed/skipped, like Jenkins does": each
+    # record says when it started, where, and what the turn answered; the failure also says how it
+    # ended and why, in the broadcast's words, judged environments and all.
+    success = timer_success("e-1").model_copy(update={"started_at": _EARLIER})
+    failure = timer_failure(
+        judged=[("e-1", "session claude-2 is working"), ("e-2", "its setup is still running")]
+    )
+    msg = _detail(make_timer(last_success=success, last_failure=failure))
+    assert msg.text == (
+        "<b>Nightly triage</b> · pvginkel/KubeCoder\n"
+        "Schedule: cron <code>0 3 * * *</code>\n"
+        "Next run: 03:00\n"
+        "Last success: 18 Sep 03:00 in KubeCoder-1\n"
+        "Result: Triaged four issues.\n"
+        "Last failure: 03:00 — skipped: every environment was in use:\n"
+        "• KubeCoder-1: session claude-2 is working\n"
+        "• KubeCoder-2: its setup is still running\n"
+        "Prompt:\n"
+        "<blockquote>Triage the open issues.</blockquote>"
+    )
+    assert [[b.text for b in row] for row in msg.buttons] == [["Run now", "Delete"], ["« Back"]]
+    assert _flat_data(msg) == [
+        cb2(render.CB_TIMER_RUN, "ab12cd34", "1"),
+        cb2(render.CB_TIMER_DELETE, "ab12cd34", "1"),
+        cb(render.CB_MENU, "tmr"),
+    ]
+
+
+def test_a_timer_never_run_and_one_running_read_as_such() -> None:  # 228 V08
+    msg = _detail(make_timer(running=timer_running("e-2")))
+    lines = msg.text.splitlines()
+    assert lines[3:6] == [
+        "⏳ Running since 03:00 in KubeCoder-2",
+        "Last success: never",
+        "Last failure: never",
+    ]
+    # a run that has not picked its environment yet names none
+    assert "⏳ Running since 03:00\n" in _detail(make_timer(running=timer_running())).text
+
+
+def test_a_failed_run_names_where_it_failed_and_what_it_answered() -> None:  # 228 V12
+    failure = timer_failure(TimerFailureReason.turn_error, env_id="e-1").model_copy(
+        update={"result": "Tool\n  call   failed."}
+    )
+    lines = _detail(make_timer(last_failure=failure)).text.splitlines()
+    assert lines[4:6] == [
+        "Last failure: 03:00 — failed: the turn ended in an error in KubeCoder-1",
+        "Result: Tool call failed.",
+    ]
+
+
+@pytest.mark.parametrize("reason", list(TimerFailureReason))
+def test_the_detail_words_every_reason_as_the_broadcast_does(reason) -> None:  # 228 V12
+    failure = timer_failure(reason, env_id="e-1")
+    words = render.timer_reason(failure, _TIMER_LABELS)
+    head = f"Last failure: 03:00 — {failure.outcome.value}: {words}"
+    assert head in _detail(make_timer(last_failure=failure)).text.splitlines()
+
+
+def test_a_one_off_reads_its_instant() -> None:  # 228 V02
+    at = datetime(2026, 9, 20, 7, 0, tzinfo=UTC)
+    timer = make_timer(next_run_at=at).model_copy(update={"cron": None, "at": at})
+    lines = _detail(timer).text.splitlines()
+    assert lines[1:3] == ["Schedule: at 20 Sep 09:00", "Next run: 20 Sep 09:00"]
+
+
+def test_the_timer_detail_escapes_and_clamps_what_rides_the_wire() -> None:  # 228 V06
+    timer = make_timer(title="<b>&", repo="a/<i>").model_copy(update={"prompt": "<" * 5000})
+    msg = _detail(timer, labels={})
+    assert msg.text.startswith("<b>&lt;b&gt;&amp;</b> · a/&lt;i&gt;\n")
+    prompt = msg.text.split("<blockquote>", 1)[1].removesuffix("</blockquote>")
+    assert prompt.endswith("…")
+    assert len(prompt) <= render._TIMER_PROMPT_BUDGET
+
+
+def test_an_environment_name_is_fitted_in_the_detail() -> None:  # 228 V06
+    name = "&" * 64
+    msg = _detail(make_timer(last_success=timer_success("e-1")), labels={"e-1": name})
+    line = msg.text.splitlines()[3]
+    shown = line.removeprefix("Last success: 03:00 in ")
+    assert shown.endswith("…")
+    assert len(shown) <= render._TIMER_LABEL_BUDGET
+
+
+def test_the_worst_case_timer_detail_fits_telegram() -> None:  # 228 V06
+    # Every free string at its bound at once, escaping at the widest substitution: a 64-char title
+    # and display names (the rename rule), a GitHub-maximal repo, a run in flight, both records
+    # with overlong results, a failure that names its environment AND carries a full judged list,
+    # an overlong cron and the controller's maximal prompt.
+    wide = "'" * 64
+    labels = {f"e-{i}": wide for i in range(10)}
+    judged = [(f"e-{i}", "'" * 1000) for i in range(10)]
+    long = "'" * 5000
+    failure = timer_failure(
+        TimerFailureReason.controller_error, env_id="e-0", judged=judged
+    ).model_copy(update={"started_at": datetime(2025, 9, 18, 1, 0, tzinfo=UTC), "result": long})
+    success = timer_success("e-1").model_copy(
+        update={"started_at": datetime(2025, 9, 17, 1, 0, tzinfo=UTC), "result": long}
+    )
+    timer = make_timer(
+        title=wide,
+        repo=f"{'o' * 39}/{'n' * 100}",
+        next_run_at=datetime(2027, 9, 19, 1, 0, tzinfo=UTC),
+        running=timer_running("e-2"),
+        last_success=success,
+        last_failure=failure,
+    ).model_copy(update={"cron": "'" * 400, "prompt": "'" * 65_536})
+    assert len(_detail(timer, labels=labels).text) < 4096
+
+
+def test_the_timer_delete_confirm_names_the_timer_and_returns_to_its_detail() -> None:  # V06
+    msg = render.timer_delete_confirm(make_timer(), token="ab12cd34", index="1")
+    assert msg.text == (
+        "Delete timer <b>Nightly triage</b> · pvginkel/KubeCoder?\n"
+        "It runs no more, and it can't be restored."
+    )
+    assert [b.text for b in msg.buttons[0]] == ["Yes, delete", "« Back"]
+    assert _flat_data(msg) == [
+        cb2(render.CB_TIMER_DELETE_OK, "ab12cd34", "1"),
+        cb2(render.CB_TIMER, "ab12cd34", "1"),
+    ]

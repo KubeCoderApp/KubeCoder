@@ -34,6 +34,7 @@ from kubecoder_contracts import (
     SessionCwdsResponse,
     SessionOpResult,
     SessionStartRequest,
+    Timer,
     TunnelStatus,
 )
 
@@ -303,6 +304,25 @@ class ControllerClient:
         """Deny a parked enrollment request. Nothing is minted, and the client learns ``denied``
         rather than ``gone`` on its next poll."""
         return await self._answer_enrollment(request_id, "deny")
+
+    # --- timers (per-project scheduled prompts, 228) ------------------------------------
+    #
+    # Two calls: delete and run now. There is no list or get — the bot holds every timer from the
+    # fleet stream's timer channel — and no create: a prompt is not authored on a phone.
+
+    async def delete_timer(self, timer_id: str) -> None:
+        """Delete a timer — a ``204`` with no body. Deliberately **not** the 404-is-success case
+        :meth:`delete_environment` carries: an unknown id (404) raises ``ControllerError`` and
+        renders as a refusal, because the screen the operator tapped no longer describes the
+        timers."""
+        await self._request("DELETE", f"/timers/{timer_id}")
+
+    async def run_timer(self, timer_id: str) -> Timer:
+        """Start an extra run of the timer now — a ``202`` answering the timer with ``running``
+        set. A run already in flight is a ``409`` and raises ``ControllerError``, which the
+        dispatcher renders as the refusal."""
+        resp = await self._request("POST", f"/timers/{timer_id}/run")
+        return Timer.model_validate(resp.json())
 
     # --- capacity ----------------------------------------------------------------------
 

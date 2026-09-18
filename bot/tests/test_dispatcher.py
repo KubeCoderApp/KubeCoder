@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import inspect
 import itertools
+from datetime import UTC, datetime
 
 import pytest
 
@@ -61,6 +62,8 @@ from .conftest import (
     restarted_env,
     scored,
     timer_failure,
+    timer_in_flight_error,
+    timer_running,
     timer_success,
 )
 
@@ -527,10 +530,11 @@ def test_action_bar_home_when_idle_shows_the_hub(controller) -> None:  # TS-02-0
     async def body(d) -> None:
         await d.message("Home")
         assert "Home" in d.rec.last_text()
-        # the hub's four routes, in order — Capacity and Clients live here now, not on the bar
+        # the hub's five routes, in order — Timers, Capacity and Clients live here, not on the bar
         assert d.rec.last_callback_data() == [
             cb(render.CB_MENU, "create"),
             cb(render.CB_MENU, "ls"),
+            cb(render.CB_MENU, "tmr"),
             cb(render.CB_MENU, "cap"),
             cb(render.CB_CLIENTS),
         ]
@@ -626,10 +630,11 @@ def test_top_level_screens_back_out_to_the_hub(controller) -> None:  # 211 V01/V
             await d.tap(cb(render.CB_MENU, "home"), message_id=SENT_MESSAGE_ID)
             landed = _edits_on(d, SENT_MESSAGE_ID)[-1]
             # the hub itself, not the intro `m:` falls through to: the intro's text names Home
-            # too, so only the four inline routes tell the two screens apart.
+            # too, so only the five inline routes tell the two screens apart.
             assert _callback_data(landed) == [
                 cb(render.CB_MENU, "create"),
                 cb(render.CB_MENU, "ls"),
+                cb(render.CB_MENU, "tmr"),
                 cb(render.CB_MENU, "cap"),
                 cb(render.CB_CLIENTS),
             ], opener
@@ -5418,5 +5423,268 @@ def test_a_timer_gone_for_a_timer_not_held_renders_nothing(controller) -> None: 
         await d.timer_gone_frame("never-held")
         assert d.rec.of("sendMessage") == []
         assert d.rec.of("editMessageText") == []
+
+    drive(controller, body)
+
+
+# --- 228: the Timers screens — list, detail, Delete and Run now --------------------------------
+
+_TIMERS_MSG = 50
+_A = "a1a1a1a1"
+_B = "b2b2b2b2"
+_SOONER = datetime(2026, 9, 18, 23, 0, tzinfo=UTC)
+
+
+def _timers_token(payload: dict) -> str:
+    """The generation token a Timers-list render addressed its rows with (D146 form 3) — read off
+    the first row, since it is minted per render."""
+    for data in _callback_data(payload):
+        verb, _, rest = data.partition(":")
+        if verb == render.CB_TIMER:
+            return rest.partition(":")[0]
+    raise AssertionError(f"no Timers row in {_callback_data(payload)}")
+
+
+def _screen(d, message_id: int = _TIMERS_MSG) -> dict:
+    """What ``message_id`` shows now: its last edit."""
+    return _edits_on(d, message_id)[-1]
+
+
+def _rows(payload: dict) -> list[str]:
+    """A Timers list's row labels, without the « Back."""
+    return [b["text"] for b in RecordingRequest.buttons_of(payload) if b["text"] != "« Back"]
+
+
+async def _open_timers(d, *timers, message_id: int = _TIMERS_MSG) -> str:
+    """Seed the named fleet, push ``timers`` as the stream would, and open the Timers list from
+    Home's button on ``message_id``; answers the list's generation token."""
+    await d.seed(*_named_fleet())
+    for timer in timers:
+        await d.timer_frame(timer)
+    await d.tap(cb(render.CB_MENU, "tmr"), message_id=message_id)
+    return _timers_token(_screen(d, message_id))
+
+
+def test_home_timers_opens_every_projects_timers_by_next_run(controller) -> None:  # V06 / V15
+    # A global surface: every project's timers, soonest first, each row its title, repo and next
+    # run — and nothing listed from the controller: the rows are what the stream pushed.
+    async def body(d) -> None:
+        await d.message("Home")
+        await d.seed(*_named_fleet())
+        await d.timer_frame(make_timer(_A))
+        await d.timer_frame(
+            make_timer(_B, title="Weekly", repo="pvginkel/Other", next_run_at=_SOONER)
+        )
+        calls = list(controller.calls)
+        await d.tap(cb(render.CB_MENU, "tmr"), message_id=SENT_MESSAGE_ID)
+        assert controller.calls == calls
+        listing = _screen(d, SENT_MESSAGE_ID)
+        assert listing["text"] == "<b>Timers</b> (2)"
+        rows = _rows(listing)
+        assert rows[0].startswith("🕒 Weekly · pvginkel/Other · ")
+        assert rows[1].startswith("🕒 Nightly triage · pvginkel/KubeCoder · ")
+        assert _callback_data(listing)[-1] == cb(render.CB_MENU, "home")
+        assert d.rec.of("sendMessage")[1:] == []  # edited in place
+
+    drive(controller, body)
+
+
+def test_a_timer_row_opens_its_detail_naming_its_environments(controller) -> None:  # V06 / V08
+    failure = timer_failure(judged=[("e-1", "session claude-2 is working")])
+
+    async def body(d) -> None:
+        token = await _open_timers(d, make_timer(_A, last_failure=failure))
+        await d.tap(cb2(render.CB_TIMER, token, "0"), message_id=_TIMERS_MSG)
+        detail = _screen(d)
+        assert detail["text"].startswith("<b>Nightly triage</b> · pvginkel/KubeCoder\n")
+        assert "• KubeCoder-1: session claude-2 is working" in detail["text"]
+        assert "<blockquote>Triage the open issues.</blockquote>" in detail["text"]
+        assert _callback_data(detail) == [
+            cb2(render.CB_TIMER_RUN, token, "0"),
+            cb2(render.CB_TIMER_DELETE, token, "0"),
+            cb(render.CB_MENU, "tmr"),
+        ]
+        # the detail's « Back is the list again
+        await d.tap(cb(render.CB_MENU, "tmr"), message_id=_TIMERS_MSG)
+        assert _screen(d)["text"] == "<b>Timers</b> (1)"
+
+    drive(controller, body)
+
+
+def test_delete_confirms_first_then_deletes_the_timer_the_operator_saw(controller) -> None:  # V06
+    # The session-stop shape: the trigger renders the confirm and calls nothing; the affirmative
+    # deletes the exact timer and lands on the list, which the timer leaves with its timer-gone.
+    async def body(d) -> None:
+        token = await _open_timers(d, make_timer(_A), make_timer(_B, next_run_at=_SOONER))
+        await d.tap(cb2(render.CB_TIMER, token, "1"), message_id=_TIMERS_MSG)
+        await d.tap(cb2(render.CB_TIMER_DELETE, token, "1"), message_id=_TIMERS_MSG)
+        assert not any(c[0] == "delete_timer" for c in controller.calls)
+        assert _screen(d)["text"].startswith("Delete timer <b>Nightly triage</b>")
+        await d.tap(cb2(render.CB_TIMER_DELETE_OK, token, "1"), message_id=_TIMERS_MSG)
+        assert ("delete_timer", _A) in controller.calls
+        assert _screen(d)["text"] == "<b>Timers</b> (2)"
+        await d.timer_gone_frame(_A)
+        assert _screen(d)["text"] == "<b>Timers</b> (1)"
+
+    drive(controller, body)
+
+
+def test_a_refused_delete_renders_inline_and_the_confirm_stays(controller) -> None:  # V06
+    controller.raise_on["delete_timer"] = controller_down_error()
+
+    async def body(d) -> None:
+        token = await _open_timers(d, make_timer(_A))
+        await d.tap(cb2(render.CB_TIMER_DELETE, token, "0"), message_id=_TIMERS_MSG)
+        edits = len(_edits_on(d, _TIMERS_MSG))
+        await d.tap(cb2(render.CB_TIMER_DELETE_OK, token, "0"), message_id=_TIMERS_MSG)
+        assert "Controller unreachable" in d.rec.of("sendMessage")[-1]["text"]
+        assert len(_edits_on(d, _TIMERS_MSG)) == edits
+
+    drive(controller, body)
+
+
+def test_run_now_runs_the_timer_and_its_frames_move_the_detail(controller) -> None:  # V06 / V15
+    async def body(d) -> None:
+        token = await _open_timers(d, make_timer(_A))
+        await d.tap(cb2(render.CB_TIMER, token, "0"), message_id=_TIMERS_MSG)
+        edits = len(_edits_on(d, _TIMERS_MSG))
+        await d.tap(cb2(render.CB_TIMER_RUN, token, "0"), message_id=_TIMERS_MSG)
+        assert ("run_timer", _A) in controller.calls
+        assert len(_edits_on(d, _TIMERS_MSG)) == edits  # the detail is left to the channel
+        await d.timer_frame(make_timer(_A, running=timer_running("e-1")))
+        detail = _screen(d)
+        assert "⏳ Running since " in detail["text"] and " in KubeCoder-1\n" in detail["text"]
+        assert _callback_data(detail)[0] == cb2(render.CB_TIMER_RUN, token, "0")
+
+    drive(controller, body)
+
+
+def test_run_now_while_a_run_is_in_flight_is_the_refusal(controller) -> None:  # V06
+    controller.raise_on["run_timer"] = timer_in_flight_error(_A)
+
+    async def body(d) -> None:
+        token = await _open_timers(d, make_timer(_A, running=timer_running()))
+        await d.tap(cb2(render.CB_TIMER, token, "0"), message_id=_TIMERS_MSG)
+        edits = len(_edits_on(d, _TIMERS_MSG))
+        await d.tap(cb2(render.CB_TIMER_RUN, token, "0"), message_id=_TIMERS_MSG)
+        refusal = d.rec.of("sendMessage")[-1]["text"]
+        assert refusal.startswith(f"<b>timer &#x27;{_A}&#x27; has a run in flight</b>")
+        assert len(_edits_on(d, _TIMERS_MSG)) == edits
+
+    drive(controller, body)
+
+
+def test_the_list_follows_the_timer_channel_in_place(controller) -> None:  # V15
+    # No Refresh and no poll: a timer created, a run ending and a timer deleted each re-render the
+    # list a chat is showing, by edit.
+    async def body(d) -> None:
+        await _open_timers(d, make_timer(_A))
+        assert "Refresh" not in _rows(_screen(d))
+        await d.timer_frame(make_timer(_B, title="Weekly", next_run_at=_SOONER))
+        assert _screen(d)["text"] == "<b>Timers</b> (2)"
+        await d.timer_frame(make_timer(_A, last_failure=timer_failure()))
+        assert any(row.startswith("⏭ Nightly triage") for row in _rows(_screen(d)))
+        await d.timer_gone_frame(_B)
+        assert _screen(d)["text"] == "<b>Timers</b> (1)"
+        # the one fresh message is the skip broadcast; every screen change was an edit
+        assert [p["text"][:16] for p in d.rec.of("sendMessage")] == ["⏭ Timer skipped:"]
+
+    drive(controller, body)
+
+
+def test_a_frame_moves_only_its_own_timers_detail(controller) -> None:  # V15
+    async def body(d) -> None:
+        token = await _open_timers(d, make_timer(_A), make_timer(_B, next_run_at=_SOONER))
+        await d.tap(cb2(render.CB_TIMER, token, "1"), message_id=_TIMERS_MSG)  # _A's detail
+        edits = len(_edits_on(d, _TIMERS_MSG))
+        await d.timer_frame(make_timer(_B, next_run_at=_SOONER, last_success=timer_success()))
+        assert len(_edits_on(d, _TIMERS_MSG)) == edits
+        await d.timer_frame(make_timer(_A, last_success=timer_success("e-2")))
+        assert "Last success: " in _screen(d)["text"]
+        assert " in KubeCoder-2\n" in _screen(d)["text"]
+
+    drive(controller, body)
+
+
+def test_a_departed_timer_leaves_the_list_and_the_screens_showing_it(controller) -> None:  # V15
+    # A detail or confirm whose timer is gone becomes the list it no longer appears in.
+    async def body(d) -> None:
+        weekly = make_timer(_B, title="Weekly", next_run_at=_SOONER)
+        token = await _open_timers(d, make_timer(_A), weekly)
+        await d.tap(cb(render.CB_MENU, "tmr"), message_id=60)
+        await d.tap(cb(render.CB_MENU, "tmr"), message_id=70)
+        await d.tap(cb2(render.CB_TIMER, token, "1"), message_id=_TIMERS_MSG)
+        other = _timers_token(_screen(d, 70))
+        await d.tap(cb2(render.CB_TIMER_DELETE, other, "1"), message_id=70)
+        await d.timer_gone_frame(_A)
+        for message_id in (_TIMERS_MSG, 60, 70):
+            screen = _screen(d, message_id)
+            assert screen["text"] == "<b>Timers</b> (1)", message_id
+            assert [row.split(" · ")[0] for row in _rows(screen)] == ["🕒 Weekly"], message_id
+        # the retired detail is the list now, and follows the channel as one
+        await d.timer_frame(make_timer(_A))
+        assert _screen(d)["text"] == "<b>Timers</b> (2)"
+
+    drive(controller, body)
+
+
+def test_a_reseed_drops_a_timer_deleted_while_the_stream_was_down(controller) -> None:  # V21
+    # The seed carries no end marker: the (re)connect empties the list a chat is showing and each
+    # seed frame refills it, so a timer whose frame never comes is gone from it — silently.
+    async def body(d) -> None:
+        await _open_timers(d, make_timer(_A), make_timer(_B, next_run_at=_SOONER))
+        await d.seed(*_named_fleet())
+        assert _screen(d)["text"] == "<b>No timers</b>\nNo project has a timer."
+        await d.timer_frame(make_timer(_B, title="Weekly", next_run_at=_SOONER))
+        assert _screen(d)["text"] == "<b>Timers</b> (1)"
+        assert _rows(_screen(d))[0].startswith("🕒 Weekly · ")
+        assert d.rec.of("sendMessage") == []
+
+    drive(controller, body)
+
+
+def test_a_row_tapped_after_its_list_reordered_acts_on_nothing(controller) -> None:  # D146
+    # A frame that reorders the rows re-stashes them under a new generation: a tap still carrying
+    # the old one lands on the list as it now stands instead of resolving its index against the new
+    # order — and the new generation resolves.
+    async def body(d) -> None:
+        old = await _open_timers(d, make_timer(_A))
+        await d.timer_frame(make_timer(_B, next_run_at=_SOONER))
+        new = _timers_token(_screen(d))
+        assert new != old
+        await d.tap(cb2(render.CB_TIMER_DELETE_OK, old, "0"), message_id=_TIMERS_MSG)
+        assert not any(c[0] == "delete_timer" for c in controller.calls)
+        assert _screen(d)["text"] == "<b>Timers</b> (2)"
+        await d.tap(cb2(render.CB_TIMER_DELETE_OK, new, "0"), message_id=_TIMERS_MSG)
+        assert ("delete_timer", _B) in controller.calls
+
+    drive(controller, body)
+
+
+@pytest.mark.parametrize("verb", [render.CB_TIMER_RUN, render.CB_TIMER_DELETE_OK])
+def test_an_address_that_misses_acts_on_nothing(controller, verb) -> None:  # D146
+    # A restart drops chat_data, and a negative index never wraps to the last row.
+    async def body(d) -> None:
+        token = await _open_timers(d, make_timer(_A))
+        await d.tap(cb2(verb, "deadbeef", "0"), message_id=_TIMERS_MSG)
+        await d.tap(cb2(verb, token, "-1"), message_id=_TIMERS_MSG)
+        assert not any(c[0] in ("run_timer", "delete_timer") for c in controller.calls)
+        assert _screen(d)["text"] == "<b>Timers</b> (1)"
+
+    drive(controller, body)
+
+
+def test_home_releases_the_screen_it_replaces(controller) -> None:  # V15
+    # The hub is a view no frame re-renders: backing out to it from the Timers list or the env list
+    # leaves no claim behind to edit that list back over it.
+    async def body(d) -> None:
+        await _open_timers(d, make_timer(_A))
+        await d.tap(cb(render.CB_MENU, "home"), message_id=_TIMERS_MSG)
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=60)
+        await d.tap(cb(render.CB_MENU, "home"), message_id=60)
+        edits = len(d.rec.of("editMessageText"))
+        await d.timer_frame(make_timer(_A, last_success=timer_success()))
+        await d.state_frame(make_env("e-1", name="KubeCoder-1", status=EnvStatus.stopped))
+        assert len(d.rec.of("editMessageText")) == edits
 
     drive(controller, body)

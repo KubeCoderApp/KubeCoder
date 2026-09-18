@@ -25,6 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, ReplyKeyboardMarkup
 
@@ -48,6 +49,7 @@ from kubecoder_contracts import (
     TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
+    TimerSuccess,
     TunnelState,
     TunnelStatus,
     visible_name_key,
@@ -65,7 +67,7 @@ _ENVTOK_HEX = 8
 
 # --- callback_data verbs ----------------------------------------------------------------
 
-CB_MENU = "m"  # m:create | m:ls | m:cap | m:home | m:help
+CB_MENU = "m"  # m:create | m:ls | m:tmr | m:cap | m:home | m:help
 CB_REPO = "r"  # r:<gentoken>:<index> — pick a repo from the picker generation `gentoken`
 CB_REPO_OK = "rok"  # rok:<gentoken>:<index> — confirmed create of a picked repo
 CB_REPO_BACK = "rbk"  # rbk:<gentoken> — back from the confirm to the picker generation it came from
@@ -116,6 +118,14 @@ CB_CLIENT_REVOKE_OK = "clrvok"  # clrvok:<gentoken>:<index> — confirmed revoke
 # bytes of the 64 available.
 CB_ENROLL_OK = "enrok"  # enrok:<requestId> — approve the enrollment (the controller mints)
 CB_ENROLL_NO = "enrno"  # enrno:<requestId> — deny it (nothing is minted)
+# The Timers screens (228). A timer belongs to a project, not an env, so there is no env to scope a
+# token by: a row carries a per-render GENERATION token plus an index into the list that render
+# stashed (D146 form 3), and the detail, its confirm and both actions carry the row's address on.
+# The list itself is ``m:tmr``, a menu route like the other top-level screens.
+CB_TIMER = "tmd"  # tmd:<gentoken>:<index> — one timer's detail
+CB_TIMER_RUN = "tmrun"  # tmrun:<gentoken>:<index> — run it now
+CB_TIMER_DELETE = "tmdel"  # tmdel:<gentoken>:<index> — ask to confirm a delete
+CB_TIMER_DELETE_OK = "tmdlok"  # tmdlok:<gentoken>:<index> — confirmed delete
 CB_NOP = "nop"
 
 
@@ -258,8 +268,8 @@ _STATUS_WORD = {
 
 _BACK = button("« Back", cb(CB_MENU, "ls"))
 
-# The « Back the three top-level screens carry: the env list, the capacity view and the clients
-# list all exit to the Home hub (:func:`home`).
+# The « Back the four top-level screens carry: the env list, the Timers list, the capacity view and
+# the clients list all exit to the Home hub (:func:`home`).
 _HOME_BACK = button("« Back", cb(CB_MENU, "home"))
 
 
@@ -332,24 +342,26 @@ def intro(manual_url: str | None) -> RenderedMessage:
 
 
 def home() -> RenderedMessage:
-    """The Home hub: a short orienting line plus the four inline buttons the action bar has no room
-    for — ``Create``, ``Environments``, ``Capacity``, ``Clients``.
+    """The Home hub: a short orienting line plus the five inline buttons the action bar has no room
+    for — ``Create``, ``Environments``, ``Timers``, ``Capacity``, ``Clients``.
 
     It is its own screen rather than buttons bolted onto :func:`intro` because Telegram permits one
     ``reply_markup`` per message: the intro carries the action bar and therefore cannot also carry
-    these. Splitting them gives the chat both — the bar on every intro/placeholder send, the four
+    these. Splitting them gives the chat both — the bar on every intro/placeholder send, the five
     routes on this screen — and gives the clients list an entry point that is not a typed command.
 
-    ``Environments`` carries the bar's own ``m:ls``, so the two labels are one screen. The three
+    ``Environments`` carries the bar's own ``m:ls``, so the two labels are one screen. ``Timers``
+    sits between ``Environments`` and ``Capacity``, the order the desktop's views take. The four
     top-level screens' ``« Back`` (``m:home``) returns here."""
     text = (
         "<b>Home</b>\n"
-        "Create an environment, open the ones you have, check node headroom, or see which "
-        "clients hold a credential."
+        "Create an environment, open the ones you have, see the timers, check node headroom, or "
+        "see which clients hold a credential."
     )
     rows = [
         [button("Create", cb(CB_MENU, "create")), button("Environments", cb(CB_MENU, "ls"))],
-        [button("Capacity", cb(CB_MENU, "cap")), button("Clients", cb(CB_CLIENTS))],
+        [button("Timers", cb(CB_MENU, "tmr")), button("Capacity", cb(CB_MENU, "cap"))],
+        [button("Clients", cb(CB_CLIENTS))],
     ]
     return RenderedMessage(text, rows)
 
@@ -1409,6 +1421,193 @@ def timer_failure_notification(
     if judged:
         head += ":"
     return RenderedMessage("\n".join([head, *judged]))
+
+
+# --- the Timers screens -----------------------------------------------------------------
+
+# A row's icon: a run in flight, else how the more recent of `lastSuccess` / `lastFailure` ended — a
+# failure record takes the glyph its broadcast heads with, and a success or a timer never run reads
+# as the idle clock.
+_TIMER_RUNNING_ICON = "⏳"
+_TIMER_IDLE_ICON = "🕒"
+_TIMER_FAILURE_ICON = {
+    TimerFailureOutcome.skipped: "⏭",
+    TimerFailureOutcome.failed: "❌",
+}
+
+# The detail's per-field caps. A title is bounded by the controller (64 characters) and a repo by
+# GitHub, so neither is clamped. An environment's name is bounded too (64, the rename rule), but it
+# escapes up to 6× and the detail can name environments eight times over — the run in flight, both
+# records and five judged lines — so each is fitted to _TIMER_LABEL_BUDGET rendered chars here.
+# With every cap maxed at once the detail stays under Telegram's ~4096
+# (test_render.py::test_the_worst_case_timer_detail_fits_telegram).
+_TIMER_LABEL_BUDGET = 100
+_TIMER_CRON_BUDGET = 100
+_TIMER_RESULT_BUDGET = 200
+_TIMER_PROMPT_BUDGET = 800
+
+
+def _timer_time(at: datetime, zone: ZoneInfo, now: datetime) -> str:
+    """``at`` in the timer's own zone — the zone its cron is read in — naming no zone, since the
+    timezone is not surfaced: the time alone on the day ``now`` falls on there, its date as well on
+    any other day, and the year only when it is not ``now``'s."""
+    local = at.astimezone(zone)
+    today = now.astimezone(zone)
+    clock = f"{local:%H:%M}"
+    if local.date() == today.date():
+        return clock
+    date = f"{local.day} {local:%b}"
+    if local.year != today.year:
+        date += f" {local.year}"
+    return f"{date} {clock}"
+
+
+def _timer_next(timer: Timer, zone: ZoneInfo, now: datetime) -> str:
+    """When the timer next runs — a one-off whose occurrence is consumed has no next run."""
+    if timer.next_run_at is None:
+        return "no next run"
+    return _timer_time(timer.next_run_at, zone, now)
+
+
+def _timer_last_run(timer: Timer) -> TimerSuccess | TimerFailure | None:
+    """The more recent of the timer's two records, by when each run started — a timer's runs never
+    overlap — or ``None`` on a timer never run."""
+    records = [r for r in (timer.last_success, timer.last_failure) if r is not None]
+    return max(records, key=lambda record: record.started_at, default=None)
+
+
+def _timer_icon(timer: Timer) -> str:
+    if timer.running is not None:
+        return _TIMER_RUNNING_ICON
+    last = _timer_last_run(timer)
+    if isinstance(last, TimerFailure):
+        return _TIMER_FAILURE_ICON[last.outcome]
+    return _TIMER_IDLE_ICON
+
+
+def timers_view(timers: list[Timer], *, token: str, now: datetime) -> RenderedMessage:
+    """The Timers list: one tappable row per timer of every project, in the order given, then
+    « Back to Home. The order is the caller's because the caller stashes it:
+    :func:`kubecoder_bot.timers.render_timer_list` sorts by next run and keeps the row order under
+    the generation ``token`` each row carries with its index (D146 form 3), so a tap resolves the
+    timer the operator saw.
+
+    A row reads ``{icon} {title} · {repo} · {next}`` (:func:`_timer_icon`, :func:`_timer_time`) —
+    the repo because a timer belongs to a project and two projects can hold one titled alike. It
+    carries no Refresh: the controller pushes every change to a timer, so the list on screen
+    re-renders itself (``events.py``)."""
+    rows = [
+        [button(_timer_row_label(timer, now), cb2(CB_TIMER, token, str(i)))]
+        for i, timer in enumerate(timers)
+    ]
+    rows.append([_HOME_BACK])
+    if not timers:
+        return RenderedMessage("<b>No timers</b>\nNo project has a timer.", rows)
+    return RenderedMessage(f"<b>Timers</b> ({len(timers)})", rows)
+
+
+def _timer_row_label(timer: Timer, now: datetime) -> str:
+    """One Timers-list row's button text — plain, never ``parse_mode=HTML``, so unescaped."""
+    zone = ZoneInfo(timer.timezone)
+    return f"{_timer_icon(timer)} {timer.title} · {timer.repo} · {_timer_next(timer, zone, now)}"
+
+
+def _fit_label(label: str) -> str:
+    """An environment's display label cut, raw, to what escapes within :data:`_TIMER_LABEL_BUDGET`
+    with a trailing ``…`` — whole when it fits. Raw, because the detail's word renderers escape
+    it themselves."""
+    if len(esc(label)) <= _TIMER_LABEL_BUDGET:
+        return label
+    return f"{_shrink_to_fit(label, _TIMER_LABEL_BUDGET - 1, from_start=False)}…"
+
+
+def _timer_result(result: str | None) -> list[str]:
+    """A run's result as one excerpt line — its whitespace collapsed, clamped — or no line when the
+    run answered nothing."""
+    excerpt = " ".join((result or "").split())
+    if not excerpt:
+        return []
+    return [f"Result: {_clamp_escaped(excerpt, _TIMER_RESULT_BUDGET, keep='start')}"]
+
+
+def timer_detail(
+    timer: Timer, *, token: str, index: str, labels: Mapping[str, str], now: datetime
+) -> RenderedMessage:
+    """One timer's detail, opened from a Timers-list row: title and repo, schedule, next run, the
+    run in flight when there is one, then the last success and the last failure, kept apart — the
+    ruling's "like Jenkins does" — each with when it started, where it ran and an excerpt of what
+    the turn answered. The failure also says skipped or failed and why, in the broadcast's own
+    words (:func:`timer_reason`, :func:`timer_judged_lines`). The prompt closes it, clamped.
+
+    ``labels`` maps env_id → display label, and an env absent from it is named by its env_id; every
+    time reads in the timer's own zone (:func:`_timer_time`), and ``now`` is caller-supplied so the
+    renderer stays pure. The controls carry on the ``<gentoken>:<index>`` of the row this was
+    opened from, so they act on the timer the operator opened; « Back returns to the list."""
+    zone = ZoneInfo(timer.timezone)
+    fitted = {env_id: _fit_label(label) for env_id, label in labels.items()}
+
+    def where(env_id: str | None) -> str:
+        return "" if env_id is None else f" in {esc(fitted.get(env_id, env_id))}"
+
+    if timer.cron is not None:
+        cron = _clamp_escaped(timer.cron, _TIMER_CRON_BUDGET, keep="start")
+        schedule = f"cron <code>{cron}</code>"
+    else:
+        schedule = f"at {_timer_time(timer.at, zone, now)}"
+    lines = [
+        f"<b>{esc(timer.title)}</b> · {esc(timer.repo)}",
+        f"Schedule: {schedule}",
+        f"Next run: {_timer_next(timer, zone, now)}",
+    ]
+    running = timer.running
+    if running is not None:
+        since = _timer_time(running.started_at, zone, now)
+        lines.append(f"{_TIMER_RUNNING_ICON} Running since {since}{where(running.env_id)}")
+    success = timer.last_success
+    if success is None:
+        lines.append("Last success: never")
+    else:
+        started = _timer_time(success.started_at, zone, now)
+        lines.append(f"Last success: {started}{where(success.env_id)}")
+        lines.extend(_timer_result(success.result))
+    failure = timer.last_failure
+    if failure is None:
+        lines.append("Last failure: never")
+    else:
+        started = _timer_time(failure.started_at, zone, now)
+        judged = timer_judged_lines(failure, fitted)
+        head = f"Last failure: {started} — {failure.outcome.value}: {timer_reason(failure, fitted)}"
+        lines.append(f"{head}:" if judged else head)
+        lines.extend(judged)
+        lines.extend(_timer_result(failure.result))
+    prompt = _clamp_escaped(timer.prompt, _TIMER_PROMPT_BUDGET, keep="start")
+    lines += ["Prompt:", f"<blockquote>{prompt}</blockquote>"]
+    rows = [
+        [
+            button("Run now", cb2(CB_TIMER_RUN, token, index)),
+            button("Delete", cb2(CB_TIMER_DELETE, token, index)),
+        ],
+        [button("« Back", cb(CB_MENU, "tmr"))],
+    ]
+    return RenderedMessage("\n".join(lines), rows)
+
+
+def timer_delete_confirm(timer: Timer, *, token: str, index: str) -> RenderedMessage:
+    """Confirm deleting a timer, named by its title and its repo — two projects can hold a timer
+    titled alike. Both controls carry on the ``<gentoken>:<index>`` of the detail this is raised
+    from, so the affirmative deletes the timer the operator saw and the « Back returns to **that
+    timer's detail** (the relationship :func:`session_stop_confirm` has to its session)."""
+    text = (
+        f"Delete timer <b>{esc(timer.title)}</b> · {esc(timer.repo)}?\n"
+        "It runs no more, and it can't be restored."
+    )
+    buttons = [
+        [
+            button("Yes, delete", cb2(CB_TIMER_DELETE_OK, token, index)),
+            button("« Back", cb2(CB_TIMER, token, index)),
+        ]
+    ]
+    return RenderedMessage(text, buttons)
 
 
 # --- code-tunnel ------------------------------------------------------------------------

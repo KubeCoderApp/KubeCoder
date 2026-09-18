@@ -26,6 +26,7 @@ import httpx
 from kubecoder_bot.controller_client import ControllerClient, ControllerError
 from kubecoder_contracts import (
     ClientSource,
+    CreateEnvironmentTimerRequest,
     EnvStatus,
     RepoItem,
     SessionCwdsResponse,
@@ -322,6 +323,55 @@ def test_revoke_client_round_trip(tmp_path: Path) -> None:
     assert _drive(built, lambda c: c.revoke_client("vscode-laptop"), statuses=codes) is None
     assert codes == [204]
     assert "vscode-laptop" not in built.context.client_credentials.names
+
+
+# --- timers (228) -----------------------------------------------------------------------
+#
+# The bot's two timer calls. It lists none — it holds every timer off the fleet stream — so the
+# timer the calls act on is created through the controller's own service, as a route would.
+
+
+def _timer(built) -> str:
+    spec = CreateEnvironmentTimerRequest(title="Nightly triage", prompt="Triage.", cron="0 3 * * *")
+    return built.context.timers.create(REPO, spec).timer_id
+
+
+def test_delete_timer_round_trip(tmp_path: Path) -> None:
+    # DELETE /timers/{id} → 204 with no body, and the timer is gone; an unknown id is the 404 the
+    # client raises rather than reading as done.
+    built = build_controller_app(root=tmp_path)
+    timer_id = _timer(built)
+    codes: list[int] = []
+    assert _drive(built, lambda c: c.delete_timer(timer_id), statuses=codes) is None
+    assert codes == [204]
+    assert built.context.timers.list(None) == []
+    try:
+        _drive(built, lambda c: c.delete_timer(timer_id))
+        raise AssertionError("expected ControllerError — a deleted timer is not found")
+    except ControllerError as exc:
+        assert (exc.status, exc.problem.type) == (404, "not-found")
+
+
+def test_run_timer_round_trip(tmp_path: Path) -> None:
+    # POST /timers/{id}/run → 202 answering the timer with its run set; asked again while that run
+    # is in flight — in-process no boot pass runs, so it stays in flight — the 409 the bot renders
+    # as its refusal. Both calls share one loop: the run parks on it.
+    built = build_controller_app(root=tmp_path)
+    timer_id = _timer(built)
+
+    async def body(client: ControllerClient):
+        ran = await client.run_timer(timer_id)
+        try:
+            await client.run_timer(timer_id)
+        except ControllerError as exc:
+            return ran, exc
+        raise AssertionError("expected ControllerError — a run is in flight")
+
+    codes: list[int] = []
+    ran, refused = _drive(built, body, statuses=codes)
+    assert codes == [202, 409]
+    assert ran.timer_id == timer_id and ran.running is not None
+    assert (refused.status, refused.problem.type) == (409, "conflict")
 
 
 def test_approve_enrollment_round_trip(tmp_path: Path) -> None:

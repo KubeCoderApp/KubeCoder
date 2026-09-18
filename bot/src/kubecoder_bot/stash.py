@@ -18,7 +18,10 @@ by holding **separate stashes**, one each, so a row ref naming its screen
 The ``/create`` repo picker and the clients screen have no env to scope a token by and key their own
 stashes by a per-render generation token instead. The picker reuses :func:`stash_get` under its own
 key; the clients screen keeps a single-generation dict and hand-rolls its lookup, so it shares this
-module's addressing rule but none of its code.
+module's addressing rule but none of its code. The Timers list has no env either: its rows carry a
+generation token too, but the stream re-renders the list under the operator, so its stash holds one
+generation per MESSAGE (:data:`TIMER_STASH`) — a list re-rendered in one message never re-addresses
+the timer detail open in another.
 The whole addressing rule is ``docs/runtime/callback-data.md``.
 
 :data:`WORKFLOW_INTERRUPTED` is not a stash at all; it keeps company here because this module is
@@ -31,6 +34,7 @@ from __future__ import annotations
 SESSION_STASH = "session_stash"  # chat_data: {slot: (env_id, list[SessionView])} — Sessions
 HEADLESS_STASH = "headless_stash"  # chat_data: {slot: ...} — the Headless screen's own rows
 CWD_CANDIDATES = "cwd_candidates"  # chat_data: {slot: (env_id, list[str])} — picker candidates
+TIMER_STASH = "timer_stash"  # chat_data: {str(message_id): (gentoken, list[timer_id])} — Timers
 
 # chat_data: True once a message the merged create/rename conversation did not itself send has
 # APPEARED in the chat — a frame path's FRESH send, never an in-place edit of a card already on

@@ -29,12 +29,13 @@ and by edit alone — rather than leaving the fleet before the drop on display.
 
 Every rendered change also re-renders the fleet-wide env list a chat is showing, from the fleet
 the bot holds, which is what makes that list live rather than a snapshot of the moment it was
-asked for.
+asked for. The Timers screens follow the timer channel the same way, off the timers the bot holds.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 from telegram.error import BadRequest
 from telegram.ext import Application
@@ -55,8 +56,8 @@ from .messaging import send_or_edit
 from .render import RenderedMessage
 from .sessions import SessionSets, render_headless, render_sessions
 from .stash import WORKFLOW_INTERRUPTED
-from .state import BotState, SessionScreen
-from .timers import TimerSet
+from .state import BotState, SessionScreen, TimerClaim, TimerScreen
+from .timers import TimerSet, render_timer_list
 
 logger = logging.getLogger(__name__)
 
@@ -121,8 +122,12 @@ class EventRenderer:
 
         The held timers are dropped here rather than fetched: the stream seeds them itself, as one
         ``timer`` frame each after this returns, and :meth:`handle_timer` adopts each of those as a
-        first sighting — silently (:meth:`~kubecoder_bot.timers.TimerSet.clear`)."""
+        first sighting — silently (:meth:`~kubecoder_bot.timers.TimerSet.clear`). The Timers
+        screens follow the drop at once — every list empties, every detail becomes the list — and
+        each seed frame refills them: the seed carries no end marker, so nothing tells a timer
+        deleted while the stream was down from one whose frame has yet to arrive."""
         self._timers.clear()
+        await self._refresh_timer_screens(None)
         fleet = await self.controller.list_environments()
         envs, degraded = fleet.items, set(fleet.unprojectable)
         # Departures BEFORE the fleet is replaced: the deleted line's label and repo are read from
@@ -249,29 +254,61 @@ class EventRenderer:
         await self._broadcast_fresh(render.enrollment_prompt(request))
 
     async def handle_timer(self, timer: Timer) -> None:
-        """Render one ``timer`` frame: adopt the timer and, when the frame is a run the bot watched
-        end in ``lastFailure`` — skipped or failed — broadcast it standalone to every allow-listed
-        chat. A success, a run starting and a timer first seen here announce nothing
-        (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
+        """Render one ``timer`` frame: adopt the timer, re-render the Timers screens it moves, and,
+        when the frame is a run the bot watched end in ``lastFailure`` — skipped or failed —
+        broadcast it standalone to every allow-listed chat. A success, a run starting and a timer
+        first seen here announce nothing (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
 
         The message names each environment by its visible name, read from the fleet the bot holds;
         one it does not hold is named by its env id."""
         failure = self._timers.observe(timer)
-        if failure is None:
-            return
-        env_ids = {judged.env_id for judged in failure.judged}
-        if failure.env_id is not None:
-            env_ids.add(failure.env_id)
-        labels = {}
-        for env_id in env_ids:
-            env = self._fleet.environment(env_id)
-            labels[env_id] = render.display_label_or(env.name if env else None, env_id)
-        await self._broadcast_fresh(render.timer_failure_notification(timer, failure, labels))
+        await self._refresh_timer_screens(timer.timer_id)
+        if failure is not None:
+            await self._broadcast_fresh(
+                render.timer_failure_notification(timer, failure, self._fleet_labels())
+            )
 
     async def handle_timer_gone(self, timer_id: str) -> None:
-        """Render one ``timer-gone`` frame: the timer is dropped from those the bot holds. It
-        announces nothing, and one the bot does not hold is nothing to do."""
+        """Render one ``timer-gone`` frame: the timer is dropped from those the bot holds and from
+        every Timers screen a chat is showing. It announces nothing, and one the bot does not hold
+        is nothing to do."""
+        if self._timers.timer(timer_id) is None:
+            return
         self._timers.forget(timer_id)
+        await self._refresh_timer_screens(timer_id)
+
+    async def _refresh_timer_screens(self, timer_id: str | None) -> None:
+        """Re-render every Timers screen a chat is showing that a change to ``timer_id`` moves —
+        every list, and that timer's detail — or, for ``None``, every one. A list re-render
+        re-stashes its rows in the same act (D146); a confirm names nothing a frame changes and is
+        left alone. A detail or confirm whose timer the bot no longer holds becomes the list,
+        claimed as one: the timer is gone from both."""
+        now = datetime.now(UTC)
+        for chat_id, message_id, claim in self.state.timer_screens():
+            if claim.screen is not TimerScreen.listing:
+                if timer_id is not None and claim.timer_id != timer_id:
+                    continue
+                timer = self._timers.timer(claim.timer_id)
+                if timer is not None:
+                    if claim.screen is TimerScreen.detail:
+                        detail = render.timer_detail(
+                            timer,
+                            token=claim.token,
+                            index=claim.index,
+                            labels=self._fleet_labels(),
+                            now=now,
+                        )
+                        await self._edit_safe(chat_id, message_id, detail)
+                    continue
+                self.state.track_timer_screen(chat_id, message_id, TimerClaim(TimerScreen.listing))
+            chat_data = self._application.chat_data[chat_id]
+            listing = render_timer_list(chat_data, message_id, self._timers.timers(), now=now)
+            await self._edit_safe(chat_id, message_id, listing)
+
+    def _fleet_labels(self) -> dict[str, str]:
+        """Every held env's display label by env id — what a timer screen names an environment by.
+        An env the bot does not hold is absent, and the render names it by its env id."""
+        return {env.env_id: render.display_label(env) for env in self._fleet.environments()}
 
     async def _refresh_env_list(self) -> None:
         """Re-render every chat's tracked env-list message from the fleet the bot holds, so the

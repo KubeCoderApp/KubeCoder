@@ -58,7 +58,7 @@ from telegram.ext import (
     filters,
 )
 
-from kubecoder_contracts import ClientItem, SessionView, TunnelState
+from kubecoder_contracts import ClientItem, SessionView, Timer, TunnelState
 
 from . import render
 from .controller_client import ControllerClient, ControllerError
@@ -73,7 +73,8 @@ from .stash import (
     stash_get,
     stash_put,
 )
-from .state import BotState, SessionScreen
+from .state import BotState, SessionScreen, TimerClaim, TimerScreen
+from .timers import TimerSet, render_timer_list, timer_row
 from .typing_indicator import with_typing
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,7 @@ _CONTROLLER = "controller"
 _STATE = "state"
 _SETTINGS = "settings"
 _SESSION_SETS = "session_sets"
+_TIMERS = "timers"
 
 # chat_data key: the current /create picker's candidate generation — a single-entry
 # ``{gentoken: (candidates, title)}`` stash. Each picker render (``create_entry``, ``search_repos``)
@@ -167,6 +169,10 @@ def _state(context: ContextTypes.DEFAULT_TYPE) -> BotState:
 
 def _session_sets(context: ContextTypes.DEFAULT_TYPE) -> SessionSets:
     return context.bot_data[_SESSION_SETS]
+
+
+def _timers(context: ContextTypes.DEFAULT_TYPE) -> TimerSet:
+    return context.bot_data[_TIMERS]
 
 
 def _manual_url(context: ContextTypes.DEFAULT_TYPE) -> str | None:
@@ -922,6 +928,18 @@ async def _dispatch_callback(
     elif verb == render.CB_CLIENT_REVOKE_OK:
         token, _, idx_str = arg.partition(":")
         await _client_revoke(context, chat_id, message_id, token, idx_str)
+    elif verb == render.CB_TIMER:  # the timer comes off the stash; the call labels its envs
+        token, _, idx_str = arg.partition(":")
+        await _timer_detail(context, chat_id, message_id, token, idx_str)
+    elif verb == render.CB_TIMER_RUN:
+        token, _, idx_str = arg.partition(":")
+        await _timer_run(context, chat_id, message_id, token, idx_str)
+    elif verb == render.CB_TIMER_DELETE:  # confirm only — no controller call
+        token, _, idx_str = arg.partition(":")
+        await _timer_delete_confirm(context, chat_id, message_id, token, idx_str)
+    elif verb == render.CB_TIMER_DELETE_OK:
+        token, _, idx_str = arg.partition(":")
+        await _timer_delete(context, chat_id, message_id, token, idx_str)
     elif verb == render.CB_ENROLL_OK:  # arg is the request id (inline, no stash — D146 form 1)
         await _enrollment_answer(
             context,
@@ -948,6 +966,8 @@ async def _menu(
 ) -> None:
     if arg == "ls":
         await _show_env_list(context, chat_id, message_id)
+    elif arg == "tmr":
+        await _show_timers(context, chat_id, message_id)
     elif arg == "cap":
         await _show_capacity(context, chat_id, message_id)
     elif arg == "home":
@@ -959,8 +979,11 @@ async def _menu(
 async def _show_home(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None = None
 ) -> None:
-    """The Home hub — what the action bar's third slot and the three top-level screens' ``« Back``
-    (``m:home``) both land on."""
+    """The Home hub — what the action bar's third slot and the four top-level screens' ``« Back``
+    (``m:home``) both land on. Nothing re-renders the hub, so the message it lands on gives up every
+    claim it held: a list left claimed would be re-rendered over the hub by the next frame."""
+    if message_id is not None:
+        _state(context).release_message(chat_id, message_id)
     await send_or_edit(context.bot, chat_id, render.home(), message_id)
 
 
@@ -1337,6 +1360,95 @@ async def _show_capacity(
     fleet = await controller.list_environments()
     labels = {e.env_id: render.display_label(e) for e in fleet.items}
     await send_or_edit(context.bot, chat_id, render.capacity_view(cap, labels), message_id)
+
+
+# --- timers (per-project scheduled prompts, 228) ----------------------------------------
+#
+# Every Timers screen renders what the bot holds off the fleet stream's timer channel — the bot
+# never lists timers — and claims its message, so a pushed change re-renders it in place
+# (:mod:`kubecoder_bot.events`). A row addresses its timer by index into the list that message
+# rendered (D146 form 3); every control past the row carries that address on. A tap that no longer
+# resolves — its list re-rendered or lost with a restart, or its timer gone — lands on the list as
+# it now stands and acts on nothing.
+
+
+async def _show_timers(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int) -> None:
+    """Open the Timers list — every project's timers, as the bot holds them — in place, claimed as
+    the list so each pushed timer change re-renders it; the render stashes the rows it lists."""
+    _state(context).track_timer_screen(chat_id, message_id, TimerClaim(TimerScreen.listing))
+    now = datetime.now(UTC)
+    rendered = render_timer_list(context.chat_data, message_id, _timers(context).timers(), now=now)
+    await send_or_edit(context.bot, chat_id, rendered, message_id)
+
+
+def _timer_ref(
+    context: ContextTypes.DEFAULT_TYPE, message_id: int, token: str, idx_str: str
+) -> Timer | None:
+    """The timer a row address names, as the bot holds it now — ``None`` when the address misses
+    (:func:`~kubecoder_bot.timers.timer_row`) or the timer has departed."""
+    timer_id = timer_row(context.chat_data, message_id, token, idx_str)
+    return None if timer_id is None else _timers(context).timer(timer_id)
+
+
+async def _timer_detail(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
+) -> None:
+    """Tap a Timers row → that timer's detail in place, claimed as its detail so the timer's own
+    frames re-render it. The one controller call is the fleet, for the display labels of the
+    environments the timer's records name (``_show_capacity``'s lookup); the timer is resolved
+    after it, so a frame landing during the call is not rendered over."""
+    fleet = await _controller(context).list_environments()
+    labels = {env.env_id: render.display_label(env) for env in fleet.items}
+    timer = _timer_ref(context, message_id, token, idx_str)
+    if timer is None:
+        await _show_timers(context, chat_id, message_id)
+        return
+    claim = TimerClaim(TimerScreen.detail, timer.timer_id, token, idx_str)
+    _state(context).track_timer_screen(chat_id, message_id, claim)
+    detail = render.timer_detail(
+        timer, token=token, index=idx_str, labels=labels, now=datetime.now(UTC)
+    )
+    await send_or_edit(context.bot, chat_id, detail, message_id)
+
+
+async def _timer_delete_confirm(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
+) -> None:
+    """Render the delete confirm in place (no controller call), naming the exact timer and carrying
+    its row address on. It stays claimed for that timer, so the timer departing retires it."""
+    timer = _timer_ref(context, message_id, token, idx_str)
+    if timer is None:
+        await _show_timers(context, chat_id, message_id)
+        return
+    claim = TimerClaim(TimerScreen.confirm, timer.timer_id, token, idx_str)
+    _state(context).track_timer_screen(chat_id, message_id, claim)
+    confirm = render.timer_delete_confirm(timer, token=token, index=idx_str)
+    await send_or_edit(context.bot, chat_id, confirm, message_id)
+
+
+async def _timer_delete(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
+) -> None:
+    """The confirmed Delete: delete the exact timer, then land on the list. It re-lists nothing —
+    the deleted timer leaves the list when its ``timer-gone`` frame arrives. A refusal propagates to
+    the dispatcher's ``_refuse`` and the confirm stays put."""
+    timer = _timer_ref(context, message_id, token, idx_str)
+    if timer is not None:
+        await _controller(context).delete_timer(timer.timer_id)
+    await _show_timers(context, chat_id, message_id)
+
+
+async def _timer_run(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
+) -> None:
+    """Run now: start an extra run of the exact timer and leave the detail where it is — the run's
+    frames re-render it. A run already in flight is the controller's ``409``, which the
+    dispatcher's ``_refuse`` renders as the refusal."""
+    timer = _timer_ref(context, message_id, token, idx_str)
+    if timer is None:
+        await _show_timers(context, chat_id, message_id)
+        return
+    await _controller(context).run_timer(timer.timer_id)
 
 
 # --- clients (the named holders of a surface-① credential, 187) --------------------------

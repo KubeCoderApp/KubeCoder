@@ -12,6 +12,10 @@ reconciles real env state from the controller (D024), so losing this on restart 
   without this a state frame would replace the screen the operator is on with the env card; with
   it, that frame leaves the message alone and a pushed session set re-renders the Sessions list
   there instead.
+- **Timers-screen tracking** — which messages show one of the Timers screens, so a pushed timer
+  change re-renders them in place. A Timers screen belongs to no env, so it is keyed by the message
+  like a session screen, but it is a view of its own: claiming a message for one releases every
+  other claim on it.
 
 The per-chat ``/create`` workflow state (whether a chat is awaiting a repo, and its repo
 candidate list) lives in the PTB :class:`~telegram.ext.ConversationHandler` and
@@ -21,6 +25,7 @@ candidate list) lives in the PTB :class:`~telegram.ext.ConversationHandler` and
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from enum import StrEnum
 
 
@@ -38,6 +43,27 @@ class SessionScreen(StrEnum):
     frozen = "frozen"
 
 
+class TimerScreen(StrEnum):
+    """Which of the Timers screens a message shows: the list of every project's timers, one
+    timer's detail, or that detail's delete confirm."""
+
+    listing = "listing"
+    detail = "detail"
+    confirm = "confirm"
+
+
+@dataclass(frozen=True)
+class TimerClaim:
+    """A message's Timers screen. A detail or confirm names its timer and the
+    ``<gentoken>:<index>`` row address its controls carry — what a re-render of it carries on
+    (D146); the listing names neither."""
+
+    screen: TimerScreen
+    timer_id: str = ""
+    token: str = ""
+    index: str = ""
+
+
 class BotState:
     def __init__(self) -> None:
         # env_id -> {chat_id: message_id}: the message rendering this env in each chat.
@@ -47,6 +73,8 @@ class BotState:
         # (chat_id, message_id) -> (env_id, screen): the messages showing one of an env's session
         # screens instead of its card, and which screen each shows.
         self._session_screens: dict[tuple[int, int], tuple[str, SessionScreen]] = {}
+        # (chat_id, message_id) -> the Timers screen that message shows.
+        self._timer_screens: dict[tuple[int, int], TimerClaim] = {}
         # Every writer of a list message holds this across BOTH resolving the fleet and writing
         # it — the stream's refresh and the handler's own render alike. The stream renders one env
         # at a time while the list is fleet-wide and a handler resolves its own fleet by fetching:
@@ -64,6 +92,7 @@ class BotState:
         self._env_messages.setdefault(env_id, {})[chat_id] = message_id
         self.untrack_list_message(chat_id, message_id)
         self.untrack_session_screen(chat_id, message_id)
+        self.untrack_timer_screen(chat_id, message_id)
 
     def messages_for(self, env_id: str) -> list[tuple[int, int]]:
         return list(self._env_messages.get(env_id, {}).items())
@@ -79,10 +108,14 @@ class BotState:
         chat), and drop every env's claim on that same message — a message that has become the
         list must not be re-rendered as the env card it used to be."""
         self._list_messages[chat_id] = message_id
+        self._untrack_env_claims(chat_id, message_id)
+        self.untrack_session_screen(chat_id, message_id)
+        self.untrack_timer_screen(chat_id, message_id)
+
+    def _untrack_env_claims(self, chat_id: int, message_id: int) -> None:
         for chats in self._env_messages.values():
             if chats.get(chat_id) == message_id:
                 del chats[chat_id]
-        self.untrack_session_screen(chat_id, message_id)
 
     def list_messages(self) -> list[tuple[int, int]]:
         return list(self._list_messages.items())
@@ -126,3 +159,32 @@ class BotState:
             for (chat_id, message_id), (held, screen) in self._session_screens.items()
             if held == env_id
         ]
+
+    # --- Timers-screen tracking --------------------------------------------------------
+
+    def track_timer_screen(self, chat_id: int, message_id: int, claim: TimerClaim) -> None:
+        """Remember that ``message_id`` shows the Timers screen ``claim`` names, releasing every
+        other claim on that message — one message renders one view."""
+        self.release_message(chat_id, message_id)
+        self._timer_screens[(chat_id, message_id)] = claim
+
+    def untrack_timer_screen(self, chat_id: int, message_id: int) -> None:
+        """Release the claim on a message that has been rendered into something else."""
+        self._timer_screens.pop((chat_id, message_id), None)
+
+    def timer_screens(self) -> list[tuple[int, int, TimerClaim]]:
+        """Every message showing a Timers screen, with the screen it shows."""
+        return [
+            (chat_id, message_id, claim)
+            for (chat_id, message_id), claim in self._timer_screens.items()
+        ]
+
+    # --- a message nothing re-renders --------------------------------------------------
+
+    def release_message(self, chat_id: int, message_id: int) -> None:
+        """Drop every claim on the message: it now shows a view no frame re-renders — the Home hub.
+        A claim left standing would edit its own view back over it on the next frame."""
+        self.untrack_list_message(chat_id, message_id)
+        self._untrack_env_claims(chat_id, message_id)
+        self.untrack_session_screen(chat_id, message_id)
+        self.untrack_timer_screen(chat_id, message_id)
