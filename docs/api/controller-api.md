@@ -1236,8 +1236,8 @@ lists the environments a run considered and could not use, each `{ envId, detail
 
 - `422 validation-error` iff `repo` is not in `owner/Name` form; the body does not carry exactly one
   of `at` and `cron`; `at` is not an RFC 3339 date-time with an offset (a unix timestamp is refused);
-  `cron` is not five fields — minute, hour, day of month, month, day of week, with no seconds field
-  and no `@` alias — or croniter refuses it, or it never fires; `title` is empty after trimming, over
+  `cron` is not five fields — minute, hour, day of month, month, day of week, with no seconds field,
+  no `@` alias and no random (`R`) or hashed (`H`) field — or croniter refuses it, or it never fires; `title` is empty after trimming, over
   64 characters or carries a control character (the display-name rule of `rename`, except that an
   empty title is refused rather than a clear); `prompt` is empty or blank, or over 65,536
   characters; or the body carries a field not shown here.

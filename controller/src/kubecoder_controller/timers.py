@@ -16,6 +16,7 @@ effect.
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -40,6 +41,10 @@ MAX_PROMPT_LENGTH = 65_536
 CRON_FIELDS = 5
 
 TIMER_ID_BYTES = 4
+
+# croniter's `R` (random) and `H` (hashed) field forms: `R` draws afresh on every expansion, so an
+# occurrence computed from it is not a function of the stored expression.
+_DRAWN_FIELD = re.compile(r"^[hr](\(|/|$)", re.IGNORECASE)
 
 
 def resolve_timezone(name: str) -> ZoneInfo:
@@ -205,6 +210,8 @@ class TimerService:
                 "with no seconds field and no @ alias"
             )
         expression = " ".join(fields)
+        if any(_DRAWN_FIELD.match(field) for field in fields):
+            raise _invalid("cron fields must be explicit — no random (R) or hashed (H) values")
         if not croniter.is_valid(expression):
             raise _invalid(f"cron expression {expression!r} is not valid")
         try:
