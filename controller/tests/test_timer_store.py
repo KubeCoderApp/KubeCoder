@@ -154,6 +154,31 @@ def test_an_entry_that_does_not_read_is_dropped_and_the_rest_read(
     assert [t.timer_id for t in TimerStore(tmp_path).list()] == ["0a1b2c3d", "2a2a2a2a"]
 
 
+@pytest.mark.parametrize(
+    "cron",
+    ["0 0 31 2 *", "61 * * * *", "H 3 * * *", "0 3 * * * *"],
+    ids=["never-fires", "unparseable", "hashed", "six-fields"],
+)
+def test_an_entry_whose_cron_breaks_the_create_rule_is_dropped(
+    tmp_path: Path, cron: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A hand-edited file, or a croniter that now reads an expression differently, gets past the
+    # create validation; the entry is dropped at the read rather than reaching a projection.
+    good = _timer("0a1b2c3d")
+    path = tmp_path / "system" / "timers.json"
+    path.parent.mkdir(parents=True)
+    entries = [
+        good.model_dump(mode="json", by_alias=True),
+        {**good.model_dump(mode="json", by_alias=True), "timerId": "1f2e3d4c", "cron": cron},
+    ]
+    path.write_text(json.dumps({"timers": entries}), encoding="utf-8")
+
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.timer_store"):
+        store = TimerStore(tmp_path)
+    assert store.list() == (good,)
+    assert len(caplog.records) == 1
+
+
 def test_the_observer_is_handed_the_set_now_and_every_committed_set_after(tmp_path: Path) -> None:
     # The seam the fleet stream is fed through: every write reaches the observer, a write that
     # changes nothing does not, and the first call is the set as it already stands.

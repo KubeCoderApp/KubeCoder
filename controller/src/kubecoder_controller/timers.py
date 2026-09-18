@@ -19,13 +19,12 @@ as a read answers it: the service observes its store from construction on.
 from __future__ import annotations
 
 import logging
-import re
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from croniter import CroniterBadDateError, croniter
+from croniter import croniter
 
 from kubecoder_contracts import CreateEnvironmentTimerRequest, ProblemType, Timer
 
@@ -35,20 +34,14 @@ from .errors import ProblemException
 from .fleet_stream import FleetStreamHub
 from .metadata import MetadataStore
 from .rename_service import require_display_name
-from .timer_store import StoredTimer, TimerStore, TimerStoreUnreadable
+from .timer_store import StoredTimer, TimerStore, TimerStoreUnreadable, cron_expression
 
 logger = logging.getLogger(__name__)
 
 # A prompt is sent as one headless turn; the cap only bounds what the share and every read carry.
 MAX_PROMPT_LENGTH = 65_536
 
-CRON_FIELDS = 5
-
 TIMER_ID_BYTES = 4
-
-# croniter's `R` (random) and `H` (hashed) field forms: `R` draws afresh on every expansion, so an
-# occurrence computed from it is not a function of the stored expression.
-_DRAWN_FIELD = re.compile(r"^[hr](\(|/|$)", re.IGNORECASE)
 
 
 def resolve_timezone(name: str) -> ZoneInfo:
@@ -212,23 +205,10 @@ class TimerService:
         return project_slug(meta.repo)
 
     def _cron(self, raw: str, now: datetime) -> str:
-        """``raw`` as a five-field croniter expression that fires, normalised to single spaces."""
-        fields = raw.split()
-        if len(fields) != CRON_FIELDS:
-            raise _invalid(
-                "cron must be five fields — minute, hour, day of month, month, day of week — "
-                "with no seconds field and no @ alias"
-            )
-        expression = " ".join(fields)
-        if any(_DRAWN_FIELD.match(field) for field in fields):
-            raise _invalid("cron fields must be explicit — no random (R) or hashed (H) values")
-        if not croniter.is_valid(expression):
-            raise _invalid(f"cron expression {expression!r} is not valid")
         try:
-            croniter(expression, now.astimezone(self._zone)).get_next(datetime)
-        except CroniterBadDateError as exc:
-            raise _invalid(f"cron expression {expression!r} never fires") from exc
-        return expression
+            return cron_expression(raw, now.astimezone(self._zone))
+        except ValueError as exc:
+            raise _invalid(str(exc)) from exc
 
     def _new_id(self) -> str:
         while True:

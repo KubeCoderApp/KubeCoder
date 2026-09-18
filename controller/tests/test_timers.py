@@ -266,6 +266,23 @@ def test_timers_survive_a_controller_restart(
     assert restarted.get("/timers", headers=BOT).json()["items"] == [created]
 
 
+def test_a_stored_cron_that_does_not_evaluate_costs_that_timer_not_the_controller(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V19: the store's degrade rules hold through the composition, where the stream is seeded
+    # with every timer projected.
+    good = _seed(metadata_store)
+    path = Path(metadata_store.root) / "system" / "timers.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["timers"].append({**data["timers"][0], "timerId": "1f2e3d4c", "cron": "0 0 31 2 *"})
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    client = _client(config, settings, metadata_store)
+    assert [t["timerId"] for t in client.get("/timers", headers=BOT).json()["items"]] == [
+        good.timer_id
+    ]
+
+
 def test_an_unreadable_store_refuses_writes_ahead_of_not_found(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

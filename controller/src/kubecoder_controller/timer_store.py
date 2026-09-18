@@ -17,7 +17,8 @@ sees the old file or the new one, never a partial one.
 read or decoded, or holds no ``timers`` list — is logged as an error and reads as no timers, and
 every write is refused with :class:`TimerStoreUnreadable` for the life of the process rather than
 persisted over the timers still on disk. Startup is never refused over it. An entry that does not
-read as a timer is dropped from the set with an error naming it; the next write leaves it out.
+read as a timer — a ``cron`` breaking the create rule (:func:`cron_expression`) included — is
+dropped from the set with an error naming it; the next write leaves it out.
 
 **One observer sees every change** (:meth:`TimerStore.observe`): it is handed the set as it stands,
 then each set a write commits, all under the lock, so it sees them in commit order.
@@ -27,11 +28,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+from croniter import CroniterBadDateError, croniter
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
@@ -43,11 +46,38 @@ logger = logging.getLogger(__name__)
 
 TIMERS_FILENAME = "timers.json"
 
+CRON_FIELDS = 5
+
+# croniter's `R` (random) and `H` (hashed) field forms: `R` draws afresh on every expansion, so an
+# occurrence computed from it is not a function of the stored expression.
+_DRAWN_FIELD = re.compile(r"^[hr](\(|/|$)", re.IGNORECASE)
+
 # What an unreadable file costs, said the same way in the log and on the wire.
 UNREADABLE_TIMERS_CONSEQUENCE = (
     "no timer is listed or run, and no timer is created or deleted, until the file is readable "
     "and the controller has been restarted"
 )
+
+
+def cron_expression(raw: str, base: datetime) -> str:
+    """``raw`` as a five-field croniter expression with an occurrence after ``base``, normalised to
+    single spaces; a ``ValueError`` saying which rule it breaks otherwise."""
+    fields = raw.split()
+    if len(fields) != CRON_FIELDS:
+        raise ValueError(
+            "cron must be five fields — minute, hour, day of month, month, day of week — "
+            "with no seconds field and no @ alias"
+        )
+    expression = " ".join(fields)
+    if any(_DRAWN_FIELD.match(field) for field in fields):
+        raise ValueError("cron fields must be explicit — no random (R) or hashed (H) values")
+    if not croniter.is_valid(expression):
+        raise ValueError(f"cron expression {expression!r} is not valid")
+    try:
+        croniter(expression, base).get_next(datetime)
+    except CroniterBadDateError as exc:
+        raise ValueError(f"cron expression {expression!r} never fires") from exc
+    return expression
 
 
 class StoredTimer(BaseModel):
@@ -76,6 +106,8 @@ class StoredTimer(BaseModel):
     def _one_schedule(self) -> StoredTimer:
         if (self.at is None) == (self.cron is None):
             raise ValueError(f"timer {self.timer_id!r} carries not exactly one of `at` or `cron`")
+        if self.cron is not None:
+            cron_expression(self.cron, self.last_scheduled_for or self.created_at)
         return self
 
 
