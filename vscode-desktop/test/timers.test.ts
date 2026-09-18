@@ -1,0 +1,427 @@
+import { test } from 'node:test';
+import * as assert from 'node:assert';
+import type {
+  Timer,
+  TimerFailure,
+  TimerFailureReason,
+  TimerSuccess,
+} from '../contracts/contracts';
+import { HARD_BREAK } from '../lib/rows';
+import {
+  TIMER_DELETE_TOKEN,
+  TIMER_RUN_TOKEN,
+  compareTimers,
+  deleteTimerConfirmation,
+  latestFailure,
+  timerBadge,
+  timerContextValue,
+  timerDescription,
+  timerIcon,
+  timerNext,
+  timerReason,
+  timerTime,
+  timerTooltip,
+} from '../lib/timers';
+import { TIMER_ROW_CONTEXT } from '../lib/views';
+
+// Every case reads in Amsterdam, which is two hours ahead of UTC in September and one in January —
+// so a time rendered in UTC, or in the zone of whatever machine runs the suite, reads differently
+// from the one each case expects.
+const ZONE = 'Europe/Amsterdam';
+
+// Noon in Amsterdam on 19 September 2026: the `now` every case reads "today" off, unless it names
+// its own.
+const NOW = Date.parse('2026-09-19T10:00:00Z');
+
+function timer(overrides: Partial<Timer> = {}): Timer {
+  return {
+    timerId: 't-1',
+    repo: 'pvginkel/KubeCoder',
+    title: 'Nightly triage',
+    prompt: 'Triage the inbox.',
+    cron: '0 3 * * *',
+    timezone: ZONE,
+    createdAt: '2026-09-18T08:00:00Z',
+    nextRunAt: '2026-09-20T01:00:00Z',
+    ...overrides,
+  };
+}
+
+function success(overrides: Partial<TimerSuccess> = {}): TimerSuccess {
+  return {
+    scheduledFor: '2026-09-19T01:00:00Z',
+    startedAt: '2026-09-19T01:00:05Z',
+    endedAt: '2026-09-19T01:04:00Z',
+    envId: 'env-a',
+    sessionName: 'claude-3',
+    result: 'Triaged four cards.',
+    ...overrides,
+  };
+}
+
+function failure(overrides: Partial<TimerFailure> = {}): TimerFailure {
+  return {
+    scheduledFor: '2026-09-18T01:00:00Z',
+    startedAt: '2026-09-18T01:00:05Z',
+    endedAt: '2026-09-18T01:00:06Z',
+    outcome: 'skipped',
+    reason: 'in-use',
+    ...overrides,
+  };
+}
+
+// The fleet's labels, as the entry point answers them: an environment it holds by its name, and
+// any other by its env-id.
+function labelFor(envId: string): string {
+  return envId === 'env-a' ? 'KubeCoder-1' : envId;
+}
+
+// The ruling: the time alone today, its date on another day, the year only in another year — every
+// one of them in the timer's zone, which is what decides which day "today" is, too.
+test('a time reads in the timer zone, dated only when it is not today there', () => {
+  const cases: Array<{ value: string; now?: number; expected: string; why: string }> = [
+    { value: '2026-09-19T01:00:00Z', expected: '03:00', why: 'today, two hours ahead of UTC' },
+    { value: '2026-09-20T01:00:00Z', expected: '20 Sep 03:00', why: 'tomorrow' },
+    { value: '2026-09-17T08:15:00Z', expected: '17 Sep 10:15', why: 'the day before yesterday' },
+    {
+      value: '2026-09-18T23:30:00Z',
+      expected: '01:30',
+      why: 'today in Amsterdam while it is still yesterday in UTC',
+    },
+    {
+      value: '2026-09-19T22:00:00Z',
+      now: Date.parse('2026-09-19T21:00:00Z'),
+      expected: '20 Sep 00:00',
+      why: 'midnight reads 00:00, never 24:00',
+    },
+    { value: '2027-01-05T02:00:00Z', expected: '5 Jan 2027 03:00', why: 'another year, in CET' },
+    { value: '2026-09-19T03:00:00+02:00', expected: '03:00', why: 'an offset on the wire' },
+  ];
+  for (const entry of cases) {
+    assert.strictEqual(
+      timerTime(entry.value, ZONE, entry.now === undefined ? NOW : entry.now),
+      entry.expected,
+      entry.why
+    );
+  }
+});
+
+// A zone this host's time-zone data does not carry is the constructor's RangeError — the row reads
+// UTC rather than throwing out of the render.
+test('a zone this host does not know reads UTC', () => {
+  assert.strictEqual(timerTime('2026-09-19T01:00:00Z', 'Mars/Olympus_Mons', NOW), '01:00');
+  assert.strictEqual(timerTime('2026-09-19T01:00:00Z', 'UTC', NOW), '01:00');
+});
+
+test('a value that is no instant is rendered verbatim', () => {
+  assert.strictEqual(timerTime('soon', ZONE, NOW), 'soon');
+});
+
+// The description beside the title: the project, and when it next runs. A one-off whose occurrence
+// is consumed has no next run.
+test('the description is the repo and the next run', () => {
+  assert.strictEqual(timerDescription(timer(), NOW), 'pvginkel/KubeCoder · 20 Sep 03:00');
+  assert.strictEqual(
+    timerDescription(timer({ nextRunAt: '2026-09-19T20:00:00Z' }), NOW),
+    'pvginkel/KubeCoder · 22:00'
+  );
+  assert.strictEqual(timerNext(timer({ nextRunAt: null }), NOW), 'no next run');
+  assert.strictEqual(
+    timerDescription(timer({ nextRunAt: undefined }), NOW),
+    'pvginkel/KubeCoder · no next run'
+  );
+});
+
+// The more recent of the two records, compared as instants — a failure written with an offset
+// that is later than a success written in UTC is later, whatever the strings compare as.
+test('the failure is the latest record only when it started after the success', () => {
+  assert.strictEqual(latestFailure(timer()), undefined);
+  assert.strictEqual(latestFailure(timer({ lastSuccess: success() })), undefined);
+
+  const newer = failure({ startedAt: '2026-09-19T01:00:06Z' });
+  assert.strictEqual(latestFailure(timer({ lastSuccess: success(), lastFailure: newer })), newer);
+
+  const alone = failure();
+  assert.strictEqual(latestFailure(timer({ lastFailure: alone })), alone);
+
+  const older = failure();
+  assert.strictEqual(latestFailure(timer({ lastSuccess: success(), lastFailure: older })), undefined);
+
+  // 03:30 at +02:00 is 01:30Z — later than the success's 01:00:05Z, though it sorts first as text.
+  const offset = failure({ startedAt: '2026-09-19T03:30:00+02:00' });
+  assert.strictEqual(
+    latestFailure(timer({ lastSuccess: success(), lastFailure: offset })),
+    offset
+  );
+});
+
+// The row's icon: a run in flight spins whatever the records say; otherwise the more recent record
+// decides, and a success or a timer never run reads as the clock.
+test('the icon follows the run in flight, then the more recent record', () => {
+  const running = {
+    scheduledFor: '2026-09-19T01:00:00Z',
+    startedAt: '2026-09-19T01:00:05Z',
+    envId: 'env-a',
+    startedEnvironment: false,
+  };
+  const cases: Array<{ name: string; timer: Timer; icon: string; color: string }> = [
+    { name: 'never run', timer: timer(), icon: 'clock', color: 'icon.foreground' },
+    {
+      name: 'last run succeeded',
+      timer: timer({ lastSuccess: success(), lastFailure: failure({ outcome: 'failed' }) }),
+      icon: 'clock',
+      color: 'icon.foreground',
+    },
+    {
+      name: 'last run skipped',
+      timer: timer({ lastFailure: failure() }),
+      icon: 'warning',
+      color: 'charts.yellow',
+    },
+    {
+      name: 'last run failed',
+      timer: timer({
+        lastSuccess: success(),
+        lastFailure: failure({
+          startedAt: '2026-09-19T02:00:00Z',
+          outcome: 'failed',
+          reason: 'timeout',
+        }),
+      }),
+      icon: 'error',
+      color: 'charts.red',
+    },
+    {
+      name: 'running, over a failure',
+      timer: timer({ running, lastFailure: failure({ outcome: 'failed' }) }),
+      icon: 'sync~spin',
+      color: 'charts.blue',
+    },
+  ];
+  for (const entry of cases) {
+    assert.deepStrictEqual(
+      timerIcon(entry.timer),
+      { icon: entry.icon, color: entry.color },
+      entry.name
+    );
+  }
+});
+
+// Run now is absent while a run is in flight — the controller refuses it with a `409` — and Delete
+// is on every row.
+test('a row offers Run now unless a run is in flight, and Delete always', () => {
+  assert.strictEqual(
+    timerContextValue(timer()),
+    [TIMER_ROW_CONTEXT, TIMER_RUN_TOKEN, TIMER_DELETE_TOKEN].join(' ')
+  );
+  assert.strictEqual(
+    timerContextValue(
+      timer({
+        running: {
+          scheduledFor: '2026-09-19T01:00:00Z',
+          startedAt: '2026-09-19T01:00:05Z',
+          startedEnvironment: true,
+        },
+      })
+    ),
+    [TIMER_ROW_CONTEXT, TIMER_DELETE_TOKEN].join(' ')
+  );
+});
+
+// The bot's words for all nine reasons (bot/src/kubecoder_bot/render.py, the D2 ruling): a skip
+// names no environment, a failure names the one the run reached where the record carries one, and
+// a timeout states no duration.
+test('every reason has its words, with the environment and without it', () => {
+  const cases: Array<{ reason: TimerFailureReason; reached: string; unreached: string }> = [
+    {
+      reason: 'in-use',
+      reached: 'every environment was in use',
+      unreached: 'every environment was in use',
+    },
+    {
+      reason: 'no-environment',
+      reached: 'the project has no environment',
+      unreached: 'the project has no environment',
+    },
+    {
+      reason: 'no-capacity',
+      reached: 'no capacity to start an environment',
+      unreached: 'no capacity to start an environment',
+    },
+    {
+      reason: 'start',
+      reached: 'could not start KubeCoder\\-1',
+      unreached: 'could not start an environment',
+    },
+    {
+      reason: 'worker-unreachable',
+      reached: 'could not reach the worker in KubeCoder\\-1',
+      unreached: 'could not reach the worker',
+    },
+    { reason: 'timeout', reached: 'timed out in KubeCoder\\-1', unreached: 'timed out' },
+    {
+      reason: 'turn-error',
+      reached: 'the turn ended in an error in KubeCoder\\-1',
+      unreached: 'the turn ended in an error',
+    },
+    {
+      reason: 'controller-restarted',
+      reached: 'lost to a controller restart in KubeCoder\\-1',
+      unreached: 'lost to a controller restart',
+    },
+    {
+      reason: 'controller-error',
+      reached: 'the controller hit an unexpected error in KubeCoder\\-1',
+      unreached: 'the controller hit an unexpected error',
+    },
+  ];
+  for (const entry of cases) {
+    assert.strictEqual(
+      timerReason(failure({ reason: entry.reason, envId: 'env-a' }), labelFor),
+      entry.reached,
+      entry.reason + ' with an environment'
+    );
+    assert.strictEqual(
+      timerReason(failure({ reason: entry.reason, envId: null }), labelFor),
+      entry.unreached,
+      entry.reason + ' without one'
+    );
+  }
+});
+
+// This extension updates itself on its own clock, so it can meet a controller whose reason set has
+// grown past its own: that reason reads as its slug rather than breaking the hover.
+test('a reason newer than this build reads as its slug', () => {
+  const newer = failure({ reason: 'quota_exhausted' as TimerFailureReason, envId: 'env-a' });
+  assert.strictEqual(timerReason(newer, labelFor), 'quota\\_exhausted');
+});
+
+// The hover, whole: the schedule, the next run, the run in flight, then the two records kept apart
+// — the failure with its outcome, its words and every environment it judged. No zone is named.
+test('the hover carries the schedule, the run in flight and both records apart', () => {
+  const hover = timerTooltip(
+    timer({
+      running: {
+        scheduledFor: '2026-09-19T09:55:00Z',
+        startedAt: '2026-09-19T09:55:02Z',
+        envId: 'env-a',
+        sessionName: 'claude-4',
+        startedEnvironment: false,
+      },
+      lastSuccess: success(),
+      lastFailure: failure({
+        judged: [
+          { envId: 'env-a', detail: 'session claude-2 is working' },
+          { envId: 'env-b', detail: 'its setup is still running' },
+        ],
+      }),
+    }),
+    labelFor,
+    NOW
+  );
+
+  assert.strictEqual(
+    hover,
+    [
+      '**Nightly triage** · pvginkel/KubeCoder',
+      'Schedule: cron `0 3 * * *`',
+      'Next run: 20 Sep 03:00',
+      'Running since 11:55 in KubeCoder\\-1',
+      'Last success: 03:00 in KubeCoder\\-1',
+      'Last failure: 18 Sep 03:00 — skipped: every environment was in use:',
+      '• KubeCoder\\-1: session claude\\-2 is working',
+      '• env\\-b: its setup is still running',
+    ].join(HARD_BREAK)
+  );
+  assert.doesNotMatch(hover, /Amsterdam|Europe|UTC/);
+});
+
+// A timer never run says so of both records, and a one-off states its instant — in the zone, dated
+// by the same rule as every other time.
+test('a one-off never run says so of both records', () => {
+  const hover = timerTooltip(
+    timer({ cron: null, at: '2026-09-25T07:00:00Z', nextRunAt: '2026-09-25T07:00:00Z' }),
+    labelFor,
+    NOW
+  );
+
+  assert.strictEqual(
+    hover,
+    [
+      '**Nightly triage** · pvginkel/KubeCoder',
+      'Schedule: at 25 Sep 09:00',
+      'Next run: 25 Sep 09:00',
+      'Last success: never',
+      'Last failure: never',
+    ].join(HARD_BREAK)
+  );
+});
+
+// A failure that reached no environment names none, and one that judged none ends without the
+// colon that would lead into the judged lines.
+test('a failure that judged nothing ends its line on the reason', () => {
+  const hover = timerTooltip(
+    timer({
+      lastFailure: failure({ outcome: 'failed', reason: 'controller-error', envId: null }),
+    }),
+    labelFor,
+    NOW
+  );
+  const lines = hover.split(HARD_BREAK);
+
+  assert.strictEqual(
+    lines[lines.length - 1],
+    'Last failure: 18 Sep 03:00 — failed: the controller hit an unexpected error'
+  );
+});
+
+// Wire text is prose, not markup: a title, a repo and a judged environment's detail are escaped,
+// and a cron carrying a backtick stays inside its code span.
+test('wire text in the hover is escaped', () => {
+  const hover = timerTooltip(
+    timer({
+      title: 'Sweep *all* the_things',
+      repo: 'pvginkel/Kube_Coder',
+      cron: '0 3 * * `1`',
+      lastFailure: failure({
+        judged: [{ envId: 'env-a', detail: 'Admission blocked [node](x)' }],
+      }),
+    }),
+    labelFor,
+    NOW
+  );
+
+  assert.ok(hover.startsWith('**Sweep \\*all\\* the\\_things** · pvginkel/Kube\\_Coder'), hover);
+  assert.ok(hover.includes('Schedule: cron `` 0 3 * * `1` ``'), hover);
+  assert.ok(hover.includes('• KubeCoder\\-1: Admission blocked \\[node\\]\\(x\\)'), hover);
+});
+
+test('timers order by title, then repo, then id', () => {
+  const rows = [
+    timer({ timerId: 't-3', title: 'b' }),
+    timer({ timerId: 't-2', title: 'a', repo: 'z/z' }),
+    timer({ timerId: 't-1', title: 'a', repo: 'z/z' }),
+    timer({ timerId: 't-4', title: 'a', repo: 'a/a' }),
+  ];
+
+  assert.deepStrictEqual(
+    rows.sort(compareTimers).map((row) => row.timerId),
+    ['t-4', 't-1', 't-2', 't-3']
+  );
+});
+
+// Delete's modal names the timer by its title and its project, and its affirmative is the verb.
+test('the delete confirmation names the timer and its project', () => {
+  assert.deepStrictEqual(deleteTimerConfirmation(timer()), {
+    message: 'Delete timer Nightly triage · pvginkel/KubeCoder?',
+    detail: "It runs no more, and it can't be restored.",
+    affirmative: 'Delete',
+  });
+});
+
+// The ruled count badge: the number of timers, cleared at zero.
+test('the badge counts the timers and is cleared at zero', () => {
+  assert.strictEqual(timerBadge(0), undefined);
+  assert.deepStrictEqual(timerBadge(1), { value: 1, tooltip: '1 timer' });
+  assert.deepStrictEqual(timerBadge(3), { value: 3, tooltip: '3 timers' });
+});

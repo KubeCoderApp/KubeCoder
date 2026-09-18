@@ -11,23 +11,31 @@
 // connect, empty sets included, so what an env is holding is known from the moment its row is
 // drawn (api/controller-api.md).
 //
+// The store holds the timers view's model too: every timer of every project, as its last `timer`
+// frame carried it. Nothing fetches those either — the connect seed sends one `timer` frame per
+// timer the controller holds — so they live and die with the seed and the clear exactly as the
+// session sets do (lib/timers.ts is what one looks like as a row).
+//
 // `vscode`-free, like everything else under lib/: the store signals a change through the callback
 // its owner hands it, so it runs under `node --test` with no host.
 
-import type { Environment, EnvironmentSessions, SessionView } from '../contracts/contracts';
+import type { Environment, EnvironmentSessions, SessionView, Timer } from '../contracts/contracts';
 import type { SseFrame } from './sse';
+import { compareTimers } from './timers';
 
-// What moved, handed to the store's owner with every change. The environment view re-renders
-// whole whichever it is; what the kind decides is which OTHER readings of the fleet moved with it
-// — capacity is a function of which environments hold a pod and the attachment probe of which
-// transports are up, and neither is a function of one env's session set. `cleared` is the one
-// change that must not send the window back to the controller — it is the credential going.
+// What moved, handed to the store's owner with every change. The kind decides which readings of
+// the fleet moved with it — capacity is a function of which environments hold a pod and the
+// attachment probe of which transports are up, and neither is a function of one env's session set
+// or of a timer; no environment row is a function of a timer either. `cleared` is the one change
+// that must not send the window back to the controller — it is the credential going.
 export type FleetChange =
   | { kind: 'seeded' }
   | { kind: 'cleared' }
   | { kind: 'state'; envId: string }
   | { kind: 'sessions'; envId: string }
-  | { kind: 'gone'; envId: string };
+  | { kind: 'gone'; envId: string }
+  | { kind: 'timer'; timerId: string }
+  | { kind: 'timer-gone'; timerId: string };
 
 // The row's label: the env's name when it is set, else its env-id — the fleet-wide rule of
 // record (`display_label_or`, bot/src/kubecoder_bot/render.py:188). Both `null` and the empty
@@ -54,12 +62,14 @@ export class FleetStore {
   // frame has arrived for yet, which — the connect seed being one frame per env — is a state the
   // tree sees only between the fetch landing and the frames queued behind it draining (stream.ts).
   private readonly sessionSets = new Map<string, SessionView[]>();
+  private readonly timerSet = new Map<string, Timer>();
 
   constructor(private readonly onChange: (change: FleetChange) => void) {}
 
   // The client's own fetch, adopted whole: it is the reconcile, so an env it does not carry is
-  // one that left while this window was not listening. The session sets go with it — the
-  // connection this seed belongs to re-sends every one of them.
+  // one that left while this window was not listening. The session sets and the timers go with it
+  // — the connection this seed belongs to re-sends every one of them, so a timer deleted while the
+  // window was not listening is gone once the seed's frames have drained.
   //
   // `unprojectable` is the answer's second field: the env-ids whose record is present but did not
   // project this time, so `items` carries no state for them and their absence from it is not a
@@ -88,6 +98,7 @@ export class FleetStore {
     }
     this.environments.clear();
     this.sessionSets.clear();
+    this.timerSet.clear();
     for (const environment of items) {
       this.environments.set(environment.envId, environment);
     }
@@ -119,6 +130,22 @@ export class FleetStore {
     this.onChange({ kind: 'gone', envId });
   }
 
+  // One timer, whole.
+  applyTimer(timer: Timer): void {
+    this.timerSet.set(timer.timerId, timer);
+    this.onChange({ kind: 'timer', timerId: timer.timerId });
+  }
+
+  // A timer created and deleted before this window drained reaches it as the `timer-gone` alone
+  // (api/controller-api.md, the timer channel), so one for a timer the store does not hold moves
+  // nothing.
+  applyTimerGone(timerId: string): void {
+    if (!this.timerSet.delete(timerId)) {
+      return;
+    }
+    this.onChange({ kind: 'timer-gone', timerId });
+  }
+
   // Drops the fleet. The view holds rows only while the credential is one the controller accepts:
   // VS Code renders a view's welcome contents only while it has NO children, so a tree still
   // holding the last fleet it saw would hide the first-run surface that says the credential is
@@ -126,6 +153,7 @@ export class FleetStore {
   clear(): void {
     this.environments.clear();
     this.sessionSets.clear();
+    this.timerSet.clear();
     this.onChange({ kind: 'cleared' });
   }
 
@@ -141,24 +169,35 @@ export class FleetStore {
   sessions(envId: string): SessionView[] {
     return this.sessionSets.get(envId) || [];
   }
+
+  timers(): Timer[] {
+    return [...this.timerSet.values()].sort(compareTimers);
+  }
+
+  timer(timerId: string): Timer | undefined {
+    return this.timerSet.get(timerId);
+  }
 }
 
 // The parse boundary for a pushed frame. A declared type is not a check: the payload is whatever
-// the socket delivered, and the store keys on `envId`, so that is what is established here.
-function readEnvId(parsed: unknown): string | undefined {
+// the socket delivered, and the store keys on `envId` or `timerId`, so that is what is established
+// here.
+function readKey(parsed: unknown, key: 'envId' | 'timerId'): string | undefined {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return undefined;
   }
-  const envId = (parsed as Record<string, unknown>).envId;
-  return typeof envId === 'string' && envId !== '' ? envId : undefined;
+  const value = (parsed as Record<string, unknown>)[key];
+  return typeof value === 'string' && value !== '' ? value : undefined;
 }
 
-// applyFrame folds one frame into the store, and is where the fleet stream's five kinds are
+// applyFrame folds one frame into the store, and is where the fleet stream's seven kinds are
 // decided between:
 //
 //   state        this env's projection, whole — replaces what the store holds for it
 //   sessions     this env's session set, whole — replaces what the store holds for it
 //   gone         the env left — removed, session set and all
+//   timer        this timer, whole — replaces what the store holds for it
+//   timer-gone   the timer was deleted — removed
 //   notification DROPPED. v1 raises nothing on a state change or an agent message (R31): three
 //                open windows would raise it three times, and Telegram is where notifications
 //                still land.
@@ -171,7 +210,13 @@ function readEnvId(parsed: unknown): string | undefined {
 // emit has ever seen one. Nothing else in the ladder echoes a payload either: a garbled frame is
 // reported by kind alone.
 export function applyFrame(store: FleetStore, frame: SseFrame): void {
-  if (frame.event !== 'state' && frame.event !== 'gone' && frame.event !== 'sessions') {
+  const timerFrame = frame.event === 'timer' || frame.event === 'timer-gone';
+  if (
+    !timerFrame &&
+    frame.event !== 'state' &&
+    frame.event !== 'gone' &&
+    frame.event !== 'sessions'
+  ) {
     return;
   }
   let parsed: unknown;
@@ -181,7 +226,20 @@ export function applyFrame(store: FleetStore, frame: SseFrame): void {
     console.warn('[kubecoder-desktop] ' + frame.event + ' frame dropped: invalid JSON');
     return;
   }
-  const envId = readEnvId(parsed);
+  if (timerFrame) {
+    const timerId = readKey(parsed, 'timerId');
+    if (timerId === undefined) {
+      console.warn('[kubecoder-desktop] ' + frame.event + ' frame dropped: no timer id');
+      return;
+    }
+    if (frame.event === 'timer') {
+      store.applyTimer(parsed as Timer);
+      return;
+    }
+    store.applyTimerGone(timerId);
+    return;
+  }
+  const envId = readKey(parsed, 'envId');
   if (envId === undefined) {
     console.warn('[kubecoder-desktop] ' + frame.event + ' frame dropped: no env id');
     return;

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
-import type { Environment, SessionView } from '../contracts/contracts';
+import type { Environment, SessionView, Timer } from '../contracts/contracts';
 import { FleetStore, applyFrame, displayName } from '../lib/fleet';
+import type { FleetChange } from '../lib/fleet';
 
 // An environment as the fleet holds one. The store keys on `envId` and carries every other field
 // through untouched, so the fixture states the two fields these assertions read and nothing else.
@@ -313,4 +314,146 @@ test('an undecodable or id-less frame is dropped, reported without its payload',
   for (const line of warnings) {
     assert.ok(!line.includes('envId'), line);
   }
+});
+
+// --- the timers ---------------------------------------------------------------------------------
+
+// A timer as a `timer` frame carries one. The store keys on `timerId` and orders on the title and
+// the repo, so the fixture states those and the rest of the required shape.
+function timer(timerId: string, title: string, repo = 'pvginkel/KubeCoder'): Timer {
+  return {
+    timerId,
+    repo,
+    title,
+    prompt: 'Triage the inbox.',
+    cron: '0 3 * * *',
+    timezone: 'Europe/Amsterdam',
+    createdAt: '2026-09-18T08:00:00Z',
+  };
+}
+
+function timerIds(store: FleetStore): string[] {
+  return store.timers().map((held) => held.timerId);
+}
+
+// A store plus every change its owner was handed, in order.
+function storeWithChanges(): { store: FleetStore; changes: FleetChange[] } {
+  const changes: FleetChange[] = [];
+  const store = new FleetStore((change) => {
+    changes.push(change);
+  });
+  return { store, changes };
+}
+
+// A `timer` frame is whole and latest-wins per timer, and it touches no other; the change names
+// the timer, which is what tells the owner no environment moved.
+test('a timer frame replaces one timer whole, and no other', () => {
+  const { store, changes } = storeWithChanges();
+  store.applyTimer(timer('t-1', 'Nightly triage'));
+  store.applyTimer(timer('t-2', 'Weekly digest'));
+  store.applyTimer(timer('t-1', 'Nightly sweep'));
+
+  assert.strictEqual((store.timer('t-1') as Timer).title, 'Nightly sweep');
+  assert.strictEqual((store.timer('t-2') as Timer).title, 'Weekly digest');
+  assert.deepStrictEqual(changes, [
+    { kind: 'timer', timerId: 't-1' },
+    { kind: 'timer', timerId: 't-2' },
+    { kind: 'timer', timerId: 't-1' },
+  ]);
+});
+
+// A `timer-gone` rides the wire once per deletion — and a timer created and deleted before the
+// window drained reaches it as the `timer-gone` alone, which is nothing to do and moves nothing.
+test('a timer-gone removes the timer, and one for a timer not held moves nothing', () => {
+  const { store, changes } = storeWithChanges();
+  store.applyTimer(timer('t-1', 'Nightly triage'));
+  store.applyTimerGone('t-1');
+  store.applyTimerGone('t-1');
+  store.applyTimerGone('t-9');
+
+  assert.deepStrictEqual(timerIds(store), []);
+  assert.strictEqual(store.timer('t-1'), undefined);
+  assert.deepStrictEqual(changes, [
+    { kind: 'timer', timerId: 't-1' },
+    { kind: 'timer-gone', timerId: 't-1' },
+  ]);
+});
+
+// The connect seed re-sends every timer the controller holds, behind the fetch (lib/stream.ts), so
+// the fetch drops them all: a timer deleted while the window was not listening is not re-sent and
+// is gone. A cleared fleet is a credential the controller no longer accepts, and takes them too.
+test('a re-seed and a clear both drop every timer', () => {
+  const { store } = storeWithChanges();
+  store.applyTimer(timer('t-1', 'Nightly triage'));
+  store.applyTimer(timer('t-2', 'Weekly digest'));
+  store.seed([environment('env-a', 'alpha')], ['env-a']);
+  assert.deepStrictEqual(timerIds(store), []);
+
+  store.applyTimer(timer('t-2', 'Weekly digest'));
+  store.clear();
+  assert.deepStrictEqual(timerIds(store), []);
+});
+
+// The timers view renders what the store lists: by title, then by project — two projects can hold
+// a timer titled alike — then by id. Arrival order is not an order at all.
+test('timers are listed by title, then by repo, then by id', () => {
+  const { store } = storeWithChanges();
+  store.applyTimer(timer('t-4', 'Weekly digest'));
+  store.applyTimer(timer('t-3', 'Nightly triage', 'pvginkel/KubeCoder'));
+  store.applyTimer(timer('t-2', 'Nightly triage', 'pvginkel/HelmCharts'));
+  store.applyTimer(timer('t-1', 'Nightly triage', 'pvginkel/KubeCoder'));
+
+  assert.deepStrictEqual(timerIds(store), ['t-2', 't-1', 't-3', 't-4']);
+});
+
+test('a timer frame and a timer-gone frame are decoded and applied', () => {
+  const { store, changes } = storeWithChanges();
+  const warnings = captureWarnings(() => {
+    applyFrame(store, {
+      event: 'timer',
+      data: JSON.stringify(timer('t-1', 'Nightly triage')),
+    });
+  });
+  assert.deepStrictEqual(timerIds(store), ['t-1']);
+  assert.strictEqual((store.timer('t-1') as Timer).title, 'Nightly triage');
+
+  applyFrame(store, { event: 'timer-gone', data: '{"timerId":"t-1"}' });
+  assert.deepStrictEqual(timerIds(store), []);
+  assert.deepStrictEqual(
+    changes.map((change) => change.kind),
+    ['timer', 'timer-gone']
+  );
+  assert.deepStrictEqual(warnings, []);
+});
+
+// The timer rungs share the ladder's parse boundary: a frame that cannot be read, or that carries
+// no timer id, is dropped and reported by kind — never by its payload, whose prompt is free text.
+test('an undecodable or id-less timer frame is dropped, reported without its payload', () => {
+  const { store, changes } = storeWithChanges();
+  const warnings = captureWarnings(() => {
+    applyFrame(store, { event: 'timer', data: '{"timerId":' });
+    applyFrame(store, { event: 'timer', data: '{"timerId":"","prompt":"secret plans"}' });
+    applyFrame(store, { event: 'timer-gone', data: '["t-1"]' });
+    applyFrame(store, { event: 'timer', data: '{"envId":"env-a","prompt":"secret plans"}' });
+  });
+
+  assert.deepStrictEqual(changes, []);
+  assert.deepStrictEqual(warnings, [
+    '[kubecoder-desktop] timer frame dropped: invalid JSON',
+    '[kubecoder-desktop] timer frame dropped: no timer id',
+    '[kubecoder-desktop] timer-gone frame dropped: no timer id',
+    '[kubecoder-desktop] timer frame dropped: no timer id',
+  ]);
+});
+
+// The two channels do not cross: an environment frame moves no timer, and a timer frame no
+// environment.
+test('a timer frame moves no environment and an environment frame no timer', () => {
+  const { store } = storeWithChanges();
+  store.seed([environment('env-a', 'alpha')]);
+  applyFrame(store, { event: 'timer', data: JSON.stringify(timer('env-a', 'Nightly triage')) });
+  applyFrame(store, { event: 'gone', data: '{"envId":"env-a"}' });
+
+  assert.deepStrictEqual(ids(store), []);
+  assert.deepStrictEqual(timerIds(store), ['env-a']);
 });

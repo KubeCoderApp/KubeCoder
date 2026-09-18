@@ -13,6 +13,7 @@ import {
   CONTROLLER_URL_SETTING,
   CREDENTIAL_STATE_CONTEXT_KEY,
   DELETE_ENVIRONMENT_COMMAND_ID,
+  DELETE_TIMER_COMMAND_ID,
   ENROLL_MACHINE_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
@@ -30,6 +31,7 @@ import {
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
+  RUN_TIMER_COMMAND_ID,
   SESSION_ROW_CONTEXT,
   SHOW_SSH_ACTIONS_SETTING,
   SHOW_TUNNEL_ACTIONS_SETTING,
@@ -37,9 +39,12 @@ import {
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
+  TIMERS_VIEW_ID,
+  TIMER_ROW_CONTEXT,
   VIEW_CONTAINER_ID,
   environmentRowWhen,
   sessionRowWhen,
+  timerRowWhen,
 } from '../lib/views';
 import {
   CREATE_SESSION_TOKEN,
@@ -57,7 +62,8 @@ import {
   sessionContextValue,
   sessionRows,
 } from '../lib/sessions';
-import type { EnvStatus, Environment, SessionView } from '../contracts/contracts';
+import { TIMER_DELETE_TOKEN, TIMER_RUN_TOKEN, timerContextValue } from '../lib/timers';
+import type { EnvStatus, Environment, SessionView, Timer } from '../contracts/contracts';
 
 // Both visibility settings on and this window attached to nothing — the out-of-the-box install.
 const OPEN_ON: OpenActions = { ssh: true, tunnel: true };
@@ -159,6 +165,8 @@ const ROW_VERBS = [
   CREATE_SESSION_COMMAND_ID,
   ATTACH_SESSION_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
+  RUN_TIMER_COMMAND_ID,
+  DELETE_TIMER_COMMAND_ID,
 ];
 
 // R1: the extension runs UI-side, in the operator's local VS Code, so it is reachable in a window
@@ -169,9 +177,10 @@ test('runs UI-side', () => {
   assert.strictEqual(manifest.main, './out/extension.js');
 });
 
-// R1/R9: one Activity Bar container of its own, holding two views — the environment tree, then
-// capacity at the bottom. The order is the manifest's and is what puts capacity last.
-test('contributes one activity bar container holding the two views, capacity last', () => {
+// R1/R9/R7: one Activity Bar container of its own, holding three views — the environment tree,
+// the timers, then capacity at the bottom. The order is the manifest's and is what puts the timers
+// between the two and capacity last.
+test('contributes one activity bar container holding the three views, capacity last', () => {
   const containers = manifest.contributes.viewsContainers.activitybar;
   assert.strictEqual(containers.length, 1);
   assert.strictEqual(containers[0].id, VIEW_CONTAINER_ID);
@@ -181,7 +190,23 @@ test('contributes one activity bar container holding the two views, capacity las
   assert.deepStrictEqual(Object.keys(manifest.contributes.views), [VIEW_CONTAINER_ID]);
   assert.deepStrictEqual(
     manifest.contributes.views[VIEW_CONTAINER_ID].map((view) => view.id),
-    [ENVIRONMENTS_VIEW_ID, CAPACITY_VIEW_ID]
+    [ENVIRONMENTS_VIEW_ID, TIMERS_VIEW_ID, CAPACITY_VIEW_ID]
+  );
+});
+
+// R7, as the operator ruled it: the timer count is the view's badge, never its title — the name is
+// the bare word, and nothing else in the manifest names the view.
+test('the timers view is named Timers and carries no count in its title', () => {
+  const timers = manifest.contributes.views[VIEW_CONTAINER_ID].find(
+    (view) => view.id === TIMERS_VIEW_ID
+  );
+  assert.ok(timers !== undefined);
+  assert.strictEqual(timers.name, 'Timers');
+  assert.deepStrictEqual(
+    manifest.contributes.menus['view/title'].filter((entry) =>
+      (entry.when || '').includes(TIMERS_VIEW_ID)
+    ),
+    []
   );
 });
 
@@ -253,6 +278,8 @@ test('contributes the title verbs, the credential commands and the row verbs', (
       CREATE_SESSION_COMMAND_ID,
       ATTACH_SESSION_COMMAND_ID,
       STOP_SESSION_COMMAND_ID,
+      RUN_TIMER_COMMAND_ID,
+      DELETE_TIMER_COMMAND_ID,
     ]
   );
   // A command reads as KubeCoder's either way round: the palette entries carry it in their title,
@@ -586,17 +613,33 @@ test('an environment row carries the lifecycle slot inline and the rest in the o
       when: sessionRowWhen(SESSION_STOP_TOKEN),
       group: 'inline@2',
     },
+    {
+      command: RUN_TIMER_COMMAND_ID,
+      when: timerRowWhen(TIMER_RUN_TOKEN),
+      group: 'inline@1',
+    },
+    {
+      command: DELETE_TIMER_COMMAND_ID,
+      when: timerRowWhen(TIMER_DELETE_TOKEN),
+      group: '9_timer@1',
+    },
   ]);
 });
 
 // The environment view holds two kinds of row, and a menu entry that named the view alone would
 // put an environment's buttons on the session rows under it. Every entry names the row KIND too,
-// which is what the `viewItem` half of each clause is.
+// which is what the `viewItem` half of each clause is — and a timer row's entries name the timers
+// view and its kind.
 test('every row menu entry is scoped to the view and to a row kind', () => {
+  const scopes = [
+    'view == ' + ENVIRONMENTS_VIEW_ID + ' && viewItem =~ /^' + ENVIRONMENT_ROW_CONTEXT + '\\b',
+    'view == ' + ENVIRONMENTS_VIEW_ID + ' && viewItem =~ /^' + SESSION_ROW_CONTEXT + '\\b',
+    'view == ' + TIMERS_VIEW_ID + ' && viewItem =~ /^' + TIMER_ROW_CONTEXT + '\\b',
+  ];
   for (const entry of manifest.contributes.menus['view/item/context']) {
     assert.ok(
-      (entry.when || '').startsWith('view == ' + ENVIRONMENTS_VIEW_ID + ' && viewItem =~ /'),
-      entry.command + ' is not scoped to an environment row'
+      scopes.some((scope) => (entry.when || '').startsWith(scope)),
+      entry.command + ' is not scoped to a view and a row kind'
     );
   }
 });
@@ -1006,22 +1049,94 @@ test('the manifest matches the session buttons the attach gate allows', () => {
   }
 });
 
-// The two row kinds, kept apart by their markers, and the other view. An environment's buttons
-// may not reach the session rows under it, a session's may not reach the environment, and neither
-// belongs to the capacity panel.
+// The three row kinds, kept apart by their markers and their views, and the capacity view. An
+// environment's buttons may not reach the session rows under it, a session's may not reach the
+// environment, a timer's reach neither and neither's reaches a timer, and none belongs to the
+// capacity panel.
 test('no button reaches another row kind or the capacity view', () => {
   const environmentRow = environmentContextValue(environment(), OPEN_ON);
   const sessionRow = sessionContextValue(row(session(), false), true);
+  const timerRow = timerContextValue(timer());
 
   for (const command of buttonsOn(ENVIRONMENTS_VIEW_ID, environmentRow)) {
     assert.ok(!SESSION_VERBS.includes(command), command + ' reaches an environment row');
+    assert.ok(!TIMER_VERBS.includes(command), command + ' reaches an environment row');
   }
   for (const command of buttonsOn(ENVIRONMENTS_VIEW_ID, sessionRow)) {
     assert.ok(SESSION_VERBS.includes(command), command + ' reaches a session row');
   }
+  assert.deepStrictEqual(buttonsOn(TIMERS_VIEW_ID, timerRow), TIMER_VERBS);
+  assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, timerRow), []);
+  assert.deepStrictEqual(buttonsOn(TIMERS_VIEW_ID, environmentRow), []);
+  assert.deepStrictEqual(buttonsOn(TIMERS_VIEW_ID, sessionRow), []);
   assert.deepStrictEqual(buttonsOn(ENVIRONMENTS_VIEW_ID, SESSION_ROW_CONTEXT), []);
+  assert.deepStrictEqual(buttonsOn(TIMERS_VIEW_ID, TIMER_ROW_CONTEXT), []);
   assert.deepStrictEqual(buttonsOn(CAPACITY_VIEW_ID, environmentRow), []);
   assert.deepStrictEqual(buttonsOn(CAPACITY_VIEW_ID, sessionRow), []);
+  assert.deepStrictEqual(buttonsOn(CAPACITY_VIEW_ID, timerRow), []);
+});
+
+// A timer as the stream carries one, for the rows the timer table below matches.
+function timer(overrides: Partial<Timer> = {}): Timer {
+  return {
+    timerId: 't-1',
+    repo: 'pvginkel/KubeCoder',
+    title: 'Nightly triage',
+    prompt: 'Triage the inbox.',
+    cron: '0 3 * * *',
+    timezone: 'Europe/Amsterdam',
+    createdAt: '2026-09-18T08:00:00Z',
+    ...overrides,
+  };
+}
+
+// R7's two verbs, in the order the manifest contributes them: Run now inline, Delete in the context
+// menu.
+const TIMER_VERBS: string[] = [RUN_TIMER_COMMAND_ID, DELETE_TIMER_COMMAND_ID];
+
+// The timer row's buttons, matched by the host against the value a row really emits: Run now and
+// Delete on an idle row whatever its records say, Delete alone while a run is in flight.
+test('the manifest matches the timer buttons a run in flight allows', () => {
+  const running = {
+    scheduledFor: '2026-09-19T01:00:00Z',
+    startedAt: '2026-09-19T01:00:05Z',
+    startedEnvironment: false,
+  };
+  const cases: Array<{ name: string; timer: Timer; buttons: string[] }> = [
+    { name: 'never run', timer: timer(), buttons: TIMER_VERBS },
+    {
+      name: 'last run failed',
+      timer: timer({
+        lastFailure: {
+          scheduledFor: '2026-09-19T01:00:00Z',
+          startedAt: '2026-09-19T01:00:05Z',
+          endedAt: '2026-09-19T01:00:06Z',
+          outcome: 'failed',
+          reason: 'timeout',
+        },
+      }),
+      buttons: TIMER_VERBS,
+    },
+    { name: 'running', timer: timer({ running }), buttons: [DELETE_TIMER_COMMAND_ID] },
+  ];
+  for (const entry of cases) {
+    const contextValue = timerContextValue(entry.timer);
+    assert.deepStrictEqual(
+      buttonsOn(TIMERS_VIEW_ID, contextValue),
+      entry.buttons,
+      entry.name + ' carries the wrong buttons for ' + JSON.stringify(contextValue)
+    );
+  }
+});
+
+// Run now reads as the verb it is on the row's button, and Delete as the bare verb in the context
+// menu, as the environment's menu verbs do.
+test('the timer verbs read as Run Now and Delete', () => {
+  const titles = new Map(
+    (manifest.contributes.commands || []).map((entry) => [entry.command, entry.title || ''])
+  );
+  assert.strictEqual(titles.get(RUN_TIMER_COMMAND_ID), 'Run Now');
+  assert.strictEqual(titles.get(DELETE_TIMER_COMMAND_ID), 'Delete');
 });
 
 // R27: the attach is a command the IN-POD extension contributes, and the two projects meet on that

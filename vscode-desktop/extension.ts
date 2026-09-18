@@ -11,6 +11,7 @@ import {
   CREATE_SESSION_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
   DELETE_ENVIRONMENT_COMMAND_ID,
+  DELETE_TIMER_COMMAND_ID,
   ENROLL_MACHINE_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
@@ -27,11 +28,13 @@ import {
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
+  RUN_TIMER_COMMAND_ID,
   SHOW_SSH_ACTIONS_SETTING,
   SHOW_TUNNEL_ACTIONS_SETTING,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
+  TIMERS_VIEW_ID,
   UPDATE_MANIFEST_URL_SETTING,
 } from './lib/views';
 import { RELOAD_ACTION, SelfUpdate, updateInstalledMessage } from './lib/update';
@@ -48,6 +51,7 @@ import {
   connectFleetStream,
   createEnvironment,
   deleteEnvironment,
+  deleteTimer,
   enrollClient,
   failureCause,
   HELP_PATH,
@@ -65,6 +69,7 @@ import {
   renameEnvironment,
   resetEnvironment,
   restartEnvironment,
+  runTimer,
   searchRepos,
   startEnvironment,
   startSession,
@@ -134,9 +139,17 @@ import {
 } from './lib/sessions';
 import type { LaunchFolderPick, SessionRow } from './lib/sessions';
 import type { RowIcon } from './lib/rows';
+import {
+  deleteTimerConfirmation,
+  timerBadge,
+  timerContextValue,
+  timerDescription,
+  timerIcon,
+  timerTooltip,
+} from './lib/timers';
 import { FleetSession } from './lib/stream';
 import type { ConnectionState } from './lib/stream';
-import type { CapacityView, Environment } from './contracts/contracts';
+import type { CapacityView, Environment, Timer } from './contracts/contracts';
 
 // The status-bar item's id — stable, so the operator can hide it from the status bar's own
 // context menu, where `name` is what labels it.
@@ -250,10 +263,58 @@ class FleetTree implements vscode.TreeDataProvider<FleetNode> {
   }
 
   // Folds one change into the view: the store has already taken it, so the rows are rebuilt from
-  // what it now holds and the change itself is passed on to what else reads the fleet.
+  // what it now holds and the change itself is passed on to what else reads the fleet. A timer
+  // moving moves no environment row.
   private fold(change: FleetChange): void {
-    this.changed.fire();
+    if (change.kind !== 'timer' && change.kind !== 'timer-gone') {
+      this.changed.fire();
+    }
     this.observe(change);
+  }
+}
+
+// The fleet's label for an env-id — the one the environment view draws — and the env-id itself for
+// an environment this window does not hold.
+function labelIn(fleet: FleetStore, envId: string): string {
+  const environment = fleet.environment(envId);
+  return environment === undefined ? envId : displayName(environment);
+}
+
+// The timers view (R7): every timer of every project, as the store holds them off the stream's
+// timer channel — seeded on connect and pushed on every change, so nothing here fetches, polls or
+// refreshes. Every change the owner hands it re-renders the rows whole, as the environment view
+// does; the row's id is what keeps the one a frame replaced where it was.
+class TimersTree implements vscode.TreeDataProvider<Timer> {
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changed.event;
+
+  constructor(private readonly fleet: FleetStore) {}
+
+  refresh(): void {
+    this.changed.fire();
+  }
+
+  getChildren(element?: Timer): Timer[] {
+    return element === undefined ? this.fleet.timers() : [];
+  }
+
+  getTreeItem(timer: Timer): vscode.TreeItem {
+    const now = Date.now();
+    const item = new vscode.TreeItem(timer.title);
+    item.id = timer.timerId;
+    item.description = timerDescription(timer, now);
+    item.iconPath = themeIcon(timerIcon(timer));
+    // Run now inline and Delete in the context menu (lib/timers.ts, lib/views.ts).
+    item.contextValue = timerContextValue(timer);
+    // Not flagged `supportThemeIcons`: the hover is built out of wire text (lib/timers.ts).
+    item.tooltip = new vscode.MarkdownString(
+      timerTooltip(timer, (envId) => labelIn(this.fleet, envId), now)
+    );
+    return item;
+  }
+
+  dispose(): void {
+    this.changed.dispose();
   }
 }
 
@@ -1638,6 +1699,66 @@ class SessionVerbs {
   }
 }
 
+// The timer row's two verbs (R7), each one press in the environment verbs' shape: re-read the
+// timer from the store — the element the host hands a command is the row as it was RENDERED — gate
+// on what it still offers, confirm Delete, call, and report a refusal to the operator who pressed
+// it. Neither touches the rows: the timer's own frame moves them, as it does in every other
+// window.
+class TimerVerbs {
+  constructor(
+    private readonly access: ControllerAccess,
+    private readonly fleet: FleetStore
+  ) {}
+
+  async run(node: Timer): Promise<void> {
+    const timer = this.resolve(node);
+    if (timer === undefined) {
+      return;
+    }
+    // The row drops Run now while a run is in flight, and a row rendered before the run began can
+    // still be pressed — so the press says so rather than failing on the controller's `409`.
+    if (timer.running !== null && timer.running !== undefined) {
+      vscode.window.showErrorMessage('KubeCoder: timer ' + timer.title + ' is already running.');
+      return;
+    }
+    const outcome = await this.access.call((config) => runTimer(config, timer.timerId));
+    if (outcome.outcome !== 'ok') {
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not run timer ' + timer.title + ' — ' + failureCause(outcome)
+      );
+    }
+  }
+
+  async delete(node: Timer): Promise<void> {
+    const timer = this.resolve(node);
+    if (timer === undefined) {
+      return;
+    }
+    if (!(await confirm(deleteTimerConfirmation(timer)))) {
+      return;
+    }
+    const outcome = await this.access.call((config) => deleteTimer(config, timer.timerId));
+    // A delete answered `not-found` did what was asked: the timer was already gone.
+    if (outcome.outcome === 'problem' && outcome.type === 'not-found') {
+      return;
+    }
+    if (outcome.outcome !== 'ok') {
+      vscode.window.showErrorMessage(
+        'KubeCoder: could not delete timer ' + timer.title + ' — ' + failureCause(outcome)
+      );
+    }
+  }
+
+  // The timer as the store holds it now, or nothing — with the operator told which.
+  private resolve(node: Timer): Timer | undefined {
+    const timer = this.fleet.timer(node.timerId);
+    if (timer === undefined) {
+      vscode.window.showErrorMessage('KubeCoder: timer ' + node.title + ' no longer exists.');
+    }
+    return timer;
+  }
+}
+
 // The two built-in commands the self-update runs. `workbench.extensions.installExtension` takes
 // the VSIX's file URI and is what the palette's "Install from VSIX…" runs; neither command is this
 // extension's to contribute, and neither was exercised against a real host (R44).
@@ -1712,22 +1833,31 @@ export function activate(context: vscode.ExtensionContext): void {
   // same env, and an env the window does not hold falls back to its id.
   const capacity = new CapacityTree(
     () => access.call(readCapacity),
-    (envId) => {
-      const environment = tree.fleet.environment(envId);
-      return environment === undefined ? envId : displayName(environment);
-    },
+    (envId) => labelIn(tree.fleet, envId),
     systemClock
   );
 
   const tree = new FleetTree(
-    // Capacity is a function of which environments hold a pod, so a fleet that moved is figures
-    // that moved. A change that dropped the fleet reads nothing: `setReady` has already cleared
-    // the panel by the time one arrives. The attachment is re-run off the same change: the SSH
-    // match needs a snapshot to match against, and an environment whose tunnel has just come up
-    // is a new candidate to probe. A session set moving is neither — it moves no pod and no
-    // transport — so a `sessions` change re-renders the rows and asks nothing further.
+    // `timers` and `timersView` are initialized further down and this closure only ever runs from a
+    // fleet change, which cannot precede them.
+    //
+    // The timer rows name environments by the label the environment view draws, so they re-render
+    // on every change but a session set's; the badge counts the timers, which only a timer, the
+    // seed or the clear moves. Capacity is a function of which environments hold a pod, so a fleet
+    // that moved is figures that moved. A change that dropped the fleet reads nothing: `setReady`
+    // has already cleared the panel by the time one arrives. The attachment is re-run off the same
+    // change: the SSH match needs a snapshot to match against, and an environment whose tunnel has
+    // just come up is a new candidate to probe. A session set or a timer moving is neither — it
+    // moves no pod and no transport — so it asks nothing further.
     (change) => {
       if (change.kind === 'sessions') {
+        return;
+      }
+      timers.refresh();
+      if (change.kind !== 'state' && change.kind !== 'gone') {
+        timersView.badge = timerBadge(tree.fleet.timers().length);
+      }
+      if (change.kind === 'timer' || change.kind === 'timer-gone') {
         return;
       }
       capacity.refresh();
@@ -1739,6 +1869,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     (envId) => attached.transportFor(envId) !== undefined
   );
+  const timers = new TimersTree(tree.fleet);
 
   // `session` is initialized further down and this hook only ever runs later: activation's own
   // first publication above does not route through here, the SecretStorage read that publishes
@@ -1786,6 +1917,11 @@ export function activate(context: vscode.ExtensionContext): void {
     // contributed into `view/title`. Nothing else is contributed there — no refresh button (R11).
     showCollapseAll: true,
   });
+  // Its badge is the timer count, set off the store's changes above; the view's title carries no
+  // count (the operator's ruling).
+  const timersView = vscode.window.createTreeView(TIMERS_VIEW_ID, {
+    treeDataProvider: timers,
+  });
   const capacityView = vscode.window.createTreeView(CAPACITY_VIEW_ID, {
     treeDataProvider: capacity,
   });
@@ -1794,9 +1930,11 @@ export function activate(context: vscode.ExtensionContext): void {
   // from the palette — the manifest hides each with a `when: false` entry.
   const verbs = new EnvironmentVerbs(access, tree.fleet);
   const sessionVerbs = new SessionVerbs(access, tree);
+  const timerVerbs = new TimerVerbs(access, tree.fleet);
 
   context.subscriptions.push(
     environments,
+    timersView,
     capacityView,
     vscode.window.registerFileDecorationProvider(decorations),
     // The attachment settles after the first rows are drawn, and it changes both what a row is
@@ -1873,7 +2011,12 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(STOP_SESSION_COMMAND_ID, (node: SessionRow) =>
       sessionVerbs.stop(node)
     ),
+    vscode.commands.registerCommand(RUN_TIMER_COMMAND_ID, (node: Timer) => timerVerbs.run(node)),
+    vscode.commands.registerCommand(DELETE_TIMER_COMMAND_ID, (node: Timer) =>
+      timerVerbs.delete(node)
+    ),
     tree,
+    timers,
     capacity,
     indicator,
     decorations,

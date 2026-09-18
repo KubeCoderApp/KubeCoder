@@ -49,6 +49,7 @@ import type {
   SessionCwdsResponse,
   SessionOpResult,
   SessionStartRequest,
+  Timer,
   TunnelStatus,
 } from '../contracts/contracts';
 import { createSseReader } from './sse';
@@ -587,14 +588,10 @@ export function startSession(
   );
 }
 
-// The end of a session — `204`, no body, idempotent, and kind-agnostic. A body-decoding route
-// would read the empty answer as an undecodable one, so the decoder below is what tells the two
-// apart: any 2xx is the session ended, and everything else decodes as any other route's answer.
-//
-// The name goes into the path as it stands. Session names are ALLOCATED by the worker out of the
-// one `claude`, `claude-2`, … space (worker/internal/session/authority.go), so there is nothing in
-// one to encode — the same reason an env-id crosses verbatim.
-function decodeSessionEnded(
+// The decoder for a route whose success is a `204` with no body. A body-decoding route would read
+// the empty answer as an undecodable one, so this is what tells the two apart: any 2xx is done,
+// and everything else decodes as any other route's answer.
+function decodeNoContent(
   status: number,
   _headers: http.IncomingHttpHeaders,
   text: string
@@ -605,6 +602,11 @@ function decodeSessionEnded(
   return decodeResponse<void>(status, text);
 }
 
+// The end of a session — `204`, no body, idempotent, and kind-agnostic.
+//
+// The name goes into the path as it stands. Session names are ALLOCATED by the worker out of the
+// one `claude`, `claude-2`, … space (worker/internal/session/authority.go), so there is nothing in
+// one to encode — the same reason an env-id crosses verbatim.
 export function stopSession(
   config: ControllerConfig,
   envId: string,
@@ -616,7 +618,42 @@ export function stopSession(
     'DELETE',
     '/environments/' + envId + '/sessions/' + name,
     null,
-    decodeSessionEnded,
+    decodeNoContent,
+    options
+  );
+}
+
+// A timer's two operator routes, the timer row's verbs. A timer id is opaque rather than drawn from
+// a safe alphabet, so it is percent-encoded into the path.
+//
+// Run now answers `202` with the timer, its `running` set — the row moves when the timer's frame
+// lands, like every other move — and `409 conflict` while a run is in flight.
+export function runTimer(
+  config: ControllerConfig,
+  timerId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<Timer>> {
+  return sendRequest<Timer>(
+    config,
+    'POST',
+    '/timers/' + encodeURIComponent(timerId) + '/run',
+    null,
+    options
+  );
+}
+
+// `204`, no body.
+export function deleteTimer(
+  config: ControllerConfig,
+  timerId: string,
+  options?: ControllerCallOptions
+): Promise<ControllerOutcome<void>> {
+  return send<void>(
+    config,
+    'DELETE',
+    '/timers/' + encodeURIComponent(timerId),
+    null,
+    decodeNoContent,
     options
   );
 }

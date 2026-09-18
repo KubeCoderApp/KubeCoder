@@ -3,10 +3,12 @@
 // and test/manifest.test.ts compares the two, so a rename on one side reddens rather than
 // leaving a view that never gets a provider.
 
-// The Activity Bar container (R1), and the two views inside it (R9). Container membership and
-// order are the manifest's; the ids are shared.
+// The Activity Bar container (R1), and the three views inside it (R9): the environments, the
+// timers, and capacity last. Container membership and order are the manifest's; the ids are
+// shared.
 export const VIEW_CONTAINER_ID = 'kubecoderDesktop';
 export const ENVIRONMENTS_VIEW_ID = 'kubecoderDesktop.environments';
+export const TIMERS_VIEW_ID = 'kubecoderDesktop.timers';
 export const CAPACITY_VIEW_ID = 'kubecoderDesktop.capacity';
 
 // Both extensions run in the same window and a window has ONE command registry across its two
@@ -113,6 +115,11 @@ export const RESET_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'resetEnvironment';
 export const DELETE_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'deleteEnvironment';
 export const RENAME_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'renameEnvironment';
 
+// The timer row's two verbs: Run now inline, Delete in the row's context menu (lib/timers.ts).
+// Neither is reachable from the palette, for the reason the environment verbs are not.
+export const RUN_TIMER_COMMAND_ID = COMMAND_PREFIX + 'runTimer';
+export const DELETE_TIMER_COMMAND_ID = COMMAND_PREFIX + 'deleteTimer';
+
 // The environment view holds TWO kinds of row — an environment, and the session rows an expanded
 // environment carries — and a menu entry that named the view alone would put an environment's
 // buttons on its children too. The kind marker leading a row's `contextValue` is what tells them
@@ -120,23 +127,29 @@ export const RENAME_ENVIRONMENT_COMMAND_ID = COMMAND_PREFIX + 'renameEnvironment
 // (lib/env-actions.ts).
 export const ENVIRONMENT_ROW_CONTEXT = 'kubecoderEnvironment';
 export const SESSION_ROW_CONTEXT = 'kubecoderSession';
+// The timers view's one row kind.
+export const TIMER_ROW_CONTEXT = 'kubecoderTimer';
 
 // The `when` clause a row menu entry carries: this view, this row KIND, and — for a verb the row
 // offers conditionally — that verb's token. Tokens are word characters, so the `\b` boundaries
 // match a whole token and never a prefix of a longer one (`start` never matches inside `restart`).
 // Built here so the manifest's clauses and the tokens lib/ emits cannot drift apart;
 // test/manifest.test.ts runs the host's own match between the two.
-function rowWhen(kind: string, token?: string): string {
+function rowWhen(view: string, kind: string, token?: string): string {
   const verb = token === undefined ? '' : '.*\\b' + token + '\\b';
-  return 'view == ' + ENVIRONMENTS_VIEW_ID + ' && viewItem =~ /^' + kind + '\\b' + verb + '/';
+  return 'view == ' + view + ' && viewItem =~ /^' + kind + '\\b' + verb + '/';
 }
 
 export function environmentRowWhen(token?: string): string {
-  return rowWhen(ENVIRONMENT_ROW_CONTEXT, token);
+  return rowWhen(ENVIRONMENTS_VIEW_ID, ENVIRONMENT_ROW_CONTEXT, token);
 }
 
 // The same, for the session rows an expanded environment carries. Their kind marker is what keeps
 // an environment's buttons off them and theirs off it.
 export function sessionRowWhen(token?: string): string {
-  return rowWhen(SESSION_ROW_CONTEXT, token);
+  return rowWhen(ENVIRONMENTS_VIEW_ID, SESSION_ROW_CONTEXT, token);
+}
+
+export function timerRowWhen(token?: string): string {
+  return rowWhen(TIMERS_VIEW_ID, TIMER_ROW_CONTEXT, token);
 }

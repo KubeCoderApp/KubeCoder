@@ -7,6 +7,7 @@ import type { ControllerConfig, ControllerOutcome } from '../lib/controller';
 import {
   connectFleetStream,
   createEnvironment,
+  deleteTimer,
   enrollClient,
   failureCause,
   listEnvironments,
@@ -18,6 +19,7 @@ import {
   readEnrollment,
   readSshOpenLink,
   readTunnelOpenLink,
+  runTimer,
   searchRepos,
   startSession,
   stopSession,
@@ -293,6 +295,80 @@ test('a refused session stop carries the controller problem document', async () 
 
     assert.strictEqual(outcome.outcome, 'problem');
     assert.strictEqual(outcome.outcome === 'problem' && outcome.type, 'conflict');
+  } finally {
+    await server.close();
+  }
+});
+
+// Run now is a POST with no body, answered `202` with the timer, its `running` set. A timer id is
+// opaque, so it crosses the path percent-encoded.
+test('run now posts the timer run route and hands back the timer', async () => {
+  const seen: SeenRequest = {};
+  const answer = { timerId: 't/1 x', title: 'Nightly triage', running: { startedAt: 'now' } };
+  const server = await scriptedServer(202, answer, seen);
+  try {
+    const outcome = await runTimer(configFor(server.port), 't/1 x');
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.deepStrictEqual(outcome.outcome === 'ok' && outcome.body, answer);
+    assert.strictEqual(seen.method, 'POST');
+    assert.strictEqual(seen.url, '/timers/t%2F1%20x/run');
+    assert.strictEqual(seen.payload, undefined);
+    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+  } finally {
+    await server.close();
+  }
+});
+
+// The run in flight is the controller's `409 conflict`, read off its slug like any refusal.
+test('a refused run now carries the controller problem document', async () => {
+  const seen: SeenRequest = {};
+  const problem: Problem = { type: 'conflict', title: 'The timer is already running', status: 409 };
+  const server = await scriptedServer(409, problem, seen);
+  try {
+    const outcome = await runTimer(configFor(server.port), 't-1');
+
+    assert.strictEqual(outcome.outcome, 'problem');
+    assert.strictEqual(outcome.outcome === 'problem' && outcome.type, 'conflict');
+  } finally {
+    await server.close();
+  }
+});
+
+// A timer's delete is a `204` with no body, which a body-decoding route would read as undecodable.
+test('a timer delete is a DELETE whose empty 204 is the answer', async () => {
+  const seen: SeenRequest = {};
+  const server = await startServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      seen.method = req.method;
+      seen.url = req.url;
+      seen.authorization = req.headers.authorization;
+      res.writeHead(204);
+      res.end();
+    });
+  });
+  try {
+    const outcome = await deleteTimer(configFor(server.port), 't-1');
+
+    assert.strictEqual(outcome.outcome, 'ok');
+    assert.strictEqual(seen.method, 'DELETE');
+    assert.strictEqual(seen.url, '/timers/t-1');
+    assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+  } finally {
+    await server.close();
+  }
+});
+
+test('a refused timer delete carries the controller problem document', async () => {
+  const seen: SeenRequest = {};
+  const problem: Problem = { type: 'not-found', title: 'Timer not found', status: 404 };
+  const server = await scriptedServer(404, problem, seen);
+  try {
+    const outcome = await deleteTimer(configFor(server.port), 't-1');
+
+    assert.strictEqual(outcome.outcome, 'problem');
+    assert.strictEqual(outcome.outcome === 'problem' && outcome.type, 'not-found');
   } finally {
     await server.close();
   }

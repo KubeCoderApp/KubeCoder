@@ -13,12 +13,14 @@ import type * as vscode from 'vscode';
 
 // One `createTreeView` call, as the extension made it — and the handle it was given back. The one
 // host move the extension listens for is driven from here: a view whose visibility changed (the
-// container opened, the section collapsed).
+// container opened, the section collapsed). `badge` is what the extension last assigned the
+// handle's, as it stands.
 export interface RecordedTreeView {
   viewId: string;
   options: vscode.TreeViewOptions<unknown>;
   disposals: number;
   visible: boolean;
+  badge?: vscode.ViewBadge;
   onDidChangeVisibility(listener: (event: { visible: boolean }) => void): { dispose(): void };
   setVisible(visible: boolean): void;
   dispose(): void;

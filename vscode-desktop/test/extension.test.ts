@@ -6,7 +6,12 @@ import * as path from 'node:path';
 import { settle, startHarness, waitFor } from './support/harness';
 import type { FakeAnswer, FakeRoute, Harness, HarnessOptions } from './support/harness';
 import { decorationFor, markdownTooltip, publishedContext } from './support/fake-vscode';
-import type { FakeTreeItem, FakeUri, RecordedQuickPick } from './support/fake-vscode';
+import type {
+  FakeTreeItem,
+  FakeUri,
+  RecordedQuickPick,
+  RecordedTreeView,
+} from './support/fake-vscode';
 import {
   CAPACITY_VIEW_ID,
   ATTACH_SESSION_COMMAND_ID,
@@ -17,6 +22,7 @@ import {
   CREATE_SESSION_COMMAND_ID,
   CREDENTIAL_STATE_CONTEXT_KEY,
   DELETE_ENVIRONMENT_COMMAND_ID,
+  DELETE_TIMER_COMMAND_ID,
   ENROLL_MACHINE_COMMAND_ID,
   ENTER_CREDENTIAL_COMMAND_ID,
   ENVIRONMENTS_VIEW_ID,
@@ -34,10 +40,13 @@ import {
   RESET_ENVIRONMENT_COMMAND_ID,
   RESTART_ENVIRONMENT_COMMAND_ID,
   RETRY_ENVIRONMENT_COMMAND_ID,
+  RUN_TIMER_COMMAND_ID,
   SESSION_ROW_CONTEXT,
   START_ENVIRONMENT_COMMAND_ID,
   STOP_ENVIRONMENT_COMMAND_ID,
   STOP_SESSION_COMMAND_ID,
+  TIMERS_VIEW_ID,
+  TIMER_ROW_CONTEXT,
 } from '../lib/views';
 import { CAPACITY_MIN_READ_GAP_MS, CAPACITY_TICK_MS } from '../lib/capacity';
 import { CREDENTIAL_SECRET_KEY } from '../lib/credential';
@@ -61,20 +70,20 @@ import {
   updateInstalledMessage,
   vsixFileName,
 } from '../lib/update';
-import type { Environment } from '../contracts/contracts';
+import type { Environment, Timer } from '../contracts/contracts';
 
 // A fabricated credential, and the sentinel the "never echoed" assertions look for.
 const CREDENTIAL = 'fixture-client-credential';
 
-// The manifest contributes both views; a view no provider registers against renders a loading
-// spinner that never resolves, so activation has to register both — under the ids the manifest
-// names, which test/manifest.test.ts pins against these same constants.
-test('activation registers a provider for both contributed views', async () => {
+// The manifest contributes three views; a view no provider registers against renders a loading
+// spinner that never resolves, so activation has to register all three — under the ids the
+// manifest names, which test/manifest.test.ts pins against these same constants.
+test('activation registers a provider for every contributed view', async () => {
   const harness = await startHarness();
   try {
     assert.deepStrictEqual(
       harness.host.treeViews.map((view) => view.viewId),
-      [ENVIRONMENTS_VIEW_ID, CAPACITY_VIEW_ID]
+      [ENVIRONMENTS_VIEW_ID, TIMERS_VIEW_ID, CAPACITY_VIEW_ID]
     );
     for (const view of harness.host.treeViews) {
       assert.deepStrictEqual(view.options.treeDataProvider.getChildren(), []);
@@ -113,6 +122,8 @@ test('activation registers every contributed command', async () => {
         CREATE_SESSION_COMMAND_ID,
         ATTACH_SESSION_COMMAND_ID,
         STOP_SESSION_COMMAND_ID,
+        RUN_TIMER_COMMAND_ID,
+        DELETE_TIMER_COMMAND_ID,
       ]
     );
   } finally {
@@ -130,13 +141,13 @@ test('every registration is disposed with the extension context', async () => {
 
     assert.deepStrictEqual(
       harness.host.treeViews.map((view) => view.disposals),
-      [1, 1]
+      [1, 1, 1]
     );
     assert.deepStrictEqual(
       harness.host.commands.map((entry) => entry.disposals),
       harness.host.commands.map(() => 1)
     );
-    assert.strictEqual(harness.host.commands.length, 21);
+    assert.strictEqual(harness.host.commands.length, 23);
     assert.deepStrictEqual(
       harness.host.statusBarItems.map((item) => item.disposals),
       [1]
@@ -779,9 +790,16 @@ const FLEET = {
   items: [snapshot('env-b', { name: 'bravo' }), snapshot('env-a', { name: 'alpha' })],
 };
 
+// One contributed view's registration, found by the id it was registered under.
+function viewOf(harness: Harness, viewId: string): RecordedTreeView {
+  const found = harness.host.treeViews.find((view) => view.viewId === viewId);
+  assert.ok(found !== undefined, viewId + ' was not registered');
+  return found;
+}
+
 // The environment view's provider, as the host holds it.
 function provider(harness: Harness): vscode.TreeDataProvider<unknown> {
-  return harness.host.treeViews[0].options.treeDataProvider;
+  return viewOf(harness, ENVIRONMENTS_VIEW_ID).options.treeDataProvider;
 }
 
 // The rows the view is holding, read the way VS Code reads them.
@@ -861,9 +879,13 @@ function asked(harness: Harness, url: string): number {
   return harness.controller.requests.filter((seen) => seen.url === url).length;
 }
 
-// The capacity view: the second registration, and the host handle its visibility is driven from.
+// The capacity view's host handle, which its visibility is driven from, and its provider.
+function capacityView(harness: Harness): RecordedTreeView {
+  return viewOf(harness, CAPACITY_VIEW_ID);
+}
+
 function capacityProvider(harness: Harness): vscode.TreeDataProvider<unknown> {
-  return harness.host.treeViews[1].options.treeDataProvider;
+  return capacityView(harness).options.treeDataProvider;
 }
 
 async function capacityItems(harness: Harness, node?: unknown): Promise<FakeTreeItem[]> {
@@ -1623,7 +1645,7 @@ test('capacity is read when the panel becomes visible, and not before', async ()
     assert.strictEqual(asked(harness, '/capacity'), 0);
     assert.deepStrictEqual(await capacityItems(harness), []);
 
-    harness.host.treeViews[1].setVisible(true);
+    capacityView(harness).setVisible(true);
     await waitFor(() => asked(harness, '/capacity') === 1, 'capacity to be read');
     const shown = await capacityItems(harness);
 
@@ -1671,7 +1693,7 @@ async function capacityHarness(options: HarnessOptions = {}): Promise<Harness> {
     ...options,
   });
   await rowsSettle(harness, 1);
-  harness.host.treeViews[1].setVisible(true);
+  capacityView(harness).setVisible(true);
   await waitFor(() => asked(harness, '/capacity') === 1, 'the panel to be read when it opens');
   await waitFor(() => harness.clock.pending() === 1, 'the tick to be scheduled');
   return harness;
@@ -1747,7 +1769,7 @@ test('a quiet fleet is re-read on the tick', async () => {
 test('a panel that is not visible is not ticked and holds no timer', async () => {
   const harness = await capacityHarness();
   try {
-    harness.host.treeViews[1].setVisible(false);
+    capacityView(harness).setVisible(false);
     assert.strictEqual(harness.clock.pending(), 0);
 
     await harness.clock.advance(CAPACITY_TICK_MS * 3);
@@ -1763,8 +1785,8 @@ test('a panel that is not visible is not ticked and holds no timer', async () =>
 test('the panel becoming visible is read at once, gap or no gap', async () => {
   const harness = await capacityHarness();
   try {
-    harness.host.treeViews[1].setVisible(false);
-    harness.host.treeViews[1].setVisible(true);
+    capacityView(harness).setVisible(false);
+    capacityView(harness).setVisible(true);
     await waitFor(() => asked(harness, '/capacity') === 2, 'the reopened panel to be read');
 
     // Not one millisecond passed between the two reads, so nothing but the visibility released it.
@@ -1872,7 +1894,7 @@ test('an unloaded window leaves no capacity timer behind', async () => {
 test('a machine holding no credential reads no capacity, open panel or not', async () => {
   const harness = await startHarness();
   try {
-    harness.host.treeViews[1].setVisible(true);
+    capacityView(harness).setVisible(true);
     await settle();
 
     assert.deepStrictEqual(harness.controller.requests, []);
@@ -1892,7 +1914,7 @@ test('clearing the credential empties the capacity panel', async () => {
   });
   try {
     await rowsSettle(harness, 1);
-    harness.host.treeViews[1].setVisible(true);
+    capacityView(harness).setVisible(true);
     await waitFor(() => asked(harness, '/capacity') === 1, 'capacity to be read');
 
     await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
@@ -1952,12 +1974,14 @@ function creatingHarness(controller?: { status: number; body: unknown }): Promis
 
 // R10: the title's third action. Collapse-all is drawn and run by the host for a tree view that
 // asks for it, which is why it is contributed nowhere — the manifest test pins that half. The
-// capacity view asks for none: it holds one collapsible group, not a tree.
-test('the environment view asks the host for a collapse-all and capacity does not', async () => {
+// other two views ask for none: the timers view is a flat list, and capacity holds one collapsible
+// group, not a tree.
+test('the environment view asks the host for a collapse-all and the other two do not', async () => {
   const harness = await startHarness();
   try {
-    assert.strictEqual(harness.host.treeViews[0].options.showCollapseAll, true);
-    assert.strictEqual(harness.host.treeViews[1].options.showCollapseAll, undefined);
+    assert.strictEqual(viewOf(harness, ENVIRONMENTS_VIEW_ID).options.showCollapseAll, true);
+    assert.strictEqual(viewOf(harness, TIMERS_VIEW_ID).options.showCollapseAll, undefined);
+    assert.strictEqual(capacityView(harness).options.showCollapseAll, undefined);
   } finally {
     await harness.close();
   }
@@ -4230,6 +4254,431 @@ test('a window with no manifest url configured checks nothing', async () => {
       harness.controller.requests.filter((entry) => (entry.url || '').startsWith('/desktop')),
       []
     );
+  } finally {
+    await harness.close();
+  }
+});
+
+// --- the timers view (R7) -----------------------------------------------------------------------
+
+// Two timers as the timer channel carries them. The next runs sit in a year of their own, so a
+// description reads the same whenever the suite runs: dated, and with the year.
+const NIGHTLY: Timer = {
+  timerId: 't-a',
+  repo: 'pvginkel/KubeCoder',
+  title: 'Nightly triage',
+  prompt: 'Triage the inbox.',
+  cron: '0 3 * * *',
+  timezone: 'Europe/Amsterdam',
+  createdAt: '2026-09-18T08:00:00Z',
+  nextRunAt: '2030-01-05T02:00:00Z',
+};
+
+const WEEKLY: Timer = {
+  timerId: 't-b',
+  repo: 'pvginkel/HelmCharts',
+  title: 'Weekly digest',
+  prompt: 'Summarise the week.',
+  cron: '0 9 * * 1',
+  timezone: 'Europe/Amsterdam',
+  createdAt: '2026-09-18T08:00:00Z',
+  nextRunAt: '2030-01-07T08:00:00Z',
+};
+
+const TIMER_RUN_PATH = 'POST /timers/t-a/run';
+const TIMER_DELETE_PATH = 'DELETE /timers/t-a';
+
+function timersView(harness: Harness): RecordedTreeView {
+  return viewOf(harness, TIMERS_VIEW_ID);
+}
+
+function timersProvider(harness: Harness): vscode.TreeDataProvider<unknown> {
+  return timersView(harness).options.treeDataProvider;
+}
+
+// The timer rows the view is holding. `getChildren` answers off the store, so this can be polled.
+function timerRows(harness: Harness): Timer[] {
+  const children = timersProvider(harness).getChildren();
+  return (Array.isArray(children) ? children : []) as Timer[];
+}
+
+async function timerItems(harness: Harness): Promise<FakeTreeItem[]> {
+  const rendered = await Promise.all(
+    timerRows(harness).map((row) => timersProvider(harness).getTreeItem(row))
+  );
+  return rendered as unknown as FakeTreeItem[];
+}
+
+function timersSettle(harness: Harness, count: number): Promise<void> {
+  return waitFor(() => timerRows(harness).length === count, count + ' timer rows');
+}
+
+// The row the view is holding for one timer, re-read rather than remembered: every frame replaces
+// the element the host would hand a command.
+function timerRow(harness: Harness, timerId: string): Timer {
+  const found = timerRows(harness).find((row) => row.timerId === timerId);
+  assert.ok(found !== undefined, timerId + ' is not a row');
+  return found;
+}
+
+// The calls the timer verbs made, in order. The seed and the stream dial are neither.
+function timerCalls(harness: Harness): Array<{ method?: string; url?: string; body?: string }> {
+  return harness.controller.requests
+    .filter((seen) => seen.url !== '/stream' && seen.url !== '/environments')
+    .map((seen) => ({ method: seen.method, url: seen.url, body: seen.body }));
+}
+
+// A window holding the fleet and the timers the controller's connect seed carries. `seed` is the
+// harness's own array, so a test that edits it changes what the next connection is seeded with.
+async function timersHarness(
+  seed: Array<{ event: string; data: unknown }>,
+  options: HarnessOptions = {}
+): Promise<Harness> {
+  const harness = await startHarness({
+    secrets: { [CREDENTIAL_SECRET_KEY]: CREDENTIAL },
+    controller: { status: 202, body: NIGHTLY },
+    ...options,
+    routes: { '/environments': { status: 200, body: FLEET }, ...(options.routes || {}) },
+    streamSeed: seed,
+  });
+  await rowsSettle(harness, FLEET.items.length);
+  await timersSettle(harness, seed.filter((frame) => frame.event === 'timer').length);
+  return harness;
+}
+
+function timerSeed(...timers: Timer[]): Array<{ event: string; data: unknown }> {
+  return timers.map((timer) => ({ event: 'timer', data: timer }));
+}
+
+// R7/R8, off the connect seed: one row per timer of every project, in title order, each reading
+// its title, then its project and next run in the timer's own zone with no zone named. The count
+// is the view's badge; nothing fetches a timer list — the stream is the whole source.
+test('the connect seed fills the timers view and its badge', async () => {
+  const harness = await timersHarness(timerSeed(WEEKLY, NIGHTLY));
+  try {
+    const rendered = await timerItems(harness);
+    assert.deepStrictEqual(
+      rendered.map((item) => [item.label, item.id, item.description]),
+      [
+        ['Nightly triage', 't-a', 'pvginkel/KubeCoder · 5 Jan 2030 03:00'],
+        ['Weekly digest', 't-b', 'pvginkel/HelmCharts · 7 Jan 2030 09:00'],
+      ]
+    );
+    const [nightly] = rendered;
+    assert.strictEqual(nightly.iconPath && nightly.iconPath.id, 'clock');
+    assert.strictEqual(nightly.contextValue, TIMER_ROW_CONTEXT + ' run delete');
+    assert.strictEqual(nightly.collapsibleState, undefined);
+    const hover = markdownTooltip(nightly);
+    assert.ok(hover !== undefined);
+    assert.notStrictEqual(hover.supportThemeIcons, true);
+    assert.match(hover.value, /Schedule: cron `0 3 \* \* \*`/);
+    assert.match(hover.value, /Last success: never/);
+
+    assert.deepStrictEqual(timersView(harness).badge, { value: 2, tooltip: '2 timers' });
+    assert.deepStrictEqual(
+      harness.controller.requests.map((seen) => seen.url),
+      ['/stream', '/environments']
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+// A `timer` frame replaces its row in place — the id is the timer's, so the host keeps the row it
+// was showing — and a `timer-gone` removes it. The badge follows the count and is cleared at zero.
+test('a timer frame replaces its row in place and a timer-gone removes it', async () => {
+  const harness = await timersHarness(timerSeed(NIGHTLY, WEEKLY));
+  try {
+    harness.controller.stream.push('timer', {
+      ...NIGHTLY,
+      running: {
+        scheduledFor: '2026-09-19T01:00:00Z',
+        startedAt: '2026-09-19T01:00:05Z',
+        envId: 'env-a',
+        startedEnvironment: false,
+      },
+    });
+    await waitFor(() => timerRow(harness, 't-a').running !== undefined, 'the run to land');
+    const [running] = await timerItems(harness);
+    assert.strictEqual(running.id, 't-a');
+    assert.strictEqual(running.iconPath && running.iconPath.id, 'sync~spin');
+    assert.strictEqual(running.contextValue, TIMER_ROW_CONTEXT + ' delete');
+    assert.deepStrictEqual(timersView(harness).badge, { value: 2, tooltip: '2 timers' });
+
+    harness.controller.stream.push('timer-gone', { timerId: 't-a' });
+    await timersSettle(harness, 1);
+    assert.deepStrictEqual(timersView(harness).badge, { value: 1, tooltip: '1 timer' });
+
+    harness.controller.stream.push('timer-gone', { timerId: 't-b' });
+    await timersSettle(harness, 0);
+    assert.strictEqual(timersView(harness).badge, undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The views move with their own readings: a timer moves no environment row, and a session set no
+// timer row — while an environment's state does re-render the timers, whose hovers name it.
+test('a timer frame re-renders the timers view alone', async () => {
+  const harness = await timersHarness(timerSeed(NIGHTLY));
+  try {
+    let environmentRenders = 0;
+    let timerRenders = 0;
+    const environmentChanged = provider(harness).onDidChangeTreeData;
+    const timersChanged = timersProvider(harness).onDidChangeTreeData;
+    assert.ok(environmentChanged && timersChanged);
+    environmentChanged(() => {
+      environmentRenders += 1;
+    });
+    timersChanged(() => {
+      timerRenders += 1;
+    });
+
+    harness.controller.stream.push('timer', { ...NIGHTLY, title: 'Nightly sweep' });
+    await waitFor(() => timerRow(harness, 't-a').title === 'Nightly sweep', 'the timer frame');
+    assert.strictEqual(environmentRenders, 0);
+    assert.strictEqual(timerRenders, 1);
+
+    await pushSessions(harness, 'env-a', TWO_SESSIONS.sessions);
+    assert.strictEqual(timerRenders, 1);
+
+    harness.controller.stream.push('state', snapshot('env-a', { name: 'renamed' }));
+    await labelsSettle(harness, ['bravo', 'renamed']);
+    assert.strictEqual(timerRenders, 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A reconnect is a fresh seed: the fetch drops every timer and the new connection's seed refills
+// them, so a timer deleted while the window was not listening is gone.
+test('a reconnect replaces the timers with the new seed', async () => {
+  const seed = timerSeed(NIGHTLY, WEEKLY);
+  const harness = await timersHarness(seed);
+  try {
+    seed.splice(0, 1);
+    harness.controller.stream.drop();
+
+    await waitFor(() => harness.controller.stream.connections === 2, 'the stream to be reopened');
+    await timersSettle(harness, 1);
+    assert.strictEqual(timerRows(harness)[0].timerId, 't-b');
+    assert.deepStrictEqual(timersView(harness).badge, { value: 1, tooltip: '1 timer' });
+  } finally {
+    await harness.close();
+  }
+});
+
+// The timers go with the credential, as the environment rows do — and the badge with them.
+test('clearing the credential empties the timers view and its badge', async () => {
+  const harness = await timersHarness(timerSeed(NIGHTLY));
+  try {
+    await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
+
+    assert.deepStrictEqual(timerRows(harness), []);
+    assert.strictEqual(timersView(harness).badge, undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The hover names an environment by the label the environment view draws, and one this window does
+// not hold by its env-id.
+test('the timer hover names environments by the fleet label', async () => {
+  const harness = await timersHarness(
+    timerSeed({
+      ...NIGHTLY,
+      lastFailure: {
+        scheduledFor: '2026-09-18T01:00:00Z',
+        startedAt: '2026-09-18T01:00:05Z',
+        endedAt: '2026-09-18T01:00:06Z',
+        outcome: 'skipped',
+        reason: 'in-use',
+        judged: [
+          { envId: 'env-a', detail: 'session claude-2 is working' },
+          { envId: 'env-z', detail: 'not running (stopped)' },
+        ],
+      },
+    })
+  );
+  try {
+    const [row] = await timerItems(harness);
+    assert.strictEqual(row.iconPath && row.iconPath.id, 'warning');
+    const hover = markdownTooltip(row);
+    assert.ok(hover !== undefined);
+    assert.match(hover.value, /skipped: every environment was in use:/);
+    assert.match(hover.value, /• alpha: session claude\\-2 is working/);
+    assert.match(hover.value, /• env\\-z: not running \\\(stopped\\\)/);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Run now: a POST on the timer's run route, bearing the credential, with no confirmation. The row
+// moves when the timer's own frame lands, not here.
+test('run now posts the timer run route with no confirmation', async () => {
+  const harness = await timersHarness(timerSeed(NIGHTLY));
+  try {
+    await harness.invoke(RUN_TIMER_COMMAND_ID, timerRow(harness, 't-a'));
+
+    assert.deepStrictEqual(timerCalls(harness), [
+      { method: 'POST', url: '/timers/t-a/run', body: undefined },
+    ]);
+    assert.deepStrictEqual(harness.host.warnings, []);
+    assert.deepStrictEqual(harness.host.errors, []);
+    for (const seen of harness.controller.requests) {
+      assert.strictEqual(seen.authorization, 'Bearer ' + CREDENTIAL);
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+// A press's failure reaches the operator who pressed it, in the controller's own words.
+test('a refused run now is reported with the controller own words', async () => {
+  const harness = await timersHarness(timerSeed(NIGHTLY), {
+    routes: {
+      [TIMER_RUN_PATH]: {
+        status: 409,
+        body: { type: 'conflict', title: 'The timer store is unreadable', status: 409 },
+      },
+    },
+  });
+  try {
+    await harness.invoke(RUN_TIMER_COMMAND_ID, timerRow(harness, 't-a'));
+
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: could not run timer Nightly triage — The timer store is unreadable',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The row as it was RENDERED can predate the run: the press is checked against the timer the store
+// holds now, and a run in flight is said so rather than sent for the controller's `409`.
+test('run now on a timer whose run began after the render calls nothing', async () => {
+  const harness = await timersHarness(timerSeed(NIGHTLY));
+  try {
+    const rendered = timerRow(harness, 't-a');
+    harness.controller.stream.push('timer', {
+      ...NIGHTLY,
+      running: {
+        scheduledFor: '2026-09-19T01:00:00Z',
+        startedAt: '2026-09-19T01:00:05Z',
+        startedEnvironment: false,
+      },
+    });
+    await waitFor(() => timerRow(harness, 't-a').running !== undefined, 'the run to land');
+
+    await harness.invoke(RUN_TIMER_COMMAND_ID, rendered);
+
+    assert.deepStrictEqual(timerCalls(harness), []);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: timer Nightly triage is already running.',
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+// Delete: a modal naming the timer and its project, then the DELETE.
+test('delete confirms in a modal and then deletes the timer', async () => {
+  const harness = await timersHarness(timerSeed(NIGHTLY), {
+    warningAnswers: ['Delete'],
+    routes: { [TIMER_DELETE_PATH]: { status: 204, body: '' } },
+  });
+  try {
+    await harness.invoke(DELETE_TIMER_COMMAND_ID, timerRow(harness, 't-a'));
+
+    assert.deepStrictEqual(harness.host.warnings, [
+      {
+        message: 'Delete timer Nightly triage · pvginkel/KubeCoder?',
+        modal: true,
+        detail: "It runs no more, and it can't be restored.",
+        items: ['Delete'],
+      },
+    ]);
+    assert.deepStrictEqual(timerCalls(harness), [
+      { method: 'DELETE', url: '/timers/t-a', body: undefined },
+    ]);
+    assert.deepStrictEqual(harness.host.errors, []);
+    // The row leaves on the timer's own `timer-gone`, not on the answer.
+    assert.strictEqual(timerRows(harness).length, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('a dismissed delete deletes nothing', async () => {
+  const harness = await timersHarness(timerSeed(NIGHTLY), { warningAnswers: [undefined] });
+  try {
+    await harness.invoke(DELETE_TIMER_COMMAND_ID, timerRow(harness, 't-a'));
+
+    assert.strictEqual(harness.host.warnings.length, 1);
+    assert.deepStrictEqual(timerCalls(harness), []);
+  } finally {
+    await harness.close();
+  }
+});
+
+// A delete answered `not-found` did what was asked — the timer was already gone — and any other
+// refusal is reported.
+test('a delete of a timer already gone reports nothing, and another refusal is reported', async () => {
+  const gone = await timersHarness(timerSeed(NIGHTLY), {
+    warningAnswers: ['Delete'],
+    routes: {
+      [TIMER_DELETE_PATH]: {
+        status: 404,
+        body: { type: 'not-found', title: 'Timer not found', status: 404 },
+      },
+    },
+  });
+  try {
+    await gone.invoke(DELETE_TIMER_COMMAND_ID, timerRow(gone, 't-a'));
+
+    assert.strictEqual(timerCalls(gone).length, 1);
+    assert.deepStrictEqual(gone.host.errors, []);
+  } finally {
+    await gone.close();
+  }
+
+  const refused = await timersHarness(timerSeed(NIGHTLY), {
+    warningAnswers: ['Delete'],
+    routes: {
+      [TIMER_DELETE_PATH]: {
+        status: 409,
+        body: { type: 'conflict', title: 'The timer store is unreadable', status: 409 },
+      },
+    },
+  });
+  try {
+    await refused.invoke(DELETE_TIMER_COMMAND_ID, timerRow(refused, 't-a'));
+
+    assert.deepStrictEqual(refused.host.errors, [
+      'KubeCoder: could not delete timer Nightly triage — The timer store is unreadable',
+    ]);
+  } finally {
+    await refused.close();
+  }
+});
+
+// A row whose timer has left the store is an answer, not a silence — and neither verb calls.
+test('a press on a timer the window no longer holds is reported', async () => {
+  const harness = await timersHarness(timerSeed(NIGHTLY), { warningAnswers: ['Delete'] });
+  try {
+    const rendered = timerRow(harness, 't-a');
+    harness.controller.stream.push('timer-gone', { timerId: 't-a' });
+    await timersSettle(harness, 0);
+
+    await harness.invoke(RUN_TIMER_COMMAND_ID, rendered);
+    await harness.invoke(DELETE_TIMER_COMMAND_ID, rendered);
+
+    assert.deepStrictEqual(timerCalls(harness), []);
+    assert.deepStrictEqual(harness.host.warnings, []);
+    assert.deepStrictEqual(harness.host.errors, [
+      'KubeCoder: timer Nightly triage no longer exists.',
+      'KubeCoder: timer Nightly triage no longer exists.',
+    ]);
   } finally {
     await harness.close();
   }
