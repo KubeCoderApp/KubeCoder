@@ -71,7 +71,7 @@ KubeCoder-specific:
   HelmCharts, DockerImages, Ansible or AnsibleSpecs: what the loop's rooting and gating cover there,
   the per-repo verification recipes that stand in for a manifest gate, and what may not be committed
   to a sibling.
-- [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a Trello card exceeds
+- [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a tracker issue exceeds
   its word limit, park the detail in a handover doc under `../KubeCoderSpecs/handovers/`; the
   frontmatter format and the card pointer.
 

@@ -106,9 +106,8 @@ return:
 The preamble is **eager**: Claude Code loads it as memory for every session on every pod, so each line
 costs tokens whether or not it is ever read. What earns that cost is what an agent must be told
 **unprompted** — what this env is, what access it has, and how to behave without being asked. Bulk
-reference material an agent needs only occasionally does not: no Trello boards, board ids or card
-conventions, no dump of the manual, no full `kc` command reference. What earns an eager line is the
-**pointer** to that material, never the material itself — one line naming where it lives is short,
+reference material an agent needs only occasionally does not: no tracker conventions, no dump of
+the manual, no full `kc` command reference. What earns an eager line is the **pointer** to that material, never the material itself — one line naming where it lives is short,
 and naming where the omitted detail lives is what makes omitting it safe.
 
 `render_test.go`'s `TestTrimmedReferenceMaterialAbsent` asserts that material's **absence** directly,

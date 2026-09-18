@@ -18,9 +18,9 @@ The MVP is done; the repo runs in maintenance mode.
 all live in `plugins/dev/` there — start at its `docs/run-loop.md`, which the installed plugin
 carries under `~/.claude/plugins/cache/aiworkflow/dev/<version>/`. Do not edit application code ad
 hoc unless the operator explicitly tells you to. **A finding against the workflow itself** — its
-driver scripts, skills or docs — is never a KubeCoder slice: it goes to the Triage board's
-**Operator Actions** list and is worked from the orchestrator session, because a run-slice session
-editing the driver would be editing the process executing it.
+driver scripts, skills or docs — is never a KubeCoder slice: it is filed as an **operator action**
+and is worked from the orchestrator session, because a run-slice session editing the driver would
+be editing the process executing it.
 
 ## Specs + layout
 
@@ -137,14 +137,14 @@ are unpinned. Detail:
 
 ## Issue tracking + notifications
 
-Work is tracked on the two shared Trello boards described in the `kubecoder:trello-usage` skill
-(Triage for intake, Kanban for slices); KubeCoder's cards carry the **`KubeCoder`** tag — act only
-on those. **Card writes need no confirmation** — creating, commenting on and editing cards is
-pre-authorized (sessions co-own the boards, and a slice folder without a card is invisible to the
-operator); only pushing needs their word. Keep card descriptions within the word limits set in the
-skill; when a card needs more, park the detail in a card-linked handover doc — format in
+Work is tracked in the operator's YouTrack, as the `kubecoder:youtrack-usage` skill describes;
+KubeCoder's issues are the ones in the **KubeCoder** project — act only on those. **Issue writes
+need no confirmation** — filing, commenting on and editing issues is pre-authorized (sessions
+co-own the tracker, and a slice folder without an issue is invisible to the operator); only pushing
+needs their word. Keep descriptions within the word limits set in the skill; when an issue needs
+more, park the detail in an issue-linked handover doc — format in
 [`docs/conventions/card-overflow-docs.md`](docs/conventions/card-overflow-docs.md) — and leave a
-one-line pointer in the card.
+one-line pointer in the issue.
 Push notifications reach the operator through the environment's `notification` MCP tool
 (`mcp__kubecoder-worker__notification`) — ask for one in plain words; there is no in-repo
 notification script. The separately registered `telegram` MCP server is an unrelated intercom that
