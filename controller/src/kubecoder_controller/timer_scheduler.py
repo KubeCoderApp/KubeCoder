@@ -22,9 +22,10 @@ the tick. A run then:
    from the send; on expiry the turn is interrupted. The session is ended in every outcome that
    created one.
 4. **stops** an environment the run started, in every outcome after the start (the guarded stop).
-   It holds until no lifecycle job on the environment is pending and it has come up or come to
-   rest, then stops it unless it is not ``running``, another run claims it, or a live read finds a
-   session other than the run's own working.
+   It holds, on the wait's default budget, until no lifecycle job on the environment is pending and
+   it has come up or come to rest, then stops it unless it is ``stopped``, ``error`` or
+   ``deleting``, another run claims it, or a live read finds a session other than the run's own
+   working. One still coming up when the hold runs out is stopped.
 5. **records** ``lastSuccess`` or ``lastFailure`` and clears ``running``, which publishes. A timer
    deleted mid-run stays deleted, and the outcome is discarded.
 
@@ -102,6 +103,10 @@ _SKIP_REASONS = (
     TimerFailureReason.no_environment,
     TimerFailureReason.no_capacity,
 )
+
+# The statuses the guarded stop leaves an environment in: nothing to stop, or, for `error`, the
+# evidence the operator reads.
+_LEFT_AS_IT_IS = frozenset({EnvStatus.stopped, EnvStatus.error, EnvStatus.deleting})
 
 _JOB_IN_FLIGHT = {
     JobKind.bringup: "a bring-up is in flight",
@@ -402,18 +407,23 @@ class TimerScheduler:
         )
 
     async def _guarded_stop(self, claim: _Claim, env_id: str, own_session: str | None) -> None:
-        """Stop ``env_id``, which ``claim``'s run started, once it is at rest (:meth:`_at_rest`),
-        unless it is not ``running`` or something else is using it: another run's claim, or — on a
-        live read — a working session other than ``own_session``. An environment the read cannot
-        reach is left as it is."""
+        """Stop ``env_id``, which ``claim``'s run started, after :meth:`_at_rest`'s hold, unless it
+        is ``stopped``, ``error`` or ``deleting``, or something else is using it: another run's
+        claim, or — on a live read of a ``running`` one — a working session other than
+        ``own_session``. An environment the read cannot reach is left as it is; one still coming up
+        is stopped."""
         timer_id = claim.timer_id
         env = await self._at_rest(env_id)
         if env is None:
             return
         detail = (
-            (f"it is {env.status}" if env.status is not EnvStatus.running else None)
+            (f"it is {env.status}" if env.status in _LEFT_AS_IT_IS else None)
             or self._claimed_by_another(env_id, claim)
-            or await self._working(env_id, besides=own_session)
+            or (
+                await self._working(env_id, besides=own_session)
+                if env.status is EnvStatus.running
+                else None
+            )
         )
         if detail is not None:
             logger.info(
@@ -434,18 +444,16 @@ class TimerScheduler:
 
     async def _at_rest(self, env_id: str) -> Environment | None:
         """``env_id`` once no lifecycle job on it is pending and it reads ``running``,
-        ``stopped``, ``error`` or ``deleting``, holding for as long as that takes; ``None`` once it
-        is gone."""
-        while True:
-            env = await anyio.to_thread.run_sync(self._envs.get, env_id)
-            if env is None:
-                return None
-            held = await self._waiter.hold(
-                env_id, env, EnvWait.ready, DEFAULT_WAIT_MS, anchored=True
-            )
-            if held.outcome is EnvWaitOutcome.answered:
-                return held.env
-            logger.info("%s is not at rest yet (%s); holding on", env_id, held.env.status)
+        ``stopped``, ``error`` or ``deleting``, or as it stands when the wait's default budget runs
+        out first; ``None`` when it is gone. The run's record waits on this hold, and an
+        environment can read ``starting`` indefinitely (a stuck image pull)."""
+        env = await anyio.to_thread.run_sync(self._envs.get, env_id)
+        if env is None:
+            return None
+        held = await self._waiter.hold(env_id, env, EnvWait.ready, DEFAULT_WAIT_MS, anchored=True)
+        if held.outcome is not EnvWaitOutcome.answered:
+            logger.info("%s is not at rest after the hold (%s)", env_id, held.env.status)
+        return held.env
 
     async def _drive(
         self, timer: StoredTimer, run: TimerRunning, env_id: str

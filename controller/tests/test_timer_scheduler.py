@@ -318,6 +318,7 @@ class Harness:
             )
         elif settle is EnvStatus.stopped:
             meta.write(meta.read(env_id).model_copy(update={"op": EnvOp.stop}))
+            self.context.cache.set_pod(env_id, None)
         answered = settle is not None
         fresh = self.context.store.get(env_id)
         assert fresh is not None
@@ -843,10 +844,10 @@ def test_a_start_that_does_not_settle_in_time_is_stopped_once_it_comes_up(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V05 / V06: the start's wait runs out with the environment still coming up, so the run is
-    # `failed / start`. The guarded stop holds for as long as that bring-up takes, then stops it.
+    # `failed / start`. The guarded stop holds for that bring-up, then stops it.
     h = _harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
-    h.settles = [None, None, EnvStatus.running]
+    h.settles = [None, EnvStatus.running]
     timer = h.create()
 
     asyncio.run(h.run_at(AT))
@@ -863,9 +864,33 @@ def test_a_start_that_does_not_settle_in_time_is_stopped_once_it_comes_up(
     assert h.holds == [
         (BETA, EnvWait.settled, DEFAULT_WAIT_MS, True),
         (BETA, EnvWait.ready, DEFAULT_WAIT_MS, True),
-        (BETA, EnvWait.ready, DEFAULT_WAIT_MS, True),
     ]
     assert h.worker.ops(BETA) == ["list"]
+
+
+def test_a_start_that_never_comes_up_records_failed_start_and_is_stopped(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V05 / V06: the environment is still coming up when the guarded stop's hold runs out too. The
+    # run is not held behind it: the stop supersedes the bring-up and the run records its outcome.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    h.settles = [None] * 10  # every hold runs out
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))
+
+    read = h.timer(timer.timer_id)
+    assert read.running is None
+    assert read.last_failure is not None
+    assert (read.last_failure.reason, read.last_failure.env_id) == (TimerFailureReason.start, BETA)
+    assert h.holds == [
+        (BETA, EnvWait.settled, DEFAULT_WAIT_MS, True),
+        (BETA, EnvWait.ready, DEFAULT_WAIT_MS, True),
+    ]
+    assert h.stopped == [BETA]
+    assert h.context.metadata_store.read(BETA).op is EnvOp.stop
+    assert h.worker.calls == []
 
 
 def test_an_environment_taken_during_its_start_skips_in_use_and_is_left_running(

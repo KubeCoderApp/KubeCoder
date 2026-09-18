@@ -1283,11 +1283,12 @@ run's `scheduledFor` beside its `startedAt` shows how late it started. A one-off
   live again, as above; an environment taken meanwhile is not used. With no environment to start,
   the run is skipped `in-use`.
 - **Stopping it afterwards.** An environment the run started is stopped once the run is done with
-  it, whatever the run's outcome and even when its timer was deleted mid-run. The stop first waits
-  until no lifecycle job on it is pending and it has come up or come to rest, then leaves it if it
-  is not `running` or something else is using it: another run holds it, or a live read of its
-  sessions finds one `working` other than the run's own. An environment that read cannot reach is
-  left as it is, and one the run did not start is never stopped.
+  it, whatever the run's outcome and even when its timer was deleted mid-run. The stop first waits,
+  up to 15 minutes, until no lifecycle job on it is pending and it has come up or come to rest, then
+  leaves it if it is `stopped`, `error` or `deleting` or something else is using it: another run
+  holds it, or a live read of its sessions finds one `working` other than the run's own. An
+  environment that read cannot reach is left as it is, one still in transition when the wait runs
+  out is stopped, and one the run did not start is never stopped.
 - **The turn** is a standard headless session: created with the timer's `model` and
   `reasoningEffort` (no agent, no environment variables, `strictMcpConfig` false), the prompt sent,
   and read to the turn's result. `controllerConfig.timers.runTimeoutMinutes` (default 60) bounds the
