@@ -4313,6 +4313,17 @@ function timersSettle(harness: Harness, count: number): Promise<void> {
   return waitFor(() => timerRows(harness).length === count, count + ' timer rows');
 }
 
+// How many times the timers view has been told to re-render since the call.
+function countTimerRenders(harness: Harness): () => number {
+  const changed = timersProvider(harness).onDidChangeTreeData;
+  assert.ok(changed);
+  let renders = 0;
+  changed(() => {
+    renders += 1;
+  });
+  return () => renders;
+}
+
 // The row the view is holding for one timer, re-read rather than remembered: every frame replaces
 // the element the host would hand a command.
 function timerRow(harness: Harness, timerId: string): Timer {
@@ -4468,13 +4479,34 @@ test('a reconnect replaces the timers with the new seed', async () => {
   }
 });
 
+// The seed alone must move the view: when every held timer was deleted while the window was not
+// listening, no `timer` frame follows it to re-render the rows or recount the badge.
+test('a reconnect whose seed carries no held timer re-renders the view and clears its badge', async () => {
+  const seed = timerSeed(NIGHTLY);
+  const harness = await timersHarness(seed);
+  try {
+    const renders = countTimerRenders(harness);
+    seed.splice(0);
+    harness.controller.stream.drop();
+
+    await waitFor(() => harness.controller.stream.connections === 2, 'the stream to be reopened');
+    await timersSettle(harness, 0);
+    assert.ok(renders() > 0, 'the seed re-rendered no timer row');
+    assert.strictEqual(timersView(harness).badge, undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
 // The timers go with the credential, as the environment rows do — and the badge with them.
 test('clearing the credential empties the timers view and its badge', async () => {
   const harness = await timersHarness(timerSeed(NIGHTLY));
   try {
+    const renders = countTimerRenders(harness);
     await harness.invoke(CLEAR_CREDENTIAL_COMMAND_ID);
 
     assert.deepStrictEqual(timerRows(harness), []);
+    assert.strictEqual(renders(), 1);
     assert.strictEqual(timersView(harness).badge, undefined);
   } finally {
     await harness.close();
