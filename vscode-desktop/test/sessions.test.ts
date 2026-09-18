@@ -28,6 +28,7 @@ function session(overrides?: Partial<SessionView>): SessionView {
     mode: 'interactive',
     cwd: '/work/DesignAssistant',
     lastActivityAt: '2026-06-16T18:40:11Z',
+    working: false,
     ...overrides,
   };
 }

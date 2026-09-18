@@ -385,6 +385,7 @@ def session_view(
     state: SessionState = SessionState.running,
     cwd: str = "DA",
     last_activity_at: datetime | None = None,
+    working: bool = False,
 ) -> SessionView:
     """One entry of the session set both session surfaces serve — the shape the fleet stream's
     session frame carries. ``title`` defaults to the name so a test that does not care about the
@@ -396,6 +397,7 @@ def session_view(
         mode=mode,
         cwd=cwd,
         last_activity_at=last_activity_at or datetime(2026, 8, 31, 12, 0, tzinfo=UTC),
+        working=working,
     )
 
 

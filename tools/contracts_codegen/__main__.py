@@ -253,6 +253,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                 mode=SessionMode.interactive,
                 cwd="proj",
                 last_activity_at=_DT,  # type: ignore[arg-type]
+                working=True,
                 session_id="sess-abc123",
             ),
         ],
@@ -395,6 +396,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         mode=SessionMode.interactive,
         cwd="proj",
         last_activity_at=_DT,  # type: ignore[arg-type]
+        working=True,
         session_id="sess-abc123",
     ),
     "SessionListResponse": SessionListResponse(
@@ -406,6 +408,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                 mode=SessionMode.interactive,
                 cwd="proj",
                 last_activity_at=_DT,  # type: ignore[arg-type]
+                working=True,
                 session_id="sess-abc123",
             ),
         ],
@@ -600,7 +603,8 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         status=SessionRegistryStatus.was_running,
     ),
     "RuntimeState": RuntimeState(),
-    # Required-only (the headless-only `session_id` absent ⇒ omitted).
+    # Required-only (the headless-only `session_id` absent ⇒ omitted). `working` is required, so
+    # its `false` stays on the wire — the Go remarshal must not drop it.
     "SessionView": SessionView(
         name="claude",
         title="Investigating the failing round-trip test",
@@ -608,6 +612,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         mode=SessionMode.interactive,
         cwd="proj",
         last_activity_at=_DT,  # type: ignore[arg-type]
+        working=False,
     ),
     "SessionListResponse": SessionListResponse(),
     "SessionOpResult": SessionOpResult(

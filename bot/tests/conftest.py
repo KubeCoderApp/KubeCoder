@@ -616,6 +616,7 @@ def make_session(
     cwd: str = "DesignAssistant",
     last_activity_at: datetime = _DATE,
     title: str | None = None,
+    working: bool = False,
 ) -> SessionView:
     return SessionView(
         name=name,
@@ -625,6 +626,7 @@ def make_session(
         mode=mode,
         cwd=cwd,
         last_activity_at=last_activity_at,
+        working=working,
     )
 
 

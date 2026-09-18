@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import hashlib
 import html
-import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -47,6 +46,7 @@ from kubecoder_contracts import (
     SetupStepStatus,
     TunnelState,
     TunnelStatus,
+    visible_name_key,
 )
 
 # Telegram caps inline-button callback_data at 64 bytes; keep verbs short + repos/sub-items indexed.
@@ -428,7 +428,7 @@ def repo_create_confirm(repo: str, token: str, index: str) -> RenderedMessage:
 
 def env_list(envs: list[Environment], unprojectable: Sequence[str] = ()) -> RenderedMessage:
     """The env list: one row per env, ordered by the name the row shows
-    (:func:`_visible_name_key`) rather than by the order the controller answered in.
+    (:func:`visible_name_key`) rather than by the order the controller answered in.
 
     ``unprojectable`` is the fleet route's second class (``controller-api.md``): env-ids present on
     the share whose projection faulted, which the fetch carries no state to build a row from. One
@@ -445,34 +445,10 @@ def env_list(envs: list[Environment], unprojectable: Sequence[str] = ()) -> Rend
         return RenderedMessage(f"No environments yet.{withheld}", [controls])
     rows = [
         [button(_env_row_label(e), cb(CB_ENV, e.env_id))]
-        for e in sorted(envs, key=lambda env: _visible_name_key(display_label(env)))
+        for e in sorted(envs, key=lambda env: visible_name_key(display_label(env)))
     ]
     rows.append(controls)
     return RenderedMessage(f"<b>Environments</b> ({len(envs)}){withheld}", rows)
-
-
-# A run of ASCII digits, captured so `re.split` keeps it: the split alternates text, digits, text,
-# … starting and ending with a (possibly empty) text chunk.
-_DIGIT_RUN = re.compile(r"([0-9]+)")
-
-
-def _visible_name_key(label: str) -> tuple[tuple[str | int, ...], str]:
-    """Order a listing by each row's **visible label** — the rename display name where one is set,
-    else the env id — read the way an operator reads it: case-insensitively, with runs of digits
-    compared as numbers, so ``aRepo`` sorts before ``Zed`` and ``env2`` before ``env10``. A prefix
-    sorts before its extensions (``env`` < ``env2``), a digit run beside a non-digit falls back to
-    the folded text (``env2`` < ``envx``), and labels equal after folding tie-break on the raw
-    label, which makes the order total — no row's position depends on the order the controller
-    listed the envs in.
-
-    The key takes the rendered label rather than an :class:`Environment` because the two listings
-    that share it hold different things: :func:`env_list` an env, :func:`capacity_view` a
-    :class:`CapacityEnvironment` joined to a label map.
-
-    Digit runs land on the odd positions of the chunk tuple and text on the even ones, so two keys
-    only ever compare a number against a number."""
-    chunks = _DIGIT_RUN.split(label)
-    return tuple(int(c) if i % 2 else c.casefold() for i, c in enumerate(chunks)), label
 
 
 def _env_row_label(env: Environment) -> str:
@@ -1839,7 +1815,7 @@ def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
     env_id → display label (built by the handler from ``list_environments``, since a
     :class:`CapacityEnvironment` carries no ``name``, A1); a capacity env absent from the map falls
     back to its env_id so a missing join never blanks a row (BT-04). The rows are ordered by the
-    label each one shows — :func:`_visible_name_key`, the comparison :func:`env_list` sorts by, with
+    label each one shows — :func:`visible_name_key`, the comparison :func:`env_list` sorts by, with
     a fallback env_id ordered as the label it is — so the two screens agree on where an env sits.
 
     The node-level ``committed_memory`` and the overcommit factor over it are on the wire and
@@ -1876,7 +1852,7 @@ def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
         parts.append("Environments:")
         rows = sorted(
             ((labels.get(e.env_id, e.env_id), e) for e in cap.environments),
-            key=lambda row: _visible_name_key(row[0]),
+            key=lambda row: visible_name_key(row[0]),
         )
         for label, e in rows:
             limits = esc(_to_gi(e.committed_memory))

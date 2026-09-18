@@ -933,6 +933,7 @@ function session(overrides: Partial<SessionView> = {}): SessionView {
     mode: 'interactive',
     cwd: '/work/DesignAssistant',
     lastActivityAt: '2026-08-01T09:00:00Z',
+    working: false,
     ...overrides,
   };
 }

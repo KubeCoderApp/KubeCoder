@@ -106,6 +106,7 @@ from kubecoder_contracts import (
     is_valid_env_var_name,
     port_type_l4_protocols,
     tool_definitions,
+    visible_name_key,
 )
 
 
@@ -2316,6 +2317,7 @@ def test_worker_status_carries_the_whole_session_set() -> None:
         mode=SessionMode.headless,
         cwd="proj",
         last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+        working=True,
     )
     status = _sample_worker_status()
     status.sessions = [session]
@@ -2328,6 +2330,7 @@ def test_worker_status_carries_the_whole_session_set() -> None:
             "mode": "headless",
             "cwd": "proj",
             "lastActivityAt": "2026-06-19T12:34:56Z",
+            "working": True,
             "sessionId": None,
         }
     ]
@@ -2633,6 +2636,7 @@ def _sample_session_view() -> SessionView:
         mode=SessionMode.interactive,
         cwd="proj",
         last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+        working=True,
     )
 
 
@@ -2643,7 +2647,18 @@ def test_session_view_round_trips_camel_case() -> None:
     assert "lastActivityAt" in wire
     assert wire["state"] == "running"
     assert wire["mode"] == "interactive"  # slice 075: the required kind discriminator
+    assert wire["working"] is True
     assert SessionView.model_validate(wire) == view
+
+
+def test_session_view_working_is_required() -> None:
+    # slice 227: `working` is required on both kinds and has no default — a producer that omits it
+    # is a parse error, never a silent "not working".
+    payload = _sample_session_view().model_dump(by_alias=True)
+    del payload["working"]
+    with pytest.raises(ValidationError):
+        SessionView.model_validate(payload)
+    assert SessionView.model_validate({**payload, "working": False}).working is False
 
 
 def test_session_view_mode_is_required() -> None:
@@ -2655,6 +2670,7 @@ def test_session_view_mode_is_required() -> None:
         "state": "running",
         "cwd": "proj",
         "lastActivityAt": "2026-06-19T12:34:56Z",
+        "working": False,
     }
     with pytest.raises(ValidationError):
         SessionView.model_validate(payload)
@@ -2670,6 +2686,7 @@ def test_session_view_state_rejects_was_running() -> None:
         "mode": "interactive",
         "cwd": "proj",
         "lastActivityAt": "2026-06-19T12:34:56Z",
+        "working": False,
     }
     with pytest.raises(ValidationError):
         SessionView.model_validate(payload)
@@ -2694,6 +2711,7 @@ def test_session_view_title_is_required() -> None:
             mode=SessionMode.interactive,
             cwd="proj",
             last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+            working=False,
         )
     with pytest.raises(ValidationError):
         SessionView.model_validate(
@@ -2703,6 +2721,7 @@ def test_session_view_title_is_required() -> None:
                 "mode": "interactive",
                 "cwd": "proj",
                 "lastActivityAt": "2026-06-19T12:34:56Z",
+                "working": False,
             }
         )
 
@@ -2735,6 +2754,7 @@ def test_session_view_session_id_is_optional_and_defaults_absent() -> None:
                 "mode": "interactive",
                 "cwd": "proj",
                 "lastActivityAt": "2026-06-19T12:34:56Z",
+                "working": False,
             }
         ).session_id
         is None
@@ -2753,6 +2773,7 @@ def test_session_view_rejects_the_retired_summary_key() -> None:
                 "mode": "interactive",
                 "cwd": "proj",
                 "lastActivityAt": "2026-06-19T12:34:56Z",
+                "working": False,
                 "summary": "resume hint text",
             }
         )
@@ -3172,6 +3193,7 @@ def test_environment_sessions_round_trips_camel_case() -> None:
                 mode=SessionMode.interactive,
                 cwd="proj",
                 last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+                working=True,
             ),
         ],
     )
@@ -3186,6 +3208,7 @@ def test_environment_sessions_round_trips_camel_case() -> None:
                 "mode": "interactive",
                 "cwd": "proj",
                 "lastActivityAt": "2026-06-19T12:34:56Z",
+                "working": True,
                 "sessionId": None,
             }
         ],
@@ -3525,6 +3548,7 @@ def test_session_view_state_rejects_out_of_set_value() -> None:
         "mode": SessionMode.interactive,
         "cwd": "/work/DesignAssistant",
         "last_activity_at": datetime(2026, 6, 16, 18, 40, 11, tzinfo=UTC),
+        "working": False,
     }
     with pytest.raises(ValidationError):
         SessionView(state="bogus", **fields)
@@ -4035,6 +4059,23 @@ def test_port_type_l4_protocols(port_type: PortType, expected: tuple[str, ...]) 
     # yields TCP BEFORE UDP — the controller emits `<base>-tcp` before `<base>-udp`, and that order
     # is load-bearing (asserted controller-side).
     assert port_type_l4_protocols(port_type) == expected
+
+
+def test_visible_name_key_orders_case_insensitively_and_naturally() -> None:
+    # The shared name order: case-folded, digit runs as numbers, a prefix before its extensions, a
+    # digit run beside a non-digit falling back to the folded text, and a raw-label tie-break that
+    # makes the order total (`repo` arrives before `Repo` and still sorts after it).
+    scrambled = ["Zed", "envx", "env10", "repo", "env", "Repo", "env2", "aRepo"]
+    assert sorted(scrambled, key=visible_name_key) == [
+        "aRepo",
+        "env",
+        "env2",
+        "env10",
+        "envx",
+        "Repo",
+        "repo",
+        "Zed",
+    ]
 
 
 @pytest.mark.parametrize("kind", [DeadWeightKind.shadowed, DeadWeightKind.orphaned])

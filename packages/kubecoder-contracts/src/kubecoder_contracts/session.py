@@ -155,6 +155,9 @@ class SessionView(CamelModel):
     the session is bound to — the ``resume`` id when one was given, else empty until the first turn
     mints one. It rides **beside** the handle and never replaces it: ``name`` stays the id every
     caller passes back.
+
+    ``working`` says whether the session is working right now — one verdict for both kinds, taken
+    when the list is served. A producer with no live worker to ask reports it not working.
     """
 
     name: str
@@ -163,6 +166,7 @@ class SessionView(CamelModel):
     mode: SessionMode  # required kind discriminator (slice 075); both projections set it
     cwd: str
     last_activity_at: datetime
+    working: bool
     session_id: str | None = None  # headless-only: the conversation the session is bound to
 
 

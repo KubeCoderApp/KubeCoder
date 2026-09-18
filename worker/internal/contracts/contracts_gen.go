@@ -574,6 +574,11 @@ const SessionStateStopped SessionState = "stopped"
 // mints one. It rides **beside** the handle and never replaces it: “name“ stays
 // the id every
 // caller passes back.
+//
+// “working“ says whether the session is working right now — one verdict for both
+// kinds, taken
+// when the list is served. A producer with no live worker to ask reports it not
+// working.
 type SessionView struct {
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd string `json:"cwd"`
@@ -595,6 +600,9 @@ type SessionView struct {
 
 	// Title corresponds to the JSON schema field "title".
 	Title string `json:"title"`
+
+	// Working corresponds to the JSON schema field "working".
+	Working bool `json:"working"`
 }
 
 // The full advisory setup status: an overall outcome plus the per-step list.

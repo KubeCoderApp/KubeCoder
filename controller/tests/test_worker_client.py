@@ -82,6 +82,7 @@ def test_list_sessions_targets_pod_ip_with_bearer() -> None:
                         "mode": "interactive",
                         "cwd": "DesignAssistant",
                         "lastActivityAt": "2026-06-16T18:40:11Z",
+                        "working": True,
                     },
                     {
                         "name": "claude-2",
@@ -90,6 +91,7 @@ def test_list_sessions_targets_pod_ip_with_bearer() -> None:
                         "mode": "interactive",
                         "cwd": "DesignAssistant",
                         "lastActivityAt": "2026-06-16T18:10:02Z",
+                        "working": False,
                     },
                 ]
             },
@@ -102,6 +104,7 @@ def test_list_sessions_targets_pod_ip_with_bearer() -> None:
     assert seen["auth"] == "Bearer env-token"
     assert [s.name for s in result.sessions] == ["claude", "claude-2"]
     assert [s.state for s in result.sessions] == ["running", "stopped"]
+    assert [s.working for s in result.sessions] == [True, False]
 
 
 def test_list_cwds_targets_pod_ip_with_bearer() -> None:

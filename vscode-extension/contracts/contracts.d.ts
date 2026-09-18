@@ -430,6 +430,9 @@ export type SessionState = "running" | "stopped";
  * the session is bound to — the ``resume`` id when one was given, else empty until the first turn
  * mints one. It rides **beside** the handle and never replaces it: ``name`` stays the id every
  * caller passes back.
+ *
+ * ``working`` says whether the session is working right now — one verdict for both kinds, taken
+ * when the list is served. A producer with no live worker to ask reports it not working.
  */
 export interface SessionView {
   name: string;
@@ -438,6 +441,7 @@ export interface SessionView {
   mode: SessionMode;
   cwd: string;
   lastActivityAt: string;
+  working: boolean;
   sessionId?: string | null;
 }
 

@@ -212,7 +212,7 @@ def test_ad_hoc_worker_shapes_stay_out(declarations: str) -> None:
 
 
 def test_presence_comes_from_the_required_set(blocks: dict[str, str]) -> None:
-    # SessionView's six required fields carry no `?`; its one optional (slice 215) carries both
+    # SessionView's seven required fields carry no `?`; its one optional (slice 215) carries both
     # `?` and the null branch — presence and nullability on the same interface.
     assert blocks["SessionView"].endswith(
         "export interface SessionView {\n"
@@ -222,6 +222,7 @@ def test_presence_comes_from_the_required_set(blocks: dict[str, str]) -> None:
         "  mode: SessionMode;\n"
         "  cwd: string;\n"
         "  lastActivityAt: string;\n"
+        "  working: boolean;\n"
         "  sessionId?: string | null;\n"
         "}"
     )

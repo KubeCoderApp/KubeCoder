@@ -147,6 +147,7 @@ def session_view_json(
         "mode": mode,
         "cwd": cwd,
         "lastActivityAt": "2026-06-16T18:40:11Z",
+        "working": False,
     }
     body.update(extra)
     return body

@@ -40,6 +40,7 @@ _SESSION_LIST_BODY = {
             "mode": "interactive",
             "cwd": "DesignAssistant",
             "lastActivityAt": "2026-06-16T18:40:11Z",
+            "working": False,
         }
     ]
 }

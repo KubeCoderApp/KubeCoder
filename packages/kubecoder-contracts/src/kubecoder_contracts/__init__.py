@@ -62,6 +62,7 @@ from .environment import (
     SshdCapability,
     Storage,
     port_type_l4_protocols,
+    visible_name_key,
 )
 from .manifest import (
     PLATFORM_ENV_NAMES,
@@ -193,6 +194,7 @@ __all__ = [
     "SshdCapability",
     "Storage",
     "port_type_l4_protocols",
+    "visible_name_key",
     # manifest
     "PLATFORM_ENV_NAMES",
     "PLATFORM_ENV_PREFIX",

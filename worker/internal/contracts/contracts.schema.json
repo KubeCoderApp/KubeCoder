@@ -623,7 +623,7 @@
     },
     "SessionView": {
       "additionalProperties": false,
-      "description": "The live wire view shared by the surface-\u2462 list + the localhost list (D3).\n\nThe list is unified across both session kinds (slice 075): every entry carries a\n**required** ``mode`` discriminator (``SessionMode``) that both the tmux projection and\nthe headless projection set explicitly.\n\n``title`` is the worker-derived display label (slice 126). It is required and never empty,\nso a consumer renders it verbatim; the worker owns what it resolves to.\n\n``session_id`` mirrors ``StatusSnapshot.session_id`` exactly, so the conversation is readable\nfrom the list path as well as the status path (slice 215): headless-only, and the conversation\nthe session is bound to \u2014 the ``resume`` id when one was given, else empty until the first turn\nmints one. It rides **beside** the handle and never replaces it: ``name`` stays the id every\ncaller passes back.",
+      "description": "The live wire view shared by the surface-\u2462 list + the localhost list (D3).\n\nThe list is unified across both session kinds (slice 075): every entry carries a\n**required** ``mode`` discriminator (``SessionMode``) that both the tmux projection and\nthe headless projection set explicitly.\n\n``title`` is the worker-derived display label (slice 126). It is required and never empty,\nso a consumer renders it verbatim; the worker owns what it resolves to.\n\n``session_id`` mirrors ``StatusSnapshot.session_id`` exactly, so the conversation is readable\nfrom the list path as well as the status path (slice 215): headless-only, and the conversation\nthe session is bound to \u2014 the ``resume`` id when one was given, else empty until the first turn\nmints one. It rides **beside** the handle and never replaces it: ``name`` stays the id every\ncaller passes back.\n\n``working`` says whether the session is working right now \u2014 one verdict for both kinds, taken\nwhen the list is served. A producer with no live worker to ask reports it not working.",
       "properties": {
         "cwd": {
           "title": "Cwd",
@@ -651,6 +651,10 @@
         "title": {
           "title": "Title",
           "type": "string"
+        },
+        "working": {
+          "title": "Working",
+          "type": "boolean"
         }
       },
       "required": [
@@ -659,7 +663,8 @@
         "state",
         "mode",
         "cwd",
-        "lastActivityAt"
+        "lastActivityAt",
+        "working"
       ],
       "title": "SessionView",
       "type": "object"

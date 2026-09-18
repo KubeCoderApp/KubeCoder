@@ -890,6 +890,7 @@ const TWO_SESSIONS = {
       mode: 'interactive',
       cwd: '/work/DesignAssistant',
       lastActivityAt: '2026-08-01T09:00:00Z',
+      working: false,
     },
     {
       name: 'claude-2',
@@ -898,6 +899,7 @@ const TWO_SESSIONS = {
       mode: 'headless',
       cwd: '/home/ubuntu',
       lastActivityAt: '2026-08-01T08:00:00Z',
+      working: false,
     },
   ],
 };
@@ -912,6 +914,7 @@ const MIXED_SESSIONS = [
     mode: 'headless',
     cwd: '/work/KubeCoder',
     lastActivityAt: '2026-08-01T09:30:00Z',
+    working: false,
   },
   TWO_SESSIONS.sessions[0],
   {
@@ -921,6 +924,7 @@ const MIXED_SESSIONS = [
     mode: 'headless',
     cwd: '/work/KubeCoder',
     lastActivityAt: '2026-08-01T07:30:00Z',
+    working: false,
   },
   TWO_SESSIONS.sessions[1],
 ];

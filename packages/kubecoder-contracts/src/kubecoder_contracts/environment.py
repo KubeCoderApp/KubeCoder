@@ -6,6 +6,7 @@ field change moves both at once; the contract is docs/api/controller-api.md (the
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from enum import StrEnum
 
@@ -71,6 +72,32 @@ def port_type_l4_protocols(port_type: PortType) -> tuple[str, ...]:
     if port_type is PortType.tcp_udp:
         return ("TCP", "UDP")
     return ("TCP",)
+
+
+# A run of ASCII digits, captured so `re.split` keeps it: the split alternates text, digits, text,
+# … starting and ending with a (possibly empty) text chunk.
+_DIGIT_RUN = re.compile(r"([0-9]+)")
+
+
+def visible_name_key(label: str) -> tuple[tuple[str | int, ...], str]:
+    """The sort key that orders environments by their **visible label** — the rename display name
+    where one is set, else the env id — read the way an operator reads it: case-insensitively, with
+    runs of digits compared as numbers, so ``aRepo`` sorts before ``Zed`` and ``env2`` before
+    ``env10``. A prefix sorts before its extensions (``env`` < ``env2``), a digit run beside a
+    non-digit falls back to the folded text (``env2`` < ``envx``), and labels equal after folding
+    tie-break on the raw label, which makes the order total — no position depends on the order the
+    input arrived in.
+
+    The key takes the label rather than an :class:`Environment` because its users hold different
+    things: the bot's env list an env, its capacity view a capacity row joined to a label map.
+
+    Exported under the export-not-copy rule: every layer that orders environments by name shares
+    this one comparison, so an env sits in the same place wherever it is listed or picked.
+
+    Digit runs land on the odd positions of the chunk tuple and text on the even ones, so two keys
+    only ever compare a number against a number."""
+    chunks = _DIGIT_RUN.split(label)
+    return tuple(int(c) if i % 2 else c.casefold() for i, c in enumerate(chunks)), label
 
 
 class GithubLevel(StrEnum):

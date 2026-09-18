@@ -3541,6 +3541,7 @@ def test_a_registry_row_projects_as_a_running_interactive_session(
     # registry statuses read ``running``, because ``was-running`` means "ran when the pod went
     # down", i.e. exactly what comes back. ``stopped`` would read as dead. ``mode`` is
     # ``interactive`` by construction and ``sessionId`` stays unset (headless-only on the view).
+    # ``working`` is false: an env with no live worker is running nothing.
     env_id = "e-projection"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST, op=EnvOp.stop)
     stamp = datetime(2026, 9, 6, 4, 17, 1, tzinfo=UTC)
@@ -3560,6 +3561,7 @@ def test_a_registry_row_projects_as_a_running_interactive_session(
     assert [s.mode for s in rows] == [SessionMode.interactive, SessionMode.interactive]
     assert [s.cwd for s in rows] == ["DA/docs", "DA"]
     assert [s.session_id for s in rows] == [None, None]
+    assert [s.working for s in rows] == [False, False]
     assert rows[1].last_activity_at == stamp
 
 

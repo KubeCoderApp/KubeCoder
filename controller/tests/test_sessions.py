@@ -84,6 +84,7 @@ class FakeWorker:
                     mode=SessionMode.interactive,
                     cwd="DA",
                     last_activity_at=datetime(2026, 6, 16, 18, 40, 11),
+                    working=False,
                 )
             ]
         )

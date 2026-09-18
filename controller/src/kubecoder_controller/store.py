@@ -1054,7 +1054,8 @@ def _registry_row_view(row: SessionEntry) -> SessionView:
     ``title`` falls back to ``name`` — the worker's own never-empty rule — for a row written before
     the field existed or one whose derivation resolved no label. ``mode`` is ``interactive`` by
     construction: the registry holds no headless row. ``sessionId`` stays unset, headless-only on
-    the view. The row's stat pair is worker-internal and does not go north.
+    the view. ``working`` is ``False``: the fallback serves an env with no live worker, which is
+    running nothing. The row's stat pair is worker-internal and does not go north.
     """
     return SessionView(
         name=row.name,
@@ -1063,6 +1064,7 @@ def _registry_row_view(row: SessionEntry) -> SessionView:
         mode=SessionMode.interactive,
         cwd=row.cwd,
         last_activity_at=row.last_activity_at,
+        working=False,
     )
 
 
