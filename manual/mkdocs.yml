@@ -124,6 +124,7 @@ nav:
       - Recovery mode: behavior/recovery-mode.md
       - What survives, and what does not: behavior/persistence.md
       - Claude sessions: behavior/sessions.md
+      - Timers — scheduled prompts: behavior/timers.md
       - The VS Code tunnel: behavior/tunnel.md
       - Connecting over SSH: behavior/ssh.md
       - When the node is rebooted: behavior/node-reboot.md

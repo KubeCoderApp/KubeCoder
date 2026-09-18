@@ -1,0 +1,203 @@
+# Timers — scheduled prompts
+
+A **timer** is a prompt KubeCoder runs on a schedule, unattended, in one of a project's
+environments. When a timer comes due, KubeCoder picks an environment of that project that nothing
+is using, runs the prompt there as a headless Claude session, and records how it went. When it had to
+start the environment for the run, it stops it again afterwards. A run never waits for an environment
+to come free: a run that finds none is skipped.
+
+A timer belongs to a **project**, not to an environment. The project is the repository, in
+`owner/Name` form, and the timer covers every environment created from that repository. The
+repository is matched without regard to case, so `acme/Widgets` and `acme/widgets` are the same
+project. A project needs no environment for a timer to be created.
+
+## What a timer is
+
+- **A title**, required: it may not be blank, and like an environment's display name it is at most
+  64 characters with no control characters.
+- **A prompt**, required, up to 65,536 characters. It is the first message of a fresh conversation,
+  so it has to stand on its own: the run remembers nothing from the timer's earlier runs.
+- **A schedule**: exactly one of `at`, a single moment, or `cron`, a repeating one (below).
+- **A model and a reasoning effort**, both optional. Left unset, the run gets the same defaults any
+  headless session gets.
+
+## When it runs
+
+### A one-off: `at`
+
+`at` is a date and time with its UTC offset, in RFC 3339 form:
+
+```
+2026-09-20T09:00:00+02:00
+```
+
+The offset makes it one exact moment, so no timezone setting changes when it runs. An `at` that is
+already past runs at the next check.
+
+### A repeating timer: `cron`
+
+`cron` is a five-field cron expression: minute, hour, day of month, month, day of week.
+
+```
+0 9 * * 1-5
+```
+
+That one runs at 09:00 on weekdays. There is no seconds field, no `@daily`-style alias and no `H` or
+`R` field, and an expression that can never fire (`0 0 30 2 *`) is refused.
+
+The expression is read in the deployment's timezone, the
+[`timezone`](../reference/controller-yaml.md#timezone) in its `controller.yaml`, which is also the
+zone every environment's clock runs in. There is no per-timer zone. A zone KubeCoder cannot resolve
+reads every timer's `cron` in UTC instead.
+
+### Why 09:00 ran at 09:02
+
+KubeCoder checks every timer once a minute, so a run starts up to a minute after its time. Beyond
+that:
+
+- **After KubeCoder itself restarts**, its first check waits until it has finished restarting the
+  running environments. A new KubeCoder version restarts all of them.
+- **An occurrence missed while KubeCoder was down runs late, once.** At most one missed occurrence is
+  caught up, the most recent one. A daily 03:00 timer runs once when KubeCoder is back after a
+  weekend down, and an hourly one runs once, for the latest hour, after five hours down.
+- **A stopped environment has to be started first.** The prompt is sent only once the environment
+  is up and its setup has finished.
+
+Every run records the occurrence it ran for beside the moment it started and the moment it ended,
+so the record shows how late it was.
+
+A timer's **next run** is the next occurrence after the last one used up. For a one-off, that is its
+`at` until it has run, and then there is none.
+
+## Which environment a run takes
+
+The run looks at every environment of the project, in natural, case-insensitive order of their
+visible names: the display name, or the environment id where there is none. `dev 2` comes before
+`dev 10`, and `Alpha` before `beta`. It takes the **first available** one, which is an environment
+that meets all of these:
+
+- it is `running`, in normal mode rather than [recovery mode](recovery-mode.md);
+- no start or stop of it is in progress, and its setup has finished;
+- no other timer's run holds it;
+- none of its sessions is **working**. The run asks the environment itself at the moment it picks,
+  and an environment that does not answer is not available.
+
+A session is working when:
+
+- **an interactive session** has Claude in the middle of a turn, or Claude finished its turn with a
+  background command it is still tracking;
+- **a headless session** has a turn in flight.
+
+Nothing else counts. An idle session does not, and neither does one waiting on your answer to a
+question or a permission prompt. **An attached terminal counts for nothing**, so a timer can run in
+an environment you have open, beside a session that is waiting on you. When the environment cannot
+tell whether an interactive session is working, that session counts as not working.
+
+Two runs never share an environment. Timers of one project that come due in the same minute take
+different environments, start one, or are skipped.
+
+### Starting a stopped one
+
+When no environment is available, the run starts one. It takes the first environment, in the same
+order, that is `stopped`, in normal mode, has no [error](lifecycle.md#errors-and-warnings) recorded
+against it, and is not being started by another timer's run. It is an ordinary
+[Start](lifecycle.md#start), so a full environment cap refuses it and the run is skipped for lack of
+capacity.
+
+The run then waits up to 15 minutes for the environment to come up and finish its setup, and checks
+it again as above. If something started working in it meanwhile, the run is skipped. When there is
+nothing stopped to start, because every environment is errored, in recovery mode or in the middle of
+a start or stop, the run is skipped as in use.
+
+### Stopping it again afterwards
+
+An environment a run started is stopped when the run is done with it, whatever the outcome, and also
+when the timer was deleted during the run. The stop is **guarded**. The environment is left running
+if another timer's run holds it, or if a session other than the run's own is working in it, with
+*working* as defined above. It is also left alone when it cannot be reached, and when it is already
+stopped, errored or being deleted. An environment still coming up is given up to 15 more minutes,
+and one still coming up after that is stopped anyway.
+
+An attached terminal does not keep it up. If you opened a session in a timer-started environment and
+it is sitting at the prompt when the run ends, the environment is stopped under you. Your interactive
+sessions come back on its next [Start](lifecycle.md#start).
+
+An environment the run did not start is never stopped by it.
+
+## The run itself
+
+- **A fresh headless session** ([the two kinds](sessions.md#the-two-kinds)) is created in the
+  environment's configured [`cwd`](../reference/config-yaml.md#cwd), with the timer's model and
+  reasoning effort, and the prompt is sent to it. While the run lasts it is in the environment's
+  session list like any other headless session.
+- **It works in the environment's own checkout.** That is the same working tree your own sessions
+  use, uncommitted changes included, and whatever the prompt tells Claude to do there is what happens.
+- **It has the tools every session has**, the
+  [`notification`](../using/automation.md#notification-reaching-you) tool among them. A run that
+  succeeds tells you nothing by itself. To hear from it, ask for a notification in the prompt.
+- **One run timeout covers every timer.** It is `timers.runTimeoutMinutes` in the deployment's
+  [`controller.yaml`](../reference/controller-yaml.md), 60 minutes when unset, and there is no
+  per-timer timeout. It counts from the moment the prompt is sent, so starting the environment does
+  not count against it. A turn still going when it runs out is interrupted, and the run fails.
+- **The session is ended when the run is done**, in every outcome, and its log goes with it. The
+  timer keeps the reply.
+
+## What a timer records
+
+- **Next run**, as above.
+- **Running**, while a run is in flight: the occurrence it runs for, when it started, the
+  environment once one is picked, the session once it exists, and whether the run started the
+  environment.
+- **Last success**: the most recent run that completed, with the occurrence it ran for, when it
+  started and ended, its environment and session name, and Claude's final reply. A reply longer than
+  4,096 bytes keeps its last 4,096 bytes, behind a `…`.
+- **Last failure**: the most recent run that was skipped or failed, with the same facts plus its
+  outcome and reason. A skip, and a failed start, also list each environment the run looked at and
+  why it could not use it: which session was working, that its setup was still running, that it was
+  not running, and so on.
+
+Only the latest of each is kept. There is no longer history.
+
+| Outcome and reason | What happened |
+| --- | --- |
+| skipped, `no-environment` | the project has no environment |
+| skipped, `in-use` | no environment was available and none could be started, or the one the run started was taken while it came up |
+| skipped, `no-capacity` | no environment was available, and the environment cap refused starting a stopped one |
+| failed, `start` | the start was refused for another reason, or the environment came up errored, came up stopped, or was not up with its setup finished within 15 minutes |
+| failed, `worker-unreachable` | the environment stopped answering during the run, or was stopped under it |
+| failed, `timeout` | the turn outran the run timeout and was interrupted |
+| failed, `turn-error` | the turn ended in an error or someone else interrupted it, with its text kept as the reply, or the environment refused one of the run's session requests |
+| failed, `controller-restarted` | KubeCoder restarted while the run was in flight |
+
+**A skip or a failure is never retried or queued.** The occurrence is used up, and the timer's next
+run is its next occurrence. A project with no environment has every run skipped until it has one,
+and the timer stays.
+
+## A run still going when the next one is due
+
+The next occurrence is not scheduled. It is used up, so the next run moves on, and nothing is
+recorded as a success or a failure for it. Take a `*/5` timer whose 09:00 run takes twelve minutes:
+09:05 and 09:10 pass without a run, and 09:15 runs. The **running** record is what shows the run in
+flight.
+
+## Deleting a timer
+
+Deleting a timer stops its later runs, and does nothing to one in flight. That run finishes, ends its
+session and stops an environment it started, under the same guard. Its outcome is dropped, because
+the timer is gone.
+
+## When KubeCoder restarts
+
+Timers and their records survive a restart of KubeCoder and every new version of it.
+
+A run in flight does not survive one. It is not resumed and not run again. A new KubeCoder version
+also restarts every running environment, which takes the run's session with it. When KubeCoder is
+back, and has finished restarting the running environments, it records that run as failed with
+`controller-restarted`. It then ends the run's session if the session survived, and gives an
+environment the run had started the same guarded stop. No run starts before then.
+
+## A one-off is kept for a week
+
+Once its occurrence has run or been skipped, a one-off stays, outcome and all, until seven days after
+its last run ended. KubeCoder then deletes it. A repeating timer is never deleted this way, nor is a
+one-off whose `at` is still ahead or one whose run is in flight.
