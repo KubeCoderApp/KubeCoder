@@ -194,6 +194,23 @@ func TestCreateRefusalIsExitThreeWithTheControllersWords(t *testing.T) {
 	}
 }
 
+// A time without an offset is refused by the request model itself, not by the timer's rules: the
+// answer's title is generic and its reason sits only in the `errors` list, which the refusal prints.
+func TestCreateRefusalByTheRequestModelNamesTheField(t *testing.T) {
+	f := &fakeController{status: http.StatusUnprocessableEntity,
+		problem: `{"type":"validation-error","status":422,"title":"request validation failed",` +
+			`"errors":[{"loc":["body","at"],"msg":"Input should have timezone info","type":"timezone_aware"}]}`}
+	d, _, errb := deps(t, f, "p")
+
+	if code := Create(d, CreateArgs{Title: "t", At: "2027-03-01T09:00:00", PromptFile: "-"}); code != 3 {
+		t.Fatalf("exit = %d, want 3", code)
+	}
+	want := "timer create refused: request validation failed\nat: Input should have timezone info\n"
+	if errb.String() != want {
+		t.Errorf("stderr = %q, want %q", errb, want)
+	}
+}
+
 // The table: the id delete takes, the schedule, the next run and the split last record — success and
 // skip/failure apart — then the title. Every time reads in the timer's own zone with its offset, and
 // an instant that does not exist is `-`.

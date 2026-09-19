@@ -365,7 +365,8 @@ const problemMediaType = "application/problem+json"
 // refusal passes NO detail and carries its whole substance there (it is the wire contract's
 // canonical problem document, api/README.md), so reading Title/Detail alone renders it as a bare
 // title. The counts are pointers because a node capped at 0 refuses at 0 running — an absent member
-// and a zero one are different facts.
+// and a zero one are different facts. Errors is `validation-error`'s extension member: a request
+// model's refusal carries a generic title and no detail, so the failing fields are its only reason.
 type Problem struct {
 	// Document is true only for an answer whose media type was problem+json AND whose body decoded.
 	// It is the "did this answer carry a problem document?" signal a caller classifies on: a
@@ -379,6 +380,16 @@ type Problem struct {
 	Node                string `json:"node"`
 	RunningEnvironments *int   `json:"runningEnvironments"`
 	MaxEnvironments     *int   `json:"maxEnvironments"`
+
+	Errors []FieldError `json:"errors"`
+}
+
+// FieldError is one entry of a `validation-error`'s `errors` list — the pydantic projection
+// `{loc, msg, type}`, of which `kc` reads the two it renders. A loc element is a field name or a list
+// index, so it decodes as `any`.
+type FieldError struct {
+	Loc []any  `json:"loc"`
+	Msg string `json:"msg"`
 }
 
 // decodeProblem reads the problem document a non-2xx answer carried. It is GATED on the media type:

@@ -140,3 +140,30 @@ func TestReportOmitsTheCapacityLineWithoutTheCounts(t *testing.T) {
 		t.Errorf("rendered:\n%s\nwant:\n%s", buf.String(), want)
 	}
 }
+
+// A request model's refusal carries a generic title and no detail: its reason is the `errors`
+// list, one line per failing field, named from the field rather than the request part it sits in.
+// A loc that is only the request part — a body that is not JSON at all — keeps it, since there is
+// nothing else to name.
+func TestReportRendersEachFailingField(t *testing.T) {
+	var buf bytes.Buffer
+
+	cliproblem.Report(&buf, "timer create refused", controllerclient.Problem{
+		Document: true,
+		Type:     "validation-error",
+		Title:    "request validation failed",
+		Errors: []controllerclient.FieldError{
+			{Loc: []any{"body", "at"}, Msg: "Input should have timezone info"},
+			{Loc: []any{"body", "tags", float64(1)}, Msg: "Input should be a valid string"},
+			{Loc: []any{"body"}, Msg: "JSON decode error"},
+		},
+	}, 422, nil)
+
+	want := "timer create refused: request validation failed\n" +
+		"at: Input should have timezone info\n" +
+		"tags.1: Input should be a valid string\n" +
+		"body: JSON decode error\n"
+	if buf.String() != want {
+		t.Errorf("rendered:\n%s\nwant:\n%s", buf.String(), want)
+	}
+}

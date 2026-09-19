@@ -36,8 +36,8 @@ the surface-③ request gained nothing, the bot having no window to name. The re
 
 **Tolerant projections of somebody else's document.** `controllerclient` decodes the controller's
 surface-① responses into its own subset types — the rename result, the `Problem` a non-2xx carried
-(its `type`, `title` and `detail`, plus the three `admission-blocked` extension members `kc`
-renders), the catalog view, a `Timer` subset carrying only what `kc timer list`
+(its `type`, `title` and `detail`, plus the three `admission-blocked` extension members and a
+`validation-error`'s `errors` list, which `kc` renders), the catalog view, a `Timer` subset carrying only what `kc timer list`
 renders beside the document it was decoded from ([timer-cli.md](timer-cli.md)), and an
 `Environment` subset that reads only the **live** fields `kc` renders — the compose-time half of
 `kc env describe`'s rundown comes off the pod's own env file instead

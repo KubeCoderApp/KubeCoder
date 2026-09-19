@@ -54,11 +54,14 @@ controller URL or env id).
 They share their **words** too (`internal/cliproblem`), so a controller refusal reads the same
 whichever verb met it: the problem's **`title`, then its `detail` on its own line(s)** — a refused
 restart carries the whole composition error, which is what the dev fixes the file from — then
-whatever its **extension members** carry that the prose does not. Only one refusal needs that third
-line: the at-cap `admission-blocked` passes no `detail` at all, so its whole substance is `node`,
+whatever its **extension members** carry that the prose does not. Two refusals need that third
+part. The at-cap `admission-blocked` passes no `detail` at all, so its whole substance is `node`,
 `runningEnvironments` and `maxEnvironments`, rendered as `Node <node> is at capacity
 (<running>/<cap>).`, the wording the bot's card already uses. The other `admission-blocked` — a node
-carrying no cap entry — does pass a detail and only `node`, and renders through that detail.
+carrying no cap entry — does pass a detail and only `node`, and renders through that detail. A
+request model's `validation-error` carries the generic title *request validation failed* and no
+detail, so its `errors` list is rendered one `<field>: <msg>` line per failing field, the field
+named from its `loc` past the request part (`body`, `query`, …) it sits in.
 
 The summary line has three arms, in the order that explains a failure: the controller's own
 **`title`**; else the **error that made the answer unreadable** (*the controller's answer could not

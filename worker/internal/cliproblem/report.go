@@ -13,12 +13,14 @@
 //
 // It renders the decoded controllerclient.Problem whole, so a refusal whose substance is in
 // extension members rather than in prose — the at-cap `admission-blocked`, which carries no detail
-// at all — reads the same way at every verb that meets it.
+// at all, and a request model's `validation-error`, whose reason is its `errors` list — reads the
+// same way at every verb that meets it.
 package cliproblem
 
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
@@ -62,6 +64,24 @@ func Report(w io.Writer, lead string, p controllerclient.Problem, httpStatus int
 	if line := capacityLine(p); line != "" {
 		fmt.Fprintln(w, line)
 	}
+	for _, e := range p.Errors {
+		fmt.Fprintln(w, fieldErrorLine(e))
+	}
+}
+
+// fieldErrorLine renders one failing field of a `validation-error` as "<field>: <reason>". Its loc
+// opens with the part of the request the field sits in (`body`, `query`, …), which says nothing
+// the verb's own flags do not, so a loc that goes on past it is named from the field.
+func fieldErrorLine(e controllerclient.FieldError) string {
+	loc := e.Loc
+	if len(loc) > 1 {
+		loc = loc[1:]
+	}
+	parts := make([]string, len(loc))
+	for i, el := range loc {
+		parts[i] = fmt.Sprint(el)
+	}
+	return fmt.Sprintf("%s: %s", strings.Join(parts, "."), e.Msg)
 }
 
 // capacityLine renders the at-cap refusal's substance, which lives entirely in its three extension
