@@ -340,7 +340,7 @@ def test_create_timer_at_without_an_offset_is_refused_before_the_controller() ->
         {"repo": "pvginkel/KubeCoder", "title": "t", "prompt": "p", "at": "2026-09-20T09:00:00"},
     )
 
-    assert "at" in tool_error_text(result)
+    assert "\nat\n  Input should have timezone info" in tool_error_text(result)
     assert seen == []
 
 
