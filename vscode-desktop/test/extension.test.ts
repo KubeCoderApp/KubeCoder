@@ -4501,6 +4501,14 @@ test('the timers view re-renders when the day changes in the timer zone', async 
     const [after] = await timerItems(harness);
     assert.strictEqual(after.description, 'pvginkel/KubeCoder · 03:00');
     assert.match(markdownTooltip(after)?.value || '', /Last success: 19 Sep 03:00 in /);
+
+    // The re-render arms the next day's: the fleet stays quiet and the view keeps up.
+    await harness.clock.advance(24 * 60 * MINUTE_MS - 1);
+    assert.strictEqual(renders(), 1);
+    await harness.clock.advance(1);
+    assert.strictEqual(renders(), 2);
+    const [nextDay] = await timerItems(harness);
+    assert.strictEqual(nextDay.description, 'pvginkel/KubeCoder · 20 Sep 03:00');
     assert.strictEqual(harness.controller.requests.length, requests);
   } finally {
     await harness.close();
