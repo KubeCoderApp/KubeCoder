@@ -1507,7 +1507,7 @@ def _timer_time(at: datetime, zone: ZoneInfo, now: datetime) -> str:
 
 
 def _timer_next(timer: Timer, zone: ZoneInfo, now: datetime) -> str:
-    """When the timer next runs — a one-off whose occurrence is consumed has no next run."""
+    """When the timer next runs."""
     if timer.next_run_at is None:
         return "no next run"
     return _timer_time(timer.next_run_at, zone, now)

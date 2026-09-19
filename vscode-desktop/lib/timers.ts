@@ -135,7 +135,7 @@ export function timersDayChange(timers: Timer[], now: number): number | undefine
   return soonest;
 }
 
-// When the timer next runs. A one-off whose occurrence is consumed has none.
+// When the timer next runs.
 export function timerNext(timer: Timer, now: number): string {
   return typeof timer.nextRunAt === 'string'
     ? timerTime(timer.nextRunAt, timer.timezone, now)

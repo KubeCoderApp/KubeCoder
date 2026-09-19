@@ -1250,14 +1250,15 @@ in effect.
 Across a DST change a cron timer's occurrences follow Vixie cron. A **fixed-time** cron is one whose
 minute and hour fields are both free of wildcards: a field starting with `*`, `*/N` included, is a
 wildcard, and a range or list such as `1-3` or `0,30` is not. A fixed-time match in the interval the
-clock skips runs once, at the first minute after that interval. A fixed-time match in the interval
-the clock repeats runs in the first pass only. In Europe/Amsterdam, `30 2 * * *` runs at 03:00 on
-the spring night and once, at 02:30 CEST, on the autumn night. A **wildcard** cron follows the wall
-clock: it runs in both passes of a repeated interval and not at all in a skipped one, so
-`*/10 2 * * *` does not run on the spring night. `nextRunAt`, due-ness and the catch-up after
-downtime count these same occurrences. A cron whose every match in the next 50 years falls where
-the clock skips has no occurrence: its `nextRunAt` is `null` and it never runs. `* 2 * 3 L0`, a
-wildcard cron on the last Sunday of March, is one such cron in Europe/Amsterdam.
+clock skips runs once, at the first minute after that interval, and matches that land on the same
+minute share one run. A fixed-time match in the interval the clock repeats runs in the first pass
+only. In Europe/Amsterdam, `30 2 * * *` runs at 03:00 on the spring night and once, at 02:30 CEST,
+on the autumn night, and `0 1-3 * * *` runs at 01:00 and 03:00 on the spring night. A **wildcard**
+cron follows the wall clock: it runs in both passes of a repeated interval and not at all in a
+skipped one, so `*/10 2 * * *` does not run on the spring night. `nextRunAt`, due-ness and the
+catch-up after downtime count these same occurrences. A cron whose every match in the next 50 years
+falls where the clock skips has no occurrence: its `nextRunAt` is `null` and it never runs.
+`* 2 * 3 L0`, a wildcard cron on the last Sunday of March, is one such cron in Europe/Amsterdam.
 
 `running`, `lastSuccess` and `lastFailure` are `null` on a timer that has never run. In
 `lastFailure`, `outcome` ∈ `{ skipped, failed }`, `reason` ∈ `{ in-use, no-environment,
