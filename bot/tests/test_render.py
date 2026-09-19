@@ -508,20 +508,22 @@ def test_the_stopped_list_holds_the_rest_and_backs_out_to_the_active_list() -> N
     assert _flat_text(msg)[-1] == "« Back"
 
 
-def test_the_active_lists_bottom_row_is_create_stopped_and_back() -> None:  # 229 V11
+def test_the_active_list_ends_on_create_and_stopped_over_back() -> None:  # 229 V11
     msg = render.env_list(_EVERY_STATUS)
-    assert [b.text for b in msg.buttons[-1]] == ["Create", "Stopped", "« Back"]
-    assert [b.callback_data for b in msg.buttons[-1]] == [
-        cb(render.CB_MENU, "create"),
-        cb(render.CB_MENU, "stopped"),
-        cb(render.CB_MENU, "home"),
+    assert [[b.text for b in row] for row in msg.buttons[-2:]] == [
+        ["Create", "Stopped"],
+        ["« Back"],
+    ]
+    assert [[b.callback_data for b in row] for row in msg.buttons[-2:]] == [
+        [cb(render.CB_MENU, "create"), cb(render.CB_MENU, "stopped")],
+        [cb(render.CB_MENU, "home")],
     ]
 
 
 def test_an_empty_active_list_says_so_and_still_offers_stopped() -> None:  # 229 V13
     msg = render.env_list([make_env("e-1", status=EnvStatus.stopped)])
     assert msg.text == "No active environments."
-    assert _flat_text(msg) == ["Create", "Stopped", "« Back"]
+    assert [[b.text for b in row] for row in msg.buttons] == [["Create", "Stopped"], ["« Back"]]
 
 
 def test_an_empty_stopped_list_says_so_and_backs_out() -> None:  # 229 V11
@@ -3431,7 +3433,7 @@ def test_capacity_rows_read_in_the_env_lists_order() -> None:  # #643
         "• Zed — running — 8.0Gi",
     ]
     listed = render.env_list([make_env(env_id, name=name) for env_id, name in labels.items()])
-    assert _flat_text(listed)[:-3] == [  # the trailing row is [Create, Stopped, « Back]
+    assert _flat_text(listed)[:-3] == [  # the trailing rows are [Create, Stopped] / [« Back]
         f"✅ {name} · running" for name in ("aRepo", "env2", "env10", "Zed")
     ]
 

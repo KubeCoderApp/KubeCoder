@@ -109,10 +109,11 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
 - **Env list** (`env_list`), one of two lists ([navigation.md](navigation.md), D273): one button per
   env on it labelled `{icon} {display label} · {status}` — the icon being `_env_icon`, the same one
   that env's card header carries ([status-formatting.md](status-formatting.md)). The **active** list
-  is headed `Environments (n)` and ends on a `[Create, Stopped, « Back]` row. The **Stopped** list
-  is headed `Stopped environments (n)` and ends on `[« Back]` to the active list, and its rows carry
-  `es:` rather than `e:`. With no env on a list, the text says "No active environments." or "No
-  stopped environments." over that same bottom row. The text takes one more line, on either list,
+  is headed `Environments (n)` and ends on `[Create, Stopped]` / `[« Back]` — laid out to the
+  shaping rules by hand: two non-back controls, so the back control takes its own row. The
+  **Stopped** list is headed `Stopped environments (n)` and ends on `[« Back]` to the active list,
+  and its rows carry `es:` rather than `e:`. With no env on a list, the text says "No active
+  environments." or "No stopped environments." over those same bottom rows. The text takes one more line, on either list,
   when the *fetch* behind the render withheld an env (D248)
   ([../runtime/event-rendering.md](../runtime/event-rendering.md)): under the header,
   `⚠️ Not shown:` and the withheld ids, sorted and `<code>`-wrapped, closing on "the next listing

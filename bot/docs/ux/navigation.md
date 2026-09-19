@@ -94,8 +94,8 @@ names the two lists, each value the `m:` arg that opens it: `active` (`m:ls`) an
 (`m:stopped`).
 
 - **Every way in opens the active list**: `/ls`, the bar's `Envs`, the hub's `Environments`,
-  `view_expired`'s `Envs` and the repo picker's `« Back`. **Stopped** sits on the active list's
-  bottom row between Create and `« Back`, with no count. The Stopped list's one control is a
+  `view_expired`'s `Envs` and the repo picker's `« Back`. **Stopped** sits beside Create on the
+  active list's control row, over a lone `« Back`, with no count. The Stopped list's one control is a
   `« Back` to the active list ([button-rows.md](button-rows.md)).
 - **The card backs out to the list it was opened from.** The Stopped list's rows open the card with
   `es:<envId>` rather than `e:<envId>` ([../runtime/callback-data.md](../runtime/callback-data.md)).

@@ -88,8 +88,8 @@ deployment change rather than anything you can do from the chat.
 ## The environment list and the card
 
 **Envs** lists your active environments as buttons — status icon, name, status, and `· recovery`
-when the environment is in [recovery mode](../behavior/recovery-mode.md) — over a bottom row of
-**Create**, **Stopped** and **« Back**. Tap one to open its **card**.
+when the environment is in [recovery mode](../behavior/recovery-mode.md) — over **Create** and
+**Stopped**, with **« Back** beneath them. Tap one to open its **card**.
 
 Active means anything but cleanly stopped: running, starting, stopping, errored and the like, and
 also a stopped environment that still reports a warning or an error or is in recovery mode, so a

@@ -471,8 +471,8 @@ def env_list(
 ) -> RenderedMessage:
     """The env list ``view`` names: one row per env of ``envs`` that belongs on it, ordered by the
     name the row shows (:func:`visible_name_key`) rather than by the order the controller answered
-    in. The active list ends on Create, Stopped and the « Back to Home; the Stopped list on a
-    « Back to the active list, and its rows open the card with :data:`CB_ENV_STOPPED`, so the
+    in. The active list ends on a Create, Stopped row over the « Back to Home; the Stopped list on
+    a « Back to the active list, and its rows open the card with :data:`CB_ENV_STOPPED`, so the
     card's « Back comes back here.
 
     ``unprojectable`` is the fleet route's second class (``controller-api.md``): env-ids present on
@@ -488,22 +488,24 @@ def env_list(
     if view is EnvList.stopped:
         shown = [env for env in envs if _cleanly_stopped(env)]
         title, empty, verb = "Stopped environments", "No stopped environments.", CB_ENV_STOPPED
-        controls = [_list_back(EnvList.active)]
+        controls = [[_list_back(EnvList.active)]]
     else:
         shown = [env for env in envs if not _cleanly_stopped(env)]
         title, empty, verb = "Environments", "No active environments.", CB_ENV
         controls = [
-            button("Create", cb(CB_MENU, "create")),
-            button("Stopped", cb(CB_MENU, EnvList.stopped.value)),
-            _HOME_BACK,
+            [
+                button("Create", cb(CB_MENU, "create")),
+                button("Stopped", cb(CB_MENU, EnvList.stopped.value)),
+            ],
+            [_HOME_BACK],
         ]
     if not shown:
-        return RenderedMessage(f"{empty}{withheld}", [controls])
+        return RenderedMessage(f"{empty}{withheld}", controls)
     rows = [
         [button(_env_row_label(e), cb(verb, e.env_id))]
         for e in sorted(shown, key=lambda env: visible_name_key(display_label(env)))
     ]
-    rows.append(controls)
+    rows.extend(controls)
     return RenderedMessage(f"<b>{title}</b> ({len(shown)}){withheld}", rows)
 
 
