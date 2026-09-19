@@ -58,7 +58,7 @@ from telegram.ext import (
     filters,
 )
 
-from kubecoder_contracts import ClientItem, SessionView, Timer, TunnelState
+from kubecoder_contracts import ClientItem, Environment, SessionView, Timer, TunnelState
 
 from . import render
 from .controller_client import ControllerClient, ControllerError
@@ -549,13 +549,7 @@ async def _do_create(
     except ControllerError as exc:
         await _refuse(context, chat_id, exc)
         return AWAITING_REPO
-    _state(context).track_message(env.env_id, chat_id, message_id)
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.env_detail(env, header_word="Creating…"),
-        message_id,
-    )
+    await _render_card(context, chat_id, message_id, env, header_word="Creating…")
     context.chat_data.pop(_CANDIDATES, None)
     return ConversationHandler.END
 
@@ -824,19 +818,25 @@ async def _do_rename(
         # frame landing inside it would edit the prompt back into a live env card on top of the
         # consumed line — leaving two live cards, the stale one carrying the « Back that
         # re-captures the tracking. Tracking the fresh-sent card first makes the consume the
-        # last write to the prompt.
-        card_id = await send_or_edit(context.bot, chat_id, render.env_detail(env))
-        _state(context).track_message(env_id, chat_id, card_id)
+        # last write to the prompt. The new card returns to the list the prompt's card came from.
+        state = _state(context)
+        origin = (
+            render.EnvList.active
+            if prompt_id is None
+            else state.card_origin(env_id, chat_id, prompt_id)
+        )
+        card_id = await send_or_edit(context.bot, chat_id, render.env_detail(env, origin=origin))
+        state.track_message(env_id, chat_id, card_id, origin)
         await _consume(context, chat_id, prompt_id, render.renamed_line(render.display_label(env)))
+    elif prompt_id is not None:
+        # The tapped prompt becomes the env card in place.
+        await _render_card(context, chat_id, prompt_id, env)
     else:
-        # The tapped prompt becomes the env card in place. Track only a real message id — a lost
-        # stash (a bot restart mid-capture) leaves prompt_id None, in which case send_or_edit
-        # degrades to a fresh send; tracking None would wrongly route the next state frame to
-        # the fresh-broadcast path (M-1). The fresh send is then left untracked; the next frame
-        # broadcasts fresh, the existing harmless behaviour for an untracked env.
-        if prompt_id is not None:
-            _state(context).track_message(env_id, chat_id, prompt_id)
-        await send_or_edit(context.bot, chat_id, render.env_detail(env), prompt_id)
+        # A lost stash (a bot restart mid-capture) leaves no prompt to edit: the card is sent
+        # fresh and left untracked — tracking None would wrongly route the next state frame to
+        # the fresh-broadcast path (M-1) — and the next frame broadcasts fresh, the existing
+        # harmless behaviour for an untracked env.
+        await send_or_edit(context.bot, chat_id, render.env_detail(env))
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     return ConversationHandler.END
@@ -871,6 +871,8 @@ async def _dispatch_callback(
         await _menu(context, chat_id, message_id, arg)
     elif verb == render.CB_ENV:
         await _show_env(context, chat_id, message_id, arg)
+    elif verb == render.CB_ENV_STOPPED:
+        await _show_env(context, chat_id, message_id, arg, render.EnvList.stopped)
     elif verb == render.CB_STOP:  # confirm only — GET to label, no lifecycle call
         await _confirm(context, chat_id, message_id, arg, render.stop_confirm)
     elif verb == render.CB_STOP_OK:
@@ -964,8 +966,8 @@ async def _dispatch_callback(
 async def _menu(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, arg: str
 ) -> None:
-    if arg == "ls":
-        await _show_env_list(context, chat_id, message_id)
+    if arg in (render.EnvList.active, render.EnvList.stopped):
+        await _show_env_list(context, chat_id, message_id, render.EnvList(arg))
     elif arg == "tmr":
         await _show_timers(context, chat_id, message_id)
     elif arg == "cap":
@@ -991,31 +993,51 @@ async def _show_home(
 
 
 async def _show_env_list(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None = None
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int | None = None,
+    view: render.EnvList = render.EnvList.active,
 ) -> None:
-    """Render the fleet-wide env list and track the message it lands on, so every later frame
-    re-renders it in place. Resolve and write are held under the state's list lock — the
+    """Render the ``view`` env list and track the message it lands on as that list, so every later
+    frame re-renders it in place. Resolve and write are held under the state's list lock — the
     same lock the stream's refresh takes — so a render that resolved an older fleet can never land
     on top of one that resolved a newer one."""
     state = _state(context)
     async with state.list_lock:
         fleet = await _controller(context).list_environments()
-        rendered = render.env_list(fleet.items, fleet.unprojectable)
+        rendered = render.env_list(fleet.items, fleet.unprojectable, view=view)
         sent = await send_or_edit(context.bot, chat_id, rendered, message_id)
-        state.track_list_message(chat_id, sent)
+        state.track_list_message(chat_id, sent, view)
+
+
+async def _render_card(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    env: Environment,
+    *,
+    origin: render.EnvList | None = None,
+    header_word: str | None = None,
+) -> None:
+    """Track ``message_id`` as ``env``'s card — ``origin`` as
+    :meth:`~kubecoder_bot.state.BotState.track_message` takes it — then render the card there with
+    the « Back that tracking holds."""
+    state = _state(context)
+    state.track_message(env.env_id, chat_id, message_id, origin)
+    back_to = state.card_origin(env.env_id, chat_id, message_id)
+    card = render.env_detail(env, header_word=header_word, origin=back_to)
+    await send_or_edit(context.bot, chat_id, card, message_id)
 
 
 async def _show_env(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    env_id: str,
+    origin: render.EnvList | None = None,
 ) -> None:
     env = await _controller(context).get_environment(env_id)
-    _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.env_detail(env),
-        message_id,
-    )
+    await _render_card(context, chat_id, message_id, env, origin=origin)
 
 
 async def _confirm(
@@ -1034,13 +1056,7 @@ async def _lifecycle(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, action
 ) -> None:
     env = await action(env_id)
-    _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.env_detail(env),
-        message_id,
-    )
+    await _render_card(context, chat_id, message_id, env)
 
 
 async def _delete(
@@ -1048,6 +1064,7 @@ async def _delete(
 ) -> None:
     env = await _controller(context).delete_environment(env_id)
     if env is None:  # already gone — the controller treats 404-on-delete as success
+        origin = _state(context).card_origin(env_id, chat_id, message_id)
         _state(context).untrack_env(env_id)
         # The env is gone, so there is no name to resolve — the label is the env_id (via the
         # single fallback). The display name only ever appears on the deleted line when the
@@ -1055,17 +1072,11 @@ async def _delete(
         deleted = render.deleted(env_id, render.display_label_or(None, env_id))
         rendered = render.RenderedMessage(
             deleted.text,
-            [[render.button("« Back", render.cb(render.CB_MENU, "ls"))]],
+            [[render.button("« Back", render.cb(render.CB_MENU, origin.value))]],
         )
         await send_or_edit(context.bot, chat_id, rendered, message_id)
         return
-    _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.env_detail(env),
-        message_id,
-    )
+    await _render_card(context, chat_id, message_id, env)
 
 
 # --- code-tunnel ------------------------------------------------------------------------
@@ -1082,13 +1093,7 @@ async def _tunnel(
     controller = _controller(context)
     status = await controller.start_tunnel(env_id)
     env = await controller.get_environment(env_id)
-    _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.env_detail(env),
-        message_id,
-    )
+    await _render_card(context, chat_id, message_id, env)
     if status.state == TunnelState.login_required:
         await send_or_edit(context.bot, chat_id, render.tunnel_login_message(status))
 

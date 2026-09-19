@@ -35,6 +35,7 @@ asked for. The Timers screens follow the timer channel the same way, off the tim
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from telegram.error import BadRequest
@@ -53,13 +54,20 @@ from .config import Settings
 from .controller_client import ControllerClient
 from .fleet import FAILED_WORD, FleetView
 from .messaging import send_or_edit
-from .render import RenderedMessage
+from .render import EnvList, RenderedMessage
 from .sessions import SessionSets, render_headless, render_sessions
 from .stash import WORKFLOW_INTERRUPTED
 from .state import BotState, SessionScreen, TimerClaim, TimerScreen
 from .timers import TimerSet, render_timer_list
 
 logger = logging.getLogger(__name__)
+
+# One message's render of an env, given the env list that message's card returns to.
+CardRender = Callable[[EnvList], RenderedMessage]
+
+
+def _card(env: Environment, header_word: str | None = None) -> CardRender:
+    return lambda origin: render.env_detail(env, header_word=header_word, origin=origin)
 
 
 class EventRenderer:
@@ -146,7 +154,7 @@ class EventRenderer:
         # newer state to render them from.
         self._fleet.seed(envs, retain=degraded)
         for env in envs:
-            await self._render_frame(env.env_id, render.env_detail(env), broadcast=False)
+            await self._render_frame(env.env_id, _card(env), broadcast=False)
         await self._refresh_env_list()
 
     async def handle_state(self, env: Environment) -> None:
@@ -156,10 +164,9 @@ class EventRenderer:
         # One observed change, one card: a change carrying both a status flip and a restart heads
         # the single card with one word rather than racing two renders against each other.
         observed = self._fleet.observe(env)
-        rendered = render.env_detail(env, header_word=observed.header_word)
         await self._render_frame(
             env.env_id,
-            rendered,
+            _card(env, observed.header_word),
             broadcast=True,
             silent=observed.header_word != FAILED_WORD,
         )
@@ -192,7 +199,8 @@ class EventRenderer:
         # Released BEFORE the render: a departed env's session screens are dead, so the departure
         # line belongs on them like on any of its other messages.
         self.state.untrack_session_screens(env_id)
-        await self._render_frame(env_id, render.deleted(env_id, label, repo), broadcast=False)
+        departed = render.deleted(env_id, label, repo)
+        await self._render_frame(env_id, lambda _origin: departed, broadcast=False)
         self.state.untrack_env(env_id)
         self._fleet.forget(env_id)
         self._sessions.forget(env_id)
@@ -311,9 +319,10 @@ class EventRenderer:
         return {env.env_id: render.display_label(env) for env in self._fleet.environments()}
 
     async def _refresh_env_list(self) -> None:
-        """Re-render every chat's tracked env-list message from the fleet the bot holds, so the
-        list a chat is showing follows both statuses and membership without the operator asking
-        again — and without a controller round-trip per change.
+        """Re-render every chat's tracked env-list message from the fleet the bot holds, each as the
+        list it is showing, so that list follows both statuses and membership without the operator
+        asking again — and without a controller round-trip per change. An env that stops or starts
+        moves between the two lists by itself.
 
         The "is a list on screen?" test, the read and the edits all share ``BotState.list_lock``
         with every other writer of that message, which is what keeps a handler's own render — a
@@ -326,18 +335,22 @@ class EventRenderer:
         nothing scheduled to correct it. Waiting for the lock instead puts this refresh after it,
         on a fleet resolved later. Per-chat edit failures are isolated like the card path."""
         async with self.state.list_lock:
-            if not self.state.list_messages():
+            held = self.state.list_messages()
+            if not held:
                 return
-            rendered = render.env_list(self._fleet.environments())
-            for chat_id, message_id in self.state.list_messages():
-                await self._edit_safe(chat_id, message_id, rendered)
+            envs = self._fleet.environments()
+            lists = {view: render.env_list(envs, view=view) for _, _, view in held}
+            for chat_id, message_id, view in held:
+                await self._edit_safe(chat_id, message_id, lists[view])
 
     async def _render_frame(
-        self, env_id: str, rendered: RenderedMessage, *, broadcast: bool, silent: bool = False
+        self, env_id: str, card: CardRender, *, broadcast: bool, silent: bool = False
     ) -> None:
         """Edit the env's tracked message(s) in place — skipping any that is showing one of the
         env's session screens — or, when ``broadcast`` and nothing is tracked, post a fresh
-        broadcast to every allow-listed chat. ``silent`` applies only to
+        broadcast to every allow-listed chat. Each tracked message renders ``card`` with the env
+        list its own card returns to; a broadcast card came from no list and returns to the
+        active one. ``silent`` applies only to
         the fresh broadcast (BT-07): a routine broadcast is silent, an env the bot watched arrive
         at ``error`` is loud. Edits inherently never notify, so ``silent`` is ignored on the edit
         path. ``silent`` stays an opaque bool here — the observation→loudness decision is made in
@@ -351,16 +364,18 @@ class EventRenderer:
                 # second card just because the one tracked message is busy.
                 if self.state.holds_session_screen(chat_id, message_id):
                     continue
-                await self._edit_safe(chat_id, message_id, rendered)
+                origin = self.state.card_origin(env_id, chat_id, message_id)
+                await self._edit_safe(chat_id, message_id, card(origin))
         elif broadcast:
             # Env we've never rendered: announce it to every allow-listed chat and remember
             # the message for future edits.
+            rendered = card(EnvList.active)
             for chat_id in self.settings.allowed_chat_ids:
                 try:
                     message_id = await send_or_edit(
                         self.bot, chat_id, rendered, disable_notification=silent
                     )
-                    self.state.track_message(env_id, chat_id, message_id)
+                    self.state.track_message(env_id, chat_id, message_id, EnvList.active)
                     self._note_arrival(chat_id)
                 except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                     logger.warning("failed to post event to chat %s", chat_id, exc_info=True)

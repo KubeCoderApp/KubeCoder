@@ -412,7 +412,11 @@ def test_search_scored_repos_render_as_buttons() -> None:
 
 def test_env_list_empty_offers_create() -> None:
     msg = render.env_list([])
-    assert _flat_data(msg) == [cb(render.CB_MENU, "create"), cb(render.CB_MENU, "home")]
+    assert _flat_data(msg) == [
+        cb(render.CB_MENU, "create"),
+        cb(render.CB_MENU, "stopped"),
+        cb(render.CB_MENU, "home"),
+    ]
 
 
 def test_env_list_one_button_per_env() -> None:
@@ -431,7 +435,7 @@ def test_env_list_sorts_by_visible_name_case_insensitively_and_naturally() -> No
     assert _flat_data(msg) == [
         cb(render.CB_ENV, env_id)
         for env_id in ["aRepo", "env", "env2", "env10", "envx", "Repo", "repo", "Zed"]
-    ] + [cb(render.CB_MENU, "create"), cb(render.CB_MENU, "home")]
+    ] + [cb(render.CB_MENU, "create"), cb(render.CB_MENU, "stopped"), cb(render.CB_MENU, "home")]
 
 
 def test_env_list_sorts_by_the_display_name_not_the_env_id() -> None:  # V18
@@ -453,6 +457,7 @@ def test_env_list_names_the_environments_the_fetch_withheld() -> None:  # V03
     assert _flat_data(msg) == [
         cb(render.CB_ENV, "e-1"),
         cb(render.CB_MENU, "create"),
+        cb(render.CB_MENU, "stopped"),
         cb(render.CB_MENU, "home"),
     ]
 
@@ -464,8 +469,96 @@ def test_env_list_with_nothing_withheld_renders_as_it_did() -> None:  # V03
 
 def test_env_list_of_a_wholly_withheld_fleet_still_names_it() -> None:  # V03
     msg = render.env_list([], ["e-1"])
-    assert "No environments yet." in msg.text
+    assert "No active environments." in msg.text
     assert "<code>e-1</code>" in msg.text  # the empty line alone would read as a deleted fleet
+
+
+# --- slice 229 R5: the active list, and the stopped environments behind "Stopped" ------------
+
+# Every status once, plus the three stopped envs that are not cleanly stopped (ruling D2).
+_EVERY_STATUS = [make_env(f"{status.value}-env", status=status) for status in EnvStatus]
+_NOT_CLEANLY_STOPPED = [
+    make_env("warned", status=EnvStatus.stopped, issues=[env_issue(IssueSeverity.warning)]),
+    make_env("errored", status=EnvStatus.stopped, issues=[env_issue(IssueSeverity.error)]),
+    make_env("recovering", status=EnvStatus.stopped, mode=EnvMode.recovery),
+]
+
+
+def _rows(msg: render.RenderedMessage) -> list[str]:
+    """The env ids a list's rows open, whichever list's verb they carry."""
+    return [
+        data.partition(":")[2]
+        for data in _flat_data(msg)
+        if data.partition(":")[0] in (render.CB_ENV, render.CB_ENV_STOPPED)
+    ]
+
+
+def test_the_active_list_holds_every_env_not_cleanly_stopped() -> None:  # 229 V10
+    msg = render.env_list([*_EVERY_STATUS, *_NOT_CLEANLY_STOPPED])
+    expected = [e.env_id for e in [*_EVERY_STATUS, *_NOT_CLEANLY_STOPPED]]
+    assert sorted(_rows(msg)) == sorted(e for e in expected if e != "stopped-env")
+    assert msg.text == f"<b>Environments</b> ({len(expected) - 1})"
+
+
+def test_the_stopped_list_holds_the_rest_and_backs_out_to_the_active_list() -> None:  # 229 V11
+    msg = render.env_list([*_EVERY_STATUS, *_NOT_CLEANLY_STOPPED], view=render.EnvList.stopped)
+    assert msg.text == "<b>Stopped environments</b> (1)"
+    # Its rows open the card with their own verb, so the card knows which list to go back to.
+    assert _flat_data(msg) == [cb(render.CB_ENV_STOPPED, "stopped-env"), cb(render.CB_MENU, "ls")]
+    assert _flat_text(msg)[-1] == "« Back"
+
+
+def test_the_active_lists_bottom_row_is_create_stopped_and_back() -> None:  # 229 V11
+    msg = render.env_list(_EVERY_STATUS)
+    assert [b.text for b in msg.buttons[-1]] == ["Create", "Stopped", "« Back"]
+    assert [b.callback_data for b in msg.buttons[-1]] == [
+        cb(render.CB_MENU, "create"),
+        cb(render.CB_MENU, "stopped"),
+        cb(render.CB_MENU, "home"),
+    ]
+
+
+def test_an_empty_active_list_says_so_and_still_offers_stopped() -> None:  # 229 V13
+    msg = render.env_list([make_env("e-1", status=EnvStatus.stopped)])
+    assert msg.text == "No active environments."
+    assert _flat_text(msg) == ["Create", "Stopped", "« Back"]
+
+
+def test_an_empty_stopped_list_says_so_and_backs_out() -> None:  # 229 V11
+    msg = render.env_list([make_env("e-1")], view=render.EnvList.stopped)
+    assert msg.text == "No stopped environments."
+    assert _flat_data(msg) == [cb(render.CB_MENU, "ls")]
+
+
+_CARD_STATES = [
+    *_EVERY_STATUS,
+    make_env(
+        "both-entries",
+        sshd_url="https://ssh.example/open",
+        tunnel_state="active",
+        tunnel_url="https://vscode.dev/tunnel/x",
+    ),
+    make_env("one-entry", sshd_url="https://ssh.example/open", tunnel_enabled=False),
+]
+
+
+@pytest.mark.parametrize("env", _CARD_STATES, ids=lambda env: env.env_id)
+@pytest.mark.parametrize("origin", list(render.EnvList))
+def test_every_card_state_backs_out_to_the_list_it_came_from(env, origin) -> None:  # 229 V15
+    backs = [
+        b.callback_data
+        for row in render.env_detail(env, origin=origin).buttons
+        for b in row
+        if b.text == "« Back"
+    ]
+    assert backs == [cb(render.CB_MENU, origin.value)]
+
+
+def test_a_card_with_no_origin_backs_out_to_the_active_list() -> None:  # 229 V15
+    backs = [
+        b for row in render.env_detail(make_env("e-1")).buttons for b in row if b.text == "« Back"
+    ]
+    assert [b.callback_data for b in backs] == [cb(render.CB_MENU, "ls")]
 
 
 def test_running_detail_has_tunnel_start_stop_delete() -> None:
@@ -3338,7 +3431,7 @@ def test_capacity_rows_read_in_the_env_lists_order() -> None:  # #643
         "• Zed — running — 8.0Gi",
     ]
     listed = render.env_list([make_env(env_id, name=name) for env_id, name in labels.items()])
-    assert _flat_text(listed)[:-2] == [  # the trailing row is [Create, « Back]
+    assert _flat_text(listed)[:-3] == [  # the trailing row is [Create, Stopped, « Back]
         f"✅ {name} · running" for name in ("aRepo", "env2", "env10", "Zed")
     ]
 

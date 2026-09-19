@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from kubecoder_bot.render import EnvList
 from kubecoder_bot.state import BotState, SessionScreen, TimerClaim, TimerScreen
 
 
@@ -16,10 +17,26 @@ def test_env_message_tracking_latest_wins_per_chat() -> None:
 
 def test_list_message_tracking_latest_wins_per_chat() -> None:
     state = BotState()
-    state.track_list_message(chat_id=10, message_id=100)
-    state.track_list_message(chat_id=20, message_id=200)
-    state.track_list_message(chat_id=10, message_id=101)  # a newer list message in chat 10
-    assert sorted(state.list_messages()) == [(10, 101), (20, 200)]
+    state.track_list_message(chat_id=10, message_id=100, view=EnvList.active)
+    state.track_list_message(chat_id=20, message_id=200, view=EnvList.stopped)
+    # a newer list message in chat 10, showing the other list
+    state.track_list_message(chat_id=10, message_id=101, view=EnvList.stopped)
+    assert sorted(state.list_messages()) == [(10, 101, EnvList.stopped), (20, 200, EnvList.stopped)]
+
+
+def test_a_card_keeps_its_origin_while_its_message_is_the_card() -> None:  # 229 V15
+    state = BotState()
+    state.track_message("env-1", chat_id=10, message_id=100, origin=EnvList.stopped)
+    state.track_message("env-1", chat_id=10, message_id=100)  # a screen of the card backing out
+    assert state.card_origin("env-1", 10, 100) is EnvList.stopped
+    state.track_message("env-1", chat_id=10, message_id=101)  # the card moved to a new message
+    assert state.card_origin("env-1", 10, 101) is EnvList.active
+    assert state.card_origin("env-1", 10, 100) is EnvList.active
+
+    state.track_message("env-1", chat_id=10, message_id=101, origin=EnvList.stopped)
+    state.track_list_message(chat_id=10, message_id=101, view=EnvList.active)  # now the list
+    state.track_message("env-1", chat_id=10, message_id=101)
+    assert state.card_origin("env-1", 10, 101) is EnvList.active
 
 
 def test_one_message_renders_one_view() -> None:
@@ -28,9 +45,9 @@ def test_one_message_renders_one_view() -> None:
     state = BotState()
     state.track_message("env-1", chat_id=10, message_id=100)
     state.track_message("env-1", chat_id=20, message_id=100)  # same id, another chat
-    state.track_list_message(chat_id=10, message_id=100)
+    state.track_list_message(chat_id=10, message_id=100, view=EnvList.active)
     assert state.messages_for("env-1") == [(20, 100)]  # only chat 10's claim released
-    assert state.list_messages() == [(10, 100)]
+    assert state.list_messages() == [(10, 100, EnvList.active)]
 
     state.track_message("env-1", chat_id=10, message_id=100)
     assert sorted(state.messages_for("env-1")) == [(10, 100), (20, 100)]
@@ -39,9 +56,9 @@ def test_one_message_renders_one_view() -> None:
 
 def test_untracking_a_list_message_is_keyed_on_the_message() -> None:
     state = BotState()
-    state.track_list_message(chat_id=10, message_id=100)
+    state.track_list_message(chat_id=10, message_id=100, view=EnvList.active)
     state.untrack_list_message(chat_id=10, message_id=99)  # an older message, not this list
-    assert state.list_messages() == [(10, 100)]
+    assert state.list_messages() == [(10, 100, EnvList.active)]
     state.untrack_list_message(chat_id=10, message_id=100)
     assert state.list_messages() == []
 
@@ -68,7 +85,7 @@ def test_a_session_screen_claim_is_released_by_the_view_that_replaces_it() -> No
     assert not state.holds_session_screen(10, 100)
 
     state.track_session_screen("env-1", chat_id=10, message_id=100, screen=SessionScreen.listing)
-    state.track_list_message(chat_id=10, message_id=100)
+    state.track_list_message(chat_id=10, message_id=100, view=EnvList.active)
     assert not state.holds_session_screen(10, 100)
 
     # and the recovery terminal releases it directly, by message
@@ -106,7 +123,7 @@ def test_a_timer_screen_is_one_view_among_the_others() -> None:
     # claims on it — else the next state frame rewrites the Timers screen into its old view — and
     # claiming it for any of those releases the Timers screen.
     state = BotState()
-    state.track_list_message(chat_id=10, message_id=100)
+    state.track_list_message(chat_id=10, message_id=100, view=EnvList.active)
     state.track_message("env-1", chat_id=10, message_id=101)
     state.track_session_screen("env-1", chat_id=10, message_id=101, screen=SessionScreen.listing)
     state.track_timer_screen(chat_id=10, message_id=100, claim=_LISTING)
@@ -115,7 +132,7 @@ def test_a_timer_screen_is_one_view_among_the_others() -> None:
     assert state.messages_for("env-1") == []
     assert not state.holds_session_screen(10, 101)
 
-    state.track_list_message(chat_id=10, message_id=100)
+    state.track_list_message(chat_id=10, message_id=100, view=EnvList.active)
     state.track_message("env-1", chat_id=10, message_id=101)
     assert state.timer_screens() == []
 
@@ -123,7 +140,7 @@ def test_a_timer_screen_is_one_view_among_the_others() -> None:
 def test_releasing_a_message_drops_every_claim_on_it() -> None:
     # The Home hub is a view no frame re-renders: the message it lands on holds nothing.
     state = BotState()
-    state.track_list_message(chat_id=10, message_id=100)
+    state.track_list_message(chat_id=10, message_id=100, view=EnvList.active)
     state.release_message(10, 100)
     assert state.list_messages() == []
     state.track_timer_screen(chat_id=10, message_id=100, claim=_DETAIL)

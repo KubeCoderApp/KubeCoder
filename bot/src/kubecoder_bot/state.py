@@ -2,11 +2,12 @@
 reconciles real env state from the controller (D024), so losing this on restart is harmless:
 
 - **Env→message tracking** — which Telegram message renders a given env, per chat, so a
-  state frame can edit that message in place instead of posting a new one.
-- **List→message tracking** — which message renders the fleet-wide env list, per chat, so a
-  state frame re-renders it in place too. A list message has no single env id, so it is
-  keyed by chat rather than living in the env map; the two are mutually exclusive on one
-  message, because one message renders one view.
+  state frame can edit that message in place instead of posting a new one, and which env list
+  that card's « Back returns to.
+- **List→message tracking** — which message renders an env list, per chat, and which of the two
+  lists it shows, so a state frame re-renders it in place as that list. A list message has no
+  single env id, so it is keyed by chat rather than living in the env map; the two are mutually
+  exclusive on one message, because one message renders one view.
 - **Session-screen tracking** — which messages currently show one of an env's session screens
   rather than its card. An env's session screens are edited into the env's own tracked message, so
   without this a state frame would replace the screen the operator is on with the env card; with
@@ -27,6 +28,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from enum import StrEnum
+
+from .render import EnvList
 
 
 class SessionScreen(StrEnum):
@@ -66,10 +69,11 @@ class TimerClaim:
 
 class BotState:
     def __init__(self) -> None:
-        # env_id -> {chat_id: message_id}: the message rendering this env in each chat.
-        self._env_messages: dict[str, dict[int, int]] = {}
-        # chat_id -> message_id: the message rendering the fleet-wide env list in that chat.
-        self._list_messages: dict[int, int] = {}
+        # env_id -> {chat_id: (message_id, origin)}: the message rendering this env in each chat,
+        # and the env list that card's « Back returns to.
+        self._env_messages: dict[str, dict[int, tuple[int, EnvList]]] = {}
+        # chat_id -> (message_id, view): the message rendering an env list in that chat, and which.
+        self._list_messages: dict[int, tuple[int, EnvList]] = {}
         # (chat_id, message_id) -> (env_id, screen): the messages showing one of an env's session
         # screens instead of its card, and which screen each shows.
         self._session_screens: dict[tuple[int, int], tuple[str, SessionScreen]] = {}
@@ -85,17 +89,30 @@ class BotState:
 
     # --- env → message tracking --------------------------------------------------------
 
-    def track_message(self, env_id: str, chat_id: int, message_id: int) -> None:
-        """Remember that ``message_id`` in ``chat_id`` renders ``env_id`` (latest wins). The
+    def track_message(
+        self, env_id: str, chat_id: int, message_id: int, origin: EnvList | None = None
+    ) -> None:
+        """Remember that ``message_id`` in ``chat_id`` renders ``env_id`` (latest wins), its
+        « Back returning to the ``origin`` list. ``None`` keeps the origin the message already
+        holds as this env's card — a screen reached from the card backing out onto it, or an
+        action re-rendering it — and :meth:`card_origin`'s active list for any other message. The
         message stops being the chat's env list if it was one: a card the operator tapped into
         must not be re-rendered as the list it came from."""
-        self._env_messages.setdefault(env_id, {})[chat_id] = message_id
+        if origin is None:
+            origin = self.card_origin(env_id, chat_id, message_id)
+        self._env_messages.setdefault(env_id, {})[chat_id] = (message_id, origin)
         self.untrack_list_message(chat_id, message_id)
         self.untrack_session_screen(chat_id, message_id)
         self.untrack_timer_screen(chat_id, message_id)
 
     def messages_for(self, env_id: str) -> list[tuple[int, int]]:
-        return list(self._env_messages.get(env_id, {}).items())
+        return [(chat_id, held[0]) for chat_id, held in self._env_messages.get(env_id, {}).items()]
+
+    def card_origin(self, env_id: str, chat_id: int, message_id: int) -> EnvList:
+        """The env list ``env_id``'s card on ``message_id`` returns to — the active list when that
+        message is not the env's tracked card in ``chat_id``."""
+        held = self._env_messages.get(env_id, {}).get(chat_id)
+        return held[1] if held is not None and held[0] == message_id else EnvList.active
 
     def untrack_env(self, env_id: str) -> None:
         self._env_messages.pop(env_id, None)
@@ -103,28 +120,31 @@ class BotState:
 
     # --- env list → message tracking ---------------------------------------------------
 
-    def track_list_message(self, chat_id: int, message_id: int) -> None:
-        """Remember that ``message_id`` in ``chat_id`` renders the env list (latest wins per
-        chat), and drop every env's claim on that same message — a message that has become the
+    def track_list_message(self, chat_id: int, message_id: int, view: EnvList) -> None:
+        """Remember that ``message_id`` in ``chat_id`` renders the ``view`` env list (latest wins
+        per chat), and drop every env's claim on that same message — a message that has become the
         list must not be re-rendered as the env card it used to be."""
-        self._list_messages[chat_id] = message_id
+        self._list_messages[chat_id] = (message_id, view)
         self._untrack_env_claims(chat_id, message_id)
         self.untrack_session_screen(chat_id, message_id)
         self.untrack_timer_screen(chat_id, message_id)
 
     def _untrack_env_claims(self, chat_id: int, message_id: int) -> None:
         for chats in self._env_messages.values():
-            if chats.get(chat_id) == message_id:
+            held = chats.get(chat_id)
+            if held is not None and held[0] == message_id:
                 del chats[chat_id]
 
-    def list_messages(self) -> list[tuple[int, int]]:
-        return list(self._list_messages.items())
+    def list_messages(self) -> list[tuple[int, int, EnvList]]:
+        """Every message rendering an env list, with the list it shows."""
+        return [(chat_id, *held) for chat_id, held in self._list_messages.items()]
 
     def untrack_list_message(self, chat_id: int, message_id: int) -> None:
         """Drop the chat's list claim when ``message_id`` is the message holding it — that message
         has been rewritten into another view. Keyed on the message, so a route acting on an older
         message never retires a newer list."""
-        if self._list_messages.get(chat_id) == message_id:
+        held = self._list_messages.get(chat_id)
+        if held is not None and held[0] == message_id:
             del self._list_messages[chat_id]
 
     # --- session-screen tracking -------------------------------------------------------

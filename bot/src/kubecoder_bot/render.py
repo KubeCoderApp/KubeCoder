@@ -24,6 +24,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -67,11 +68,12 @@ _ENVTOK_HEX = 8
 
 # --- callback_data verbs ----------------------------------------------------------------
 
-CB_MENU = "m"  # m:create | m:ls | m:tmr | m:cap | m:home | m:help
+CB_MENU = "m"  # m:create | m:ls | m:stopped | m:tmr | m:cap | m:home | m:help
 CB_REPO = "r"  # r:<gentoken>:<index> — pick a repo from the picker generation `gentoken`
 CB_REPO_OK = "rok"  # rok:<gentoken>:<index> — confirmed create of a picked repo
 CB_REPO_BACK = "rbk"  # rbk:<gentoken> — back from the confirm to the picker generation it came from
-CB_ENV = "e"  # e:<envId> — env detail
+CB_ENV = "e"  # e:<envId> — env detail (back to its card's list, else the active list)
+CB_ENV_STOPPED = "es"  # es:<envId> — env detail opened from the Stopped list (back to that list)
 CB_STOP = "stop"  # stop:<envId> — ask to confirm a stop
 CB_STOP_OK = "stopok"  # stopok:<envId> — confirmed stop
 CB_KILL = "kill"  # kill:<envId> — ask to confirm a force-kill (transitional escape hatch)
@@ -266,10 +268,26 @@ _STATUS_WORD = {
     EnvStatus.error: "Error",
 }
 
-_BACK = button("« Back", cb(CB_MENU, "ls"))
 
-# The « Back the four top-level screens carry: the env list, the Timers list, the capacity view and
-# the clients list all exit to the Home hub (:func:`home`).
+class EnvList(StrEnum):
+    """Which env list a message shows, each value the ``m:`` menu arg that opens it. ``active`` is
+    every environment not cleanly stopped (:func:`_cleanly_stopped`) and is the list every way in
+    opens; ``stopped`` is the rest, behind the active list's ``Stopped`` button."""
+
+    active = "ls"
+    stopped = "stopped"
+
+
+def _list_back(origin: EnvList) -> InlineKeyboardButton:
+    """The « Back to the env list ``origin`` names."""
+    return button("« Back", cb(CB_MENU, origin.value))
+
+
+# The repo pickers' « Back: out of the create flow, onto the active list.
+_BACK = _list_back(EnvList.active)
+
+# The « Back the four top-level screens carry: the active env list, the Timers list, the capacity
+# view and the clients list all exit to the Home hub (:func:`home`).
 _HOME_BACK = button("« Back", cb(CB_MENU, "home"))
 
 
@@ -442,29 +460,51 @@ def repo_create_confirm(repo: str, token: str, index: str) -> RenderedMessage:
 # --- environment list + detail ----------------------------------------------------------
 
 
-def env_list(envs: list[Environment], unprojectable: Sequence[str] = ()) -> RenderedMessage:
-    """The env list: one row per env, ordered by the name the row shows
-    (:func:`visible_name_key`) rather than by the order the controller answered in.
+def _cleanly_stopped(env: Environment) -> bool:
+    """Whether ``env`` belongs on the Stopped list: stopped, in normal mode, and carrying no open
+    issue, warning or error alike."""
+    return env.status == EnvStatus.stopped and env.mode is EnvMode.normal and not env.issues
+
+
+def env_list(
+    envs: list[Environment], unprojectable: Sequence[str] = (), *, view: EnvList = EnvList.active
+) -> RenderedMessage:
+    """The env list ``view`` names: one row per env of ``envs`` that belongs on it, ordered by the
+    name the row shows (:func:`visible_name_key`) rather than by the order the controller answered
+    in. The active list ends on Create, Stopped and the « Back to Home; the Stopped list on a
+    « Back to the active list, and its rows open the card with :data:`CB_ENV_STOPPED`, so the
+    card's « Back comes back here.
 
     ``unprojectable`` is the fleet route's second class (``controller-api.md``): env-ids present on
     the share whose projection faulted, which the fetch carries no state to build a row from. One
-    line under the header names them and says the next listing retries, so a read fault costs the
-    operator a word rather than an env — and an empty set adds nothing at all. The stream-driven
-    refresh (:meth:`~kubecoder_bot.events.EventRenderer._refresh_env_list`) renders the fleet the
-    bot holds, which retains a withheld env's last projection, and passes none."""
+    line under the header names them on either list and says the next listing retries, so a read
+    fault costs the operator a word rather than an env — and an empty set adds nothing at all. The
+    stream-driven refresh (:meth:`~kubecoder_bot.events.EventRenderer._refresh_env_list`) renders
+    the fleet the bot holds, which retains a withheld env's last projection, and passes none."""
     withheld = ""
     if unprojectable:
         ids = ", ".join(f"<code>{esc(env_id)}</code>" for env_id in sorted(unprojectable))
         withheld = f"\n⚠️ Not shown: {ids} — record unreadable; the next listing retries."
-    controls = [button("Create", cb(CB_MENU, "create")), _HOME_BACK]
-    if not envs:
-        return RenderedMessage(f"No environments yet.{withheld}", [controls])
+    if view is EnvList.stopped:
+        shown = [env for env in envs if _cleanly_stopped(env)]
+        title, empty, verb = "Stopped environments", "No stopped environments.", CB_ENV_STOPPED
+        controls = [_list_back(EnvList.active)]
+    else:
+        shown = [env for env in envs if not _cleanly_stopped(env)]
+        title, empty, verb = "Environments", "No active environments.", CB_ENV
+        controls = [
+            button("Create", cb(CB_MENU, "create")),
+            button("Stopped", cb(CB_MENU, EnvList.stopped.value)),
+            _HOME_BACK,
+        ]
+    if not shown:
+        return RenderedMessage(f"{empty}{withheld}", [controls])
     rows = [
-        [button(_env_row_label(e), cb(CB_ENV, e.env_id))]
-        for e in sorted(envs, key=lambda env: visible_name_key(display_label(env)))
+        [button(_env_row_label(e), cb(verb, e.env_id))]
+        for e in sorted(shown, key=lambda env: visible_name_key(display_label(env)))
     ]
     rows.append(controls)
-    return RenderedMessage(f"<b>Environments</b> ({len(envs)}){withheld}", rows)
+    return RenderedMessage(f"<b>{title}</b> ({len(shown)}){withheld}", rows)
 
 
 def _env_row_label(env: Environment) -> str:
@@ -950,8 +990,9 @@ def _sshd_control(env: Environment) -> InlineKeyboardButton | None:
     return url_button("Open", url)
 
 
-def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
+def _detail_buttons(env: Environment, origin: EnvList) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
+    back = _list_back(origin)
     rename = button("Rename", cb(CB_RENAME, eid))
     if env.status == EnvStatus.running:
         # The ways INTO the env lead — the ssh Open button, the tunnel control — then the
@@ -971,10 +1012,10 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
         housekeeping = [button("Restart", cb(CB_RESTART, eid)), rename]
         entries = [c for c in (_sshd_control(env), _tunnel_control(env)) if c is not None]
         if len(entries) == 2:
-            return [entries, destructive, housekeeping, [sessions, _BACK]]
+            return [entries, destructive, housekeeping, [sessions, back]]
         if entries:
-            return [[entries[0], sessions], destructive, housekeeping, [_BACK]]
-        return [destructive, housekeeping, [sessions, _BACK]]
+            return [[entries[0], sessions], destructive, housekeeping, [back]]
+        return [destructive, housekeeping, [sessions, back]]
     if env.status == EnvStatus.stopped:
         # Reset (wipe the env's storage + rebuild, reusing the env-id) is offered only on a stopped
         # env; Reset now pairs with Rename and the back control takes its own bottom row (one lone
@@ -982,7 +1023,7 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
         return [
             [button("Start", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
             [button("Reset", cb(CB_RESET, eid)), rename],
-            [_BACK],
+            [back],
         ]
     if env.status == EnvStatus.error:
         # An errored env is the case Reset exists for (a wrecked checkout), but Reset is refused
@@ -999,7 +1040,7 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
         return [
             [button("Retry", cb(CB_START, eid)), button("Kill", cb(CB_KILL, eid))],
             [button("Delete", cb(CB_DELETE, eid)), rename],
-            [_BACK],
+            [back],
         ]
     # transient escape hatch (BT-02): a stuck env must be recoverable from the bot. The transitional
     # states (stopping/starting/provisioning) where a graceful stop is what's failing offer Kill
@@ -1012,7 +1053,7 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     # `deleting` env offers NO Rename (BT-01).
     if env.status == EnvStatus.deleting:
         return [
-            [button("Delete", cb(CB_DELETE, eid)), _BACK],
+            [button("Delete", cb(CB_DELETE, eid)), back],
         ]
     # A stopping env is already on its way to stopped (where Delete lives), so it offers only the
     # Kill escape hatch + Rename + back and NO Delete (BT-02) — deleting mid-stop is a needless
@@ -1020,13 +1061,13 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     if env.status == EnvStatus.stopping:
         return [
             [button("Kill", cb(CB_KILL, eid)), rename],
-            [_BACK],
+            [back],
         ]
     # provisioning / starting → Kill + Delete + (Rename, back), the slice-023 stuck-env escape
     # hatch. Rename pairs with the back control — no lone row (Kill + Delete come in an even count).
     return [
         [button("Kill", cb(CB_KILL, eid)), button("Delete", cb(CB_DELETE, eid))],
-        [rename, _BACK],
+        [rename, back],
     ]
 
 
@@ -1043,7 +1084,9 @@ def _env_icon(env: Environment) -> str:
     return _status_emoji(env.status)
 
 
-def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedMessage:
+def env_detail(
+    env: Environment, *, header_word: str | None = None, origin: EnvList = EnvList.active
+) -> RenderedMessage:
     """Render the env-detail block (Option A): a single status header line ``{icon} {Word}``
     (the icon from :func:`_env_icon`, the word from ``header_word`` when the caller observed a
     change it has a word for, else synthesized from the env's status), the de-iconed bold env id,
@@ -1062,7 +1105,9 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
 
     The ``Open in Headlamp`` line on the setup-failed branch comes from ``env.logs_url`` — the
     controller derives that link and surfaces it on the snapshot (D171), so this function needs no
-    URL argument and every call site is identical. The bot configures nothing here."""
+    URL argument and every call site is identical. The bot configures nothing here.
+
+    Every card state's « Back returns to ``origin``, the env list the card was opened from."""
     word = header_word if header_word is not None else _status_word(env.status)
     header = f"{_env_icon(env)} <b>{esc(word)}</b>"
     if env.mode is EnvMode.recovery:
@@ -1099,7 +1144,7 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     samba = _samba_line(env)
     if samba is not None:
         parts.append(samba)
-    return RenderedMessage("\n".join(parts), _detail_buttons(env))
+    return RenderedMessage("\n".join(parts), _detail_buttons(env, origin))
 
 
 def delete_confirm(env_id: str, label: str) -> RenderedMessage:
@@ -1120,9 +1165,8 @@ def reset_confirm(env_id: str, label: str) -> RenderedMessage:
     from the on-disk manifest (reusing the same env-id), then brings the env back up. All three
     consequences are stated so the operator is not surprised. No shared-home line: reset never
     touches the shared home, so naming it would only add noise. The cancel mirrors the other
-    confirm dialogs, routing back to the env detail (``cb(CB_ENV, env_id)``) rather than the env
-    list like the shared ``_BACK`` (``cb(CB_MENU, "ls")``): they share the ``« Back`` label and
-    differ only in target."""
+    confirm dialogs, routing back to the env detail (``cb(CB_ENV, env_id)``) rather than to an env
+    list like the card's own ``« Back``: they share the label and differ only in target."""
     text = (
         f"Reset <b>{esc(label)}</b>?\n"
         "This wipes the env's storage — <code>/work</code>, the persistent home folders and "

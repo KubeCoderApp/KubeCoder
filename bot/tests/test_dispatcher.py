@@ -2523,10 +2523,10 @@ def test_shown_env_list_re_renders_on_an_event(controller) -> None:  # V07
     async def body(d) -> None:
         await d.message("/ls")
         assert "running" in " ".join(b["text"] for b in d.rec.buttons_of(d.rec.sends[-1]))
-        controller.list_result = [make_env("e-1", status=EnvStatus.stopped)]
-        await d.state_frame(make_env("e-1", status=EnvStatus.stopped))
+        controller.list_result = [make_env("e-1", status=EnvStatus.stopping)]
+        await d.state_frame(make_env("e-1", status=EnvStatus.stopping))
         row_labels = d.rec.buttons_of(_edits_on(d, SENT_MESSAGE_ID)[-1])
-        assert any("stopped" in b["text"] for b in row_labels)
+        assert any("stopping" in b["text"] for b in row_labels)
         assert not any("Refresh" in b["text"] for b in row_labels)  # live, not tap-to-refresh (V10)
 
     drive(controller, body)
@@ -2566,10 +2566,10 @@ def test_list_refresh_reads_the_held_fleet_not_the_controller(controller) -> Non
         await d.message("/ls")
         seen = len(d.controller.calls)
         d.controller.raise_on["list_environments"] = controller_down_error()
-        await d.state_frame(make_env("e-1", status=EnvStatus.stopped))
+        await d.state_frame(make_env("e-1", status=EnvStatus.stopping))
         assert d.controller.calls[seen:] == []  # the refresh asked the controller nothing
         rows = d.rec.buttons_of(_edits_on(d, SENT_MESSAGE_ID)[-1])
-        assert any("stopped" in b["text"] for b in rows)  # …and still followed the change
+        assert any("stopping" in b["text"] for b in rows)  # …and still followed the change
 
     drive(controller, body)
 
@@ -2599,7 +2599,7 @@ def test_env_card_that_becomes_the_list_is_no_longer_the_card(controller) -> Non
         d.state.track_message("e-1", CHAT_ID, 55)  # message 55 renders the env card
         await d.tap(cb(render.CB_MENU, "ls"), message_id=55)  # « Back turns it into the list
         assert d.state.messages_for("e-1") == []
-        await d.state_frame(make_env("e-1", status=EnvStatus.stopped))
+        await d.state_frame(make_env("e-1", status=EnvStatus.stopping))
         assert all(_LIST_HEADER in p["text"] for p in _edits_on(d, 55))  # 55 stays the list
         assert d.rec.of("sendMessage")  # the card broadcast fresh instead of taking the list over
 
@@ -2630,7 +2630,7 @@ def test_operator_render_and_event_refresh_cannot_interleave(controller) -> None
 
     async def body(d) -> None:
         await d.seed(make_env("e-a"), make_env("e-b"))
-        d.state.track_list_message(CHAT_ID, 55)  # a list already on screen
+        d.state.track_list_message(CHAT_ID, 55, render.EnvList.active)  # a list already on screen
         spawned: list[asyncio.Task] = []
 
         def spawn_event(call: tuple) -> None:
@@ -2659,14 +2659,14 @@ def test_event_during_the_render_that_claims_the_list_still_refreshes_it(control
         def spawn_event(call: tuple) -> None:
             if call[0] == "list_environments" and not spawned:
                 spawned.append(
-                    asyncio.create_task(d.state_frame(make_env("e-1", status=EnvStatus.stopped)))
+                    asyncio.create_task(d.state_frame(make_env("e-1", status=EnvStatus.stopping)))
                 )
 
         d.controller.on_call = spawn_event
         await d.tap(cb(render.CB_MENU, "ls"), message_id=55)  # « Back, on an unclaimed message
         await asyncio.gather(*spawned)
         rows = d.rec.buttons_of(_edits_on(d, 55)[-1])
-        assert any("stopped" in b["text"] for b in rows)
+        assert any("stopping" in b["text"] for b in rows)
 
     drive(_FleetController(fleets, yields=10), body)
 
@@ -2688,13 +2688,13 @@ def test_a_reconnect_seed_re_renders_the_list_a_chat_is_showing(controller) -> N
         await d.message("/ls")
         assert f"{_LIST_HEADER} (2)" in d.rec.last_text()
 
-        # the stream drops; e-2 is deleted and e-1 stops while the bot is away
-        await d.seed(make_env("e-1", status=EnvStatus.stopped))
+        # the stream drops; e-2 is deleted and e-1 errors while the bot is away
+        await d.seed(make_env("e-1", status=EnvStatus.error))
 
         last = _edits_on(d, SENT_MESSAGE_ID)[-1]  # no /ls, no frame for an unrelated env
         assert f"{_LIST_HEADER} (1)" in last["text"]
         rows = d.rec.buttons_of(last)
-        assert any("stopped" in b["text"] for b in rows)
+        assert any("error" in b["text"] for b in rows)
         assert cb(render.CB_ENV, "e-2") not in [b["callback_data"] for b in rows]
 
     drive(controller, body)
@@ -2788,7 +2788,7 @@ def test_a_quiet_reconnect_re_renders_anyway(controller) -> None:  # V14
     async def body(d) -> None:
         await d.seed(make_env("e-1"))
         d.state.track_message("e-1", CHAT_ID, 55)
-        d.state.track_list_message(CHAT_ID, 56)
+        d.state.track_list_message(CHAT_ID, 56, render.EnvList.active)
 
         await d.seed(make_env("e-1"))
 
@@ -2839,7 +2839,7 @@ def test_a_reconnect_seed_skips_a_degraded_env_it_was_not_holding(controller) ->
     # bot was not already holding is skipped, not conjured into the list from its id alone.
     async def body(d) -> None:
         await d.seed(make_env("e-1"))
-        d.state.track_list_message(CHAT_ID, 56)
+        d.state.track_list_message(CHAT_ID, 56, render.EnvList.active)
 
         await d.seed(make_env("e-1"), unprojectable=["e-9"])
 
@@ -5686,5 +5686,197 @@ def test_home_releases_the_screen_it_replaces(controller) -> None:  # V15
         await d.timer_frame(make_timer(_A, last_success=timer_success()))
         await d.state_frame(make_env("e-1", name="KubeCoder-1", status=EnvStatus.stopped))
         assert len(d.rec.of("editMessageText")) == edits
+
+    drive(controller, body)
+
+
+# --- slice 229 R5: the active list by default, the stopped environments behind "Stopped" ------
+
+_LIVE = make_env("e-live", status=EnvStatus.running)
+_PARKED = make_env("e-parked", status=EnvStatus.stopped)
+_TO_ACTIVE = cb(render.CB_MENU, "ls")
+_TO_STOPPED = cb(render.CB_MENU, "stopped")
+
+
+def _data(payload: dict) -> list[str]:
+    return [
+        b["callback_data"] for b in RecordingRequest.buttons_of(payload) if "callback_data" in b
+    ]
+
+
+def _back(payload: dict) -> str:
+    """Where the payload's « Back goes."""
+    (back,) = [
+        b["callback_data"] for b in RecordingRequest.buttons_of(payload) if b["text"] == "« Back"
+    ]
+    return back
+
+
+def test_every_way_into_the_list_opens_the_active_list(controller) -> None:  # 229 V12
+    controller.list_result = [_LIVE, _PARKED]
+
+    async def body(d) -> None:
+        await d.message("/ls")
+        await d.message("Envs")  # the action bar
+        await d.tap(_TO_ACTIVE, message_id=60)  # the Home hub's Environments
+        for shown in [*d.rec.of("sendMessage"), _edits_on(d, 60)[-1]]:
+            assert "<b>Environments</b> (1)" in shown["text"]
+            assert _data(shown) == [
+                cb(render.CB_ENV, "e-live"),
+                cb(render.CB_MENU, "create"),
+                _TO_STOPPED,
+                cb(render.CB_MENU, "home"),
+            ]
+
+    drive(controller, body)
+
+
+def test_stopped_shows_the_rest_and_back_returns(controller) -> None:  # 229 V11
+    controller.list_result = [_LIVE, _PARKED]
+
+    async def body(d) -> None:
+        await d.message("/ls")
+        await d.tap(_TO_STOPPED, message_id=SENT_MESSAGE_ID)
+        shown = _edits_on(d, SENT_MESSAGE_ID)[-1]
+        assert shown["text"] == "<b>Stopped environments</b> (1)"
+        assert _data(shown) == [cb(render.CB_ENV_STOPPED, "e-parked"), _TO_ACTIVE]
+        await d.tap(_TO_ACTIVE, message_id=SENT_MESSAGE_ID)
+        assert _edits_on(d, SENT_MESSAGE_ID)[-1]["text"] == "<b>Environments</b> (1)"
+
+    drive(controller, body)
+
+
+def test_an_env_that_stops_moves_to_the_stopped_list_by_itself(controller) -> None:  # 229 V12
+    # Each chat's list refreshes as the list it is showing, so the env leaves one and joins the
+    # other with no operator action.
+    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+
+    async def body(d) -> None:
+        await d.seed(_LIVE, _PARKED)
+        await d.message("/ls")
+        await d.message("/ls", chat_id=OTHER_CHAT_ID)
+        await d.tap(_TO_STOPPED, message_id=SENT_MESSAGE_ID + 1, chat_id=OTHER_CHAT_ID)
+
+        await d.state_frame(make_env("e-live", status=EnvStatus.stopped))
+
+        active = _edits_on(d, SENT_MESSAGE_ID)[-1]
+        assert active["text"] == "No active environments."
+        assert _data(active) == [
+            cb(render.CB_MENU, "create"),
+            _TO_STOPPED,
+            cb(render.CB_MENU, "home"),
+        ]
+        stopped = _edits_on(d, SENT_MESSAGE_ID + 1)[-1]
+        assert stopped["text"] == "<b>Stopped environments</b> (2)"
+        assert cb(render.CB_ENV_STOPPED, "e-live") in _data(stopped)
+
+        await d.state_frame(make_env("e-live", status=EnvStatus.starting))  # …and back again
+        assert "<b>Environments</b> (1)" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]
+        assert "(1)" in _edits_on(d, SENT_MESSAGE_ID + 1)[-1]["text"]
+
+    drive(controller, body, settings=settings)
+
+
+def test_a_card_opened_from_the_stopped_list_backs_out_to_it(controller) -> None:  # 229 V15
+    # Through the card's confirm dialogs, its actions, its live refreshes and its session screens,
+    # the card's « Back keeps going to the list the card was opened from.
+    controller.list_result = [_LIVE, _PARKED]
+    controller.by_id = {"e-parked": _PARKED}
+
+    async def body(d) -> None:
+        card = SENT_MESSAGE_ID
+        await d.message("/ls")
+        await d.tap(_TO_STOPPED, message_id=card)
+        await d.tap(cb(render.CB_ENV_STOPPED, "e-parked"), message_id=card)
+        assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED
+
+        for verb in (
+            render.CB_DELETE,
+            render.CB_RESET,
+            render.CB_SESSIONS,
+            render.CB_SESSIONS_HEADLESS,
+        ):
+            await d.tap(cb(verb, "e-parked"), message_id=card)
+            await d.tap(cb(render.CB_ENV, "e-parked"), message_id=card)
+            assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED, verb
+        await d.tap(cb(render.CB_RENAME, "e-parked"), message_id=card)
+        await d.tap(cb(render.CB_ENV, "e-parked"), message_id=card)  # the prompt's « Back
+        assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED
+
+        await d.tap(cb(render.CB_START, "e-parked"), message_id=card)  # an action re-rendering it
+        assert "Starting" in _edits_on(d, card)[-1]["text"]
+        assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED
+        await d.state_frame(make_env("e-parked", status=EnvStatus.running))  # a live refresh
+        assert "Ready" in _edits_on(d, card)[-1]["text"]
+        assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED
+
+        await d.tap(_TO_STOPPED, message_id=card)
+        assert _edits_on(d, card)[-1]["text"] == "<b>Stopped environments</b> (1)"
+
+    drive(controller, body)
+
+
+def test_a_renamed_card_keeps_the_list_its_card_came_from(controller) -> None:  # 229 V15
+    # A typed rename sends the card fresh below the placeholder: the new message takes over the
+    # origin the prompt's card held, and so does the Clear tap's in-place card.
+    controller.by_id = {"e-parked": _PARKED}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV_STOPPED, "e-parked"), message_id=80)
+        await d.tap(cb(render.CB_RENAME, "e-parked"), message_id=80)
+        await d.message("Parked")
+        card = SENT_MESSAGE_ID + 1  # below the placeholder
+        assert _back(d.rec.of("sendMessage")[-1]) == _TO_STOPPED
+        await d.state_frame(make_env("e-parked", name="Parked", status=EnvStatus.stopped))
+        assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED
+
+        await d.tap(cb(render.CB_RENAME, "e-parked"), message_id=card)
+        await d.tap(cb(render.CB_RENAME_CLEAR, "e-parked"), message_id=card)
+        assert "<b>e-parked</b>" in _edits_on(d, card)[-1]["text"]
+        assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED
+
+    drive(controller, body)
+
+
+def test_each_chat_s_card_backs_out_to_the_list_it_came_from(controller) -> None:  # 229 V15
+    # One env, two cards: a state frame renders each with its own « Back.
+    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+    controller.by_id = {"e-parked": _PARKED}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV_STOPPED, "e-parked"), message_id=80)
+        await d.tap(cb(render.CB_ENV, "e-parked"), message_id=90, chat_id=OTHER_CHAT_ID)
+        await d.state_frame(make_env("e-parked", status=EnvStatus.starting))
+        assert _back(_edits_on(d, 80)[-1]) == _TO_STOPPED
+        assert _back(_edits_on(d, 90)[-1]) == _TO_ACTIVE
+
+    drive(controller, body, settings=settings)
+
+
+def test_a_card_opened_from_no_list_backs_out_to_the_active_list(controller) -> None:  # 229 V15
+    controller.by_id = {"e-parked": _PARKED}
+
+    async def body(d) -> None:
+        await d.state_frame(_PARKED)  # an env the bot never rendered: broadcast fresh
+        assert _back(d.rec.of("sendMessage")[-1]) == _TO_ACTIVE
+        await d.notification_frame("e-parked", "Done.")
+        await d.tap(cb(render.CB_ENV, "e-parked"), message_id=SENT_MESSAGE_ID + 1)  # its Open
+        assert _back(_edits_on(d, SENT_MESSAGE_ID + 1)[-1]) == _TO_ACTIVE
+
+    drive(controller, body)
+
+
+def test_a_card_deleted_under_its_confirm_backs_out_to_its_list(controller) -> None:  # 229 V15
+    # The env was already gone when the confirmed delete landed: the deleted line keeps the way
+    # back the card had.
+    controller.by_id = {"e-parked": _PARKED}
+    controller.list_result = [_LIVE]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV_STOPPED, "e-parked"), message_id=80)
+        await d.tap(cb(render.CB_DELETE, "e-parked"), message_id=80)
+        await d.tap(cb(render.CB_DELETE_OK, "e-parked"), message_id=80)
+        assert "Deleted" in _edits_on(d, 80)[-1]["text"]
+        assert _back(_edits_on(d, 80)[-1]) == _TO_STOPPED
 
     drive(controller, body)
