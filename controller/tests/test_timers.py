@@ -708,6 +708,7 @@ def test_a_cron_timer_crosses_a_dst_night_as_vixie_cron_does(
     [
         # Down across the repeated hour: a fixed-time timer consumes its missed first pass
         # wherever the pass lands, its suppressed second pass included ...
+        ("30 2 * * *", "2026-10-24T00:30", "2026-10-25T01:10", "2026-10-25T00:30"),
         ("30 2 * * *", "2026-10-24T00:30", "2026-10-25T01:30", "2026-10-25T00:30"),
         ("30 2 * * *", "2026-10-24T00:30", "2026-10-25T01:45", "2026-10-25T00:30"),
         ("30 2 * * *", "2026-10-24T00:30", "2026-10-25T06:00", "2026-10-25T00:30"),
