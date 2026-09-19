@@ -14,12 +14,30 @@ the MCP adapter.
 because the connection a seed belongs to re-sends every timer, one frame each: a timer deleted while
 the window was not listening is gone once the seed's frames have drained. A `timer-gone` for a timer
 the store does not hold moves nothing — a timer created and deleted before the window drained reaches
-it as the `timer-gone` alone. Nothing fetches, polls or refreshes.
+it as the `timer-gone` alone. Nothing fetches or polls.
 
 The view re-renders whole on every store change but a `sessions` one: its hovers name environments by
 the environment view's label, so a `state` or `gone` change can move one. The other readings of the
 fleet skip the timer changes — no environment row, capacity figure or attachment probe is a function
 of a timer.
+
+## The day changing re-renders it too
+
+A row and its hover show a time on the current day without its date, so the view must redraw when
+the day changes in a timer's zone. That zone is the controller's, not necessarily the desktop's.
+Nothing on the stream announces the change, so without a redraw of its own a quiet window would show
+a days-old `03:00` as today's. `TimersTree` renders off the extension's clock (`lib/clock.ts`), and
+every `refresh()` arms a **day watch**. `timersDayChange` finds the first instant after now at which
+any held timer's zone is on another day: midnight, or the jump that skips it, found by bisection
+over the next two days. The watch holds one clock timer, armed for that instant but never for more
+than `TIMERS_DAY_CHECK_MS` (60 s) at once. Each firing re-reads the wall clock, because the clock's
+timers can stop while the machine sleeps, so a machine that slept through midnight redraws when it
+wakes.
+
+The watch keeps no stored day. It redraws once the clock reads the change, and that redraw is a
+`refresh()` that arms the next watch, as a fleet-driven one does. A change in the set of zones is
+therefore followed. The watch holds a timer only while the store holds timers, and drops it on
+dispose.
 
 Rows are listed by title, then repository, then timer id, so a row stays where the operator last saw
 it: an order by next run would move a cron timer's row every time it ran. The row's `id` is the timer
@@ -30,8 +48,8 @@ id, which keeps the row a frame replaced where it was.
 The label is the title; the description is `repo · next run`, the repository because two projects
 can hold a timer titled alike. Every time reads in the timer's own zone and names none, exactly as the
 bot's Timers screens do ([the bot's rule](../../bot/docs/runtime/timers.md#times-icons-and-order)):
-`03:00`, `20 Sep 03:00`, `20 Sep 2027 03:00`, or `no next run` for a one-off whose occurrence is
-used. The month's name is this module's own, since a locale's abbreviations differ across ICU
+`03:00`, `20 Sep 03:00`, `20 Sep 2027 03:00`, or `no next run` when `nextRunAt` is null. The
+month's name is this module's own, since a locale's abbreviations differ across ICU
 versions. A zone the host's time-zone data does not carry reads as UTC, as `kc timer list` does.
 
 | Icon | When |

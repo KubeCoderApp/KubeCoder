@@ -43,12 +43,13 @@ expecting, just brings the intro back. (Deliberately, the bot registers no nativ
 command menu — the action bar is the menu.)
 
 Back controls are always labelled exactly **« Back**, and take you one step up: from an
-environment's card to the list, from a session's screen to the list that screen was opened from,
-from a confirm dialog back to the screen that raised it, from the launch-folder picker back to the
-sessions it was opened from. The repository picker's **« Back** leaves the Create flow and lands on
-the environment list. The four screens with nothing above them — the environment list, the Timers
-list, the capacity view and the clients list — go back to **Home**. Not every screen needs one: Home
-itself has none, and the action bar is always there to move on with.
+environment's card to the list you opened it from, from a session's screen to the list that screen
+was opened from, from a confirm dialog back to the screen that raised it, from the launch-folder
+picker back to the sessions it was opened from. The repository picker's **« Back** leaves the Create
+flow and lands on the environment list. The four screens with nothing above them — the environment
+list, the Timers list, the capacity view and the clients list — go back to **Home**, and the
+**Stopped** list goes back to the environment list. Not every screen needs one: Home itself has
+none, and the action bar is always there to move on with.
 
 And you cannot get trapped, because a flow you are half-way through lives only while you are
 answering it. Tapping **Create** mid-create starts the flow over; anything else — either of the
@@ -86,9 +87,16 @@ deployment change rather than anything you can do from the chat.
 
 ## The environment list and the card
 
-**Envs** lists your environments as buttons — status icon, name, status, and `· recovery` when the
-environment is in [recovery mode](../behavior/recovery-mode.md) — over a bottom row of **Create** and
-**« Back**. Tap one to open its **card**.
+**Envs** lists your active environments as buttons — status icon, name, status, and `· recovery`
+when the environment is in [recovery mode](../behavior/recovery-mode.md) — over a bottom row of
+**Create**, **Stopped** and **« Back**. Tap one to open its **card**.
+
+Active means anything but cleanly stopped: running, starting, stopping, errored and the like, and
+also a stopped environment that still reports a warning or an error or is in recovery mode, so a
+problem stays in view. **Stopped** lists the rest, the stopped environments with nothing to report,
+over a **« Back** to the environment list. A card's **« Back** returns to whichever of the two lists
+you opened it from. With nothing active, the list says *No active environments.* and still offers
+**Stopped**.
 
 The icon on a row is the one that environment's card carries at the top, so a **running**
 environment reporting a warning lists as ⚠️ rather than with the green tick — a problem you would
@@ -100,18 +108,20 @@ The list is ordered by the **name on the button** — the one you gave the envir
 comes before `env10` rather than after it. Renaming an environment therefore moves it in the list.
 
 The list is **live**: the bot rewrites it in place as environments change status, appear and
-disappear, so it follows the fleet without your asking for it again. Tapping a row turns that same
-message into the environment's card, and **« Back** turns it back into a list that goes on updating.
-Tapping **Envs** a second time posts a fresh list further down the chat and stops updating the older
-one — the bottom-most list is the live one, the same rule cards follow.
+disappear, so it follows the fleet without your asking for it again. The **Stopped** list is live
+the same way, so an environment that stops moves from one list to the other by itself. Tapping a row
+turns that same message into the environment's card, and **« Back** turns it back into a list that
+goes on updating. Tapping **Envs** a second time posts a fresh list further down the chat and stops
+updating the older one — the bottom-most list is the live one, the same rule cards follow.
 
 An environment whose record the controller could not read is **not** on the list, and a line under
 the header names it: *⚠️ Not shown: `e-2` — record unreadable; the next listing retries.* Its
 record is still there and the environment is not gone — the read failed this once. Tap **Envs**
 again, or send `/ls`, to have another go. Several unreadable environments are all named on the one
-line, and where every environment was unreadable the line sits under *No environments yet.* A list
-already on screen keeps the row it last drew for that environment — the line appears on a list you
-ask for, not on one that is updating itself.
+line, the line shows on the **Stopped** list too, and where nothing else is left to list it sits
+under *No active environments.* (or *No stopped environments.*). A list already on screen keeps the
+row it last drew for that environment — the line appears on a list you ask for, not on one that is
+updating itself.
 
 The card is the environment's home screen:
 

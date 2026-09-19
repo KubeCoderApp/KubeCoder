@@ -106,21 +106,24 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
 - **Timer detail** (`timer_detail`): `[Run now, Delete]` / `[« Back]` to the Timers list, every
   control carrying the row's address on. There is no create control anywhere on the Timers screens:
   a prompt is not authored on a phone.
-- **Env list** (`env_list`): one button per env labelled `{icon} {display label} · {status}`, then a
-  trailing `[Create, « Back]` row — the icon being `_env_icon`, the same one that env's card header
-  carries ([status-formatting.md](status-formatting.md)). With no envs at all, the text says so over
-  that same pair.
-  The text takes one more line when the *fetch* behind the render withheld an env (D248)
-  ([../runtime/event-rendering.md](../runtime/event-rendering.md)): under the header, `⚠️ Not shown:`
-  and the withheld ids, sorted and `<code>`-wrapped, closing on "the next listing retries". It rides
-  the no-envs branch too, where "No environments yet." alone would read as a deleted fleet; an empty
-  withheld set adds no byte. A withheld env is named in the text and not given a row — the render is
-  handed its id, and an id is no projection to label a button with.
-  The rows are ordered by the **visible name** — the display label the row itself shows, so a rename
-  moves the env — through the contracts package's shared `visible_name_key`: case-insensitive, with
-  runs of digits read as numbers (`env2` before `env10`), and the order a timer run picks a project's
-  environments in ([shared-rules.md](../../../packages/kubecoder-contracts/docs/shared-rules.md)).
-  The sort is in `render.py` and therefore covers `/ls` and the `Envs` tap alike, and it replaces the
+- **Env list** (`env_list`), one of two lists ([navigation.md](navigation.md), D273): one button per
+  env on it labelled `{icon} {display label} · {status}` — the icon being `_env_icon`, the same one
+  that env's card header carries ([status-formatting.md](status-formatting.md)). The **active** list
+  is headed `Environments (n)` and ends on a `[Create, Stopped, « Back]` row. The **Stopped** list
+  is headed `Stopped environments (n)` and ends on `[« Back]` to the active list, and its rows carry
+  `es:` rather than `e:`. With no env on a list, the text says "No active environments." or "No
+  stopped environments." over that same bottom row. The text takes one more line, on either list,
+  when the *fetch* behind the render withheld an env (D248)
+  ([../runtime/event-rendering.md](../runtime/event-rendering.md)): under the header,
+  `⚠️ Not shown:` and the withheld ids, sorted and `<code>`-wrapped, closing on "the next listing
+  retries". It rides the empty branch too, where the empty text alone would hide envs that exist; an
+  empty withheld set adds no byte. A withheld env is named in the text and not given a row — the
+  render is handed its id, and an id is no projection to label a button with. The rows are ordered
+  by the **visible name** — the display label the row itself shows, so a rename moves the env —
+  through the contracts package's shared `visible_name_key`: case-insensitive, with runs of digits
+  read as numbers (`env2` before `env10`), and the order a timer run picks a project's environments
+  in ([shared-rules.md](../../../packages/kubecoder-contracts/docs/shared-rules.md)). The sort is in
+  `render.py` and therefore covers both lists and every way in alike, and it replaces the
   controller's own list order. The key takes the **rendered label** rather than an `Environment`,
   which is what lets `/capacity`'s per-env rows sort by the same comparison: those rows hold a
   `CapacityEnvironment` joined to the handler's label map
@@ -164,8 +167,8 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
 - **Clients list** (`clients_view`): one single-button row per named client, labelled
   `{name} · {source}` — the wire's own word for where its credential comes from, beside the name the
   way an env row carries its status, so which clients can be revoked is legible before the operator
-  taps — then `[Refresh, « Back]`, the same pairing the env list's bottom row takes. With no clients
-  the rows drop and the text says so over that pair.
+  taps — then `[Refresh, « Back]`. With no clients the rows drop and the text says so over that
+  pair.
 - **Client detail** (`client_detail`): `[Revoke, « Back]` for a **minted** client, `[« Back]` alone
   for a chart-provisioned one — the controller would refuse a revoke there, so the copy says how it
   *is* revoked instead of offering a control that cannot work

@@ -66,13 +66,16 @@ its timing: the stream's backoff ladder, the repo search's debounce, the tunnel 
 check all record the delay they asked for and return. The enrollment and tunnel waits are bounded
 in **polls**, not clocks, for the same reason.
 
-Two waits are measured against a real clock — the capacity panel's cadence and the share probe's
-notice and ceiling ([samba-open.md](samba-open.md)) — so the clock is a module of its own
-(`lib/clock.ts`, a `now()` and one cancellable `after()`) and the harness overrides it on **every**
-run with one that starts at zero and moves only when a test calls `advance()`. A five-minute tick,
-the ten-second floor under it and both of the probe's bounds are therefore stepped in milliseconds,
-and a timer the extension left behind is a `pending()` count that never reaches zero — which is
-what proves the loser of the probe's race dropped its timer.
+Three waits are measured against a real clock: the capacity panel's cadence, the share probe's
+notice and ceiling ([samba-open.md](samba-open.md)), and the timers view's day watch
+([timers-view.md](timers-view.md)), which also reads the date off `now()`. So the clock is a module
+of its own (`lib/clock.ts`, a `now()` and one cancellable `after()`), and the harness overrides it
+on **every** run. The harness clock starts at the `clockAt` option, zero when that is absent, and
+moves only when a test calls `advance()` or `sleep()`. `sleep()` moves the wall clock the way a
+sleeping machine sees it: every held timer keeps the time it had left. A five-minute tick, the
+ten-second floor under it, both of the probe's bounds and a midnight are therefore stepped in
+milliseconds. A timer the extension left behind is a `pending()` count that never reaches zero,
+which is what proves the loser of the probe's race dropped its timer.
 
 ## The manifest is matched, not compared
 

@@ -308,9 +308,10 @@ changing. Plan-writers assemble a slice's required reading from here.
 
 - [timers/store.md](timers/store.md) — how the controller holds per-project scheduled prompts: the
   project named by `repo` and compared by slug, the env-scoped family resolving it from the env's
-  record, the one `system/timers.json` read once and written under one lock, the unreadable file that
-  refuses writes, the create rule shared with repo and rename validation and held at the read, the
-  deployment zone `cron` is read in, and the commit observer that feeds the fleet stream.
+  record, the one `system/timers.json` read once and written under one lock, the unreadable file
+  that refuses writes, the create rule shared with repo and rename validation and held at the read,
+  the deployment zone `cron` is read in and how a cron crosses a DST change as Vixie cron does
+  (D272), and the commit observer that feeds the fleet stream.
 - [timers/schedule.md](timers/schedule.md) — the timer loop: the minute tick behind the boot upgrade
   roll, the pass that consumes the latest due occurrence (at most one missed), the overlap consume
   that records nothing, run now and its in-lock `409`, one-off retirement a week after the last run,

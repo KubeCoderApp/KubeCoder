@@ -28,13 +28,13 @@ state and no display decision (D225), so the header word, the loudness and the s
 worked out here, against the fleet the bot holds.
 
 The rest of the in-process state is ephemeral and disposable: in `BotState` (`state.py`), which
-Telegram message renders which env per chat, which renders the fleet-wide env list per chat (plus the
-one lock every writer of that message holds), which is showing one of an env's session screens and
-which one of the Timers screens; in `SessionSets` (`sessions.py`), the session set the stream last
-pushed per env ([runtime/event-rendering.md](runtime/event-rendering.md)); and in `TimerSet`
-(`timers.py`), every timer the stream pushed since the connect
-([runtime/timers.md](runtime/timers.md)).
-Losing it on restart costs the operator nothing they cannot recover by tapping **Envs** — see
+Telegram message renders which env per chat and which env list its card backs out to, which renders
+an env list per chat and which of the two (plus the one lock every writer of that message holds),
+which is showing one of an env's session screens and which one of the Timers screens; in
+`SessionSets` (`sessions.py`), the session set the stream last pushed per env
+([runtime/event-rendering.md](runtime/event-rendering.md)); and in `TimerSet` (`timers.py`), every
+timer the stream pushed since the connect ([runtime/timers.md](runtime/timers.md)). Losing it on
+restart costs the operator nothing they cannot recover by tapping **Envs** — see
 [runtime/http-service.md](runtime/http-service.md) for what a restart does and does not restore. The
 per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler` and
 `context.chat_data`, not in `BotState`.

@@ -27,9 +27,10 @@ The seed is the one entry point no frame drives, and on a reconnect it renders t
 adopts happened while no subscriber was reading, so it converges the screen onto them — silently
 and by edit alone — rather than leaving the fleet before the drop on display.
 
-Every rendered change also re-renders the fleet-wide env list a chat is showing, from the fleet
-the bot holds, which is what makes that list live rather than a snapshot of the moment it was
-asked for. The Timers screens follow the timer channel the same way, off the timers the bot holds.
+Every rendered change also re-renders the env list a chat is showing, as the list it shows and
+from the fleet the bot holds, which is what makes that list live rather than a snapshot of the
+moment it was asked for. The Timers screens follow the timer channel the same way, off the timers
+the bot holds.
 """
 
 from __future__ import annotations

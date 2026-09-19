@@ -23,9 +23,9 @@ mid-turn. The loop then runs the boot pass (below), then its first tick.
 
 `tick_once` reads the clock once and calls `TimerService.run_pass(now)` off the loop. For each
 timer, one `TimerStore.update` decides and commits under the lock (`_consume`). `due_occurrence`
-answers the latest occurrence at or before now: croniter's `get_prev` from 1 µs past now, so an
-occurrence falling exactly at now counts. After downtime, then, at most one missed occurrence runs,
-and the ones before it are consumed with it.
+answers the latest occurrence at or before now, including one falling exactly at now. It counts
+occurrences the way the DST rule does ([store.md](store.md), D272). After downtime, then, at most
+one missed occurrence runs, and the ones before it are consumed with it.
 
 That one write moves `lastScheduledFor`. With no run in flight it also sets `running`:
 `scheduledFor`, `startedAt`, and `startedEnvironment: false`. `run_pass` answers the timers whose

@@ -410,10 +410,12 @@ due.
 | `run_timer` | start one extra run now, leaving the schedule where it was — answers `{}`, and a `conflict` error while the timer has a run in flight |
 
 A `list_timers` row is `{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome}`.
-`schedule` reads `cron <expression>`, or `at <time>` for a one-off; `next_run_at` is null once a
-one-off has run. `last_run_at` and `last_outcome` — `succeeded`, `skipped` or `failed` — come from
-whichever of the last success and the last failure is more recent, and are null on a timer that has
-never run. Why a run was skipped or failed, where it ran and what Claude answered are `get_timer`'s.
+`schedule` reads `cron <expression>`, or `at <time>` for a one-off; `next_run_at` is null on a timer
+with no scheduled run left: a one-off that has run, or a `cron` whose every time [the clock
+skips](../behavior/timers.md#when-the-clock-changes). `last_run_at` and `last_outcome` —
+`succeeded`, `skipped` or `failed` — come from whichever of the last success and the last failure is
+more recent, and are null on a timer that has never run. Why a run was skipped or failed, where it
+ran and what Claude answered are `get_timer`'s.
 
 `at` needs its UTC offset: one without is refused before anything is sent. Every other rule on a
 timer's fields is KubeCoder's own ([what a timer is](../behavior/timers.md#what-a-timer-is)), and a

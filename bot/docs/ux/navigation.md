@@ -84,24 +84,48 @@ still tappable — and sprouts no preview card, because link previews are disabl
 **clears** any menu a previous build may have left ([../runtime/http-service.md](../runtime/http-service.md)).
 The typed commands still work; they are simply not advertised in Telegram's `/` menu.
 
+## D273 — the env list shows every env not cleanly stopped, and **Stopped** the rest
+
+The operator asked for the list to show only active environments, with a button named **Stopped**
+for the rest. They ruled what "cleanly stopped" means: status `stopped`, `mode` normal, and no open
+issue, warning or error alike (`render._cleanly_stopped`). So a stopped env still carrying a
+warning, or in recovery mode, stays on the active list, where its problem is in view. `EnvList`
+names the two lists, each value the `m:` arg that opens it: `active` (`m:ls`) and `stopped`
+(`m:stopped`).
+
+- **Every way in opens the active list**: `/ls`, the bar's `Envs`, the hub's `Environments`,
+  `view_expired`'s `Envs` and the repo picker's `« Back`. **Stopped** sits on the active list's
+  bottom row between Create and `« Back`, with no count. The Stopped list's one control is a
+  `« Back` to the active list ([button-rows.md](button-rows.md)).
+- **The card backs out to the list it was opened from.** The Stopped list's rows open the card with
+  `es:<envId>` rather than `e:<envId>` ([../runtime/callback-data.md](../runtime/callback-data.md)).
+  `BotState` holds that origin with the env's card claim, so the card keeps it in every state,
+  under every screen that backs out onto it, and across its live refreshes
+  ([../runtime/event-rendering.md](../runtime/event-rendering.md)).
+- **Each list message refreshes as the list it shows**, so an env that stops or starts moves from
+  one list to the other by itself.
+- **The filter is the bot's own**, over the fleet it already fetches or holds. The controller, the
+  wire contract, the MCP tools and the VS Code extensions list every environment as before.
+
 ## The back control — `« Back` (D094)
 
 Every back or cancel control renders the **word** `« Back`: a `«` chevron, a space, then `Back` —
 never a bare `«` glyph. A lone chevron is a guessable-but-unlabelled affordance; one labelled standard
 makes the control unambiguous and identical across every view, so the operator learns it once.
 
-It is a **label** standard, not a target standard. Two shared constants carry the common targets —
-`_HOME_BACK` to the hub (`cb(CB_MENU, "home")`) and `_BACK` to the env list (`cb(CB_MENU, "ls")`) —
-and every other view reuses the same label pointing somewhere else. One target is
-not fixed at all: a session detail and its stop confirm back out to whichever of the two session
-screens the row came from, read off the row's ref
-([../runtime/callback-data.md](../runtime/callback-data.md)):
+It is a **label** standard, not a target standard. `_HOME_BACK` carries the common target, the hub
+(`cb(CB_MENU, "home")`). `_list_back(origin)` points at an env list (`m:ls` or `m:stopped`), and
+`_BACK` is its active-list instance. Every other view reuses the same label pointing somewhere else.
+Two targets are not fixed at all. An env card backs out to the list it was opened from (D273,
+above). A session detail and its stop confirm back out to whichever of the two session screens the
+row came from, read off the row's ref ([../runtime/callback-data.md](../runtime/callback-data.md)):
 
 | View                                          | `« Back` routes to              |
 | --------------------------------------------- | ------------------------------- |
-| Env list / Timers list / capacity view / clients list (the shared `_HOME_BACK`) | the **Home hub** |
-| Env detail (the shared `_BACK`)               | the env list                    |
-| Repo picker (the shared `_BACK`)              | the env list                    |
+| Active env list / Timers list / capacity view / clients list (the shared `_HOME_BACK`) | the **Home hub** |
+| Stopped env list                              | the **active env list**         |
+| Env detail, in every state                    | the env list it was opened from |
+| Repo picker (the shared `_BACK`)              | the **active env list**         |
 | Repo-create confirm                           | the picker generation it came from |
 | Delete / reset / stop / kill / restart confirm | that env's detail             |
 | Rename prompt, and its retired form           | that env's detail               |
@@ -124,7 +148,7 @@ terminal, its generation token resolving to no env either; the operator's way ba
 `/clients` or the hub's `Clients` button. A superseded **Timers** tap does not: it lands on the
 Timers list itself ([../runtime/callback-data.md](../runtime/callback-data.md)).
 The `deleted` line is button-less when a `gone` frame renders it, and the handler's own already-gone
-path wraps it with a `« Back` to the env list.
+path wraps it with a `« Back` to the env list the card was opened from.
 
 The back control is always the **last** button in a keyboard; where it sits in the rows is governed by
 [button-rows.md](button-rows.md).

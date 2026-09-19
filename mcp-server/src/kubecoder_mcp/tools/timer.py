@@ -98,11 +98,11 @@ def register_timer_tools(mcp: FastMCP, context: AdapterContext) -> None:
         """List the timers — prompts run on a schedule — of every project, or of one `repo`'s;
         headlines only. Each row is
         `{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome}`: `schedule` is
-        `cron <expression>` or, for a one-off, `at <time>`; `next_run_at` is null once a one-off's
-        run is consumed; `last_run_at` and `last_outcome` (`succeeded`, `skipped` or `failed`) are
-        the more recent of the timer's last success and last failure, null on a timer that has
-        never run. The prompt, the run in flight and each run's detail — why it was skipped or
-        failed, where it ran, its result — are `get_timer`'s."""
+        `cron <expression>` or, for a one-off, `at <time>`; `last_run_at` and `last_outcome`
+        (`succeeded`, `skipped` or `failed`) are the more recent of the timer's last success and
+        last failure, null on a timer that has never run. The prompt, the run in flight and each
+        run's detail — why it was skipped or failed, where it ran, its result — are
+        `get_timer`'s."""
         timers = await call_controller(controller.list_timers(repo))
         return [_row(timer) for timer in timers]
 

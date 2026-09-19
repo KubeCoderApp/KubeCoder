@@ -17,12 +17,14 @@ screens and broadcast an observed skip or failure ([timers.md](timers.md)). What
 
 `_render_frame` asks `BotState.messages_for(env_id)` which messages render this env:
 
-- **Something is tracked** → edit each of them in place, **skipping any message that holds one of the
-  env's session screens** (below). A failure is logged per message and does not abort the rest; the
+- **Something is tracked** → edit each of them in place, each card's `« Back` returning to the env
+  list that card holds (below), **skipping any message that holds one of the env's session
+  screens**. A failure is logged per message and does not abort the rest; the
   message may simply be gone.
 - **Nothing is tracked and the frame is broadcastable** → post a fresh message to **every**
   allow-listed chat and track the resulting id, so later frames for that env edit instead. This is
-  how an env created out-of-band, or seen after a restart, attaches itself.
+  how an env created out-of-band, or seen after a restart, attaches itself. A broadcast card came
+  from no list, so its `« Back` returns to the active one.
 
 A skipped message stays **tracked**, so the card lands there again the moment the screen backs out —
 and so a claimed message never counts as "nothing is tracked" and never earns a second card beside
@@ -54,9 +56,10 @@ separate task — which is what `BotState.list_lock` covers.
 
 ## The env list refreshes itself, under its own lock
 
-Every rendered change also re-renders the fleet-wide env list each chat is showing — and so does the
-connect-time seed (below) — which is what
-makes that list follow statuses and membership rather than freezing at the moment it was asked for.
+Every rendered change also re-renders the env list each chat is showing, as the list it shows,
+active or Stopped ([../ux/navigation.md](../ux/navigation.md)). The connect-time seed (below) does
+too. That is what makes each list follow statuses and membership rather than freezing at the moment
+it was asked for, and what moves an env that stops or starts from one list to the other.
 It reads the fleet the bot already holds, so there is no controller round-trip on the change path and
 no failure arm — the read cannot fail. It is also why a refreshed list names no withheld env
 ([../ux/button-rows.md](../ux/button-rows.md)): what the bot holds is envs and no second class — a
@@ -83,18 +86,28 @@ edit failures are isolated the way the card path's are, and re-rendering identic
 a benign no-op ([message-path.md](message-path.md)), so a frame that changes nothing visible needs no diffing guard.
 
 `BotState` holds **four** tracking dimensions and enforces **one message renders one view** across
-them, on the message id. Env tracking is keyed by env and chat; list tracking by **chat**, since a
-list message has no single `env_id`; session-screen tracking by `(chat_id, message_id)`, since a
-screen is an edit into the env's own tracked message and it is the *message* that is showing
-something other than the card; Timers-screen tracking by `(chat_id, message_id)` too, since a Timers
-screen belongs to no env ([timers.md](timers.md)). Claiming a message for an env, for the list or
-for a Timers screen releases every other claim on it, which is what covers the routes that rewrite a
-message into something else — tapping an env row (`_show_env` → `track_message`), the list's Create
-control, which releases explicitly before the picker edit lands, and every screen backing out to the
-card. **Home** is the one view nothing re-renders, so landing on it drops every claim on its message
+them, on the message id. Env tracking is keyed by env and chat, and holds beside the message the env
+list that card's `« Back` returns to (`card_origin`). List tracking is keyed by **chat**, since a
+list message has no single `env_id`, and holds which of the two lists the message shows.
+Session-screen tracking is keyed by `(chat_id, message_id)`, since a screen is an edit into the
+env's own tracked message and it is the *message* that is showing something other than the card;
+Timers-screen tracking by `(chat_id, message_id)` too, since a Timers screen belongs to no env
+([timers.md](timers.md)). Claiming a message for an env, for the list or for a Timers screen
+releases every other claim on it, which is what covers the routes that rewrite a message into
+something else — tapping an env row (`_show_env` → `track_message`), the list's Create control,
+which releases explicitly before the picker edit lands, and every screen backing out to the card.
+**Home** is the one view nothing re-renders, so landing on it drops every claim on its message
 (`release_message`): a claim left standing would edit its own view back over the hub on the next
 frame. All four maps are as disposable as the rest of `BotState`: a restart drops them and the next
 **Envs** re-establishes the list, which nothing re-broadcasts on its own.
+
+**A card's origin rides its claim.** `es:` claims the message with the Stopped list as its origin.
+A claim that names no origin (`e:`, an action, a create) keeps the origin the message already holds
+as that env's card. That covers a screen or a confirm backing out onto the card and an action
+re-rendering it. Any other message gets the active list. The typed rename's fresh card takes the
+origin of the prompt it replaces, and a broadcast card takes the active list. The origin goes
+whenever the claim does. So once the env's card is opened on another message, an older card left
+behind in the chat re-renders with a `« Back` to the active list.
 
 ## The seed converges the screen onto the fleet it adopts
 

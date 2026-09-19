@@ -442,9 +442,11 @@ bake one, so this is where an environment's local time comes from.
 - Default: `Europe/Amsterdam`.
 - **Deliberately never validated.** Unlike the two base URLs, a bogus or empty value is passed
   through as written and shows up as a wrong clock inside the pod, not as a startup failure.
-- It is also the zone every [timer](../behavior/timers.md)'s `cron` is read in. A value KubeCoder
-  cannot resolve as a zone makes timers read `cron` in UTC instead, logged as an error in the
-  controller's log. That still does not stop the controller from starting.
+- It is also the zone every [timer](../behavior/timers.md)'s `cron` is read in, and its
+  daylight-saving changes decide
+  [how a timer runs on those nights](../behavior/timers.md#when-the-clock-changes). A value
+  KubeCoder cannot resolve as a zone makes timers read `cron` in UTC instead, logged as an error in
+  the controller's log. That still does not stop the controller from starting.
 
 ### `maxTunnels`
 

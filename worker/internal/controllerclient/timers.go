@@ -38,12 +38,11 @@ type CreateTimerRequest struct {
 // Raw is the document exactly as the controller sent it, which `kc timer list --output=json`
 // answers whole.
 type Timer struct {
-	TimerId  string     `json:"timerId"`
-	Title    string     `json:"title"`
-	At       *time.Time `json:"at"`
-	Cron     string     `json:"cron"`
-	Timezone string     `json:"timezone"`
-	// NextRunAt is null once a one-off's occurrence is consumed.
+	TimerId     string        `json:"timerId"`
+	Title       string        `json:"title"`
+	At          *time.Time    `json:"at"`
+	Cron        string        `json:"cron"`
+	Timezone    string        `json:"timezone"`
 	NextRunAt   *time.Time    `json:"nextRunAt"`
 	LastSuccess *TimerSuccess `json:"lastSuccess"`
 	LastFailure *TimerFailure `json:"lastFailure"`

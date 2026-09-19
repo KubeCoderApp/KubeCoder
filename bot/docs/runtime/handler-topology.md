@@ -161,12 +161,13 @@ Five shapes recur in that ladder and are worth naming, because a new verb should
 
 ## Where each entry point sends the operator
 
-`/ls`, the `Envs` label and `m:ls` all reach `_show_env_list`; `/capacity` and the hub's `m:cap` both
-reach `_show_capacity`; `/clients` and the hub's `Clients` button both reach `_show_clients`; the
-hub's `m:tmr` reaches `_show_timers`, which has no typed command. Neither
-the action bar nor the hub is a second implementation of the commands — every route lands in the same
-function, which is why the surfaces can never drift apart. The `cl` verb serves the hub's tap, the
-clients screen's Refresh and every « Back into it alike.
+`/ls`, the `Envs` label and `m:ls` all reach `_show_env_list` for the active list, and the list's
+**Stopped** button (`m:stopped`) reaches it for the other one; `/capacity` and the hub's `m:cap`
+both reach `_show_capacity`; `/clients` and the hub's `Clients` button both reach `_show_clients`;
+the hub's `m:tmr` reaches `_show_timers`, which has no typed command. Neither the action bar nor the
+hub is a second implementation of the commands — every route lands in the same function, which is
+why the surfaces can never drift apart. The `cl` verb serves the hub's tap, the clients screen's
+Refresh and every « Back into it alike.
 
 `_show_capacity` additionally lists environments, because a `CapacityEnvironment` carries no name and
 the view needs an `env_id → label` map.

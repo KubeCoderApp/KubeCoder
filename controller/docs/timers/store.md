@@ -76,6 +76,38 @@ unvalidated operator pass-through ([config-model.md](../config/config-model.md))
 every read's `timezone` is the zone in effect. `at` carries its own offset, is stored in UTC and is
 unaffected by the zone.
 
+## D272 — a cron timer crosses a DST change as Vixie cron does
+
+The operator ruled that timers follow Vixie cron(8) across a clock change, and the rule is taken
+whole, wildcards included. croniter alone, walked against the zone-aware clock, runs a fixed-time
+timer in both passes of the hour the autumn change repeats. The rule and its examples are the
+contract's ([`Timer`](../../../docs/api/controller-api.md#resource-timer)). A cron is **fixed-time**
+unless its minute or hour field starts with `*` (`_follows_wall_clock`). A fixed-time match the
+clock skips runs once, at the first minute after the skip, and one the clock repeats runs in the
+first pass only. A wildcard cron follows the wall clock: both passes, and nothing in a skip.
+
+`next_occurrence` and `due_occurrence` therefore walk croniter's matches as **naive wall-clock
+readings** and map each one to its UTC instants with `_instants`. `_folds` reads a reading under PEP
+495's `fold=0` and `fold=1`: the two are equal on an ordinary reading, ascending on a repeated one
+(its two passes), and descending on a skipped one. A skipped fixed-time match steps forward a minute
+at a time to the first reading that reads back, which is 03:00 in Europe/Amsterdam.
+
+- **Each walk starts one repeat-length out** (`_repeat_length`). A match in a repeated interval can
+  precede the base's reading in wall time and still have its second pass after the base, so the
+  forward walk starts one repeat-length before the base's reading. The backward walk starts one
+  repeat-length after now's reading, plus 1 µs because croniter's `get_prev` answers strictly
+  before its base, so a match falling exactly at now counts. Each walk stops once its monotone
+  bound passes the best candidate: a match's first instant going forward, its last going back.
+- **Both searches share `_instants`**, so the latest occurrence at or before now is never earlier
+  than the timer's first occurrence, and `due_occurrence` needs no clamp against it.
+- **Skipped matches landing on one minute share one run.** `lastScheduledFor` is a single instant,
+  so on the spring night `0 1-3 * * *` runs at 01:00 and 03:00.
+- **A cron can have no occurrence.** When every match within `SEARCH_HORIZON` (50 years, croniter's
+  own bound between two matches) falls where the clock skips, `next_occurrence` answers `None`: the
+  timer reads `nextRunAt: null` and never comes due. Only a wildcard cron can get there, because a
+  fixed-time match always maps to an instant. The create rule's "never fires" check is croniter's
+  own (above) and does not catch such a cron.
+
 ## Every commit is a timer frame
 
 The store has one observer (`TimerStore.observe`). It is handed the set as it stands, then every set

@@ -25,10 +25,13 @@ round-trips unambiguously.
 
 ## Form 1 — the target's own id inline
 
-`e:<envId>`, `stop:<envId>`, `rt:<envId>`, `ses:<envId>`, `cln:<envId>`, … Anything acting on a
-**whole env** carries the env id in the data. It fits, and it makes a stale tap safe by construction:
-the button names the env the operator was looking at, so an old broadcast's button acts on that env
-or on nothing.
+`e:<envId>`, `es:<envId>`, `stop:<envId>`, `rt:<envId>`, `ses:<envId>`, `cln:<envId>`, … Anything
+acting on a **whole env** carries the env id in the data. It fits, and it makes a stale tap safe by
+construction: the button names the env the operator was looking at, so an old broadcast's button
+acts on that env or on nothing.
+
+The env card has two openers: `es:` from the Stopped list, and `e:` from everywhere else, so the
+card knows which list its `« Back` returns to ([../ux/navigation.md](../ux/navigation.md), D273).
 
 This is why the issues notification's `Clean up` is a plain `cln:<envId>` — the cleanup is env-level
 and bulk, so there is nothing to select and nothing to stash.

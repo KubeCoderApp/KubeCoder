@@ -47,14 +47,15 @@ controller.
 - [runtime/fleet-view.md](runtime/fleet-view.md) — the fleet the bot holds and what it decides a
   change means: the replacing silent seed, the four arrival words, why `Restarted` comes from the
   pod's own facts and beats the arrival word, and the two standalone messages an observation fires.
-- [runtime/event-rendering.md](runtime/event-rendering.md) — rendering pushed state: edit-tracked vs.
-  broadcast-fresh, why ordering is the subscription's and not this module's (D142), the four tracking
-  dimensions, the session screen a `state` frame leaves alone and the Home hub that drops every
-  claim, the pushed session set that re-renders those screens and re-stashes in the same act,
+- [runtime/event-rendering.md](runtime/event-rendering.md) — rendering pushed state: edit-tracked
+  vs. broadcast-fresh, why ordering is the subscription's and not this module's (D142), the four
+  tracking dimensions, the session screen a `state` frame leaves alone and the Home hub that drops
+  every claim, the pushed session set that re-renders those screens and re-stashes in the same act,
   notification loudness (D107) splitting by path, the five untracked standalone broadcasts —
-  including the enrollment prompt and the timer message, the two that name no env — the fleet-wide
-  env-list refresh off the held fleet with the one lock that orders every
-  writer of it, and the connect-time seed that converges the screen silently and by edit alone.
+  including the enrollment prompt and the timer message, the two that name no env — the env-list
+  refresh off the held fleet, each list message as the list it shows, with the one lock that orders
+  every writer of it, the card's origin riding its claim, and the connect-time seed that converges
+  the screen silently and by edit alone.
 - [runtime/timers.md](runtime/timers.md) — the timers held off the timer channel (the bot lists
   none), the loud message for a skip or failure it watched happen and the silence for everything else
   (D271), the seed that clears them, each reason's words and the judged lines, the Timers screens that
@@ -69,7 +70,9 @@ How messages and buttons read to the operator.
 
 - [ux/navigation.md](ux/navigation.md) — the click-first model (D040), the entry surface — persistent
   reply-keyboard action bar, the Home hub its third slot opens with its five routes, guidance-only
-  intro, and **no** native slash-command menu (D093) — the `« Back` word standard with its per-view routing table (D094), and
+  intro, and **no** native slash-command menu (D093) — the two env lists, every env not cleanly
+  stopped and **Stopped** the rest, with the card backing out to the one it came from (D273), the
+  `« Back` word standard with its per-view routing table (D094), and
   the rule that ends a live create or rename the moment anything but its own next step happens
   (D264).
 - [ux/typed-input.md](ux/typed-input.md) — the two typed flows (D173): the bar-carrying placeholder

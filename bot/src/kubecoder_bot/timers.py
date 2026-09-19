@@ -68,8 +68,8 @@ class TimerSet:
 
 
 def _by_next_run(timer: Timer) -> tuple:
-    """Soonest next run first, a timer with none (a one-off whose occurrence is consumed) last;
-    ties by title, then id, so an unchanged set renders its rows in an unchanged order."""
+    """Soonest next run first, a timer with none last; ties by title, then id, so an unchanged set
+    renders its rows in an unchanged order."""
     return (
         timer.next_run_at is None,
         timer.next_run_at or _NO_NEXT_RUN,

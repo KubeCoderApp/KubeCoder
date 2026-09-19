@@ -83,6 +83,25 @@ The expression is read in the deployment's timezone, the
 zone every environment's clock runs in. There is no per-timer zone. A zone KubeCoder cannot resolve
 reads every timer's `cron` in UTC instead.
 
+### When the clock changes
+
+On the nights the clock goes forward or back, a timer runs the way the classic Unix cron (Vixie
+cron) runs its jobs. Which way depends on its minute and hour fields:
+
+- **A fixed-time timer**, one where neither the minute nor the hour field starts with `*`, runs once
+  whatever the clock does. A range or list such as `1-3` or `0,30` still counts as fixed. A time the
+  clock skips runs at the first minute after the jump, and skipped times that land on that minute
+  share one run. A time the clock passes twice runs the first time only. In the default
+  `Europe/Amsterdam`, `30 2 * * *` runs at 03:00 on the last Sunday of March. On the last Sunday of
+  October it runs once, at the first 02:30.
+- **A timer whose minute or hour field starts with `*`** (`*`, `*/15`) follows the clock. It runs in
+  both passes of an hour the clock repeats and not at all in an hour it skips, so `*/10 2 * * *`
+  does not run on the March night.
+
+A timer whose every time falls in an hour the clock skips never runs. `* 2 * 3 L0`, every minute
+from 02:00 to 02:59 on the last Sunday of March, is one in `Europe/Amsterdam`. Such a timer is
+accepted when you create it, and shows no next run.
+
 ### Why 09:00 ran at 09:02
 
 KubeCoder checks every timer once a minute, so a run starts up to a minute after its time. Beyond
