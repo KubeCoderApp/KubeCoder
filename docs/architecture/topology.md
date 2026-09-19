@@ -120,14 +120,17 @@ is not a projection.
 The rule is about the **principal**, not about which in-pod binary holds it: a client acting for the
 environment it runs in dials the controller's inbound REST API, while the daemon does not. Two
 clients hold that principal: the `kc` verbs `env restart`, `env stop`, `env rename`, `env describe`,
-`status` and `catalog`, through `internal/controllerclient`; and the in-pod VS Code extension, on
-its own HTTP client, holding one stream of its env's pushed state for the life of the window
+`status`, `catalog` and `timer create` / `list` / `delete`, through `internal/controllerclient`; and
+the in-pod VS Code extension, on its own HTTP client, holding one stream of its env's pushed state
+for the life of the window
 ([environment-warnings.md](../../vscode-extension/docs/environment-warnings.md)) and restarting or
 stopping the environment when the operator asks. The **desktop** extension is not one of them: it
 runs on the operator's machine, holds no per-env token, and calls ① as a named operator client with
-the fleet-wide reach that principal has. Between them they reach `POST /environments/{envId}/restart`,
-`POST /environments/{envId}/stop`, `POST /environments/{envId}/rename`,
-`GET /environments/{envId}`, `GET /environments/{envId}/state` and `GET /catalog`.
+the fleet-wide reach that principal has. Between them they reach
+`POST /environments/{envId}/restart`, `POST /environments/{envId}/stop`,
+`POST /environments/{envId}/rename`, `GET /environments/{envId}`, `GET /environments/{envId}/state`,
+`GET` and `POST /environments/{envId}/timers`, `DELETE /environments/{envId}/timers/{timerId}` and
+`GET /catalog`.
 
 They present the per-env **self-action token** `KUBECODER_ENV_TOKEN`, shaped `"<env-id>.<secret>"`,
 minted on first create and **reused** across later bring-ups rather than rotated (D128), and

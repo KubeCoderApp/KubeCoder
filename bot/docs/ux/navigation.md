@@ -45,15 +45,16 @@ accepted edge. Abandoning is not special to the bar: it is what
 [every door but the flow's own](#a-live-create-or-rename-ends-the-moment-anything-else-happens-d264)
 does.
 
-**The Home hub** — `home()` is a short orienting line over four inline buttons: **Create**,
-**Environments**, **Capacity**, **Clients**. It is what the bar's third slot opens, and what the
-three top-level screens back out to.
+**The Home hub** — `home()` is a short orienting line over five inline buttons: **Create**,
+**Environments**, **Timers**, **Capacity**, **Clients**. It is what the bar's third slot opens, and
+what the four top-level screens back out to. Nothing re-renders the hub, so landing on it drops every
+claim its message held ([../runtime/event-rendering.md](../runtime/event-rendering.md)).
 
-It is a screen of its own rather than four buttons added to the intro because one message carries one
+It is a screen of its own rather than five buttons added to the intro because one message carries one
 `reply_markup` ([../runtime/message-path.md](../runtime/message-path.md)): the intro carries the
 action bar, so it cannot also carry these. Two screens give the chat both — the bar rides every intro
-and placeholder send, the four routes ride the hub — and the clients screen gains a tapped way in
-where it had only `/clients`. `Environments` and the bar's `Envs` are the same screen (`m:ls`) under
+and placeholder send, the five routes ride the hub — and the clients screen gains a tapped way in
+where it had only `/clients`. The Timers list has no typed command: the hub is its only way in. `Environments` and the bar's `Envs` are the same screen (`m:ls`) under
 two labels: the bar's is shortened to fit its row, the hub's spells it out.
 
 **The intro** — `intro()` is **guidance text only**: it carries the action bar and **no inline
@@ -98,7 +99,7 @@ screens the row came from, read off the row's ref
 
 | View                                          | `« Back` routes to              |
 | --------------------------------------------- | ------------------------------- |
-| Env list / capacity view / clients list (the shared `_HOME_BACK`) | the **Home hub** |
+| Env list / Timers list / capacity view / clients list (the shared `_HOME_BACK`) | the **Home hub** |
 | Env detail (the shared `_BACK`)               | the env list                    |
 | Repo picker (the shared `_BACK`)              | the env list                    |
 | Repo-create confirm                           | the picker generation it came from |
@@ -111,6 +112,8 @@ screens the row came from, read off the row's ref
 | Launch-folder picker                          | the **Sessions list**           |
 | Clients list row → client detail              | the **clients list**            |
 | Client revoke confirm                         | that **client's detail**        |
+| Timers list row → timer detail                | the **Timers list**             |
+| Timer delete confirm                          | that **timer's detail**         |
 
 Three views deliberately carry **no** `« Back`: the button-less terminals that a superseded message is
 consumed into ([typed-input.md](typed-input.md)), the three an answered enrollment prompt is edited
@@ -118,7 +121,8 @@ into ([confirmations.md](confirmations.md)) — the request is settled, so there
 to — and the stale-tap recovery `view_expired()`, whose one control is labelled **Envs** rather than
 `« Back` because it resolves to no env to go back to. A superseded **clients** tap lands on that same
 terminal, its generation token resolving to no env either; the operator's way back to the screen is
-`/clients` or the hub's `Clients` button.
+`/clients` or the hub's `Clients` button. A superseded **Timers** tap does not: it lands on the
+Timers list itself ([../runtime/callback-data.md](../runtime/callback-data.md)).
 The `deleted` line is button-less when a `gone` frame renders it, and the handler's own already-gone
 path wraps it with a `« Back` to the env list.
 

@@ -145,8 +145,8 @@ unprompted behaviour on the same footing, in the environments that render it):
   restated in four places across this repo and the dev plugin, none of which covered sub-agents —
   `render_test.go`'s `TestWaitingOnWork` is what those out-of-repo readers now lean on.
 - **`## Tooling`** (D187) — a few fixed lines naming the commands that wrap the environment (`kc`,
-  `kc project`, `kc env describe`, `cexec`), closed by one line sending the agent to the operator
-  manual for everything past them. Every command it names is one KubeCoder itself ships, so the block
+  `kc project`, `kc env describe`, `kc timer`, `cexec`), closed by one line sending the agent to the
+  operator manual for everything past them. Every command it names is one KubeCoder itself ships, so the block
   asserts nothing about the environment's configuration.
 
 The `## Tooling` block is the deliberate carve-out to the omission policy, and its closing line is
@@ -170,7 +170,10 @@ names it in kc's own words, and this preamble is what makes the `kaniko` command
 being asked for ([image-builder-client.md](../image-builder-client.md)). **Fleet access** is taught
 here because the tools themselves arrive silently, registered into the session by `--mcp-config`: the
 preamble is what tells the agent the reach is fleet-wide and that another environment is someone
-else's workspace, and an unprompted caution does not belong behind a command. Both are a knowing
+else's workspace, and an unprompted caution does not belong behind a command. It also says which
+timer surface to reach for — `kc timer` for the environment's own project, the adapter's
+`create_timer` for any other ([timer-cli.md](../timer-cli.md)) — since such an environment holds
+both. Both are a knowing
 departure from the D147 split rather than drift back into it.
 
 ## Goldens

@@ -61,7 +61,8 @@ predates the values composes every environment exactly as it always did.
   already drops the worker's loopback server
   ([headless-engine.md](../../worker/docs/sessions/headless-engine.md)).
 - **A `## KubeCoder fleet access` section in the rendered preamble**, so the agent is told what it
-  holds and that another environment is someone else's workspace
+  holds, that another environment is someone else's workspace, and that `kc timer` serves its own
+  project's timers where the adapter's `create_timer` serves any other
   ([claude-md-template.md](../../worker/docs/setup/claude-md-template.md)).
 - **`capabilities.fleetAdmin.enabled` on the env snapshot**, the resolved answer rather than the
   repository's ask, which is what the fleet-facing surfaces read.
@@ -167,10 +168,10 @@ with, it does.
 - **`start_headless_session` takes `agent`, `model`, `reasoning_effort` and `env_vars`** beside
   `cwd` and `resume`, so an unattended run chooses what its session drives with. `env_vars` is an
   ordered list of `NAME=VALUE` strings — not `env`, which names the environment on every fleet tool
-  — and a malformed token, or a NAME under the environment's reserved `KUBECODER_` prefix, is
-  refused by the adapter before the ① call, as `kc session create-headless` refuses it in the pod.
-  The reply carries the handle with the agent and model passed — null for one left to Claude's own
-  configuration in that environment.
+  that acts on one — and a malformed token, or a NAME under the environment's reserved `KUBECODER_`
+  prefix, is refused by the adapter before the ① call, as `kc session create-headless` refuses it in
+  the pod. The reply carries the handle with the agent and model passed — null for one left to
+  Claude's own configuration in that environment.
 - **A turn's reply carries every text that turn produced**, joined in order, so a close-out written
   before the turn backgrounded a wait is not hidden behind a later, shorter result. The worker's own
   exchange with the session — its nudge about background tasks left running — stays out of it

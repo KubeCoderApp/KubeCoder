@@ -292,8 +292,8 @@ wants and none of them writes.
 `true` | `false`, default `false`. It lets the agent in this environment drive **the whole KubeCoder
 fleet** rather than only the environment it is running in: KubeCoder's own MCP tools are registered
 in every Claude session the environment launches, and through them the agent can list, create,
-start, stop and delete *other* environments, run their projects' build/test/lint commands, and hold
-sessions inside them.
+start, stop and delete *other* environments, run their projects' build/test/lint commands, hold
+sessions inside them, and manage every project's [timers](../behavior/timers.md).
 
 Turn it on for an environment whose job is operating KubeCoder itself, and leave it off everywhere
 else. It is not a sandbox: another environment is someone else's workspace, and the agent is told so

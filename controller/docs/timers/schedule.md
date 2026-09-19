@@ -70,8 +70,10 @@ gets its cleanup.
    [guarded stop](runs.md#the-guarded-stop) as a task that holds the claim. The roll may just have
    restarted that environment, so it can still be coming up.
 
-`recover` returns once every lost run is recorded; the guarded stops run on as tasks. It sets
-`_recovered` in a `finally`, and a run now's task waits on that event before it runs. A lost run's
+Each of the first two steps is `_logged` for each lost run: one that raises, say a `finish` the
+share refuses, is logged with its traceback, and that run's later steps and every other lost run
+still run. `recover` returns once every lost run is handled; the guarded stops run on as tasks. It
+sets `_recovered` in a `finally`, and a run now's task waits on that event before it runs. A lost run's
 timer reads `running` until `recover` has recorded it, so its run now answers `409` until then.
 
 ## Shutdown

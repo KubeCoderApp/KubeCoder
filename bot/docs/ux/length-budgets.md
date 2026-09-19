@@ -71,9 +71,23 @@ out of the budget, never past it — which is what keeps this table's entry the 
 | Each port link's url                     | 90     | start |
 | A degraded agent notification's body     | 3900   | start |
 | The restart broadcast's reason           | 200    | start |
+| Each judged environment's detail (timer message and detail) | 200 | start |
+| Each environment name on a timer's detail | 100   | start |
+| A timer's `cron` expression (detail)     | 100    | start |
+| Each run's result excerpt (timer detail) | 200    | start |
+| A timer's prompt (timer detail)          | 800    | start |
 
-One list is additionally capped by **count**, with the remainder summarised as one `… and N more`
-line: at most 3 port links.
+Two lists are additionally capped by **count**, with the remainder summarised as one `… and N more`
+line: at most 3 port links, and at most 5 judged environments under a timer's skip or failure.
+
+A timer's title and repo are not clamped: the controller bounds a title at 64 characters and GitHub
+bounds a repo. An environment's name is bounded too (64, the rename rule), but it escapes up to six
+times over and a timer's detail can name environments eight times — the run in flight, both
+records and five judged lines — which is what its 100-character fit is for. With every timer cap
+maxed at once, and every free string escaping at the widest substitution, the skip / failure message
+and the detail each stay under the limit
+(`test_render.py`'s `test_the_worst_case_timer_notification_fits_telegram` and
+`test_the_worst_case_timer_detail_fits_telegram`).
 
 ## Two sections have a ceiling instead of a count cap
 

@@ -11,13 +11,15 @@ drive it from wherever you happen to be.
 ## The seats you drive it from
 
 **Telegram.** The bot is the remote control. Create an environment, start and stop it, watch its
-lifecycle notifications arrive, manage its Claude sessions, and see what the cluster has room for —
-from your phone, without a terminal.
+lifecycle notifications arrive, manage its Claude sessions, run and delete
+[timers](behavior/timers.md), and see what the cluster has room for — from your phone, without a
+terminal.
 
 **`kc`, inside the environment.** The in-pod command line is what an agent (and you, in a shell)
 uses to get work done: `kc session` to open and drive Claude sessions, `kc project` to run the
 project's own setup/build/test/lint commands, `kc env restart` to apply a change to the
-environment's configuration, `kc cexec` to reach into a sidecar container.
+environment's configuration, `kc timer` to schedule a prompt for the project, `kc cexec` to reach
+into a sidecar container.
 
 **Your editor.** [SSH](behavior/ssh.md) or [the VS Code tunnel](behavior/tunnel.md) attaches your
 local editor to the running pod, so the code you are looking at is the code the agent is changing.

@@ -1,7 +1,7 @@
 # Holding the fleet live
 
-How the environment view's model is populated and kept current for as long as the window is open.
-There is no refresh button because there is nothing for one to do.
+How the model behind the environment and timers views is populated and kept current for as long as
+the window is open. There is no refresh button because there is nothing for one to do.
 
 ## Subscribe, then fetch
 
@@ -22,14 +22,16 @@ sequence retried.
 ## What a frame does
 
 `lib/fleet.ts` is the model: a map of environments keyed by env-id, a second map of their Claude Code
-session sets, and four mutations.
+session sets, a third of every project's timers keyed by timer id, and six mutations.
 
 | | |
 | --- | --- |
-| the fetch | replaces the map whole from the answer's `items` — it *is* the reconcile, so an environment `items` does not carry is one that left while the window was not listening — and drops the session sets with it, because the connection this seed belongs to re-sends every one of them. An environment the answer **withheld** is the exception, below |
+| the fetch | replaces the map whole from the answer's `items` — it *is* the reconcile, so an environment `items` does not carry is one that left while the window was not listening — and drops the session sets and the timers with it, because the connection this seed belongs to re-sends every one of them. An environment the answer **withheld** is the exception, below |
 | a `state` frame | replaces one environment whole |
 | a `sessions` frame | replaces one environment's session set whole |
 | a `gone` frame | removes one environment, session set and all |
+| a `timer` frame | replaces one timer whole ([timers-view.md](timers-view.md)) |
+| a `timer-gone` frame | removes one timer; one the store does not hold moves nothing |
 
 Frames are unidentified, coalescing and never replayed, so there is no cursor to keep, nothing to
 de-duplicate and no edit to track. A re-delivered `state` frame is a no-op because it carries the
@@ -40,12 +42,15 @@ identity is what keeps selection and expansion straight across that re-render
 Rows are listed in **label order**, ties broken by env-id. Insertion order is arrival order, which
 is not an order at all — sorting is what keeps a row where the operator last saw it.
 
-Each change is announced with a discriminator (`seeded`, `cleared`, `state`, `sessions`, `gone`) and,
-where it concerns one environment, that env-id. The view re-renders whole either way; what the
-discriminator decides is which *other* readings of the fleet move with it — capacity is a function of
-which environments hold a pod and the attachment probe of which transports are up, and neither is a
-function of one environment's session set, so a `sessions` change re-reads neither
-([capacity-view.md](capacity-view.md), [sessions.md](sessions.md)).
+Each change is announced with a discriminator (`seeded`, `cleared`, `state`, `sessions`, `gone`,
+`timer`, `timer-gone`) and, where it concerns one environment or one timer, its id. What the
+discriminator decides is which readings of the fleet move with it. The environment view re-renders
+whole on every kind but the two timer ones, since no environment row is a function of a timer.
+Capacity is a function of which environments hold a pod and the attachment probe of which transports
+are up, and neither is a function of one environment's session set or of a timer, so a `sessions`,
+`timer` or `timer-gone` change re-reads neither ([capacity-view.md](capacity-view.md),
+[sessions.md](sessions.md)). The timers view and its badge move on their own subset
+([timers-view.md](timers-view.md)).
 
 ### A withheld environment keeps its row (D248)
 
@@ -77,8 +82,8 @@ nothing on the stream able to fill them.
 
 `lib/sse.ts` is the wire format and nothing else: chunks in, complete frames out. Both the `event:`
 and `data:` fields cross the boundary, because the fleet stream is multi-kind and names each
-frame's kind in `event:` — `applyFrame` takes `state`, `sessions` and `gone`, and drops every other
-kind before parsing — unlike the in-pod extension's reader
+frame's kind in `event:` — `applyFrame` takes `state`, `sessions`, `gone`, `timer` and `timer-gone`,
+and drops every other kind before parsing — unlike the in-pod extension's reader
 ([open-session-events.md](../../vscode-extension/docs/open-session-events.md)), which consumes
 single-kind channels and drops the field.
 

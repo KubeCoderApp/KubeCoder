@@ -93,6 +93,14 @@ machine's own unauthenticated poll, which burns it — so nothing in either sect
 credential in a chat. The enrollment **status** route is deliberately absent from this client: a bot
 poll would burn that one handoff.
 
+## The timers section has exactly two calls
+
+`delete_timer(timer_id)` and `run_timer(timer_id)`. There is no list or get — the bot holds every
+timer off the fleet stream's timer channel ([timers.md](timers.md)) — and no create: a prompt is not
+authored on a phone. `delete_timer` is deliberately not `delete_environment`'s shape either: an
+unknown id's `404` raises, because the screen the operator tapped no longer describes the timers.
+`run_timer`'s `409` while a run is in flight raises into the generic refusal path.
+
 ## Bodies
 
 Request bodies are built from the contract's request models and dumped `by_alias=True`

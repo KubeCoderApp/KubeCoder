@@ -1,6 +1,6 @@
 # Declaring a tool
 
-Twenty-five tools in three families, all registered onto one `FastMCP`. A family is a module under
+Thirty tools in four families, all registered onto one `FastMCP`. A family is a module under
 `tools/` exporting `register_<family>_tools(mcp, context)`; `build_server` creates the server and
 calls each in turn. Adding a family is one module and one line — no transport work.
 
@@ -9,6 +9,7 @@ calls each in turn. Adding a family is one module and one line — no transport 
 | Environment | `tools/environment.py` | list / get / create / delete / stop / kill / start / reset / rename / restart / cleanup-repo |
 | Project | `tools/project.py` | `list_projects` + the `build` / `test` / `lint` / `setup` verbs |
 | Session | `tools/session.py` | the lifecycle and headless-drive tools — see [session tools](session-tools.md) |
+| Timer | `tools/timer.py` | list / get / create / delete / run, over the operator's `/timers` routes, for every project |
 
 The full set is pinned by an **equality** assertion, not a subset check
 (`tests/test_session_tools.py`'s `test_registers_the_full_tool_surface`), so adding or renaming a tool is a deliberate act that fails
@@ -36,10 +37,10 @@ Two things carry the human-readable half:
   commentary. It should say what the tool does, what it returns, and what makes it fail.
 - **`Annotated[T, Field(description=...)]` describes an argument.** Descriptions shared across tools
   are module-level aliases rather than repeated literals: `Env`, `Project`, and the session family's
-  `SessionId` / `ExpectConversationId` / the `Start*` launch arguments, and the env family's
-  `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput`. `tools/project.py` and
-  `tools/session.py` import `Env` from `tools/environment.py`, so the env identifier is described
-  once for all 24 tools that take it.
+  `SessionId` / `ExpectConversationId` / the `Start*` launch arguments, the env family's
+  `Wait` / `OperationWait` / `WaitMs` / `IncludeSetupOutput`, and the timer family's `TimerId`.
+  `tools/project.py` and `tools/session.py` import `Env` from `tools/environment.py`, so the env
+  identifier is described once for every tool that takes it.
 
 The server itself also carries `instructions` (`server.py`'s `SERVER_INSTRUCTIONS`) — the orientation the client sees
 before any tool: what the server is for, that every environment, session and project tool names its
@@ -90,7 +91,7 @@ reply shape, because the description is all a caller reads before it calls.
   stay, since they are the failed-step signal; only the captured output goes, at up to 4 KB per
   step. Blanking rather than dropping is forced by the field being a non-optional `str`, which is
   why the description says a blank tail means *suppressed*. `get_session` returns the whole status
-  snapshot, bridged ([session tools](session-tools.md)).
+  snapshot, bridged ([session tools](session-tools.md)). `get_timer` returns ①'s `Timer` whole.
 - **Lists.** `list_environments` returns `{items, unprojectable}`. An item is a headline: env id,
   name, repo, status, status reason, setup's overall state with the names of the steps that failed,
   and each open issue's severity and title. Everything else is `get_environment`'s.
@@ -99,6 +100,11 @@ reply shape, because the description is all a caller reads before it calls.
   `{project, description, cwd}` rows and adds `ProjectView.repo` back **only** to rows whose
   `project` name collides across the env's repos — a `root` per cloned repo, typically — so the
   disambiguator appears exactly where it disambiguates (`tools/project.py`'s `_project_rows`).
+  `list_timers` returns bare `TimerRow`s in ①'s creation order:
+  `{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome}`. `schedule` is
+  `cron <expr>` or `at <time>`; `last_run_at` and `last_outcome` (`succeeded`, `skipped`, `failed`)
+  come from whichever of `lastSuccess` and `lastFailure` started later — a timer's runs never
+  overlap — and are null on a timer never run. The prompt and why a run ended are `get_timer`'s.
 - **Operations.**
   - `create`, `start`, `reset` and `restart_environment` report
     `{env_id, name, wait_ended, status, status_reason, failed_setup_steps, error_issues}`.
@@ -116,6 +122,8 @@ reply shape, because the description is all a caller reads before it calls.
     extensions).
   - `start_headless_session` returns the handle with the agent and model the session launched
     with; `start_session` the handle alone.
+  - `create_timer` returns `{timer_id, next_run_at}`; `delete_timer` and `run_timer` return `{}`.
+    A run's outcome is read back with `get_timer`, as the adapter polls only.
   - The project verbs return `ProjectCommandResult` unshaped — a command's output is what the
     caller asked for.
   - A tool whose operation has nothing to report returns `{}` rather than null, so the client

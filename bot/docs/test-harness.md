@@ -23,10 +23,11 @@ orderings this bot depends on.
   conversation acts on ([ux/navigation.md](ux/navigation.md)): `photo()`, a message carrying no text
   at all and standing for the whole sticker/voice/document/location class, plus `edited(text)` and
   `forwarded(text)`. `state_frame(env)`,
-  `gone_frame(env_id)`, `sessions_frame(env_id, sessions)` and `notification_frame(env_id, message)`
-  call four of the renderer's entry points directly — it is not a PTB handler, so it is driven on its
-  own. The fifth, `handle_enrollment`, has no `Driver` shorthand: its frame carries no env, so a test
-  builds the payload with `make_enrollment` and calls the renderer or the subscriber with it.
+  `gone_frame(env_id)`, `sessions_frame(env_id, sessions)`, `notification_frame(env_id, message)`,
+  `timer_frame(timer)` and `timer_gone_frame(timer_id)` call six of the renderer's entry points
+  directly — it is not a PTB handler, so it is driven on its own. The seventh, `handle_enrollment`,
+  has no `Driver` shorthand: a test builds the payload with `make_enrollment` and calls the renderer
+  or the subscriber with it.
 - **`Driver.seed(*envs, unprojectable=[…])`** establishes the baseline the rest of the test is
   observed against, through the production entry point (`EventRenderer.seed`). It makes the same envs
   the `FakeController`'s answer to `list_environments`, so a handler rendering the list afterwards
@@ -61,7 +62,9 @@ typing indicator is pinned, with no harness change.
 Per-method canned attributes (`recents`, `matches`, `list_result`, `unprojectable`, `by_id`,
 `create_result`, `tunnel`, `cwds`, `session_op`, `capacity_view`, `delete_returns`,
 `cleanup_returns`, `rename_returns`, `clients`), a `calls` log, and
-`raise_on[method] = ControllerError(...)` to inject a refusal. The `controller` pytest fixture
+`raise_on[method] = ControllerError(...)` to inject a refusal. `delete_timer` and `run_timer` model
+neither the route's frames nor its state: what a Timers screen shows next comes from the frame a test
+delivers. The `controller` pytest fixture
 supplies a fresh one per test.
 
 **`resolved_enrollments`** is the one attribute that is state rather than a canned answer: the real
@@ -73,11 +76,13 @@ request answered from another chat's copy of the prompt, or one that expired.
 
 Builders for the wire models keep tests readable: `make_env`, `ready_env`, `restarted_env`,
 `failed_setup_env`, `env_issue`, `make_session`, `repo_item`,
-`scored`, `make_client`, `make_enrollment`, and the prebuilt errors
+`scored`, `make_client`, `make_enrollment`, `make_timer`, `timer_running`, `timer_success`,
+`timer_failure`, and the prebuilt errors
 (`admission_error`, `controller_down_error`, `name_conflict_error`, `invalid_config_error`,
-`repo_cleanup_conflict_error`, `client_gone_error`). `sse_frame(kind, payload)` and its five
-shorthands — `state_frame_lines`, `gone_frame_lines`, `sessions_frame_lines`,
-`notification_frame_lines`, `enrollment_frame_lines` — build the wire text a `FakeStream` attempt is
+`repo_cleanup_conflict_error`, `client_gone_error`, `timer_in_flight_error`). `sse_frame(kind,
+payload)` and its seven shorthands — `state_frame_lines`, `gone_frame_lines`, `sessions_frame_lines`,
+`notification_frame_lines`, `enrollment_frame_lines`, `timer_frame_lines`,
+`timer_gone_frame_lines` — build the wire text a `FakeStream` attempt is
 made of, including the blank line that ends a frame. Extend these rather than hand-building pydantic models inline.
 
 `make_enrollment`'s default `request_id` is **22 characters** — the width `secrets.token_urlsafe(16)`

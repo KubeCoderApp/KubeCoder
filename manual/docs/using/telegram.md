@@ -22,10 +22,11 @@ the primary way in. The bar appears with the bot's intro message and then stays 
 
 - **Create** — make a new environment (the flow below);
 - **Envs** — the environment list;
-- **Home** — a screen of its own carrying the four buttons the bar has no room for: **Create**,
-  **Environments** (the same list **Envs** opens), **Capacity** — how full the node is: its memory
-  usage against what it has, and a line per environment ([the view below](#the-capacity-view)) — and
-  **Clients** ([the clients that hold a credential](#clients-that-hold-a-credential)).
+- **Home** — a screen of its own carrying the five buttons the bar has no room for: **Create**,
+  **Environments** (the same list **Envs** opens), **Timers** — every project's scheduled prompts
+  ([below](#timers)) — **Capacity** — how full the node is: its memory usage against what it has,
+  and a line per environment ([the view below](#the-capacity-view)) — and **Clients**
+  ([the clients that hold a credential](#clients-that-hold-a-credential)).
 
 The typed commands do the same jobs, and this is all of them:
 
@@ -45,9 +46,9 @@ Back controls are always labelled exactly **« Back**, and take you one step up:
 environment's card to the list, from a session's screen to the list that screen was opened from,
 from a confirm dialog back to the screen that raised it, from the launch-folder picker back to the
 sessions it was opened from. The repository picker's **« Back** leaves the Create flow and lands on
-the environment list. The three screens with nothing above them — the environment list, the capacity
-view and the clients list — go back to **Home**. Not every screen needs one: Home itself has none,
-and the action bar is always there to move on with.
+the environment list. The four screens with nothing above them — the environment list, the Timers
+list, the capacity view and the clients list — go back to **Home**. Not every screen needs one: Home
+itself has none, and the action bar is always there to move on with.
 
 And you cannot get trapped, because a flow you are half-way through lives only while you are
 answering it. Tapping **Create** mid-create starts the flow over; anything else — either of the
@@ -285,9 +286,54 @@ prompt above shrinks to a plain *Renamed to …* line with no buttons left on it
 ever one live card for an environment. Tapping **Clear** works the other way round, because a tap
 has a card on screen already: that card is edited in place, and no new message appears.
 
+## Timers
+
+**Timers**, on **Home**, lists every project's [timers](../behavior/timers.md) — prompts KubeCoder
+runs on a schedule. It has no typed command. A row reads the timer's title, its repository and when
+it next runs, behind an icon for how it is doing:
+
+| Icon | Means |
+| --- | --- |
+| ⏳ | a run is in flight |
+| ⏭ | its latest run was skipped |
+| ❌ | its latest run failed |
+| 🕒 | otherwise: its latest run succeeded, or it has not run yet |
+
+The soonest next run comes first, and a one-off that has already run comes last, reading
+*no next run*. Every time shows in the deployment's timezone, the one a timer's `cron` is read in,
+without naming it: `03:00` for today, `20 Sep 03:00` for another day, `20 Sep 2027 03:00` for
+another year. There is no Refresh button: the list redraws itself whenever a timer changes, and so
+does a timer's screen.
+
+Tap a row for that timer's screen:
+
+- the title and repository, the schedule — the `cron` expression, or the one-off's time — and the
+  next run;
+- *⏳ Running since*, and where, while a run is in flight;
+- **Last success** and **Last failure**, kept apart, each with when it started, where it ran, and the
+  start of Claude's reply where the run got one. The failure also says skipped or failed and why,
+  and lists the environments the run looked at and could not use, in the words of the
+  [skip and failure message](#messages-the-bot-sends-on-its-own);
+- the prompt, cut short past 800 characters.
+
+**Run now** starts one extra run straight away, without asking first; the screen then follows the
+run as it starts and ends. A timer with a run already in flight refuses it. **Delete** asks first,
+naming the timer and its repository, with **Yes, delete** and **« Back**. **Yes, delete** lands you
+on the list, which the timer leaves a moment later. **« Back** on a timer's screen returns to the
+list.
+
+There is no way to create a timer here: use [`kc timer create`](../reference/cli/kc-timer-create.md)
+in one of the project's environments, or the automation adapter's
+[`create_timer`](automation.md#timers).
+
+A Timers button that no longer matches what is on screen — a row of a list that has since
+reordered, a screen from before the bot restarted, a timer since deleted — opens the list as it
+stands and does nothing else. When the bot reconnects to KubeCoder, a timer's screen goes back to
+the list.
+
 ## The capacity view
 
-**Capacity**, one of the four buttons on **Home**, answers one question — how full is the node your
+**Capacity**, one of the five buttons on **Home**, answers one question — how full is the node your
 environments run on — and opens with the answer: the node's name, a **Memory usage** line giving its
 memory usage against the memory the node has to give, as a figure and a percentage, and a
 **Running environments** line giving the count that decides whether the node will take another one.
@@ -418,7 +464,7 @@ own *Searching for …* / *Renaming…* line, which stays put.
 
 ## Messages the bot sends on its own
 
-Five kinds of message arrive without you asking:
+Six kinds of message arrive without you asking:
 
 - **Lifecycle updates** — the in-place card edits described above, or a fresh message when there
   is no card to edit.
@@ -440,8 +486,13 @@ Five kinds of message arrive without you asking:
   reason passes without a message. A **tool container** restarting is not announced this way: it
   goes on the card as a warning naming the container, with no reason recorded
   ([errors and warnings](../behavior/lifecycle.md#errors-and-warnings)).
-- **A machine asking to be enrolled** — the approve/deny prompt above. It is the one message here
-  that is about no environment at all, and the only one that waits on an answer from you.
+- **A timer run that was skipped or failed** — the timer's title and repository, skipped or failed
+  and why, and each environment the run looked at and could not use
+  ([what it reads like](../behavior/timers.md#how-you-hear-about-a-skip-or-a-failure)). It carries
+  no button: the timer's own screen is under [**Timers**](#timers) on **Home**. A run that succeeded
+  sends nothing.
+- **A machine asking to be enrolled** — the approve/deny prompt above, the only message here that
+  waits on an answer from you.
 
 **A new message cancels a flow you are half-way through.** Any of these landing as a *new* message
 — as opposed to a card being rewritten where it already sits — ends a create or rename that is
@@ -458,17 +509,18 @@ cards it still has track of and any live environment list are edited onto what i
 deleted while it was away gets its closing line — so what the gap costs you is the message, not the
 picture. An environment the controller could not read at that moment is left exactly as it stands
 rather than closed: a storage hiccup never turns a live environment's card into a deleted one.
-Tapping **Envs** shows an environment as it is now, either way. An
-**agent notification** is the one exception: while the bot alone is away, one is held for it and
+Tapping **Envs** shows an environment as it is now, either way. Timers work the same way: a run
+that was skipped or failed while the bot was away is not announced, and its timer's screen shows it.
+An **agent notification** is the one exception: while the bot alone is away, one is held for it and
 delivered when it comes back.
 
 **What buzzes your phone.** Lifecycle messages are sent *silently* — an environment coming up,
 going down, or restarting all arrive without a notification — with one exception: an environment the
-bot watches go to **error** is sent loud. Card *edits* never notify at all. The other four kinds
+bot watches go to **error** is sent loud. Card *edits* never notify at all. The other five kinds
 each arrive **loud**, because each is something to look at when it happens: an agent pinging you, an
-environment coming up with problems, an environment restarting on its own, a machine waiting to be
-enrolled. So a phone that stays quiet is not a phone that
-missed something — it is one that has seen nothing but environments moving through their normal
+environment coming up with problems, an environment restarting on its own, a timer run skipped or
+failed, a machine waiting to be enrolled. So a phone that stays quiet is not a phone that missed
+something — it is one that has seen nothing but environments moving through their normal
 states.
 
 Nothing is ever deleted from the chat. A prompt you have finished with is rewritten into a plain
@@ -498,4 +550,5 @@ on it.
 
 Taps can also go **stale**: a button belonging to a screen the bot no longer has the context for
 answers *That view has expired — open Envs to continue.* and does nothing. That is the safe
-outcome by design — a stale tap never acts on the wrong environment.
+outcome by design — a stale tap never acts on the wrong environment. A stale button on a Timers
+screen opens [the Timers list](#timers) instead, and acts on no timer.

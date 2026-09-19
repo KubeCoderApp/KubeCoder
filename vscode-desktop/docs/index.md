@@ -18,10 +18,11 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
 
 ## Holding the fleet
 
-- [fleet-state.md](fleet-state.md) — subscribe-then-fetch and why the order is lossless, what a
-  frame does to the store, the withheld environment that keeps its row and its session set where
-  the fetch drops the rest (D248), the SSE parser and the two fields that cross its boundary, the
-  reconnect ladder and the halt on a refused credential, and the connection indicator.
+- [fleet-state.md](fleet-state.md) — subscribe-then-fetch and why the order is lossless, what each
+  of the five frame kinds it takes does to the store and which views each change moves, the withheld
+  environment that keeps its row and its session set where the fetch drops the rest (D248), the SSE
+  parser and the two fields that cross its boundary, the reconnect ladder and the halt on a refused
+  credential, and the connection indicator.
 - [credential.md](credential.md) — one opaque credential in `SecretStorage` read once at
   activation as a gate that never rejects, the four call outcomes and which of them judge the
   credential, the context key the first-run welcome is gated on — published before anything is
@@ -54,7 +55,11 @@ This page is a pure fan-out: one line per doc — read the entry for the area yo
   block, and every row under a non-running environment, which carries no verb at all — the row, the
   verbs and the two halves of the launch-folder picker, and the cross-extension command the attach
   invokes, which focuses the panel a session already has.
-- [capacity-view.md](capacity-view.md) — the second view: the four things that ask for a read and
+- [timers-view.md](timers-view.md) — the third view, between the environments and capacity: every
+  project's timers off the store's timer map with nothing fetched, the stable title order, the row's
+  times in the timer's own zone and its four icons, the uncapped hover, the count badge and its
+  ruling, and Run Now and Delete with the store re-read on every press.
+- [capacity-view.md](capacity-view.md) — the last view: the four things that ask for a read and
   the one timer that serves them, the tick under a quiet fleet and the floor under a busy one, the
   four rows and the two figures that may exceed their apparent ceiling, and the count row's two
   warning states.

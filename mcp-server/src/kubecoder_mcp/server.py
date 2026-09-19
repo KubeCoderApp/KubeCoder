@@ -2,9 +2,8 @@
 
 The transport is the Python ``mcp`` SDK's Streamable-HTTP server (the first Python MCP dependency in
 the repo; the north-facing mirror of the worker's Go Streamable-HTTP transport). Tool families
-register onto one :class:`~mcp.server.fastmcp.FastMCP` via ``register_*_tools(mcp, context)`` — Task
-04 wires the environment family, Task 05 adds the project family, and Task 06 the session family
-(shared lifecycle + headless drive), all with no transport rework.
+register onto one :class:`~mcp.server.fastmcp.FastMCP` via ``register_*_tools(mcp, context)`` — the
+environment, project, session and timer families — with no transport rework.
 
 Transport shape (deliberate, documented in ``docs/transport.md``):
 

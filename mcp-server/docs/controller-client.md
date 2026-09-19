@@ -63,6 +63,6 @@ It must ride the dedicated streaming client. [Timeouts](http-timeouts.md) explai
 
 The bot has a file of the same name and shape. They are deliberately **separate**: the adapter must
 not import `kubecoder_bot` ([adapter shape](adapter-shape.md)), and its client carries nine session
-methods and two project methods the bot has no use for. When ① changes in a way both consumers see,
-both files change; that duplication is the price of two independently evolving north clients, and it
-is smaller than a shared package neither owns.
+methods, two project methods and three timer methods (list, get and create) the bot has no use for.
+When ① changes in a way both consumers see, both files change; that duplication is the price of two
+independently evolving north clients, and it is smaller than a shared package neither owns.

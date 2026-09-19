@@ -314,11 +314,12 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [timers/schedule.md](timers/schedule.md) — the timer loop: the minute tick behind the boot upgrade
   roll, the pass that consumes the latest due occurrence (at most one missed), the overlap consume
   that records nothing, run now and its in-lock `409`, one-off retirement a week after the last run,
-  the boot pass over runs a restart lost, and what shutdown cancels.
+  the boot pass over runs a restart lost, each guarded apart, and what shutdown cancels.
 - [timers/runs.md](timers/runs.md) — one timer run (D268): never wait, the pick in visible-name order
   and the live session read rather than the cache, per-run claims, starting a stopped env with the
   start's own admission check as the capacity probe, the in-process headless turn and its reason
-  mapping and result clamp, the guarded stop that follows every start, and the record.
+  mapping and result clamp, the guarded stop that follows every start, the record, and a run that
+  raises: settled from how far it got and recorded `controller-error`.
 
 ## Design owned by adjacent scopes
 

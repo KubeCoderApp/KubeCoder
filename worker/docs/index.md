@@ -12,18 +12,18 @@ the root [`docs/`](../../docs/index.md).
   why every daemon match is an exact `==`, the daemon-only slog channel (D155), the generated `kc`
   reference and its two drift gates, the `scratch` ImageVolume layout with the one entry kaniko
   cannot let sit at the root, its two mount paths (D068/D121), and the no-VS-Code-tasks rule (D073).
-- [cli-tree.md](cli-tree.md) — the whole `kc` tree (`session` / `env` / `project` / `catalog` /
-  `status` / `cexec`), the category-vs-vetted-top-level rule (D100/D185), **which six verbs dial the
-  controller** while the daemon dials nothing, and shell completion: how it is enabled, the four
+- [cli-tree.md](cli-tree.md) — the whole `kc` tree (`session` / `env` / `project` / `timer` /
+  `catalog` / `status` / `cexec`), the category-vs-vetted-top-level rule (D100/D185), **which nine
+  verbs dial the controller** while the daemon dials nothing, and shell completion: how it is enabled, the four
   targets that register candidates, and the in-pod-only, silent-on-failure rules they all obey (D195).
 - [cli-exit-codes.md](cli-exit-codes.md) — the single `exit` seam, cobra's two rejection shapes and
-  why none is silent, the per-command code map, and the words the six controller-talking verbs
+  why none is silent, the per-command code map, and the words the nine controller-talking verbs
   share: the three-arm summary, the media type that decides whether an answer is a problem document
   at all, and why a document-less `503` is unreachable rather than a refusal (D212).
-- [cli-output-flag.md](cli-output-flag.md) — `--output`'s five carriers, the `human`/`json`/absent
+- [cli-output-flag.md](cli-output-flag.md) — `--output`'s six carriers, the `human`/`json`/absent
   accepted set, its exit-2 rejection, the completion candidates built from the same constants, and the
-  build-time gate a sixth carrier must pass (D194).
-- [cli-output.md](cli-output.md) — the hand-rolled aligned columns three verbs and `kc project`'s
+  build-time gate a new carrier must pass (D194).
+- [cli-output.md](cli-output.md) — the hand-rolled aligned columns four verbs and `kc project`'s
   status line compute on the spot: rune counts rather than display width, and what bounds each verb's
   unmeasured free-text column.
 - [cli-text-fold.md](cli-text-fold.md) — the shared `internal/clitext` fold: 80 columns **as
@@ -74,6 +74,10 @@ the root [`docs/`](../../docs/index.md).
 - [env-describe.md](env-describe.md) — `kc env describe`: the pod's own compose-time facts — the D147
   instruction feeds, the ports, the composed services, the memory limit, the DNS name, the image
   builder and the three composed capabilities — joined with the live env self-read (D186).
+- [timer-cli.md](timer-cli.md) — `kc timer create` / `list` / `delete`: this env's own project's
+  timers over the env-scoped routes, why they are CLI verbs and not in-pod MCP tools (D270), the
+  prompt passed verbatim, the list's columns and verbatim JSON, and times in the timer's own zone
+  off an embedded zone database.
 - [vscode-extension.md](vscode-extension.md) — the `.vsix` as an image file resolved relative to the
   executable (never Go-embedded), the two ways it reaches a VS Code server (the tunnel's argv flag and
   the Remote-SSH install the worker spends once per pod, on the newest non-staging server tree), and

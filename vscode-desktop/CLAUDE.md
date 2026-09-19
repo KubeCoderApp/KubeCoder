@@ -2,11 +2,12 @@
 
 A KubeCoder-owned VS Code **UI** extension, running on the operator's own machine. It is the
 desktop control surface for the whole environment fleet: its own Activity Bar container holding an
-environment tree and a capacity panel, live off the controller's fleet stream for as long as the
-window is open, with the fleet's verbs on the rows — start, stop, kill, retry, restart, reset,
-delete, rename, create, sessions, the Samba folder, and one open pair per configured transport, plus
-a help verb in the view title that opens the manual on the controller's own origin. It
-works in a plain local window attached to nothing, which is the whole point.
+environment tree, a timers view and a capacity panel, live off the controller's fleet stream for as
+long as the window is open, with the fleet's verbs on the rows — start, stop, kill, retry, restart,
+reset, delete, rename, create, sessions, the Samba folder, and one open pair per configured
+transport; run now and delete on a timer — plus a help verb in the view title that opens the manual
+on the controller's own origin. It works in a plain local window attached to nothing, which is the
+whole point.
 
 It is a **second, separate extension** from `vscode-extension/`, not a mode of it: that one is a
 `workspace` extension carrying one environment's state into the window attached to it, off

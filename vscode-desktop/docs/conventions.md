@@ -24,20 +24,21 @@ between them — each has its own lockfile, its own `node_modules` and its own c
 
 ## What it does not do
 
-- **No notifications (D231).** The extension surfaces nothing the operator did not ask for, and
-  it never reads the fleet stream's `notification` channel — the frames are dropped unread, and no
+- **No notifications (D231).** The extension surfaces nothing the operator did not ask for, and it
+  never reads the fleet stream's `notification` channel — the frames are dropped unread, and no
   later version reads them either. Agent notifications are a **global** channel: one fleet, one
   operator, delivered once, on the away-time surface (the bot). A VS Code window is **local** — one
   of several, each opened for one task — and delivering the fleet's notifications into it puts noise
-  in a place it does not belong, multiplied by every window open. Feedback for an action they
-  themselves pressed — a refused rename, a failed start, a destructive confirmation, an
-  enrollment's verification code, a credential verb's wait on a locked keychain, the cancellable
-  notice a slow share probe raises and the copy-path message that ends a probe which did not reach
-  the share ([samba-open.md](samba-open.md)) — is not notification delivery and stays. Away-time
-  delivery is not this extension's job at all.
-- **No refresh affordance**, anywhere, in any view. The fleet is pushed, environments and their
-  session sets alike ([fleet-state.md](fleet-state.md), [sessions.md](sessions.md)), and the one
-  reading the push does not carry — node capacity — has a policy of its own
+  in a place it does not belong, multiplied by every window open. A timer run that was skipped or
+  failed is not announced either: its row shows it ([timers-view.md](timers-view.md)), and the bot
+  announces it. Feedback for an action they themselves pressed — a refused rename, a failed start, a
+  destructive confirmation, an enrollment's verification code, a credential verb's wait on a locked
+  keychain, the cancellable notice a slow share probe raises and the copy-path message that ends a
+  probe which did not reach the share ([samba-open.md](samba-open.md)) — is not notification
+  delivery and stays. Away-time delivery is not this extension's job at all.
+- **No refresh affordance**, anywhere, in any view. The fleet is pushed, environments, their session
+  sets and the timers alike ([fleet-state.md](fleet-state.md), [sessions.md](sessions.md)), and the
+  one reading the push does not carry — node capacity — has a policy of its own
   ([capacity-view.md](capacity-view.md)) rather than a button. The manifest is asserted against
   this: a `refresh` anywhere in the `contributes` block reds the suite.
 - **No server-side state.** The extension mints nothing and stores nothing on the controller. It
@@ -53,7 +54,7 @@ extension hosts. So every id this extension contributes is distinct from the in-
 | --- | --- |
 | Extension id | `kubecoder.kubecoder-desktop` |
 | View container | `kubecoderDesktop` (Activity Bar, `media/kubecoder-activitybar.svg`) |
-| Views | `kubecoderDesktop.environments`, then `kubecoderDesktop.capacity` |
+| Views | `kubecoderDesktop.environments`, then `kubecoderDesktop.timers`, then `kubecoderDesktop.capacity` |
 | Command prefix | `kubecoderDesktop.` |
 | Settings section | `kubecoderDesktop` |
 
@@ -81,10 +82,10 @@ The one admitted exception is a **type-only** import: `lib/credential.ts` takes 
 from `vscode` with `import type`, which erases at compile and pulls nothing into the runtime.
 
 `extension.ts` is the other half: the host calls, the wiring, and the classes that hold them
-(`ControllerAccess`, `FleetTree`, `CapacityTree`, `ConnectionIndicator`, `EnvironmentVerbs`,
-`SessionVerbs`, `AttachedWindow`, `RowDecorations`). It registers a provider for **both** views — a contributed view with no
-provider spins forever — pushes every registration into `context.subscriptions`, and has no
-`deactivate`.
+(`ControllerAccess`, `FleetTree`, `TimersTree`, `CapacityTree`, `ConnectionIndicator`,
+`EnvironmentVerbs`, `SessionVerbs`, `TimerVerbs`, `AttachedWindow`, `RowDecorations`). It registers
+a provider for **every** view — a contributed view with no provider spins forever — pushes every
+registration into `context.subscriptions`, and has no `deactivate`.
 
 ## Zero runtime dependencies
 

@@ -66,8 +66,9 @@ does not revoke it — revoking is Telegram's
 
 ## The panel
 
-Two sections in the KubeCoder container: **Environments**, and **Capacity** pinned below it. Both
-follow the fleet on their own — there is no refresh button anywhere, and none is wanted. When the
+Three sections in the KubeCoder container: **Environments**, **[Timers](#timers)** below it, and
+**Capacity** pinned at the bottom. All three follow the fleet on their own — there is no refresh
+button anywhere, and none is wanted. When the
 window is reconnecting, a spinner in the status bar reads *Connecting to KubeCoder…*.
 
 ### An environment row
@@ -186,6 +187,43 @@ The list refreshes itself while the row is open, so a session you started from T
 shell shows up within about fifteen seconds. Starting or stopping one from this panel updates it at
 once.
 
+### Timers
+
+The middle section lists every project's [timers](../behavior/timers.md) — prompts KubeCoder runs
+on a schedule — by title and then repository, so a row stays where it is as its timer runs. A row is
+the timer's title, with its repository and next run beside it: `03:00` for today, `20 Sep 03:00` for
+another day, `20 Sep 2027 03:00` for another year, or *no next run* for a one-off that has already
+run. Times show in the deployment's timezone, the one a timer's `cron` is read in, without naming
+it; a zone this machine's VS Code does not know reads as UTC.
+
+| Icon | Means |
+| --- | --- |
+| spinning, blue | a run is in flight |
+| warning, yellow | its latest run was skipped |
+| error, red | its latest run failed |
+| clock | otherwise: its latest run succeeded, or it has not run yet |
+
+Hovering a row shows the rest: the schedule, the next run, the run in flight and where it is
+running, then the last success and the last failure, kept apart, each with when it started and where
+it ran. The failure also says skipped or failed and why, and names every environment the run looked
+at and could not use, with the reason.
+
+The section carries a badge counting the timers, and none when there are none. VS Code hides the
+badge while the section is collapsed.
+
+- **Run Now** (the play button) starts one extra run of the timer straight away. It is absent while
+  a run is in flight.
+- **Delete**, in the row's right-click menu, asks first, naming the timer and its repository.
+
+A timer deleted elsewhere since its row was drawn says so rather than being acted on, and a refusal
+is reported with KubeCoder's reason. Neither verb touches the row: it moves when the timer does, as
+it does in every other window.
+
+There is no way to create a timer here: use [`kc timer create`](../reference/cli/kc-timer-create.md)
+in one of the project's environments, or the automation adapter's
+[`create_timer`](automation.md#timers). Nothing pops up when a run is skipped or fails: the row's icon
+changes, and [Telegram](telegram.md#messages-the-bot-sends-on-its-own) is where it is announced.
+
 ### Capacity
 
 The bottom section is what the node has room for: measured memory against the node's allocatable
@@ -293,3 +331,5 @@ planned. Use a second VS Code window with a different setting scope if you need 
   start the environment to act on them.
 - **An environment row has no expander.** It has no sessions right now. The arrow appears as soon as
   one starts, wherever it was started from.
+- **A timer row has no Run Now button.** Its timer has a run in flight; the button comes back when
+  the run ends.

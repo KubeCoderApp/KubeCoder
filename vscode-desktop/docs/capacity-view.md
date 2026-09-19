@@ -1,6 +1,6 @@
 # The capacity view
 
-The second view in the container, pinned to the bottom by being second in the manifest's list.
+The third view in the container, pinned to the bottom by being last in the manifest's list.
 
 ## When it reads
 
@@ -64,7 +64,7 @@ no slot. It turns yellow and rewrites its hover in two cases:
 The per-environment children are labelled from the fleet **this window holds**, and each carries
 its measured-against-committed figures, or its committed figure alone where the environment holds
 no pod and nothing was measured. They take the status-only icon the fleet tree draws, so one
-environment never appears with two different icons across the two views.
+environment never appears with two different icons across the environment and capacity views.
 
 Memory quantities are normalised to `Gi` the way the bot normalises them; nothing else of that
 screen is ported.

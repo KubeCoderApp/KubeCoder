@@ -1,11 +1,12 @@
-// What a row in either of this extension's two views is built out of: the icon pair the entry
-// point turns into a `ThemeIcon`, and the Markdown primitives a hover is assembled from.
+// What a row in any of this extension's views is built out of: the icon pair the entry point turns
+// into a `ThemeIcon`, and the Markdown primitives a hover is assembled from.
 //
-// Three renderers share these — the environment row (env-row.ts), an environment's session rows
-// (sessions.ts) and the capacity view (capacity.ts) — so the escaping rules sit in one place and
-// cannot drift apart between the hovers. Every one of those hovers is built out of wire text, and
-// none of them may be flagged `supportThemeIcons`: that flag iconifies every `$(name)` in the
-// value, and a code span cannot escape it (a backslash inside one is a backslash).
+// Four renderers share these — the environment row (env-row.ts), an environment's session rows
+// (sessions.ts), the timer row (timers.ts) and the capacity view (capacity.ts) — so the escaping
+// rules sit in one place and cannot drift apart between the hovers. Every one of those hovers is
+// built out of wire text, and none of them may be flagged `supportThemeIcons`: that flag iconifies
+// every `$(name)` in the value, and a code span cannot escape it (a backslash inside one is a
+// backslash).
 //
 // `vscode`-free like the rest of lib/.
 

@@ -28,7 +28,8 @@ The `detail` is appended only when present.
   the question that was asked; only an infrastructure failure — env not running, unknown verb,
   controller unreachable — is a tool error.
 - **Deleting an environment that is already gone.** The 404 is swallowed in the client and the tool
-  returns `{}`, the same plain OK as a delete that did the work.
+  returns `{}`, the same plain OK as a delete that did the work. A timer's delete swallows nothing:
+  `delete_timer` on an unknown id is a `not-found` tool error, so a mistyped id never reads as done.
 - **A long-poll that times out.** `get_session_response` returns `state: running` so the caller
   re-polls; the turn is still alive.
 
@@ -46,7 +47,10 @@ name the fix:
 - An `env_vars` token on the headless start that is not `NAME=VALUE`, or whose NAME is under the
   reserved `KUBECODER_` prefix; the message names the offending token and the rule it broke.
 
-All four live in `tools/session.py` — see [session tools](session-tools.md). The conversation
+All four live in `tools/session.py` — see [session tools](session-tools.md). `create_timer` also
+refuses before calling, though not with a `ToolError` of its own: an `at` with no UTC offset fails
+the contracts `CreateTimerRequest`'s own validation as the tool builds the body. Every other timer
+rule is ①'s, and reaches the caller through `call_controller`. The conversation
 mismatch carries a slug of its own in the same bracketed position the ① message uses,
 `adapter refused the request [conversation-mismatch]: …`, so a caller can branch on it exactly as it
 branches on a ① `type`; the wording says `adapter` rather than `controller` because nothing was

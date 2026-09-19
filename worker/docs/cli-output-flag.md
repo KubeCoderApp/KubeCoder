@@ -1,7 +1,7 @@
 # `kc --output` and its accepted set (D194)
 
-Five commands carry the flag — `kc session list`, `kc session status`, `kc env describe`,
-`kc catalog`, `kc project list`. Each registers the same help string (`output format: human
+Six commands carry the flag — `kc session list`, `kc session status`, `kc env describe`,
+`kc catalog`, `kc project list`, `kc timer list`. Each registers the same help string (`output format: human
 (default) or json`) and routes the value through one shared validator, so the accepted set cannot
 drift per verb.
 
@@ -23,7 +23,7 @@ The same argument puts the two values on the **completion** path: every carrier 
 function built from those same constants, so what TAB offers cannot drift from what the validator
 takes ([cli-tree.md](cli-tree.md#shell-completion-d195)).
 
-A sixth carrier joins the convention or fails the build. A test walks the built tree and flags every
+A new carrier joins the convention or fails the build. A test walks the built tree and flags every
 **runnable** command whose **effective** flag set carries `--output` — local, own-persistent, and
 parent-persistent registrations alike — then fails if one of them is missing from the table that
 pins the accepted set and the rejection. A second sweep over that same set fails a carrier that

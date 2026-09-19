@@ -42,14 +42,14 @@ durable store, so every connect re-reads the fleet whole rather than remembering
 [fleet-view.md](fleet-view.md)). On a **re**connect that same fetch is also what repairs the screen:
 the seed edits the cards and lists it finds tracked onto the fleet it adopted
 ([event-rendering.md](event-rendering.md)). What it does not restore is the announcements — a change
-that landed while the bot was away is adopted, rendered and never spoken. The envs' session sets ride
-the same connect, off the stream's own seed rather than off that fetch
+that landed while the bot was away is adopted, rendered and never spoken. The envs' session sets and
+the timers ride the same connect, off the stream's own seed rather than off that fetch
 ([fleet-subscription.md](fleet-subscription.md)). There is no periodic
 reconcile either: PTB's `JobQueue` is disabled on the application the context builds, and the
 operator's `Envs` / `/ls` fetches for themselves. Nothing else fetches for itself — the Sessions
-screens render whatever the stream last pushed.
+and Timers screens render whatever the stream last pushed.
 
-A restart therefore loses six things, each with a defined recovery:
+A restart therefore loses eight things, each with a defined recovery:
 
 - **The held fleet.** Re-seeded by the next connect's fetch, silently — an env already failed at seed
   time is adopted without a message ([fleet-view.md](fleet-view.md)).
@@ -62,10 +62,15 @@ A restart therefore loses six things, each with a defined recovery:
 - **Session-screen tracking.** A message left showing a Sessions or Headless screen holds no claim
   after the restart, so the env's next `state` frame renders its card over it — which is what the
   operator would have got by backing out ([event-rendering.md](event-rendering.md)).
+- **Timers-screen tracking.** A message left showing a Timers screen stops following the timers;
+  the next **Timers** tap renders a list that does ([timers.md](timers.md)).
 - **The held session sets.** Re-seeded by the next connect, one frame per env, empty sets included
   ([fleet-subscription.md](fleet-subscription.md)).
+- **The held timers.** Re-seeded by the next connect, one frame per timer, and adopted silently: a
+  skip or failure that landed while the bot was down is never announced ([timers.md](timers.md)).
 - **The per-chat `chat_data` stashes.** A token-addressed tap made before the restart misses and
-  degrades to the recovery terminal; a half-finished create or rename restarts
+  degrades to the recovery terminal — a Timers tap to the Timers list; a half-finished create or
+  rename restarts
   ([callback-data.md](callback-data.md)).
 
 An agent notification emitted while the bot was down is the one thing a restart does **not** lose:

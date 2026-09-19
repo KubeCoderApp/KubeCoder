@@ -88,13 +88,14 @@ and a stale env-A tap would then stop a session in env B.
 
 ## Form 3 — `<verb>:<gentoken>:<index>`, for a list with no env to scope by
 
-Two flows use it: the `/create` repo picker (`r:`, its confirm `rok:` and the confirm's back control
-`rbk:`) and the clients screen (`cld:`, `clrv:`, `clrvok:`). They use the same lookup and the same
-bounds guard as Form 2, but differ in what keys the stash and in how long it lives.
+Three flows use it: the `/create` repo picker (`r:`, its confirm `rok:` and the confirm's back
+control `rbk:`), the clients screen (`cld:`, `clrv:`, `clrvok:`) and the Timers screens (`tmd:`,
+`tmrun:`, `tmdel:`, `tmdlok:`; the list itself is the menu route `m:tmr`). They use the same lookup
+and the same bounds guard as Form 2, but differ in what keys the stash and in how long it lives.
 
 - **The key is a per-render generation token** — fresh random hex minted on every list render — because
-  neither flow has an env to derive a token from: the create flow has no env *yet*, and a named client
-  belongs to no env at all.
+  none of them has an env to derive a token from: the create flow has no env *yet*, and neither a
+  named client nor a timer belongs to an env.
 - **Each render replaces its stash wholesale** (`_CANDIDATES`, `_CLIENT_STASH`), so only the screen
   currently on the operator's display resolves. Where the env stashes keep one live entry per env,
   each of these keeps exactly one entry, period.
@@ -112,6 +113,17 @@ The two flows differ in how a miss recovers, and both recover to something that 
 picker restarts the create flow. A client tap — a superseded generation **or** an out-of-range index,
 which are one case here because there is no env to degrade *within* — lands on `view_expired`, the
 same terminal a Form-2 token miss takes.
+
+**The Timers list keeps one generation per message instead** (`TIMER_STASH`, keyed by the message
+id), because the stream re-renders it under the operator on every timer frame
+([timers.md](timers.md)): a chat-wide slot would let a list re-rendered in one message re-address the
+timer detail open in another. Rendering and stashing are one act (`timers.render_timer_list`), and a
+re-render replaces its message's slot, keeping the token when the row order is unchanged, so a tap
+racing an unchanged re-render still resolves the timer its row showed. The detail, its confirm and
+both actions carry the row's `<gentoken>:<index>` on. A miss — a superseded generation, a restart, a
+bad index — and a hit whose timer has since departed both land on the Timers list as it now stands
+and act on nothing: the list is always there to return to, so there is no terminal to strand the
+operator on.
 
 ## What a new action should do
 

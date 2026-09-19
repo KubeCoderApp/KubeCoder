@@ -1,0 +1,83 @@
+# The timers view
+
+The third view in the container, `kubecoderDesktop.timers`, between the environment view and
+capacity by its place in the manifest's list: one row per timer of every project, with Run Now and
+Delete on the row. `TimersTree` and `TimerVerbs` in `extension.ts` hold it; `lib/timers.ts` is what
+one timer looks like as a row. Creating a timer is not here: a prompt is authored with `kc timer` or
+the MCP adapter.
+
+## Rows off the timer channel, fetched from nothing
+
+`FleetStore` holds the timers beside the environments and their session sets
+([fleet-state.md](fleet-state.md)): `applyFrame` folds a `timer` frame in whole and drops the timer a
+`timer-gone` names. They live and die with the seed and the clear exactly as the session sets do,
+because the connection a seed belongs to re-sends every timer, one frame each: a timer deleted while
+the window was not listening is gone once the seed's frames have drained. A `timer-gone` for a timer
+the store does not hold moves nothing — a timer created and deleted before the window drained reaches
+it as the `timer-gone` alone. Nothing fetches, polls or refreshes.
+
+The view re-renders whole on every store change but a `sessions` one: its hovers name environments by
+the environment view's label, so a `state` or `gone` change can move one. The other readings of the
+fleet skip the timer changes — no environment row, capacity figure or attachment probe is a function
+of a timer.
+
+Rows are listed by title, then repository, then timer id, so a row stays where the operator last saw
+it: an order by next run would move a cron timer's row every time it ran. The row's `id` is the timer
+id, which keeps the row a frame replaced where it was.
+
+## A row
+
+The label is the title; the description is `repo · next run`, the repository because two projects
+can hold a timer titled alike. Every time reads in the timer's own zone and names none, exactly as the
+bot's Timers screens do ([the bot's rule](../../bot/docs/runtime/timers.md#times-icons-and-order)):
+`03:00`, `20 Sep 03:00`, `20 Sep 2027 03:00`, or `no next run` for a one-off whose occurrence is
+used. The month's name is this module's own, since a locale's abbreviations differ across ICU
+versions. A zone the host's time-zone data does not carry reads as UTC, as `kc timer list` does.
+
+| Icon | When |
+| --- | --- |
+| `sync~spin`, `charts.blue` | a run is in flight — the blue the environment rows' in-motion statuses wear |
+| `warning`, `charts.yellow` | the last failure is a skip and started after the last success |
+| `error`, `charts.red` | the last failure is a failure and started after the last success |
+| `clock`, `icon.foreground` | otherwise: a success is the latest run, or the timer never ran |
+
+The two records are compared as instants, since their offsets need not agree.
+
+The hover says what the row does not, in the bot detail's order: the title and repository, the
+schedule, the next run, the run in flight and where, then the last success and the last failure kept
+apart, the failure in the bot's words for its reason and with **every** environment the run judged,
+uncapped — a hover has no length ceiling. An environment is named by the label this window holds for
+it, else its env-id. The extension updates itself on its own clock, so it can meet a controller
+recording a reason newer than its words: that one reads as its slug. The hover is built out of wire
+text and so is not flagged `supportThemeIcons`
+([environment-rows.md](environment-rows.md#the-hover-is-not-an-icon-bearing-string)).
+
+## The badge
+
+The view's `badge` counts the timers the window holds — `{value: n, tooltip: "n timers"}`, `1 timer`
+in the singular — and is cleared at zero. It is set on the seed, the clear and every timer change,
+the only changes that move the count. The operator ruled a real badge over a count in the title:
+VS Code hides a view's badge while the pane is collapsed, which is accepted, and the title carries no
+count.
+
+## The verbs
+
+The row's `contextValue` is `kubecoderTimer`, then `run` while no run is in flight, then `delete`
+([row-actions.md](row-actions.md) has the mechanism). Run Now (`$(play)`, `inline@1`) is absent while
+a run is in flight, because the controller refuses it with a `409` then — D232's rule for the
+environment rows. Delete (`9_timer@1`) is on every row, reached by right-click. Neither command is on
+the palette.
+
+`TimerVerbs` re-reads the timer from the store on every press, because the element the host hands a
+command is the row as it was rendered: a timer gone since says so, and a Run Now pressed on a row
+drawn before its run began says the timer is already running, each calling nothing. Delete confirms
+in a modal naming the timer by title and repository — "It runs no more, and it can't be restored."
+A delete answered `404` is silence, the timer being gone either way; any other refusal is reported
+in the controller's words. Neither verb touches the rows: the timer's own frame moves them, as it does
+in every other window.
+
+`lib/controller.ts`'s `runTimer` and `deleteTimer` percent-encode the timer id into the path, since
+it is opaque rather than drawn from a safe alphabet, unlike an env-id or a session name.
+
+A skip or a failure is not announced here (D231): its row's icon and hover show it, and the bot is
+where it is announced ([D271](../../bot/docs/runtime/timers.md)).

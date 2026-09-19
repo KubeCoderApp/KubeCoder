@@ -19,9 +19,11 @@ function that wrote it is not enough: a wrong clause propagates identically into
 
 The environment view holds two kinds of row, so each kind carries its own marker
 (`kubecoderEnvironment`, `kubecoderSession`). That is what keeps an environment's buttons off its
-children and its children's off it. A row that should carry no verb at all carries its **kind marker
-alone**, which leaves every `when` clause unmatched: that is how a lingering session row ends up
-button-less ([sessions.md](sessions.md)).
+children and its children's off it. The timers view's one kind is `kubecoderTimer`, and each clause
+names its view as well as its kind; the timer row's two verbs, Run Now inline and Delete in the
+`9_timer` group, are [timers-view.md](timers-view.md)'s. A row that should carry no verb at all
+carries its **kind marker alone**, which leaves every `when` clause unmatched: that is how a
+lingering session row ends up button-less ([sessions.md](sessions.md)).
 
 **Group name is the whole visible/context-menu split.** The host draws row buttons for the
 `inline` group and for nothing else — that group becomes an action bar, which has no overflow

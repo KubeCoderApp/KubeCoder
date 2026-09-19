@@ -22,7 +22,7 @@ Three ship as chart Deployments:
 - **bot** — a BotFather-style Telegram menu; a pure adapter that reconciles from the
   controller.
 - **mcp-server** — the north-facing MCP adapter; the bot's twin, exposing env,
-  project and Claude-session tools to an autonomous MCP client — including the
+  project, Claude-session and timer tools to an autonomous MCP client — including the
   agent inside an environment granted the `fleetAdmin` capability.
 
 Two ship inside the environment pod:
@@ -37,8 +37,8 @@ Two ship inside the environment pod:
 
 One runs on the operator's own machine:
 
-- **vscode-desktop** — a second VS Code extension, this one UI-side: the whole fleet in
-  its own Activity Bar panel, live off the controller's state stream, with the fleet's
+- **vscode-desktop** — a second VS Code extension, this one UI-side: the whole fleet and
+  its timers in its own Activity Bar panel, live off the controller's state stream, with the fleet's
   verbs on the rows. It works in a window attached to nothing, is installed from
   `kubecoder.home` rather than a marketplace, and keeps itself current from there.
 

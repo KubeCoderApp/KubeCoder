@@ -34,7 +34,7 @@ reports a problem. An `error`-severity entry does not displace it, and no other 
 displaced at all. Recovery mode is a hover rider, not an icon.
 
 The capacity view's per-environment rows reach the status-only icon through the same function, so
-the two views never draw one environment with two different icons.
+the environment and capacity views never draw one environment with two different icons.
 
 ## The hover
 

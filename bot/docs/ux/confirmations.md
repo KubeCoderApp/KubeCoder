@@ -18,20 +18,24 @@ Anything destructive or expensive raises a confirm dialog first. The affirmative
 | Stop a session                | `Yes, stop`   | `session_stop_confirm`  |
 | Create an env (any repo pick) | `Yes, create` | `repo_create_confirm`   |
 | Revoke a client's credential  | `Yes, revoke` | `client_revoke_confirm` |
+| Delete a timer                | `Yes, delete` | `timer_delete_confirm`  |
 
 Mechanically each is a **two-verb pair**: the trigger verb renders the dialog and calls nothing, and
 the `…ok` verb does the work. The env-level triggers GET the env purely to resolve the display label
-for the copy, so a GET failure refuses with no dialog and no side effect; the session and client ones
-resolve the name from the stash instead, and call nothing at all
+for the copy, so a GET failure refuses with no dialog and no side effect; the session, client and
+timer ones resolve the name from the stash instead, and call nothing at all
 ([../runtime/callback-data.md](../runtime/callback-data.md)).
 
 A confirm cancels back to the screen it was raised from, one level below the list: the env confirms to
-that env's detail, the session confirm to that **session's** detail, the client confirm to that
-**client's** detail. A confirmed session stop renders the screen its row came from — the Sessions list,
-or the Headless screen for a headless row: the stop removes the session, so there is no detail of it
-left to land on. It re-lists nothing; the screen renders off the pushed set and the stopped session
-leaves it when the next one arrives. A confirmed revoke does re-list the clients, which nothing
-pushes.
+that env's detail, the session confirm to that **session's** detail, the client and timer confirms
+to that **client's** or **timer's** detail. A confirmed session stop renders the screen its row came
+from — the Sessions list, or the Headless screen for a headless row: the stop removes the session,
+so there is no detail of it left to land on. It re-lists nothing; the screen renders off the pushed set and the stopped session
+leaves it when the next one arrives. A confirmed timer delete lands on the Timers list the same way:
+the timer leaves it with its `timer-gone`. A confirmed revoke does re-list the clients, which nothing
+pushes. The timer confirm names the timer by title **and** repo, since two projects can hold a timer
+titled alike, and says it runs no more and cannot be restored. **Run now** asks nothing: it costs
+one extra run and destroys nothing.
 
 The **body copy is part of the language, not boilerplate** — it names exactly what the action does, so
 the operator is never surprised:

@@ -122,3 +122,21 @@ environment up.
 timer deleted mid-run stays deleted and its outcome is discarded. Deleting a timer does not cancel
 its run in flight: that run finishes, ends its session and gets its guarded stop. A skip is logged
 at Info and a failure at Warning, each with the judged environments.
+
+## A run that raises
+
+`_run` catches `Exception` around the whole run, since one run's fault must not reach the loop. An
+error outside the endings above — in the pick, a `running` write, the start, the settle, the turn (a
+result frame that does not parse, say), the session end, the guarded stop, or the record write
+itself — does not strand the timer. `_settle_raised` settles the run from its `_Progress`, which the
+steps fill in as they go: the environment picked or started, the session created and not yet ended,
+and a guarded stop still owed. It ends a session still open, gives the guarded stop if it is still
+owed, and records `failed / controller-error` with the environment and session the run reached,
+either of which can be null.
+
+Each of those three steps is `_logged`: an error is logged with its traceback, and the next step
+still runs. So a refused record write is retried once, as `controller-error`, and a share refusing
+every write leaves `running` set until the next boot pass records it `controller-restarted`. The
+stop is owed only once `EnvironmentService.start` has returned, as `startedEnvironment` is written
+only then, so a start that raises is not stopped. Cancellation is not an `Exception`: a run the loop
+cancels records nothing ([schedule.md](schedule.md#shutdown)).

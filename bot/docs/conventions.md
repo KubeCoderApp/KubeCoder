@@ -29,9 +29,11 @@ worked out here, against the fleet the bot holds.
 
 The rest of the in-process state is ephemeral and disposable: in `BotState` (`state.py`), which
 Telegram message renders which env per chat, which renders the fleet-wide env list per chat (plus the
-one lock every writer of that message holds) and which is showing one of an env's session screens; and
-in `SessionSets` (`sessions.py`), the session set the stream last pushed per env
-([runtime/event-rendering.md](runtime/event-rendering.md)).
+one lock every writer of that message holds), which is showing one of an env's session screens and
+which one of the Timers screens; in `SessionSets` (`sessions.py`), the session set the stream last
+pushed per env ([runtime/event-rendering.md](runtime/event-rendering.md)); and in `TimerSet`
+(`timers.py`), every timer the stream pushed since the connect
+([runtime/timers.md](runtime/timers.md)).
 Losing it on restart costs the operator nothing they cannot recover by tapping **Envs** — see
 [runtime/http-service.md](runtime/http-service.md) for what a restart does and does not restore. The
 per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler` and
@@ -54,26 +56,28 @@ per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler
 | `render.py`            | Pure rendering — the whole `ux/` tree describes what it emits.           |
 | `sessions.py`          | The pushed session set per env, and the two screens that render it ([runtime/event-rendering.md](runtime/event-rendering.md)). |
 | `stash.py`             | The D146 stash primitives ([runtime/callback-data.md](runtime/callback-data.md)). |
-| `state.py`             | `BotState` and its `SessionScreen` dimension.                           |
+| `state.py`             | `BotState` and its `SessionScreen` and `TimerClaim` dimensions.         |
+| `timers.py`            | The held timers, which change announces, and the Timers list's render-and-stash ([runtime/timers.md](runtime/timers.md)). |
 | `typing_indicator.py`  | `with_typing` ([runtime/typing-indicator.md](runtime/typing-indicator.md)). |
 
 ## `BotContext` and the offline-boot rule
 
 `build_context(settings)` (`context.py`) assembles the runtime: the `Settings`, one shared
-`httpx.AsyncClient` wrapped in a `ControllerClient`, a `BotState`, a `SessionSets` — one store the
-handler layer renders from and the `EventRenderer` folds each pushed frame into — the PTB
-`Application`, and the `FleetSubscriber`, which owns the `EventRenderer` it feeds, so nothing else
-holds one. `main.py`
-hands the result to `create_app` and runs uvicorn on `:8080`.
+`httpx.AsyncClient` wrapped in a `ControllerClient`, a `BotState`, a `SessionSets` and a
+`TimerSet` — two stores the handler layer renders from and the `EventRenderer` folds each pushed
+frame into — the PTB `Application`, and the `FleetSubscriber`, which owns the `EventRenderer` it
+feeds, so nothing else holds one. `main.py` hands the result to `create_app` and runs uvicorn on
+`:8080`.
 
 **The `Application` and the subscription are built only when `bot_token` is set.** A token-less boot
 leaves both `None` and `enable_polling` `False`, so the service still starts — the health probes
 answer and nothing contacts Telegram or the controller. Tests and a no-token deploy rely on this, so
 any new code reaching for `context.application` or `context.stream` must guard for `None`.
 
-`build_application` stashes the four shared services on `application.bot_data` under `"controller"`,
-`"state"`, `"settings"` and `"session_sets"`; handlers reach them through the `_controller(context)` /
-`_state(context)` / `_session_sets(context)` accessors, never a module global. It also disables PTB's `JobQueue` (`.job_queue(None)`) and, in
+`build_application` stashes the five shared services on `application.bot_data` under `"controller"`,
+`"state"`, `"settings"`, `"session_sets"` and `"timers"`; handlers reach them through the
+`_controller(context)` / `_state(context)` / `_session_sets(context)` / `_timers(context)` accessors,
+never a module global. It also disables PTB's `JobQueue` (`.job_queue(None)`) and, in
 production, enables `AIORateLimiter` (PTB's built-in handling of Telegram's 429s) against the
 configured API base. A `request=` argument replaces the transport for tests
 ([test-harness.md](test-harness.md)).

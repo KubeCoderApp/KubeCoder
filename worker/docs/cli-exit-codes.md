@@ -27,7 +27,7 @@ production must never `SetOut` the root — the same field carries every **help*
 keep going to stdout.
 
 A handful of exit-2 rejections are raised by the command itself rather than cobra: an unrecognised
-`--output` **value** at any of its five carriers
+`--output` **value** at any of its six carriers
 ([cli-output-flag.md](cli-output-flag.md)), `create-headless`'s two `-e/--env` refusals — a malformed token and
 a NAME under the reserved `KUBECODER_` prefix, each with its own reason on the one message line
 ([sessions/headless-cli.md](sessions/headless-cli.md)) — `kc project`'s unknown `--project`
@@ -83,12 +83,11 @@ say which of two things happened, so that media-type signal is what tells them a
 **carrying** a problem document is a refusal the controller composed — `secret-catalog-unavailable`
 and `environment-unreadable` are the two it raises
 ([errors.md](../../controller/docs/architecture/errors.md#the-catalog)) — and keeps whatever class
-the verb that met it already gives a refusal. A
-`503` carrying **none** came from in front of the controller: an ingress
-answering while it rolls, with nothing behind it to consider the request. That is a transport
-failure wearing a status code, so all six controller-talking verbs classify it as **unreachable**
-and give the same cause under their own leads — *a bare 503 with no problem document — nothing
-considered the request* — and the three that have a `5` arm exit **5** for it.
+the verb that met it already gives a refusal. A `503` carrying **none** came from in front of the
+controller: an ingress answering while it rolls, with nothing behind it to consider the request.
+That is a transport failure wearing a status code, so all nine controller-talking verbs classify it
+as **unreachable** and give the same cause under their own leads — *a bare 503 with no problem
+document — nothing considered the request* — and the six that have a `5` arm exit **5** for it.
 
 - **`env restart`** and **`env stop`** — one mapping, shared (`internal/lifecyclecli`): 3 a refusal,
   folding every refusal the two routes can answer (`409` not-running and `admission-blocked`, `422`
@@ -96,6 +95,13 @@ considered the request* — and the three that have a `5` arm exit **5** for it.
   unreadable catalog) / 4 a `403` / 5 unreachable — a transport failure or a document-less `503` /
   1 a missing precondition or any other status. Both carry no flag and `cobra.NoArgs`, so a stray
   token is a cobra usage 2 before the seam.
+- **`timer create`**, **`timer list`** and **`timer delete`** — the same map, through
+  `lifecyclecli.Failure` ([timer-cli.md](timer-cli.md)): 3 a refusal (a `422` from the controller's
+  timer rules, the `409` of an unreadable timer store, a documented `503`) / 4 a `403` / 5
+  unreachable / 1 a missing precondition, an unreadable prompt, or any other status — a `404` for a
+  timer id that names none of this project's timers included. Cobra's 2 covers `create`'s missing
+  `--title` or `--prompt-file`, anything but exactly one of `--at` and `--cron`, and `delete`'s
+  wrong positional count; `list`'s bad `--output` value is its own 2.
 - **`env rename`** — 3 a refusal, folding **both** `422` invalid-name and `409` conflict/deleting / 4 a
   `403` / 5 unreachable — a transport failure or a document-less `503` / 2 the wrong positional
   count / 1 any other status, a *documented* `503` included — neither of the two the controller

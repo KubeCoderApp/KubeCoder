@@ -1,13 +1,15 @@
 # Rendering the controller's pushed state
 
 `EventRenderer` (`events.py`) turns one frame off the [fleet subscription](fleet-subscription.md) into
-a Telegram message. It is **not** a PTB handler — it has five entry points, one per frame kind:
-`handle_state`, `handle_gone`, `handle_sessions`, `handle_notification` and `handle_enrollment` —
-plus `seed`, the one entry point no frame drives (below).
+a Telegram message. It is **not** a PTB handler — it has seven entry points, one per frame kind:
+`handle_state`, `handle_gone`, `handle_sessions`, `handle_notification`, `handle_enrollment`,
+`handle_timer` and `handle_timer_gone` — plus `seed`, the one entry point no frame drives (below).
 `handle_state`, `handle_gone` and `handle_notification` are the card path, and everything below about
 tracking and the list refresh is theirs. `handle_sessions` is env-keyed too but reaches none of it —
 it edits the messages holding one of that env's session screens and touches neither the fleet nor the
-env list. `handle_enrollment` names no env at all and only ever broadcasts. What a frame
+env list. `handle_enrollment` names no env at all and only ever broadcasts. The two timer entry
+points name no env either: they fold the timer channel into the held timers, re-render the Timers
+screens and broadcast an observed skip or failure ([timers.md](timers.md)). What a frame
 *means* is decided upstream of the rendering, by the fleet the renderer holds
 ([fleet-view.md](fleet-view.md)); this doc is what happens to the message.
 
@@ -35,7 +37,7 @@ Failures are isolated per chat throughout — one chat that the bot can no longe
 block delivery to the others.
 
 The same distinction decides whether a live create or rename survives the frame. **Every fresh send
-this module makes raises the flag the interleaving rule reads** — the card broadcast, the four
+this module makes raises the flag the interleaving rule reads** — the card broadcast, the five
 standalone broadcasts below, and the notification's degraded re-send among them — and **no edit
 does**. A card edited in place leaves the flow's prompt exactly where it was, while a fresh message
 moves it off the bottom of the chat; every env state transition edits its tracked card, so counting
@@ -74,28 +76,34 @@ refresh that tested outside would find no claim there, take none, and leave that
 standing with nothing scheduled to correct it. Waiting for the lock puts the refresh after it, on a
 later fleet.
 
-A `sessions`, `notification` or `enrollment` frame takes no refresh — none of them changes any env
-state, and nothing on the card or the list carries a session set. Per-chat
+A `sessions`, `notification`, `enrollment`, `timer` or `timer-gone` frame takes no list refresh —
+none of them changes any env state, and nothing on the card or the list carries a session set or a
+timer. Per-chat
 edit failures are isolated the way the card path's are, and re-rendering identical content is already
 a benign no-op ([message-path.md](message-path.md)), so a frame that changes nothing visible needs no diffing guard.
 
-`BotState` holds **three** tracking dimensions and enforces **one message renders one view** across
+`BotState` holds **four** tracking dimensions and enforces **one message renders one view** across
 them, on the message id. Env tracking is keyed by env and chat; list tracking by **chat**, since a
 list message has no single `env_id`; session-screen tracking by `(chat_id, message_id)`, since a
 screen is an edit into the env's own tracked message and it is the *message* that is showing
-something other than the card. Claiming a message for an env or for the list releases both of the
-other claims on it, which is what covers the routes that rewrite a message into something else —
-tapping an env row (`_show_env` → `track_message`), the list's Create control, which releases
-explicitly before the picker edit lands, and every screen backing out to the card. All three maps are
-as disposable as the rest of `BotState`: a restart drops them and the next **Envs** re-establishes the
-list, which nothing re-broadcasts on its own.
+something other than the card; Timers-screen tracking by `(chat_id, message_id)` too, since a Timers
+screen belongs to no env ([timers.md](timers.md)). Claiming a message for an env, for the list or
+for a Timers screen releases every other claim on it, which is what covers the routes that rewrite a
+message into something else — tapping an env row (`_show_env` → `track_message`), the list's Create
+control, which releases explicitly before the picker edit lands, and every screen backing out to the
+card. **Home** is the one view nothing re-renders, so landing on it drops every claim on its message
+(`release_message`): a claim left standing would edit its own view back over the hub on the next
+frame. All four maps are as disposable as the rest of `BotState`: a restart drops them and the next
+**Envs** re-establishes the list, which nothing re-broadcasts on its own.
 
 ## The seed converges the screen onto the fleet it adopts
 
 `seed` runs on every connect ([fleet-subscription.md](fleet-subscription.md)) and is the one entry
 point no frame drives. Adopting the fetched fleet is not enough on a *re*connect: the changes it
 adopts rode frames no subscriber was there to read, so each of them has a screen owed to it. So the
-seed renders too, in this order — an env the fetch no longer holds goes through `handle_gone`,
+seed renders too. It first drops the held timers and re-renders every Timers screen onto the empty
+set, since the stream re-seeds the timers frame by frame ([timers.md](timers.md)); then, in this
+order — an env the fetch no longer holds goes through `handle_gone`,
 **before** the fleet is replaced, because the deleted line's label and repo come from the env still
 held; then every env the fetch **projected** re-renders its card; then every chat's list refreshes off
 the adopted fleet.
@@ -147,20 +155,20 @@ lands on a dead session screen like on any of the env's other messages, and drop
 broadcast is silent for every change except one the bot watched arrive at `error` — the observation
 that earns the `Failed` word ([fleet-view.md](fleet-view.md)) is the same one that earns the buzz, so
 an env already failed when the bot seeded, or one re-rendering while still failed, posts silently.
-Edits inherently never notify, so the flag is irrelevant there. The four standalone broadcasts below
+Edits inherently never notify, so the flag is irrelevant there. The five standalone broadcasts below
 are all **loud**: a standalone message exists because the operator should see the thing now, and none
 of them opts out of `send_or_edit`'s default.
 
 The decision is made in `handle_state` and passed down as an opaque bool, keeping `_render_frame`
 ignorant of what was observed.
 
-## The four standalone broadcasts
+## The five standalone broadcasts
 
-All four are **fresh and untracked** on purpose — tracking one would re-point the env's later edits
-at it and orphan the real detail card, and the enrollment prompt is not an env card at all. The last
-three share one send path (`_broadcast_fresh`), which is `send_or_edit`'s fresh send with the same
-per-chat error isolation as the card broadcast and no degrade branch: a bot-rendered message is
-already escaped and budgeted.
+All five are **fresh and untracked** on purpose — tracking one would re-point the env's later edits
+at it and orphan the real detail card, and neither the enrollment prompt nor the timer message is an
+env card at all. The last four share one send path (`_broadcast_fresh`), which is `send_or_edit`'s
+fresh send with the same per-chat error isolation as the card broadcast and no degrade branch: a
+bot-rendered message is already escaped and budgeted.
 
 - **The agent notification** carries the agent's own text and is sent **verbatim** so the agent's
   Telegram HTML renders. On a Telegram `BadRequest` — malformed markup, or an over-length body — the
@@ -188,6 +196,10 @@ already escaped and budgeted.
   re-announces every still-pending request on each connect, so a reconnect posts a **fresh** prompt
   for a request already on screen — by design, since every copy addresses the same request id and
   whichever is answered second is told the request is closed.
+- **The timer skip / failure message** fires when a pushed timer carries a `lastFailure` the bot did
+  not hold, and never for a timer first seen — a reconnect's seed included, the opposite of the
+  enrollment prompt. It carries no control. The decision and the words are
+  [timers.md](timers.md)'s.
 
 ## The header word
 

@@ -111,9 +111,9 @@ a `CB_*` constant, one branch, and a render function; do not grow a second route
 
 Five shapes recur in that ladder and are worth naming, because a new verb should pick one:
 
-- **Confirm-only verbs** (`stop`, `kill`, `del`, `rst`, `rt`, `sess`) make no lifecycle call.
-  The env-level ones GET the env purely to resolve its display label for the dialog copy; the session
-  one resolves the name from the stash its row ref names instead.
+- **Confirm-only verbs** (`stop`, `kill`, `del`, `rst`, `rt`, `sess`, `tmdel`) make no lifecycle
+  call. The env-level ones GET the env purely to resolve its display label for the dialog copy; the
+  session and timer ones resolve their item from the stash their row ref names instead.
 - **Lifecycle verbs** (`stopok`, `killok`, `start`, `rstok`, `rtok`) call the controller, which
   returns the updated `Environment`, then track the message and render the detail into it. Restart
   needs no shape of its own: it answers `202` + the env like the rest.
@@ -122,14 +122,19 @@ Five shapes recur in that ladder and are worth naming, because a new verb should
   re-renders **the screen the row came from** — the Sessions list, or the Headless screen for an
   `h`-prefixed ref — since the stop removes the session and its detail is not a screen that can come
   back. It re-lists nothing: the screen renders off the set the stream last pushed, and the stopped
-  session leaves it when the next `sessions` frame arrives.
+  session leaves it when the next `sessions` frame arrives. A confirmed timer delete (`tmdlok`) is
+  the same shape, landing on the Timers list the timer leaves with its `timer-gone`. Run now
+  (`tmrun`) calls and renders nothing: the run's own `timer` frames re-render the detail
+  ([timers.md](timers.md)).
 - **Render-only verbs** (`sesd`, the session detail; `cld`, a client's detail) call the controller
   not at all: the item is the row the screen that opened it already stashed, resolved through the row
   ref — which is also what says *which* of the two session screens' stashes it indexes. Surface ①'s
   per-session GET returns a `StatusSnapshot`, which carries no `state` — the field this screen leads
   with — and a `SessionView` only ever arrives as a list element; re-listing to render one screen
   would pick up a membership change and shift the rows the ref addresses. `/clients` has no per-client GET at all,
-  so its detail could only be re-derived from a fresh list, which is the same hazard.
+  so its detail could only be re-derived from a fresh list, which is the same hazard. `tmd`, a
+  timer's detail, renders the timer the bot holds off the stream the same way, and calls the
+  controller only to list environments for its labels.
 - **Answer-a-prompt verbs** (`enrok` / `enrno`, the enrollment approve and deny) call the controller
   and edit the tapped message into a **button-less terminal** in place. They render no screen the
   operator can come back to, because the thing they acted on is settled: the message the operator
@@ -157,7 +162,8 @@ Five shapes recur in that ladder and are worth naming, because a new verb should
 ## Where each entry point sends the operator
 
 `/ls`, the `Envs` label and `m:ls` all reach `_show_env_list`; `/capacity` and the hub's `m:cap` both
-reach `_show_capacity`; `/clients` and the hub's `Clients` button both reach `_show_clients`. Neither
+reach `_show_capacity`; `/clients` and the hub's `Clients` button both reach `_show_clients`; the
+hub's `m:tmr` reaches `_show_timers`, which has no typed command. Neither
 the action bar nor the hub is a second implementation of the commands — every route lands in the same
 function, which is why the surfaces can never drift apart. The `cl` verb serves the hub's tap, the
 clients screen's Refresh and every « Back into it alike.
@@ -166,4 +172,6 @@ clients screen's Refresh and every « Back into it alike.
 the view needs an `env_id → label` map.
 
 `_show_home` is the one hub action that cannot refuse: it renders a fixed screen and calls no
-controller, so `action_hub`'s `except ControllerError` covers the `Envs` half alone.
+controller, so `action_hub`'s `except ControllerError` covers the `Envs` half alone. It releases every
+claim on the message it lands on first ([event-rendering.md](event-rendering.md)). `_show_timers`
+cannot refuse either: it renders the timers the bot holds.

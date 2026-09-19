@@ -21,6 +21,39 @@ project. A project needs no environment for a timer to be created.
 - **A model and a reasoning effort**, both optional. Left unset, the run gets the same defaults any
   headless session gets.
 
+## Where you manage timers
+
+Four places reach timers, and only the first two create one: the bot and the desktop extension
+show, run and delete them.
+
+- **[`kc timer`](../reference/cli/kc-timer.md)**, inside an environment: create, list and delete
+  the timers of that environment's own project, and no other.
+- **[The automation adapter](../using/automation.md#timers)**: list, read, create, delete and run
+  the timers of **any** project. An environment granted
+  [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) has these tools too, so its
+  agent can schedule a prompt for another project.
+- **[Telegram](../using/telegram.md#timers)**: **Timers** on the Home screen lists every project's
+  timers, and a timer's own screen shows its records and offers **Run now** and **Delete**.
+- **[The desktop extension](../using/vscode-desktop.md#timers)**: a **Timers** section lists every
+  project's timers, with **Run Now** and **Delete** on each.
+
+No `kc timer` verb names a repository, and another project's timer is not found by it.
+`kc timer create` takes `--title`, the prompt from a file with `--prompt-file` (`-` reads it from
+standard input), exactly one of `--at` and `--cron`, and optionally `--model` and
+`--reasoning-effort`; it prints the new timer's id, schedule and next run. `kc timer list` shows
+each timer's id, schedule, next run, last success, last failure with its outcome and reason, and
+title, with every time to the minute in the deployment's timezone and its UTC offset;
+`--output=json` prints every timer whole, prompt included. `kc timer delete <id>` deletes the timer
+`list` shows under that id. Each exits `0` when done, `2` on a usage error such as passing both
+`--at` and `--cron`, `3` when KubeCoder refused the request, printing what it answered, `4` when
+this environment is not allowed to make it, `5` when KubeCoder cannot be reached, and `1` for
+anything else, a timer id that does not exist included.
+
+**Run now** starts one extra run straight away, taking an environment and running the prompt
+exactly as a scheduled run does. It leaves the schedule where it was: a one-off still runs at its
+`at`. It is refused while the timer has a run in flight. Its outcome is recorded like any other
+run's.
+
 ## When it runs
 
 ### A one-off: `at`
@@ -167,10 +200,45 @@ Only the latest of each is kept. There is no longer history.
 | failed, `timeout` | the turn outran the run timeout and was interrupted |
 | failed, `turn-error` | the turn ended in an error or someone else interrupted it, with its text kept as the reply, or the environment refused one of the run's session requests |
 | failed, `controller-restarted` | KubeCoder restarted while the run was in flight |
+| failed, `controller-error` | KubeCoder hit an error it does not handle during the run; what it was is in KubeCoder's log |
+
+A `controller-error` run names its environment and session only as far as it got, and is cleaned up
+like any other: its session is ended, and an environment it started gets the guarded stop.
 
 **A skip or a failure is never retried or queued.** The occurrence is used up, and the timer's next
 run is its next occurrence. A project with no environment has every run skipped until it has one,
 and the timer stays.
+
+## How you hear about a skip or a failure
+
+When a run is skipped or fails, the [Telegram bot](../using/telegram.md) posts a message to every
+chat it serves, with a notification sound. It names the timer and its repository, says skipped or
+failed and why, and names the environment the run reached where it reached one. Below that comes
+one line for each environment the run looked at and could not use, with the reason: the first five,
+then *… and N more*.
+
+```
+⏭ Timer skipped: Nightly triage · acme/Widgets — every environment was in use:
+• dev 1: session claude-2 is working
+• dev 2: its setup is still running
+```
+
+```
+❌ Timer failed: Nightly triage · acme/Widgets — timed out in dev 1
+```
+
+An environment is named by its display name, or by its id where it has none.
+
+Nothing is sent:
+
+- **for a run that succeeded.** To hear from one, ask for a notification in the prompt.
+- **for a run that ended while the bot was restarting or could not reach KubeCoder.** When it is
+  back it reads every timer again and announces none of what it finds. The timer's record still
+  shows the run, on the bot's Timers screen and everywhere else.
+- **for an occurrence that passed because a run was still going.** Nothing is recorded for it.
+
+The desktop extension announces nothing: its Timers row turns to a warning or an error icon
+instead.
 
 ## A run still going when the next one is due
 

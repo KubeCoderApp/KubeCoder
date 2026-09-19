@@ -84,8 +84,10 @@ A view push-updated in place from the fleet stream
 ([../runtime/event-rendering.md](../runtime/event-rendering.md)) carries **no manual Refresh button**:
 the frames fire on any change it renders, which is exactly what a Refresh would have been for, so one
 would be redundant chrome. That covers the env detail, whose `state` frames fire on any projected
-change, and the **Sessions** and **Headless** screens, whose `sessions` frames carry the env's whole
-session set. The **Clients** list is the one that still carries a Refresh, because nothing pushes it.
+change, the **Sessions** and **Headless** screens, whose `sessions` frames carry the env's whole
+session set, and the **Timers** list and a timer's detail, whose `timer` frames carry the whole timer
+([../runtime/timers.md](../runtime/timers.md)). The **Clients** list is the one that still carries a
+Refresh, because nothing pushes it.
 
 The session **detail** carries none either, for a different reason: it renders from the row a list
 stashed, so refreshing it would mean re-resolving against a list it does not own. The client detail is
@@ -93,9 +95,17 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
 
 ## The other keyboards
 
-- **Home hub** (`home`): the four routes the action bar has no slot for, two rows of two —
-  `[Create, Environments]` / `[Capacity, Clients]`. It carries no `« Back`: it *is* the top level the
-  three screens below back out to ([navigation.md](navigation.md)).
+- **Home hub** (`home`): the five routes the action bar has no slot for —
+  `[Create, Environments]` / `[Timers, Capacity]` / `[Clients]`, Timers between Environments and
+  Capacity as the desktop's views are. It carries no `« Back`: it *is* the top level the four
+  screens below back out to ([navigation.md](navigation.md)).
+- **Timers list** (`timers_view`): one single-button row per timer of every project, labelled
+  `{icon} {title} · {repo} · {next}` and in next-run order
+  ([../runtime/timers.md](../runtime/timers.md)), then `[« Back]` to Home. The text is
+  `Timers (n)`, or "No timers" over "No project has a timer." with the `« Back` alone.
+- **Timer detail** (`timer_detail`): `[Run now, Delete]` / `[« Back]` to the Timers list, every
+  control carrying the row's address on. There is no create control anywhere on the Timers screens:
+  a prompt is not authored on a phone.
 - **Env list** (`env_list`): one button per env labelled `{icon} {display label} · {status}`, then a
   trailing `[Create, « Back]` row — the icon being `_env_icon`, the same one that env's card header
   carries ([status-formatting.md](status-formatting.md)). With no envs at all, the text says so over

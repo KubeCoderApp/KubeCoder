@@ -11,7 +11,7 @@ daemon's lifecycle.
 ## The taxonomy rule (D100)
 
 An action verb that is **per-env** or **per-session** lives under its category — `env`, `session`,
-`project`. A small, vetted set of verbs sits at the top level. Adding one is a **vetting act**: the
+`project`, `timer`. A small, vetted set of verbs sits at the top level. Adding one is a **vetting act**: the
 table below and the rule are amended in lockstep with the registration, and the choice is recorded,
 never silently made.
 
@@ -39,28 +39,32 @@ the per-session `kc session status <name>`: the top-level one takes `NoArgs`, th
 | `kc project setup\|build\|test\|lint [--project N]… [-v]` | run the selected components' statements; `setup`/`build` stop at the first failing one, `test`/`lint` run them all ([project.md](project.md)) |
 | `kc project list [--output=json]` | the component-keyed introspection primitive |
 | `kc project info` | the human capability report |
+| `kc timer create --title T (--at TIME \| --cron EXPR) --prompt-file F\|- [--model M] [--reasoning-effort E]` | create a timer for this env's own project ([timer-cli.md](timer-cli.md)) |
+| `kc timer list [--output=json]` | this project's timers, each with its next run, last success and last failure |
+| `kc timer delete <timer-id>` | delete one of this project's timers |
 | `kc catalog [--output=json]` | the deploy-time catalog names for authoring `config.yaml`; a **token-less** read of the controller's open endpoint |
 | `kc status` | system health: the worker daemon over loopback `/healthz` **and** the controller (reachable *and* authenticated); both always print, exit 0 iff both pass. The report also names the env's `mode:` and, when the channel is non-empty, its `issues:` |
 | `kc cexec <container> [-s \| <cmd>…]` | exec into a sibling container ([cexec.md](cexec.md)) |
 
-`env` and `project` are **runnable** category parents: each carries `Args: cobra.NoArgs` **and** a
-`RunE` that renders its own help. The pair is load-bearing together, not separately — cobra's
-`execute()` returns `flag.ErrHelp` at its `!Runnable()` check *before* it reaches `ValidateArgs`, so
-a validator on a parent carrying no `Run`/`RunE` is never consulted. So bare `kc env` and bare
-`kc project` print that category's help on **stdout** and exit **0**, while a typo'd
+`env`, `project` and `timer` are **runnable** category parents: each carries `Args: cobra.NoArgs`
+**and** a `RunE` that renders its own help. The pair is load-bearing together, not separately —
+cobra's `execute()` returns `flag.ErrHelp` at its `!Runnable()` check *before* it reaches
+`ValidateArgs`, so a validator on a parent carrying no `Run`/`RunE` is never consulted. So bare
+`kc env`, `kc project` and `kc timer` print that category's help on **stdout** and exit **0**, while
+a typo'd
 `kc env <unknown>` is a usage rejection like `kc session <unknown>`
 ([cli-exit-codes.md](cli-exit-codes.md)) — no category parent reports a command that did nothing as
 success. Cobra's own `help` and `completion` are materialised on execute and appear in the root
 listing.
 
-The five `[--output=json]` rows above share one accepted value set and one rejection
+The six `[--output=json]` rows above share one accepted value set and one rejection
 ([cli-output-flag.md](cli-output-flag.md)), and their human renders follow the tree's shared column
 ([cli-output.md](cli-output.md)) and folding ([cli-text-fold.md](cli-text-fold.md)) conventions.
 
 ## Which commands leave the pod
 
 This is the split that matters when reading the tree. Most verbs are pure-local or talk to the
-worker's own loopback listeners. **Six dial the controller's surface ①** through
+worker's own loopback listeners. **Nine dial the controller's surface ①** through
 `internal/controllerclient`, each for this env only, as a short-lived client process acting as the
 operator:
 
@@ -71,6 +75,9 @@ operator:
 | `env rename` | `POST /environments/{envId}/rename` | the env self-action token |
 | `env describe` | `GET /environments/{envId}` | the env self-action token |
 | `status` | `GET /environments/{envId}` | the env self-action token |
+| `timer create` | `POST /environments/{envId}/timers` | the env self-action token |
+| `timer list` | `GET /environments/{envId}/timers` | the env self-action token |
+| `timer delete` | `DELETE /environments/{envId}/timers/{timerId}` | the env self-action token |
 | `catalog` | `GET /catalog` | **none** — the endpoint is open, so `catalog` works in a pod whose self-action token is unset |
 
 The **daemon** still originates no controller call — nothing in the serve path imports that package.
@@ -133,7 +140,7 @@ candidates of their own (`cmd/worker/completion.go`):
 | the name positional at `session attach`/`send`/`interrupt`/`status`/`end` | the sessions that verb can act on | the daemon's loopback session list ([api/localhost-subpath.md](api/localhost-subpath.md)) |
 | `kc cexec`'s first positional | this pod's tool sidecars | the activation map ([cexec-tool-activation.md](cexec-tool-activation.md)) |
 | `--project` at `setup`/`build`/`test`/`lint` | the manifest's component names | `.kubecoder/project.yaml` ([project.md](project.md)) |
-| `--output` at its five carriers | `human`, `json` | the constants the validator accepts ([cli-output-flag.md](cli-output-flag.md)) |
+| `--output` at its six carriers | `human`, `json` | the constants the validator accepts ([cli-output-flag.md](cli-output-flag.md)) |
 
 **Nothing off-pod is dialled, under any deadline.** A TAB press sits on the operator's keystroke path,
 so `internal/controllerclient` appears on no completion path, however cheap a given endpoint looks.

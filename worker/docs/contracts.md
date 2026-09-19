@@ -37,14 +37,16 @@ the surface-③ request gained nothing, the bot having no window to name. The re
 **Tolerant projections of somebody else's document.** `controllerclient` decodes the controller's
 surface-① responses into its own subset types — the rename result, the `Problem` a non-2xx carried
 (its `type`, `title` and `detail`, plus the three `admission-blocked` extension members `kc`
-renders), the catalog view, and an
+renders), the catalog view, a `Timer` subset carrying only what `kc timer list`
+renders beside the document it was decoded from ([timer-cli.md](timer-cli.md)), and an
 `Environment` subset that reads only the **live** fields `kc` renders — the compose-time half of
 `kc env describe`'s rundown comes off the pod's own env file instead
 ([env-describe.md](env-describe.md)), so a field a config edit could arrive early through is not
 decoded here at all. They are explicitly *not* contracts: the
 worker is a client here, and a tolerant subset means a controller field addition cannot break `kc`.
 `envdescribecli` then projects that further into its **own** render shape, so `--output=json` emits
-kc's view rather than the raw controller document. Tolerance is not silence for the **capabilities**
+kc's view rather than the raw controller document; `kc timer list --output=json` is the one that
+emits the controller's documents, verbatim, from that kept original. Tolerance is not silence for the **capabilities**
 block: its leaf set is pinned to the contracts package's model by a shared fixture, so a capability
 the controller gains and this subset misses reds instead of quietly leaving `kc env describe`
 ([capabilities-inventory.md](../../packages/kubecoder-contracts/docs/capabilities-inventory.md)).

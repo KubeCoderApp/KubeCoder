@@ -2,10 +2,10 @@
 
 Machines get their own doors into KubeCoder — three of them:
 
-- **The MCP adapter** — a network service that exposes KubeCoder's environment, project and session
-  operations as MCP tools. This is how an autonomous agent drives KubeCoder from outside any one
-  environment: creating environments, running builds and tests in them, holding Claude conversations
-  with them. Its client is usually outside KubeCoder altogether, but it does not have to be — an
+- **The MCP adapter** — a network service that exposes KubeCoder's environment, project, session
+  and timer operations as MCP tools. This is how an autonomous agent drives KubeCoder from outside
+  any one environment: creating environments, running builds and tests in them, holding Claude
+  conversations with them, scheduling prompts for them. Its client is usually outside KubeCoder altogether, but it does not have to be — an
   environment granted [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) is handed
   the adapter too, and its agent drives the fleet through the same tools.
 - **Headless sessions from `kc`** — inside an environment, a script (or an agent) creates a Claude
@@ -18,14 +18,14 @@ adapter — the same headless sessions `kc` drives from within the pod.
 
 **Two of those are MCP servers, and they are not the same thing.** The **adapter** is the one you
 point a client at: a service in the cluster, reached with a bearer token or an OAuth sign-in,
-twenty-five tools for driving *any* environment. The **in-pod server** is a loopback service inside
-each environment, wired into that environment's own Claude automatically, carrying two tools. You
-never configure the second, and neither one carries the other's tools — so keep them apart when
-reading anything about "KubeCoder's MCP tools". What separates them is which tools they carry and
+thirty tools for driving *any* environment or project. The **in-pod server** is a loopback service
+inside each environment, wired into that environment's own Claude automatically, carrying two
+tools. You never configure the second, and neither one carries the other's tools — so keep them
+apart when reading anything about "KubeCoder's MCP tools". What separates them is which tools they carry and
 what credential reaches them, not where the caller sits: a `fleetAdmin` environment's Claude has
 both at once.
 
-The automation surface covers environments, projects and sessions — not everything on
+The automation surface covers environments, projects, sessions and timers — not everything on
 [the Telegram page](telegram.md) has a counterpart here. There is no capacity view (a create that
 does not fit is simply refused, with the reason in the error), nothing for
 [the clients that hold a credential](telegram.md#clients-that-hold-a-credential), and no control for
@@ -98,13 +98,15 @@ puts every one of those operations one credential away from the internet.
 
 ### The tools
 
-Twenty-five tools, in three families. Every tool that acts on an environment names it with an
-explicit `env` argument — the environment id — so nothing depends on a "current environment" or
-any other ambient state (`list_environments`, which targets no single environment, is the one
-tool without it). When
-the controller refuses an operation (the node is at its environment limit, the environment is in
-the wrong state for the verb), the tool call fails with the refusal as its error text — the calling
-model sees it as the tool's own rejection and can react to it.
+Thirty tools, in four families. Every tool that acts on an environment names it with an explicit
+`env` argument — the environment id — so nothing depends on a "current environment" or any other
+ambient state. Three kinds of tool take none: `list_environments`, which targets no single
+environment; `create_environment`, whose environment does not exist yet and which names a repo
+instead; and the [timer tools](#timers), which name a repo or a timer, because a timer belongs to a
+project rather than to one of its environments. When the controller refuses an operation (the node
+is at its environment limit, the environment is in the wrong state for the verb), the tool call
+fails with the refusal as its error text — the calling model sees it as the tool's own rejection and
+can react to it.
 
 **Environments** — the same vocabulary as the Telegram card:
 
@@ -392,6 +394,33 @@ reason rather than the status code that tells them apart:
 - **`session-busy`**: that session is mid-turn and the environment is fine. It carries the same
   `409` status as the case above, which is why the reason is what you branch on.
 
+### Timers
+
+The fourth family manages [timers](../behavior/timers.md) — prompts KubeCoder runs on a schedule in
+one of a project's environments — for **every** project. A timer belongs to its project, named by
+its `owner/Name` repo, so no timer tool takes an `env`: each run picks an environment when it comes
+due.
+
+| Tool | Does |
+| --- | --- |
+| `list_timers` | every project's timers, or one `repo`'s — a headline per timer, below |
+| `get_timer` | one timer whole: its schedule and the `timezone` its `cron` is read in, the prompt, the model and reasoning effort, the next run, the run in flight, and the last success and last failure |
+| `create_timer` | create a timer for a `repo`: a `title`, a `prompt`, exactly one of `at` and `cron`, and optionally a `model` and a `reasoning_effort` — answers `{timer_id, next_run_at}` |
+| `delete_timer` | delete a timer; unlike `delete_environment`, an id that names no timer is a `not-found` error |
+| `run_timer` | start one extra run now, leaving the schedule where it was — answers `{}`, and a `conflict` error while the timer has a run in flight |
+
+A `list_timers` row is `{timer_id, title, repo, schedule, next_run_at, last_run_at, last_outcome}`.
+`schedule` reads `cron <expression>`, or `at <time>` for a one-off; `next_run_at` is null once a
+one-off has run. `last_run_at` and `last_outcome` — `succeeded`, `skipped` or `failed` — come from
+whichever of the last success and the last failure is more recent, and are null on a timer that has
+never run. Why a run was skipped or failed, where it ran and what Claude answered are `get_timer`'s.
+
+`at` needs its UTC offset: one without is refused before anything is sent. Every other rule on a
+timer's fields is KubeCoder's own ([what a timer is](../behavior/timers.md#what-a-timer-is)), and a
+field it refuses fails the call with the reason. Nothing reports a run's outcome to the client: read
+it back with `get_timer`. Inside an environment, [`kc timer`](../reference/cli/kc-timer.md) manages
+that environment's own project's timers.
+
 ## Headless sessions from a script
 
 Inside an environment, the same headless sessions are a `kc` one-liner away. The full grammar of
@@ -479,9 +508,9 @@ every row carrying its mode and its title — and changes nothing. `--output=jso
 columns; `title` is a field on it, so a script can read it without parsing the `Title` column —
 which on a terminal is shortened to fit the screen, while the JSON field is always the whole title.
 
-Everywhere `--output` appears — on `session list`, `session status`, `env describe`, `catalog` and
-`project list` — it takes exactly two values: **`json`**, or **`human`**, which is also what you get
-with the flag left off. Anything else (`--output=yaml`, a typo) is a **usage error**: one line on
+Everywhere `--output` appears — on `session list`, `session status`, `env describe`, `catalog`,
+`project list` and `timer list` — it takes exactly two values: **`json`**, or **`human`**, which is
+also what you get with the flag left off. Anything else (`--output=yaml`, a typo) is a **usage error**: one line on
 stderr naming the two values, exit `2`, and nothing done. A script never gets human columns because
 it asked for a format that does not exist.
 
@@ -521,7 +550,7 @@ of the environment. It offers two tools.
 | `notification` | sends you a push message. Takes one `message` string; Telegram's HTML-style markup is allowed in it |
 | `queue_resume_nudge` | asks to be resumed and told to carry on when the environment next starts. Takes no arguments |
 
-Neither appears on the MCP adapter above. Whether the adapter's twenty-five appear *here* depends
+Neither appears on the MCP adapter above. Whether the adapter's tools appear *here* depends
 on one key: in an ordinary environment they do not, and in one granted
 [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) they do — registered into every
 session the environment launches, interactive and headless alike, so the agent has both sets and can

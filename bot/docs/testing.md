@@ -22,8 +22,9 @@ All tests are flat under `bot/tests/`, and every one is a plain synchronous `def
 | `test_fleet.py`                  | `FleetView` — the silent replacing seed, the arrival words, and the restart gate's outcomes. |
 | `test_startup.py`                | The lifespan through FastAPI's `TestClient`: what boot starts and stops, and that nothing inbound answers but the probes. |
 | `test_health.py`                 | `/healthz` and `/readyz`, including the token-less offline boot.            |
-| `test_state.py`                  | `BotState` — latest-wins env, list and session-screen message tracking with their mutual exclusion. |
+| `test_state.py`                  | `BotState` — latest-wins env, list, session-screen and Timers-screen message tracking with their mutual exclusion, and Home's release of every claim. |
 | `test_sessions.py`               | `SessionSets` and the two render-and-stash functions behind the session screens. |
+| `test_timers.py`                 | `TimerSet` — which pushed change announces, the seed's clear, the forget — and the Timers list's render-and-stash and its row resolution. |
 | `test_config.py`                 | `load_settings` — defaults, the chat-id CSV and its junk-skipping, secret passthrough, the manual URL absent or passed through. |
 
 `pytest` runs from the workspace root with `--import-mode=importlib`, so identically-named modules
