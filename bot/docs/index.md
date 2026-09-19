@@ -79,11 +79,12 @@ How messages and buttons read to the operator.
   sent before the controller call, and the consume-vs-keep-navigation rule for the message it
   supersedes, including why the tracking must move first.
 - [ux/button-rows.md](ux/button-rows.md) — the per-status env-detail keyboards including the three
-  running variants the two conditional entry controls produce, the two row-shaping
-  rules and who is exempt, Refresh as the affordance for what the stream does not push, the other
-  keyboards — including the visible-name ordering the env list and `/capacity`'s rows share, the
-  line that names what a fetch withheld (D248), the two session screens and the collision suffix
-  they share, the Home hub's three rows and the Timers list and detail — and the minimal-emoji rule.
+  running variants the two conditional entry controls produce, the two-buttons-to-a-row limit
+  every inline keyboard keeps, the two env-detail row-shaping rules and who is exempt, Refresh as
+  the affordance for what the stream does not push, the other keyboards — including the
+  visible-name ordering the env list and `/capacity`'s rows share, the line that names what a fetch
+  withheld (D248), the two session screens and the collision suffix they share, the Home hub's three
+  rows and the Timers list and detail — and the minimal-emoji rule.
 - [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single header
   line, the warning triangle that displaces a running env's ✅ on its card and its list row alike,
   the bot-derived word overrides, the display-label fallback and where it is resolved, and the value

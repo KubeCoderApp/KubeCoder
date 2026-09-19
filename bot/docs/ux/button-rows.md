@@ -2,9 +2,18 @@
 
 How inline-keyboard rows are laid out. There is **no generic row-builder and no runtime guard** — rows
 are assembled per case as literal `list[list[InlineKeyboardButton]]`, and the shaping below is a
-convention **enforced by tests**, not by code. The primitives are `button()` (a callback button),
-`url_button()` (an `http(s)` link button), and the `cb()` / `cb2()` data builders
+convention, not code; each rule says what a test sweeps. The primitives are `button()` (a callback
+button), `url_button()` (an `http(s)` link button), and the `cb()` / `cb2()` data builders
 ([../runtime/callback-data.md](../runtime/callback-data.md)).
+
+## Two buttons to a row
+
+**No inline row holds more than two buttons.** The limit binds every inline keyboard the bot
+renders — the env card, the lists, the prompts and the broadcasts alike: controls sit in pairs, and a
+keyboard with more controls than one pair grows another row rather than widening one. That is why
+the active env list ends on `[Create, Stopped]` / `[« Back]` and not on a three-button row. The
+action bar is a reply keyboard, not an inline one, and keeps its own one-row shape
+([navigation.md](navigation.md)). No test sweeps the limit across keyboards.
 
 ## The env-detail keyboards
 
@@ -109,11 +118,11 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
 - **Env list** (`env_list`), one of two lists ([navigation.md](navigation.md), D273): one button per
   env on it labelled `{icon} {display label} · {status}` — the icon being `_env_icon`, the same one
   that env's card header carries ([status-formatting.md](status-formatting.md)). The **active** list
-  is headed `Environments (n)` and ends on `[Create, Stopped]` / `[« Back]` — laid out to the
-  shaping rules by hand: two non-back controls, so the back control takes its own row. The
-  **Stopped** list is headed `Stopped environments (n)` and ends on `[« Back]` to the active list,
-  and its rows carry `es:` rather than `e:`. With no env on a list, the text says "No active
-  environments." or "No stopped environments." over those same bottom rows. The text takes one more line, on either list,
+  is headed `Environments (n)` and ends on `[Create, Stopped]` / `[« Back]`, the two-button limit
+  putting the back control on a row of its own. The **Stopped** list is headed
+  `Stopped environments (n)` and ends on `[« Back]` to the active list, and its rows carry `es:`
+  rather than `e:`. With no env on a list, the text says "No active environments." or "No stopped
+  environments." over those same bottom rows. The text takes one more line, on either list,
   when the *fetch* behind the render withheld an env (D248)
   ([../runtime/event-rendering.md](../runtime/event-rendering.md)): under the header,
   `⚠️ Not shown:` and the withheld ids, sorted and `<code>`-wrapped, closing on "the next listing
