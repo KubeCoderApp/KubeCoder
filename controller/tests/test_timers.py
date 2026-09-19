@@ -31,7 +31,12 @@ from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.timer_store import StoredTimer, TimerStore
-from kubecoder_controller.timers import MAX_PROMPT_LENGTH, ONE_OFF_RETENTION, due_occurrence
+from kubecoder_controller.timers import (
+    MAX_PROMPT_LENGTH,
+    ONE_OFF_RETENTION,
+    due_occurrence,
+    next_occurrence,
+)
 
 from .conftest import make_context, parked_watch, write_env
 
@@ -203,6 +208,20 @@ def test_next_run_follows_the_last_consumed_occurrence_across_a_dst_change(
     timer = _client(config, settings, metadata_store).get("/timers/0a1b2c3d", headers=BOT).json()
     assert timer["lastScheduledFor"] == "2026-10-24T01:00:00Z"
     assert timer["nextRunAt"] == "2026-10-25T02:00:00Z"
+
+
+def test_next_run_skips_the_repeated_pass_of_a_fixed_time_timer(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V01: 02:30 CEST on 25 October is consumed; the clocks go back at 03:00 CEST, and the 02:30
+    # CET that follows is suppressed, so the next run is 26 October's.
+    _seed(
+        metadata_store,
+        cron="30 2 * * *",
+        last_scheduled_for=datetime(2026, 10, 25, 0, 30, tzinfo=UTC),
+    )
+    timer = _client(config, settings, metadata_store).get("/timers/0a1b2c3d", headers=BOT).json()
+    assert timer["nextRunAt"] == "2026-10-26T01:30:00Z"
 
 
 def test_a_consumed_one_off_has_no_next_run(
@@ -552,6 +571,179 @@ def test_a_one_off_is_due_at_its_at_until_consumed() -> None:
     assert due_occurrence(timer, AMSTERDAM, at + timedelta(days=2)) == at
     consumed = _stored(cron=None, at=at, last_scheduled_for=at)
     assert due_occurrence(consumed, AMSTERDAM, at + timedelta(days=2)) is None
+
+
+# --- across a DST change ------------------------------------------------------------------
+# Vixie cron's rule: a fixed-time cron runs a match the clock skips once, at the first minute after
+# the skipped interval, and a match the clock repeats in its first pass alone; a cron with a
+# wildcard (`*`, `*/N`) in its minute or hour field follows the wall clock.
+
+# Local midnight before each night; Europe/Amsterdam skips 02:00-03:00 on 29 March 2026 and
+# repeats it on 25 October, America/New_York skips 02:00-03:00 on 8 March and repeats 01:00-02:00
+# on 1 November, Australia/Lord_Howe repeats 01:30-02:00 on 5 April and skips 02:00-02:30 on 4
+# October.
+AMS_SPRING = datetime(2026, 3, 28, 23, 0, tzinfo=UTC)
+AMS_FALL = datetime(2026, 10, 24, 22, 0, tzinfo=UTC)
+NYC_SPRING = datetime(2026, 3, 8, 5, 0, tzinfo=UTC)
+NYC_FALL = datetime(2026, 11, 1, 4, 0, tzinfo=UTC)
+LHI_FALL = datetime(2026, 4, 4, 13, 0, tzinfo=UTC)
+LHI_SPRING = datetime(2026, 10, 3, 13, 30, tzinfo=UTC)
+NIGHT = timedelta(hours=5)
+
+
+def _read(instant: datetime, zone: ZoneInfo) -> str:
+    return instant.astimezone(zone).isoformat(timespec="minutes")[11:]
+
+
+def _chained(cron: str, zone: ZoneInfo, midnight: datetime) -> list[str]:
+    """Every ``nextRunAt`` through the night, each consumed in turn."""
+    timer, read = _stored(cron=cron, last_scheduled_for=midnight), []
+    while (
+        occurrence := next_occurrence(timer, zone)
+    ) is not None and occurrence <= midnight + NIGHT:
+        read.append(_read(occurrence, zone))
+        timer = timer.model_copy(update={"last_scheduled_for": occurrence})
+    return read
+
+
+def _ticked(cron: str, zone: ZoneInfo, midnight: datetime) -> list[str]:
+    """What a pass every minute through the night consumes."""
+    timer, read = _stored(cron=cron, last_scheduled_for=midnight), []
+    for minute in range(1, int(NIGHT / timedelta(minutes=1)) + 1):
+        occurrence = due_occurrence(timer, zone, midnight + timedelta(minutes=minute))
+        if occurrence is not None:
+            read.append(_read(occurrence, zone))
+            timer = timer.model_copy(update={"last_scheduled_for": occurrence})
+    return read
+
+
+def _passes(minutes: range, hour: int, *offsets: str) -> list[str]:
+    return [f"{hour:02}:{m:02}{offset}" for offset in offsets for m in minutes]
+
+
+@pytest.mark.parametrize(
+    ("zone", "midnight", "cron", "expected"),
+    [
+        # Europe/Amsterdam, spring: fixed-time matches in 02:xx run once, at 03:00.
+        ("Europe/Amsterdam", AMS_SPRING, "30 2 * * *", ["03:00+02:00"]),
+        ("Europe/Amsterdam", AMS_SPRING, "0 2 * * *", ["03:00+02:00"]),
+        (
+            "Europe/Amsterdam",
+            AMS_SPRING,
+            "30 1-3 * * *",
+            ["01:30+01:00", "03:00+02:00", "03:30+02:00"],
+        ),
+        ("Europe/Amsterdam", AMS_SPRING, "59 1 * * *", ["01:59+01:00"]),
+        ("Europe/Amsterdam", AMS_SPRING, "0 3 * * *", ["03:00+02:00"]),
+        # ... wildcard ones skip 02:xx: `*/10 2` gets no 03:00 run.
+        ("Europe/Amsterdam", AMS_SPRING, "*/10 2 * * *", []),
+        (
+            "Europe/Amsterdam",
+            AMS_SPRING,
+            "30 * * * *",
+            ["00:30+01:00", "01:30+01:00", "03:30+02:00", "04:30+02:00", "05:30+02:00"],
+        ),
+        # Europe/Amsterdam, autumn: fixed-time matches in 02:xx run in the first pass alone ...
+        ("Europe/Amsterdam", AMS_FALL, "30 2 * * *", ["02:30+02:00"]),
+        ("Europe/Amsterdam", AMS_FALL, "0 2 * * *", ["02:00+02:00"]),
+        (
+            "Europe/Amsterdam",
+            AMS_FALL,
+            "30 1-3 * * *",
+            ["01:30+02:00", "02:30+02:00", "03:30+01:00"],
+        ),
+        ("Europe/Amsterdam", AMS_FALL, "0 3 * * *", ["03:00+01:00"]),
+        # ... wildcard ones in both.
+        (
+            "Europe/Amsterdam",
+            AMS_FALL,
+            "*/10 2 * * *",
+            _passes(range(0, 60, 10), 2, "+02:00", "+01:00"),
+        ),
+        (
+            "Europe/Amsterdam",
+            AMS_FALL,
+            "*/15 * * * *",
+            [
+                *_passes(range(15, 60, 15), 0, "+02:00"),
+                *_passes(range(0, 60, 15), 1, "+02:00"),
+                *_passes(range(0, 60, 15), 2, "+02:00", "+01:00"),
+                *_passes(range(0, 60, 15), 3, "+01:00"),
+                "04:00+01:00",
+            ],
+        ),
+        # Other zones' own intervals: 02:00-03:00 skipped and 01:00-02:00 repeated in New York ...
+        ("America/New_York", NYC_SPRING, "30 2 * * *", ["03:00-04:00"]),
+        ("America/New_York", NYC_SPRING, "*/30 2 * * *", []),
+        ("America/New_York", NYC_FALL, "30 1 * * *", ["01:30-04:00"]),
+        ("America/New_York", NYC_FALL, "30 2 * * *", ["02:30-05:00"]),
+        (
+            "America/New_York",
+            NYC_FALL,
+            "30 * * * *",
+            ["00:30-04:00", "01:30-04:00", "01:30-05:00", "02:30-05:00", "03:30-05:00"],
+        ),
+        # ... and half-hour shifts on Lord Howe Island.
+        ("Australia/Lord_Howe", LHI_SPRING, "15 2 * * *", ["02:30+11:00"]),
+        ("Australia/Lord_Howe", LHI_SPRING, "*/15 2 * * *", ["02:30+11:00", "02:45+11:00"]),
+        ("Australia/Lord_Howe", LHI_FALL, "45 1 * * *", ["01:45+11:00"]),
+        (
+            "Australia/Lord_Howe",
+            LHI_FALL,
+            "*/15 1 * * *",
+            [*_passes(range(0, 60, 15), 1, "+11:00"), *_passes(range(30, 60, 15), 1, "+10:30")],
+        ),
+    ],
+)
+def test_a_cron_timer_crosses_a_dst_night_as_vixie_cron_does(
+    zone: str, midnight: datetime, cron: str, expected: list[str]
+) -> None:
+    # V01-V04: `nextRunAt` and due-ness count the same occurrences.
+    assert _chained(cron, ZoneInfo(zone), midnight) == expected
+    assert _ticked(cron, ZoneInfo(zone), midnight) == expected
+
+
+@pytest.mark.parametrize(
+    ("cron", "last", "now", "consumed"),
+    [
+        # Down across the repeated hour: a fixed-time timer consumes its missed first pass
+        # wherever the pass lands, its suppressed second pass included ...
+        ("30 2 * * *", "2026-10-24T00:30", "2026-10-25T01:30", "2026-10-25T00:30"),
+        ("30 2 * * *", "2026-10-24T00:30", "2026-10-25T01:45", "2026-10-25T00:30"),
+        ("30 2 * * *", "2026-10-24T00:30", "2026-10-25T06:00", "2026-10-25T00:30"),
+        # ... a wildcard one the latest pass.
+        ("*/30 2 * * *", "2026-10-24T00:30", "2026-10-25T00:45", "2026-10-25T00:30"),
+        ("*/30 2 * * *", "2026-10-24T00:30", "2026-10-25T01:45", "2026-10-25T01:30"),
+        ("*/30 2 * * *", "2026-10-24T00:30", "2026-10-25T06:00", "2026-10-25T01:30"),
+        # Down across the skipped hour: 03:00 CEST for a fixed-time timer, nothing that night
+        # for a wildcard one.
+        ("30 2 * * *", "2026-03-28T01:30", "2026-03-29T06:00", "2026-03-29T01:00"),
+        ("*/10 2 * * *", "2026-03-28T01:30", "2026-03-29T06:00", "2026-03-28T01:50"),
+    ],
+)
+def test_a_catch_up_across_a_dst_night_consumes_the_latest_occurrence(
+    cron: str, last: str, now: str, consumed: str
+) -> None:
+    # V04: at most one missed occurrence, and never one the rule suppresses.
+    timer = _stored(cron=cron, last_scheduled_for=datetime.fromisoformat(f"{last}Z"))
+    assert due_occurrence(timer, AMSTERDAM, datetime.fromisoformat(f"{now}Z")) == (
+        datetime.fromisoformat(f"{consumed}Z")
+    )
+
+
+def test_a_consumed_first_pass_leaves_the_second_undue() -> None:
+    first_pass = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
+    timer = _stored(cron="30 2 * * *", last_scheduled_for=first_pass)
+    assert due_occurrence(timer, AMSTERDAM, first_pass + timedelta(hours=1, minutes=30)) is None
+
+
+def test_a_wildcard_cron_matching_only_where_the_clock_skips_never_runs() -> None:
+    # `L0` is a month's last Sunday: the night Europe/Amsterdam skips 02:00-03:00 every March.
+    timer = _stored(cron="* 2 * 3 L0")
+    assert next_occurrence(timer, AMSTERDAM) is None
+    assert due_occurrence(timer, AMSTERDAM, NOW + timedelta(days=800)) is None
+    fixed = _stored(cron="0 2 * 3 L0")
+    assert next_occurrence(fixed, AMSTERDAM) == datetime(2027, 3, 28, 1, 0, tzinfo=UTC)
 
 
 def test_run_pass_starts_a_due_run_and_only_consumes_one_due_during_a_run(

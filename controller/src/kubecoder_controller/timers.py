@@ -8,9 +8,9 @@ record, and a timer of any other project is not found there.
 
 ``nextRunAt`` is computed on every read, never stored: the next occurrence after
 ``lastScheduledFor`` (the last occurrence consumed), else after ``createdAt``. ``cron`` is read in
-the deployment's ``timezone``, resolved once at construction; a name that does not resolve falls
-back to UTC with an error log rather than refusing startup, and every read echoes the zone in
-effect.
+the deployment's ``timezone``, resolved once at construction, and crosses a DST change as Vixie
+cron does (:func:`_instants`); a name that does not resolve falls back to UTC with an error log
+rather than refusing startup, and every read echoes the zone in effect.
 
 Every change the store commits is pushed on the fleet stream's timer channel, each timer projected
 as a read answers it: the service observes its store from construction on.
@@ -60,6 +60,10 @@ TIMER_ID_BYTES = 4
 
 ONE_OFF_RETENTION = timedelta(days=7)
 
+# croniter's own bound between two matches. A cron whose matches all fall where the clock skips —
+# a wildcard one such as `* 2 * 3 L0` in Europe/Amsterdam — has no occurrence.
+SEARCH_HORIZON = timedelta(days=50 * 366)
+
 
 def resolve_timezone(name: str) -> ZoneInfo:
     """``name`` as a zone, or UTC with an error log when it does not resolve: the config key is an
@@ -77,11 +81,28 @@ def resolve_timezone(name: str) -> ZoneInfo:
 
 def next_occurrence(timer: StoredTimer, zone: ZoneInfo) -> datetime | None:
     """The timer's next occurrence, in UTC: the first after ``last_scheduled_for``, else after
-    ``created_at``. A one-off has one occurrence, its ``at``, and none once that is consumed."""
+    ``created_at``. A one-off has one occurrence, its ``at``, and none once that is consumed. A cron
+    timer has none when no match within :data:`SEARCH_HORIZON` has an instant."""
     if timer.cron is None:
         return timer.at if timer.last_scheduled_for is None else None
     base = timer.last_scheduled_for or timer.created_at
-    return croniter(timer.cron, base.astimezone(zone)).get_next(datetime).astimezone(UTC)
+    wildcard = _follows_wall_clock(timer.cron)
+    # A match in a repeated interval can precede the base's reading in wall time and still have
+    # its second pass after the base.
+    start = _reading(base, zone)
+    matches = croniter(timer.cron, start - _repeat_length(start, zone))
+    best: datetime | None = None
+    while True:
+        match = matches.get_next(datetime)
+        if best is None and match - start > SEARCH_HORIZON:
+            return None
+        instants = _instants(match, zone, wildcard=wildcard)
+        # Every later match's instants are at or after this one's first.
+        if best is not None and instants and instants[0] >= best:
+            return best
+        for instant in instants:
+            if instant > base and (best is None or instant < best):
+                best = instant
 
 
 def due_occurrence(timer: StoredTimer, zone: ZoneInfo, now: datetime) -> datetime | None:
@@ -92,11 +113,67 @@ def due_occurrence(timer: StoredTimer, zone: ZoneInfo, now: datetime) -> datetim
         return None
     if timer.cron is None:
         return first
-    # croniter's get_prev answers the occurrence strictly before its base: a base one microsecond
-    # on includes an occurrence falling exactly at `now`.
-    base = (now + timedelta(microseconds=1)).astimezone(zone)
-    latest = croniter(timer.cron, base).get_prev(datetime).astimezone(UTC)
-    return max(first, latest)
+    wildcard = _follows_wall_clock(timer.cron)
+    # A match in a repeated interval can follow the reading of `now` in wall time and still have
+    # its first pass before `now`. croniter's get_prev answers the match strictly before its base:
+    # a base one microsecond on includes a match falling exactly there.
+    end = _reading(now, zone)
+    matches = croniter(timer.cron, end + _repeat_length(end, zone) + timedelta(microseconds=1))
+    best: datetime | None = None
+    # `first` is an occurrence at or before `now`, so the walk reaches one.
+    while True:
+        instants = _instants(matches.get_prev(datetime), zone, wildcard=wildcard)
+        # Every earlier match's instants are at or before this one's last.
+        if best is not None and instants and instants[-1] <= best:
+            return best
+        for instant in instants:
+            if instant <= now and (best is None or instant > best):
+                best = instant
+
+
+def _follows_wall_clock(cron: str) -> bool:
+    """Vixie cron's split: a cron whose minute or hour field is a wildcard (``*``, ``*/N``) follows
+    the wall clock across a DST change; any other runs at a fixed time."""
+    minute, hour = cron.split()[:2]
+    return minute.startswith("*") or hour.startswith("*")
+
+
+def _instants(match: datetime, zone: ZoneInfo, *, wildcard: bool) -> tuple[datetime, ...]:
+    """The UTC instants, ascending, of the naive wall-clock ``match`` (Vixie cron's DST rule): an
+    ordinary reading has one; a reading the clock repeats has both passes for a wildcard cron and
+    the first alone for a fixed-time one; a reading the clock skips has none for a wildcard cron
+    and, for a fixed-time one, the first minute after the skipped interval."""
+    first, second = _folds(match, zone)
+    if first == second:
+        return (first,)
+    if first < second:
+        return (first, second) if wildcard else (first,)
+    if wildcard:
+        return ()
+    while first > second:
+        match += timedelta(minutes=1)
+        first, second = _folds(match, zone)
+    return (first,)
+
+
+def _folds(reading: datetime, zone: ZoneInfo) -> tuple[datetime, datetime]:
+    """The naive ``reading`` in UTC under ``fold=0`` and ``fold=1`` (PEP 495): equal on an ordinary
+    reading, ascending on a repeated one (its two passes), descending on a skipped one."""
+    return (
+        reading.replace(tzinfo=zone, fold=0).astimezone(UTC),
+        reading.replace(tzinfo=zone, fold=1).astimezone(UTC),
+    )
+
+
+def _reading(instant: datetime, zone: ZoneInfo) -> datetime:
+    """``instant`` as ``zone``'s wall clock reads it, naive."""
+    return instant.astimezone(zone).replace(tzinfo=None, fold=0)
+
+
+def _repeat_length(reading: datetime, zone: ZoneInfo) -> timedelta:
+    """How long ``zone``'s clock repeats the naive ``reading``; zero for one it reads once."""
+    first, second = _folds(reading, zone)
+    return max(second - first, timedelta(0))
 
 
 def project_slug(repo: str) -> str:

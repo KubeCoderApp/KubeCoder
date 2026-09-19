@@ -1247,6 +1247,18 @@ is read in `controllerConfig.timezone`. A value the controller cannot resolve as
 UTC with an error log and no startup refusal, and `timezone` then reads `UTC`: it is always the zone
 in effect.
 
+Across a DST change a cron timer's occurrences follow Vixie cron. A **fixed-time** cron is one whose
+minute and hour fields are both free of wildcards: a field starting with `*`, `*/N` included, is a
+wildcard, and a range or list such as `1-3` or `0,30` is not. A fixed-time match in the interval the
+clock skips runs once, at the first minute after that interval. A fixed-time match in the interval
+the clock repeats runs in the first pass only. In Europe/Amsterdam, `30 2 * * *` runs at 03:00 on
+the spring night and once, at 02:30 CEST, on the autumn night. A **wildcard** cron follows the wall
+clock: it runs in both passes of a repeated interval and not at all in a skipped one, so
+`*/10 2 * * *` does not run on the spring night. `nextRunAt`, due-ness and the catch-up after
+downtime count these same occurrences. A cron whose every match in the next 50 years falls where
+the clock skips has no occurrence: its `nextRunAt` is `null` and it never runs. `* 2 * 3 L0`, a
+wildcard cron on the last Sunday of March, is one such cron in Europe/Amsterdam.
+
 `running`, `lastSuccess` and `lastFailure` are `null` on a timer that has never run. In
 `lastFailure`, `outcome` ∈ `{ skipped, failed }`, `reason` ∈ `{ in-use, no-environment,
 no-capacity, start, worker-unreachable, timeout, controller-restarted, turn-error,
@@ -1258,9 +1270,9 @@ controller-error }`, and `judged` lists the environments a run considered and co
 The controller checks every timer once a minute; after a controller start, its first check waits
 for the start's upgrade roll of running environments to finish. A timer is **due** when its next
 occurrence is at or before now. The pass **consumes** the occurrence: `lastScheduledFor` moves to the latest
-occurrence at or before now, so after controller downtime at most one missed occurrence runs, and a
-run's `scheduledFor` beside its `startedAt` shows how late it started. A one-off's occurrence is its
-`at`.
+occurrence at or before now, never a pass the DST rule above suppresses, so after controller
+downtime at most one missed occurrence runs, and a run's `scheduledFor` beside its `startedAt` shows
+how late it started. A one-off's occurrence is its `at`.
 
 - **The run starts.** The controller sets `running` — `scheduledFor`, `startedAt`,
   `startedEnvironment: false` — in the same write that consumes the occurrence, or in the write that
