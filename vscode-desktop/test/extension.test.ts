@@ -70,6 +70,7 @@ import {
   updateInstalledMessage,
   vsixFileName,
 } from '../lib/update';
+import { TIMERS_DAY_CHECK_MS } from '../lib/timers';
 import type { Environment, Timer } from '../contracts/contracts';
 
 // A fabricated credential, and the sentinel the "never echoed" assertions look for.
@@ -4459,6 +4460,91 @@ test('a timer frame re-renders the timers view alone', async () => {
   } finally {
     await harness.close();
   }
+});
+
+// NIGHTLY having run at 03:00 in Amsterdam on 19 September 2026 and next running at 03:00 on the
+// 20th: a row that reads both off one day.
+const RAN_TODAY: Timer = {
+  ...NIGHTLY,
+  nextRunAt: '2026-09-20T01:00:00Z',
+  lastSuccess: {
+    scheduledFor: '2026-09-19T01:00:00Z',
+    startedAt: '2026-09-19T01:00:00Z',
+    endedAt: '2026-09-19T01:04:00Z',
+    envId: 'env-a',
+    sessionName: 'claude-3',
+    result: 'Triaged four cards.',
+  },
+};
+
+const MINUTE_MS = 60 * 1000;
+
+// "Today" is decided at render, so the day changing is a re-render with nothing on the stream to
+// announce it — the one the view makes itself, at midnight in the timer's zone: 22:00 UTC, when
+// the UTC day has two hours left to run.
+test('the timers view re-renders when the day changes in the timer zone', async () => {
+  const harness = await timersHarness(timerSeed(RAN_TODAY), {
+    clockAt: Date.parse('2026-09-19T21:50:00Z'),
+  });
+  try {
+    const renders = countTimerRenders(harness);
+    const [before] = await timerItems(harness);
+    assert.strictEqual(before.description, 'pvginkel/KubeCoder · 20 Sep 03:00');
+    assert.match(markdownTooltip(before)?.value || '', /Last success: 03:00 in /);
+    const requests = harness.controller.requests.length;
+
+    await harness.clock.advance(10 * MINUTE_MS - 1);
+    assert.strictEqual(renders(), 0);
+    await harness.clock.advance(1);
+    assert.strictEqual(renders(), 1);
+
+    const [after] = await timerItems(harness);
+    assert.strictEqual(after.description, 'pvginkel/KubeCoder · 03:00');
+    assert.match(markdownTooltip(after)?.value || '', /Last success: 19 Sep 03:00 in /);
+    assert.strictEqual(harness.controller.requests.length, requests);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The clock the day watch's timers run on can stand still while the machine sleeps; the wall clock
+// does not. A machine asleep from 14:00 to 02:00 re-renders within a minute of waking rather than
+// at the ten hours to midnight it had left when it went to sleep.
+test('a machine that slept through the day change re-renders the timers on waking', async () => {
+  const harness = await timersHarness(timerSeed(RAN_TODAY), {
+    clockAt: Date.parse('2026-09-19T12:00:00Z'),
+  });
+  try {
+    const renders = countTimerRenders(harness);
+    harness.clock.sleep(12 * 60 * MINUTE_MS);
+    assert.strictEqual(renders(), 0);
+
+    await harness.clock.advance(TIMERS_DAY_CHECK_MS);
+    assert.strictEqual(renders(), 1);
+    const [after] = await timerItems(harness);
+    assert.match(markdownTooltip(after)?.value || '', /Last success: 19 Sep 03:00 in /);
+  } finally {
+    await harness.close();
+  }
+});
+
+// The watch is held while there are timers to show and not a moment past them: the last timer
+// going drops it, and so does the window unloading.
+test('the day watch goes with the timers and with the window', async () => {
+  const harness = await timersHarness(timerSeed(RAN_TODAY));
+  try {
+    assert.strictEqual(harness.clock.pending(), 1);
+    harness.controller.stream.push('timer-gone', { timerId: RAN_TODAY.timerId });
+    await timersSettle(harness, 0);
+    assert.strictEqual(harness.clock.pending(), 0);
+  } finally {
+    await harness.close();
+  }
+
+  const unloaded = await timersHarness(timerSeed(RAN_TODAY));
+  assert.strictEqual(unloaded.clock.pending(), 1);
+  await unloaded.close();
+  assert.strictEqual(unloaded.clock.pending(), 0);
 });
 
 // A reconnect is a fresh seed: the fetch drops every timer and the new connection's seed refills

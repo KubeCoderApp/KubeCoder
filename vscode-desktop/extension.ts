@@ -140,12 +140,14 @@ import {
 import type { LaunchFolderPick, SessionRow } from './lib/sessions';
 import type { RowIcon } from './lib/rows';
 import {
+  TIMERS_DAY_CHECK_MS,
   deleteTimerConfirmation,
   timerBadge,
   timerContextValue,
   timerDescription,
   timerIcon,
   timerTooltip,
+  timersDayChange,
 } from './lib/timers';
 import { FleetSession } from './lib/stream';
 import type { ConnectionState } from './lib/stream';
@@ -281,17 +283,33 @@ function labelIn(fleet: FleetStore, envId: string): string {
 }
 
 // The timers view (R7): every timer of every project, as the store holds them off the stream's
-// timer channel — seeded on connect and pushed on every change, so nothing here fetches, polls or
-// refreshes. Every change the owner hands it re-renders the rows whole, as the environment view
-// does; the row's id is what keeps the one a frame replaced where it was.
+// timer channel — seeded on connect and pushed on every change, so nothing here fetches or polls.
+// Every change the owner hands it re-renders the rows whole, as the environment view does; the
+// row's id is what keeps the one a frame replaced where it was. The one re-render nothing on the
+// stream announces is the day changing in a timer's zone: a row shows a time on its own day
+// without its date.
 class TimersTree implements vscode.TreeDataProvider<Timer> {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
+  // The one timer this view holds: the next look at the wall clock for the day change.
+  private timer: ClockTimer | null = null;
+  private disposed = false;
 
-  constructor(private readonly fleet: FleetStore) {}
+  constructor(
+    private readonly fleet: FleetStore,
+    private readonly clock: Clock
+  ) {}
 
   refresh(): void {
     this.changed.fire();
+    this.cancelTimer();
+    if (this.disposed) {
+      return;
+    }
+    const dayChange = timersDayChange(this.fleet.timers(), this.clock.now());
+    if (dayChange !== undefined) {
+      this.watch(dayChange);
+    }
   }
 
   getChildren(element?: Timer): Timer[] {
@@ -299,7 +317,7 @@ class TimersTree implements vscode.TreeDataProvider<Timer> {
   }
 
   getTreeItem(timer: Timer): vscode.TreeItem {
-    const now = Date.now();
+    const now = this.clock.now();
     const item = new vscode.TreeItem(timer.title);
     item.id = timer.timerId;
     item.description = timerDescription(timer, now);
@@ -314,7 +332,30 @@ class TimersTree implements vscode.TreeDataProvider<Timer> {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.cancelTimer();
     this.changed.dispose();
+  }
+
+  // Re-renders once the wall clock reads `dayChange` or later, looking at most every
+  // TIMERS_DAY_CHECK_MS: a machine that slept through the change redraws on waking.
+  private watch(dayChange: number): void {
+    const left = dayChange - this.clock.now();
+    if (left <= 0) {
+      this.refresh();
+      return;
+    }
+    this.timer = this.clock.after(Math.min(left, TIMERS_DAY_CHECK_MS), () => {
+      this.timer = null;
+      this.watch(dayChange);
+    });
+  }
+
+  private cancelTimer(): void {
+    if (this.timer !== null) {
+      this.timer.cancel();
+      this.timer = null;
+    }
   }
 }
 
@@ -1869,7 +1910,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     (envId) => attached.transportFor(envId) !== undefined
   );
-  const timers = new TimersTree(tree.fleet);
+  const timers = new TimersTree(tree.fleet, systemClock);
 
   // `session` is initialized further down and this hook only ever runs later: activation's own
   // first publication above does not route through here, the SecretStorage read that publishes

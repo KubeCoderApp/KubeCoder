@@ -100,6 +100,41 @@ export function timerTime(value: string, zone: string, now: number): string {
   return date + ' ' + clock;
 }
 
+// The longest wait the timers view's day watch arms at once. The clock its timers run on can stop
+// while the machine sleeps, so each firing re-reads the wall clock rather than trusting one wait to
+// last until the day changes.
+export const TIMERS_DAY_CHECK_MS = 60 * 1000;
+
+const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
+
+// The first instant after `now` at which some timer's zone is on a day `now` is not there — when a
+// time a row shows as today's stops being today's. None for no timers. A day change is a step the
+// date takes forward, so a bisection between `now` and two days on finds it to the millisecond:
+// midnight, or the jump that skips it.
+export function timersDayChange(timers: Timer[], now: number): number | undefined {
+  let soonest: number | undefined;
+  for (const zone of new Set(timers.map((timer) => timer.timezone))) {
+    const formatter = formatterFor(zone);
+    const today = wallClock(now, formatter);
+    const isToday = (at: number): boolean => {
+      const clock = wallClock(at, formatter);
+      return clock.year === today.year && clock.month === today.month && clock.day === today.day;
+    };
+    let before = now;
+    let after = now + TWO_DAYS_MS;
+    while (after - before > 1) {
+      const middle = Math.floor((before + after) / 2);
+      if (isToday(middle)) {
+        before = middle;
+      } else {
+        after = middle;
+      }
+    }
+    soonest = soonest === undefined ? after : Math.min(soonest, after);
+  }
+  return soonest;
+}
+
 // When the timer next runs. A one-off whose occurrence is consumed has none.
 export function timerNext(timer: Timer, now: number): string {
   return typeof timer.nextRunAt === 'string'

@@ -174,12 +174,14 @@ export interface HarnessOptions {
   // Holds every share check unanswered until `harness.shareCheck.answer()`, which is what a test
   // over the notice, the ceiling or the cancel drives the wait through.
   holdShareCheck?: boolean;
+  // The wall-clock time the harness clock starts at. Absent, zero.
+  clockAt?: number;
 }
 
-// The clock the entry point sees, as a test steps it. It starts at zero and moves only in
-// `advance`, so the capacity panel's five-minute tick and the ten-second gap under it are asserted
-// in a few milliseconds — and a timer the extension left behind is a `pending()` that never
-// reaches zero.
+// The clock the entry point sees, as a test steps it. It starts at `clockAt` and moves only in
+// `advance` and `sleep`, so the capacity panel's five-minute tick and the ten-second gap under it
+// are asserted in a few milliseconds — and a timer the extension left behind is a `pending()` that
+// never reaches zero.
 export interface HarnessClock {
   now(): number;
   // Timers the extension is holding right now.
@@ -193,6 +195,9 @@ export interface HarnessClock {
   // that schedules another timer sees the clock the real one would have seen. Yields after each,
   // which is what lets the read a fired timer started reach the controller.
   advance(deltaMs: number): Promise<void>;
+  // Moves the wall clock on as a machine asleep for that long sees it: every timer held keeps the
+  // time it had left, so none fires until `advance` moves the clock on after it.
+  sleep(deltaMs: number): void;
 }
 
 interface PendingTimer {
@@ -200,8 +205,8 @@ interface PendingTimer {
   run: () => void;
 }
 
-function createClock(): { module: unknown; handle: HarnessClock } {
-  let current = 0;
+function createClock(start: number): { module: unknown; handle: HarnessClock } {
+  let current = start;
   let nextId = 0;
   const timers = new Map<number, PendingTimer>();
   const clock: Clock = {
@@ -247,6 +252,12 @@ function createClock(): { module: unknown; handle: HarnessClock } {
         await settle();
       }
       current = target;
+    },
+    sleep(deltaMs: number): void {
+      current += deltaMs;
+      for (const timer of timers.values()) {
+        timer.at += deltaMs;
+      }
     },
   };
   return { module: { systemClock: clock }, handle };
@@ -543,7 +554,7 @@ export async function startHarness(options?: HarnessOptions): Promise<Harness> {
     globalStorageDir: storageDir,
   });
   const shareCheck = createShareCheck(options);
-  const clock = createClock();
+  const clock = createClock((options && options.clockAt) || 0);
   const overrides: Record<string, unknown> = {
     vscode: createFakeVscode(host),
     'node:child_process': shareCheck.module,

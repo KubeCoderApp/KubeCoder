@@ -21,6 +21,7 @@ import {
   timerReason,
   timerTime,
   timerTooltip,
+  timersDayChange,
 } from '../lib/timers';
 import { TIMER_ROW_CONTEXT } from '../lib/views';
 
@@ -111,6 +112,67 @@ test('a time reads in the timer zone, dated only when it is not today there', ()
 test('a zone this host does not know reads UTC', () => {
   assert.strictEqual(timerTime('2026-09-19T01:00:00Z', 'Mars/Olympus_Mons', NOW), '01:00');
   assert.strictEqual(timerTime('2026-09-19T01:00:00Z', 'UTC', NOW), '01:00');
+});
+
+// The day change is the one in the timer's zone — midnight there, or the jump that skips it, on a
+// day as long as the clock makes it — and a time the row showed as today's reads dated from that
+// instant on. Two zones change day at the sooner of the two.
+test('the day changes at midnight in the timer zone', () => {
+  const cases: Array<{ zones: string[]; now: number; expected: string; why: string }> = [
+    { zones: [ZONE], now: NOW, expected: '2026-09-19T22:00:00Z', why: 'midnight in CEST' },
+    {
+      zones: [ZONE],
+      now: Date.parse('2026-09-19T22:00:00Z'),
+      expected: '2026-09-20T22:00:00Z',
+      why: 'a day on from midnight itself',
+    },
+    {
+      zones: [ZONE],
+      now: Date.parse('2026-03-28T23:30:00Z'),
+      expected: '2026-03-29T22:00:00Z',
+      why: 'the 23-hour day the clock goes forward on',
+    },
+    {
+      zones: [ZONE],
+      now: Date.parse('2026-10-25T10:00:00Z'),
+      expected: '2026-10-25T23:00:00Z',
+      why: 'the 25-hour day the clock goes back on',
+    },
+    {
+      zones: ['America/Santiago'],
+      now: Date.parse('2026-09-05T16:00:00Z'),
+      expected: '2026-09-06T04:00:00Z',
+      why: 'a jump from 00:00 to 01:00 that skips midnight',
+    },
+    {
+      zones: [ZONE, 'Asia/Tokyo'],
+      now: NOW,
+      expected: '2026-09-19T15:00:00Z',
+      why: 'the sooner of two zones',
+    },
+    {
+      zones: ['Mars/Olympus_Mons'],
+      now: NOW,
+      expected: '2026-09-20T00:00:00Z',
+      why: 'a zone this host does not know changes day in UTC',
+    },
+  ];
+  for (const entry of cases) {
+    const timers = entry.zones.map((zone, index) =>
+      timer({ timerId: 't-' + index, timezone: zone })
+    );
+    const change = timersDayChange(timers, entry.now);
+    assert.strictEqual(change, Date.parse(entry.expected), entry.why);
+    const shown = new Date(entry.now).toISOString();
+    for (const zone of entry.zones) {
+      assert.doesNotMatch(timerTime(shown, zone, change - 1), / /, entry.why + ': undated before');
+    }
+    assert.ok(
+      entry.zones.some((zone) => / /.test(timerTime(shown, zone, change))),
+      entry.why + ': dated from the change'
+    );
+  }
+  assert.strictEqual(timersDayChange([], NOW), undefined, 'no timers, no day change');
 });
 
 test('a value that is no instant is rendered verbatim', () => {
