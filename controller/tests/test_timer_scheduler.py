@@ -1364,6 +1364,45 @@ def test_a_refused_record_write_is_logged_and_retried_as_controller_error(
         )
 
 
+def test_a_refused_record_write_after_the_guarded_stop_does_not_run_it_again(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A run on an environment it started owes the guarded stop only until that stop has run: the
+    # refused write's controller-error settle leaves the environment to the first stop.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    timer = h.create()
+    real_finish = h.context.timers.finish
+    writes: list[TimerSuccess | TimerFailure] = []
+
+    def finish(timer_id: str, record: TimerSuccess | TimerFailure) -> None:
+        writes.append(record)
+        if len(writes) == 1:
+            raise OSError("the share refused the write")
+        real_finish(timer_id, record)
+
+    h.context.timers.finish = finish  # type: ignore[method-assign]
+
+    asyncio.run(h.run_at(AT))
+
+    assert [type(record) for record in writes] == [TimerSuccess, TimerFailure]
+    assert h.started == [BETA]
+    # The start's wait, then the one guarded stop's.
+    assert h.holds == [
+        (BETA, EnvWait.settled, DEFAULT_WAIT_MS, True),
+        (BETA, EnvWait.ready, DEFAULT_WAIT_MS, True),
+    ]
+    assert h.worker.ops(BETA) == ["list", "create", "send", "stop", "list"]
+    assert h.stopped == [BETA]
+    failure = h.timer(timer.timer_id).last_failure
+    assert failure is not None
+    assert (failure.reason, failure.env_id, failure.session_name) == (
+        TimerFailureReason.controller_error,
+        BETA,
+        "claude-1",
+    )
+
+
 # --- a timer deleted mid-run ------------------------------------------------------------------
 
 
