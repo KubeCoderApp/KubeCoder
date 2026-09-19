@@ -14,8 +14,9 @@ The MVP is done; the repo runs in maintenance mode.
 
 **Every code change goes through the slice workflow** — `/dev:triage` → `/dev:plan-slice` →
 `/dev:run-slice`. It is the `dev` plugin, installed from the `aiworkflow` marketplace
-(`/work/AIWorkflow`), and it is not vendored here: the skills, agents, scripts and contract docs
-all live in `plugins/dev/` there — start at its `docs/run-loop.md`. Do not edit application code ad
+(`pvginkel/AIWorkflow`), and it is not vendored here: the skills, agents, scripts and contract docs
+all live in `plugins/dev/` there — start at its `docs/run-loop.md`, which the installed plugin
+carries under `~/.claude/plugins/cache/aiworkflow/dev/<version>/`. Do not edit application code ad
 hoc unless the operator explicitly tells you to. **A finding against the workflow itself** — its
 driver scripts, skills or docs — is never a KubeCoder slice: it goes to the Triage board's
 **Operator Actions** list and is worked from the orchestrator session, because a run-slice session

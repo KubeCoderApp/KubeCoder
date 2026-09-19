@@ -50,9 +50,10 @@ the implementing phase's own branch
 ## Cross-cutting conventions (`conventions/`)
 
 The development workflow is **not in this repo**. It is the `dev` plugin, installed from the
-`aiworkflow` marketplace (`/work/AIWorkflow`), and it owns its own contract docs — the phase queue,
+`aiworkflow` marketplace (`pvginkel/AIWorkflow`), and it owns its own contract docs — the phase queue,
 the plan template, the two loops, the state record, agent dispatch, preflight, the project contract
-and the residual-sweep lane all live in `plugins/dev/docs/` there. Read them at the source; a copy
+and the residual-sweep lane all live in `plugins/dev/docs/` there, and the installed plugin carries
+them under `~/.claude/plugins/cache/aiworkflow/dev/<version>/docs/`. Read them at the source; a copy
 here would be a second truth that drifts.
 
 What this repo owes the plugin is the **project contract**: the manifest

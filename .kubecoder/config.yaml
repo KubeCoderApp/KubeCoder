@@ -33,8 +33,6 @@ repos:
   # environment is assembled from — so a toolchain gap found while working here
   # is fixable here.
   - url: https://github.com/pvginkel/DockerImages
-  # KubeCoder is used as a testing bed for the AI workflow.
-  - url: https://github.com/pvginkel/AIWorkflow
 
 capabilities:
   github: rw
