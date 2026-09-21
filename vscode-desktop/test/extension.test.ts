@@ -4363,9 +4363,9 @@ function timerSeed(...timers: Timer[]): Array<{ event: string; data: unknown }> 
 }
 
 // R7/R8, off the connect seed: one row per timer of every project, in title order, each reading
-// its title, then its project and next run in the timer's own zone with no zone named. The count
-// is the view's badge; nothing fetches a timer list — the stream is the whole source.
-test('the connect seed fills the timers view and its badge', async () => {
+// its title, then its project and next run in the timer's own zone with no zone named. Nothing
+// fetches a timer list — the stream is the whole source.
+test('the connect seed fills the timers view', async () => {
   const harness = await timersHarness(timerSeed(WEEKLY, NIGHTLY));
   try {
     const rendered = await timerItems(harness);
@@ -4386,7 +4386,6 @@ test('the connect seed fills the timers view and its badge', async () => {
     assert.match(hover.value, /Schedule: cron `0 3 \* \* \*`/);
     assert.match(hover.value, /Last success: never/);
 
-    assert.deepStrictEqual(timersView(harness).badge, { value: 2, tooltip: '2 timers' });
     assert.deepStrictEqual(
       harness.controller.requests.map((seen) => seen.url),
       ['/stream', '/environments']
@@ -4397,7 +4396,7 @@ test('the connect seed fills the timers view and its badge', async () => {
 });
 
 // A `timer` frame replaces its row in place — the id is the timer's, so the host keeps the row it
-// was showing — and a `timer-gone` removes it. The badge follows the count and is cleared at zero.
+// was showing — and a `timer-gone` removes it.
 test('a timer frame replaces its row in place and a timer-gone removes it', async () => {
   const harness = await timersHarness(timerSeed(NIGHTLY, WEEKLY));
   try {
@@ -4415,15 +4414,13 @@ test('a timer frame replaces its row in place and a timer-gone removes it', asyn
     assert.strictEqual(running.id, 't-a');
     assert.strictEqual(running.iconPath && running.iconPath.id, 'sync~spin');
     assert.strictEqual(running.contextValue, TIMER_ROW_CONTEXT + ' delete');
-    assert.deepStrictEqual(timersView(harness).badge, { value: 2, tooltip: '2 timers' });
 
     harness.controller.stream.push('timer-gone', { timerId: 't-a' });
     await timersSettle(harness, 1);
-    assert.deepStrictEqual(timersView(harness).badge, { value: 1, tooltip: '1 timer' });
+    assert.strictEqual(timerRows(harness)[0].timerId, 't-b');
 
     harness.controller.stream.push('timer-gone', { timerId: 't-b' });
     await timersSettle(harness, 0);
-    assert.strictEqual(timersView(harness).badge, undefined);
   } finally {
     await harness.close();
   }
@@ -4567,15 +4564,14 @@ test('a reconnect replaces the timers with the new seed', async () => {
     await waitFor(() => harness.controller.stream.connections === 2, 'the stream to be reopened');
     await timersSettle(harness, 1);
     assert.strictEqual(timerRows(harness)[0].timerId, 't-b');
-    assert.deepStrictEqual(timersView(harness).badge, { value: 1, tooltip: '1 timer' });
   } finally {
     await harness.close();
   }
 });
 
 // The seed alone must move the view: when every held timer was deleted while the window was not
-// listening, no `timer` frame follows it to re-render the rows or recount the badge.
-test('a reconnect whose seed carries no held timer re-renders the view and clears its badge', async () => {
+// listening, no `timer` frame follows it to re-render the rows.
+test('a reconnect whose seed carries no held timer re-renders the view', async () => {
   const seed = timerSeed(NIGHTLY);
   const harness = await timersHarness(seed);
   try {
@@ -4586,14 +4582,13 @@ test('a reconnect whose seed carries no held timer re-renders the view and clear
     await waitFor(() => harness.controller.stream.connections === 2, 'the stream to be reopened');
     await timersSettle(harness, 0);
     assert.ok(renders() > 0, 'the seed re-rendered no timer row');
-    assert.strictEqual(timersView(harness).badge, undefined);
   } finally {
     await harness.close();
   }
 });
 
-// The timers go with the credential, as the environment rows do — and the badge with them.
-test('clearing the credential empties the timers view and its badge', async () => {
+// The timers go with the credential, as the environment rows do.
+test('clearing the credential empties the timers view', async () => {
   const harness = await timersHarness(timerSeed(NIGHTLY));
   try {
     const renders = countTimerRenders(harness);
@@ -4601,7 +4596,6 @@ test('clearing the credential empties the timers view and its badge', async () =
 
     assert.deepStrictEqual(timerRows(harness), []);
     assert.strictEqual(renders(), 1);
-    assert.strictEqual(timersView(harness).badge, undefined);
   } finally {
     await harness.close();
   }

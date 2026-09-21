@@ -110,8 +110,7 @@ session attach crosses the two extension hosts and attaches the tmux session; an
 `kubecoder.home` needs no certificate work.
 
 **Still unattested**: the timers view as the host draws it — its place between the environment view
-and capacity, the count badge and the badge going when the pane collapses, and the four row icons
-([timers-view.md](timers-view.md)); that the help icon renders to the right of the `+` in the
+and capacity and the four row icons ([timers-view.md](timers-view.md)); that the help icon renders to the right of the `+` in the
 environment view's title, which is the host's reading of the `navigation@` ordinals ([row-actions.md](row-actions.md)),
 and that `openExternal` reaches the operator's own browser on the manual's URL; the attach pressed
 on a session whose panel is hidden, which the in-pod extension's own

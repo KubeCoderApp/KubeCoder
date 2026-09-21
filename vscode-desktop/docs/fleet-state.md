@@ -49,7 +49,7 @@ whole on every kind but the two timer ones, since no environment row is a functi
 Capacity is a function of which environments hold a pod and the attachment probe of which transports
 are up, and neither is a function of one environment's session set or of a timer, so a `sessions`,
 `timer` or `timer-gone` change re-reads neither ([capacity-view.md](capacity-view.md),
-[sessions.md](sessions.md)). The timers view and its badge move on their own subset
+[sessions.md](sessions.md)). The timers view moves on its own subset
 ([timers-view.md](timers-view.md)).
 
 ### A withheld environment keeps its row (D248)

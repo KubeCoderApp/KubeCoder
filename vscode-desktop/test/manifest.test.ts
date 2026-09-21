@@ -194,8 +194,7 @@ test('contributes one activity bar container holding the three views, capacity l
   );
 });
 
-// R7, as the operator ruled it: the timer count is the view's badge, never its title — the name is
-// the bare word, and nothing else in the manifest names the view.
+// R7: the view's name is the bare word, and nothing else in the manifest names the view.
 test('the timers view is named Timers and carries no count in its title', () => {
   const timers = manifest.contributes.views[VIEW_CONTAINER_ID].find(
     (view) => view.id === TIMERS_VIEW_ID

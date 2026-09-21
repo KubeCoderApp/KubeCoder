@@ -70,14 +70,6 @@ recording a reason newer than its words: that one reads as its slug. The hover i
 text and so is not flagged `supportThemeIcons`
 ([environment-rows.md](environment-rows.md#the-hover-is-not-an-icon-bearing-string)).
 
-## The badge
-
-The view's `badge` counts the timers the window holds — `{value: n, tooltip: "n timers"}`, `1 timer`
-in the singular — and is cleared at zero. It is set on the seed, the clear and every timer change,
-the only changes that move the count. The operator ruled a real badge over a count in the title:
-VS Code hides a view's badge while the pane is collapsed, which is accepted, and the title carries no
-count.
-
 ## The verbs
 
 The row's `contextValue` is `kubecoderTimer`, then `run` while no run is in flight, then `delete`

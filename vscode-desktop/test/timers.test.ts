@@ -13,7 +13,6 @@ import {
   compareTimers,
   deleteTimerConfirmation,
   latestFailure,
-  timerBadge,
   timerContextValue,
   timerDescription,
   timerIcon,
@@ -479,11 +478,4 @@ test('the delete confirmation names the timer and its project', () => {
     detail: "It runs no more, and it can't be restored.",
     affirmative: 'Delete',
   });
-});
-
-// The ruled count badge: the number of timers, cleared at zero.
-test('the badge counts the timers and is cleared at zero', () => {
-  assert.strictEqual(timerBadge(0), undefined);
-  assert.deepStrictEqual(timerBadge(1), { value: 1, tooltip: '1 timer' });
-  assert.deepStrictEqual(timerBadge(3), { value: 3, tooltip: '3 timers' });
 });

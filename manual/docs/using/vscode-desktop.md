@@ -208,9 +208,6 @@ running, then the last success and the last failure, kept apart, each with when 
 it ran. The failure also says skipped or failed and why, and names every environment the run looked
 at and could not use, with the reason.
 
-The section carries a badge counting the timers, and none when there are none. VS Code hides the
-badge while the section is collapsed.
-
 - **Run Now** (the play button) starts one extra run of the timer straight away. It is absent while
   a run is in flight.
 - **Delete**, in the row's right-click menu, asks first, naming the timer and its repository.

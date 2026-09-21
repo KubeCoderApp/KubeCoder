@@ -142,7 +142,6 @@ import type { RowIcon } from './lib/rows';
 import {
   TIMERS_DAY_CHECK_MS,
   deleteTimerConfirmation,
-  timerBadge,
   timerContextValue,
   timerDescription,
   timerIcon,
@@ -1879,12 +1878,11 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   const tree = new FleetTree(
-    // `timers` and `timersView` are initialized further down and this closure only ever runs from a
-    // fleet change, which cannot precede them.
+    // `timers` is initialized further down and this closure only ever runs from a fleet change,
+    // which cannot precede it.
     //
     // The timer rows name environments by the label the environment view draws, so they re-render
-    // on every change but a session set's; the badge counts the timers, which only a timer, the
-    // seed or the clear moves. Capacity is a function of which environments hold a pod, so a fleet
+    // on every change but a session set's. Capacity is a function of which environments hold a pod, so a fleet
     // that moved is figures that moved. A change that dropped the fleet reads nothing: `setReady`
     // has already cleared the panel by the time one arrives. The attachment is re-run off the same
     // change: the SSH match needs a snapshot to match against, and an environment whose tunnel has
@@ -1895,9 +1893,6 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       timers.refresh();
-      if (change.kind !== 'state' && change.kind !== 'gone') {
-        timersView.badge = timerBadge(tree.fleet.timers().length);
-      }
       if (change.kind === 'timer' || change.kind === 'timer-gone') {
         return;
       }
@@ -1958,8 +1953,6 @@ export function activate(context: vscode.ExtensionContext): void {
     // contributed into `view/title`. Nothing else is contributed there — no refresh button (R11).
     showCollapseAll: true,
   });
-  // Its badge is the timer count, set off the store's changes above; the view's title carries no
-  // count (the operator's ruling).
   const timersView = vscode.window.createTreeView(TIMERS_VIEW_ID, {
     treeDataProvider: timers,
   });

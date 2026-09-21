@@ -25,12 +25,6 @@ import { TIMER_ROW_CONTEXT } from './views';
 export const TIMER_RUN_TOKEN = 'run';
 export const TIMER_DELETE_TOKEN = 'delete';
 
-// The badge's value and hover, as the host takes a `ViewBadge`.
-export interface TimerBadge {
-  value: number;
-  tooltip: string;
-}
-
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 // An instant's wall-clock fields in one zone. Numeric parts only: a locale's month abbreviations
@@ -329,13 +323,4 @@ export function deleteTimerConfirmation(timer: Timer): Confirmation {
     detail: "It runs no more, and it can't be restored.",
     affirmative: 'Delete',
   };
-}
-
-// The view's count badge (the operator's ruling): every timer the window holds, and none at all
-// when it holds none. The view's title carries no count.
-export function timerBadge(count: number): TimerBadge | undefined {
-  if (count === 0) {
-    return undefined;
-  }
-  return { value: count, tooltip: count === 1 ? '1 timer' : count + ' timers' };
 }
