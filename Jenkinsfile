@@ -1,5 +1,11 @@
 library identifier: 'JenkinsPipelineUtils', changelog: false
 
+// Both of the job's properties, declared here rather than in its UI configuration. A `properties`
+// step replaces the whole set, so a bare disableConcurrentBuilds() would drop the push trigger.
+// The lock is what cicd.writeVersionPins() below asks of its caller: two builds pushing pins at
+// once lose the race on the second push.
+properties([disableConcurrentBuilds(abortPrevious: true), pipelineTriggers([githubPush()])])
+
 podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
     containerTemplates.k8s('k8s'),
     containerTemplates.modern_app_dev('modern-app-dev'),
@@ -305,13 +311,31 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
             }
         }
 
-        // Push-to-deploy: trigger the HelmCharts target-state pipeline so the freshly
-        // built images roll out (cicd.helmDeploy() mirrors DockerImages/Jenkinsfile). The
-        // kubecoder chart only manages the controller/worker/bot Deployments — the per-env
-        // objects the controller creates (labelled homelab.local/env-id) aren't in the
-        // chart, so running environments are left untouched.
-        stage('Deploy Helm charts') {
-            cicd.helmDeploy()
+        // Hand the build to CD (slice 012, D1): one commit on KubeCoderDeploy's `main` pins the
+        // seven images the chart deploys at this build. Argo CD syncs dev from `main`, so the
+        // commit is what rolls dev. prd follows only when KubeCoder/Promote-PRD retags `dev-<n>`
+        // as `prd-<n>` and fast-forwards `prd` to the commit, which is why the prd pins are
+        // written now, as a forward reference. claude-shim is built above but not pinned: the
+        // chart carries no reference to it. The `k8s` container carries the `git` the writer
+        // needs. Nothing deploys from here.
+        stage('Write image pins') {
+            container('k8s') {
+                String n = "${currentBuild.number}"
+                cicd.writeVersionPins(repo: 'pvginkel/KubeCoderDeploy', message: "ci: image pins from KubeCoder/Build-Main #${n}", pins: [
+                    'config/dev/values.yaml': [
+                        'images.controller': ":dev-${n}", 'images.bot': ":dev-${n}", 'images.mcp': ":dev-${n}",
+                        'images.ingress': ":dev-${n}", 'images.manual': ":dev-${n}",
+                        'controllerConfig.images.worker': "registry:5000/kubecoder-worker:dev-${n}",
+                        'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:dev-${n}"
+                    ],
+                    'config/prd/values.yaml': [
+                        'images.controller': ":prd-${n}", 'images.bot': ":prd-${n}", 'images.mcp': ":prd-${n}",
+                        'images.ingress': ":prd-${n}", 'images.manual': ":prd-${n}",
+                        'controllerConfig.images.worker': "registry:5000/kubecoder-worker:prd-${n}",
+                        'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:prd-${n}"
+                    ]
+                ])
+            }
         }
     }
 }
