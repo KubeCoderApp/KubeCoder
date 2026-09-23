@@ -210,6 +210,13 @@ relations:
     source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
     target: cap:container-orchestration
     type: Association
+  # controller asks the image registry for the manifest digest of each env-facility
+  # image at env start (D274). Located by the controller config's digestRegistries
+  # list, not an env var, so no boundBy.
+  - id: rel:kubecoder-controller-consumes-registry
+    source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
+    target: cap:image-registry
+    type: Association
 
   # ---- internal consumption edges (env-located in-house -> Association+boundBy) ----
   - id: rel:kubecoder-bot-consumes-controller

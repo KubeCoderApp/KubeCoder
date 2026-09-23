@@ -76,6 +76,7 @@ The env home is split into **three storage tiers** mounted over a single shared 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -109,7 +110,12 @@ from .config import (
     ToolchainConfig,
     profile_memory_limit,
 )
-from .constants import DEPLOYMENT_ID_ANNOTATION, env_labels, front_service_labels
+from .constants import (
+    CATALOG_IMAGES_ANNOTATION,
+    DEPLOYMENT_ID_ANNOTATION,
+    env_labels,
+    front_service_labels,
+)
 from .env_shape import (
     application_ports,
     normalized_services,
@@ -117,6 +123,7 @@ from .env_shape import (
     service_exposed_ports,
 )
 from .gitclient import repo_slug
+from .image_digests import PinnedImage
 from .k8s import K8sClient
 from .manifest_reader import ManifestInvalid, is_primary_checkout_dir, repo_dir_name
 
@@ -886,6 +893,30 @@ class PodComposer:
         precede the provisioning it decides."""
         return self._catalog.names(required_catalog_keys(self._config))
 
+    def facility_images(self, manifest: Manifest) -> frozenset[str]:
+        """The environment-facility image references a pod composed from ``manifest`` carries —
+        the ones a bring-up resolves to digests and hands :meth:`compose` as ``images`` (D274):
+        the profile's dev image (dev container and home-seed init), each selected service and
+        toolchain, samba, the image builder and the local-home volume. The worker and vsix pins
+        and inline manifest tools are not facility. Reads only the deployment's config, for a
+        manifest the pre-provision validators have admitted."""
+        profile = self._config.profile(manifest.profile)
+        refs = [profile.main_container.get("image"), self._config.images.local_home]
+        refs += [
+            self._config.services[name].container.get("image")
+            for name, _ in normalized_services(manifest)
+        ]
+        refs += [
+            toolchain.container.get("image")
+            for _, toolchain in _selected_toolchains(manifest, self._config)
+        ]
+        if self._config.samba is not None:
+            refs.append(self._config.samba.image)
+        builder = self._image_builder(manifest)
+        if builder is not None:
+            refs.append(builder.image)
+        return frozenset(ref for ref in refs if ref)
+
     def compose(
         self,
         env_id: str,
@@ -896,6 +927,7 @@ class PodComposer:
         name: str | None,
         *,
         catalog_names: frozenset[str],
+        images: Mapping[str, PinnedImage] | None = None,
     ) -> ComposedEnv:
         # ``name`` is the env's optional display name (slice 052), threaded down to the dev
         # container's ``KUBECODER_ENVIRONMENT_NAME`` env var (omitted when None — never on the
@@ -911,6 +943,10 @@ class PodComposer:
         # ``catalog_names`` is the caller's already-resolved key set and is never re-read here: the
         # create seam decides the ``sidecars/<subfolder>`` dirs off the same set before this method
         # is reached (:meth:`catalog_names`).
+        #
+        # ``images`` is the bring-up's resolution of :meth:`facility_images` (D274), made before
+        # this call because composition does no network I/O. A facility reference it maps is
+        # composed as its entry says; every other reference as written.
         validate_catalog_names(manifest, self._config, catalog_names)
         # The one admission guard that cannot live in ``_pod`` with the other two: the collision it
         # refuses is defined against the env's ``repo``, which ``_pod`` is not handed. It runs ahead
@@ -936,6 +972,7 @@ class PodComposer:
                 name,
                 kubeconfigs=kubeconfigs,
                 deployment_secrets=deployment_secrets,
+                images=images or {},
             ),
         )
 
@@ -946,6 +983,8 @@ class PodComposer:
         control_token: str,
         self_action_token: str,
         name: str | None,
+        *,
+        images: Mapping[str, PinnedImage] | None = None,
     ) -> ComposedEnv:
         """Compose the env's objects from the constant floor (:func:`recovery_manifest`) — the pod a
         bring-up applies when it refuses the env's own configuration (slice 151, R3).
@@ -966,6 +1005,7 @@ class PodComposer:
             self_action_token,
             name,
             catalog_names=frozenset(),
+            images=images,
         )
 
     # --- env.json ConfigMap (the worker input contract) -------------------------------
@@ -1284,6 +1324,7 @@ class PodComposer:
         *,
         kubeconfigs: list[_KubeconfigProjection],
         deployment_secrets: dict[str, str],
+        images: Mapping[str, PinnedImage],
     ) -> dict[str, Any]:
         # ``kubeconfigs`` is compose()'s one resolution of the catalog-backed kubeconfig files
         # (:meth:`_kubeconfig_projections`), threaded to the volume builder and to every mount
@@ -1337,6 +1378,24 @@ class PodComposer:
         # omission: a memory limit with no explicit request books 0 (D124), always.
         for container in (*init_containers, *containers):
             _zero_memory_request(container)
+        # Every container but an inline tool runs a facility image (D274), and container names are
+        # unique within the pod, so the inline tools are excluded by name. The dev container's name
+        # is the profile's, which the config does not require.
+        inline_tools = {
+            entry.name for entry in manifest.tools if not isinstance(entry, ToolchainSelector)
+        }
+        catalog_images: dict[str, str] = {}
+        for container in (*init_containers, *containers):
+            container_name = container.get("name")
+            if container_name in inline_tools:
+                continue
+            written = _pin_image(container, "image", "imagePullPolicy", images)
+            if written is not None and container_name is not None:
+                catalog_images[container_name] = written
+        if catalog_images:
+            meta["annotations"][CATALOG_IMAGES_ANNOTATION] = json.dumps(
+                catalog_images, sort_keys=True
+            )
         return {
             "apiVersion": "v1",
             "kind": "Pod",
@@ -1365,7 +1424,7 @@ class PodComposer:
                 "tolerations": self._tolerations(),
                 "initContainers": init_containers,
                 "containers": containers,
-                "volumes": self._volumes(env_id, manifest, kubeconfigs),
+                "volumes": self._volumes(env_id, manifest, kubeconfigs, images),
             },
         }
 
@@ -1708,7 +1767,11 @@ class PodComposer:
         ]
 
     def _volumes(
-        self, env_id: str, manifest: Manifest, kubeconfigs: list[_KubeconfigProjection]
+        self,
+        env_id: str,
+        manifest: Manifest,
+        kubeconfigs: list[_KubeconfigProjection],
+        images: Mapping[str, PinnedImage],
     ) -> list[dict[str, Any]]:
         host = self._config.storage.zfs_host_path
         # The env's nested storage root ``<host>/<slug>/envs/<hash>`` — the SAME layout derivation
@@ -1716,9 +1779,11 @@ class PodComposer:
         env_root = f"{host}/{layout.env_rel_path(env_id)}"
         volumes = [
             # The worker ship image as a k8s ImageVolume (the kubelet distributes its root; D121),
-            # mounted read-only at /opt/kubecoder/bin. No ImageVolume or container the controller
-            # composes carries a pull policy of its choosing: the reference's tag, or a catalog
-            # entry's own declaration, decides it (D274).
+            # mounted read-only at /opt/kubecoder/bin. The worker and vsix references are the app's
+            # Build-Main pins, composed as written and never resolved to a digest. No ImageVolume or
+            # container carries a pull policy of the controller's choosing — the reference, or a
+            # catalog entry's own declaration, decides it — except the ``Always`` on a facility
+            # reference no digest was found for (D274).
             {
                 "name": WORKER_VOLUME_NAME,
                 "image": {"reference": self._config.images.worker},
@@ -1800,13 +1865,10 @@ class PodComposer:
                     )
                 )
         # ``.local`` is a k8s ImageVolume mounting the local-home image's root (the kubelet
-        # distributes it).
-        volumes.append(
-            {
-                "name": _overlay_volume(LOCAL_OVERLAY_DIRNAME),
-                "image": {"reference": self._config.images.local_home},
-            }
-        )
+        # distributes it), a facility image (D274).
+        local_home = {"reference": self._config.images.local_home}
+        _pin_image(local_home, "reference", "pullPolicy", images)
+        volumes.append({"name": _overlay_volume(LOCAL_OVERLAY_DIRNAME), "image": local_home})
         # Per-pod emptyDir home overlays (``.kube``): ephemeral, so nothing under them survives a
         # restart or reaches the shared home, and writable by the env uid under the pod's fsGroup.
         for dirname in HOME_OVERLAY_DIRS:
@@ -2377,6 +2439,37 @@ def _reject_colliding_service_ports(ports: list[dict[str, Any]]) -> None:
                 "(check the tcp/udp split entries and the <service>-<port> service-port names)"
             )
         seen.add(name)
+
+
+def deployment_facility_images(config: ControllerConfig) -> frozenset[str]:
+    """Every environment-facility image reference ``config`` names, whatever manifest selects it:
+    the superset of :meth:`PodComposer.facility_images` — the references the digest cache keeps
+    (D274)."""
+    refs = [profile.main_container.get("image") for profile in config.profiles.values()]
+    refs += [service.container.get("image") for service in config.services.values()]
+    refs += [toolchain.container.get("image") for toolchain in config.toolchains.values()]
+    refs.append(config.images.local_home)
+    if config.samba is not None:
+        refs.append(config.samba.image)
+    if config.kaniko is not None:
+        refs.append(config.kaniko.image)
+    return frozenset(ref for ref in refs if ref)
+
+
+def _pin_image(
+    spec: dict[str, Any], ref_key: str, policy_key: str, images: Mapping[str, PinnedImage]
+) -> str | None:
+    """Compose ``spec`` — a container, or an ImageVolume's ``image`` source — at what ``images``
+    maps its reference to, the pinned pull policy going only where ``spec`` declares none. Returns
+    the reference as written when the composed one differs, else None."""
+    written = spec.get(ref_key)
+    pinned = images.get(written) if isinstance(written, str) else None
+    if pinned is None:
+        return None
+    spec[ref_key] = pinned.reference
+    if pinned.pull_policy is not None:
+        spec.setdefault(policy_key, pinned.pull_policy)
+    return written if pinned.reference != written else None
 
 
 def _selected_toolchains(

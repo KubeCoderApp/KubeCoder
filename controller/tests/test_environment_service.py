@@ -35,6 +35,7 @@ from kubecoder_controller.environment_service import (
 )
 from kubecoder_controller.errors import CAUSE_UNKNOWN, ProblemException
 from kubecoder_controller.gitclient import GitError
+from kubecoder_controller.image_digests import CACHE_CONFIG_MAP, CACHE_KEY, ImageDigestResolver
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
@@ -42,6 +43,7 @@ from kubecoder_controller.podcomposer import (
     SYSTEM_PERSISTENT_OVERLAY_DIRS,
     PodComposer,
     SecretCatalog,
+    deployment_facility_images,
 )
 from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.tunnel_reservations import TunnelReservationService
@@ -54,10 +56,12 @@ from .conftest import (
     SECRET_SERVICE_BLOCK,
     DeferredExecutor,
     FakeCoreV1,
+    FakeRegistry,
     InlineExecutor,
     RecordingFleetHub,
     RecordingReclaimClient,
     make_store,
+    sample_digest,
     seed_secret_catalog,
     storage_aligned_config,
 )
@@ -132,6 +136,7 @@ class Harness:
         executor: Any = None,
         overrides: dict[str, Any] | None = None,
         reclaim: Any = None,
+        registry: FakeRegistry | None = None,
     ) -> None:
         config = storage_aligned_config(
             ControllerConfig.model_validate({**SAMPLE_CONFIG, **(overrides or {})}), tmp_path
@@ -167,6 +172,7 @@ class Harness:
         # 105 — tunnel reservation reclaim over the recording sidecar stub (no network).
         self.storage = StorageManager(config)
         self.reclaim = reclaim or RecordingReclaimClient()
+        self.registry = registry or FakeRegistry()
         self.reservations = TunnelReservationService(
             self.meta,
             self.storage,
@@ -192,6 +198,12 @@ class Harness:
             reconciler=self.reconciler,
             executor=self.executor,
             reservations=self.reservations,
+            image_digests=ImageDigestResolver(
+                config.digest_registries,
+                deployment_facility_images(config),
+                self.k8s,
+                self.registry.http,
+            ),
         )
 
     def statuses(self) -> list[EnvStatus]:
@@ -217,9 +229,10 @@ def _harness(
     executor: Any = None,
     overrides: dict[str, Any] | None = None,
     reclaim: Any = None,
+    registry: FakeRegistry | None = None,
 ) -> Harness:
     return Harness(
-        tmp_path, git or WritingGit(), core or FakeCoreV1(), executor, overrides, reclaim
+        tmp_path, git or WritingGit(), core or FakeCoreV1(), executor, overrides, reclaim, registry
     )
 
 
@@ -3571,3 +3584,176 @@ def test_stop_and_kill_leave_the_reservation_for_the_reaper(tmp_path: Path) -> N
     h.service.kill(env_id)
 
     assert h.reclaim.calls == [] and path.exists()
+
+
+# --- slice 231 / D274: the bring-up composes facility images by digest -------------------------
+
+_REGISTRY_OVERRIDES = {"digestRegistries": [{"host": "registry:5000", "plainHttp": True}]}
+_DEV_IMAGE = SAMPLE_CONFIG["profiles"]["claude-dev"]["mainContainer"]["image"]
+_LOCAL_HOME_IMAGE = SAMPLE_CONFIG["images"]["localHome"]
+_POSTGRES_IMAGE = SAMPLE_CONFIG["services"]["postgres"]["container"]["image"]
+_ESP_IDF_IMAGE = SAMPLE_CONFIG["toolchains"]["esp-idf"]["container"]["image"]
+_INLINE_TOOL_IMAGE = "registry:5000/inline-tool:latest"
+_FACILITY_MANIFEST = {
+    "cwd": "DesignAssistant",
+    "services": ["postgres"],
+    "tools": [
+        {"use": "esp-idf"},
+        {"name": "inline", "image": _INLINE_TOOL_IMAGE, "resources": {"limits": {"memory": "1Gi"}}},
+    ],
+}
+_FACILITY = (_DEV_IMAGE, _LOCAL_HOME_IMAGE, _POSTGRES_IMAGE, _ESP_IDF_IMAGE)
+
+
+def _at(ref: str, digest: str) -> str:
+    return f"{ref.rsplit(':', 1)[0]}@{digest}"
+
+
+def _digests(seed: str = "") -> dict[str, str]:
+    return {ref: sample_digest(seed + ref) for ref in _FACILITY}
+
+
+def _pod_containers(h: Harness, env_id: str) -> dict[str, dict]:
+    spec = h.core.pods_named[env_id]["spec"]
+    return {c["name"]: c for c in [*spec["containers"], *spec["initContainers"]]}
+
+
+def _pod_image_volumes(h: Harness, env_id: str) -> dict[str, dict]:
+    spec = h.core.pods_named[env_id]["spec"]
+    return {v["name"]: v["image"] for v in spec["volumes"] if "image" in v}
+
+
+def _registry_harness(
+    tmp_path: Path, registry: FakeRegistry, manifest: Any = None, core: FakeCoreV1 | None = None
+) -> Harness:
+    return _harness(
+        tmp_path,
+        git=WritingGit(manifest or _FACILITY_MANIFEST),
+        core=core,
+        overrides=_REGISTRY_OVERRIDES,
+        registry=registry,
+    )
+
+
+def test_a_bring_up_composes_facility_images_at_the_registrys_digests(tmp_path: Path) -> None:
+    digests = _digests()
+    registry = FakeRegistry(digests)
+    h = _registry_harness(tmp_path, registry)
+
+    env_id = h.service.create(REPO).env_id
+
+    containers = _pod_containers(h, env_id)
+    assert containers["dev"]["image"] == _at(_DEV_IMAGE, digests[_DEV_IMAGE])
+    assert containers["home-seed"]["image"] == containers["dev"]["image"]
+    assert containers["postgres"]["image"] == _at(_POSTGRES_IMAGE, digests[_POSTGRES_IMAGE])
+    assert containers["esp-idf"]["image"] == _at(_ESP_IDF_IMAGE, digests[_ESP_IDF_IMAGE])
+    for name in ("dev", "home-seed", "postgres", "esp-idf"):
+        assert "imagePullPolicy" not in containers[name], name
+    volumes = _pod_image_volumes(h, env_id)
+    assert volumes["home-local"] == {
+        "reference": _at(_LOCAL_HOME_IMAGE, digests[_LOCAL_HOME_IMAGE])
+    }
+    # Composed as written: the app's pins and the author's inline tool, though all three are on
+    # the configured registry.
+    assert volumes["worker"] == {"reference": SAMPLE_CONFIG["images"]["worker"]}
+    assert volumes["vsix"] == {"reference": SAMPLE_CONFIG["images"]["vsix"]}
+    assert containers["inline"]["image"] == _INLINE_TOOL_IMAGE
+    # Each facility reference asked once, and nothing else.
+    assert sorted(registry.asked()) == sorted(_FACILITY)
+    assert _recorded(h, env_id) is None
+
+
+def test_a_rebuilt_tag_is_composed_at_its_new_digest_by_the_next_bring_up(tmp_path: Path) -> None:
+    # Nothing is written to git and the running pod is left alone: the next bring-up asks afresh.
+    registry = FakeRegistry(_digests("old"))
+    h = _registry_harness(tmp_path, registry)
+    env_id = h.service.create(REPO).env_id
+    _running(h, env_id)
+    rebuilt = sample_digest("rebuilt")
+    registry.tags[_DEV_IMAGE] = rebuilt
+
+    h.service.restart(env_id)
+
+    assert _pod_containers(h, env_id)["dev"]["image"] == _at(_DEV_IMAGE, rebuilt)
+
+
+def test_a_bring_up_with_the_registry_down_composes_the_cached_digest(tmp_path: Path) -> None:
+    # The cache an earlier controller wrote is the ConfigMap, so a controller that starts while
+    # the registry does not answer still composes what the node most likely holds.
+    core = FakeCoreV1()
+    cached = sample_digest("cached")
+    core.config_maps[CACHE_CONFIG_MAP] = {"data": {CACHE_KEY: json.dumps({_DEV_IMAGE: cached})}}
+    registry = FakeRegistry()
+    registry.down = True
+    h = _registry_harness(tmp_path, registry, core=core)
+
+    env_id = h.service.create(REPO).env_id
+
+    containers = _pod_containers(h, env_id)
+    assert containers["dev"]["image"] == _at(_DEV_IMAGE, cached)
+    assert "imagePullPolicy" not in containers["dev"]
+    # No digest cached for the rest: as written, pulling Always — and the bring-up completes.
+    assert containers["postgres"]["image"] == _POSTGRES_IMAGE
+    assert containers["postgres"]["imagePullPolicy"] == "Always"
+    assert _pod_image_volumes(h, env_id)["home-local"] == {
+        "reference": _LOCAL_HOME_IMAGE,
+        "pullPolicy": "Always",
+    }
+    assert _recorded(h, env_id) is None
+    assert h.meta.read(env_id).mode is EnvMode.normal
+
+
+def test_the_restart_candidate_contacts_no_registry(tmp_path: Path) -> None:
+    # The throwaway validation compose resolves nothing: a restart asks the registry exactly what
+    # its one bring-up does.
+    registry = FakeRegistry(_digests())
+    h = _registry_harness(tmp_path, registry)
+    env_id = h.service.create(REPO).env_id
+    _running(h, env_id)
+    registry.requests.clear()
+
+    h.service.restart(env_id)
+
+    assert sorted(registry.asked()) == sorted(_FACILITY)
+
+
+def test_the_recovery_floor_is_composed_by_digest(tmp_path: Path) -> None:
+    registry = FakeRegistry(_digests())
+    h = _registry_harness(
+        tmp_path, registry, manifest={"cwd": "DesignAssistant", "tools": [{"use": "ghost"}]}
+    )
+
+    env_id = h.service.create(REPO).env_id
+
+    assert h.meta.read(env_id).mode is EnvMode.recovery
+    assert _pod_containers(h, env_id)["dev"]["image"] == _at(_DEV_IMAGE, _digests()[_DEV_IMAGE])
+
+
+def test_a_compose_time_refusal_resolves_the_floor_without_asking_again(tmp_path: Path) -> None:
+    # compose() refuses a tool named after the reserved dev container only after the manifest's
+    # images were resolved; the floor's are a subset, and none is asked a second time.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "tools": [
+            {"name": "dev", "image": _INLINE_TOOL_IMAGE, "resources": {"limits": {"memory": "1Gi"}}}
+        ],
+    }
+    registry = FakeRegistry(_digests())
+    h = _registry_harness(tmp_path, registry, manifest=manifest)
+
+    env_id = h.service.create(REPO).env_id
+
+    assert h.meta.read(env_id).mode is EnvMode.recovery
+    assert sorted(registry.asked()) == sorted([_DEV_IMAGE, _LOCAL_HOME_IMAGE])
+    assert _pod_containers(h, env_id)["dev"]["image"] == _at(_DEV_IMAGE, _digests()[_DEV_IMAGE])
+
+
+def test_with_no_registry_configured_a_bring_up_composes_as_written(tmp_path: Path) -> None:
+    registry = FakeRegistry(_digests())
+    h = _harness(tmp_path, git=WritingGit(_FACILITY_MANIFEST), registry=registry)
+
+    env_id = h.service.create(REPO).env_id
+
+    assert _pod_containers(h, env_id)["dev"]["image"] == _DEV_IMAGE
+    assert registry.requests == []
+    assert CACHE_CONFIG_MAP not in h.core.config_maps

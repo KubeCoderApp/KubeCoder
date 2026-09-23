@@ -232,6 +232,8 @@ def create_app(context: ControllerContext) -> FastAPI:
                     await client.aclose()
             if context.tunnel_reclaim_client is not None:
                 context.tunnel_reclaim_client.close()  # sync httpx — no await
+            if context.image_digests is not None:
+                context.image_digests.close()  # sync httpx — no await
 
     app = FastAPI(title="KubeCoder controller", lifespan=lifespan)
     app.add_exception_handler(ProblemException, problem_exception_handler)

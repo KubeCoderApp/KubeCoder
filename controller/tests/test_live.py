@@ -7,6 +7,7 @@ or no termination) carries no reason.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from kubecoder_contracts import (
     TunnelStatus,
     WorkerStatus,
 )
-from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
+from kubecoder_controller.constants import CATALOG_IMAGES_ANNOTATION, DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.live import (
     FAILED_PHASES,
     CrashLoop,
@@ -380,6 +381,39 @@ def test_container_creating_carries_reason_without_image() -> None:
         live = live_pod_from_obj(pod)
         assert live.waiting_reason == token
         assert live.waiting_image is None
+
+
+_DIGEST_IMAGE = "registry:5000/foo@sha256:" + "a" * 64
+
+
+def _digest_pulling_pod(annotation: str | None) -> dict:
+    pod = _pod(
+        ready=False,
+        init_container_statuses=[
+            {
+                "name": "postgres",
+                "image": _DIGEST_IMAGE,
+                "state": {"waiting": {"reason": "Pulling"}},
+            }
+        ],
+    )
+    if annotation is not None:
+        pod["metadata"]["annotations"] = {CATALOG_IMAGES_ANNOTATION: annotation}
+    return pod
+
+
+def test_a_digest_composed_container_is_reported_by_its_catalog_image() -> None:
+    # Slice 231 (D274): the status carries the digest the composer pinned; the waiting image is
+    # the repository and tag the catalog wrote, read back off the composer's annotation.
+    annotation = json.dumps({"postgres": "registry:5000/foo:latest"})
+    live = live_pod_from_obj(_digest_pulling_pod(annotation))
+    assert live.waiting_reason == "Pulling"
+    assert live.waiting_image == "registry:5000/foo:latest"
+
+
+@pytest.mark.parametrize("annotation", [None, "{not json", json.dumps({"other": "x:1"})])
+def test_a_container_the_annotation_does_not_name_reports_its_status_image(annotation) -> None:
+    assert live_pod_from_obj(_digest_pulling_pod(annotation)).waiting_image == _DIGEST_IMAGE
 
 
 def test_ready_pod_carries_no_waiting_reason() -> None:

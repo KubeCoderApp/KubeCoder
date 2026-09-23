@@ -15,6 +15,8 @@ in-memory :class:`FakeCoreV1`, seedable by the caller.
 from __future__ import annotations
 
 import base64
+import hashlib
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,7 +58,7 @@ from .dead_weight import DeadWeightDetector
 from .k8s import K8sClient
 from .live import DISRUPTION_TARGET_CONDITION, LiveCache, WorkerStatusCache
 from .metadata import EnvOp, MetadataStore, new_metadata
-from .podcomposer import SecretCatalog
+from .podcomposer import SecretCatalog, deployment_facility_images
 from .repos import RepoService
 from .shutdown import ShutdownMark
 from .storage import StorageManager
@@ -598,6 +600,11 @@ class FakeCoreV1:
         self.config_maps[name] = body
         return body
 
+    def read_namespaced_config_map(self, name: str, _ns: str, **_kw: Any) -> Any:
+        if name not in self.config_maps:
+            raise _api_exception(404)
+        return self.config_maps[name]
+
     def create_namespaced_secret(self, _ns: str, body: Any, **_kw: Any) -> Any:
         # mimic k8s: stringData lands in data, base64-encoded
         data = {
@@ -876,6 +883,43 @@ class RecordingGit:
         self.checkouts.append((str(dest), ref))
 
 
+def sample_digest(seed: str) -> str:
+    """A well-formed ``sha256:`` manifest digest, distinct per ``seed``."""
+    return "sha256:" + hashlib.sha256(seed.encode()).hexdigest()
+
+
+class FakeRegistry:
+    """A stand-in for registries' manifest endpoints (D274), served through ``httpx.MockTransport``
+    — hand :attr:`http` to ``ImageDigestResolver``. ``HEAD /v2/<repository>/manifests/<tag>``
+    answers the digest :attr:`tags` maps ``<host>/<repository>:<tag>`` to, and 404 for any other.
+    Setting :attr:`down` makes every request fail to connect; :attr:`requests` records each one."""
+
+    def __init__(self, tags: dict[str, str] | None = None) -> None:
+        self.tags = dict(tags or {})
+        self.down = False
+        self.requests: list[httpx.Request] = []
+        self.http = httpx.Client(transport=httpx.MockTransport(self._handle))
+
+    def asked(self) -> list[str]:
+        """Each request as the ``<host>/<repository>:<tag>`` reference it asked for."""
+        return [_asked_reference(request) for request in self.requests]
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.down:
+            raise httpx.ConnectError("registry unreachable", request=request)
+        digest = self.tags.get(_asked_reference(request))
+        if request.method != "HEAD" or digest is None:
+            return httpx.Response(404)
+        return httpx.Response(200, headers={"Docker-Content-Digest": digest})
+
+
+def _asked_reference(request: httpx.Request) -> str:
+    match = re.fullmatch(r"/v2/(.+)/manifests/([^/]+)", request.url.path)
+    assert match is not None, request.url
+    return f"{request.url.netloc.decode()}/{match[1]}:{match[2]}"
+
+
 class RecordingReclaimClient:
     """A ``ReclaimSidecarClient``-shaped stub: records every unregister payload and answers with a
     configurable verdict (default confirmed) — no sidecar, no network (slice 105). The reclaim
@@ -935,6 +979,7 @@ def make_context(
     executor: Any | None = None,
     fleet_hub: Any | None = None,
     reclaim_client: Any | None = None,
+    registry: FakeRegistry | None = None,
     enrollments: Any | None = None,
     timer_clock: Any | None = None,
     booting: bool = False,
@@ -952,6 +997,7 @@ def make_context(
     from kubecoder_controller.env_wait import EnvWaitService
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.fleet_stream import FleetStreamHub
+    from kubecoder_controller.image_digests import ImageDigestResolver
     from kubecoder_controller.notification_cursors import NotificationCursorStore
     from kubecoder_controller.notifications import NotificationSubscriptionManager
     from kubecoder_controller.pod_alive import PodAliveObserver
@@ -1068,6 +1114,13 @@ def make_context(
         reconciler=reconciler,
         executor=executor,
         reservations=tunnel_reservations,
+        # 231 — the registry lookups over a FakeRegistry (no network), wired as the production root.
+        image_digests=ImageDigestResolver(
+            config.digest_registries,
+            deployment_facility_images(config),
+            k8s,
+            (registry or FakeRegistry()).http,
+        ),
     )
     # 216 — ①'s held lifecycle calls, wired exactly as the production root (context.py).
     env_waiter = EnvWaitService(env_state_hub, env_service.job_pending)

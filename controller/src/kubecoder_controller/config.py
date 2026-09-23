@@ -544,6 +544,30 @@ class ImagesConfig(ConfigModel):
     local_home: str
 
 
+class DigestRegistryConfig(ConfigModel):
+    """A registry whose environment-facility images a bring-up composes by digest (D274). The
+    controller asks it for a tag's manifest digest anonymously; a registry that wants credentials
+    answers 401, and its references take the fallback."""
+
+    # The reference prefix up to the first ``/`` — ``registry.example:5000`` in
+    # ``registry.example:5000/dev:latest`` — compared verbatim.
+    host: str
+    # Authoring key plainHttp: the lookup goes to ``http://`` rather than ``https://``.
+    plain_http: bool = False
+
+    @field_validator("host")
+    @classmethod
+    def _validate_host(cls, value: str) -> str:
+        # A reference's registry part never carries a scheme, a path or a space, so a host that
+        # does matches no reference and resolves nothing, silently.
+        if value.split() != [value] or "/" in value:
+            raise ValueError(
+                f"digest registry host {value!r} must be a bare host[:port] (no scheme, no path, "
+                "no spaces)"
+            )
+        return value
+
+
 class SambaConfig(ConfigModel):
     """The Samba ``/work`` sidecar (D139) — optional env-pod infrastructure the controller composes
     into every env pod when this block is present (its presence is the deployment-wide on/off
@@ -760,6 +784,9 @@ class ControllerConfig(ConfigModel):
     storage: StorageConfig
     github: GithubConfig = Field(default_factory=GithubConfig)
     images: ImagesConfig
+    # The registries a bring-up resolves facility images on (D274). Default-empty (D191): a stage
+    # without the key resolves nothing and composes every reference as written.
+    digest_registries: list[DigestRegistryConfig] = Field(default_factory=list)
     # The optional Samba /work sidecar (D139): present ⇒ every env pod gets the samba native
     # sidecar + a 445/TCP Service port; absent (default None) ⇒ no samba anywhere and composition
     # is byte-for-byte unchanged. The presence is the deployment-wide on/off switch.
@@ -798,6 +825,17 @@ class ControllerConfig(ConfigModel):
     # :func:`assert_deployment_secret_env_names`. Default-empty: prd runs on it until the stage
     # values declare the map.
     secrets: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("digest_registries")
+    @classmethod
+    def _validate_digest_registries(
+        cls, value: list[DigestRegistryConfig]
+    ) -> list[DigestRegistryConfig]:
+        hosts = [entry.host for entry in value]
+        repeated = sorted({host for host in hosts if hosts.count(host) > 1})
+        if repeated:
+            raise ValueError(f"digestRegistries declares {', '.join(repeated)} more than once")
+        return value
 
     @field_validator("kubeconfigs")
     @classmethod

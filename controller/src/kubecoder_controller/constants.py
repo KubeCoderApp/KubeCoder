@@ -35,6 +35,12 @@ LABEL_FRONT_SERVICE = "kubecoder.local/front-service"
 # below are here rather than in the composer that stamps them.
 DEPLOYMENT_ID_ANNOTATION = "kubecoder.local/deployment-id"
 
+# The image each digest-composed container's catalog entry wrote (D274): a controller-internal pod
+# annotation, a JSON object keyed by container name, present only when some container was composed
+# at a digest. ``live`` reads it so a pulling container is reported by its repository and tag, never
+# by digest. Here rather than in the composer for the reason given above.
+CATALOG_IMAGES_ANNOTATION = "kubecoder.local/catalog-images"
+
 # Selector for "all objects this controller manages".
 MANAGED_SELECTOR = f"{LABEL_MANAGED_BY}={MANAGED_BY}"
 

@@ -28,7 +28,14 @@ from kubecoder_controller import naming
 from kubecoder_controller import status as status_module
 from kubecoder_controller import store as store_module
 from kubecoder_controller.config import ControllerConfig, FleetAdapter, Settings
-from kubecoder_controller.live import LiveCache, LivePod, LiveService, WorkerStatusCache
+from kubecoder_controller.constants import CATALOG_IMAGES_ANNOTATION
+from kubecoder_controller.live import (
+    LiveCache,
+    LivePod,
+    LiveService,
+    WorkerStatusCache,
+    live_pod_from_obj,
+)
 from kubecoder_controller.metadata import (
     QUARANTINE_FILENAME,
     UNKNOWN_REPO,
@@ -1248,6 +1255,36 @@ def test_curated_status_reason_downloading(
     env = store.get(env_id)
     assert env is not None
     assert env.status == EnvStatus.provisioning
+    assert env.status_reason == "Downloading registry:5000/foo:latest"
+
+
+def test_status_reason_names_a_digest_composed_image_by_its_tag(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 231 (D274): a facility image the controller composed at a digest is still reported as
+    # the repository and tag its catalog entry wrote — never the digest.
+    env_id = "e-pull-digest"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    pod = {
+        "metadata": {
+            "annotations": {CATALOG_IMAGES_ANNOTATION: '{"dev": "registry:5000/foo:latest"}'}
+        },
+        "spec": {},
+        "status": {
+            "phase": "Pending",
+            "container_statuses": [
+                {
+                    "name": "dev",
+                    "image": "registry:5000/foo@sha256:" + "b" * 64,
+                    "state": {"waiting": {"reason": "Pulling"}},
+                }
+            ],
+        },
+    }
+    cache.set_pod(env_id, live_pod_from_obj(pod))
+    env = store.get(env_id)
+    assert env is not None
     assert env.status_reason == "Downloading registry:5000/foo:latest"
 
 

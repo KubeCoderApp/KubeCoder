@@ -66,6 +66,7 @@ from .config import ControllerConfig, Settings
 from .env_gate import EnvGate, JobKind, SafePoint
 from .errors import ProblemException, cause_text
 from .gitclient import GitClient, github_repo_url, repo_slug
+from .image_digests import ImageDigestResolver
 from .k8s import K8sClient
 from .manifest_reader import (
     ManifestInvalid,
@@ -183,6 +184,7 @@ class EnvironmentService:
         reconciler: ChangeReconciler,
         executor: Executor,
         reservations: TunnelReservationService,
+        image_digests: ImageDigestResolver,
     ) -> None:
         self._config = config
         self._settings = settings
@@ -196,6 +198,7 @@ class EnvironmentService:
         self._reconciler = reconciler
         self._executor = executor
         self._reservations = reservations
+        self._image_digests = image_digests
         # The per-env lifecycle gate (D127) — in-memory, owned + private (not injected). The
         # stuck-env pass is handed only the read-only in-flight query via :meth:`job_in_flight`.
         # ``on_settled`` is the ① wait's wake (slice 216): the reconciler carries it to the env's
@@ -350,7 +353,8 @@ class EnvironmentService:
         find out whether it *can* be composed. The result is thrown away — bring-up composes the pod
         it actually applies — so the tokens handed in are throwaways rather than the env's real ones
         (a Secret read this seam has no other use for), and the display name is passed only to keep
-        the candidate honest."""
+        the candidate honest. For the same reason it resolves no image digests (D274): the
+        candidate carries every reference as written, and no registry is contacted."""
         work_root = self._storage.work_dir(env_id)
         primary = repo_checkout_dir(work_root, repo)
         try:
@@ -714,6 +718,12 @@ class EnvironmentService:
                 # bring-up).
                 meta = self._meta.read(env_id)
                 name = meta.name if meta else None
+                # The facility images this pod runs, each asked of its registry once (D274): the
+                # dev container and the home-seed init share one answer. Composition itself does no
+                # network I/O.
+                images = self._image_digests.resolve(
+                    env_id, self._composer.facility_images(manifest)
+                )
                 composed: ComposedEnv | None = None
                 if refusal is None:
                     try:
@@ -725,6 +735,7 @@ class EnvironmentService:
                             self_action_token,
                             name,
                             catalog_names=catalog_names,
+                            images=images,
                         )
                     except ManifestInvalid as exc:
                         # compose()'s OWN refusals — a container name colliding with a reserved one,
@@ -740,9 +751,14 @@ class EnvironmentService:
                             env_id,
                             exc,
                         )
+                        images = self._image_digests.resolve(
+                            env_id,
+                            self._composer.facility_images(recovery_manifest(repo)),
+                            known=images,
+                        )
                 if composed is None:
                     composed = self._composer.compose_recovery(
-                        env_id, repo, control_token, self_action_token, name
+                        env_id, repo, control_token, self_action_token, name, images=images
                     )
                 self._k8s.apply_config_map(composed.config_map)
                 self._k8s.apply_secret(composed.secret)

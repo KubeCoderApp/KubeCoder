@@ -10,6 +10,7 @@ constructing model objects.
 
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ from typing import Any
 
 from kubecoder_contracts import WorkerStatus
 
-from .constants import DEPLOYMENT_ID_ANNOTATION
+from .constants import CATALOG_IMAGES_ANNOTATION, DEPLOYMENT_ID_ANNOTATION
 from .metadata import ReadyWatermark
 
 
@@ -64,9 +65,10 @@ class LivePod:
     death_reason: str | None = None
     death_exit_code: int | None = None
     # The raw `state.waiting.reason` of the first container in a waiting state (init or main)
-    # plus that container's image (slice 031, #78). RAW extraction only — the curation into a
-    # friendly status_reason phrase happens at projection time (store.py), not here. Both None
-    # on a pod with no waiting container (a ready/running pod).
+    # plus that container's image as its catalog entry wrote it — never a digest the controller
+    # composed it at (slice 031, #78; D274). RAW extraction only — the curation into a friendly
+    # status_reason phrase happens at projection time (store.py), not here. Both None on a pod
+    # with no waiting container (a ready/running pod).
     waiting_reason: str | None = None
     waiting_image: str | None = None
     # A pod-level "cannot be scheduled" signal (slice 110, #211): True iff the pod carries a
@@ -409,20 +411,35 @@ def _death_reason(obj: Any) -> tuple[str | None, int | None]:
     return None, None
 
 
-def _waiting(obj: Any) -> tuple[str | None, str | None]:
+def _waiting(obj: Any, catalog_images: dict[str, str]) -> tuple[str | None, str | None]:
     """The ``(reason, image)`` of the first container in a ``state.waiting`` state, scanning
     init containers before main containers (an init-container image pull blocks the pod and
     runs first). Returns ``(None, None)`` for a pod with no waiting container (slice 031, #78).
 
     Raw extraction only: the raw k8s reason token (Pulling/ImagePullBackOff/ContainerCreating
-    …) is returned verbatim; the curation into a friendly phrase is the projection's job."""
+    …) is returned verbatim; the curation into a friendly phrase is the projection's job. The
+    image is the status's own unless ``catalog_images`` names the container: the status carries
+    the digest a facility image was composed at (D274)."""
     init_statuses = _get(obj, "status", "init_container_statuses") or []
     container_statuses = _get(obj, "status", "container_statuses") or []
     for cs in [*init_statuses, *container_statuses]:
         wreason = _get(cs, "state", "waiting", "reason")
         if wreason:
-            return wreason, _get(cs, "image")
+            return wreason, catalog_images.get(_get(cs, "name"), _get(cs, "image"))
     return None, None
+
+
+def _catalog_images(annotations: dict[str, str]) -> dict[str, str]:
+    """The composer's CATALOG_IMAGES_ANNOTATION — container name → the image its catalog entry
+    wrote — or ``{}`` on a pod without a readable one."""
+    raw = annotations.get(CATALOG_IMAGES_ANNOTATION)
+    if raw is None:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _condition(obj: Any, condition_type: str) -> Any:
@@ -533,12 +550,12 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     restart_count = sum(int(_get(cs, "restart_count") or 0) for cs in container_statuses)
     restart_reason, restart_exit_code = _restart_reason(obj)
     death_reason, death_exit_code = _death_reason(obj)
-    waiting_reason, waiting_image = _waiting(obj)
-    # The composer's deployment stamp (D156), lifted through the same tolerant walk
+    # The composer's annotations (D156, D274), lifted through the same tolerant walk
     # ``live_service_from_obj`` uses for the Service's LoadBalancer ingress — so it reads a
     # ``V1Pod`` model object (production) and a plain dict (``FakeCoreV1``) alike, and a pod with
     # no annotations at all yields None rather than raising.
     annotations = _get(obj, "metadata", "annotations") or {}
+    waiting_reason, waiting_image = _waiting(obj, _catalog_images(annotations))
     return LivePod(
         phase=_get(obj, "status", "phase") or "Unknown",
         ready=ready,

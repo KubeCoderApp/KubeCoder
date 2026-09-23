@@ -947,6 +947,48 @@ def test_clone_host_rejects_anything_but_a_bare_host(value: str) -> None:
     assert "bare host name" in str(exc.value)
 
 
+# --- slice 231: digestRegistries (D274) -------------------------------------------------
+
+
+def test_digest_registries_default_to_none() -> None:
+    # D191's resting value: a stage whose chart sets no registry resolves nothing.
+    assert ControllerConfig.model_validate(SAMPLE_CONFIG).digest_registries == []
+
+
+def test_digest_registries_parse_host_and_plain_http() -> None:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["digestRegistries"] = [
+        {"host": "images.test:5000", "plainHttp": True},
+        {"host": "images.example"},
+    ]
+    registries = ControllerConfig.model_validate(data).digest_registries
+    assert [(r.host, r.plain_http) for r in registries] == [
+        ("images.test:5000", True),
+        ("images.example", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    "value", ["http://images.test:5000", "images.test:5000/", "images.test:5000/dev", "", "a b"]
+)
+def test_a_digest_registry_host_is_a_bare_host(value: str) -> None:
+    # The host is compared with a reference's registry part, which never carries a scheme, a path
+    # or a space: such a host would silently resolve nothing.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["digestRegistries"] = [{"host": value}]
+    with pytest.raises(ValidationError) as exc:
+        ControllerConfig.model_validate(data)
+    assert "bare host[:port]" in str(exc.value)
+
+
+def test_a_digest_registry_is_declared_once() -> None:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["digestRegistries"] = [{"host": "images.test:5000"}, {"host": "images.test:5000"}]
+    with pytest.raises(ValidationError) as exc:
+        ControllerConfig.model_validate(data)
+    assert "images.test:5000 more than once" in str(exc.value)
+
+
 # --- slice 036: timezone (projected as the env pod's TZ) --------------------------------
 
 

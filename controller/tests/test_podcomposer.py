@@ -18,6 +18,7 @@ from kubecoder_controller.config import (
     FleetAdapter,
 )
 from kubecoder_controller.constants import (
+    CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
     LABEL_ENV_ID,
     LABEL_FRONT_SERVICE,
@@ -25,6 +26,7 @@ from kubecoder_controller.constants import (
     env_labels,
 )
 from kubecoder_controller.gitclient import repo_slug
+from kubecoder_controller.image_digests import PinnedImage
 from kubecoder_controller.layout import shared_repo_rel_path
 from kubecoder_controller.manifest_reader import ManifestInvalid
 from kubecoder_controller.podcomposer import (
@@ -46,6 +48,7 @@ from kubecoder_controller.podcomposer import (
     WORKER_VOLUME_NAME,
     CatalogUnavailable,
     PodComposer,
+    deployment_facility_images,
     persistent_overlay_dirs,
     recovery_manifest,
     required_catalog_keys,
@@ -70,6 +73,7 @@ from .conftest import (
     FakeCoreV1,
     _api_exception,
     fake_secret_catalog,
+    sample_digest,
 )
 
 ENV_ID = "pvginkel-designassistant-abc123"
@@ -108,11 +112,14 @@ def _compose():
     )
 
 
-def _compose_manifest(manifest_dict, *, config_dict=None, catalog=None, fleet_adapter=None):
+def _compose_manifest(
+    manifest_dict, *, config_dict=None, catalog=None, fleet_adapter=None, images=None
+):
     """Compose ``manifest_dict``. ``catalog`` overrides the live admissible-name source — pass a
     ``fake_secret_catalog(...)`` to model a catalog that is missing a key, empty, or unreadable.
     ``fleet_adapter`` is the deployment half of the ``fleetAdmin`` switch; the default None models
-    a deployment that was handed no adapter endpoint or bearer reference."""
+    a deployment that was handed no adapter endpoint or bearer reference. ``images`` is the
+    bring-up's digest resolution (D274); None composes every reference as written."""
     config = ControllerConfig.model_validate(config_dict or SAMPLE_CONFIG)
     manifest = Manifest.model_validate(manifest_dict)
     composer = PodComposer(
@@ -130,6 +137,7 @@ def _compose_manifest(manifest_dict, *, config_dict=None, catalog=None, fleet_ad
         f"{ENV_ID}.self-tok",
         None,
         catalog_names=composer.catalog_names(),
+        images=images,
     )
 
 
@@ -4368,10 +4376,11 @@ def test_resolving_the_catalog_reads_keys_and_never_values() -> None:
 
 
 # --- slice 231 / D274: the controller forces no pull policy ---------------------------------
-#     No container or ImageVolume the controller composes carries a pull policy of its choosing. A
-#     catalog entry's declared ``imagePullPolicy`` reaches its container unchanged, and the
-#     home-seed init follows its profile's ``mainContainer``; anything else is left to Kubernetes'
-#     tag-based default.
+#     No container or ImageVolume the controller composes carries a pull policy of its choosing,
+#     save the ``Always`` on a facility reference the bring-up found no digest for (the next
+#     section; these compose with no resolution). A catalog entry's declared ``imagePullPolicy``
+#     reaches its container unchanged, and the home-seed init follows its profile's
+#     ``mainContainer``; anything else is left to Kubernetes' tag-based default.
 
 # Every container and init container of the full spread below: the three built FROM SCRATCH
 # (home-seed, samba, kaniko), the raw-dict passthroughs (dev, a toolchain, both services) and an
@@ -4388,15 +4397,26 @@ _PULL_POLICY_SPREAD = {
 }
 
 
-def _compose_pull_policy_spread(config_dict: dict):
-    """Compose SAMPLE_CONFIG-derived ``config_dict`` + the samba and image-builder blocks against a
-    manifest that reaches every container kind in :data:`_PULL_POLICY_SPREAD`."""
+# The manifest that reaches every container kind in :data:`_PULL_POLICY_SPREAD`.
+_SPREAD_MANIFEST = {
+    **SAMPLE_MANIFEST,
+    "tools": [_TOOL_RENAMED, {"use": "esp-idf"}],
+    "imageBuilder": True,
+}
+
+
+def _spread_config(config_dict: dict) -> dict:
+    """SAMPLE_CONFIG-derived ``config_dict`` + the samba and image-builder blocks."""
     config_dict = copy.deepcopy(config_dict)
     config_dict["samba"] = copy.deepcopy(SAMBA_CONFIG_BLOCK)
     config_dict["kaniko"] = copy.deepcopy(IMAGE_BUILDER_CONFIG_BLOCK)
+    return config_dict
+
+
+def _compose_pull_policy_spread(config_dict: dict, *, images=None):
+    """Compose :data:`_SPREAD_MANIFEST` against :func:`_spread_config` of ``config_dict``."""
     return _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}], "imageBuilder": True},
-        config_dict=config_dict,
+        _SPREAD_MANIFEST, config_dict=_spread_config(config_dict), images=images
     )
 
 
@@ -4456,6 +4476,125 @@ def test_inline_manifest_tool_gets_no_pull_policy() -> None:
     # ``ManifestTool`` is extra="forbid" with no such field, so the composer adds none.
     tool = _sidecar(_compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}), "esp-idf")
     assert "imagePullPolicy" not in tool
+
+
+# --- slice 231 / D274: facility images composed at the bring-up's resolution ----------------
+#     The bring-up resolves :meth:`PodComposer.facility_images` and hands compose() the answer;
+#     composition substitutes it into the facility containers and the local-home volume only.
+
+_DEV_IMAGE = SAMPLE_CONFIG["profiles"]["claude-dev"]["mainContainer"]["image"]
+_LOCAL_HOME_IMAGE = SAMPLE_CONFIG["images"]["localHome"]
+_ESP_IDF_IMAGE = SAMPLE_CONFIG["toolchains"]["esp-idf"]["container"]["image"]
+# The spread's facility references by the container that runs each; the local-home volume's apart.
+_SPREAD_FACILITY_BY_CONTAINER = {
+    "dev": _DEV_IMAGE,
+    HOME_SEED_NAME: _DEV_IMAGE,
+    "postgres": SAMPLE_CONFIG["services"]["postgres"]["container"]["image"],
+    "minio": SAMPLE_CONFIG["services"]["minio"]["container"]["image"],
+    "esp-idf": _ESP_IDF_IMAGE,
+    "samba": SAMBA_CONFIG_BLOCK["image"],
+    IMAGE_BUILDER_CONTAINER_NAME: IMAGE_BUILDER_CONFIG_BLOCK["image"],
+}
+_SPREAD_FACILITY = {*_SPREAD_FACILITY_BY_CONTAINER.values(), _LOCAL_HOME_IMAGE}
+
+
+def _at_digest(ref: str) -> str:
+    return f"{ref.rsplit(':', 1)[0]}@{sample_digest(ref)}"
+
+
+def _spread_containers(composed) -> dict[str, dict]:
+    spec = composed.pod["spec"]
+    return {c["name"]: c for c in [*spec["containers"], *spec["initContainers"]]}
+
+
+def _image_volumes(composed) -> dict[str, dict]:
+    return {v["name"]: v["image"] for v in composed.pod["spec"]["volumes"] if "image" in v}
+
+
+def test_facility_images_are_the_references_a_pod_runs_its_facility_from() -> None:
+    # Not the worker and vsix pins, and not the inline tool — whose image here is the SAME
+    # reference as the esp-idf toolchain's, which is facility through the toolchain alone.
+    config = ControllerConfig.model_validate(_spread_config(SAMPLE_CONFIG))
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    assert _TOOL_RENAMED["image"] == _ESP_IDF_IMAGE
+    assert composer.facility_images(Manifest.model_validate(_SPREAD_MANIFEST)) == _SPREAD_FACILITY
+    floor = composer.facility_images(recovery_manifest("pvginkel/DesignAssistant"))
+    assert floor == {_DEV_IMAGE, _LOCAL_HOME_IMAGE, SAMBA_CONFIG_BLOCK["image"]}
+
+
+def test_deployment_facility_images_are_every_facility_reference_the_config_names() -> None:
+    config_dict = _spread_config(SAMPLE_CONFIG)
+    config_dict["profiles"]["big"] = {
+        "mainContainer": {
+            "name": "dev",
+            "image": "registry:5000/kube-coder-dev:big",
+            "resources": {"limits": {"memory": "16Gi"}},
+        }
+    }
+    config = ControllerConfig.model_validate(config_dict)
+    assert deployment_facility_images(config) == {
+        *_SPREAD_FACILITY,
+        "registry:5000/kube-coder-dev:big",
+    }
+
+
+def test_resolved_facility_images_compose_at_their_digests() -> None:
+    images = {ref: PinnedImage(_at_digest(ref)) for ref in _SPREAD_FACILITY}
+    composed = _compose_pull_policy_spread(SAMPLE_CONFIG, images=images)
+    containers = _spread_containers(composed)
+    for name, ref in _SPREAD_FACILITY_BY_CONTAINER.items():
+        assert containers[name]["image"] == _at_digest(ref), name
+        assert "imagePullPolicy" not in containers[name], name
+    # The dev container and the home-seed init run one digest.
+    assert containers["dev"]["image"] == containers[HOME_SEED_NAME]["image"]
+    volumes = _image_volumes(composed)
+    assert volumes["home-local"] == {"reference": _at_digest(_LOCAL_HOME_IMAGE)}
+    # The app's pins and the author's inline tool are composed as written.
+    assert volumes[WORKER_VOLUME_NAME] == {"reference": SAMPLE_CONFIG["images"]["worker"]}
+    assert volumes[VSIX_VOLUME_NAME] == {"reference": SAMPLE_CONFIG["images"]["vsix"]}
+    assert containers["esp-idf-tool"]["image"] == _TOOL_RENAMED["image"]
+
+
+def test_a_digest_composed_container_is_annotated_with_its_catalog_image() -> None:
+    # What lets a still-starting env's status reason name the tag, never the digest.
+    images = {ref: PinnedImage(_at_digest(ref)) for ref in _SPREAD_FACILITY}
+    composed = _compose_pull_policy_spread(SAMPLE_CONFIG, images=images)
+    annotation = composed.pod["metadata"]["annotations"][CATALOG_IMAGES_ANNOTATION]
+    assert json.loads(annotation) == _SPREAD_FACILITY_BY_CONTAINER
+    unresolved = _compose_pull_policy_spread(SAMPLE_CONFIG)
+    assert CATALOG_IMAGES_ANNOTATION not in unresolved.pod["metadata"]["annotations"]
+
+
+def test_the_fallback_pulls_always_where_no_policy_is_declared() -> None:
+    # A reference with no digest to compose is composed as written, pulling Always — the one policy
+    # the controller writes, and only where the catalog entry declares none.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["postgres"]["container"]["imagePullPolicy"] = "IfNotPresent"
+    images = {ref: PinnedImage(ref, "Always") for ref in _SPREAD_FACILITY}
+    composed = _compose_pull_policy_spread(config_dict, images=images)
+    containers = _spread_containers(composed)
+    for name, ref in _SPREAD_FACILITY_BY_CONTAINER.items():
+        assert containers[name]["image"] == ref, name
+        expected = "IfNotPresent" if name == "postgres" else "Always"
+        assert containers[name]["imagePullPolicy"] == expected, name
+    assert "imagePullPolicy" not in containers["esp-idf-tool"]
+    volumes = _image_volumes(composed)
+    assert volumes["home-local"] == {"reference": _LOCAL_HOME_IMAGE, "pullPolicy": "Always"}
+    assert set(volumes[WORKER_VOLUME_NAME]) == set(volumes[VSIX_VOLUME_NAME]) == {"reference"}
+    # Nothing was composed at another reference, so there is nothing to annotate.
+    assert CATALOG_IMAGES_ANNOTATION not in composed.pod["metadata"]["annotations"]
+
+
+def test_the_recovery_floor_composes_at_its_resolved_images() -> None:
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    images = {ref: PinnedImage(_at_digest(ref)) for ref in (_DEV_IMAGE, _LOCAL_HOME_IMAGE)}
+    composed = composer.compose_recovery(
+        ENV_ID, "pvginkel/DesignAssistant", "control-tok", f"{ENV_ID}.self-tok", None, images=images
+    )
+    assert composed.pod["spec"]["containers"][0]["image"] == _at_digest(_DEV_IMAGE)
+    assert _sidecar(composed, HOME_SEED_NAME)["image"] == _at_digest(_DEV_IMAGE)
+    assert _image_volumes(composed)["home-local"] == {"reference": _at_digest(_LOCAL_HOME_IMAGE)}
 
 
 # --- slice 102: the merged profile+manifest `env` on the dev container (D167) ------------

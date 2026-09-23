@@ -24,13 +24,14 @@ from .env_wait import EnvWaitService
 from .environment_service import EnvironmentService
 from .fleet_stream import FleetStreamHub
 from .gitclient import GitClient
+from .image_digests import ImageDigestResolver
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
 from .notification_cursors import NotificationCursorStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .pod_alive import PodAliveObserver
-from .podcomposer import PodComposer, SecretCatalog
+from .podcomposer import PodComposer, SecretCatalog, deployment_facility_images
 from .projects import ProjectService
 from .ready_watermark import ReadyWatermarkObserver
 from .rename_service import RenameService
@@ -120,6 +121,8 @@ class ControllerContext:
     # The sync httpx client behind the reclaim sidecar actuator — closed by the lifespan.
     # ``None`` in tests, whose fake reclaim client owns no connection pool.
     tunnel_reclaim_client: ReclaimSidecarClient | None = None
+    # The sync httpx client behind the bring-up's registry lookups (D274) — closed by the lifespan.
+    image_digests: ImageDigestResolver | None = None
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None
     project_service: ProjectService | None = None
@@ -225,6 +228,10 @@ def build_context(
         max_tunnels=config.max_tunnels,
     )
     tunnel_reservation_loop = TunnelReservationLoop(tunnel_reservations)
+    # 231 — the bring-up's facility-image digest lookup and its cache ConfigMap (D274).
+    image_digests = ImageDigestResolver(
+        config.digest_registries, deployment_facility_images(config), k8s
+    )
     env_service = EnvironmentService(
         config=config,
         settings=settings,
@@ -238,6 +245,7 @@ def build_context(
         reconciler=reconciler,
         executor=executor,
         reservations=tunnel_reservations,
+        image_digests=image_digests,
     )
     # 216 — the wait subscribes to the pushed-state hub and anchors on the lifecycle gate's
     # outstanding-job count; the testing.py composition root must stay identical.
@@ -421,6 +429,7 @@ def build_context(
         timer_loop=timer_loop,
         env_service=env_service,
         tunnel_reclaim_client=tunnel_reclaim_client,
+        image_digests=image_digests,
         tunnel_service=tunnel_service,
         session_service=session_service,
         project_service=project_service,
