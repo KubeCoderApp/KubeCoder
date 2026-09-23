@@ -89,8 +89,8 @@ typed in the dev container. That is what lets one tool drive another —
 - **The environment it carries across is the calling container's.**
   [What crosses](#the-environment-it-runs-in) is the ambient environment of the container the command
   was typed in, and a tool container does not hold what the dev container does — no `GH_TOKEN`, none
-  of your [`secrets:`](../reference/config-yaml.md#secrets), none of your top-level
-  [`env:`](../reference/config-yaml.md#env). A command that authenticates off one of those works from
+  of your [`secrets:`](../reference/config-yaml.md#secrets) or the ones your deployment gives every
+  environment, none of your top-level [`env:`](../reference/config-yaml.md#env). A command that authenticates off one of those works from
   the dev container and fails, unauthenticated, from a tool container.
 - **`cexec` is on the command's `PATH`, not the container's.** It resolves in what `kc cexec` starts
   in a tool container; a shell you get into that container by some other route does not find it under
@@ -173,8 +173,8 @@ crosses. That linked table is the whole of the block a tool carries: a `KUBECODE
 tool reads it as unset.
 
 **Your secrets cross with it.** Run from the dev container, which is where they live, `kc cexec`
-carries `GH_TOKEN`, your [`secrets:`](../reference/config-yaml.md#secrets) and
-your [`env:`](../reference/config-yaml.md#env) into the tool: a tool sidecar is part of the same
+carries `GH_TOKEN`, your [`secrets:`](../reference/config-yaml.md#secrets), the secrets your
+deployment gives every environment and your [`env:`](../reference/config-yaml.md#env) into the tool: a tool sidecar is part of the same
 pod and is trusted with what the dev container holds. Values are applied to the remote process
 directly and never written into its command line, so nothing mirrored shows up in the tool's process
 list.

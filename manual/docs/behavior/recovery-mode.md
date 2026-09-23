@@ -33,7 +33,7 @@ no exposed ports, no image builder, no extra or shared repositories, no home ove
 [`kc env describe`](../reference/cli/kc-env-describe.md) prints `(none)` for every section below the
 header.
 
-Two absences are worth calling out because they are not simply "your file, ignored":
+Three absences are worth calling out because they are not simply "your file, ignored":
 
 - **No GitHub token.** A recovery environment's GitHub level is `none`, whatever your file asked for
   — it is not the environment you declared, so it gets no token you did not build it with. VS Code
@@ -43,6 +43,9 @@ Two absences are worth calling out because they are not simply "your file, ignor
 - **No kubeconfig files.** `~/.kube` is empty whatever your deployment normally projects into it —
   including any file it hands *every* environment — so nothing in the environment holds credentials
   for a cluster.
+- **None of the secrets your deployment gives every environment.** The variables its operator hands
+  every environment from the secret catalog are absent too, so a command that authenticates with one
+  fails here. They come back with the normal environment.
 
 Nothing under a recovery environment's `/work` is offered for clean-up, either: with none of your
 `repos:` in effect, what is checked out there is what you are working in, not a leftover copy.
@@ -77,8 +80,9 @@ Anything that stops KubeCoder building the environment from your file:
   a `profile`, a `services` entry, a `tools[].use` or a `secrets` value your deployment's catalogs do
   not hold, or a [key the catalog is missing](../reference/config-yaml.md#a-key-the-catalog-is-missing)
   that a service you selected needs. Nothing is substituted or dropped to get such a file running;
-- a **secret catalog the deployment cannot read**, which is not your file's fault at all — the error
-  entry says so, and it is one to take to whoever runs the deployment.
+- a **secret catalog the deployment cannot use** — unreadable, or missing a key the deployment itself
+  names — which is not your file's fault at all: the error entry says so, and it is one to take to
+  whoever runs the deployment.
 
 One thing that looks similar is **not** this: a `config.yaml` that went bad **after** the pod was
 built. That environment is still running what it was built from; it carries a warning saying the file
@@ -89,7 +93,8 @@ cannot be read, and is reported with no services and no ports until it can.
 1. **Fix what was refused.** Usually that is `.kubecoder/config.yaml`, which was never overwritten —
    it is exactly as you wrote it. Where the error names a catalog key your deployment does not hold,
    nothing you can write in that file fixes it: that one goes to whoever runs the deployment, and
-   dropping the service that needs it gets you back to normal in the meantime.
+   where a service you selected is what needs it, dropping that service gets you back to normal in
+   the meantime.
 2. **[Restart the environment.](restart.md)** From inside it,
    [`kc env restart`](../reference/cli/kc-env-restart.md); from Telegram, **Restart** on its card;
    from an attached VS Code window, `F1` → **KubeCoder: Restart**, or **Restart** on the dialog

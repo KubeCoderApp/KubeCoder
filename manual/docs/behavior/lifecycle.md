@@ -330,10 +330,10 @@ if the pod comes up and then goes away again, that one KubeCoder is watching for
 started again.
 
 A bad `.kubecoder/config.yaml` is **not** one of the things that lands an environment here, and
-neither is a secret catalog the deployment cannot read. A file KubeCoder
+neither is a secret catalog the deployment cannot use. A file KubeCoder
 [refuses](../reference/config-yaml.md#validation-and-where-the-errors-show-up) — a
 [name the catalog does not have](../reference/config-yaml.md#a-name-the-catalog-does-not-have)
-included — builds in [recovery mode](recovery-mode.md), and so does an unreadable catalog. The
+included — builds in [recovery mode](recovery-mode.md), and so does an unusable catalog. The
 environment comes up `running` either way — so there is nothing to Retry, and a restart is what
 applies the correction once you have made it.
 

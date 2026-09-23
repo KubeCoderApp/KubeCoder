@@ -96,8 +96,9 @@ default.
 | The **catalog** Secret | named by `KUBECODER_CATALOG_SECRET`, default `kubecoder-secret-catalog` |
 
 The catalog is validated at bring-up: a missing required key fails the environment, not just a feature.
-What it must hold unconditionally is one key per `controllerConfig.kubeconfigs` entry (step 7) — none
-at all if you declare no kubeconfig. Add the samba credential key when samba is on, one key per
+What it must hold unconditionally is one key per `controllerConfig.kubeconfigs` entry (step 7) and
+every key the `controllerConfig.secrets` map names — none at all if you declare neither. Add the
+samba credential key when samba is on, one key per
 `controllerConfig.services` entry that declares `secrets:`, and `github-rw` for environments whose
 manifest asks for `github: rw`.
 

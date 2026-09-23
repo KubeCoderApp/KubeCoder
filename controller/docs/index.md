@@ -247,7 +247,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   once-if-absent dotfiles (D116) and the sticky bit it sets on the shared `/tmp`, and the Claude
   preamble rendered outside the home (D137).
 - [kubernetes/pod-env.md](kubernetes/pod-env.md) — environment variables: the dev container's
-  platform block, plain `env` declared at two levels and merged (D167), the `KUBECODER_*` block
+  platform block, plain `env` declared at two levels and merged (D167), the deployment-wide catalog
+  secrets every env's dev container receives and the repo's precedence over them (D275), the
+  `KUBECODER_*` block
   projected natively onto tool sidecars and how an existing env picks it up (D181), and the trust
   boundary that draws.
 - [kubernetes/sidecars.md](kubernetes/sidecars.md) — sidecar composition and the init order: service

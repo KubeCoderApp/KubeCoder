@@ -142,7 +142,7 @@ env:
     value: kensho-dev
 
 # Environment variables projected from the deployment's secret catalog: ENV_VAR: <catalog key>.
-# `kc catalog` lists the catalog's key names.
+# `kc catalog` lists the catalog's key names, marking any every environment already gets.
 secrets:
   MY_API_KEY: <secret-catalog-key>
 
@@ -654,6 +654,13 @@ secrets:
 The key on the left is the variable name your code sees; the value on the right is a key in the
 deployment's [catalog](#names-that-come-from-the-catalog). The secret value itself never appears in
 your repository. [`kc catalog`](cli/kc-catalog.md) lists the catalog's key names — never a value.
+
+**Your deployment may already give every environment some.** Its operator can name secrets that
+reach every environment's dev container with no entry in this file (the controller config's
+[`secrets`](controller-yaml.md#secrets)). `kc catalog` marks each one with every variable it arrives
+as — `<secret-catalog-key> (in every environment as <ENV_VAR>)` — and that variable needs no line
+here. Declaring it here anyway, in `secrets:` or in [`env:`](#env), is allowed: your entry is the one
+this environment gets.
 
 A value the catalog does not hold **refuses the file** — the environment does not come up a variable
 short ([a name the catalog does not have](#a-name-the-catalog-does-not-have)). A key you have only

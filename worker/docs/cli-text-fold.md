@@ -28,6 +28,7 @@ token can.
 
 The rows the fold never sees print whole however wide they are: `kc env describe`'s `capabilities:`
 deep links (its `sshd:` row renders at 96 columns), its `ports:` rows carrying URLs and a catalog
-entry's `ports:` and `memory limit:` rows — KubeCoder's own structured data rather than prose — and
+entry's `ports:` and `memory limit:` rows and a `secrets:` row marking the variables a deployment-wide
+secret arrives as — KubeCoder's own structured data rather than prose — and
 `kc env describe`'s `issues:` detail, the controller's own refusal text, altered by nothing in `kc`.
 `--output=json` folds nothing in either command.

@@ -104,8 +104,8 @@ start — logging the problem and exiting — when:
   every service is listed at once;
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
   `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and all three of its
-  keys). Everything else has a default, and `services`, `toolchains`, `whitelist`, `kubeconfigs`
-  and `nodes` default to empty;
+  keys). Everything else has a default, and `services`, `toolchains`, `whitelist`, `kubeconfigs`,
+  `nodes` and `secrets` default to empty;
 - `defaultProfile` does not name a key of `profiles`;
 - `externalBaseUrl` or `internalBaseUrl` is not an `http`/`https` origin carrying a host;
 - a toolchain has a non-positive `shmSize`, an `activationWrapper` that is empty or whose first
@@ -133,6 +133,10 @@ start — logging the problem and exiting — when:
   `github`, which a repository parses as its own
   [`capabilities.github`](config-yaml.md#capabilitiesgithub) instead, leaving the entry on its
   `default` forever; or two entries declare the same `file` or the same `catalogKey`. Every
+  offending entry is listed at once;
+- a top-level [`secrets`](#secrets) entry names an environment variable that is not a well-formed
+  name, one the platform owns, or one a profile's `env` already declares. The catalog *key* it maps
+  to is not checked here — [`secrets`](#secrets) says what an absent one does instead. Every
   offending entry is listed at once;
 - [`github`](#github)'s `cloneHost` is not a bare host name: a scheme, a path or a space in the
   value refuses startup rather than leaving every clone token-less and every shared repository URL
@@ -180,8 +184,8 @@ Two things around this are easy to get wrong:
   has changed here since its pod was built: a profile's `mainContainer` image, resources, memory
   limit and `env`, a service's `container` and its [`secrets`](#services), every toolchain's
   `container` and its [`homeOverlays`](#toolchains), the [`kubeconfigs`](#kubeconfigs) it projects
-  and the grant defaults an environment does not override itself, and the [`sshd`](#sshd) keys that
-  may log in to it.
+  and the grant defaults an environment does not override itself, the [`secrets`](#secrets) every
+  environment gets, and the [`sshd`](#sshd) keys that may log in to it.
 
     You will not normally have to do that, because the deploy that delivered the change already
     recreated every running environment. It shows up when one was left behind — the roll skips an
@@ -381,6 +385,11 @@ codeTunnel:
 # OPTIONAL. Timers, the scheduled prompts KubeCoder runs. An absent block is every default.
 timers:
   runTimeoutMinutes: 60               # default 60; must be above 0. One value for every timer
+
+# OPTIONAL (default empty). Secrets EVERY environment's dev container gets, with no entry in its
+# .kubecoder/config.yaml: ENV_VAR -> secret-catalog key, handed over by reference.
+secrets:
+  CI_API_TOKEN: ci-api-token          # a key the catalog lacks refuses EVERY environment
 ```
 
 ## Key reference
@@ -496,7 +505,8 @@ That is what a healthy environment looks like, not a sign that something ignored
 that are true for every environment on this profile, such as the Keycloak realm most projects should
 authenticate against. Each entry is a `{name, value}` pair, written in the clear; there is no
 `valueFrom`, and secret material belongs in the
-[secret catalog](#what-this-file-defines-and-what-selects-it) instead.
+[secret catalog](#what-this-file-defines-and-what-selects-it) instead — the top-level
+[`secrets`](#secrets) is how every environment gets one.
 
 - **It is a field of the profile, a sibling of `mainContainer` — not a key inside it.** Writing the
   variables under `mainContainer.env` looks equivalent and is not: the controller assigns the dev
@@ -1108,6 +1118,47 @@ default.
   environment first sends its prompt only once the environment is up, and the timeout starts
   then.
 
+### `secrets`
+
+**Optional**, default empty. Secrets **every** environment gets: a map of environment-variable name
+to a key of the deployment's [secret catalog](#what-this-file-defines-and-what-selects-it), the same
+shape as a repository's [`secrets:`](config-yaml.md#secrets).
+
+```yaml
+secrets:
+  CI_API_TOKEN: ci-api-token
+```
+
+Each entry reaches the dev container of every environment as that variable, **by reference** — the
+pod spec names the catalog Secret and the key, Kubernetes resolves it when the container starts, and
+the value is never copied into this file or into any repository. It is the place for a credential
+every project needs, which would otherwise be repeated in every repository's `config.yaml`. One
+catalog key may be named under several variables.
+
+- **The dev container only.** No service or tool sidecar gets these variables. A command run with
+  [`kc cexec`](../behavior/cexec.md) from the dev container carries them across, as it does the
+  rest of the dev container's environment.
+- **A repository's own entry wins.** A `.kubecoder/config.yaml` that declares the same variable —
+  in its `secrets:` or its `env:` — gets its own entry for it, and the one here is left out of that
+  environment. Nothing is refused, so a repository that already names the variable keeps working,
+  and one that needs a different key can have it.
+- **[`kc catalog`](cli/kc-catalog.md) shows them.** Its `secrets:` list marks each key named here
+  with every variable it arrives as — `ci-api-token (in every environment as CI_API_TOKEN)` — so a
+  repository's author can see it needs no entry of their own.
+- **Every key named here is required of the secret catalog.** A key the catalog does not hold
+  refuses **every** environment, not only the ones that would use it — even one whose repository
+  declares the variable itself: restarts are refused, and every create, start or reset comes up in
+  [recovery mode](../behavior/recovery-mode.md), with a message naming the key. A deploy that adds
+  such a key does this to every running environment at once, because the deploy rebuilds them
+  ([when an edit takes effect](#when-an-edit-takes-effect)). Add the key to the catalog first, then
+  name it here.
+- **The environment-variable name is checked at startup.** It must be a well-formed name (a letter
+  or `_`, then letters, digits and `_`), it must not be one the platform owns — the same names a
+  profile's [`env`](#profiles) may not use — and it must not repeat a name a profile's `env`
+  declares. Any of these **refuses controller startup**. The catalog *key* is not checked there,
+  because the catalog is live where this file is read once: an absent key is the refusal above.
+- **A recovery environment gets none of them**, because it is built without the secret catalog.
+
 ## What this file defines, and what selects it
 
 Three of the names in a repository's [`.kubecoder/config.yaml`](config-yaml.md) are resolved against
@@ -1124,11 +1175,11 @@ naming something that is not in its catalog is **refused** when its environment 
 nothing is substituted and nothing is dropped to get it running. See
 [a name the catalog does not have](config-yaml.md#a-name-the-catalog-does-not-have).
 
-The fourth such name — a **value** in `secrets:` — is **not** resolved against this file. Neither is
-the one name *this* file resolves against something other than itself: a value in a
-[`services` entry's own `secrets:`](#services) map. Both are drawn from the **secret catalog**, and a
-missing key refuses the environment either way; they differ only in whose file names it, and so in
-who can fix it.
+The fourth such name — a **value** in `secrets:` — is **not** resolved against this file. It is
+drawn from the **secret catalog**, and so are the keys *this* file names itself: a value in a
+[`services` entry's own `secrets:`](#services) map or in the top-level [`secrets`](#secrets) map, and
+a [`kubeconfigs`](#kubeconfigs) entry's `catalogKey`. A missing key refuses environments whichever
+file names it; what differs is who can fix it, and how many environments it refuses.
 
 **Removing a name reaches every repository already using it**, not just the next one to select it.
 Such an environment is refused at its next build — which for a *running* one is the roll the
@@ -1148,9 +1199,10 @@ with no edit to this file and no controller restart. Three consequences:
   read, the controller refuses to compose rather than proceeding as though the catalog were empty:
   a create records an error on the environment, and a restart is refused. It applies the same refusal
   when the catalog reads but omits a key this deployment **declares for itself** rather than taking
-  from a repository's `secrets:` — the `catalogKey` of every [`kubeconfigs`](#kubeconfigs) entry.
-  All of them are required of the catalog unconditionally, and that is deliberate: *which* of them a
-  given environment actually projects depends on that environment's grants, so a catalog checked only
+  from a repository's `secrets:` — the `catalogKey` of every [`kubeconfigs`](#kubeconfigs) entry,
+  and every value of the top-level [`secrets`](#secrets) map. All of them are required of the catalog
+  unconditionally, and that is deliberate: *which* of them a given environment actually uses depends
+  on that environment's grants and on what its repository declares itself, so a catalog checked only
   against what today's environments happen to use would leave a gap unreported until something —
   a repository's edit, or a `grant.default` changed in this file — first needed the missing key.
   They are what the **deployment** needs from ESO, not a per-environment requirement, and the

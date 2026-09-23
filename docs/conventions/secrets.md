@@ -107,7 +107,9 @@ important the key is, and not which mechanism projects it.
   `CatalogUnavailable` and composition fails.
 - **Keys the deployment declares for every environment** — the values of the deployment-wide
   `controllerConfig.secrets` map, env-var name → catalog key, each projected onto every
-  environment's dev container — are a hard deployment requirement on the same terms, required even
+  environment's dev container (D275,
+  [pod-env.md](../../controller/docs/kubernetes/pod-env.md#deployment-wide-catalog-secrets-d275)) —
+  are a hard deployment requirement on the same terms, required even
   of an environment whose manifest declares that variable itself and so receives its own entry
   instead. The map arrives only with a deploy, so a bad key lands every running environment on the
   recovery floor at that deploy's upgrade roll.

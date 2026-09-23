@@ -33,7 +33,10 @@ pod, and how the catalog behind it is read.
 - **`GH_TOKEN`** (by the manifest's github level, catalog key `github-rw`) and the manifest's **named
   secrets** are projected onto the **dev container** as env vars by `secretKeyRef` from the **ESO
   catalog Secret** named by `catalog_secret_name`. To add a secret, add it to the catalog and name it
-  in the manifest.
+  in the manifest — or, for one every environment gets, in the deployment-wide
+  `controllerConfig.secrets` map, projected the same way onto **every** env's dev container, a name
+  the manifest declares itself excepted ([pod-env.md](pod-env.md#deployment-wide-catalog-secrets-d275),
+  D275).
 - **A catalog service entry's own `secrets` map** is projected the same way, by the same
   `_catalog_ref`, onto **that service's sidecar** ([catalogs.md](../config/catalogs.md), D196). It is
   the deployment's declaration rather than the repo's, so it is not gated on the environment's
@@ -48,10 +51,11 @@ pod, and how the catalog behind it is read.
   `secretKeyRef` the kubelet resolves.
 - **The catalog must be readable, and must carry the keys the deployment declares for itself.**
   Composition refuses with `CatalogUnavailable` when the Secret cannot be read at all (absent, or the
-  API read fails) or when it omits a catalog key one of the deployment's own `kubeconfigs` entries
-  names (`required_catalog_keys`, derived from that list rather than re-listed). All of them are
-  required regardless of what a given env projects: they are what the deployment needs from ESO, not
-  a per-env requirement — and a deployment declaring no kubeconfig requires no key here at all.
+  API read fails) or when it omits a catalog key the deployment names itself — a `kubeconfigs`
+  entry's, or a value of the deployment-wide `secrets` map (`required_catalog_keys`, derived from
+  those two rather than re-listed). All of them are required regardless of what a given env
+  projects: they are what the deployment needs from ESO, not a per-env requirement — and a
+  deployment declaring neither requires no key here at all.
   `github-rw` is deliberately not among them: it is required of the environment that *asks* for
   `github: rw`, refused per name like a manifest's own `secrets`
   ([secrets.md](../../../docs/conventions/secrets.md) D176,

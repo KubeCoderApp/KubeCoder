@@ -21,7 +21,7 @@ container:
 
 | Container | `KUBECODER_*` tokens | catalog secrets | shared home | `/work` | SSH host key |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| dev | ✓ | the manifest's, plus `GH_TOKEN` | ✓ | ✓ | ✓ |
+| dev | ✓ | the manifest's, the deployment-wide ones, plus `GH_TOKEN` | ✓ | ✓ | ✓ |
 | tool / toolchain sidecar | ✓ | — | ✓ | ✓ | — |
 | catalog service sidecar | — | its own entry's `secrets:` | — | — | — |
 | image-builder sidecar | — | — | — | — | — |
@@ -49,7 +49,8 @@ reaches neither node disk nor a third-party image's mount namespace.
 - **The `fleetAdmin` pair** — the adapter endpoint and its bearer — reaches the **dev container
   only**, even though every tool sidecar carries the `KUBECODER_` block above: Claude runs nowhere
   else ([fleet-admin.md](fleet-admin.md)).
-- **The manifest `secrets` and `GH_TOKEN`** reach the dev container only. A **catalog service
+- **The manifest `secrets`, the deployment-wide `controllerConfig.secrets` and `GH_TOKEN`** reach the
+  dev container only. A **catalog service
   sidecar** holds a different set: whatever its own catalog entry declares under `secrets:` (D196,
   [catalogs.md](../../controller/docs/config/catalogs.md)), projected by `secretKeyRef` from the same
   ESO catalog. That declaration is the operator's, in the chart, and is **not** gated on the
@@ -114,7 +115,8 @@ Under the single-operator model these are documented rather than fixed:
 
 1. **`/proc/<pid>/environ`.** A compromised **root** service sidecar can read the dev container's
    process environment through the shared PID namespace and recover its secret env vars — `GH_TOKEN`,
-   the control token, the manifest `secrets`, and in a `fleetAdmin` environment the MCP adapter's
+   the control token, the manifest's and the deployment's catalog `secrets`, and in a `fleetAdmin`
+   environment the MCP adapter's
    shared bearer, whose reach is the whole fleet rather than this environment
    ([fleet-admin.md](fleet-admin.md)). It runs in both directions: a service sidecar's own
    declared catalog secrets are env vars too, so any compromised co-pod container reaches them the

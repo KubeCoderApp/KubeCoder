@@ -57,7 +57,7 @@ All fifteen slugs the controller raises, with the status each is raised at:
 | `worker-unreachable` | 502 | the env pod has no IP yet, its control token is unavailable — absent **or** unreadable, since the proxies' reader fails closed — or the worker call failed at the transport level |
 | `github-unreachable` | 502 | every whitelisted namespace failed to enumerate |
 | `environment-unreadable` | 503 | the env's record is still on the share and the controller could not read it — the answer the env resource's two `read` routes give in place of a `404` for a present record ([reconcile-from-cluster.md](../state/reconcile-from-cluster.md#a-read-fault-is-a-degradation-not-a-departure)) |
-| `secret-catalog-unavailable` | 503 | the catalog Secret is unreadable, or readable but missing one of the keys the **deployment** declares for itself — the catalog keys its `kubeconfigs` entries name. A key the *manifest* names and the catalog does not hold is the operator's file at fault, so it is a `422` instead ([manifest-guards.md](../lifecycle/manifest-guards.md)) |
+| `secret-catalog-unavailable` | 503 | the catalog Secret is unreadable, or readable but missing one of the keys the **deployment** declares for itself — the catalog keys its `kubeconfigs` entries and its deployment-wide `secrets` map name. A key the *manifest* names and the catalog does not hold is the operator's file at fault, so it is a `422` instead ([manifest-guards.md](../lifecycle/manifest-guards.md)) |
 
 `name-conflict` is a canonical member of the shared enum like any other, raised by the rename path.
 It is deliberately **distinct** from `conflict` so a consumer can tell "that name is taken" — which

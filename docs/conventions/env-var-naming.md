@@ -35,7 +35,9 @@ shadowable.
 `is_platform_env_name(name)` — prefix match **or** membership in that set — is the one predicate both
 `env` authoring levels validate against: a repo manifest's `env:` block and the controller profile's
 setup-wide `env:` (D167). Declaring a platform-owned name is refused at both, which is what lets the
-composer concatenate the two sets with no defensive filtering. The match is **exact-case**, because
+composer concatenate the two sets with no defensive filtering. The deployment-wide
+`controllerConfig.secrets` names are refused on it too, at controller load (D275), because the
+composer appends them below the platform block just the same. The match is **exact-case**, because
 environment-variable names are: `home` is not `HOME` and is accepted.
 
 A repo manifest's own `secrets` keys are author-chosen names, not platform-owned, and are deliberately

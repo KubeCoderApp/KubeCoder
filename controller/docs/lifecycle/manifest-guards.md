@@ -199,18 +199,20 @@ no later bring-up repairs it.
 
 ## The keys the deployment declares for itself are required of the whole deployment
 
-The catalog keys the deployment's own `controllerConfig.kubeconfigs` entries name — collected by
-`required_catalog_keys`, derived from that list rather than re-listed — are deployment-authored, not
+The catalog keys the deployment names itself — each `controllerConfig.kubeconfigs` entry's, and
+every value of the deployment-wide `controllerConfig.secrets` map (D275) — collected by
+`required_catalog_keys`, derived from those two rather than re-listed, are deployment-authored, not
 manifest-authored. They are checked while the admissible name set is resolved
 (`SecretCatalog.names`), and a catalog missing any of them fails composition with
 `CatalogUnavailable`.
 
 The demarcation is **who declares the key**, not how important any individual key is. Every declared
 key is required — no per-key special-casing, no gating on whether a given environment happens to be
-granted the file it holds, though a grant-gated entry is projected for only some of them. A missing key is a deployment fault: the kubeconfig volumes are not `optional`, so it is
-a hard pod failure regardless, and checking at composition turns it into a refusal that says what is
-wrong. A deployment that declares no kubeconfig at all requires no key here, and this check passes on
-any catalog it can read.
+granted the file a key holds, or declares a deployment-wide variable itself and so receives its own
+entry instead. A missing key is a deployment fault: neither the kubeconfig volumes nor the
+`secretKeyRef`s are `optional`, so it is a hard pod failure regardless, and checking at composition
+turns it into a refusal that says what is wrong. A deployment that declares neither requires no key
+here, and this check passes on any catalog it can read.
 
 A catalog that **cannot be read at all** — absent, or any non-404 API error — raises the same
 refusal, and it is deliberately not collapsed into an empty admissible set. An empty set is

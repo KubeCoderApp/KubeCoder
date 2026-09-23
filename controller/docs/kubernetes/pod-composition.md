@@ -23,8 +23,8 @@ operator authored ([config-model.md](../config/config-model.md)) — and fills i
 
 - **`args`** — `[/opt/kubecoder/bin/worker]`; the daemon is launched by invoking the binary under the
   name `worker`, with no subcommand ([worker-delivery.md](worker-delivery.md)).
-- **`env`** — the platform block, the merged user `env` and the manifest's secret refs
-  ([pod-env.md](pod-env.md)); **`volumeMounts`** — [mounts.md](mounts.md).
+- **`env`** — the platform block, the merged user `env`, the deployment-wide secret refs and the
+  manifest's own ([pod-env.md](pod-env.md)); **`volumeMounts`** — [mounts.md](mounts.md).
 - **`ports`** — the control port (`CONTROL_PORT = 44555`, named `control`), then the in-pod sshd
   listener (`44522`, named `ssh`) where the deployment enables the SSH transport, then one entry per
   manifest app port. Both platform ports are deliberately high and reserved: every container shares

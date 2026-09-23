@@ -75,6 +75,40 @@ execs into, through its own denylist ([cexec.md](../../../worker/docs/cexec.md))
 merged set reaches a running env only through a [restart](../lifecycle/restart.md) — variables are
 baked into the pod spec, so a running pod cannot absorb one in place.
 
+## Deployment-wide catalog secrets (D275)
+
+Below the merged plain set, `_dev_env` appends the deployment's own catalog secrets: the top-level
+`controllerConfig.secrets` map, `ENV_VAR → catalog key` in a manifest `secrets`'s shape, each
+projected by the same `secretKeyRef` into the ESO catalog Secret
+([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)) onto **every** env's dev container, with
+nothing in the repo. It is where a credential every environment needs lives — a CI token, an MCP
+server's bearer — instead of being repeated in every repo's manifest. The variables are all it
+delivers: wiring one into a tool's own config (an MCP server entry in `~/.claude.json`) is the
+operator's, and the worker writes nothing into that file for it (D138). Only the manifest's own
+`secrets` refs come after these entries.
+
+- **The repo's declaration wins, with no refusal.** `_deployment_secrets` drops every name the
+  manifest declares itself, in `secrets` or in plain `env`, so the dev container carries the repo's
+  entry and never both. Dropping is what makes the repo win: its plain `env` sits above these
+  entries, where a later entry of the same name would otherwise win. A refusal instead would break
+  every repo already naming the variable the day the deployment adopts it, and the override is how a
+  project that needs a different key gets one.
+- **The dev container only**, like a manifest's `secrets`: no service, toolchain or inline-tool
+  sidecar carries them. A tool still sees them through `cexec`'s env mirror, like the rest of the
+  dev container's environment.
+- **Names are guarded at load, keys at composition.** `config.assert_deployment_secret_env_names`
+  refuses controller startup on a name that is not POSIX, is platform-owned — these entries sit
+  below the platform block, where a repeat would silently win — or repeats a profile `env` name
+  ([config-model.md](../config/config-model.md#startup-guards)); with the manifest drop above, that
+  keeps this list disjoint from everything above it. The catalog keys are required of the catalog
+  as a whole, even of an env that declares the variable itself (D176,
+  [secrets.md](../../../docs/conventions/secrets.md)), and a key the composition's catalog-name set
+  does not offer is dropped — `_kubeconfig_projections`' floor gate, which keeps every one of them
+  off the recovery pod ([recovery-mode.md](../lifecycle/recovery-mode.md)).
+- **Deployment-wide, not per-profile.** The map changes only with a deploy, and reaches each env at
+  its next recomposition — for a running env, the deploy's own
+  [upgrade roll](../lifecycle/upgrade-roll.md).
+
 ## The `KUBECODER_*` platform block on tool sidecars (D181)
 
 `_tool_sidecar_env` prepends the parity `HOME` plus a **seven-member `KUBECODER_*` block** to every

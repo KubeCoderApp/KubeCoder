@@ -144,7 +144,7 @@ file is present and unreadable, ahead of any `404`.
 | `GET /repos/recent` | the operator's recents MRU | operator | `200` |
 | `GET /profiles` | the configured profiles with their dev-container memory limit | operator | `200` |
 | `GET /capacity` | the node's allocatable, measured and committed memory, each env's share, and the admission count against the node's cap | operator | `200` `CapacityView` |
-| `GET /catalog` | the deploy-time services/toolchains/secret-names/profiles view `kc catalog` reads (D182) | open | `200`, always |
+| `GET /catalog` | the deploy-time services/toolchains/secret-names/profiles view `kc catalog` reads, the secrets every env already receives marked (D182) | open | `200`, always |
 | `GET /logs/{envId}` | redirect to the env's container logs in Headlamp (D171) | open | `307`, or a bare `404` |
 
 Repo discovery's own rules are [repo-discovery.md](../config/repo-discovery.md); the catalog's

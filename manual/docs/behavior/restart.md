@@ -26,8 +26,8 @@ built around.
 
 Two other refusals land in the same place, before anything is stopped:
 
-- **The deployment's secret catalog cannot be read.** Not your file's fault — take it to whoever runs
-  the deployment.
+- **The deployment's secret catalog cannot be read, or lacks a key the deployment itself names.** Not
+  your file's fault — take it to whoever runs the deployment.
 - **The node has no room** — the [admission gate](../reference/controller-yaml.md#nodes), the same
   check a Start makes. The environment's own slot does not count against the cap while it restarts,
   so a node that is full *because of* the environments running on it does not refuse their restarts.
