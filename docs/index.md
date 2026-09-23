@@ -68,9 +68,9 @@ The rebuild that produced the current plugin was carried out in this repo and is
 KubeCoder-specific:
 
 - [conventions/cross-repo-tasks.md](conventions/cross-repo-tasks.md) — phases whose `Target:` is
-  HelmCharts, DockerImages, Ansible or AnsibleSpecs: what the loop's rooting and gating cover there,
-  the per-repo verification recipes that stand in for a manifest gate, and what may not be committed
-  to a sibling.
+  KubeCoderDeploy, DockerImages, Ansible or AnsibleSpecs: what the loop's rooting and gating cover
+  there, the per-repo verification recipes that stand in for a manifest gate, and what may not be
+  committed to a sibling.
 - [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a tracker issue exceeds
   its word limit, park the detail in a handover doc under `../KubeCoderSpecs/handovers/`; the
   frontmatter format and the card pointer.
@@ -103,8 +103,8 @@ Code and product conventions:
   sentinel origin the image stamps per instance at container start (D261) and what that forbids a
   page from naming, and the rule binding a user-visible change to its manual page.
 - [conventions/toolchain-scope.md](conventions/toolchain-scope.md) — what a toolchain image contains
-  and which caches it declares belong to DockerImages and HelmCharts (D217): the two surfaces the
-  rule binds, why a command example counts as an assertion, and where it stops.
+  and which caches it declares belong to DockerImages and KubeCoderDeploy (D217): the two surfaces
+  the rule binds, why a command example counts as an assertion, and where it stops.
 
 ## Platform & deployment (`platform/`)
 
@@ -169,18 +169,20 @@ Code and product conventions:
 - [operations/deploy-operations.md](operations/deploy-operations.md) — the three paths that move
   KubeCoder onto the cluster, the devlock coordination on dev, the operator gate on prd, and why the
   control plane replaces its pods rather than overlapping them (D141).
-- [operations/stages.md](operations/stages.md) — `kubecoder@dev` vs `kubecoder@prd`: what the derived
-  release/namespace and the stage-derived ZFS dataset (D180) actually change, and what they share.
+- [operations/stages.md](operations/stages.md) — `kubecoder@dev` vs `kubecoder@prd`: the Argo CD
+  Application and branch each syncs, what the stage-derived ZFS dataset (D180) actually changes, and
+  what they share.
 - [operations/ci-gates.md](operations/ci-gates.md) — the six gates `Build-Main` runs before it builds
   any image, plus the two that ride inside the image builds.
-- [operations/deploy-hazards.md](operations/deploy-hazards.md) — the six recurring deploy failure
-  modes and the one silent no-op: the strict config-key coupling in both directions, the half-deploy
-  of any chart edit that needs newer image content (a probe path, a flag) and its prd order, and the
-  rollout skew window between independently-rolling Deployments.
+- [operations/deploy-hazards.md](operations/deploy-hazards.md) — the five recurring deploy failure
+  modes and the one change that does not stick: the strict config-key coupling in both directions,
+  the rollout skew window between independently-rolling Deployments, the half-landed pair of app
+  code and a chart edit that needs newer image content (a probe path, a flag), a defaulting key a
+  guard still refuses, concurrent sessions on dev, and a hand edit the next sync undoes.
 - [operations/config-key-rollout.md](operations/config-key-rollout.md) — sequencing a coupled
   `controllerConfig` key change across the two repos and the two stages: the add and remove orderings
   a defaulting key allows (D191), what they close and what they leave to the value's own
-  validation, and the residual prd window a required key pays.
+  validation, and the residual dev window a required key pays.
 - [operations/slice-test-plan.md](operations/slice-test-plan.md) — the run loop's test phase: the
   driver-held devlock (D179), the push-and-validate steps on dev, and the generation bar findings
   route through.
@@ -203,8 +205,8 @@ Code and product conventions:
   env-image change, which neither the API nor a chart bump puts in front of a pod on its own.
 - [operations/pipeline-dependencies.md](operations/pipeline-dependencies.md) — what building,
   deploying and testing need, kept apart from runtime: the Jenkins chain and its out-of-repo shared
-  library, the HelmCharts deploy CLI, the pinned toolchains, what each of the six test suites needs
-  (no cluster, no network), and the one non-isolated step.
+  library, the promotion and Argo CD's sync, the pinned toolchains, what each of the six test
+  suites needs (no cluster, no network), and the one non-isolated step.
 - [operations/k3s-deployment.md](operations/k3s-deployment.md) — the setup guide for a fresh
   single-node k3s VM, written as the target shape with every not-yet-built piece marked inline as a
   gap.

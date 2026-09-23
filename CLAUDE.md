@@ -5,11 +5,12 @@ KubeCoder runs per-project dev environments in Kubernetes. Seven components live
 the `kc` CLI), the **bot** (Telegram adapter), the **mcp-server** (north-facing MCP adapter, the
 bot's twin), the shared **`kubecoder-contracts`** package, and two VS Code extensions — the in-pod
 **vscode-extension** (session restore) and the UI-side **vscode-desktop** (the fleet's desktop
-control surface). The chart that deploys it is in `/work/HelmCharts`; the seven component images build here,
-from this repo's own `Jenkinsfile` — which also builds an eighth that is no component, the stand-in
-`claude` the worker's suite drives — while the dev container and toolchain sidecar images live in
-`/work/DockerImages`; the node it runs on is provisioned in `/work/Ansible` — a phase that lands in
-one of those follows [`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md).
+control surface). The chart that deploys it is in `/work/KubeCoderDeploy`; the seven component
+images build here, from this repo's own `Jenkinsfile` — which also builds an eighth that is no
+component, the stand-in `claude` the worker's suite drives — while the dev container and toolchain
+sidecar images live in `/work/DockerImages`; the node it runs on is provisioned in
+`/work/Ansible` — a phase that lands in one of those follows
+[`docs/conventions/cross-repo-tasks.md`](docs/conventions/cross-repo-tasks.md).
 The MVP is done; the repo runs in maintenance mode.
 
 **Every code change goes through the slice workflow** — `/dev:triage` → `/dev:plan-slice` →
@@ -123,7 +124,7 @@ that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the
 The node KubeCoder runs on carries a `NoSchedule` taint (`homelab.local/performance=high`; D044).
 Env pods carry the exact-match toleration from `placement.tolerations`; the controller Deployment
 carries that same one taint and no other, so a cordon holds it back too (D050). Placement comes from
-the `static-zfs-pv` storage anchor, not a hand-written `nodeSelector`; the bot and the MCP adapter
+the ZFS PV storage anchor, not a hand-written `nodeSelector`; the bot and the MCP adapter
 are unpinned. Detail:
 [`docs/platform/node-placement.md`](docs/platform/node-placement.md).
 

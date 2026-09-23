@@ -85,7 +85,7 @@ Three separate things pin the deployment to one node. Two are storage; the third
 ## How it is mounted today
 
 The **controller** mounts the whole share through an RWO PVC that pre-binds the Terraform-owned PV by
-`volumeName` (`/work/HelmCharts/charts/kubecoder/templates/zfs-pvc.yaml`'s `accessModes`, `volumeName`), at `/zfs`
+`volumeName` (`/work/KubeCoderDeploy/chart/templates/zfs-pvc.yaml`'s `accessModes`, `volumeName`), at `/zfs`
 (`controller-deployment.yaml`'s `zfs-share` volume mount). **Env pods get no PVC**: each mounts hostPath subtrees of the
 same dataset, all `DirectoryOrCreate`, with **no `subPath` on any hostPath volume and no
 `mountPropagation` anywhere** — the inventory is

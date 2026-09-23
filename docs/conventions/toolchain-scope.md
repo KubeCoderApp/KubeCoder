@@ -9,8 +9,8 @@ valid answers. Nothing here may assume which one an environment chose.
 So what an image contains — the tools in it and their versions — is documented by the repo that
 builds it, **DockerImages** for the images this homelab runs. What a catalog entry claims about it —
 the `kc catalog` blurb, the home overlays it declares, the ref and tag it runs — belongs to
-**HelmCharts**, which carries the entry. KubeCoder runs whatever an entry names and enforces only
-the requirements the manual's
+**KubeCoderDeploy**, whose chart carries the entry. KubeCoder runs whatever an entry names and
+enforces only the requirements the manual's
 [`toolchains` reference](../../manual/docs/reference/controller-yaml.md#toolchains) states; that
 page is the boundary put to the operator, and
 [cross-repo-tasks.md](cross-repo-tasks.md#dockerimages-build-it-then-read-what-a-build-cannot-show)

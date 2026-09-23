@@ -28,7 +28,7 @@ The **ship** stage is `FROM scratch` with a single `COPY --from=build /out/claud
 The build context is the **workspace root**, as every image in this repo builds with context `"."`,
 so the `COPY` paths are repo-root-relative and the Go module sits under `worker/`.
 
-CI builds it in its own kaniko stage, `Build kubecoder-claude-shim`, tagging
+`KubeCoder/Build-Main` builds it in its own kaniko stage, `Build kubecoder-claude-shim`, tagging
 `registry:5000/kubecoder-claude-shim:dev-<build number>` and
 `…:dev-latest`; where that sits among the repo's image builds is in
 [`../../../docs/operations/deploy-operations.md`](../../../docs/operations/deploy-operations.md).

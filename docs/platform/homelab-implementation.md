@@ -5,12 +5,15 @@ this is a requirement of the product** — it is one implementation, and the inv
 slots are genuinely required is [dependencies.md](dependencies.md). Read this page to understand the
 running deployment, or to tell a homelab artifact apart from a real dependency.
 
-Four sibling repos hold it: **`/work/HelmCharts`** (the chart, its two stage overlays, and the
-Terraform beside them), **`/work/DockerImages`** (the dev, toolchain, samba and tunnel-reclaim
-images), **`/work/Ansible`** (the node), and **`/work/KubeCoderConfig`** (the Claude Code plugin
-marketplace whose skills and agents reach an environment as operator content —
-[operator-skills.md](operator-skills.md)). A change landing in one of them follows
-[cross-repo-tasks.md](../conventions/cross-repo-tasks.md).
+Four sibling repos hold KubeCoder's part of it: **`/work/KubeCoderDeploy`** (the chart, each stage's
+config, and the Terraform beside them, which Argo CD syncs to both stages —
+[deploy-operations.md](../operations/deploy-operations.md)), **`/work/DockerImages`** (the dev,
+toolchain, samba and tunnel-reclaim images), **`/work/Ansible`** (the node), and
+**`/work/KubeCoderConfig`** (the Claude Code plugin marketplace whose skills and agents reach an
+environment as operator content — [operator-skills.md](operator-skills.md)). A change landing in
+one of them follows [cross-repo-tasks.md](../conventions/cross-repo-tasks.md). The homelab services
+KubeCoder leans on — MetalLB, nginxmanager, dnsmasq — are charts of their own in
+`pvginkel/HelmCharts`, which held KubeCoder's chart too until `dedddb9` deleted it.
 
 ## What fills each slot
 
@@ -18,17 +21,17 @@ marketplace whose skills and agents reach an environment as operator content —
 | --- | --- | --- |
 | Kubernetes distribution | MicroK8s — Kubernetes `v1.35.6`, containerd `2.1.6` ([cluster-quirks.md](cluster-quirks.md)) | `/work/Ansible/ansible/roles/microk8s/` |
 | The node | `srvk8s4`, dedicated: labels `homelab.local/performance=high` + `homelab.local/storage=zpool5`, and a matching `NoSchedule` taint (D044) | `/work/Ansible/ansible/inventories/prd/host_vars/srvk8s4.yml`'s `k8s_node_labels`, `k8s_node_taints` |
-| Filesystem behind the share | ZFS `zpool5`; datasets `/zpool5/kubecoder` (prd) and `/zpool5/kubecoder-dev` (dev), quota-bound (D180) | `/work/HelmCharts/configs/prd/kubecoder/_shared/infrastructure.tf` ([stages.md](../operations/stages.md)) |
-| The PV the controller binds | The Terraform `static-zfs-pv` module, with `kubernetes.io/hostname` affinity — the placement anchor (D039) | `/work/HelmCharts/terraform-modules/static-zfs-pv/main.tf` ([node-placement.md](node-placement.md)) |
-| The Helm chart + values | `charts/kubecoder`, with one overlay per stage | `/work/HelmCharts/configs/prd/kubecoder/{dev,prd}/values.yaml` |
-| Service load balancing | MetalLB assigns each env Service an IP held for the env's lifetime | `/work/HelmCharts/configs/dev/metallb-system/` |
-| HTTP front end + TLS termination | `nginxmanager`, which watches `nginx.webathome.org/*` Service annotations | `/work/HelmCharts/charts/nginx/`; the keys the controller stamps on each offloaded port's front Service are `controllerConfig.exposure.frontServiceAnnotations`, whose default is this set; the controller's own front door is [controller-ingress.md](controller-ingress.md) |
-| DNS for `<env-id>.home` | A dnsmasq controller watching the `dns.webathome.org/hostname` Service annotation | `/work/HelmCharts/configs/prd/dnsmasq/`; the suffix is `controllerConfig.exposure.dnsSuffix` and the annotation key `controllerConfig.exposure.serviceAnnotations`, both defaulting to these homelab values (D191) |
+| Filesystem behind the share | ZFS `zpool5`; datasets `/zpool5/kubecoder` (prd) and `/zpool5/kubecoder-dev` (dev), quota-bound (D180) | `/work/KubeCoderDeploy/terraform/storage.tf`, with each stage's `config/<stage>/terraform.tfvars` ([stages.md](../operations/stages.md)) |
+| The PV the controller binds | A Terraform-owned local PV, with `kubernetes.io/hostname` affinity — the placement anchor (D039) | `/work/KubeCoderDeploy/terraform/storage.tf` ([node-placement.md](node-placement.md)) |
+| The Helm chart + values | `chart/`, with one values file per stage | `/work/KubeCoderDeploy/chart/values.yaml` (shared) and `config/{dev,prd}/values.yaml` ([stages.md](../operations/stages.md)) |
+| Service load balancing | MetalLB assigns each env Service an IP held for the env's lifetime | HelmCharts' `configs/dev/metallb-system/` |
+| HTTP front end + TLS termination | `nginxmanager`, which watches `nginx.webathome.org/*` Service annotations | HelmCharts' `charts/nginx/`; the keys the controller stamps on each offloaded port's front Service are `controllerConfig.exposure.frontServiceAnnotations`, whose default is this set; the controller's own front door is [controller-ingress.md](controller-ingress.md) |
+| DNS for `<env-id>.home` | A dnsmasq controller watching the `dns.webathome.org/hostname` Service annotation | HelmCharts' `configs/prd/dnsmasq/`; the suffix is `controllerConfig.exposure.dnsSuffix` and the annotation key `controllerConfig.exposure.serviceAnnotations`, both defaulting to these homelab values (D191) |
 | Secret delivery | External Secrets Operator against OpenBao — ClusterSecretStore `openbao-prd`, leaves under `eso/prd/kubecoder/<stage>/*` | chart `externalSecrets.secrets` ([secrets.md](../conventions/secrets.md)) |
 | Image registry | `registry:5000` — the operator's own images only, not a mirror | [cluster-quirks.md](cluster-quirks.md) |
-| SSH host-certificate CA | step-ca at `https://ca.home`, provisioner `kubecoder-jwk`, one for both stages; the chart mounts its root into the controller pod rather than the image baking it, and a configured `stepCa` refuses startup without it | `configs/prd/kubecoder/prd/values.yaml`'s `controllerConfig.sshd.stepCa`; chart `controller-ca-configmap.yaml` renders `files/ca/homelab-root.crt` (a symlink to HelmCharts' own root) and `controller-deployment.yaml` hands the mounted path over as `KUBECODER_STEP_CA_ROOT` |
-| Pod-log deep links | Headlamp | `configs/prd/kubecoder/prd/values.yaml`'s `controllerConfig.headlampLogsUrl` |
-| Build and deploy | Jenkins | [pipeline-dependencies.md](../operations/pipeline-dependencies.md) |
+| SSH host-certificate CA | step-ca at `https://ca.home`, provisioner `kubecoder-jwk`, one for both stages; the chart mounts its root into the controller pod rather than the image baking it, and a configured `stepCa` refuses startup without it | `config/{dev,prd}/values.yaml`'s `controllerConfig.sshd.stepCa`; chart `controller-ca-configmap.yaml` renders `files/ca/homelab-root.crt` (a copy of the homelab root certificate) and `controller-deployment.yaml` hands the mounted path over as `KUBECODER_STEP_CA_ROOT` |
+| Pod-log deep links | Headlamp | `config/{dev,prd}/values.yaml`'s `controllerConfig.headlampLogsUrl` |
+| Build and deploy | Jenkins builds and promotes; Argo CD syncs each stage from its KubeCoderDeploy branch | [pipeline-dependencies.md](../operations/pipeline-dependencies.md); the operator runbook `/work/Ansible/docs/runbooks/argocd.md` |
 | Dev image, toolchain images, samba, tunnel-reclaim | `/work/DockerImages` — `kube-coder-dev`, `kube-coder-dev-local-home`, the `kube-coder-*-toolchain` set, `samba`, `kube-coder-tunnel-reclaim` | chart `controllerConfig.images` / `toolchains` / `samba`; what KubeCoder may say about their contents is [toolchain-scope.md](../conventions/toolchain-scope.md) (D217) |
 | Operator agent content | `/work/KubeCoderConfig`, installed into the shared `~/.claude` tier | [operator-skills.md](operator-skills.md) (D162) |
 

@@ -84,7 +84,7 @@ writes for that, and several shipped service entries carry it.
 `_affinity` renders `placement.nodeAffinity` into a required node-affinity term set and
 `_tolerations` renders `placement.tolerations` verbatim, both straight from `controllerConfig`, so
 repointing the labels repoints placement with no code change. The design those values encode — the
-`static-zfs-pv` storage anchor and the `homelab.local/performance=high` toleration the dedicated node
+ZFS PV storage anchor and the `homelab.local/performance=high` toleration the dedicated node
 requires — is [node-placement.md](../../../docs/platform/node-placement.md) (D050). Env pods mount
 hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that places them.
 

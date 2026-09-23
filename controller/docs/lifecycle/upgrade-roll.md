@@ -31,16 +31,16 @@ fleet indefinitely ([deploy-hazards.md](../../../docs/operations/deploy-hazards.
 
 | | |
 | --- | --- |
-| **Where it comes from** | The chart stamps the controller's *pod template* with a `deployment` annotation whose value Helm re-evaluates on **every render**, so it moves on every deploy — which is why every deploy rolls the controller pod at all. |
+| **Where it comes from** | The chart stamps the controller's *pod template* with a `deployment` annotation whose value is the checksum of `controllerConfig` (KubeCoderDeploy's `chart/templates/controller-deployment.yaml`). Two renders of one commit carry the same id, and it moves, rolling the controller pod with it, exactly when `controllerConfig` does: with every Build-Main pin commit, since the worker and vsix pins live inside it, and with every promotion of one ([deploy-operations.md](../../../docs/operations/deploy-operations.md)). |
 | **How the controller reads it** | One Downward API env var, `KUBECODER_DEPLOYMENT_ID ← fieldRef: metadata.annotations['deployment']`, resolved once at startup into `Settings.deployment_id` and never re-read. The value is **opaque** — compared, never parsed, carried verbatim. |
 | **The stamp** | `PodComposer` writes it onto **every** env pod as the controller-internal annotation `kubecoder.local/deployment-id` (`DEPLOYMENT_ID_ANNOTATION`). It is **not** a wire contract, and this pass is its only reader — it says nothing about the environment's own configuration. |
 | **How the pass reads it back** | Off the **live cache** — `LivePod.deployment_id`, lifted by the same `live_pod_from_obj` extraction the watch uses. The pass takes no k8s read and parses no annotation of its own; `None` when the pod carries no stamp. |
 
 Comparing ids, rather than rolling unconditionally on every controller start, is what makes the pass
-**idempotent**: both fire on the same event and both restart every env on every deploy, but a
-controller OOM, crash-loop or in-place container restart keeps the **same** pod and therefore the
-same id, where an unconditional roll would amplify a crash-looping controller into repeated mass env
-restarts.
+**idempotent**: a controller that starts on an unchanged `controllerConfig` reads the **same** id
+and rolls nothing — after an OOM, a crash-loop or an in-place container restart, and equally in a
+new pod from a node roll or from a sync that left `controllerConfig` alone — where an unconditional
+roll would amplify a crash-looping controller into repeated mass env restarts.
 
 ## The predicate — exactly which envs are rolled
 

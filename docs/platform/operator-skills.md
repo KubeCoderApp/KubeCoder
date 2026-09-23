@@ -37,7 +37,7 @@ they lose for `~/.claude.json` and the claude.ai credential — that is those fi
 deliberate operator choice. Version-controlled delivery, where it is wanted, is operator-side and
 outside the product: a marketplace repo buys the review trail the ConfigMap promised without asking
 KubeCoder for a seam. Hand-seeding keeps the other half of the trade — edit a description and the
-next session sees it, with no `helm upgrade` and no pod restart. That matters because a skill's
+next session sees it, with no deploy and no pod restart. That matters because a skill's
 description is what decides whether it is invoked at all.
 
 ## The skills are not KubeCoder's

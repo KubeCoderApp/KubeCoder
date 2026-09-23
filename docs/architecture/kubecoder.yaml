@@ -3,10 +3,11 @@
 # The logical control plane: the six in-house «SoftwareProduct» identities
 # (controller, bot, mcp, worker, the desktop VS Code extension, and the operator
 # manual), the wire surface each realizes, and the dependency edges between them
-# and out to third-party SaaS. HelmCharts deploys
-# the prd instances and owns those + the public ingress; it references these
-# product ids (by hint, resolved to UUID from the published dataset), so the
-# hints kubecoder-{controller,bot,mcp,manual} are load-bearing — do not rename.
+# and out to third-party SaaS. KubeCoderDeploy (producer kubecoder-deploy)
+# deploys the prd instances and owns those and the interfaces they expose; its
+# architecture.yaml maps each image to one of these product ids (by hint,
+# resolved to UUID from the published dataset), so the hints
+# kubecoder-{controller,bot,mcp,manual} are load-bearing — do not rename.
 #
 # The controller pod's other two sidecars get no product here: kubecoder-ingress
 # is stock nginx with a baked routing config (it is ss:nginx, not a KubeCoder
@@ -20,7 +21,7 @@ schemaVersion: "0.1"
 producer: kubecoder
 
 applicationComponents:
-  # ---- products (product identities; instances are HelmCharts') ----
+  # ---- products (product identities; instances are KubeCoderDeploy's) ----
   - id: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
     label: KubeCoder Controller
     summary: >-

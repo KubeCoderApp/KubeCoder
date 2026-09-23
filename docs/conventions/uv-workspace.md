@@ -155,5 +155,6 @@ nothing the product runs (D244). It is a `FROM scratch` ImageVolume built out of
 module as `kubecoder-worker` — a second `package main` in it — carrying the stand-in
 `claude` the worker's own suite drives, laid out so the image root is a home directory's `.local`
 ([worker/docs/claude-shim/image.md](../../worker/docs/claude-shim/image.md)). No chart deploys it,
-so `KubeCoder/Deploy-PRD` does not promote it: a build publishes eight `dev-*` tags and a promotion
-moves seven `prd-*` ones ([deploy-operations.md](../operations/deploy-operations.md)).
+so Build-Main pins it nowhere and `KubeCoder/Promote-PRD`, which retags only the pins, never
+promotes it: a build publishes all eight images under `dev-*` tags and pins seven
+([deploy-operations.md](../operations/deploy-operations.md)).

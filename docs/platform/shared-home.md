@@ -20,9 +20,9 @@ home, its own env folder's subdirectories, and — when its project declares a s
 project's clone. Everything sensitive that is *not* the home therefore stays off the low-trust env
 pod by construction rather than by a check.
 
-The dataset is Terraform-owned and carries an **80 G ZFS quota** on prd (D052), set in
-`../HelmCharts/configs/prd/kubecoder/_shared/infrastructure.tf`. The PV's `size` is Kubernetes
-capacity accounting only; the quota is the real bound.
+The dataset is Terraform-owned and carries an **80 G ZFS quota** on prd (D052), the `zfs_quota` of
+KubeCoderDeploy's `config/prd/terraform.tfvars` ([stages.md](../operations/stages.md)). The PV's
+`size` is Kubernetes capacity accounting only; the quota is the real bound.
 
 ## What sharing one home means
 

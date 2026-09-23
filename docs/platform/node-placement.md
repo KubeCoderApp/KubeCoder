@@ -53,9 +53,9 @@ schedule anywhere in the cluster.
 ## Placement anchors on the storage, not a nodeSelector (D039)
 
 The controller mounts `kubecoder-<stage>-zfs-pvc`, which pre-binds by `volumeName` to the local
-PersistentVolume `kubecoder-<stage>-zfs-pv`. That PV is Terraform-owned — the `static-zfs-pv` module
-(`../HelmCharts/terraform-modules/static-zfs-pv/main.tf`), invoked for KubeCoder from
-`../HelmCharts/configs/prd/kubecoder/_shared/infrastructure.tf` — and carries a **required**
+PersistentVolume `kubecoder-<stage>-zfs-pv`. That PV is Terraform-owned — KubeCoderDeploy's
+`terraform/storage.tf`, which the chart's PreSync hook applies before each sync
+([deploy-operations.md](../operations/deploy-operations.md)) — and carries a **required**
 `kubernetes.io/hostname` node-affinity naming the node that holds `zpool5`. A local volume exists
 only on its own node, so mounting the claim *is* the placement decision. No node name and no
 `nodeSelector` is written on the controller anywhere.

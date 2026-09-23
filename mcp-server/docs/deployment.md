@@ -30,13 +30,14 @@ container that will not start rather than a 500 on the first request.
 The entrypoint is `tini` and the command is the `kubecoder-mcp` console script, which is
 `kubecoder_mcp.main:main`. The container listens on 8080.
 
-CI builds the image in its own stage and the prd pipeline retags it, alongside the other deployables
-— see [deploy-operations.md](../../docs/operations/deploy-operations.md).
+`KubeCoder/Build-Main` builds the image in its own stage and pins it, and `KubeCoder/Promote-PRD`
+retags it for prd, alongside the other deployables — see
+[deploy-operations.md](../../docs/operations/deploy-operations.md).
 
 ## In the cluster
 
-The chart lives in `/work/HelmCharts/charts/kubecoder/` (`mcp-deployment.yaml`, `mcp-service.yaml`,
-`mcp-public-service.yaml`). Its adapter-specific shape:
+The chart lives in `/work/KubeCoderDeploy/chart/` (`templates/mcp-deployment.yaml`,
+`mcp-service.yaml`, `mcp-public-service.yaml`). Its adapter-specific shape:
 
 - **A Deployment, an intranet Service, and optionally a second one that is internet-reachable.**
   `kubecoder-mcp` is the ClusterIP the in-cluster consumer dials, and it stays unannotated whatever a

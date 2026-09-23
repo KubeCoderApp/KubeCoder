@@ -41,7 +41,7 @@ Two principals are admitted, and neither is a phase of the other:
   and there is no NetworkPolicy doing the job instead. It is also what a `fleetAdmin` environment is
   handed, by reference to that same Secret: the gate admits a **token**, not an environment, so such
   an environment's reach is fleet-wide and indistinguishable from any other holder's. The chart is in
-  `/work/HelmCharts/charts/kubecoder/`; the general secret rule is
+  `/work/KubeCoderDeploy/chart/`; the general secret rule is
   [secrets.md](../../docs/conventions/secrets.md).
 - **A JWT the configured authorization server issued** (D242), admitted only when its `sub` is listed
   in `KUBECODER_MCP_ALLOWED_SUBJECTS` — the adapter's mirror of the bot's chat-id allow-list (D040).

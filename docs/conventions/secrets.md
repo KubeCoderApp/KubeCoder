@@ -15,12 +15,12 @@ not.)
 
 ## The wiring
 
-`charts/kubecoder/templates/externalsecrets.yaml` is a one-line `include` of the shared
-`shared.externalsecrets` helper; the chart default `externalSecrets.secrets` is `{}` and Helm merges
-exactly **one** stage overlay, so every leaf must be declared in
-`/work/HelmCharts/configs/prd/kubecoder/{dev,prd}/values.yaml` — an undeclared leaf renders no
-ExternalSecret at all. All of them resolve through the `openbao-prd` ClusterSecretStore on a 1h
-refresh. `targetName`s are namespace-local and identical across stages; isolation is by namespace.
+KubeCoderDeploy's `chart/templates/externalsecrets.yaml` is a one-line `include` of the shared
+`homelab-shared.externalsecrets` helper; the chart default `externalSecrets.secrets` is `{}` and a
+stage renders with exactly **one** stage file, so every leaf must be declared in that repo's
+`config/{dev,prd}/values.yaml` — an undeclared leaf renders no ExternalSecret at all. All of them
+resolve through the `openbao-prd` ClusterSecretStore on a 1h refresh. `targetName`s are
+namespace-local and identical across stages; isolation is by namespace.
 
 Two shapes of entry:
 

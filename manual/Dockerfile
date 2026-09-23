@@ -50,7 +50,7 @@ COPY --from=build /site /usr/share/nginx/html/help
 COPY vscode-desktop/build /usr/share/nginx/html/desktop
 
 # The served origin is stamped at container START, from the instance's own externalBaseUrl: one
-# image serves every stage and the artifact Deploy-PRD promotes is the one dev validated (D178).
+# image serves every stage and the artifact Promote-PRD promotes is the one dev validated (D178).
 # The stock nginx entrypoint runs this before nginx starts, because the image sets no ENTRYPOINT;
 # it needs the executable bit to be run rather than skipped.
 COPY manual/docker-entrypoint.d/40-substitute-manual-origin.sh /docker-entrypoint.d/

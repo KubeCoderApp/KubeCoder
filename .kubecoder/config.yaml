@@ -54,7 +54,7 @@ tools:
   # `tsc`, `node --test` and `vsce package`.
   - use: frontend
   # Not a build unit: kubectl, helm, terraform, bao and step-cli, which the dev
-  # image does not ship. docs/operations/live-verification.md and the HelmCharts
+  # image does not ship. docs/operations/live-verification.md and the KubeCoderDeploy
   # render recipe both run through this sidecar, so the kubePrdWrite grant above
   # is only usable with it declared.
   - use: iac

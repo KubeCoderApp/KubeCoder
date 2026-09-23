@@ -33,12 +33,12 @@ that must agree ([settings.md](../../controller/docs/config/settings.md)).
 
 ### Why the deployment half is a Deployment variable, not a `controllerConfig` key
 
-`ControllerConfig` forbids extra keys, so a new config key is the four-step, two-repo sequence of
-[config-key-rollout.md](../operations/config-key-rollout.md) with a `Deploy-PRD` in the middle,
-and a chart push reconciles every stage at once. An environment variable an older image simply
-ignores is inert on both stages in either push order, which is why the chart hands these two the
-same way it already hands over the namespace and the catalog Secret name. A stage whose chart
-predates the values composes every environment exactly as it always did.
+`ControllerConfig` forbids extra keys, so a new config key is the ordered, two-repo sequence of
+[config-key-rollout.md](../operations/config-key-rollout.md): the field first, then the value, then
+a promotion. An environment variable an older image simply ignores is inert on both stages in either
+order, which is why the chart hands these two the same way it already hands over the namespace and
+the catalog Secret name. A stage whose chart predates the values composes every environment exactly
+as it always did.
 
 ## What a granted environment gets
 

@@ -335,7 +335,7 @@ or describes the system as a whole:
   off` lets the tunnel `vscode://` 307 through untouched, and whose timeout ladder outlasts both a
   long `kc project` command and a held `wait`.
 - [node-placement.md](../../docs/platform/node-placement.md) — the taint, the toleration and the
-  `static-zfs-pv` storage anchor the composed pod stamps (D044).
+  ZFS PV storage anchor the composed pod stamps (D044).
 - [shared-home.md](../../docs/platform/shared-home.md) and
   [samba-work-share.md](../../docs/platform/samba-work-share.md) — the shared-home and work-share
   features end to end; this scope owns only their controller-side composition.
