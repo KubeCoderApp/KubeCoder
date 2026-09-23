@@ -230,19 +230,6 @@ IMAGE_BUILDER_SOCKET_DEV_ROOT = "/run/kubecoder-exec"
 TOOL_ACTIVATION_CONFIG_KEY = "tool-activation.json"
 TOOL_ACTIVATION_MOUNT_PATH = f"/etc/kubecoder/{TOOL_ACTIVATION_CONFIG_KEY}"
 
-# The interim ``imagePullPolicy`` every container whose image comes from ``controllerConfig``
-# declares (D145, amended by slice 100): the catalog images float on mutable tags and the version
-# pinning D145 describes has not landed, so a node already holding the layer would otherwise keep
-# serving a stale rebuild. The two composers that build their container dict FROM SCRATCH —
-# ``_home_seed_init`` and ``_samba_sidecar`` — set it from here; every container copied from a raw
-# catalog ``container``/``mainContainer`` dict carries the chart's own
-# declaration through untouched instead. It is stated explicitly even where the kubelet's default
-# for a ``:latest`` reference already yields ``Always``, so that these sites plus the chart's
-# ``controllerConfig`` block are the WHOLE removal checklist when version pinning lands and no part
-# of the sunset is invisible. Two deliberate carve-outs: author-supplied inline ``ManifestTool``
-# images (used as the repo author specifies) and the three ImageVolumes (see ``_volumes``).
-CONFIG_IMAGE_PULL_POLICY = "Always"
-
 # ``~/.kube`` is a per-pod ephemeral emptyDir. The kubeconfig subPath mounts land INSIDE it
 # (``_home_stack_mounts`` emits this overlay ahead of them), so the dir the pod sees is created
 # fresh every start and its file set always equals the granted set. Without it the mounts land
@@ -1729,27 +1716,18 @@ class PodComposer:
         env_root = f"{host}/{layout.env_rel_path(env_id)}"
         volumes = [
             # The worker ship image as a k8s ImageVolume (the kubelet distributes its root; D121),
-            # mounted read-only at /opt/kubecoder/bin. ``pullPolicy`` is a field of the volume's
-            # ``ImageVolumeSource`` — a different API surface from a container's ``imagePullPolicy``
-            # (CONFIG_IMAGE_PULL_POLICY) — set to ``Always`` for the same interim reason (D145,
-            # slice 100): the reference floats on a mutable tag and a rebuild must reach env pods.
-            # Slice 011 left it reference-only because the tag was the literal ``:latest``, whose
-            # kubelet default already yields ``Always``; the HelmCharts dev/prd split moved the
-            # worker to ``dev-latest``/``prd-latest``, which the implicit-``Always`` rule does NOT
-            # match, so without this the volume resolves ``IfNotPresent`` and never re-pulls a
-            # cached tag on the single shared node (D044) — worker fixes stay invisible (card 304).
-            # This folds both ImageVolumes into slice-100's Always set, which had carved them out by
-            # name on that now-false premise; same sunset (version pinning lands, D145).
+            # mounted read-only at /opt/kubecoder/bin. No ImageVolume or container the controller
+            # composes carries a pull policy of its choosing: the reference's tag, or a catalog
+            # entry's own declaration, decides it (D274).
             {
                 "name": WORKER_VOLUME_NAME,
-                "image": {"reference": self._config.images.worker, "pullPolicy": "Always"},
+                "image": {"reference": self._config.images.worker},
             },
             # The vsix ship image, a third ImageVolume carrying ``extension.vsix`` at its root and
-            # nothing else (D095). Same explicit ``pullPolicy: Always`` as the two above, for the
-            # same reason (see there): its reference floats on a mutable stage tag.
+            # nothing else (D095).
             {
                 "name": VSIX_VOLUME_NAME,
-                "image": {"reference": self._config.images.vsix, "pullPolicy": "Always"},
+                "image": {"reference": self._config.images.vsix},
             },
             {"name": "env-config", "configMap": {"name": naming.env_config_map_name(env_id)}},
             _host_path("work", f"{env_root}/work"),
@@ -1822,14 +1800,11 @@ class PodComposer:
                     )
                 )
         # ``.local`` is a k8s ImageVolume mounting the local-home image's root (the kubelet
-        # distributes it); it carries the same explicit ``pullPolicy: Always`` as the worker
-        # ImageVolume above, for the same reasons (see there) — the implicit-``Always`` premise
-        # slice 011 relied on no longer holds once the reference can float on a non-literal
-        # ``:latest`` tag, so the policy is set explicitly rather than left to the kubelet default.
+        # distributes it).
         volumes.append(
             {
                 "name": _overlay_volume(LOCAL_OVERLAY_DIRNAME),
-                "image": {"reference": self._config.images.local_home, "pullPolicy": "Always"},
+                "image": {"reference": self._config.images.local_home},
             }
         )
         # Per-pod emptyDir home overlays (``.kube``): ephemeral, so nothing under them survives a
@@ -1923,9 +1898,12 @@ class PodComposer:
         return {
             "name": HOME_SEED_NAME,
             "image": profile.main_container["image"],
-            # Declared here, not inherited: this init copies only ``image`` out of the profile's raw
-            # dict, so a policy the chart writes on ``mainContainer`` never reaches it.
-            "imagePullPolicy": CONFIG_IMAGE_PULL_POLICY,
+            # It runs the dev container's image, so it pulls it under the same declared policy.
+            **(
+                {"imagePullPolicy": profile.main_container["imagePullPolicy"]}
+                if "imagePullPolicy" in profile.main_container
+                else {}
+            ),
             # Run as root so `cp -a` can preserve times/ownership onto the shared-home mountpoint
             # (uid 1000 can't utime it → "Operation not permitted"). The copied files keep the
             # image's ownership (uid 1000), so the main container still owns them.
@@ -1980,8 +1958,6 @@ class PodComposer:
         return {
             "name": SAMBA_CONTAINER_NAME,
             "image": samba.image,
-            # ``config.samba`` carries no raw container dict, so the policy is declared here.
-            "imagePullPolicy": CONFIG_IMAGE_PULL_POLICY,
             "restartPolicy": "Always",  # native sidecar
             # Override the pod-level env uid: smbd binds the privileged 445 and the init script runs
             # useradd/smbpasswd (mirrors _home_seed_init's runAsUser:0 override precedent).
@@ -2058,8 +2034,6 @@ class PodComposer:
         return {
             "name": IMAGE_BUILDER_CONTAINER_NAME,
             "image": builder.image,
-            # ``config.kaniko`` carries no raw container dict, so the policy is declared here.
-            "imagePullPolicy": CONFIG_IMAGE_PULL_POLICY,
             "restartPolicy": "Always",  # native sidecar
             "securityContext": {"runAsUser": 0},
             "command": [

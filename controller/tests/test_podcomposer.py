@@ -1088,27 +1088,23 @@ def test_pod_volumes_hostpaths() -> None:
 
 
 def test_worker_imagevolume_shape_and_mount() -> None:
-    # TS-01-01/TS-01-02 (CT-01): the worker volume is an ImageVolume carrying an explicit
-    # ``pullPolicy: Always`` (card 304 — the dev/prd tag split broke the implicit-Always premise
-    # slice 011 relied on; folded into D145's slice-100 interim), no subPath, mirroring the
-    # local-home ImageVolume shape; its dev mount lands it read-only at /opt/kubecoder/bin (slice
-    # 104 — the image root IS the bin directory) with no subPath. The deliberate divergence from
-    # the local-home mount: the worker mount carries readOnly: True, the local-home mount none.
+    # TS-01-01/TS-01-02 (CT-01): the worker volume is an ImageVolume carrying its reference as
+    # written and no ``pullPolicy`` (D274 — the tag picks Kubernetes' default), no subPath,
+    # mirroring the local-home ImageVolume shape; its dev mount lands it read-only at
+    # /opt/kubecoder/bin (slice 104 — the image root IS the bin directory) with no subPath. The
+    # deliberate divergence from the local-home mount: the worker mount carries readOnly: True, the
+    # local-home mount none.
     composed = _compose()
     vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
     dev = composed.pod["spec"]["containers"][0]
 
     worker_vol = vols["worker"]
-    assert worker_vol["image"] == {
-        "reference": "registry:5000/kubecoder-worker:latest",
-        "pullPolicy": "Always",
-    }
+    assert worker_vol["image"] == {"reference": "registry:5000/kubecoder-worker:latest"}
     assert "subPath" not in worker_vol
-    # same {reference, pullPolicy} shape as the local-home ImageVolume (only the reference differs)
+    # the same {name, image: {reference}} shape as the local-home ImageVolume
     local_vol = vols["home-local"]
     assert set(worker_vol) == set(local_vol)  # both {name, image}
-    assert set(worker_vol["image"]) == set(local_vol["image"])  # both {reference, pullPolicy}
-    assert local_vol["image"]["pullPolicy"] == "Always"
+    assert local_vol["image"] == {"reference": "registry:5000/kube-coder-dev-local-home:latest"}
 
     worker_mount = next(m for m in dev["volumeMounts"] if m["name"] == "worker")
     assert worker_mount == {
@@ -1127,13 +1123,12 @@ def test_worker_imagevolume_shape_and_mount() -> None:
 
 def test_vsix_imagevolume_is_dev_only_at_the_share_sibling() -> None:
     # Slice 104 (R2/R3): the packaged extension ships as its OWN ImageVolume — reference
-    # images.vsix, the same explicit pullPolicy: Always the other two ImageVolumes carry, no
-    # subPath (silently ignored on this cluster) — mounted read-only at /opt/kubecoder/share, the
-    # sibling ../share/extension.vsix the worker resolves off its own executable. Both ends pinned
-    # as literals: the mount path is the bin mount's sibling, not the constants agreeing with
-    # themselves. It reaches the dev container and NO other container, and no flag gates it — the
-    # negative is asserted across the full sidecar spread (services, an inline tool, a toolchain,
-    # samba and the home-seed init).
+    # images.vsix as written, no pullPolicy (D274), no subPath (silently ignored on this cluster)
+    # — mounted read-only at /opt/kubecoder/share, the sibling ../share/extension.vsix the worker
+    # resolves off its own executable. Both ends pinned as literals: the mount path is the bin
+    # mount's sibling, not the constants agreeing with themselves. It reaches the dev container and
+    # NO other container, and no flag gates it — the negative is asserted across the full sidecar
+    # spread (services, an inline tool, a toolchain, samba and the home-seed init).
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]},
         config_dict={**copy.deepcopy(SAMPLE_CONFIG), "samba": SAMBA_CONFIG_BLOCK},
@@ -1141,7 +1136,7 @@ def test_vsix_imagevolume_is_dev_only_at_the_share_sibling() -> None:
     vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
     assert vols[VSIX_VOLUME_NAME] == {
         "name": "vsix",
-        "image": {"reference": "registry:5000/kubecoder-vsix:latest", "pullPolicy": "Always"},
+        "image": {"reference": "registry:5000/kubecoder-vsix:latest"},
     }
 
     dev = composed.pod["spec"]["containers"][0]
@@ -3420,15 +3415,14 @@ def _compose_builder(manifest_dict=None):
 
 def test_image_builder_sidecar_native_root_image_and_daemon_argv() -> None:
     # R1/R2a/R12/R53: a native sidecar (restartPolicy: Always) named 'kaniko', running as root,
-    # carrying the chart's image and declaring imagePullPolicy Always (there is no raw container
-    # dict for the chart to write it into). Its command is kanikod out of the worker ImageVolume,
-    # the socket it binds, then the chart's executor flags VERBATIM and in order — the literals
-    # HelmCharts and the worker both have to agree on.
+    # carrying the chart's image and no imagePullPolicy (D274). Its command is kanikod out of the
+    # worker ImageVolume, the socket it binds, then the chart's executor flags VERBATIM and in
+    # order — the literals HelmCharts and the worker both have to agree on.
     sidecar = _sidecar(_compose_builder(), IMAGE_BUILDER_CONTAINER_NAME)
     assert sidecar["image"] == IMAGE_BUILDER_CONFIG_BLOCK["image"]
     assert sidecar["restartPolicy"] == "Always"
     assert sidecar["securityContext"] == {"runAsUser": 0}
-    assert sidecar["imagePullPolicy"] == "Always"
+    assert "imagePullPolicy" not in sidecar
     assert sidecar["command"] == [
         "/kubecoderenvtools/bin/kanikod",
         "/kubecoderenvtools/var/exec.sock",
@@ -3482,7 +3476,6 @@ def test_image_builder_carries_no_env_and_nothing_else() -> None:
     assert set(sidecar) == {
         "name",
         "image",
-        "imagePullPolicy",
         "restartPolicy",
         "securityContext",
         "command",
@@ -4374,121 +4367,93 @@ def test_resolving_the_catalog_reads_keys_and_never_values() -> None:
     assert composed.pod["metadata"]["name"] == ENV_ID
 
 
-# --- slice 100 / R3: the interim Always-pull invariant (D145 as amended) -----------------------
-#     Every container whose image comes from ``controllerConfig`` declares
-#     ``imagePullPolicy: Always``. Most get it from the chart's raw ``container`` dict; the three
-#     composers that build their dict from scratch declare it from CONFIG_IMAGE_PULL_POLICY.
+# --- slice 231 / D274: the controller forces no pull policy ---------------------------------
+#     No container or ImageVolume the controller composes carries a pull policy of its choosing. A
+#     catalog entry's declared ``imagePullPolicy`` reaches its container unchanged, and the
+#     home-seed init follows its profile's ``mainContainer``; anything else is left to Kubernetes'
+#     tag-based default.
+
+# Every container and init container of the full spread below: the three built FROM SCRATCH
+# (home-seed, samba, kaniko), the raw-dict passthroughs (dev, a toolchain, both services) and an
+# author-supplied inline tool.
+_PULL_POLICY_SPREAD = {
+    "dev",
+    "home-seed",
+    "samba",
+    "kaniko",
+    "esp-idf",
+    "esp-idf-tool",
+    "postgres",
+    "minio",
+}
 
 
-def _config_sourced_images(config: ControllerConfig) -> set[str]:
-    """Every image reference the CONFIG hands to a composed *container* — the scope of the D145
-    amendment. Derived from the config rather than listed literally, so a catalog entry (or a whole
-    new catalog kind) added later widens the fence automatically.
-
-    The three ImageVolume references (``images.worker`` / ``images.localHome`` / ``images.vsix``)
-    are deliberately absent: they are volumes, not containers, and the amendment excludes them by
-    name."""
-    images = {profile.main_container["image"] for profile in config.profiles.values()}
-    images |= {service.container["image"] for service in config.services.values()}
-    images |= {toolchain.container["image"] for toolchain in config.toolchains.values()}
-    if config.samba is not None:
-        images.add(config.samba.image)
-    if config.kaniko is not None:
-        images.add(config.kaniko.image)
-    return images
-
-
-def _always_pull_config_dict() -> dict:
-    """SAMPLE_CONFIG + the samba and image-builder blocks, with ``imagePullPolicy: Always`` written
-    INSIDE every raw ``container``/``mainContainer`` dict — i.e. the deployed shape, since that is
-    where the chart declares it (slice 100 task 03). The from-scratch composers get no such help,
-    which is exactly what the invariant test below isolates."""
-    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+def _compose_pull_policy_spread(config_dict: dict):
+    """Compose SAMPLE_CONFIG-derived ``config_dict`` + the samba and image-builder blocks against a
+    manifest that reaches every container kind in :data:`_PULL_POLICY_SPREAD`."""
+    config_dict = copy.deepcopy(config_dict)
     config_dict["samba"] = copy.deepcopy(SAMBA_CONFIG_BLOCK)
     config_dict["kaniko"] = copy.deepcopy(IMAGE_BUILDER_CONFIG_BLOCK)
-    for profile in config_dict["profiles"].values():
-        profile["mainContainer"]["imagePullPolicy"] = "Always"
-    for entry in (*config_dict["services"].values(), *config_dict["toolchains"].values()):
-        entry["container"]["imagePullPolicy"] = "Always"
-    return config_dict
-
-
-def test_every_config_sourced_container_declares_always_pull() -> None:
-    # The invariant, as ONE test: walk every composed container/init container and require
-    # ``imagePullPolicy: Always`` on each whose image comes from the config. Deliberately NOT an
-    # enumeration of today's from-scratch composers — a container the composer starts emitting
-    # later fails this the moment it forgets the key.
-    config_dict = _always_pull_config_dict()
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}], "imageBuilder": True},
+    return _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}], "imageBuilder": True},
         config_dict=config_dict,
     )
-    catalog_images = _config_sourced_images(ControllerConfig.model_validate(config_dict))
-    spec = composed.pod["spec"]
-
-    checked = set()
-    for container in [*spec["containers"], *spec["initContainers"]]:
-        if container["image"] not in catalog_images:
-            continue
-        checked.add(container["name"])
-        assert container.get("imagePullPolicy") == "Always", container["name"]
-
-    # ...and the walk is not vacuous: it must have reached the three containers built FROM SCRATCH
-    # (home-seed, samba and the image builder — the ones the chart cannot reach) as well as the
-    # raw-dict passthroughs. The builder is here on the 2026-08-06 ruling: ruling 2's own rationale
-    # for per-env opt-in — not paying that pull check on every env start — presumes it declares one.
-    assert checked == {
-        "dev",
-        "home-seed",
-        "samba",
-        "kaniko",
-        "esp-idf",
-        "postgres",
-        "minio",
-    }
 
 
-def test_from_scratch_composers_declare_always_pull_without_chart_help() -> None:
-    # The complement of the test above: with a config that declares NOTHING (stock SAMPLE_CONFIG +
-    # the two optional blocks, no imagePullPolicy anywhere), the from-scratch containers still carry
-    # the policy — proving it comes from the composer, not from a raw dict the fixture supplied.
+def test_no_composed_container_or_image_volume_carries_a_pull_policy() -> None:
+    # The invariant, as ONE walk: with a config that declares no policy anywhere, no container,
+    # init container or ImageVolume in the composed pod carries one. Deliberately NOT an
+    # enumeration of today's composers — a container or volume the composer starts emitting later
+    # fails this the moment it writes a policy of its own.
+    spec = _compose_pull_policy_spread(SAMPLE_CONFIG).pod["spec"]
+    containers = [*spec["containers"], *spec["initContainers"]]
+    for container in containers:
+        assert "imagePullPolicy" not in container, container["name"]
+    image_volumes = [v for v in spec["volumes"] if "image" in v]
+    for volume in image_volumes:
+        assert set(volume["image"]) == {"reference"}, volume["name"]
+    # ...and the walk is not vacuous: it reached every container kind and all three ImageVolumes.
+    assert {c["name"] for c in containers} >= _PULL_POLICY_SPREAD
+    assert {v["name"] for v in image_volumes} == {"worker", "vsix", "home-local"}
+
+
+def test_declared_pull_policy_reaches_its_container_unchanged() -> None:
+    # Each catalog entry declares a DIFFERENT policy, so a container carrying the right one proves
+    # passthrough of its own entry's declaration, not a constant the composer writes. The home-seed
+    # init runs the profile's image and follows the profile's declaration; minio declares none and
+    # gets none; the from-scratch sidecars have no raw dict and carry none.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
-    config_dict["samba"] = copy.deepcopy(SAMBA_CONFIG_BLOCK)
-    config_dict["kaniko"] = copy.deepcopy(IMAGE_BUILDER_CONFIG_BLOCK)
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}], "imageBuilder": True},
-        config_dict=config_dict,
-    )
-    for name in ("home-seed", "samba", "kaniko"):
-        assert _sidecar(composed, name)["imagePullPolicy"] == "Always", name
-    # the raw-dict containers get nothing injected — the chart owns those (task 03)
-    assert "imagePullPolicy" not in composed.pod["spec"]["containers"][0]  # dev
-    assert "imagePullPolicy" not in _sidecar(composed, "esp-idf")
-    assert "imagePullPolicy" not in _sidecar(composed, "postgres")
-
-
-def test_raw_container_pull_policy_reaches_service_and_toolchain_sidecars() -> None:
-    # The passthrough property task 03 depends on, pinned: ``imagePullPolicy`` declared inside a
-    # raw catalog ``container`` dict reaches the composed sidecar unchanged. This is what makes
-    # seven of R3's eight IfNotPresent images a chart-only change with no controller code.
-    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["mainContainer"]["imagePullPolicy"] = "Never"
     config_dict["services"]["postgres"]["container"]["imagePullPolicy"] = "Always"
-    config_dict["toolchains"]["esp-idf"]["container"]["imagePullPolicy"] = "Always"
-    config_dict["profiles"]["claude-dev"]["mainContainer"]["imagePullPolicy"] = "Always"
-    composed = _compose_manifest(
-        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
-    )
-    assert composed.pod["spec"]["containers"][0]["imagePullPolicy"] == "Always"  # dev
+    config_dict["toolchains"]["esp-idf"]["container"]["imagePullPolicy"] = "IfNotPresent"
+    composed = _compose_pull_policy_spread(config_dict)
+    assert composed.pod["spec"]["containers"][0]["imagePullPolicy"] == "Never"  # dev
+    assert _sidecar(composed, "home-seed")["imagePullPolicy"] == "Never"
     assert _sidecar(composed, "postgres")["imagePullPolicy"] == "Always"
-    assert _sidecar(composed, "esp-idf")["imagePullPolicy"] == "Always"
-    # minio declares none, and the composer synthesizes none for it — passthrough, not injection
-    assert "imagePullPolicy" not in _sidecar(composed, "minio")
+    assert _sidecar(composed, "esp-idf")["imagePullPolicy"] == "IfNotPresent"
+    for name in ("minio", "samba", "kaniko", "esp-idf-tool"):
+        assert "imagePullPolicy" not in _sidecar(composed, name), name
+
+
+@pytest.mark.parametrize("policy", [None, "Always", "IfNotPresent"])
+def test_home_seed_init_pulls_as_its_profile_declares(policy) -> None:
+    # The home-seed init copies its image out of the profile's ``mainContainer``, and its pull
+    # policy with it — present exactly when the profile declares one, and then the same value the
+    # dev container carries.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    if policy is not None:
+        config_dict["profiles"]["claude-dev"]["mainContainer"]["imagePullPolicy"] = policy
+    composed = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict)
+    seed = _sidecar(composed, "home-seed")
+    dev = composed.pod["spec"]["containers"][0]
+    assert seed["image"] == dev["image"]
+    assert seed.get("imagePullPolicy") == dev.get("imagePullPolicy") == policy
 
 
 def test_inline_manifest_tool_gets_no_pull_policy() -> None:
     # CARVE-OUT, asserted as a carve-out so a later reader cannot read it as an oversight: an
-    # author-supplied inline ManifestTool image is used as the repo author specifies (D145 excludes
-    # these), and ``ManifestTool`` is extra="forbid" with no such field, so the composer adds none.
+    # author-supplied inline ManifestTool image is used as the repo author specifies, and
+    # ``ManifestTool`` is extra="forbid" with no such field, so the composer adds none.
     tool = _sidecar(_compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}), "esp-idf")
     assert "imagePullPolicy" not in tool
 
