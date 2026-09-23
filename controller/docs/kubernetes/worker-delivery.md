@@ -1,7 +1,6 @@
-# Worker delivery and image pull policy
+# Worker delivery
 
-How the worker binary and the VS Code extension reach the env pod, and the pull policy every
-container built from a `controllerConfig` image carries. The pod that mounts them is
+How the worker binary and the VS Code extension reach the env pod. The pod that mounts them is
 [pod-composition.md](pod-composition.md); the mount inventory around it is [mounts.md](mounts.md).
 
 ## The worker is a read-only ImageVolume (D121)
@@ -59,39 +58,8 @@ Two images rather than one is what makes that split possible: every container ru
 the binaries, and only the dev container needs the extension. The `.local` home overlay is the third
 ImageVolume in the pod and works the same way ([home-and-overlays.md](home-and-overlays.md)).
 
-## Every config-image container declares `imagePullPolicy: Always` (D145)
-
-The images the chart places on the cluster are not version-pinned — they float on mutable tags — so a
-node already holding a layer would keep serving a stale rebuild. Until pinning lands, every container
-whose image comes from `controllerConfig` carries an explicit `Always`: the dev container, the
-service and toolchain sidecars, the home-seed init that runs the dev image, the samba sidecar, and
-the image-builder sidecar.
-
-Most of them get it from the raw `container` / `mainContainer` dict, where the chart declares it and
-the composer copies it through wholesale — no controller code is involved. The three that build their
-container dict **from scratch** — `_home_seed_init`, `_samba_sidecar` and `_image_builder_sidecar` —
-declare it themselves from `CONFIG_IMAGE_PULL_POLICY`, because no raw dict reaches them (`samba.image`
-and the builder block's `image` are bare string config fields, and the home-seed copies only `image`
-out of the profile).
-
-The policy is stated even where the kubelet's default would already yield `Always`, so that these
-sites plus the chart's own `controllerConfig` block are the whole removal checklist when pinning
-lands and no part of the sunset is invisible to a grep.
-
-One carve-out and one different API surface:
-
-- **Author-supplied inline manifest tool images** get no policy. They are used exactly as the repo
-  author specifies, and `ManifestTool` is `extra="forbid"` with no such field.
-- **The three ImageVolumes** (`images.worker`, `images.vsix`, `images.localHome`) declare
-  `pullPolicy: Always` as a field of the volume's `ImageVolumeSource` — a different API surface from
-  a container's `imagePullPolicy`, but the same interim measure. Declaring it explicitly is what
-  makes the volumes re-pull: the kubelet's implicit-`Always` rule fires only for a reference ending
-  in the literal `:latest`, and the deployed worker and vsix references do not. The chart's defaults
-  are `registry:5000/kubecoder-worker:latest` and `registry:5000/kubecoder-vsix:latest`, but the
-  values the dev and prd deployments render carry `dev-latest` and `prd-latest` — mutable tags that
-  the implicit rule does not match, so without the explicit policy the volume resolves
-  `IfNotPresent`, never re-pulls a cached tag on the single shared node, and worker fixes stay
-  invisible.
-
-Declaring the policy restarts nothing by itself: like everything else composed into the pod spec, it
-takes effect on the next pod recreate.
+**Both references are the app's Build-Main pins, composed as written.** `images.worker` and
+`images.vsix` are never resolved to a digest and carry no `pullPolicy`, so the tag decides and a pin
+pulls `IfNotPresent`. They move only with a Build-Main or a promotion, like the rest of the app; the
+`.local` volume is an environment-facility image and is composed by digest
+([pod-composition.md](pod-composition.md), D274).

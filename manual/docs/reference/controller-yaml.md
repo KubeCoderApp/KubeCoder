@@ -71,14 +71,27 @@ whatever — and KubeCoder validates almost none of it. The keys documented unde
 [`profiles`](#profiles), [`services`](#services) and [`toolchains`](#toolchains) are the *siblings*
 of `container`, not its contents.
 
-**One deployment-wide convention rides on that passthrough: every container spec in this file
-declares `imagePullPolicy: Always`.** The catalog's images float on mutable tags, so without it a
-node that already holds a layer keeps serving a stale rebuild indefinitely. It is written on every
-profile `mainContainer` and every service and toolchain `container` — including the ones whose tag
-would already imply it, so that the full set is greppable. Add it to any new profile, service or
-toolchain entry. Two exceptions, neither of which is a container spec you write: the
-[`images`](#images) references are image volumes, not containers, and the [`samba`](#samba) and
-[`kaniko`](#kaniko) blocks carry no container spec at all.
+**Declare the pull policy your tag needs.** KubeCoder writes no `imagePullPolicy` of its own: what a
+profile `mainContainer` or a service or toolchain `container` declares reaches the pod unchanged, and
+where it declares none, Kubernetes' default applies — `Always` for `:latest` or an untagged image,
+`IfNotPresent` for any other tag. So, entry by entry:
+
+- **An image on a registry [`digestRegistries`](#digestregistries) names declares no policy.** At
+  every environment start the controller asks that registry for the tag's current digest and runs
+  the image by it, so a node that already holds that build does not pull it again, and a new build
+  of the tag reaches each environment at its next start. A policy you declare is kept: `Always`
+  there sends every start back to the registry.
+- **An image elsewhere, on a tag that moves** — a major or major.minor tag such as `:18` — declares
+  `imagePullPolicy: Always`. Without it, a node that already holds the tag keeps running the build
+  it pulled first. `:latest` and an untagged image get `Always` by default.
+- **An image on a full version tag**, such as `:1.4.2`, declares nothing: `IfNotPresent` suits a
+  tag that never moves.
+
+The [`images`](#images) references and the [`samba`](#samba) and [`kaniko`](#kaniko) blocks are
+not container specs, so there is no policy to declare there and they follow Kubernetes' default.
+Each one but `images.worker` and `images.vsix` is run by digest when its registry is one
+`digestRegistries` names. Anywhere else, only `:latest` or no tag is pulled again once a node holds
+the image, so give any other image there a full version tag.
 
 **Every container in an environment pod runs as [`storage.homeUid`](#storage) — 1000 by default —
 unless its own spec says otherwise.** Third-party images rarely have a user with that id, and one
@@ -230,8 +243,7 @@ profiles:
   claude-dev:
     mainContainer:                    # a raw Kubernetes container spec
       name: dev
-      image: registry:5000/kube-coder-dev:latest
-      imagePullPolicy: Always
+      image: registry:5000/kube-coder-dev:latest   # on a digestRegistries registry: no policy
       resources:
         limits:
           memory: 4Gi                 # REQUIRED — omitting it refuses startup
@@ -243,7 +255,7 @@ services:
   postgres:
     container:                        # a raw Kubernetes container spec
       image: postgres:18
-      imagePullPolicy: Always
+      imagePullPolicy: Always         # a tag that moves, on a registry not looked up
       env:
         - { name: POSTGRES_PASSWORD, value: postgres }
       resources:
@@ -263,8 +275,7 @@ services:
 toolchains:
   frontend:
     container:
-      image: ghcr.io/acme/frontend-toolchain:1.4
-      imagePullPolicy: Always
+      image: ghcr.io/acme/frontend-toolchain:1.4.2   # a full version tag: no policy
       resources:
         limits: { memory: 3Gi }       # REQUIRED
     description: Front-end build and test tooling.   # the one-line `kc catalog` blurb
@@ -316,6 +327,12 @@ images:
   vsix: registry:5000/kubecoder-vsix:latest                      # REQUIRED
   localHome: registry:5000/kube-coder-dev-local-home:latest      # REQUIRED
 
+# OPTIONAL (default empty). The registries whose images every environment start runs
+# by digest. Empty = every image runs as written.
+digestRegistries:
+  - host: registry:5000               # REQUIRED — an image reference's part before the first /
+    plainHttp: true                   # default false: ask over HTTPS
+
 # OPTIONAL. Present = every environment pod gets a Samba share of its /work.
 samba:
   image: registry:5000/samba:latest
@@ -327,7 +344,7 @@ samba:
 # OPTIONAL. Present = a repository may opt into a container-image builder with
 # `imageBuilder: true`. Absent = no environment gets one, whatever its manifest says.
 kaniko:
-  image: registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug
+  image: registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:v1.25.19-debug
   resources:
     limits: { memory: 4Gi }           # REQUIRED
   executorFlags:                      # REQUIRED (an empty list is legal)
@@ -859,6 +876,35 @@ The three platform images every environment pod gets, independently of its profi
 
 All three are mounted as Kubernetes **image volumes** rather than run as containers, so they are
 references, not container specs — there is no `resources` and no `imagePullPolicy` to write here.
+`worker` and `vsix` are pulled as written, by Kubernetes' default for their tag. `localHome` is run
+by digest when its registry is one [`digestRegistries`](#digestregistries) names.
+
+### `digestRegistries`
+
+**Optional**, default empty. The registries whose images the controller runs by digest rather than
+by tag. Each entry:
+
+| Key | Meaning |
+| --- | --- |
+| `host` | the registry as it appears at the front of an image reference, up to the first `/`: `registry:5000` in `registry:5000/samba:latest`. A bare host with an optional port — no scheme, no path. **Required**, and no two entries may name the same host |
+| `plainHttp` | `true` asks the registry over plain HTTP rather than HTTPS. Default `false` |
+
+At every environment start the controller asks these registries for the current digest of each
+image the environment runs from one of them: the profile's dev image, the selected services and
+toolchains, [`samba`](#samba), [`kaniko`](#kaniko) and [`images.localHome`](#images). The pod runs
+each at that digest, which Kubernetes pulls `IfNotPresent`, so a node that already holds the build
+starts without pulling it. A new build of a tag reaches each environment when it next starts — no
+deploy, and no restart of an environment already running. `images.worker`, `images.vsix` and a
+repository's own [inline tools](config-yaml.md#tools) are never looked up, and no registry outside
+this list is ever contacted. Empty, nothing is looked up and every image runs as written.
+
+The lookup is anonymous: a registry that asks for credentials is treated like one that does not
+answer. An environment's lookups share one 5-second budget, so a registry that does not answer
+delays a start by about that much. An image the registry did not resolve runs at the digest the
+controller last found for it, which a controller restart keeps; one it has never found runs by its
+tag, pulling `Always` unless its entry declares a policy. Either way the environment starts, and the
+controller logs a warning naming each image that fell back. While an environment is starting, its
+status names each image as this file writes it — tag and all — never by digest.
 
 ### `samba`
 
@@ -887,8 +933,7 @@ no builder, and the `kaniko` command in that environment refusing to build.
 
 Unlike [`samba`](#samba), the block's presence is **not** the whole switch — it says the deployment
 *can* build, and the repository's key says that environment *does*. An environment that never builds
-should not turn it on: the builder is a root container on a floating tag, and it pays an image-pull
-check on every start.
+should not turn it on: the builder is a root container.
 
 | Key | Meaning |
 | --- | --- |

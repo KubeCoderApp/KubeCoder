@@ -108,8 +108,9 @@ marked by its switch, is [image-requirements.md](image-requirements.md).
 ## Explicitly not dependencies
 
 None of these appears anywhere in the product, and adding one would be a design change rather than a
-configuration: **cert-manager**, **Argo CD** (D145 is pending and nothing is built), **a database**
-([no-database.md](../conventions/no-database.md)), **a Docker daemon**, the **`gh` CLI**,
-**Prometheus** or any metrics endpoint, **host Samba or NFS** (samba is a pod sidecar,
+configuration: **cert-manager**, **Argo CD** (it deploys the chart, a deploy dependency
+[pipeline-dependencies.md](../operations/pipeline-dependencies.md) covers, and nothing running calls
+it), **a database** ([no-database.md](../conventions/no-database.md)), **a Docker daemon**, the
+**`gh` CLI**, **Prometheus** or any metrics endpoint, **host Samba or NFS** (samba is a pod sidecar,
 [samba-work-share.md](samba-work-share.md)), a **GPU**, and **`pods/exec`** (replaced by the exec
 socket, D125).

@@ -21,8 +21,7 @@ The switch has a deployment half and an environment half, and either alone compo
 
 That is the one difference from samba, whose chart block is the whole switch
 ([samba-work-share.md](samba-work-share.md)). It is per-environment because the builder is a **root**
-container and carries `imagePullPolicy: Always`: an environment that never builds should neither host
-that container nor pay its pull check on every start.
+container: an environment that never builds should not host one.
 
 The builder is in **neither catalog** — it is not a toolchain and not a service, so it is absent from
 `kc catalog`, cannot be selected through a manifest's `tools:`, and is not a `cexec` target. The

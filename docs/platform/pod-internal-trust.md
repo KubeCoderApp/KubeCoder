@@ -138,15 +138,29 @@ Under the single-operator model these are documented rather than fixed:
    it is a door the deployment opens on purpose, and the residual is that its only lock is the
    deployment-wide `authorizedKeys` list.
 
-The first two are supply-chain scenarios against operator-chosen images, and the mitigation D136 leans on is
-**version-pinning the catalog service images** (D145) so an operator-chosen image is not silently
-replaced. That mitigation is **not in force**: the `controllerConfig`-sourced images run
-`imagePullPolicy: Always` as a logged interim override, which for the five third-party images on
-floating tags (`postgres:18`, `opensearchproject/opensearch:2`, `rabbitmq:4.3-management`,
-`minio/minio` and the image builder's `kaniko:debug`) *increases* exposure to exactly this path until
-version pinning lands. `ghcr.io/plumber-cd/terraform-backend-git:v0.1.11` is the exception that
-shows what the mitigation looks like: it carries the same `imagePullPolicy: Always` for uniformity,
-but its tag is already an operator-pinned version.
+The first two are supply-chain scenarios against operator-chosen images, and the mitigation D136
+leaned on — **version-pinning the catalog service images**, so an operator-chosen image is not
+silently replaced — **does not hold as a whole**. How far it holds follows each image's pull posture
+([pod-composition.md](../../controller/docs/kubernetes/pod-composition.md), D274); *root* marks a
+container running as uid 0:
+
+- **Floating upstream services do not hold it.** `postgres:18` (root),
+  `opensearchproject/opensearch:2`, `rabbitmq:4.3-management` (root) and the untagged `minio/minio`
+  declare `imagePullPolicy: Always`, so a re-pushed tag reaches the next start. Residual 1 stays open
+  through the two root ones.
+- **Version-pinned upstream images hold it.** `ghcr.io/plumber-cd/terraform-backend-git:v0.1.11`
+  (root) and the image builder's kaniko (root), on a versioned debug tag, carry no policy and pull
+  `IfNotPresent`.
+- **KubeCoder's own facility images do not hold it, by design.** The dev container and home-seed
+  init, the toolchains, samba (root) and the local-home volume are composed by digest at each start:
+  a running pod keeps the digest it started on, and the next start takes the operator's newest build.
+- **The worker and vsix volumes hold it.** They are Build-Main pins, moved only by a Build-Main or a
+  promotion.
+- **Author-supplied inline tool images are outside it**: they are composed as their author wrote
+  them.
+
+The residuals stand either way: the shared PID namespace (D117) and the loopback surfaces are
+properties of the composed pod, not of how fresh an image is.
 
 ## Not covered here
 

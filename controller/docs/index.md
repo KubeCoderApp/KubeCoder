@@ -223,8 +223,9 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [kubernetes/pod-composition.md](kubernetes/pod-composition.md) — the env Pod: the dev container as
   the profile's raw spec (D030), every container running as the configured home uid (D056) and the
   three root carve-outs, stamped placement, the pod-level fields (`shareProcessNamespace`,
-  `enableServiceLinks: false` D105, D136), the deployment-stamp annotation, and the memory-request
-  zeroing that makes the count cap the only scheduling gate (D124).
+  `enableServiceLinks: false` D105, D136), its two annotations, the memory-request zeroing that
+  makes the count cap the only scheduling gate (D124), and the two image classes: facility images
+  composed by digest with a recorded-digest fallback, and no pull policy forced (D274).
 - [kubernetes/env-configmap.md](kubernetes/env-configmap.md) — the per-env ConfigMap as the worker
   input contract (D003): `env.json` as a serialized `WorkerEnvConfig`, what composition resolves
   rather than copies — including the deployment-gated `codeTunnel` and `sshd` blocks and the composed
@@ -234,7 +235,7 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [kubernetes/worker-delivery.md](kubernetes/worker-delivery.md) — the worker reaches the pod as a
   read-only `scratch` ImageVolume with no staging init (D121), the image root that *is* `bin` and
   the two paths it lands at, the VS Code extension as a second dev-container-only ImageVolume
-  (D095), and every config-image container declaring `imagePullPolicy: Always` (D145).
+  (D095), and both references as the app's pins, composed as written.
 - [kubernetes/mounts.md](kubernetes/mounts.md) — the volume inventory: the dev container's base
   mounts and which are shared onward, its two conditional dev-only ones (the builder socket and the
   memory-backed sshd volume), shared runtime scratch, where its `/tmp` sticky bit comes from and

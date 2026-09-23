@@ -1,8 +1,9 @@
 # The env Pod
 
 The Pod object `PodComposer` composes for an environment: its identity, placement, pod-level fields,
-annotations, and the dev container. The other objects it emits per env are the env ConfigMap
-([env-configmap.md](env-configmap.md)), the control-token Secret and kubeconfig projections
+annotations, the dev container, and the image references and pull policies every container carries.
+The other objects it emits per env are the env ConfigMap ([env-configmap.md](env-configmap.md)), the
+control-token Secret and kubeconfig projections
 ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), the env-tier LoadBalancer Service
 ([env-exposure.md](env-exposure.md)) and the per-port HTTPS front Services
 ([https-offload.md](https-offload.md)). What goes *into* the Pod is split by subject: mounts
@@ -106,17 +107,20 @@ hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that
   ([mounts.md](mounts.md)).
 - **`restartPolicy: Always`.**
 
-## The pod's one controller-internal annotation
+## The pod's controller-internal annotations
 
-`kubecoder.local/deployment-id` (D156) is the only annotation the composer writes onto the **Pod**,
-and it is not a wire contract. (The Services it composes carry annotations of their own, from the
-deployment's exposure config — [env-exposure.md](env-exposure.md).) It is **unconditional** — every
-env pod, always. The composer takes the id at construction as a *required* parameter, so no
-composition root can ship an unstamped pod by omission, and it writes the value verbatim onto the
-Pod alone rather than through
-the shared per-env `_meta`, because the pod is the only object anything reads it back off. What the
-id is, who reads it and what the roll does with it are
-[upgrade-roll.md](../lifecycle/upgrade-roll.md).
+The composer writes two annotations onto the **Pod**, and neither is a wire contract. (The Services
+it composes carry annotations of their own, from the deployment's exposure config —
+[env-exposure.md](env-exposure.md).)
+
+- **`kubecoder.local/deployment-id`** (D156) is **unconditional** — every env pod, always. The
+  composer takes the id at construction as a *required* parameter, so no composition root can ship
+  an unstamped pod by omission, and it writes the value verbatim onto the Pod alone rather than
+  through the shared per-env `_meta`, because the pod is the only object anything reads it back off.
+  What the id is, who reads it and what the roll does with it are
+  [upgrade-roll.md](../lifecycle/upgrade-roll.md).
+- **`kubecoder.local/catalog-images`** (D274) is a JSON object from container name to the image its
+  catalog entry wrote, present only when some container was composed at a digest (below).
 
 ## Every composed container books a memory request of 0 (D124)
 
@@ -153,3 +157,77 @@ The result is a **deliberate overcommit**: limits cap what a container may use, 
 0 request, and the env count cap is the only scheduling gate. The accepted tail risk — node-level OOM
 if enough envs run near their limits at once — is weighed in
 [admission.md](../lifecycle/admission.md).
+
+## Facility images are composed by digest, and no pull policy is forced (D274)
+
+An env pod runs images of two classes, and they move differently.
+
+- **KubeCoder, the app** — the seven Build-Main images (controller, bot, mcp, ingress, manual,
+  worker, vsix), the chart and the stage config. It changes on prd only through
+  `KubeCoder/Promote-PRD` ([deploy-operations.md](../../../docs/operations/deploy-operations.md),
+  D178). **The worker and vsix image volumes are its special case**: app images mounted into an
+  environment. They are composed at their Build-Main pins as written, never resolved to a digest,
+  and move only with a Build-Main or a promotion ([worker-delivery.md](worker-delivery.md)).
+- **The environment facility** — what an environment is built from: the profile's dev image (the dev
+  container and the home-seed init that runs it), the selected services and toolchains, samba, the
+  image builder and the local-home volume. `PodComposer.facility_images` is that set for one
+  manifest. It is volatile by design: a new build reaches both stages at the next environment start,
+  with no promotion, no commit to KubeCoderDeploy and no restart of a running environment.
+
+**tunnel-reclaim is the one exception.** It is an app container on the controller Deployment, which
+the controller does not compose, and it floats on `:latest`, pulling `Always` at each controller
+restart ([controller-pod-containers.md](../../../docs/platform/controller-pod-containers.md)).
+
+**The controller forces no pull policy.** A catalog entry's declared `imagePullPolicy` reaches its
+container unchanged, and the home-seed init takes its profile `mainContainer`'s policy along with
+its image. Samba, the image builder and the three image volumes carry none. Where nothing is
+declared, Kubernetes' default applies — `Always` for `:latest` or an untagged reference,
+`IfNotPresent` for any other tag or a digest — and image volumes follow the same rule. The one
+policy the controller writes is the fallback's `Always`, below.
+
+**Resolution.** The `digestRegistries` config key names the registries to resolve on: each entry's
+`host` is a bare `host[:port]` compared verbatim with a reference's part before the first `/`, and
+`plainHttp` sends the lookup to `http://`. The default is empty, which resolves nothing and composes
+every reference as written; KubeCoderDeploy's chart names the registry on both stages, and
+controller code names none. Before a bring-up composes, `ImageDigestResolver.resolve` asks each
+facility reference on a configured registry for its tag's digest — a `HEAD` on
+`/v2/<repository>/manifests/<tag>` admitting the OCI and Docker v2 manifest and index types, with
+only a `sha256` `Docker-Content-Digest` accepted — and the pod is composed with the tagless
+`<repository>@<digest>`, which a node already holding it does not pull. The dev container and the
+home-seed init share one answer, and composition itself does no network I/O. The lookups run in
+sequence under one 5 s budget per bring-up (`LOOKUP_BUDGET_SECONDS`); a reference reached after it
+is spent is not asked. A bring-up that falls back to the recovery floor asks only for references it
+has not resolved yet, and the restart-validation candidate resolves nothing. Upstream registries are
+never contacted, and author-supplied inline tool images are composed as their author wrote them. A
+declared policy is kept on a digest-composed container, so a catalog entry on a configured registry
+declares none: `Always` there sends every start back to the registry.
+
+**The fallback and its cache.** No lookup failure fails a bring-up: no answer, a non-200, a missing
+or non-`sha256` digest and a spent budget all fall back. A reference that did not resolve is
+composed at the digest last recorded for it — the image the node most likely holds — and one with no
+recorded digest is composed as written with `Always`, which a declared policy overrides. One warning
+per resolve names each reference that fell back and what it fell back to. The record is the
+ConfigMap `kubecoder-image-digests` in the controller's namespace (key `digests.json`, a JSON map
+from reference to digest), so it outlives the controller restart every deploy and node roll brings.
+It is labelled managed-by and carries no env-id; the watch lists pods and Services only, so it is
+never read as an environment's state. Every resolving bring-up reads it; a write happens only when
+its content changes, under a process lock, and keeps only the facility references the running config
+names (`deployment_facility_images`). An unreadable ConfigMap means no recorded digests and no
+write, a malformed one reads as empty and is rewritten, and a failed write is logged.
+
+**The status reason stays on the tag.** A pulling container's status carries the reference it was
+composed with, so the composer records each digest-composed container's catalog image in the
+`kubecoder.local/catalog-images` annotation, and `live` reads it: "Downloading <image>" and "Image
+pull failed: <image>" name the repository and tag, never a digest.
+
+**What this supersedes, and why.** D274 supersedes D145, which pinned cluster images by version
+number and, until pins existed, forced `Always` on every image the controller config supplies. It
+knowingly revives two things D145 rejected when it replaced the digest pinning designed as
+D119/D120: `@sha256` references, and D120's control-plane→registry lookup. It differs from that
+deploy-time design in four ways: it resolves at environment start, not at deploy; it falls back to
+the recorded digest and then to the tag, never refusing; it covers only the configured registries;
+and it applies to the environment facility alone. The reason is the facility's: an operator's new
+dev image or toolchain should reach prd at once, which a version pin promoted with the chart cannot
+do. Keeping digests out of the controller config also spares each build the upgrade roll a config
+change triggers ([upgrade-roll.md](../lifecycle/upgrade-roll.md)). What this leaves of D136's
+version-pinning mitigation is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md).
