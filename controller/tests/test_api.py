@@ -295,11 +295,11 @@ def test_catalog_payload_is_the_curated_config_read_in_config_order(
     # A service carries name/description/ports and NOTHING else; a toolchain carries those plus its
     # memory ceiling and home overlays. Config-file order throughout; a populated description flows
     # config → endpoint (the controller half of CT-17); profiles are names in config order; the
-    # top-level shape is exactly the four composite lists.
+    # top-level shape is exactly the four composite lists and the deployment-wide secrets map.
     client, _ = _catalog_client(_catalog_config(), settings, metadata_store)
     body = client.get("/catalog").json()
 
-    assert set(body) == {"services", "toolchains", "secrets", "profiles"}
+    assert set(body) == {"services", "toolchains", "secrets", "deploymentSecrets", "profiles"}
     assert [s["name"] for s in body["services"]] == ["postgres", "minio"]  # config order
     postgres, minio = body["services"]
     assert set(postgres) == {"name", "description", "ports"}
@@ -374,6 +374,7 @@ def test_catalog_secrets_are_live_eso_catalog_keys(
     client, _ = _catalog_client(config, settings, metadata_store)
     body = client.get("/catalog").json()
     assert body["secrets"] == sorted(SAMPLE_CATALOG_KEYS)
+    assert body["deploymentSecrets"] == {}  # the deployment declares no deployment-wide secret
 
 
 def test_catalog_secrets_empty_and_200_on_catalog_unavailable(
@@ -413,6 +414,57 @@ def test_catalog_secrets_empty_and_200_when_a_required_key_is_missing(
     body = resp.json()
     assert body["secrets"] == []
     assert [s["name"] for s in body["services"]] == ["postgres", "minio"]  # config reads unaffected
+
+
+def _deployment_secrets_config() -> ControllerConfig:
+    # Declared out of order, and `jenkins-token` under two variables (plan review r1 A1).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["secrets"] = {
+        "OPENAI_API_KEY": "openai-api-key",
+        "JENKINS_TOKEN": "jenkins-token",
+        "JENKINS_API_TOKEN": "jenkins-token",
+    }
+    return ControllerConfig.model_validate(config_dict)
+
+
+def test_catalog_marks_each_deployment_wide_secret_with_every_variable_it_arrives_as(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 232, ruling D2: `deploymentSecrets` inverts the deployment-wide map — each catalog key
+    # to EVERY variable it arrives as, none dropped — sorted both ways, on the open route. The
+    # `secrets` name list keeps its shape: the same sorted live keys.
+    core = FakeCoreV1()
+    seed_secret_catalog(core, [*SAMPLE_CATALOG_KEYS, "jenkins-token"])
+    client, _ = _catalog_client(_deployment_secrets_config(), settings, metadata_store, core=core)
+
+    body = client.get("/catalog").json()
+
+    assert body["deploymentSecrets"] == {
+        "jenkins-token": ["JENKINS_API_TOKEN", "JENKINS_TOKEN"],
+        "openai-api-key": ["OPENAI_API_KEY"],
+    }
+    assert list(body["deploymentSecrets"]) == ["jenkins-token", "openai-api-key"]
+    assert body["secrets"] == sorted([*SAMPLE_CATALOG_KEYS, "jenkins-token"])
+
+
+@pytest.mark.parametrize("catalog_state", ["unreadable", "missing-a-deployment-wide-key"])
+def test_catalog_deployment_secrets_empty_with_the_secret_names_on_an_unusable_catalog(
+    catalog_state: str, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The marker degrades with the name list, so every key it holds is in `secrets`: an env
+    # composed against an unusable catalog comes up on the recovery floor, which carries no
+    # deployment-wide secret. A deployment-wide key the catalog lacks is the second branch (D1).
+    core = FakeCoreV1()
+    seed_secret_catalog(core)  # holds `openai-api-key` but not `jenkins-token`
+    client, _ = _catalog_client(_deployment_secrets_config(), settings, metadata_store, core=core)
+    if catalog_state == "unreadable":
+        core.secrets.pop(CATALOG_SECRET_NAME)
+
+    resp = client.get("/catalog")
+
+    assert resp.status_code == 200
+    assert resp.json()["secrets"] == []
+    assert resp.json()["deploymentSecrets"] == {}
 
 
 def test_repos_list_search_recent(client: TestClient) -> None:

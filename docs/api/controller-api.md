@@ -1538,7 +1538,7 @@ rendered from. A denial keeps the request until its TTL, so the poll is told `de
 
 ## Catalog (read-only)
 
-### `GET /catalog` — the deploy-time catalog (services / toolchains / secret names / profiles)
+### `GET /catalog` — the deploy-time catalog (services / toolchains / secret names / deployment-wide secrets / profiles)
 The names an operator needs to author `.kubecoder/config.yaml`, which live only in the deployment's
 chart values and in no repo. "Catalog" is overloaded here: this is the **services/toolchains**
 catalog the controller config declares, distinct from the ESO **secret catalog** whose *key names*
@@ -1558,7 +1558,9 @@ this route also lists.
       "memoryLimit": "2Gi",                                // the sidecar's resources.limits.memory; always present
       "homeOverlays": [ ".espressif" ] }                   // env-wide persistent home paths it provides (D115)
   ],
-  "secrets": [ "github-rw", "openai-api-key" ],            // LIVE ESO catalog Secret keys — names only (D031)
+  "secrets": [ "github-rw", "jenkins-token", "openai-api-key" ],  // LIVE ESO catalog Secret keys — names only (D031)
+  "deploymentSecrets": {                                   // catalog key → every variable EVERY env's dev container receives it as
+    "jenkins-token": [ "JENKINS_API_TOKEN", "JENKINS_TOKEN" ] },
   "profiles": [ "claude-dev" ]                             // profile names, config order
 }
 ```
@@ -1566,8 +1568,8 @@ this route also lists.
 **Unauthenticated** — one of the eight open routes this surface declares (Authentication above
 holds the set); it carries **no** auth dependency, so it answers `200` with no bearer and with an
 invalid one. The in-pod `kc catalog` reads it token-less to author `config.yaml`. Nothing in the
-payload is a credential — names, one-line descriptions, ports, and a toolchain's memory ceiling and
-home paths ([D182](../../../KubeCoderSpecs/decisions.md#d182)); the controller Service is published
+payload is a credential — names (catalog keys and env-var names among them), one-line descriptions,
+ports, and a toolchain's memory ceiling and home paths ([D182](../../../KubeCoderSpecs/decisions.md#d182)); the controller Service is published
 LAN-only (`isPublic: false`).
 
 - **Services / toolchains / profiles** are a **pure read of the mounted controller config**
@@ -1583,6 +1585,16 @@ LAN-only (`isPublic: false`).
   Unreadable or incomplete ⇒ the list is **empty and the response is still `200`**: `/catalog` never
   returns an error status. So the pure-infallible-config-read property holds for
   services/toolchains/profiles but **not** for the secrets section.
+- **`deploymentSecrets` marks the secrets every environment already receives** — the deployment's
+  `controllerConfig.secrets` map inverted: each catalog key it names, mapped to **every** env-var
+  name each env's dev container receives it as (one key mapped under several variables lists them
+  all). Keys and each variable list are sorted; `{}` when the deployment declares none. It is a read
+  of the config, **emitted only beside a usable catalog**: when `secrets` degrades to empty, so does
+  `deploymentSecrets` — an environment composed against that catalog comes up on the recovery floor,
+  which carries no deployment-wide secret. Every key it holds is therefore also in `secrets` (each is
+  a key the deployment declares for itself, so a usable catalog holds it). It states the deployment's
+  default: a repo whose own `config.yaml` `secrets:` or `env:` declares the same variable gets its own
+  entry instead.
 - **`/catalog`'s `profiles` are a names-only subset of `GET /profiles` under different auth** —
   `GET /profiles` is operator-only and carries each profile's default memory limit. Neither
   subsumes the other.
@@ -1640,7 +1652,7 @@ startup until the chart delivered the value.
 
 | Code | When |
 |---|---|
-| `200` | read; idempotent no-op; tunnel state; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
+| `200` | read; idempotent no-op; tunnel state; session list/snapshot/op result; project list + command result (a command that runs and fails is `ok=false`, still `200`); catalog read (the only `/catalog` status — empty `secrets` and `deploymentSecrets` on catalog-unavailable, never an error); client list; a minted credential, on the one response that carries it; a timer list, read or create; an enrollment ticket; the enrollment poll — its four states are all `200`, so an unknown request id is not a `404` |
 | `202` | async mutation accepted (create/stop/kill/start/restart/delete/reset); a timer's run now; a headless turn send, passed through with no body. A `wait=ready\|settled` call answers under the same rule, over the snapshot the wait ended on — so a satisfied wait on `/start` is the `200`, and an **expired** one is still the route's own code carrying the current state, never a timeout status |
 | `204` | tunnel stopped; session ended; headless turn interrupted; a minted client credential revoked; an enrollment request approved or denied; a timer deleted |
 | `307` | the three open redirects: `tunnel/open` and `ssh/open` → the worker's raw `vscode://` deep links (tunnel and Remote-SSH); `/logs/{envId}` → the resolved Headlamp link |

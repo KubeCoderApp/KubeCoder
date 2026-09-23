@@ -313,6 +313,9 @@ class CatalogView(CamelModel):
     services: list[CatalogServiceView] = Field(default_factory=list)
     toolchains: list[CatalogToolchainView] = Field(default_factory=list)
     secrets: list[str] = Field(default_factory=list)
+    # Catalog key -> every env-var name the deployment-wide ``secrets`` map hands it to every env's
+    # dev container as. Its keys are a subset of ``secrets``: an unusable catalog empties both.
+    deployment_secrets: dict[str, list[str]] = Field(default_factory=dict)
     profiles: list[str] = Field(default_factory=list)
 
 

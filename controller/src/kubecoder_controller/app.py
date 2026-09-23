@@ -998,23 +998,29 @@ def create_app(context: ControllerContext) -> FastAPI:
     # The in-pod-facing config.yaml-authoring view (D182). No auth dependency: 200 with no bearer
     # AND with an invalid one. Services/toolchains/profiles are a pure read of the mounted config
     # (D058), emitted in config-file order; the secret NAMES are a live keys-only read of the ESO
-    # Secret (D031).
+    # Secret (D031), and the deployment-wide secrets are the config's ``secrets`` map inverted.
 
-    def _catalog_secret_names() -> list[str]:
+    def _catalog_secrets() -> tuple[list[str], dict[str, list[str]]]:
         # Blocking cluster read (SecretCatalog.names() → get_secret), so the route runs it off the
-        # loop. A Secret's data keys have no config-file order, so sort them for a stable payload.
+        # loop. Neither a Secret's data keys nor the inverted map has a config-file order, so both
+        # are sorted for a stable payload.
         catalog = SecretCatalog(context.k8s, context.settings.catalog_secret_name)
         try:
-            return sorted(catalog.names(required_catalog_keys(context.config)))
+            names = sorted(catalog.names(required_catalog_keys(context.config)))
         except CatalogUnavailable:
             # Ruling A: an unreadable/incomplete catalog degrades `secrets` to empty and still
-            # answers 200 — /catalog never returns an error status. The other sections are pure
-            # config reads and are unaffected.
-            return []
+            # answers 200 — /catalog never returns an error status. The deployment-wide secrets
+            # empty with it: an env composed against an unusable catalog comes up on the recovery
+            # floor, which carries none of them. The other sections are unaffected.
+            return [], {}
+        variables: dict[str, list[str]] = {}
+        for env_var, key in sorted(context.config.secrets.items()):
+            variables.setdefault(key, []).append(env_var)
+        return names, dict(sorted(variables.items()))
 
     @app.get("/catalog", response_model=CatalogView)
     async def catalog() -> CatalogView:
-        secrets = await anyio.to_thread.run_sync(_catalog_secret_names)
+        secrets, deployment_secrets = await anyio.to_thread.run_sync(_catalog_secrets)
         return CatalogView(
             services=[
                 CatalogServiceView(
@@ -1035,6 +1041,7 @@ def create_app(context: ControllerContext) -> FastAPI:
                 for name, toolchain in context.config.toolchains.items()
             ],
             secrets=secrets,
+            deployment_secrets=deployment_secrets,
             profiles=list(context.config.profiles),
         )
 

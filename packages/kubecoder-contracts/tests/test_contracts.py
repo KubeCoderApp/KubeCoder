@@ -559,7 +559,8 @@ def _sample_catalog_view() -> CatalogView:
                 home_overlays=[".minio"],
             ),
         ],
-        secrets=["openai-api-key", "github-rw"],
+        secrets=["openai-api-key", "github-rw", "jenkins-token"],
+        deployment_secrets={"jenkins-token": ["JENKINS_API_TOKEN", "JENKINS_TOKEN"]},
         profiles=["claude-dev", "claude-prd"],
     )
 
@@ -667,8 +668,16 @@ def test_catalog_view_serialises_camel_case() -> None:
     assert data["services"][0]["name"] == "postgres"
     assert data["services"][0]["ports"][0]["type"] == "tcp"
     assert data["toolchains"][0]["name"] == "minio"
-    assert data["secrets"] == ["openai-api-key", "github-rw"]
+    assert data["secrets"] == ["openai-api-key", "github-rw", "jenkins-token"]
+    assert data["deploymentSecrets"] == {"jenkins-token": ["JENKINS_API_TOKEN", "JENKINS_TOKEN"]}
     assert data["profiles"] == ["claude-dev", "claude-prd"]
+
+
+def test_catalog_view_defaults_its_deployment_secrets_to_an_empty_map() -> None:
+    # A deployment declaring no deployment-wide secret — or an unusable catalog — serialises the
+    # marker as a present `{}`, so a consumer renders the field unconditionally.
+    bare = CatalogView()
+    assert bare.model_dump(by_alias=True)["deploymentSecrets"] == {}
 
 
 def test_catalog_view_round_trips_from_camel_case() -> None:
@@ -739,11 +748,17 @@ def test_catalog_port_view_round_trips_the_full_port_type_domain() -> None:
 
 def test_catalog_view_serialises_as_a_plain_object_not_a_list_envelope() -> None:
     # api/README.md's `{items:[…]}` envelope is for LIST endpoints; /catalog composes four
-    # lists, so — like CapacityView — it round-trips as a plain object with exactly these four
-    # keys, not the ListResponse envelope.
+    # lists and a map, so — like CapacityView — it round-trips as a plain object with exactly these
+    # five keys, not the ListResponse envelope.
     catalog = _sample_catalog_view()
     data = catalog.model_dump(by_alias=True)
-    assert set(data.keys()) == {"services", "toolchains", "secrets", "profiles"}
+    assert set(data.keys()) == {
+        "services",
+        "toolchains",
+        "secrets",
+        "deploymentSecrets",
+        "profiles",
+    }
 
 
 def test_manifest_parses_mixed_service_forms() -> None:
