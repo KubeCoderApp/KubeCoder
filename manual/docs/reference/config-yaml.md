@@ -9,6 +9,11 @@ It lives in the repository the environment was created from, at
 `<repo>/.kubecoder/config.yaml`. KubeCoder's **controller** reads it — from the checkout on disk,
 every time it builds or rebuilds the pod.
 
+Four of its keys take a **name** from your deployment's catalog rather than defining anything:
+`profile`, `services`, a `tools:` entry's `use:`, and a `secrets:` value.
+[`kc catalog`](cli/kc-catalog.md), run inside any environment, lists the names your deployment has
+— see [names that come from the catalog](#names-that-come-from-the-catalog).
+
 ## Which file do you want?
 
 Two files, two concerns. Getting this wrong is the most common first mistake:
@@ -83,6 +88,7 @@ cwd: myapp
 # The environment profile: the dev container's image and its CPU/memory limits.
 # `<...>` names below are PLACEHOLDERS — every one is a name from your own deployment's
 # catalog, and each catalog is separate (see "Names that come from the catalog").
+# `kc catalog`, run inside any environment, lists the real names.
 # Absent = the deployment's default profile.
 profile: <profile-name>
 
@@ -101,6 +107,7 @@ capabilities:
   <grant-name>: true        # a kubeconfig grant your deployment declares; absent = its default
 
 # Catalog services that run alongside your code, as sidecars in the same pod.
+# `kc catalog` lists the deployment's services.
 services:
   - <service-name>          # bare name: run it, expose nothing
   - use: <other-service>    # selector form: run it AND publish these ports on the env's address
@@ -108,7 +115,7 @@ services:
 
 # Tool sidecars you can reach with `kc cexec <name> <command>`.
 tools:
-  - use: <toolchain-name>   # a curated toolchain from the deployment's TOOLCHAIN catalog
+  - use: <toolchain-name>   # a toolchain from the deployment's TOOLCHAIN catalog (`kc catalog`)
     expose: [9323]          # optional, like a service
   - name: pdf-tools         # an inline, repo-private tool sidecar — your name, not a catalog one
     image: ghcr.io/acme/pdf-tools:1.4
@@ -135,6 +142,7 @@ env:
     value: kensho-dev
 
 # Environment variables projected from the deployment's secret catalog: ENV_VAR: <catalog key>.
+# `kc catalog` lists the catalog's key names.
 secrets:
   MY_API_KEY: <secret-catalog-key>
 
@@ -176,7 +184,8 @@ homeOverlays:
 ### `profile`
 
 The **environment profile** — the dev container's image and its CPU/memory limits. A name from the
-deployment's [catalog](#names-that-come-from-the-catalog).
+deployment's [catalog](#names-that-come-from-the-catalog); [`kc catalog`](cli/kc-catalog.md) lists
+the profiles your deployment has.
 
 - Default: the deployment's default profile.
 - **A name the catalog does not have refuses the file** — there is no fallback to the default
@@ -374,13 +383,13 @@ services:
 `expose` is what makes a service port reachable from **outside** the pod, on the environment's
 address. Inside the pod, a service is on `localhost` whether it is exposed or not.
 
-The names come from the deployment's [catalog](#names-that-come-from-the-catalog). Where the catalog
-gives a service a data folder, that data lives in the environment's own storage and survives a
-restart (a service the catalog declares no data folder for is ephemeral — its writes go with the
-pod). A name the catalog does not have **refuses the file** ([a name the catalog does not
-have](#a-name-the-catalog-does-not-have)). A service you named **correctly** can refuse it too, for a
-reason that is not in this file at all — see [a key the catalog is
-missing](#a-key-the-catalog-is-missing).
+The names come from the deployment's [catalog](#names-that-come-from-the-catalog), and
+[`kc catalog`](cli/kc-catalog.md) lists them. Where the catalog gives a service a data folder, that
+data lives in the environment's own storage and survives a restart (a service the catalog declares
+no data folder for is ephemeral — its writes go with the pod). A name the catalog does not have
+**refuses the file** ([a name the catalog does not have](#a-name-the-catalog-does-not-have)). A
+service you named **correctly** can refuse it too, for a reason that is not in this file at all —
+see [a key the catalog is missing](#a-key-the-catalog-is-missing).
 
 Listing the **same service twice** — two bare names, or a bare name and a `use:` selector for the
 same service — is rejected when the file is parsed. Each `expose` port number must be between **1
@@ -408,7 +417,7 @@ tool to this file: a tool sidecar exists only once the environment has been rebu
 An entry is **either** a catalog selector **or** an inline tool.
 
 **The selector form** — a curated toolchain from the deployment's
-[catalog](#names-that-come-from-the-catalog):
+[catalog](#names-that-come-from-the-catalog), whose names [`kc catalog`](cli/kc-catalog.md) lists:
 
 ```yaml
 tools:
@@ -644,7 +653,7 @@ secrets:
 
 The key on the left is the variable name your code sees; the value on the right is a key in the
 deployment's [catalog](#names-that-come-from-the-catalog). The secret value itself never appears in
-your repository.
+your repository. [`kc catalog`](cli/kc-catalog.md) lists the catalog's key names — never a value.
 
 A value the catalog does not hold **refuses the file** — the environment does not come up a variable
 short ([a name the catalog does not have](#a-name-the-catalog-does-not-have)). A key you have only
