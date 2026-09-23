@@ -88,7 +88,7 @@ cwd: myapp
 # The environment profile: the dev container's image and its CPU/memory limits.
 # `<...>` names below are PLACEHOLDERS — every one is a name from your own deployment's
 # catalog, and each catalog is separate (see "Names that come from the catalog").
-# `kc catalog`, run inside any environment, lists the real names.
+# `kc catalog`, run inside any environment, lists the profile, service, toolchain and secret names.
 # Absent = the deployment's default profile.
 profile: <profile-name>
 
