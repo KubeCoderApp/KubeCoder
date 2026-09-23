@@ -1,10 +1,10 @@
-# Cross-repo phases — HelmCharts, DockerImages, Ansible, AnsibleSpecs
+# Cross-repo phases — KubeCoderDeploy, DockerImages, Ansible, AnsibleSpecs
 
-The chart (`/work/HelmCharts`), the images (`/work/DockerImages`) and the node's provisioning
-(`/work/Ansible`, with its spec repo `/work/AnsibleSpecs`) are separate repos with their own deploy
-triggers. A slice that needs them plans them as ordinary phases whose `Target:` names the sibling
-repo (`../HelmCharts`); the run loop roots its branch, merge and dirty-checks there (the dev
-plugin's `run-loop.md`). What a chart or image change costs once it *is* deployed is
+The chart and the stage config (`/work/KubeCoderDeploy`), the images (`/work/DockerImages`) and the
+node's provisioning (`/work/Ansible`, with its spec repo `/work/AnsibleSpecs`) are separate repos
+with their own deploy triggers. A slice that needs them plans them as ordinary phases whose
+`Target:` names the sibling repo (`../KubeCoderDeploy`); the run loop roots its branch, merge and
+dirty-checks there (the dev plugin's `run-loop.md`). What a chart or image change costs once it *is* deployed is
 [deploy-operations.md](../operations/deploy-operations.md).
 
 ## What the loop does, and does not, do there
@@ -14,17 +14,20 @@ plugin's `run-loop.md`). What a chart or image change costs once it *is* deploye
   agent boundary — the sibling is a first-class target.
 - **The gate follows the sibling's own conventions.** A sibling with a `.kubecoder/project.yaml`
   gates through `kc project test` from its own root, and the driver sweeps that repo at loop tail
-  the same way. **HelmCharts and Ansible carry one.** HelmCharts' is a single `root` project whose
-  `test` is `cexec iac poetry run pytest` — hermetic unit tests over `tools/`, no cluster and no
-  `helm` subprocess. Ansible's names four components: `root`, `ansible` (yamllint + ansible-lint),
-  `terraform` (`terraform fmt -check`) and `architecture` (its published architecture artifact). So
-  the driver runs a real gate on a chart or Ansible phase and the reviewer is told a real test state.
-  Both gates run their tools out of a per-repo poetry environment in the `iac` sidecar that only
-  that repo's own `setup:` creates. A configured checkout's project setup runs at pod start
+  the same way. **KubeCoderDeploy and Ansible carry one.** KubeCoderDeploy's is a single `root`
+  project whose `test` renders both stages the way Argo CD does and asserts on the rendered objects
+  (`tests/render-chart.py`), plans the Terraform against mocked providers (`tests/terraform.sh`),
+  and generates and validates the repo's architecture artifact — two `cexec aac-tools` statements,
+  so the environment declares `- use: aac-tools` beside `- use: iac`. Ansible's names four
+  components: `root`, `ansible` (yamllint + ansible-lint), `terraform` (`terraform fmt -check`) and
+  `architecture` (its published architecture artifact). So the driver runs a real gate on a chart or
+  Ansible phase and the reviewer is told a real test state. Ansible's gate runs its tools out of a
+  per-repo poetry environment in the `iac` sidecar that only its own `setup:` creates. A configured
+  checkout's project setup runs at pod start
   ([../../worker/docs/setup/advisory.md](../../worker/docs/setup/advisory.md)), but that step is
   advisory: where it failed, or where the sibling is not one of the env's configured checkouts, the
-  phase reports red — a missing `pytest` or `yamllint` — for a reason unrelated to its diff. The fix
-  is `kc project setup` from that repo's root; nothing in a sibling repo is ever edited to make it go
+  phase reports red — a missing `yamllint` — for a reason unrelated to its diff. The fix is
+  `kc project setup` from that repo's root; nothing in a sibling repo is ever edited to make it go
   away.
   **DockerImages and AnsibleSpecs carry no manifest**, so there is no deterministic gate for them:
   the reviewer is told the test state is unverified, and the *phase's verification recipe below is
@@ -39,18 +42,21 @@ plugin's `run-loop.md`). What a chart or image change costs once it *is* deploye
 - **One repo per phase** — never a sibling-repo edit mixed with KubeCoder code.
 - **Producer first.** The sibling change that creates what the KubeCoder side consumes goes in
   the earlier phase, with the interface — exact paths, names, keys — stated in the plan where
-  both phases' executors read it. The typical shape runs image, then the chart overlays that
+  both phases' executors read it. The typical shape runs image, then the chart values that
   declare the paths the image exposes, then the controller change that reads them.
 - **Ordering buys reviewability, not live consistency.** Nothing in a sibling repo takes effect
   until a push and a deploy, so the intermediate states between phases never run anywhere. Where
   two halves must reach the cluster in one deploy, say so in the plan's requirements rather than
-  encoding it in phase order. On prd they cannot: its image moves only through `Deploy-PRD` and its
-  chart through any chart push ([deploy-hazards.md](../operations/deploy-hazards.md)). A chart edit
-  that references new image content — a probe path, a flag the image starts reading — therefore
-  holds the chart repo under `plan.md`'s `## Push holds` until `Deploy-PRD` has run; a config key
-  follows [config-key-rollout.md](../operations/config-key-rollout.md).
+  encoding it in phase order. On dev they cannot: the image reaches KubeCoderDeploy's `main` as
+  Build-Main's pin commit and the chart edit as a commit of its own, and dev syncs each as it lands
+  ([deploy-hazards.md](../operations/deploy-hazards.md)). A chart edit that references new image
+  content — a probe path, a flag the image starts reading — is therefore pushed after the pin
+  commit for that image, and the plan says so; a config key follows
+  [config-key-rollout.md](../operations/config-key-rollout.md). prd takes both halves in the one
+  promotion that carries them.
 - Commits in a sibling repo go **straight to its `main`** on merge, **staged by name** — the
-  sibling repos are working trees shared with parallel sessions.
+  sibling repos are working trees shared with parallel sessions. KubeCoderDeploy's `main` also moves
+  with every Build-Main's pin commit.
 - **A plaintext credential never enters a sibling repo.** What a phase may commit there is material
   already protected in the shape that repo uses — a password-encrypted key, a sealed blob. The
   plaintext half goes to the slice's `close-out.md` in the private spec repo, as an outstanding
@@ -58,30 +64,31 @@ plugin's `run-loop.md`). What a chart or image change costs once it *is* deploye
   `## Push holds` is what stops the repo being pushed ahead of it. `pvginkel/Ansible` and
   `pvginkel/AnsibleSpecs` are **public** on GitHub, so there the rule is not merely convention.
 
-## HelmCharts: render → extract → load
+## KubeCoderDeploy: render → extract → load
 
-The manifest's gate covers `tools/`, not the chart: there is no `helm unittest` harness here, and
-**no KubeCoder test reads the real `values.yaml`** — the repos are checked out independently and the
-suite has deliberately never carried that dependency. Do not add one. A chart edit's own
-verification is the recipe below, which the phase runs on top of `kc project test`:
+The manifest's gate renders the chart and asserts on the rendered objects, but it cannot parse the
+controller config: the controller's config models live in this repo, and **no KubeCoder test reads
+the real `values.yaml`** — the repos are checked out independently and the suite has deliberately
+never carried that dependency. Do not add one. A chart edit's own verification is the recipe below,
+which the phase runs on top of `kc project test`. First the render, the way that repo's own gate
+templates a stage — the chart's dependency built, the Application's own name and namespace, the
+stage file, and the four `hook.*` values from KubeCoderDeploy's `.kubecoder/project.yaml`:
 
 ```bash
-cd /work/HelmCharts
-cexec iac helm template --namespace kubecoder-prd kubecoder-prd charts/kubecoder \
-  -f configs/prd/kubecoder/prd/values.yaml --set global.environment=prd > /tmp/render-prd.yaml
+cd /work/KubeCoderDeploy
+cexec iac tests/build-deps.sh
+cexec iac helm template kubecoder-prd chart --namespace kubecoder-prd \
+  --values config/prd/values.yaml \
+  --set hook.repo=https://github.com/pvginkel/KubeCoderDeploy.git,hook.revision=0123456789abcdef0123456789abcdef01234567,hook.stage=prd,hook.namespace=kubecoder-prd \
+  > /tmp/render-prd.yaml
 ```
 
 `helm` lives in the `iac` toolchain sidecar, not the dev container
 ([live-verification.md](../operations/live-verification.md)); the redirect runs in the dev
 container's shell, and `/tmp` is one shared emptyDir across the dev container and every tool
-sidecar (D117), so the next step reads the same file whichever container it runs in.
-
-That is the invocation the deploy CLI builds for this release (`poetry run template prd/kubecoder
---stage=prd` is the wrapper). Calling `helm` directly — under the sidecar prefix or not — is the
-one sanctioned exception to HelmCharts' own rule that every operation goes through
-`poetry run deploy`: a render is not a deploy. Repeat with the
-`configs/prd/kubecoder/dev/values.yaml` overlay, namespace `kubecoder-dev` and
-`global.environment=dev` when the change can reach either stage.
+sidecar (D117), so the next step reads the same file whichever container it runs in. Repeat with
+`config/dev/values.yaml`, `kubecoder-dev` and `hook.stage=dev` when the change can reach either
+stage.
 
 Then parse the `kubecoder-controller-config` ConfigMap's `data['controller.yaml']` out of the
 stream (filter `isinstance(d, dict)` first — it yields non-dict documents) and load it through the
@@ -92,12 +99,17 @@ cd /work/KubeCoder
 touch /tmp/step-ca-root.crt
 cexec python env KUBECODER_STEP_CA_PROVISIONER_PASSWORD=render-check \
   KUBECODER_STEP_CA_ROOT=/tmp/step-ca-root.crt \
-  uv run --package kubecoder-controller python -c \
-  'from kubecoder_controller.config import load_config; print(load_config("/tmp/controller.yaml"))'
+  uv run --package kubecoder-controller python -c '
+import yaml
+from kubecoder_controller.config import load_config
+docs = [d for d in yaml.safe_load_all(open("/tmp/render-prd.yaml")) if isinstance(d, dict)]
+cm = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "kubecoder-controller-config")
+open("/tmp/controller.yaml", "w").write(cm["data"]["controller.yaml"])
+print(load_config("/tmp/controller.yaml"))'
 ```
 
 Those two variables stand in for the deployment's environment, which this one does not carry: both
-stage overlays declare `sshd.stepCa`, and `assert_sshd_config` refuses that block without a
+stage files declare `sshd.stepCa`, and `assert_sshd_config` refuses that block without a
 provisioner password and without a `KUBECODER_STEP_CA_ROOT` naming a readable file. Neither value is
 read — the guard checks that the path is a readable file, nothing more — so an empty stand-in file
 is enough, and a run that omits them fails on the guard rather than on the render under test. The
@@ -111,10 +123,8 @@ and `load_config` runs the startup guards on top, so a config the rollout would 
 instead (the guards:
 [controller/docs/config/config-model.md](../../controller/docs/config/config-model.md#startup-guards)).
 Assert on the loaded objects, never on the YAML text. For a change that should be narrow, diff a
-before/after render — first normalising the `deployment:` pod annotation, which moves on **every**
-render and otherwise buries the real hunks under one per pod template. The key is `deployment:`;
-`deployment.timestamp` is the name of the `charts/shared/_helpers.tpl` template that emits it and
-appears nowhere in the render.
+before/after render: two renders of one commit are identical, and the controller pod template's
+`deployment` and `checksum/config` annotations move exactly when `controllerConfig` does.
 
 ## DockerImages: build it, then read what a build cannot show
 

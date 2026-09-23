@@ -1,11 +1,12 @@
 # The two stages — `kubecoder@dev` and `kubecoder@prd`
 
-One chart, one branch, one node, two live instances. What actually differs between them, and what
-they share. How a change reaches either is [deploy-operations.md](deploy-operations.md).
+One chart, one node, two live instances. What actually differs between them, and what they share.
+How a change reaches either is [deploy-operations.md](deploy-operations.md).
 
-The release name and namespace are derived, not authored: `deploy_cli.release.resolve` builds both
-as `<chart-dir>-<stage>`, so adding a stage directory under `configs/prd/kubecoder/` is all it takes
-to mint one.
+Each stage is an Argo CD Application, `kubecoder-<stage>`, deploying into the namespace of the same
+name from KubeCoderDeploy's chart with that repo's `config/<stage>/` files. A stage is minted by its
+own `config/<stage>/` directory there plus an entry in Argo's application registry
+(`/work/Ansible/docs/runbooks/argocd.md`, "Registering, undeploying and unregistering an app").
 
 ## What differs
 
@@ -15,11 +16,12 @@ to mint one.
 | ZFS dataset | `zpool5/kubecoder-dev`, 20G quota | `zpool5/kubecoder`, 80G quota |
 | Host path behind the controller's `/zfs` | `/zpool5/kubecoder-dev` | `/zpool5/kubecoder` |
 | Base URL | `https://kubecoder-dev.home` | `https://kubecoder.home` |
-| Control-plane image tags | `:dev-latest` | `:prd-latest` |
-| Worker ImageVolume tag | `kubecoder-worker:dev-latest` | `kubecoder-worker:prd-latest` |
-| Vsix ImageVolume tag | `kubecoder-vsix:dev-latest` | `kubecoder-vsix:prd-latest` |
+| KubeCoderDeploy branch Argo syncs | `main` | `prd` |
+| Control-plane image tags | `:dev-<n>`, Build-Main's pin | `:prd-<n>`, the promoted retag |
+| Worker ImageVolume tag | `kubecoder-worker:dev-<n>` | `kubecoder-worker:prd-<n>` |
+| Vsix ImageVolume tag | `kubecoder-vsix:dev-<n>` | `kubecoder-vsix:prd-<n>` |
 | Desktop VSIX + version manifest | `https://kubecoder-dev.home/desktop/` | `https://kubecoder.home/desktop/` |
-| `maxEnvironments` on srvk8s4 | 2 | 5 |
+| `maxEnvironments` on srvk8s4 | 2 | 8, the chart default |
 | OpenBao ESO leaves | `eso/prd/kubecoder/dev/*` | `eso/prd/kubecoder/prd/*` |
 | Telegram bot identity | the `dev/bot-token` leaf | the `prd/bot-token` leaf |
 
@@ -40,17 +42,19 @@ window drives ([row-actions.md](../../vscode-desktop/docs/row-actions.md)).
 
 ## The stage-derived ZFS dataset (D180)
 
-`configs/prd/kubecoder/_shared/infrastructure.tf` derives every durable name from `var.stage`:
+Each stage's `config/<stage>/terraform.tfvars` in KubeCoderDeploy names its dataset, quota and PV
+size, and `terraform/storage.tf` creates them:
 
 ```hcl
-dataset = var.stage == "prd" ? "kubecoder" : "kubecoder-${var.stage}"
-quota   = var.stage == "prd" ? "80G" : "20G"
-size    = var.stage == "prd" ? "80Gi" : "20Gi"
+# config/dev/terraform.tfvars          # config/prd/terraform.tfvars
+zfs_dataset = "kubecoder-dev"          zfs_dataset = "kubecoder"
+zfs_quota   = "20G"                    zfs_quota   = "80G"
+zfs_size    = "20Gi"                   zfs_size    = "80Gi"
 ```
 
-**prd keeps the bare `kubecoder` name** rather than becoming `kubecoder-prd`, because the
-`static-zfs-pv` module sets `prevent_destroy = true` on the dataset and renaming a live one would
-trip that guard. Every other stage gets `kubecoder-<stage>` at a 20G quota with no further change.
+**prd keeps the bare `kubecoder` name** rather than becoming `kubecoder-prd`, because
+`terraform/storage.tf` sets `prevent_destroy = true` on the dataset and renaming a live one would
+trip that guard. Every other stage gets `kubecoder-<stage>`.
 
 The dataset's node path and the controller's view of it are two separate declarations that **must
 stay in sync**: the Terraform dataset name above, and `controllerConfig.storage.zfsHostPath` in the
@@ -62,16 +66,16 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
 
 - **The node.** Both run on srvk8s4 against the one `zpool5`; the per-stage `maxEnvironments` caps
   are what split its capacity between them (D066). Each stage's entry is required, not advisory: a
-  stage whose overlay left the node uncapped would refuse every create and start
+  stage whose values left the node uncapped would refuse every create and start
   ([admission.md](../../controller/docs/lifecycle/admission.md)).
-- **Every image the DockerImages pipeline builds** — the dev/env image
-  `registry:5000/kube-coder-dev:latest`, the toolchain images, the local-home ImageVolume, the
-  samba image, and the controller pod's `kube-coder-tunnel-reclaim` sidecar. None of them is
-  stage-split: both stages name the same floating tag, and the DockerImages job builds `:latest`
-  (or a matrix tag) and then triggers the same target-state deploy. **A DockerImages build reaches
-  dev and prd at once, with no promotion gate** — the dev→prd staging split covers only the chart's
-  seven of the eight images `KubeCoder/Build-Main` produces
-  ([deploy-operations.md](deploy-operations.md)).
+- **The environment facility's images** — the dev image, the toolchains, the local-home
+  ImageVolume and samba among them — and the controller pod's `kube-coder-tunnel-reclaim` sidecar.
+  None of them is stage-split: KubeCoderDeploy's shared `chart/values.yaml` names each once, on a
+  floating tag, and the controller composes a facility image on `registry:5000` by the digest it
+  resolves at environment start (D274). **A DockerImages build reaches dev and prd at their next
+  environment start, with no promotion gate**, and tunnel-reclaim at each controller's next restart.
+  The dev→prd staging covers the app: the seven images `KubeCoder/Build-Main` pins, the chart and
+  the stage config ([deploy-operations.md](deploy-operations.md)).
 - **The samba credential**, `shared/samba/users#pvginkel` — stage-independent, with no dev twin.
 - **The step-ca provisioner.** One JWK provisioner, `kubecoder-jwk`, serves both stages, so its
   password is one secret behind two stage-pathed leaves
@@ -85,9 +89,9 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
 
 ## Adding a leaf to a stage
 
-`externalSecrets.secrets` is a map with an empty chart default, and helm merges exactly **one**
-stage overlay — it does not union the two. Every ESO leaf a stage needs must therefore be declared
+`externalSecrets.secrets` is a map with an empty chart default, and the render merges exactly
+**one** stage file — it does not union the two. Every ESO leaf a stage needs must therefore be declared
 in that stage's own values file; an absent leaf silently renders no ExternalSecret and no Secret,
 and the pods that reference it never start. The same applies to any `controllerConfig` key a stage
-needs to differ on: declare it in both overlays, or in the chart default they share
+needs to differ on: declare it in both stage files, or in the chart default they share
 ([deploy-hazards.md](deploy-hazards.md)).

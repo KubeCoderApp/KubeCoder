@@ -54,8 +54,8 @@ and PVC from that host path for the controller, or binds an existing claim you n
 PVC at all, hostPath-mounting subtrees of the same directory (`podcomposer.py`'s `_host_path`), which is what
 makes controller and env pods see one coherent filesystem.
 
-> **Gap 1** — no chart in this repo yet; today's lives in the operator's HelmCharts repo and hard-binds
-> a pre-provisioned ZFS PV. **Gap 6** — the configurable local-PV-from-host-path route, and the
+> **Gap 1** — no chart in this repo yet; today's lives in the operator's KubeCoderDeploy repo and
+> hard-binds a pre-provisioned ZFS PV. **Gap 6** — the configurable local-PV-from-host-path route, and the
 > PVC+subPath alternative's hazards, are unsettled.
 
 ## 4. Registry

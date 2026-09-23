@@ -3,13 +3,17 @@
 The three paths that move KubeCoder onto the cluster, and the gate in front of all of them.
 What differs between the two live instances is [stages.md](stages.md); what CI checks before it
 builds anything is [ci-gates.md](ci-gates.md); the failure modes that recur are
-[deploy-hazards.md](deploy-hazards.md).
+[deploy-hazards.md](deploy-hazards.md). Argo CD deploys both stages: reading its state, diagnosing a
+failed sync and its webhooks are the operator runbook, `/work/Ansible/docs/runbooks/argocd.md`.
 
 ## The gate
 
-**Deploying to prd always requires the operator's explicit green light.** A finished slice, a
-green suite, or a validated dev build is *not* that green light: prd advances only through the
-manual promotion below, on an unambiguous yes.
+**Deploying the app to prd always requires the operator's explicit green light.** A finished
+slice, a green suite, or a validated dev build is *not* that green light: the app advances on prd
+only through the manual promotion below (Path 2), on an unambiguous yes. **A facility image reaches
+prd without one**: a DockerImages build of the dev image, a toolchain, a service, samba or the
+local-home image is live on prd at prd's next environment start, and nothing gates it (the two
+classes, below).
 
 **Pushing `main` rolls dev, and the devlock — not a permission ask — is its coordination**
 (D179; the lease and its semantics: [slice-test-plan.md](slice-test-plan.md) §1). The run loop
@@ -23,27 +27,48 @@ pods/logs/events need no per-action confirmation, and the kubeconfigs that reach
 [live-verification.md](live-verification.md). Still operator-driven even though no push is involved:
 OpenBao/ESO secret changes, and standalone `terraform` / `ansible-playbook` runs.
 
-## Two instances, one branch (D178)
+## The app reaches prd only through `Promote-PRD` (D178)
 
-KubeCoder runs `kubecoder@dev` and `kubecoder@prd` off the single `main` branch. A push to `main`
-builds `dev-*` images and rolls **dev only**. prd advances solely through the manual
-`KubeCoder/Deploy-PRD` job, which promotes an already-validated dev build without rebuilding it.
-That makes the green-light rule *structural for the image*: no push builds or promotes a prd image.
-It is **not** structural for the chart — a push to `/work/HelmCharts` reconciles every stage of the
-release (Path 3), so config, and the controller roll that comes with it, reach prd with no promotion
-in sight.
+KubeCoder runs as two Argo CD Applications on the prd cluster, `kubecoder-dev` and `kubecoder-prd`,
+each deploying into the namespace of its own name, both rendered from the chart in KubeCoderDeploy
+(`/work/KubeCoderDeploy`): `kubecoder-dev` syncs its `main` branch and `kubecoder-prd` its `prd`
+branch. Argo syncs a stage on its own when that branch moves, so a live stage is a projection of git
+rather than of whatever was last applied by hand. What runs on the stages falls in two classes, and
+they move differently ([pod-composition.md](../../controller/docs/kubernetes/pod-composition.md),
+D274):
 
-Both instances are reconciled **target-state**, not imperatively. Each deploy resolves the stage's
-image tags to digests and applies the committed chart, so a live cluster is a projection of git
-rather than of whatever was last applied by hand.
+- **KubeCoder, the app** — the seven images Build-Main pins (controller, bot, mcp, ingress, manual,
+  worker, vsix), the chart and the stage config. It reaches dev with each commit on KubeCoderDeploy
+  `main`, and **advances on prd only by running `KubeCoder/Promote-PRD`, which promotes a validated
+  commit on KubeCoderDeploy `main`**. No push builds a prd image and no commit on `main` reaches prd,
+  so the green light is structural for the whole app: images, chart and config alike.
+- **The environment facility** — the images an environment is built from: the dev image and the
+  home-seed init that runs it, the toolchains, the services, samba, the image builder and the
+  local-home volume. The shared `chart/values.yaml` names them for both stages. Those on the registry
+  the controller resolves, `registry:5000` (DockerImages' builds, and ArgoCDTools' aac-tools), float
+  on their tags, and the controller composes each by the digest it resolves when an environment
+  starts. A new build reaches **both stages at the next environment start**, with no promotion, no
+  commit and no restart of a running environment. The upstream ones pull as their catalog entry
+  declares.
+- **The worker and vsix volumes follow the app.** They are mounted into every environment, but they
+  are Build-Main's pins, composed as written, and they move only with a Build-Main on dev or a
+  promotion on prd.
+- **tunnel-reclaim is the one exception**: an app container, on the controller Deployment, that
+  DockerImages builds on `:latest` and that pulls `Always`, so a new build of it reaches a stage when
+  that stage's controller next restarts.
 
 ## Path 1 — push to `main` rolls dev
 
 `Jenkinsfile` (job `KubeCoder/Build-Main`) validates, runs its drift gates
-([ci-gates.md](ci-gates.md)), builds eight images — `kubecoder-controller`, `-worker`, `-vsix`,
-`-claude-shim`, `-bot`, `-mcp`, `-manual`, `-ingress` — each tagged `dev-{build}` **and**
-`dev-latest`, then calls `cicd.helmDeploy()` to trigger the HelmCharts target-state pipeline
-(`IaC/HelmCharts`). That pipeline resolves `dev-latest` to a digest and rolls `kubecoder@dev`.
+([ci-gates.md](ci-gates.md)), and builds eight images — `kubecoder-controller`, `-worker`, `-vsix`,
+`-claude-shim`, `-bot`, `-mcp`, `-manual`, `-ingress` — each tagged `dev-<n>` **and** `dev-latest`,
+`<n>` the build number. Its last stage writes the seven the chart deploys into KubeCoderDeploy's
+`main` as one commit, `ci: image pins from KubeCoder/Build-Main #<n>`: `dev-<n>` into
+`config/dev/values.yaml`, and `prd-<n>` into `config/prd/values.yaml`, a forward reference to a tag
+only a promotion creates. Argo syncing that commit to `kubecoder-dev` is what rolls dev: Build-Main
+deploys nothing, and neither stage deploys from `dev-latest`. `kubecoder-claude-shim` is built but
+never pinned, since nothing the chart deploys mounts it
+([uv-workspace.md](../conventions/uv-workspace.md)).
 
 `gh` is not installed, so push with a one-shot inline credential helper over `$GH_TOKEN` — the
 token the environment's `capabilities.github: rw` projects, and one of the seven names exempt from
@@ -59,93 +84,75 @@ Then track the build — never hand-poll Jenkins:
 track_build.py KubeCoder/Build-Main --hash "$(git rev-parse HEAD)"
 ```
 
-It needs `$JENKINS_TOKEN`, follows the downstream deploy pipeline the build triggers, and takes
-`--diagnose` for the failure tail on a red build. The script is **not this repo's** — it is
-maintained in the sibling image repo, `/work/DockerImages/kube-coder-dev-local-home/`, and reaches
-this environment's `PATH` through the local-home image built there.
+It needs `$JENKINS_TOKEN` and takes `--diagnose` for the failure tail on a red build. The script is
+**not this repo's** — it is maintained in the sibling image repo,
+`/work/DockerImages/kube-coder-dev-local-home/`, and reaches this environment's `PATH` through the
+local-home image built there.
 
-## Path 2 — `Deploy-PRD` promotes a dev build to prd
-
-`Jenkinsfile.deploy-prd` (job `KubeCoder/Deploy-PRD`) takes one `source_build` parameter — a
-`Build-Main` build number, empty meaning its last successful build. It **rebuilds nothing**:
-`crane --insecure tag` retags each of the seven images the chart deploys `dev-{source}` →
-`prd-{build}` *and* `prd-latest`, then calls `cicd.helmDeploy()` to reconcile `kubecoder@prd`
-against the new `prd-latest` digests. prd therefore runs the exact bits validated on dev. The eighth
-image `Build-Main` produces, `kubecoder-claude-shim`, has no promotion stage at all: nothing the
-chart deploys mounts it, so it lives on `dev-*` tags alone
-([uv-workspace.md](../conventions/uv-workspace.md)).
-
-**Rollback is a re-promotion**, not a chart revert: re-run `Deploy-PRD` against the earlier
-`source_build`. All seven tags move together, including the worker, so the controller and the worker
-binary stay in agreement. The desktop VS Code extension's published VSIX rides the `-manual` tag, so
-promoting or rolling back that image is also what moves the build the operator's own editor will
-self-update to from that stage's origin
-([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)). Note what the chart revision does *not* pin: the worker reaches env pods
-as `controllerConfig.images.worker: …:prd-latest`, a mutable tag that the deploy's digest
-resolution never rewrites — it only rewrites `image:` references interpolated in a pod template
-(`resolve_helm_args.get_helm_images`). `images.vsix` floats the same way. The live worker binary is
-bound at pull time by that tag, so the chart release history is not a record of which worker is
-running. Pull semantics:
-[worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md).
-
-Two things this job depends on are not provable from these repos and were verified by the operator
-at job creation: `crane` must exist on the `Deploy-PRD` agent, and `cicd.helmDeploy()` called with
-no arguments must target the prd stage through the shared library's job context. The parenthetical
-that used to sit here — that `crane` is absent from the main build's podTemplate — was checked when
-that podTemplate carried a `python` container; `7389ec1` replaced it with the shared library's
-`modern-app-dev`, so the current list is kaniko/k8s/modern-app-dev/golang/node and nobody has
-re-checked what that image ships.
-
-## Path 3 — a chart or values change in `/work/HelmCharts`
-
-**A chart push is not a harmless config push.** `IaC/HelmCharts` reconciles a release when its chart
-sources, its config tree, `terraform-modules/` or `_providers/` changed — and the config-tree test is
-**not** per stage, so an edit to one stage's overlay reconciles *every* stage of that release. A
-one-line value tweak under `charts/kubecoder/` or under `configs/prd/kubecoder/dev/` alike reaches
-*both* stages and costs exactly what an app deploy costs. Per-stage values live in
-`configs/prd/kubecoder/{dev,prd}/values.yaml`; the shared Terraform recipe in
-`configs/prd/kubecoder/_shared/infrastructure.tf`. What that means for a change that couples a config
-key to a controller field is [config-key-rollout.md](config-key-rollout.md).
-
-**Running it by hand is a workstation procedure.** It does not run from a KubeCoder env pod: there
-is no `/work/Ansible` checkout for `bao-login.sh` to source, and no docker for `tf-backend.sh` to
-start its container with. Attempted there it fails safe rather than half-deploying — with nothing
-listening on the state backend, the TF phases fast-fail before `helm upgrade` ever runs.
-
-On the workstation, three things have to be up before the deploy and in the **same** shell as it,
-since the exports do not survive across processes: an authenticated OpenBao session, the Terraform
-HTTP state backend, and the exported provider credentials.
+**A green build is not a rolled dev.** The build ends at the pin commit. dev has rolled once its
+controller Deployment names the build's `dev-<n>` and has finished rolling out:
 
 ```bash
-cd /work/HelmCharts
-export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass
-. /work/Ansible/scripts/bao-login.sh
-/work/HelmCharts/scripts/tf-backend.sh &      # terraform-backend-git on 127.0.0.1:6061
-. scripts/setup-env.sh prd                    # do NOT pipe these — piping loses the exports
-poetry run deploy prd/kubecoder --stage=dev   # omit --stage and you deploy PRD
+cexec iac kubectl -n kubecoder-dev get deploy kubecoder-controller \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="kubecoder-controller")].image}{"\n"}'
+cexec iac kubectl -n kubecoder-dev rollout status deploy/kubecoder-controller --timeout=10m
 ```
 
-`prd/kubecoder` names the *cluster* and the release, not the stage: the CLI defaults `--stage` to
-`prd`, so the bare command rolls production. The three-part form `prd/kubecoder/dev` is equivalent
-to `--stage=dev`.
+## Path 2 — `Promote-PRD` promotes a commit on `main` to prd
 
-`poetry run deploy` runs `TF infra apply → helm upgrade --install → TF config apply`
-(`tools/deploy/deploy_cli/main.py`), so it also applies the chart's Terraform storage anchor.
-`setup-env.sh` reads the `HOMELAB_*` / `TF_VAR_*` provider credentials out of OpenBao and pins
-`KUBE_CONFIG_PATH`, and it **does not** stop you on a bad result — check its status yourself. Each
-credential is exported as it resolves, so a missing leaf is a warning and the shell keeps whatever
-did resolve: a partial environment, not a refusal. The kubeconfig is the one exception — if it
-cannot be proved to address the requested cluster, `KUBE_CONFIG_PATH` is left unset rather than set
-wrong. The script returns non-zero for either fault, but since you *source* it, nothing checks that
-status and the next line deploys anyway. The TF phases fast-fail if the state backend is not
-listening. Hand back the full deploy output.
+`KubeCoder/Promote-PRD` runs KubeCoderDeploy's `Jenkinsfile.promote`, by hand. It promotes the tip
+of `main`, or the earlier commit on `main` its `commit` parameter names, in three steps, each run
+only once the one before it succeeded: every `prd-<n>` the commit's `config/prd/values.yaml` pins is
+created with `crane` from Build-Main's `dev-<n>`, and one that exists is left as it is; `prd`
+fast-forwards to the commit; and the annotated tag `release-<m>` goes on the commit, `<m>` the job's
+build number. It **rebuilds nothing**, so prd runs the exact bits validated on dev, and it holds no
+cluster credential: Argo syncing `prd` to `kubecoder-prd` is the deploy. What it refuses is in
+KubeCoderDeploy's `README.md`, "Promotion".
+
+One promotion carries everything the commit renders for prd — the seven pins, the chart and
+`config/prd/values.yaml` — into one sync, so a chart change reaches prd together with the image it
+was written for ([config-key-rollout.md](config-key-rollout.md)). The desktop VS Code extension's
+published VSIX rides the `-manual` pin, so promoting or rolling back that image is also what moves
+the build the operator's own editor self-updates to from that stage's origin
+([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)).
+
+**Rollback is a `git revert` on `main`, then a promote.** The job has no rollback parameter and never
+force-moves `prd`: revert the commit on KubeCoderDeploy `main`, which dev follows by auto-sync, then
+promote the revert. Reverting a pin commit moves all seven images back together, the worker
+included, so the controller and the worker binary stay in agreement. The emergency lever outside the
+job, force-moving `prd` back to an earlier `release-<m>`, is WB-3 of
+`/work/Ansible/docs/runbooks/kubecoder-cutover.md`.
+
+The worker and vsix reach env pods at their `prd-<n>` pins in `controllerConfig.images`, composed as
+written and never resolved to a digest ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)),
+so the commit `prd` names records which worker prd's env pods are composed with. How an env pod
+pulls each of its images is D274 in
+[pod-composition.md](../../controller/docs/kubernetes/pod-composition.md).
+
+## Path 3 — a chart or config change in KubeCoderDeploy
+
+**Chart and config changes land in KubeCoderDeploy, not HelmCharts**: HelmCharts' `charts/kubecoder`
+was deleted in `dedddb9`. `chart/` is the chart and `config/<stage>/values.yaml` each stage's values.
+`terraform/`, with each stage's inputs in `config/<stage>/terraform.tfvars`, holds the ZFS dataset,
+its PV and the repository's webhook, and the chart's PreSync hook applies it before each sync. A
+commit on `main` reaches dev when Argo syncs it, and prd only when a promotion carries it. What that
+means for a change that couples a config key to a controller field is
+[config-key-rollout.md](config-key-rollout.md).
+
+There is no hand-run deploy: a push to `main` deploys dev, and a promotion deploys prd. `main` also
+moves with every Build-Main's pin commit, so pull before committing there. The repo's gate,
+`kc project test` from its root, renders both stages the way Argo does, asserts on the rendered
+objects and plans the Terraform against mocked providers. Loading the rendered controller config
+through the controller's own parser is the recipe in
+[cross-repo-tasks.md](../conventions/cross-repo-tasks.md).
 
 ## The control plane replaces its pods, never overlaps them (D141)
 
-Every path above ends in a `helm upgrade`, and both the controller and the bot Deployments carry
-`strategy: Recreate`: the outgoing pod is terminated in full before its replacement starts. Each
-runs `replicas: 1`, so every deploy costs a brief **no-pod window** on each of them. That is the
-deliberate trade — both are single writers, and two alive at once is worse than neither:
+A sync that changes a Deployment's pod template replaces its pod, and both the controller and the
+bot Deployments carry `strategy: Recreate`: the outgoing pod is terminated in full before its
+replacement starts. Each runs `replicas: 1`, so every sync that changes them costs a brief **no-pod
+window** on each of them. That is the deliberate trade — both are single writers, and two alive at
+once is worse than neither:
 
 - **The controller** reconciles the cluster. A second one would watch the same pods, publish its own
   state frames and run its own stuck-env pass, so two writers would race the same delete
@@ -162,12 +169,16 @@ lock, so a momentary second replica races nothing
 Recreate is also why a controller that cannot boot is an outage rather than a quiet no-op — there is
 no old pod left behind it ([deploy-hazards.md](deploy-hazards.md)).
 
-## Every deploy restarts every running env in the stage it rolls
+## Every Build-Main rolls dev's env pods, and every promotion rolls prd's
 
-App deploy, promotion and chart-only deploy alike. The chart re-renders the controller pod
-template's `deployment` annotation on *every* helm render, so the controller pod always rolls and
-always comes up with a new deployment id; it then restarts every running env pod stamped with a
-different one. There is no such thing as a config-only deploy that leaves the envs alone.
+Because the rendered controller config changes. The controller's deployment id is the checksum of
+`controllerConfig` (KubeCoderDeploy's `chart/templates/controller-deployment.yaml`), and the worker
+and vsix pins live inside `controllerConfig`, so each new build changes it: the controller comes up
+with the new id and restarts every running env pod stamped with a different one. Any other commit
+that changes `controllerConfig` does the same on the stage it reaches, so a config-only change does
+not leave the envs alone. A commit that leaves `controllerConfig` untouched leaves the id and every
+env pod as they were, and so does a facility-image build, which lands at each environment's next
+start (D274).
 
 In-flight Claude sessions die; `work/` on ZFS survives. That cost is deliberate — the
 controller↔worker surface carries no backwards compatibility by policy
@@ -181,19 +192,15 @@ cannot be rolled is [upgrade-roll-failures.md](../../controller/docs/lifecycle/u
 
 | repo | job |
 | --- | --- |
-| `/work/KubeCoder` | `KubeCoder/Build-Main`, plus the manual `KubeCoder/Deploy-PRD` |
+| `/work/KubeCoder` | `KubeCoder/Build-Main` |
+| `/work/KubeCoderDeploy` | the hand-run `KubeCoder/Promote-PRD` (`Jenkinsfile.promote`), and `AaC/KubeCoderDeploy` (`Jenkinsfile.architecture`), which publishes prd's architecture from the `prd` branch |
 | `/work/DockerImages` | the root-level `DockerImages` job |
-| `/work/HelmCharts` | `IaC/HelmCharts` |
 
-**A `DockerImages` build reaches past its own row.** It triggers `IaC/HelmCharts` twice, by two
-independent paths — directly, as the upstream project, and through
-`AaC/DockerImages` → `AaC/Architecture` → `IaC/HelmCharts` — and each of those runs walks *every*
-release this Jenkins instance manages, `kubecoder@dev` and `kubecoder@prd` among some twenty
-others, one stage per release. The stages are no-ops unless a chart's committed source or a
-deployed `:latest` digest actually changed, so the usual outcome is two sweeps of empty stage
-bodies; what to weigh before pushing DockerImages unattended is that reach, not the images alone.
+No job deploys: Argo CD syncs each stage from its branch. **A `DockerImages` build deploys nothing
+either, and still reaches both stages**: an image on the registry the controller resolves is
+composed at its new digest by the next environment start on dev and prd alike (D274), while running
+environments keep the image they started with.
 
-The `AaC/*` jobs are architecture-model validation, never builds of their own — but
-`AaC/DockerImages` heads that second trigger path. Tracking it to confirm an image landed still
-watches the wrong job. When Jenkins visibility is unavailable, ask the
+The `AaC/*` jobs are architecture-model validation, never builds of their own, so tracking one to
+confirm an image landed watches the wrong job. When Jenkins visibility is unavailable, ask the
 registry instead: `curl -s http://registry:5000/v2/<image>/tags/list`.

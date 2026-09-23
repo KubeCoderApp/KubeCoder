@@ -80,4 +80,4 @@ session as a nudge), rebases the branch onto `origin/main`, fast-forwards `main`
 The dev roll that push triggers is deliberately not tracked: the sweep's `mkdocs --strict`
 gate already proved the manual builds, and the manual image (`kubecoder-manual`) reaches dev's
 `/help/` when the roll lands on its own. That roll is dev's: this phase pushes the KubeCoder repo,
-and prd's image moves only through `Deploy-PRD`.
+and the app reaches prd only through `KubeCoder/Promote-PRD`.

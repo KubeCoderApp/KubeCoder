@@ -7,16 +7,18 @@ neither the API nor a chart bump does on its own. The access spine these build o
 
 ## Putting a just-built worker in front of a check
 
-A worker image arriving through the normal deploy path needs no help: a deploy restarts every
-running env by itself ([deploy-operations.md](deploy-operations.md)). A worker image built
-*without* a deploy does not reach a running pod — the binary comes from a read-only ImageVolume
-whose reference is a floating tag resolved at **pull** time
-([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)), so only a fresh pod
-picks up the moved tag.
+A worker image needs no help to reach a check: it is built only by Build-Main, whose pin commit
+changes the stage's controller config, and the controller that boots on it restarts every running
+env onto the new worker by itself ([deploy-operations.md](deploy-operations.md)). There is no other
+way in: the ImageVolume's reference is the Build-Main pin, composed as written
+([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)), so cycling an env
+re-mounts the build it already had. Confirm which build a pod mounts from its worker ImageVolume
+reference, which names the pin:
 
-Cycle the env — `POST …/stop` then `POST …/start` — and confirm the swap by comparing the pod's
-worker ImageVolume digest before and after. That is the standard way to put a just-built worker in
-front of a live check.
+```bash
+cexec iac kubectl -n kubecoder-dev get pod <env-id> \
+  -o jsonpath='{.spec.volumes[?(@.name=="worker")].image.reference}{"\n"}'
+```
 
 ## An env-image change, via a throwaway pod
 
@@ -56,5 +58,5 @@ cexec iac kubectl -n kubecoder-prd delete pod img-probe
 The manifest can be written from the dev container: `/tmp` is one shared emptyDir across the dev
 container and every tool sidecar (D117), so the sidecar reads the same file. No chart bump is
 involved: a DockerImages build moves `:latest` and `imagePullPolicy: Always` makes the probe pod
-resolve it directly. Because the DockerImages set is not stage-split, that same image is already
-what both stages' env pods will pull ([stages.md](stages.md)).
+resolve it directly. Because the DockerImages set is not stage-split, that same image is what both
+stages compose, by its digest, into every env pod started after the build ([stages.md](stages.md)).

@@ -18,7 +18,7 @@ identical on both — substitute the namespace, host path and base URL from
 Disruptive *cluster* actions are free while verifying: recreate envs, cycle pods, read logs and
 events, no per-action confirmation. Point throwaway envs at the disposable
 `pvginkel/KubeCoderTestRepo` so a destructive check never disturbs a real env. The gated steps are
-the ones that move code — a push, a `Deploy-PRD` promotion, a chart deploy
+the ones that move code — a push, a `Promote-PRD` promotion, a KubeCoderDeploy commit
 ([deploy-operations.md](deploy-operations.md)).
 
 ## The access spine
@@ -45,7 +45,7 @@ single prd cluster, so it reads `kubecoder-dev` and `kubecoder-prd` alike despit
 same-shaped `~/.kube/config-dev-write` exists but addresses a *different* homelab cluster — never
 use it for KubeCoder-dev. Both files, and the `capabilities.kubePrdWrite` / `kubeDevWrite` keys an
 environment's `config.yaml` sets to ask for them, are **this deployment's** declaration — the
-`controllerConfig.kubeconfigs` list in `/work/HelmCharts/charts/kubecoder/values.yaml` — rather than
+`controllerConfig.kubeconfigs` list in `/work/KubeCoderDeploy/chart/values.yaml` — rather than
 a fixed shape of the product. Ungranted, the file is **absent**: `~/.kube` is rebuilt with the pod
 and holds exactly the granted set, so a missing file means a missing grant and not a broken
 projection. The default `~/.kube/config` is read-only on dev and read-only on prd everywhere but

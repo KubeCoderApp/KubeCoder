@@ -1,7 +1,7 @@
 # Re-minting KubeCoder's cluster identities
 
 Every KubeCoder environment's `kubectl` rests on **two ServiceAccounts per cluster and their
-long-lived tokens**, minted by hand and reconciled by nothing: no chart in `/work/HelmCharts`
+long-lived tokens**, minted by hand and reconciled by nothing: no chart in `/work/KubeCoderDeploy`
 renders them and no Ansible role applies them — `/work/Ansible` only describes them in prose. A
 cluster rebuild, or anyone deleting them, drops cluster access for the whole fleet.
 This page is the way back — from nothing to every environment's `~/.kube` working again, on both
@@ -60,7 +60,7 @@ does — so it is written down here:
 | dev | `https://10.1.3.3:16443` | srvk8sdev, the dev cluster's only node |
 
 Which files exist and what each grants is this deployment's declaration —
-`controllerConfig.kubeconfigs` in `/work/HelmCharts/charts/kubecoder/values.yaml` (D085) — so read
+`controllerConfig.kubeconfigs` in `/work/KubeCoderDeploy/chart/values.yaml` (D085) — so read
 that list before assuming this table is still the whole set.
 
 ## 1. The ServiceAccounts — identical on both clusters
