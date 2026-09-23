@@ -7,7 +7,7 @@
       "path": "../KubeCoderSpecs"
     },
     {
-      "path": "../HelmCharts"
+      "path": "../KubeCoderDeploy"
     },
     {
       "path": "../KubeCoderConfig"

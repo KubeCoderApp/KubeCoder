@@ -20,9 +20,6 @@ repos:
   # working tree — a per-environment clone would fork it.
   - url: https://github.com/pvginkel/KubeCoderSpecs
     shared: true
-  # The chart that deploys KubeCoder (charts/kubecoder plus the per-stage values
-  # under configs/prd/kubecoder/{dev,prd}).
-  - url: https://github.com/pvginkel/HelmCharts
   # KubeCoder's Argo CD deploy repo: the chart, its Terraform and the per-stage
   # config under config/{dev,prd} — the chart's home from the cutover on.
   - url: https://github.com/pvginkel/KubeCoderDeploy
