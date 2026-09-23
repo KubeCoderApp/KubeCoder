@@ -192,13 +192,19 @@ func TestDecideCwd(t *testing.T) {
 		{"under home", "/home/coder/sub", "/home/coder", "/home/coder/sub", false}, // TS-03-02
 		{"home itself", "/home/coder", "/home/coder", "/home/coder", false},
 		{"work root itself", "/work", "/home/coder", "/work", false},
+		// The pod's shared runtime emptyDirs are mounted at the same path in every tool container.
+		{"under /tmp", "/tmp/scratch", "/home/coder", "/tmp/scratch", false},
+		{"tmp root itself", "/tmp", "/home/coder", "/tmp", false},
+		{"under runtime dir", "/run/user/1000/sub", "/home/coder", "/run/user/1000/sub", false},
+		{"prefix lookalike not under /tmp", "/tmpfoo", "/home/coder", "/home/coder", true},
+		{"another user's runtime dir", "/run/user/1001", "/home/coder", "/home/coder", true},
 		// TS-03-03: a dev-container-only path falls back to home with a warning.
 		{"dev-only path", "/usr/local/share", "/home/coder", "/home/coder", true},
 		{"prefix lookalike not under home", "/home/coder-evil", "/home/coder", "/home/coder", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			target, warn := decideCwd(c.pwd, c.home, "esp-idf")
+			target, warn := decideCwd(c.pwd, c.home, "/run/user/1000", "esp-idf")
 			if target != c.wantTarget {
 				t.Errorf("target = %q, want %q", target, c.wantTarget)
 			}

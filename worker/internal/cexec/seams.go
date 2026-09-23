@@ -38,6 +38,7 @@ func NewDeps() Deps {
 		Env:            environMap(),
 		Pwd:            getwd(),
 		Home:           os.Getenv("HOME"),
+		RuntimeDir:     fmt.Sprintf("/run/user/%d", os.Getuid()),
 		Activation:     readActivation,
 		EnvConfigLoads: envConfigLoads,
 		Probe:          probeExec,

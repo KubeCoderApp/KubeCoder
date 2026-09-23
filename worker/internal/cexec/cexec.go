@@ -146,9 +146,11 @@ type Deps struct {
 	// separately from the real command.
 	Probe func(ctx context.Context, req ProbeRequest) (stdout string, err error)
 
-	// Pwd / Home are the local working directory and the home dir for the cwd-mirror decision.
-	Pwd  string
-	Home string
+	// Pwd / Home / RuntimeDir are the local working directory, the home dir and the user's
+	// /run/user/<uid> for the cwd-mirror decision.
+	Pwd        string
+	Home       string
+	RuntimeDir string
 
 	// Exec runs the resolved ExecPlan over the target's exec socket: it passes the caller's own
 	// stdio descriptors (or, for a terminal, takes the pty master back and owns local raw mode,
@@ -238,7 +240,7 @@ func watchTerminatingSignal(sigCh <-chan os.Signal, done <-chan struct{}, cleanu
 func buildPlan(d Deps, inv Invocation, act toolActivation) (ExecPlan, error) {
 	pty := decidePTY(inv.PTYForce, d.Term(), inv.ScriptStdin)
 
-	dir, warn := decideCwd(d.Pwd, d.Home, inv.Container)
+	dir, warn := decideCwd(d.Pwd, d.Home, d.RuntimeDir, inv.Container)
 	if warn != "" {
 		fmt.Fprintln(d.Err, "cexec:", warn)
 	}
@@ -501,14 +503,17 @@ func decidePTY(force *bool, term TermState, scriptStdin bool) bool {
 	return term.StdinTTY && term.StdoutTTY
 }
 
-// decideCwd mirrors the local cwd into the remote command (valid because /work + home are
-// identical paths both sides). If pwd is under /work or under home it is mirrored verbatim with no
-// warning; otherwise it is a dev-container-only path, so it falls back to home and returns a
-// stderr warning — the command degrades, it never fails (R4/WK-04). The target FS is not probed
-// (best-effort prefix check; mirror correctness rests on the identical-path premise).
-func decideCwd(pwd, home, container string) (target, warn string) {
-	if underPath(pwd, "/work") || underPath(pwd, home) {
-		return pwd, ""
+// decideCwd mirrors the local cwd into the remote command (valid because /work, home, /tmp and
+// /run/user/<uid> are identical paths both sides — the last two the pod's shared runtime emptyDirs).
+// A pwd under any of them is mirrored verbatim with no warning; otherwise it is a dev-container-only
+// path, so it falls back to home and returns a stderr warning — the command degrades, it never fails
+// (R4/WK-04). The target FS is not probed (best-effort prefix check; mirror correctness rests on the
+// identical-path premise).
+func decideCwd(pwd, home, runtimeDir, container string) (target, warn string) {
+	for _, base := range []string{"/work", home, "/tmp", runtimeDir} {
+		if underPath(pwd, base) {
+			return pwd, ""
+		}
 	}
 	return home, fmt.Sprintf("cwd %s not present in container %s; running from %s", pwd, container, home)
 }

@@ -138,11 +138,11 @@ stdin of its own** — it is handed `/dev/null`, stdin being where the script ca
 
 ## Which directory it runs in
 
-`kc cexec` runs the command in **the directory you are standing in**, which works because `/work` and
-the home directory are the same paths in every container of the pod.
+`kc cexec` runs the command in **the directory you are standing in**, which works because `/work`,
+the home directory, `/tmp` and `/run/user/<uid>` are the same paths in every container of the pod —
+the last two are scratch space the dev container and every tool share.
 
-A directory under neither of those — `/tmp`, `/etc`, anything that exists only in the dev container —
-falls back to the home directory, with a warning on stderr naming both:
+A directory under none of those — `/etc`, anything that exists only in the dev container — falls back to the home directory, with a warning on stderr naming both:
 
 ```
 cexec: cwd /etc not present in container go; running from /home/ubuntu

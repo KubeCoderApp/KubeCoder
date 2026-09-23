@@ -149,9 +149,9 @@ text or onto the tool process's argv.
 
 ## The cwd mirror
 
-The local working directory is mirrored into the remote command, which is valid only because `/work`
-and the home are identical paths on both sides. A pwd under `/work` or under the home is sent
-verbatim as the request's working directory; anything else — a path the calling container alone has,
+The local working directory is mirrored into the remote command, which is valid only because `/work`,
+the home, `/tmp` and `/run/user/<uid>` are identical paths on both sides — the last two are the pod's
+shared runtime emptyDirs (D117/A5). A pwd under any of them is sent verbatim as the request's working directory; anything else — a path the calling container alone has,
 or a failed `getwd` — falls back to the remote home with a stderr warning. The command degrades; it
 never fails.
 The containment test is a plain string-prefix check with no symlink resolution and no filesystem
