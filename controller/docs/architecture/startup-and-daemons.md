@@ -136,5 +136,5 @@ host-identity loop is cancelled next, **ahead of the notification subscribers**,
 in-flight pass holds the worker client the teardown goes on to close. The notification subscribers are then cancelled and joined under a bounded
 wait. The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
 blocking the pod's termination grace on one is not worth it. Last, the five async `httpx` clients are closed, followed by the
-tunnel-reclaim sidecar's synchronous client, which is closed rather than awaited
-([wiring.md](wiring.md)).
+two synchronous ones — the tunnel-reclaim sidecar's, then the registry digest lookup's — which are
+closed rather than awaited ([wiring.md](wiring.md)).

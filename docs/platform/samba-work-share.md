@@ -77,7 +77,7 @@ removing the shared-PID exposure for this path — is an open follow-up.
 
 The sidecar image is `registry:5000/samba:latest`: an own image
 ([cluster-quirks.md](cluster-quirks.md)) on a floating tag. The config block holds no raw container
-dict, so it carries no `imagePullPolicy`. It is an environment-facility image: on a configured
-digest registry each env start composes it at the tag's current digest, so a rebuilt `samba:latest`
-reaches the next env pod start with no deploy
+dict, so it declares no `imagePullPolicy`. It is an environment-facility image: on a configured
+digest registry each env start composes it at the tag's current digest — or, with none known, as
+written pulling `Always` — so a rebuilt `samba:latest` reaches the next env pod start with no deploy
 ([pod-composition.md](../../controller/docs/kubernetes/pod-composition.md), D274).

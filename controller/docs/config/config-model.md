@@ -26,8 +26,9 @@ definitions: the profiles and `defaultProfile`; the service and toolchain catalo
 the `cloneHost` the clone is built on ([provisioning.md](../lifecycle/provisioning.md)); env-pod
 `placement`
 ([node-placement](../../../docs/platform/node-placement.md)); `storage` (the ZFS mount and host
-paths, the shared home's user and uid), `images`, the optional `samba` and `kaniko` blocks and the
-always-present `sshd` and `codeTunnel` ones; the per-node
+paths, the shared home's user and uid), `images`, the `digestRegistries` a bring-up resolves
+facility images on ([pod-composition.md](../kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)), the optional
+`samba` and `kaniko` blocks and the always-present `sshd` and `codeTunnel` ones; the per-node
 admission caps and `defaultManifest` ([admission.md](../lifecycle/admission.md)); the `kubeconfigs`
 this deployment projects under `~/.kube` (D085,
 [secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)); the deployment-wide `secrets`
@@ -261,6 +262,11 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   refuses startup. Every reader concatenates it into `https://<host>/`, so a value carrying any of
   them builds a prefix no URL can match, and the clone would silently run token-less while every
   shared-repo URL was refused ([provisioning.md](../lifecycle/provisioning.md)).
+- **A `digestRegistries` entry names a bare, unique host** (D274) — a `host` carrying whitespace or
+  a `/` (so any scheme or path) refuses startup, and so does a host two entries repeat. The host is
+  compared verbatim with the part of an image reference before its first `/`, so a malformed one
+  would match no reference and resolve nothing, silently
+  ([pod-composition.md](../kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)).
 - **`exposure` is validated on the model itself** — `dnsSuffix` must be a lowercase dotted DNS name
   carrying no leading or trailing dot, within RFC 1123's length bounds (≤63 per label, ≤253 whole);
   each annotation map's keys must be Kubernetes qualified names; and each template must **render**

@@ -3383,7 +3383,7 @@ def test_a_stored_error_still_precedes_the_setup_warning(
 # the projection still has to claim only what the environment is actually running.
 #
 # The default profile here is UNLIKE the fallback the projection used to fall through to in the
-# field it feeds: 4Gi (production's figure — HelmCharts values.yaml) rather than the old
+# field it feeds: 4Gi rather than the old
 # ``DEFAULT_MEMORY_LIMIT`` "8Gi". Under SAMPLE_CONFIG's own 8Gi profile every assertion below
 # passes on the pre-fix projection, which is exactly why the bug survived the suite.
 _DIVERGENCE_CONFIG: dict[str, Any] = {

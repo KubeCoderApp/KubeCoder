@@ -72,7 +72,8 @@ Kubernetes objects the environment service applies.
 
 **Infrastructure layer** — `k8s.py` is the *only* module that touches the `kubernetes` client;
 `gitclient.py`, `worker_client.py`, `metadata.py`, `live.py` (the cache the watch feeds),
-`watch.py` and `manifest_reader.py`. Beside them sit the pure
+`watch.py`, `manifest_reader.py` and `image_digests.py` (the bring-up's registry digest lookup and
+its cache ConfigMap, D274). Beside them sit the pure
 derivations that carry no I/O and are shared across services: `status.py` (the op × pod truth
 table), `layout.py` (the single on-disk env-layout derivation, D122),
 `naming.py` (env-id generation and every derived object name), `constants.py` (the labels stamped on
@@ -105,5 +106,8 @@ connection idle and returns one buffered JSON body, so this read timeout is the 
 command's duration. Both keep a short connect timeout, so an unreachable worker still fails fast to
 a `502` instead of hanging for the read window.
 
-One more client is not on this list: the tunnel-reclaim sidecar actuator holds a **synchronous**
-client, which is why the lifespan closes it without awaiting.
+Two more clients are not on this list, and both are **synchronous**, which is why the lifespan
+closes them without awaiting: the tunnel-reclaim sidecar actuator's, and the bring-up's registry
+digest lookup's (`ImageDigestResolver`), whose timeout is set per request — each lookup gets what
+is left of its bring-up's 5 s budget, `LOOKUP_BUDGET_SECONDS`
+([pod-composition.md](../kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)).

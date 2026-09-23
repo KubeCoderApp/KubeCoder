@@ -65,7 +65,8 @@ thing; do not "fix" one into the other expecting a behaviour change, and do not 
 spellings of one key.
 
 **Container specs are raw Kubernetes YAML, not a KubeCoder schema.** A profile's `mainContainer` and
-every service's and toolchain's `container` are passed through to the pod as-is. Anything valid in a
+every service's and toolchain's `container` are passed through to the pod as-is, except that an
+image a [`digestRegistries`](#digestregistries) registry serves is run by digest (below). Anything valid in a
 Kubernetes container spec is valid there — `securityContext`, `env`, `args`, `imagePullPolicy`,
 whatever — and KubeCoder validates almost none of it. The keys documented under
 [`profiles`](#profiles), [`services`](#services) and [`toolchains`](#toolchains) are the *siblings*

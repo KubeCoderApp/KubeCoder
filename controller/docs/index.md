@@ -16,7 +16,7 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [test-harness.md](test-harness.md) — `kubecoder_controller.testing` is a **shipped** module, not
   test-local: `build_controller_app` / `ControllerApp` (the bot drives the real controller
   in-process through it), the builders and seeders, the two k8s API-group fakes (`FakeCoreV1` /
-  `FakeMetricsV1`), the two executors and what choosing one asserts about timing, and
+  `FakeMetricsV1`) and the registry fake (`FakeRegistry`), the two executors and what choosing one asserts about timing, and
   what deliberately stays test-local.
 
 ## Architecture (`architecture/`)
@@ -56,8 +56,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   `detail` as operator-facing copy, and validate-synchronously-then-record-async.
 - [architecture/wiring.md](architecture/wiring.md) — the composition root: `build_context` as the
   only place collaborators are constructed, the request → service → infrastructure layering with the
-  current module inventory — the held-response `EnvWaitService` among them — and the five `httpx`
-  clients across three timeout regimes.
+  current module inventory — the held-response `EnvWaitService` among them — the five async `httpx`
+  clients across three timeout regimes, and the two synchronous ones.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env then the
   departure detector's arming, notifications, the SSH host-identity loop, then the upgrade roll

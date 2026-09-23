@@ -3425,7 +3425,7 @@ def test_image_builder_sidecar_native_root_image_and_daemon_argv() -> None:
     # R1/R2a/R12/R53: a native sidecar (restartPolicy: Always) named 'kaniko', running as root,
     # carrying the chart's image and no imagePullPolicy (D274). Its command is kanikod out of the
     # worker ImageVolume, the socket it binds, then the chart's executor flags VERBATIM and in
-    # order — the literals HelmCharts and the worker both have to agree on.
+    # order — the literals the chart and the worker both have to agree on.
     sidecar = _sidecar(_compose_builder(), IMAGE_BUILDER_CONTAINER_NAME)
     assert sidecar["image"] == IMAGE_BUILDER_CONFIG_BLOCK["image"]
     assert sidecar["restartPolicy"] == "Always"

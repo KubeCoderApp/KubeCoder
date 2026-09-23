@@ -17,11 +17,14 @@ label limit); the hex is `secrets.token_hex(3)`, so several environments can tar
 - the host part of the env's `<env-id>.<suffix>` DNS name (`exposure.dnsSuffix`),
 - the **join key** the controller correlates its sources on.
 
-Every controller-created object carries exactly two labels (`constants.py`):
+Every object the controller creates for an environment carries two labels (`constants.py`):
 `app.kubernetes.io/managed-by=kubecoder`, which selects everything this controller owns, and
 **`homelab.local/env-id`**, which ties an object to its environment. One selector on the second
 recovers all of an env's objects in a single query, which is what removes the need for a separate
-store of truth.
+store of truth. The one object the controller owns outside every environment, its image digest
+cache (the ConfigMap `kubecoder-image-digests`,
+[pod-composition.md](../../controller/docs/kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)), carries the
+first alone.
 
 ## Who reads from what
 

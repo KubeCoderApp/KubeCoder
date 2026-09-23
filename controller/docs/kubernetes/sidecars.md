@@ -144,9 +144,9 @@ holds is the whole of it:
 
 - **Root** (`runAsUser: 0`, overriding the pod-level env uid): kaniko's executor unpacks image layers
   into its own root filesystem.
-- **No `imagePullPolicy`**: the block carries no container spec to declare one, so the tag decides,
-  and on a configured digest registry the image is composed by digest
-  ([pod-composition.md](pod-composition.md), D274).
+- **No declared `imagePullPolicy`**: the block carries no container spec to declare one, so the tag
+  decides. On a configured digest registry the image is composed by digest, or as written with the
+  fallback's `Always` when no digest is known ([pod-composition.md](pod-composition.md), D274).
 - **The command is the build daemon**, `/kubecoderenvtools/bin/kanikod <socket>` with the block's
   `executorFlags` appended — the same `<binary> <socket>` head every exec daemon takes, since both
   daemons read the socket path as `argv[1]`.

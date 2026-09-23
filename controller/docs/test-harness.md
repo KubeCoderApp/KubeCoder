@@ -37,6 +37,8 @@ to `make_context`.
   `watch_factory`, `clock`, `exit_fn`, `notifications_stream`, `stuck_env_clock`, `executor`,
   `fleet_hub`, `reclaim_client`, `enrollments`, `timer_clock` — falls through to the production
   default when omitted, so a test overrides one seam without opting out of the real composition.
+  `registry` is the exception: omitted, the digest lookups run against an empty `FakeRegistry`, so
+  no test reaches the network.
   `timer_clock` is the timers' and the timer scheduler's one clock: the moment a create stamps and
   the `now` a pass reads, which a test drives through `timer_scheduler.tick_once()`. `enrollments`
   is how a test narrows the pending enrollment set — a fake clock to age a request past its TTL, a
@@ -137,6 +139,12 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   reports a clone.
 - **`RecordingReclaimClient`** records every unregister payload and answers with a configurable
   verdict — the reclaim sidecar is an external HTTP actuator, so a fake is correct at that boundary.
+- **`FakeRegistry`** stands in for the registries a bring-up's digest lookup asks (D274), served
+  through `httpx.MockTransport`: a `HEAD /v2/<repository>/manifests/<tag>` answers the digest
+  `tags` maps `<host>/<repository>:<tag>` to, and 404 for anything else. `down = True` makes every
+  request fail to connect, and `asked()` lists each request as the reference it asked for. Pass it
+  as `make_context(registry=…)`, or hand its `http` to `ImageDigestResolver`; `sample_digest(seed)`
+  mints a well-formed `sha256:` digest per seed.
 
 ## Executors: which one you pick is a claim about timing
 

@@ -146,8 +146,9 @@ When the env detail is projected (`store.py`), a curated `status_reason` is atta
   take this branch either: it is not a failure, so it neither becomes the env's `status_reason` nor
   robs a healthily-provisioning env of the phrase below;
 - otherwise, **only** for a still-coming-up env (the derived pending statuses — not `pod.ready`, so an
-  env derived `error` gets no misleading rider), the live pod's raw `waiting` reason and image are
-  curated into `Downloading <image>`, `Image pull failed: <image>`, or else `Starting pod`. The raw
+  env derived `error` gets no misleading rider), the live pod's raw `waiting` reason and image — as
+  its catalog entry wrote it, never the digest a facility image was composed at
+  ([pod-composition.md](../kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)) — are curated into `Downloading <image>`, `Image pull failed: <image>`, or else `Starting pod`. The raw
   Kubernetes token is never surfaced, and a pull reason with no image falls back to the generic
   phrase rather than emit `Downloading None`.
 
