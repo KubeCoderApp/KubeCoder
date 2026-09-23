@@ -97,12 +97,15 @@ it starts reading. Its failure is that edit's own: an `httpGet` probe aimed at a
 image 404s drops the pod out of its Service on readiness and restarts it into `CrashLoopBackOff` on
 liveness.
 
-**That is an outage, and nothing that ran goes red.** The controller runs `replicas: 1` under
-`Recreate` ([deploy-operations.md](deploy-operations.md)), so the old pod is gone before the
-replacement is tried — a crashlooping new pod leaves the stage with no controller at all, and the
-bot and the adapter with nothing to call. Build-Main ends at its pin commit, and an Argo sync applies
-the objects without waiting on the pod it starts, so **a half-landed pair leaves a green build and a
-succeeded sync over a crashlooping ReplicaSet and nothing serving.**
+**That is an outage, and neither the build nor the sync goes red.** The controller runs
+`replicas: 1` under `Recreate` ([deploy-operations.md](deploy-operations.md)), so the old pod is gone
+before the replacement is tried — a crashlooping new pod leaves the stage with no controller at all,
+and the bot and the adapter with nothing to call. Build-Main ends at its pin commit, and an Argo sync
+applies the objects without waiting on the pod it starts, so **a half-landed pair leaves a green
+build and a succeeded sync over a crashlooping ReplicaSet and nothing serving.** The first red is
+Argo's, about ten minutes on: the chart sets no `progressDeadlineSeconds`, so the Deployment reports
+`ProgressDeadlineExceeded` after Kubernetes' default 600 s, the Application turns *Degraded*, and
+`ArgoCDHealthDegraded` posts a silent Telegram warning (`/work/Ansible/docs/runbooks/argocd.md`).
 
 **Playbook, and it is direction-dependent.** *Adding* a key, or a chart edit that needs new image
 content: push **KubeCoder first** and wait for Build-Main's pin commit to land and dev to roll onto

@@ -12,16 +12,17 @@ has to default at all is [config-model.md](../../controller/docs/config/config-m
   Build-Main's pin commit for the image that carries it, the value as a commit of its own, and Argo
   syncs dev to each as it lands, in whatever order the two are pushed
   ([deploy-operations.md](deploy-operations.md)). The order on dev is the one the pushes make.
-- **prd takes them in one promotion.** prd moves only when `KubeCoder/Promote-PRD` fast-forwards
-  `prd` to a commit on `main`, and that sync carries everything up to the commit — pins, chart and
+- **prd takes them in one promotion.** The app moves on prd only when `KubeCoder/Promote-PRD`
+  fast-forwards `prd` to a commit on `main`, and that sync carries everything up to the commit — pins, chart and
   stage config together. A promotion of a commit at or after both halves lands them at once; one of a
   commit between them lands the intermediate state dev ran.
 - **A sync that changes `controllerConfig` restarts the controller.** Its checksum is the controller
   pod template's `deployment` annotation, so the new pod **re-parses its config** against the image it
   runs. Every Build-Main's pin commit changes it, since the worker and vsix pins live inside it.
-- **A half-landed pair takes the stage's controller down, and nothing goes red.** Build-Main ends at
-  its pin commit, an Argo sync applies objects without waiting on the pod, and the Deployment rolls
-  under `Recreate`, so the old pod is already gone when the new one fails to boot
+- **A half-landed pair takes the stage's controller down, and neither the build nor the sync goes
+  red.** Build-Main ends at its pin commit, an Argo sync applies objects without waiting on the pod,
+  and the Deployment rolls under `Recreate`, so the old pod is already gone when the new one fails to
+  boot. The Application turns *Degraded*, with a silent Telegram warning, only about ten minutes later
   ([deploy-hazards.md](deploy-hazards.md)). Every step below is verified by looking, never by the
   build going green.
 - **Which file the value goes in decides which stages one commit reaches.** `controllerConfig` is

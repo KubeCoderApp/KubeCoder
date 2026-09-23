@@ -902,8 +902,11 @@ The lookup is anonymous: a registry that asks for credentials is treated like on
 answer. An environment's lookups share one 5-second budget, so a registry that does not answer
 delays a start by about that much. An image the registry did not resolve runs at the digest the
 controller last found for it, which a controller restart keeps; one it has never found runs by its
-tag, pulling `Always` unless its entry declares a policy. Either way the environment starts, and the
-controller logs a warning naming each image that fell back. While an environment is starting, its
+tag, pulling `Always` unless its entry declares a policy. Either way the start goes ahead, and the
+controller logs a warning naming each image that fell back. A node that already holds the recorded
+digest runs it without the registry; an image the node still has to pull — a recorded digest it
+lacks, or a tag pulling `Always` — keeps the environment starting until the registry serves it.
+While an environment is starting, its
 status names each image as this file writes it — tag and all — never by digest.
 
 ### `samba`

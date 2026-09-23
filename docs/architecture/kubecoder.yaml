@@ -5,8 +5,8 @@
 # manual), the wire surface each realizes, and the dependency edges between them
 # and out to third-party SaaS. KubeCoderDeploy (producer kubecoder-deploy)
 # deploys the prd instances and owns those and the interfaces they expose; its
-# architecture.yaml maps each image to one of these product ids (by hint,
-# resolved to UUID from the published dataset), so the hints
+# architecture.yaml maps the controller, bot, mcp and manual images to these
+# product ids (by hint, resolved to UUID from the published dataset), so the hints
 # kubecoder-{controller,bot,mcp,manual} are load-bearing — do not rename.
 #
 # The controller pod's other two sidecars get no product here: kubecoder-ingress
