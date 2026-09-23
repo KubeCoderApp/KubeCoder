@@ -565,18 +565,22 @@ def validate_primary_repo_path(manifest: Manifest, repo: str) -> None:
 
 def required_catalog_keys(config: ControllerConfig) -> frozenset[str]:
     """The catalog keys the DEPLOYMENT declares for itself, as opposed to the names an operator's
-    manifest declares: exactly the ``kubeconfigs`` entries' keys (D176 at the deployment altitude).
+    manifest declares: exactly the ``kubeconfigs`` entries' keys and the deployment-wide
+    ``secrets`` values (D176 at the deployment altitude).
 
-    ALL of them are required regardless of which env happens to be granted which file: the
-    demarcation is who DECLARES the key, not per-key severity, and a deployment that declares a
-    file the catalog cannot supply is broken for every env that would be granted it. Derived from
-    the projection's own source rather than re-listed, so the two cannot drift.
+    ALL of them are required regardless of which env happens to be granted which file or declares
+    which variable itself: the demarcation is who DECLARES the key, not per-key severity, and a
+    deployment that declares a key the catalog cannot supply is broken for every env that would
+    receive it. Derived from the projections' own sources rather than re-listed, so the two cannot
+    drift.
 
     ``github-rw`` is deliberately NOT here: it is required only of an environment whose manifest
     asks for ``github: rw``, refused per name in :func:`validate_catalog_names` (D176). Nothing at
     controller startup depends on it — the clone token is an environment variable, not a catalog
     key."""
-    return frozenset(entry.catalog_key for entry in config.kubeconfigs)
+    return frozenset(entry.catalog_key for entry in config.kubeconfigs) | frozenset(
+        config.secrets.values()
+    )
 
 
 def configured_grant_names(config: ControllerConfig) -> frozenset[str]:
@@ -932,12 +936,20 @@ class PodComposer:
         # and to the pod alike: what the pod mounts and what the worker is told it may use are the
         # same list, so they cannot disagree.
         kubeconfigs = self._kubeconfig_projections(manifest, catalog_names)
+        deployment_secrets = self._deployment_secrets(manifest, catalog_names)
         return ComposedEnv(
             config_map=self._env_config_map(env_id, repo, manifest, profile, kubeconfigs),
             secret=self._control_secret(env_id, control_token, self_action_token),
             service=self._service(env_id, manifest),
             front_services=self._front_services(env_id, manifest),
-            pod=self._pod(env_id, manifest, profile, name, kubeconfigs=kubeconfigs),
+            pod=self._pod(
+                env_id,
+                manifest,
+                profile,
+                name,
+                kubeconfigs=kubeconfigs,
+                deployment_secrets=deployment_secrets,
+            ),
         )
 
     def compose_recovery(
@@ -954,7 +966,8 @@ class PodComposer:
         Composed with an **empty** catalog-name set, not with the live one: resolving the catalog is
         exactly what one of the faults routed here is, so the floor references NO key of the catalog
         Secret — not the operator's declarations (it names none) and not the deployment's own
-        kubeconfigs, which the empty set drops (:meth:`_kubeconfig_projections`). A pod holding a
+        kubeconfigs or deployment-wide secrets, which the empty set drops
+        (:meth:`_kubeconfig_projections`, :meth:`_deployment_secrets`). A pod holding a
         non-optional volume out of a Secret that may not exist would be created and then never
         started by the kubelet, in the one case the floor exists for. That is what makes the
         recovery pod identical whatever the catalog happens to hold — or fail to."""
@@ -1283,6 +1296,7 @@ class PodComposer:
         name: str | None,
         *,
         kubeconfigs: list[_KubeconfigProjection],
+        deployment_secrets: dict[str, str],
     ) -> dict[str, Any]:
         # ``kubeconfigs`` is compose()'s one resolution of the catalog-backed kubeconfig files
         # (:meth:`_kubeconfig_projections`), threaded to the volume builder and to every mount
@@ -1327,7 +1341,9 @@ class PodComposer:
         # it, so the boot roll can tell a stale worker from a current one. It goes on the POD only —
         # _meta() is shared by every per-env object, and nothing reads the stamp off any other one.
         meta["annotations"] = {DEPLOYMENT_ID_ANNOTATION: self._deployment_id}
-        containers = [self._dev_container(env_id, manifest, profile, name, kubeconfigs)]
+        containers = [
+            self._dev_container(env_id, manifest, profile, name, kubeconfigs, deployment_secrets)
+        ]
         # The ONE seam every container builder converges on (six of them, four of which never write
         # a ``resources`` key themselves — it rides in from the config/contract raw dict). Zeroing
         # here rather than per-builder means no builder can ship a request-booking container by
@@ -1401,10 +1417,11 @@ class PodComposer:
         profile: ProfileConfig,
         name: str | None,
         kubeconfigs: list[_KubeconfigProjection],
+        deployment_secrets: dict[str, str],
     ) -> dict[str, Any]:
         container = dict(profile.main_container)  # the profile's k8s container spec (D030)
         container["args"] = [WORKER_BINARY]
-        container["env"] = self._dev_env(env_id, manifest, profile, name)
+        container["env"] = self._dev_env(env_id, manifest, profile, name, deployment_secrets)
         container["ports"] = (
             [{"containerPort": CONTROL_PORT, "name": "control"}]
             # The sshd listener, declared for parity with the Service port that publishes it
@@ -1426,10 +1443,16 @@ class PodComposer:
         return container
 
     def _dev_env(
-        self, env_id: str, manifest: Manifest, profile: ProfileConfig, name: str | None
+        self,
+        env_id: str,
+        manifest: Manifest,
+        profile: ProfileConfig,
+        name: str | None,
+        deployment_secrets: dict[str, str],
     ) -> list[dict[str, Any]]:
         """The dev container's env list: the platform block below, then the merged
-        profile+manifest user `env` (D167), then the manifest's catalog secret refs.
+        profile+manifest user `env` (D167), then the deployment-wide catalog secret refs
+        (:meth:`_deployment_secrets`), then the manifest's catalog secret refs.
 
         The single site that builds this list — every name the platform projects onto the dev
         container is a literal here, which is what the controller-side reserved-set drift guard
@@ -1532,6 +1555,10 @@ class PodComposer:
         merged: dict[str, str] = {entry.name: entry.value for entry in profile.env}
         merged.update((entry.name, entry.value) for entry in manifest.env)
         env.extend({"name": key, "value": value} for key, value in merged.items())
+        # Disjoint from every name above: the platform and profile names are refused at load
+        # (`config.assert_deployment_secret_env_names`) and the manifest's are dropped by
+        # `_deployment_secrets`.
+        env.extend(self._catalog_ref(env_var, key) for env_var, key in deployment_secrets.items())
         # The manifest's named secrets: ENV_VAR -> catalog key (D031). The merged plain set is
         # inserted ABOVE this loop deliberately. An author may legally name the same variable in
         # both `env` and `secrets` — neither name is platform-owned and no rule forbids it (out of
@@ -2294,6 +2321,25 @@ class PodComposer:
                 )
             )
         return projections
+
+    def _deployment_secrets(
+        self, manifest: Manifest, catalog_names: frozenset[str]
+    ) -> dict[str, str]:
+        """The deployment-wide catalog secrets (``config.secrets``) this env's dev container
+        receives: every entry, minus a name the repo's manifest declares itself — in ``secrets`` or
+        in plain ``env`` — whose declaration wins for its own env, and minus a key the
+        composition's catalog-name set does not offer.
+
+        The catalog-key gate is :meth:`_kubeconfig_projections`' and exists for the same floor:
+        :meth:`compose_recovery` composes against an empty set, so the recovery pod references no
+        catalog key. The live resolutions always hold every key (:func:`required_catalog_keys`), so
+        the gate drops nothing there."""
+        repo_names = set(manifest.secrets) | {entry.name for entry in manifest.env}
+        return {
+            env_var: key
+            for env_var, key in self._config.secrets.items()
+            if env_var not in repo_names and key in catalog_names
+        }
 
     def _meta(self, name: str, env_id: str) -> dict[str, Any]:
         return {"name": name, "namespace": self._namespace, "labels": env_labels(env_id)}

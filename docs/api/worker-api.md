@@ -904,6 +904,12 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   `ENV_VAR_NAME → catalog-name` (e.g. `OPENAI_API_KEY → openai-api-key`); the controller injects each
   as that env var via `secretKeyRef` against the ESO catalog Secret
   ([D031](../../../KubeCoderSpecs/decisions.md#d031)) — the app sees exactly the names it expects, with no glue layer.
+- **Deployment-wide secret env vars**: the deployment's `controllerConfig.secrets` maps
+  `ENV_VAR_NAME → catalog-name` the same way, and the controller injects each entry onto **every**
+  env's dev container by the same `secretKeyRef`, with nothing in the manifest. A name the manifest
+  itself declares — in `secrets:` or in `env:` — is the manifest's: the dev container carries the
+  manifest's entry for it and not the deployment's. No sidecar carries these variables, and the
+  recovery pod carries none of them.
 - **Tunnel env**: `VSCODE_CLI_DATA_DIR` (→ the **per-env persistent** `~/.vscode-cli-data`
   overlay, so the CLI's `code_tunnel.json` tunnel identity survives the pod —
   [D188](../../../KubeCoderSpecs/decisions.md#d188)), `VSCODE_CLI_USE_FILE_KEYCHAIN=1`, `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT=1`

@@ -442,6 +442,26 @@ def test_a_catalog_missing_an_enumerated_key_enters_recovery(tmp_path: Path) -> 
     assert env.env_id in h.core.pods_named
 
 
+def test_a_catalog_missing_a_deployment_wide_secret_key_enters_recovery(tmp_path: Path) -> None:
+    # Slice 232, ruling D1: a deployment-wide secret's key is required of the catalog like a
+    # kubeconfig's, so a catalog lacking it lands every bring-up on the floor with the key named —
+    # and the floor pod references no catalog key, so it starts.
+    manifest = {"cwd": "DesignAssistant"}
+    h = _harness(
+        tmp_path,
+        git=WritingGit(manifest),
+        overrides={"secrets": {"JENKINS_TOKEN": "jenkins-token"}},
+    )
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None and refreshed.status != EnvStatus.error
+    assert refreshed.mode is EnvMode.recovery
+    assert "jenkins-token" in (h.meta.read(env.env_id).recovery_refusal or "")
+    assert CATALOG_SECRET_NAME not in json.dumps(h.core.pods_named[env.env_id])
+
+
 def test_create_with_a_dangling_toolchain_refuses_before_it_provisions(
     tmp_path: Path,
 ) -> None:

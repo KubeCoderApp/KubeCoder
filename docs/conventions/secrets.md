@@ -99,16 +99,23 @@ important the key is, and not which mechanism projects it.
   environment** rather than one variable: a sidecar started minus one of its declared secrets is
   healthy-looking and broken on every request. The manifest is blameless here; selecting the service
   is what makes that entry's keys the environment's problem.
-- **Keys the deployment declares for itself** — every `controllerConfig.kubeconfigs` entry's
-  `catalogKey` — are a **hard deployment requirement**, required of the catalog as a whole rather
-  than per environment. The set is derived from that list rather than re-listed, so what the catalog
-  must hold and what the composer projects cannot drift, and a deployment declaring no kubeconfig
-  requires nothing. There is no per-key special-casing and no gating on whether a given environment
-  happens to be granted one: a deployment that declares a file its catalog cannot supply is broken
-  for every env that would be granted it. A missing one raises `CatalogUnavailable` and composition
-  fails.
+- **Keys the deployment declares for its kubeconfigs** — every `controllerConfig.kubeconfigs`
+  entry's `catalogKey` — are a **hard deployment requirement**, required of the catalog as a whole
+  rather than per environment. There is no per-key special-casing and no gating on whether a given
+  environment happens to be granted one: a deployment that declares a file its catalog cannot
+  supply is broken for every env that would be granted it. A missing one raises
+  `CatalogUnavailable` and composition fails.
+- **Keys the deployment declares for every environment** — the values of the deployment-wide
+  `controllerConfig.secrets` map, env-var name → catalog key, each projected onto every
+  environment's dev container — are a hard deployment requirement on the same terms, required even
+  of an environment whose manifest declares that variable itself and so receives its own entry
+  instead. The map arrives only with a deploy, so a bad key lands every running environment on the
+  recovery floor at that deploy's upgrade roll.
 
-So is a catalog that cannot be read **at all** — absent, or any API failure. That case is
+Those two declarations are the deployment's required key set, derived from them rather than
+re-listed, so what the catalog must hold and what the composer projects cannot drift; a deployment
+declaring neither requires nothing. A catalog missing one of its keys raises `CatalogUnavailable`,
+and so does a catalog that cannot be read **at all** — absent, or any API failure. That case is
 deliberately never collapsed into an empty key set, which would silently strip every secret from
 every environment in the fleet on one bad read. A Secret that reads fine with no keys is the
 missing-key case, not the unreadable one. A restart answers `503 secret-catalog-unavailable`

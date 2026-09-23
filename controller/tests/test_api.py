@@ -1794,6 +1794,24 @@ def test_restart_catalog_missing_an_enumerated_key_is_503_through_the_route(
     assert "kubeconfig" in resp.json()["detail"]
 
 
+def test_restart_catalog_missing_a_deployment_wide_secret_key_is_503_through_the_route(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 232, ruling D1: a deployment-wide secret's key joins the keys the deployment declares
+    # for itself, so a running env's restart answers the same 503 naming it, before any mutation.
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "secrets": {"JENKINS_TOKEN": "jenkins-token"}}
+    )
+    client, core = _restart_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+
+    resp = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
+
+    assert resp.status_code == 503
+    assert resp.json()["type"] == "secret-catalog-unavailable"
+    assert "jenkins-token" in resp.json()["detail"]
+    assert ("pod", "pvginkel-da-abc") not in core.deleted
+
+
 def test_restart_deleted_manifest_is_422_through_the_route(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

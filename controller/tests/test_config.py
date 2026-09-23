@@ -707,6 +707,80 @@ def test_catalog_container_env_is_untouched_by_the_profile_env_name_rule(tmp_pat
     assert config.toolchains["esp-idf"].container["env"][0]["name"] == "some.dotted.name"
 
 
+# --- slice 232: the deployment-wide catalog secrets -------------------------------------
+
+
+def _config_with_deployment_secrets(secrets: dict[str, str]) -> dict:
+    return {**copy.deepcopy(SAMPLE_CONFIG), "secrets": secrets}
+
+
+def test_deployment_secrets_round_trip(tmp_path: Path) -> None:
+    # The top-level map parses as {ENV_VAR: catalog-key} through the startup path the chart's
+    # config takes; one catalog key may stand behind several variables.
+    secrets = {"JENKINS_TOKEN": "jenkins-token", "JENKINS_API_TOKEN": "jenkins-token"}
+    config = load_config(_write(tmp_path, _config_with_deployment_secrets(secrets)))
+    assert config.secrets == secrets
+
+
+def test_deployment_secrets_default_empty(tmp_path: Path) -> None:
+    # A config that does not carry the key loads, and declares no deployment-wide secret — prd runs
+    # on this until its stage values declare the map.
+    assert "secrets" not in SAMPLE_CONFIG
+    assert load_config(_write(tmp_path, SAMPLE_CONFIG)).secrets == {}
+
+
+@pytest.mark.parametrize(
+    "bad_name", ["HOME", "TZ", "PATH", "GH_TOKEN", "KUBECODER_MCP_TOKEN", "KUBECODER_MINTED_LATER"]
+)
+def test_deployment_secret_platform_owned_name_refuses_start(tmp_path: Path, bad_name: str) -> None:
+    # The composer appends these after the platform block, and a container carrying a name twice
+    # is accepted with the last entry winning — so a platform name here would replace HOME, the
+    # clone token or a KUBECODER_ variable on every env. Refused at load, by the shared rule.
+    data = _config_with_deployment_secrets({bad_name: "jenkins-token"})
+    with pytest.raises(ConfigError, match="owned by the platform") as exc:
+        load_config(_write(tmp_path, data))
+    assert repr(bad_name) in str(exc.value)
+
+
+@pytest.mark.parametrize("bad_name", ["", "MY-VAR", "2FAST", "MY VAR", "MY.VAR"])
+def test_deployment_secret_non_posix_name_refuses_start(tmp_path: Path, bad_name: str) -> None:
+    data = _config_with_deployment_secrets({bad_name: "jenkins-token"})
+    with pytest.raises(ConfigError, match="POSIX environment-variable names") as exc:
+        load_config(_write(tmp_path, data))
+    assert repr(bad_name) in str(exc.value)
+
+
+def test_deployment_secret_repeating_a_profile_env_name_refuses_start(tmp_path: Path) -> None:
+    # The deployment declaring one variable twice — once plain in a profile, once secret here — is
+    # refused rather than resolved by whichever entry the composer happens to put last.
+    data = _config_with_deployment_secrets({"REALM": "jenkins-token"})
+    data["profiles"]["claude-dev"]["env"] = [{"name": "REALM", "value": "homelab-dev"}]
+    with pytest.raises(ConfigError, match="cannot repeat a name a profile's env declares") as exc:
+        load_config(_write(tmp_path, data))
+    assert "'REALM'" in str(exc.value) and "'claude-dev'" in str(exc.value)
+
+
+def test_deployment_secret_names_report_every_offender_in_one_error(tmp_path: Path) -> None:
+    data = _config_with_deployment_secrets(
+        {"GH_TOKEN": "a", "MY-VAR": "b", "REALM": "c", "JENKINS_TOKEN": "jenkins-token"}
+    )
+    data["profiles"]["claude-dev"]["env"] = [{"name": "REALM", "value": "homelab-dev"}]
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write(tmp_path, data))
+    message = str(exc.value)
+    assert "owned by the platform" in message and "'GH_TOKEN'" in message
+    assert "POSIX environment-variable names" in message and "'MY-VAR'" in message
+    assert "profile's env" in message and "'REALM'" in message
+    assert "'JENKINS_TOKEN'" not in message  # the valid entry is not implicated
+
+
+def test_unknown_deployment_secret_catalog_key_still_loads(tmp_path: Path) -> None:
+    # The catalog is live and this load is not: a key the catalog lacks is the catalog's
+    # unavailability at the next transition (podcomposer), never a controller that will not boot.
+    data = _config_with_deployment_secrets({"TOKEN": "no-such-catalog-key"})
+    assert load_config(_write(tmp_path, data)).secrets == {"TOKEN": "no-such-catalog-key"}
+
+
 # --- slice 012 / 202: ServicePort.type default + the kubeconfigs declaration -----------
 
 

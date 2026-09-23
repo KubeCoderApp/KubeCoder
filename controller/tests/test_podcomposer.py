@@ -4666,10 +4666,11 @@ def test_merged_env_reaches_the_dev_container_only() -> None:
 _GUARD_PROFILE_ENV = [{"name": "PROFILE_ONLY", "value": "p"}]
 _GUARD_MANIFEST_ENV = [{"name": "MANIFEST_ONLY", "value": "m"}]
 _GUARD_SECRETS = {"OPENAI_API_KEY": "openai-api-key"}
-# The exception set, fixed HERE rather than read back out of the composer's output. Two classes:
-# the author-chosen manifest.secrets keys (the only non-platform names at HEAD) and the merged
-# profile+manifest user set, which this slice adds.
-_GUARD_DECLARED_NAMES = {"PROFILE_ONLY", "MANIFEST_ONLY", "OPENAI_API_KEY"}
+_GUARD_DEPLOYMENT_SECRETS = {"DEPLOYMENT_ONLY": "openai-api-key"}
+# The exception set, fixed HERE rather than read back out of the composer's output. Three classes:
+# the author-chosen manifest.secrets keys, the merged profile+manifest user set, and the
+# deployment-wide secrets' names.
+_GUARD_DECLARED_NAMES = {"PROFILE_ONLY", "MANIFEST_ONLY", "OPENAI_API_KEY", "DEPLOYMENT_ONLY"}
 
 
 def test_every_platform_env_name_is_reserved_zero_exception_case() -> None:
@@ -4702,15 +4703,17 @@ def test_every_platform_env_name_is_reserved_zero_exception_case() -> None:
 
 
 def test_every_emitted_env_name_is_reserved_or_declared_coexistence_case() -> None:
-    """The coexistence case: with a profile `env`, a manifest `env` AND `manifest.secrets` all
-    declared, every emitted name is either covered by the reserved rule or is one of the names
-    this fixture literally declared.
+    """The coexistence case: with a profile `env`, a manifest `env`, `manifest.secrets` AND the
+    deployment-wide `secrets` all declared, every emitted name is either covered by the reserved
+    rule or is one of the names this fixture literally declared.
 
-    This proves the guard TOLERATES the user-env class this slice adds without being weakened by
-    it — the exception set grew from one class (author-chosen `secrets` keys) to two, and it is
-    still a fixed literal, so an unreserved platform var still falls through both arms.
+    This proves the guard TOLERATES the declared classes without being weakened by them — the
+    exception set is still a fixed literal, so an unreserved platform var still falls through.
     """
-    config_dict = _config_with_profile_env(_GUARD_PROFILE_ENV)
+    config_dict = {
+        **_config_with_profile_env(_GUARD_PROFILE_ENV),
+        "secrets": _GUARD_DEPLOYMENT_SECRETS,
+    }
     composed = _compose_with_name_and_manifest(
         {**SAMPLE_MANIFEST, "env": _GUARD_MANIFEST_ENV, "secrets": _GUARD_SECRETS},
         name="My Env",
@@ -5216,3 +5219,143 @@ def test_fleet_reach_refuses_nothing() -> None:
     # warning that names the deployment lives on the projection (see test_store.py).
     composed = _compose_manifest(_FLEET_MANIFEST, fleet_adapter=None)
     assert composed.pod["spec"]["containers"][0]["args"] == ["/opt/kubecoder/bin/worker"]
+
+
+# --- slice 232: the deployment-wide catalog secrets --------------------------------------
+
+_JENKINS_KEYS = (*SAMPLE_CATALOG_KEYS, "jenkins-token")
+
+
+def _deployment_secrets_config(secrets: dict[str, str]) -> dict:
+    return {**SAMPLE_CONFIG, "secrets": secrets}
+
+
+def _compose_deployment_secrets(manifest_dict=None, *, secrets=None, catalog=None):
+    return _compose_manifest(
+        manifest_dict if manifest_dict is not None else SAMPLE_MANIFEST,
+        config_dict=_deployment_secrets_config(
+            secrets if secrets is not None else {"JENKINS_TOKEN": "jenkins-token"}
+        ),
+        catalog=catalog if catalog is not None else fake_secret_catalog(_JENKINS_KEYS),
+    )
+
+
+def _catalog_entry(env_var: str, key: str) -> dict:
+    return {
+        "name": env_var,
+        "valueFrom": {"secretKeyRef": {"name": CATALOG_SECRET_NAME, "key": key}},
+    }
+
+
+def test_a_deployment_wide_secret_reaches_the_dev_container_by_reference() -> None:
+    # R1: nothing in the repo's manifest names it, and the dev container carries it — by
+    # secretKeyRef against the configured catalog Secret, never a copied value (D031).
+    assert "JENKINS_TOKEN" not in SAMPLE_MANIFEST.get("secrets", {})
+    composed = _compose_deployment_secrets()
+    assert _dev_env_map(composed)["JENKINS_TOKEN"] == _catalog_entry(
+        "JENKINS_TOKEN", "jenkins-token"
+    )
+    # ...and it rides beside the manifest's own secrets, which still land last
+    assert _dev_env_names(composed)[-2:] == ["JENKINS_TOKEN", "OPENAI_API_KEY"]
+
+
+def test_one_catalog_key_under_several_variables_reaches_the_dev_container_as_each() -> None:
+    composed = _compose_deployment_secrets(
+        secrets={"JENKINS_TOKEN": "jenkins-token", "JENKINS_API_TOKEN": "jenkins-token"}
+    )
+    env = _dev_env_map(composed)
+    assert env["JENKINS_TOKEN"] == _catalog_entry("JENKINS_TOKEN", "jenkins-token")
+    assert env["JENKINS_API_TOKEN"] == _catalog_entry("JENKINS_API_TOKEN", "jenkins-token")
+
+
+def test_the_repos_secrets_entry_wins_over_the_deployments() -> None:
+    # The ruling: a repo still naming the variable (this repo's `JENKINS_TOKEN: jenkins-token`
+    # between the prd roll and the fleet cleanup) keeps working, with its own entry, and no refusal.
+    composed = _compose_deployment_secrets(
+        {**SAMPLE_MANIFEST, "secrets": {"JENKINS_TOKEN": "openai-api-key"}}
+    )
+    assert _dev_env_names(composed).count("JENKINS_TOKEN") == 1
+    assert _dev_env_map(composed)["JENKINS_TOKEN"] == _catalog_entry(
+        "JENKINS_TOKEN", "openai-api-key"
+    )
+
+
+def test_the_repos_plain_env_entry_wins_over_the_deployments() -> None:
+    composed = _compose_deployment_secrets(
+        {**SAMPLE_MANIFEST, "env": [{"name": "JENKINS_TOKEN", "value": "plain"}]}
+    )
+    assert _dev_env_names(composed).count("JENKINS_TOKEN") == 1
+    assert _dev_env_map(composed)["JENKINS_TOKEN"] == {"name": "JENKINS_TOKEN", "value": "plain"}
+
+
+def test_the_repos_declaration_drops_only_its_own_name() -> None:
+    composed = _compose_deployment_secrets(
+        {**SAMPLE_MANIFEST, "secrets": {"JENKINS_TOKEN": "jenkins-token"}},
+        secrets={"JENKINS_TOKEN": "jenkins-token", "JENKINS_API_TOKEN": "jenkins-token"},
+    )
+    assert _dev_env_map(composed)["JENKINS_API_TOKEN"] == _catalog_entry(
+        "JENKINS_API_TOKEN", "jenkins-token"
+    )
+
+
+def test_deployment_wide_secrets_reach_no_sidecar() -> None:
+    # Dev container only, like a manifest's `secrets`: no service sidecar (a secrets-declaring one
+    # included), inline tool, catalog toolchain or init container gains the variable.
+    config_dict = copy.deepcopy(_deployment_secrets_config({"JENKINS_TOKEN": "jenkins-token"}))
+    config_dict["services"]["gitproxy"] = copy.deepcopy(SECRET_SERVICE_BLOCK)
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "services": [*SAMPLE_MANIFEST["services"], "gitproxy"],
+            "tools": [_TOOL_RENAMED, {"use": "esp-idf"}],
+        },
+        config_dict=config_dict,
+        catalog=fake_secret_catalog(_JENKINS_KEYS),
+    )
+    assert "JENKINS_TOKEN" in _dev_env_names(composed)
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert {"gitproxy", "esp-idf", "esp-idf-tool"} <= init_names
+    for container in composed.pod["spec"]["initContainers"]:
+        names = {e["name"] for e in container.get("env", [])}
+        assert "JENKINS_TOKEN" not in names, container["name"]
+    assert "jenkins-token" not in json.dumps(composed.pod["spec"]["initContainers"])
+
+
+def test_deployment_wide_secret_keys_are_required_of_the_catalog() -> None:
+    config = ControllerConfig.model_validate(
+        _deployment_secrets_config({"JENKINS_TOKEN": "jenkins-token", "OTHER": "other-key"})
+    )
+    assert required_catalog_keys(config) == SAMPLE_REQUIRED_KEYS | {"jenkins-token", "other-key"}
+
+
+def test_a_missing_deployment_wide_key_makes_the_catalog_unavailable() -> None:
+    # Ruling D1: no lenient skip. The catalog missing the key is a deployment fault — the
+    # CatalogUnavailable every env's transition refuses on — naming the key, whatever this env's
+    # manifest says (here it names none of it).
+    with pytest.raises(CatalogUnavailable) as exc:
+        _compose_deployment_secrets(catalog=fake_secret_catalog(SAMPLE_CATALOG_KEYS))
+    assert "jenkins-token" in str(exc.value)
+    assert not isinstance(exc.value, ManifestInvalid)
+
+
+def test_a_missing_deployment_wide_key_is_required_even_when_the_repo_declares_the_name() -> None:
+    # Required of the catalog as a whole, not of what one env happens to receive.
+    with pytest.raises(CatalogUnavailable, match="jenkins-token"):
+        _compose_deployment_secrets(
+            {**SAMPLE_MANIFEST, "env": [{"name": "JENKINS_TOKEN", "value": "plain"}]},
+            catalog=fake_secret_catalog(SAMPLE_CATALOG_KEYS),
+        )
+
+
+@pytest.mark.parametrize("catalog_keys", [_JENKINS_KEYS, None, ()])
+def test_the_recovery_floor_carries_no_deployment_wide_secret(catalog_keys) -> None:
+    # The floor is composed against an empty catalog set, so it references no catalog key — with
+    # the catalog whole, absent, or empty alike — and is the same pod as a deployment without the
+    # map composes.
+    composed = _compose_recovery(
+        config_dict=_deployment_secrets_config({"JENKINS_TOKEN": "jenkins-token"}),
+        catalog=fake_secret_catalog(catalog_keys),
+    )
+    assert "JENKINS_TOKEN" not in _dev_env_names(composed)
+    assert CATALOG_SECRET_NAME not in json.dumps(composed.pod)
+    assert composed.pod == _compose_recovery().pod
