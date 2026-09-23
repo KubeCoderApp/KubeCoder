@@ -4,7 +4,7 @@
 # kc catalog
 
 ```text
-catalog lists the deploy-time names needed to author .kubecoder/config.yaml — the services, toolchains, secret names, and profiles the controller declares. It reads the controller's open GET /catalog with NO token (KUBECODER_CONTROLLER_URL only), so it works even in a pod whose self-action token is unset. --output=json emits the catalog as JSON.
+catalog lists the deploy-time names needed to author .kubecoder/config.yaml — the services, toolchains, secret names, and profiles the controller declares. It reads the controller's open GET /catalog with NO token (KUBECODER_CONTROLLER_URL only), so it works even in a pod whose self-action token is unset. A secret every environment already receives is marked with every variable it arrives as, so it needs no secrets: entry. --output=json emits the catalog as JSON.
 
 Usage:
   kc catalog [flags]

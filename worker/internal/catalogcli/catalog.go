@@ -86,7 +86,7 @@ func renderHuman(out io.Writer, v controllerclient.CatalogView) {
 	fmt.Fprintln(out)
 	renderEntries(out, "toolchains", toolchainEntries(v.Toolchains))
 	fmt.Fprintln(out)
-	renderNames(out, "secrets", v.Secrets)
+	renderNames(out, "secrets", secretRows(v.Secrets, v.DeploymentSecrets))
 	fmt.Fprintln(out)
 	renderNames(out, "profiles", v.Profiles)
 }
@@ -151,16 +151,31 @@ func renderEntries(out io.Writer, heading string, entries []entry) {
 	}
 }
 
-// renderNames prints a names-only section (secrets / profiles): one indented name per line, in the
-// controller's config order.
-func renderNames(out io.Writer, heading string, names []string) {
+// secretRows marks each secret the deployment already delivers to every environment with every
+// variable it arrives as, so an author reads beside the name that it needs no `secrets:` entry. The
+// row is not folded: catalog keys and variable names are KubeCoder's own structured data, not
+// operator prose.
+func secretRows(names []string, deployment map[string][]string) []string {
+	rows := make([]string, len(names))
+	for i, n := range names {
+		rows[i] = n
+		if vars := deployment[n]; len(vars) > 0 {
+			rows[i] += " (in every environment as " + strings.Join(vars, ", ") + ")"
+		}
+	}
+	return rows
+}
+
+// renderNames prints a names-only section (secrets / profiles): one indented row per name, in the
+// controller's order.
+func renderNames(out io.Writer, heading string, rows []string) {
 	fmt.Fprintf(out, "%s:\n", heading)
-	if len(names) == 0 {
+	if len(rows) == 0 {
 		fmt.Fprintln(out, "  (none)")
 		return
 	}
-	for _, n := range names {
-		fmt.Fprintln(out, "  "+n)
+	for _, row := range rows {
+		fmt.Fprintln(out, "  "+row)
 	}
 }
 

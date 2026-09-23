@@ -43,8 +43,9 @@ func sampleView() controllerclient.CatalogView {
 			{Name: "esp-idf", Description: "ESP-IDF firmware toolchain.", Ports: []controllerclient.CatalogPort{},
 				MemoryLimit: "4Gi", HomeOverlays: []string{".ccache", ".espressif"}},
 		},
-		Secrets:  []string{"github-rw", "openai-api-key"},
-		Profiles: []string{"claude-dev"},
+		Secrets:           []string{"github-rw", "jenkins-token", "openai-api-key"},
+		DeploymentSecrets: map[string][]string{"jenkins-token": {"JENKINS_API_TOKEN", "JENKINS_TOKEN"}},
+		Profiles:          []string{"claude-dev"},
 	}
 }
 
@@ -92,7 +93,7 @@ func TestCatalogHumanRenderNoPorts(t *testing.T) {
 func TestCatalogHumanRenderEmptySections(t *testing.T) {
 	empty := controllerclient.CatalogView{
 		Services: []controllerclient.CatalogService{}, Toolchains: []controllerclient.CatalogToolchain{},
-		Secrets: []string{}, Profiles: []string{},
+		Secrets: []string{}, DeploymentSecrets: map[string][]string{}, Profiles: []string{},
 	}
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: empty}}
 	d, out, _ := newDeps(fc)
@@ -123,22 +124,113 @@ func TestCatalogJSONRender(t *testing.T) {
 	if len(got.Services) != 2 || got.Services[0].Name != "postgres" || got.Services[0].Ports[0].Port != 5432 {
 		t.Errorf("decoded json = %+v, want the sample services", got.Services)
 	}
-	if len(got.Secrets) != 2 || got.Profiles[0] != "claude-dev" {
+	if len(got.Secrets) != 3 || got.Profiles[0] != "claude-dev" {
 		t.Errorf("decoded json secrets/profiles = %v / %v", got.Secrets, got.Profiles)
 	}
 }
 
-// An empty catalog under --output=json emits `[]` for every section, never `null`.
+// An empty catalog under --output=json emits `[]` for every section and `{}` for the
+// deployment-wide secrets, never `null`.
 func TestCatalogJSONEmptyIsBrackets(t *testing.T) {
 	empty := controllerclient.CatalogView{
 		Services: []controllerclient.CatalogService{}, Toolchains: []controllerclient.CatalogToolchain{},
-		Secrets: []string{}, Profiles: []string{},
+		Secrets: []string{}, DeploymentSecrets: map[string][]string{}, Profiles: []string{},
 	}
 	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: empty}}
 	d, out, _ := newDeps(fc)
 	Run(d, true)
 	if strings.Contains(out.String(), "null") {
 		t.Errorf("empty sections must encode to [], not null; got:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), `"deploymentSecrets": {}`) {
+		t.Errorf("no deployment-wide secret must encode to {}; got:\n%s", out.String())
+	}
+}
+
+// sectionRows returns the rendered rows of one names-only section: its heading row plus every row
+// under it up to the blank line that closes it.
+func sectionRows(t *testing.T, rendered, heading string) []string {
+	t.Helper()
+	lines := strings.Split(rendered, "\n")
+	for i, ln := range lines {
+		if ln != heading {
+			continue
+		}
+		rows := []string{ln}
+		for _, next := range lines[i+1:] {
+			if next == "" {
+				break
+			}
+			rows = append(rows, next)
+		}
+		return rows
+	}
+	t.Fatalf("no %q section in:\n%s", heading, rendered)
+	return nil
+}
+
+// Slice 232: a secret every environment already receives carries, beside its name, every variable
+// it arrives as — all of them when one key is mapped under several — while a secret the deployment
+// does not deliver stays a bare name.
+func TestCatalogMarksDeploymentSecrets(t *testing.T) {
+	v := controllerclient.CatalogView{
+		Secrets: []string{"github-rw", "jenkins-token", "youtrack-api-key"},
+		DeploymentSecrets: map[string][]string{
+			"jenkins-token":    {"JENKINS_API_TOKEN", "JENKINS_TOKEN"},
+			"youtrack-api-key": {"YOUTRACK_TOKEN"},
+		},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: v}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	want := []string{
+		"secrets:",
+		"  github-rw",
+		"  jenkins-token (in every environment as JENKINS_API_TOKEN, JENKINS_TOKEN)",
+		"  youtrack-api-key (in every environment as YOUTRACK_TOKEN)",
+	}
+	if got := sectionRows(t, out.String(), "secrets:"); !reflect.DeepEqual(got, want) {
+		t.Errorf("each deployment-wide secret carries its variables beside its name;\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// The whole path from the wire for the slice-232 marker: the controller's /catalog body, every
+// deployment-wide variable included, reaches the screen beside its secret's name, and --output=json
+// hands back that body verbatim — deploymentSecrets as the controller sent it.
+func TestCatalogDeploymentSecretsFromTheWire(t *testing.T) {
+	body := `{"services":[],"toolchains":[],` +
+		`"secrets":["github-rw","jenkins-token"],` +
+		`"deploymentSecrets":{"jenkins-token":["JENKINS_API_TOKEN","JENKINS_TOKEN"]},` +
+		`"profiles":["claude-dev"]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	d, out, _ := newDeps(controllerclient.New(srv.URL, ""))
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "\n  jenkins-token (in every environment as JENKINS_API_TOKEN, JENKINS_TOKEN)\n") {
+		t.Errorf("the wire's deploymentSecrets must mark jenkins-token; got:\n%s", out.String())
+	}
+
+	d, out, _ = newDeps(controllerclient.New(srv.URL, ""))
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	var sent, printed any
+	if err := json.Unmarshal([]byte(body), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
+		t.Fatalf("json output does not decode: %v\n%s", err, out.String())
+	}
+	if !reflect.DeepEqual(printed, sent) {
+		t.Errorf("--output=json must be the controller's projection verbatim;\ngot  %v\nwant %v", printed, sent)
 	}
 }
 

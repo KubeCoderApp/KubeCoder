@@ -193,13 +193,15 @@ type CatalogToolchain struct {
 }
 
 // CatalogView is the worker-local decode of GET /catalog (NOT a contracts type). Its json tags
-// double as `kc catalog --output=json`'s
-// own render shape, which is deliberately the controller's catalog projection verbatim.
+// double as `kc catalog --output=json`'s own render shape, which is deliberately the controller's
+// catalog projection verbatim. DeploymentSecrets maps a catalog key to every variable each env's dev
+// container receives it as; the controller sends every one of its keys in Secrets too.
 type CatalogView struct {
-	Services   []CatalogService   `json:"services"`
-	Toolchains []CatalogToolchain `json:"toolchains"`
-	Secrets    []string           `json:"secrets"`
-	Profiles   []string           `json:"profiles"`
+	Services          []CatalogService    `json:"services"`
+	Toolchains        []CatalogToolchain  `json:"toolchains"`
+	Secrets           []string            `json:"secrets"`
+	DeploymentSecrets map[string][]string `json:"deploymentSecrets"`
+	Profiles          []string            `json:"profiles"`
 }
 
 // CatalogResponse is the single typed classification Catalog returns.
