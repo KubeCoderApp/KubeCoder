@@ -19,7 +19,9 @@ Disruptive *cluster* actions are free while verifying: recreate envs, cycle pods
 events, no per-action confirmation. Point throwaway envs at the disposable
 `pvginkel/KubeCoderTestRepo` so a destructive check never disturbs a real env. The gated steps are
 the ones that move code — a push, a `Promote-PRD` promotion, a KubeCoderDeploy commit
-([deploy-operations.md](deploy-operations.md)).
+([deploy-operations.md](deploy-operations.md)). Under the driver's devlock a slice's test phase is
+pre-authorized for its pushes, a KubeCoderDeploy push among them
+([slice-test-plan.md](slice-test-plan.md) §1); the promotion stays the operator's.
 
 ## The access spine
 
@@ -112,6 +114,48 @@ not a shortcut: they drive the control plane *this* environment runs on (kubecod
 
 **Shut a throwaway env down when done — do not delete it.** Stopping frees the resources and leaves
 it restartable.
+
+## Proving an optional `controllerConfig` key on dev
+
+An optional `controllerConfig` key defaults to empty, so a slice that adds one and leaves it unset
+runs on dev with the feature idle. A test phase proves the key live by setting it on dev through git
+and taking it back out the same way — a commit to dev's stage file, `config/dev/values.yaml` in
+KubeCoderDeploy, then its revert. That is Path 3 of [deploy-operations.md](deploy-operations.md):
+the commit is on `main` and changes no file prd renders, so a promotion that carries it changes
+nothing on prd, and D178 needs no exception. Declare the key in that file only; the shared
+`chart/values.yaml` reaches prd at the next promotion ([config-key-rollout.md](config-key-rollout.md)).
+
+1. **Confirm dev runs the image that knows the key**: the controller Deployment names the
+   `dev-<n>` of the Build-Main that carries the slice, and has finished rolling out (Path 1's
+   commands). A value that lands ahead of that image is a half-landed pair: dev's controller
+   refuses to start, and neither the build nor the sync goes red
+   ([deploy-hazards.md](deploy-hazards.md)).
+2. **Commit the value and push.** Pull `main` first, since every Build-Main commits its pins into
+   this same file. Add the key at the end of the `controllerConfig:` block, clear of the `images:`
+   pins, so a pin commit landing in between cannot conflict with the revert. A key that a startup
+   guard pairs with something outside the file, such as a Secret, needs that half confirmed in
+   `kubecoder-dev` first ([deploy-hazards.md](deploy-hazards.md)). Run KubeCoderDeploy's
+   `kc project test` and the render-load check
+   ([cross-repo-tasks.md](../conventions/cross-repo-tasks.md)), then push with Path 1's credential
+   helper.
+3. **Wait for Argo to roll the controller.** The value changes the `controllerConfig` checksum on
+   the controller's pod template, so the sync rolls it with no further step. Look rather than wait
+   for a red: the live ConfigMap carries the key, and the controller pod is `1/1 Running` and
+   younger than the push:
+
+   ```bash
+   cexec iac kubectl -n kubecoder-dev get configmap kubecoder-controller-config -o jsonpath='{.data.controller\.yaml}' | grep -n '<key>'
+   cexec iac kubectl -n kubecoder-dev get pod -l app.kubernetes.io/name=kubecoder-controller
+   ```
+
+   The same checksum is the deployment id, so the roll also restarts every running env pod on dev
+   ([deploy-operations.md](deploy-operations.md)); a stopped env takes the key at its next start.
+4. **Verify** the behaviour the key turns on, through the controller API against a throwaway env.
+5. **Revert and push, whatever the check found.** Pull again, `git revert` the value commit, push,
+   and look again: the ConfigMap no longer carries the key, and a new controller pod is
+   `1/1 Running`. The revert removes a defaulting key, so the image that knows it boots on its
+   default ([config-key-rollout.md](config-key-rollout.md)); it rolls dev's running env pods a
+   second time.
 
 ## The connect picker cannot be probed non-interactively
 

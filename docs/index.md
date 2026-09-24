@@ -190,7 +190,8 @@ Code and product conventions:
   diff-based writer over the whole slice, the doc surfaces, the gates, and the second dev roll.
 - [operations/live-verification.md](operations/live-verification.md) — the access spine for proving a
   change on a running instance: every cluster command through the `iac` toolchain sidecar, the
-  per-instance matrix, the controller-API path, and the wire-proof ≠ UX-proof caution.
+  per-instance matrix, the controller-API path, proving an optional `controllerConfig` key on dev
+  through git, and the wire-proof ≠ UX-proof caution.
 - [operations/cluster-identity-remint.md](operations/cluster-identity-remint.md) — restoring the
   hand-made ServiceAccounts, bindings and non-expiring tokens the fleet's `kubectl` rests on after a
   cluster rebuild or a deletion: both clusters, their differing shapes, the three kubeconfigs and the
