@@ -136,12 +136,13 @@ nothing on prd, and D178 needs no exception. Declare the key in that file only; 
    guard pairs with something outside the file, such as a Secret, needs that half confirmed in
    `kubecoder-dev` first ([deploy-hazards.md](deploy-hazards.md)). Run KubeCoderDeploy's
    `kc project test` and the render-load check
-   ([cross-repo-tasks.md](../conventions/cross-repo-tasks.md)), then push with Path 1's credential
-   helper.
+   ([cross-repo-tasks.md](../conventions/cross-repo-tasks.md)) in its dev form —
+   `config/dev/values.yaml`, `kubecoder-dev`, `hook.stage=dev`, since prd's render does not carry
+   the key — then push with Path 1's credential helper.
 3. **Wait for Argo to roll the controller.** The value changes the `controllerConfig` checksum on
    the controller's pod template, so the sync rolls it with no further step. Look rather than wait
-   for a red: the live ConfigMap carries the key, and the controller pod is `1/1 Running` and
-   younger than the push:
+   for a red: the live ConfigMap carries the key, and the controller pod is `Running` with every
+   container ready and is younger than the push:
 
    ```bash
    cexec iac kubectl -n kubecoder-dev get configmap kubecoder-controller-config -o jsonpath='{.data.controller\.yaml}' | grep -n '<key>'
@@ -152,10 +153,10 @@ nothing on prd, and D178 needs no exception. Declare the key in that file only; 
    ([deploy-operations.md](deploy-operations.md)); a stopped env takes the key at its next start.
 4. **Verify** the behaviour the key turns on, through the controller API against a throwaway env.
 5. **Revert and push, whatever the check found.** Pull again, `git revert` the value commit, push,
-   and look again: the ConfigMap no longer carries the key, and a new controller pod is
-   `1/1 Running`. The revert removes a defaulting key, so the image that knows it boots on its
-   default ([config-key-rollout.md](config-key-rollout.md)); it rolls dev's running env pods a
-   second time.
+   and look again: the ConfigMap no longer carries the key, and a new controller pod is `Running`
+   with every container ready. The revert removes a defaulting key, so the image that knows it
+   boots on its default ([config-key-rollout.md](config-key-rollout.md)); it rolls dev's running
+   env pods a second time.
 
 ## The connect picker cannot be probed non-interactively
 
