@@ -19,6 +19,8 @@ from kubecoder_controller.podcomposer import PodComposer
 from kubecoder_controller.watch import STALENESS_DEADLINE_SECONDS
 
 from .conftest import (
+    IMAGE_BUILDER_CONFIG_BLOCK,
+    SAMPLE_CONFIG,
     SAMPLE_MANIFEST,
     FakeCoreV1,
     make_context,
@@ -151,6 +153,42 @@ def test_build_context_wires_slice_058_services(
 
     assert isinstance(context.store._detector, DeadWeightDetector)
     assert isinstance(context.repo_cleanup_service, RepoCleanupService)
+
+
+def test_build_context_wires_the_digest_resolver_on_the_configs_registries_and_facility_images(
+    settings: Settings,
+) -> None:
+    # 231 (D274): the bring-up's digest resolver is built on the config's registries and keeps every
+    # facility reference the config names. The resolver drops a reference on no configured host, so
+    # the config puts facility images on two configured registries — the image builder's alone on
+    # the second — or a resolver built on fewer registries or references could not be told apart.
+    # Driven through the REAL composition root.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+    from kubecoder_controller.podcomposer import deployment_facility_images
+
+    config = ControllerConfig.model_validate(
+        {
+            **SAMPLE_CONFIG,
+            "digestRegistries": [
+                {"host": "registry:5000", "plainHttp": True},
+                {"host": "registry.gitlab.com"},
+            ],
+            "kaniko": IMAGE_BUILDER_CONFIG_BLOCK,
+        }
+    )
+    facility = deployment_facility_images(config)
+    assert IMAGE_BUILDER_CONFIG_BLOCK["image"] in facility
+    assert SAMPLE_CONFIG["images"]["localHome"] in facility
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
+    context = build_context(settings, config, k8s)
+
+    assert context.env_service is not None
+    resolver = context.env_service._image_digests
+    assert resolver._registries == {r.host: r for r in config.digest_registries}
+    assert resolver._configured == facility
+    assert resolver._k8s is k8s
 
 
 def test_both_composition_roots_bind_the_settings_deployment_id(
