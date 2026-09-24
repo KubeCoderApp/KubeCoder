@@ -92,6 +92,20 @@ func TestColorEnabledHonoursTheColorEnvironment(t *testing.T) {
 	}
 }
 
+// The CLI constructor's Pwd is the absolute process working directory: it is the one directory the
+// manifest is read from (no walk-up, D148), and the not-set-up messages name it.
+func TestNewDepsPwdIsTheAbsoluteWorkingDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	want, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	got := NewDeps().Pwd
+	if got != want || !filepath.IsAbs(got) {
+		t.Errorf("NewDeps().Pwd = %q, want the absolute working directory %q", got, want)
+	}
+}
+
 // Neither production constructor sets Deps.Env: the `kc project` CLI and the remote /projects
 // fan-out both hand each statement a nil env, so it inherits the calling process's own. The
 // worker's pod-start project walk (internal/setup) is the only caller that pins one.

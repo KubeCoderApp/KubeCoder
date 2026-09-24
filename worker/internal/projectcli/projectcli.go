@@ -120,8 +120,8 @@ const (
 //   - ExitNothingRan (3): a build, test or lint whose requested scope held no statement for the
 //     verb — every selected component skipped (ReportsNothingRan). Neither a pass nor a failure;
 //     a failing statement never yields it, since every statement failure collapses to exitError.
-//   - exitUsage (2): an unknown component named in `--project` — a usage-style error raised before
-//     any statement runs.
+//   - exitUsage (2): an unknown component named positionally or in `--project` — a usage-style error
+//     raised before any statement runs.
 //   - exitError (1): an absent project.yaml (WK-13), a malformed project.yaml, or any non-zero
 //     statement (WK-02).
 const (
@@ -131,9 +131,11 @@ const (
 )
 
 // notSetUpErr is the loud, non-zero absent-file error shared by the execution verbs (WK-13) and
-// `kc project list` (WK-14): a clear, non-cryptic failure that points the reader at `kc project
+// `kc project list` (WK-14), naming dir, the directory searched. It points the reader at `kc project
 // info` — the sole verb that treats an absent manifest as a normal exit-0 informational outcome.
-const notSetUpErr = "kc project: this project is not set up — no .kubecoder/project.yaml found (run `kc project info`)"
+func notSetUpErr(dir string) string {
+	return "kc project: this project is not set up — no .kubecoder/project.yaml found in " + dir + " (run `kc project info`)"
+}
 
 // Deps are the injectable seams the runner depends on. Production wires the real byte source +
 // OSRunner + working directory (NewDeps); tests inject a faked source, a faked wexec.Runner, and
@@ -195,11 +197,11 @@ func Load(d Deps) (m *Manifest, found bool, err error) {
 }
 
 // RunVerb is the execution entrypoint for setup/build/test/lint: it loads the manifest, resolves
-// the `--project` selection, and runs the selected components' statements in file order, stopping
+// the component selection, and runs the selected components' statements in file order, stopping
 // at the first failure or running on past it per ContinuesAfterFailure.
-// It returns the process exit code and never calls os.Exit. selected is the accumulated,
-// comma-split `--project` values (empty = all components); verbose relays every command's raw
-// output (WK-05).
+// It returns the process exit code and never calls os.Exit. selected is the accumulated component
+// names — positional arguments and comma-split `--project` values alike (empty = all components);
+// verbose relays every command's raw output (WK-05).
 func RunVerb(d Deps, verb string, selected []string, verbose bool) int {
 	m, found, err := Load(d)
 	if err != nil {
@@ -209,7 +211,7 @@ func RunVerb(d Deps, verb string, selected []string, verbose bool) int {
 	if !found {
 		// WK-13: absent file is a loud, non-zero failure for the execution verbs — distinct from
 		// `info`'s exit-0 "not set up" outcome and from the malformed-file error above.
-		fmt.Fprintln(d.Err, notSetUpErr)
+		fmt.Fprintln(d.Err, notSetUpErr(d.Pwd))
 		return exitError
 	}
 
@@ -279,7 +281,7 @@ func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 	return code
 }
 
-// selectComponents resolves the `--project` selection to a subset of components in FILE order (not
+// selectComponents resolves the component selection to a subset of components in FILE order (not
 // selection order — WK-02 runs in file order). An empty selection is all components. An empty token
 // (a trailing comma in a comma-list) is ignored; a token that names no component is a clear error
 // listing the known names, raised before any statement runs (WK-06).
@@ -310,7 +312,7 @@ func (m *Manifest) selectComponents(selected []string) ([]Component, error) {
 		}
 	}
 	if len(unknown) > 0 {
-		return nil, fmt.Errorf("unknown --project component(s): %s (known: %s)",
+		return nil, fmt.Errorf("unknown component(s): %s (known: %s)",
 			strings.Join(unknown, ", "), strings.Join(m.Names(), ", "))
 	}
 	return out, nil

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"log"
 	"log/slog"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
+	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/kaniko"
 	"github.com/pvginkel/KubeCoder/worker/internal/lifecyclecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
@@ -918,25 +920,100 @@ func TestProjectSelectionAndVerboseThreaded(t *testing.T) {
 	}
 }
 
-// a stray positional arg or an unknown flag on an execution verb is a cobra usage error (exit 2),
-// raised before the seam runs.
+// an unknown flag on an execution verb is a cobra usage error (exit 2), raised before the seam runs.
+// (A positional is a component name; an unknown one is the runner's rejection —
+// TestProjectVerbUnknownPositionalComponent.)
 func TestProjectVerbUsageErrors(t *testing.T) {
 	orig := projectRun
 	t.Cleanup(func() { projectRun = orig })
 	var calls int
 	projectRun = func(projectcli.Deps, string, []string, bool) int { calls++; return 0 }
 
-	for _, argv := range [][]string{
-		{"project", "build", "--nope"},
-		{"project", "build", "stray"},
-	} {
-		code, _, _ := runCLI(t, argv)
-		if code != 2 {
-			t.Errorf("%v exit = %d, want 2 (usage error)", argv, code)
-		}
+	code, _, _ := runCLI(t, []string{"project", "build", "--nope"})
+	if code != 2 {
+		t.Errorf("project build --nope exit = %d, want 2 (usage error)", code)
 	}
 	if calls != 0 {
 		t.Errorf("projectRun called %d times, want 0 (usage errors reject before the seam)", calls)
+	}
+}
+
+// On every execution verb a positional argument names a component exactly as a `--project` value
+// does: several are allowed, and they join the `--project` values in one selection.
+func TestProjectVerbPositionalComponentsThreaded(t *testing.T) {
+	orig := projectRun
+	t.Cleanup(func() { projectRun = orig })
+
+	for _, verb := range []string{"setup", "build", "test", "lint"} {
+		for _, c := range []struct {
+			argv []string
+			want []string
+		}{
+			{[]string{"manual"}, []string{"manual"}},
+			{[]string{"root", "manual"}, []string{"root", "manual"}},
+			{[]string{"root", "--project", "worker,manual"}, []string{"root", "worker", "manual"}},
+		} {
+			var gotSel []string
+			projectRun = func(_ projectcli.Deps, _ string, sel []string, _ bool) int { gotSel = sel; return 0 }
+
+			argv := append([]string{"project", verb}, c.argv...)
+			if code, _, stderr := runCLI(t, argv); code != 0 {
+				t.Fatalf("%v exit = %d, want 0; stderr:\n%s", argv, code, stderr)
+			}
+			if !equalSlice(gotSel, c.want) {
+				t.Errorf("%v threaded selection = %#v, want %#v", argv, gotSel, c.want)
+			}
+		}
+	}
+}
+
+// recordingRunner stands in for the statement runner: it records each statement and passes it.
+type recordingRunner struct{ ran []string }
+
+func (r *recordingRunner) Run(spec wexec.Spec) (string, error) {
+	r.ran = append(r.ran, spec.Args[0])
+	return "", nil
+}
+
+// stubProjectRunner points projectDeps at manifest data whose statements a recordingRunner runs, with
+// the runner's error sink in the returned buffer, so a test drives the real projectRun end to end.
+func stubProjectRunner(t *testing.T, data string) (*recordingRunner, *bytes.Buffer) {
+	t.Helper()
+	orig := projectDeps
+	t.Cleanup(func() { projectDeps = orig })
+
+	r := &recordingRunner{}
+	var errb bytes.Buffer
+	projectDeps = func() projectcli.Deps {
+		return projectcli.Deps{
+			Source: func() ([]byte, bool) { return []byte(data), true },
+			Runner: r,
+			Pwd:    "/repo",
+			Out:    io.Discard,
+			Err:    &errb,
+		}
+	}
+	return r, &errb
+}
+
+// Through the real runner, positional components select what runs — in file order, joined with the
+// `--project` values — and the run exits 0.
+func TestProjectVerbPositionalComponentsRun(t *testing.T) {
+	for _, c := range []struct {
+		argv []string
+		want []string
+	}{
+		{[]string{"project", "test", "manual"}, []string{"echo manual"}},
+		{[]string{"project", "test", "manual", "root"}, []string{"echo root", "echo manual"}},
+		{[]string{"project", "test", "manual", "--project", "worker"}, []string{"echo worker", "echo manual"}},
+	} {
+		r, errb := stubProjectRunner(t, projectManifestFixture)
+		if code, _, _ := runCLI(t, c.argv); code != 0 {
+			t.Fatalf("%v exit = %d, want 0; runner stderr:\n%s", c.argv, code, errb.String())
+		}
+		if !equalSlice(r.ran, c.want) {
+			t.Errorf("%v ran %q, want %q (file order)", c.argv, r.ran, c.want)
+		}
 	}
 }
 

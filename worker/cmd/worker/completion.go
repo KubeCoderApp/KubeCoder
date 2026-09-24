@@ -12,6 +12,7 @@ package main
 //     shell's, not an error sink.
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -152,6 +153,24 @@ func projectComponentCompletion(_ *cobra.Command, _ []string, toComplete string)
 			continue
 		}
 		out = append(out, prefix+name)
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+// projectComponentArgCompletion offers the execution verbs' positional component names from the
+// same local manifest `--project`'s completion reads, leaving out the names already given as
+// positionals. An absent or unparseable manifest yields no candidates and no output.
+func projectComponentArgCompletion(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	m, found, err := projectcli.Load(projectDeps())
+	if !found || err != nil {
+		return nil, cobra.ShellCompDirectiveDefault
+	}
+	names := m.Names()
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if !slices.Contains(args, name) {
+			out = append(out, name)
+		}
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
 }

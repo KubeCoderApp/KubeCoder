@@ -7,7 +7,7 @@
 Run each selected component's setup statements
 
 Usage:
-  kc project setup [flags]
+  kc project setup [component...] [flags]
 
 Flags:
   -h, --help              help for setup

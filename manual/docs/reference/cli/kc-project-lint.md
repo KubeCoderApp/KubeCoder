@@ -7,7 +7,7 @@
 Run each selected component's lint statements
 
 Usage:
-  kc project lint [flags]
+  kc project lint [component...] [flags]
 
 Flags:
   -h, --help              help for lint

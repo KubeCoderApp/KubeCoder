@@ -446,6 +446,52 @@ func TestProjectVerbsCompleteComponentNames(t *testing.T) {
 	}
 }
 
+// All four execution verbs complete their positional component names from the local manifest, in
+// file order, leaving out the names already given positionally.
+func TestProjectVerbsCompletePositionalComponentNames(t *testing.T) {
+	for _, verb := range []string{"setup", "build", "test", "lint"} {
+		t.Run(verb, func(t *testing.T) {
+			stubProjectManifest(t, projectManifestFixture, true)
+			cmd := findCmd(t, findCmd(t, newRootCmd(), "project"), verb)
+			if cmd.ValidArgsFunction == nil {
+				t.Fatalf("project %s carries no ValidArgsFunction; its component positionals must complete", verb)
+			}
+
+			got, directive := cmd.ValidArgsFunction(cmd, nil, "")
+			if want := []string{"root", "worker", "manual"}; !equalSlice(got, want) {
+				t.Errorf("positional candidates = %q, want %q (file order)", got, want)
+			}
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+			if got, _ := cmd.ValidArgsFunction(cmd, []string{"worker"}, ""); !equalSlice(got, []string{"root", "manual"}) {
+				t.Errorf("candidates after `worker` = %q, want [root manual] (a given name is not offered again)", got)
+			}
+		})
+	}
+}
+
+// An absent manifest yields no positional candidates, the DEFAULT directive, and nothing on the
+// streams the shell parses.
+func TestProjectPositionalCompletionAbsentManifestIsSilent(t *testing.T) {
+	stubProjectManifest(t, "", false)
+	cmd := findCmd(t, findCmd(t, newRootCmd(), "project"), "test")
+
+	var (
+		got       []string
+		directive cobra.ShellCompDirective
+	)
+	stdout, stderr := captureProcessStreams(t, func() {
+		got, directive = cmd.ValidArgsFunction(cmd, nil, "")
+	})
+	if len(got) != 0 || directive != cobra.ShellCompDirectiveDefault {
+		t.Errorf("candidates = %q directive = %v, want none and Default", got, directive)
+	}
+	if stdout != "" || stderr != "" {
+		t.Errorf("wrote stdout=%q stderr=%q; a failed completion must write nothing", stdout, stderr)
+	}
+}
+
 // The two introspection verbs take no `--project`, so they register no completion for one.
 func TestProjectIntrospectionVerbsHaveNoProjectCompletion(t *testing.T) {
 	project := findCmd(t, newRootCmd(), "project")

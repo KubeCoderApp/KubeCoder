@@ -7,7 +7,7 @@
 Run each selected component's test statements
 
 Usage:
-  kc project test [flags]
+  kc project test [component...] [flags]
 
 Flags:
   -h, --help              help for test

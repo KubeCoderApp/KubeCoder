@@ -182,8 +182,6 @@ func TestUsageRejectionsPrintDiagnostic(t *testing.T) {
 			[]string{"unknown flag", "--bogus-flag"}, "kc project test"},
 		{"project lint bogus flag", []string{"project", "lint", "--bogus-flag"},
 			[]string{"unknown flag", "--bogus-flag"}, "kc project lint"},
-		{"project setup stray positional", []string{"project", "setup", "strayarg"},
-			[]string{"unknown command", "strayarg"}, "kc project setup"},
 	}
 
 	for _, c := range cases {
@@ -218,6 +216,33 @@ func TestUsageRejectionsPrintDiagnostic(t *testing.T) {
 			}
 			if !strings.Contains(stdout, c.wantUsage) {
 				t.Errorf("%v: usage block is not for %q; got:\n%s", c.argv, c.wantUsage, stdout)
+			}
+		})
+	}
+}
+
+// TestProjectVerbUnknownPositionalComponent: a positional on an execution verb is a component name,
+// so cobra rejects none; a name the manifest lacks is the runner's own rejection — exit 2, its line
+// naming the name and the known components, never calling it a `--project` value — and nothing runs.
+// Being self-reported, it carries no cobra error line and no usage block.
+func TestProjectVerbUnknownPositionalComponent(t *testing.T) {
+	for _, verb := range []string{"setup", "build", "test", "lint"} {
+		t.Run(verb, func(t *testing.T) {
+			r, errb := stubProjectRunner(t, projectManifestFixture)
+
+			code, stdout, stderr := runCLI(t, []string{"project", verb, "strayarg"})
+			if code != 2 {
+				t.Fatalf("kc project %s strayarg exit = %d, want 2", verb, code)
+			}
+			want := "kc project: unknown component(s): strayarg (known: root, worker, manual)\n"
+			if errb.String() != want {
+				t.Errorf("rejection = %q, want %q", errb.String(), want)
+			}
+			if len(r.ran) != 0 {
+				t.Errorf("ran %q, want nothing (rejected before any statement)", r.ran)
+			}
+			if stdout != "" || stderr != "" {
+				t.Errorf("cobra wrote stdout=%q stderr=%q; the runner's rejection carries no cobra diagnostic", stdout, stderr)
 			}
 		})
 	}

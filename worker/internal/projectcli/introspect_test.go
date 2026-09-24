@@ -132,9 +132,9 @@ func TestRunListAbsentFile(t *testing.T) {
 	if out.String() != "" {
 		t.Errorf("absent-file list wrote to stdout; want the error on stderr only; got stdout:\n%s", out.String())
 	}
-	msg := errb.String()
-	if !strings.Contains(msg, "not set up") || !strings.Contains(msg, "kc project info") {
-		t.Errorf("absent-file list error must be clear and point at `kc project info`; got:\n%s", msg)
+	want := "kc project: this project is not set up — no .kubecoder/project.yaml found in /repo (run `kc project info`)\n"
+	if msg := errb.String(); msg != want {
+		t.Errorf("absent-file list error = %q, want %q (names the directory searched, points at `kc project info`)", msg, want)
 	}
 }
 
@@ -229,8 +229,8 @@ func TestRunListJSONAbsentFile(t *testing.T) {
 	if out.String() != "" {
 		t.Errorf("absent-file --output=json must NOT write stdout (no `[]`); got stdout:\n%s", out.String())
 	}
-	if !strings.Contains(errb.String(), "not set up") {
-		t.Errorf("absent-file --output=json must keep the loud error; got stderr:\n%s", errb.String())
+	if !strings.Contains(errb.String(), "not set up") || !strings.Contains(errb.String(), "found in /repo") {
+		t.Errorf("absent-file --output=json must keep the loud error naming the directory searched; got stderr:\n%s", errb.String())
 	}
 }
 
@@ -332,8 +332,9 @@ func TestRunInfoAbsentFileExitsZero(t *testing.T) {
 		t.Errorf("absent-file info wrote to stderr; the report belongs on stdout; got stderr:\n%s", errb.String())
 	}
 	msg := out.String()
-	if !strings.Contains(msg, "not set up") {
-		t.Errorf("absent-file info must report plainly that the project is not set up; got:\n%s", msg)
+	want := "This project is not set up: no .kubecoder/project.yaml found in /repo, so no build/test automation is configured.\n"
+	if msg != want {
+		t.Errorf("absent-file info = %q, want %q (a plain report naming the directory searched)", msg, want)
 	}
 	// It must NOT read as a broken command — no cryptic error, no "malformed".
 	if strings.Contains(msg, "malformed") || strings.Contains(msg, "error") {

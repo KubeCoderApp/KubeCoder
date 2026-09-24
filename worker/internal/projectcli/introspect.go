@@ -45,7 +45,7 @@ func RunList(d Deps, jsonOutput bool) int {
 		return exitError
 	}
 	if !found {
-		fmt.Fprintln(d.Err, notSetUpErr)
+		fmt.Fprintln(d.Err, notSetUpErr(d.Pwd))
 		return exitError
 	}
 
@@ -107,7 +107,7 @@ func RunInfo(d Deps) int {
 	if !found {
 		// WK-10: absence is a normal informational outcome for `info` alone — a plain report on
 		// stdout, exit 0, so an agent tells "no automation configured" apart from "command broken".
-		fmt.Fprintln(d.Out, "This project is not set up: no .kubecoder/project.yaml found, so no build/test automation is configured.")
+		fmt.Fprintf(d.Out, "This project is not set up: no .kubecoder/project.yaml found in %s, so no build/test automation is configured.\n", d.Pwd)
 		return 0
 	}
 

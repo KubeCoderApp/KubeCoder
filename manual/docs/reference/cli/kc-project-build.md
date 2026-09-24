@@ -7,7 +7,7 @@
 Run each selected component's build statements
 
 Usage:
-  kc project build [flags]
+  kc project build [component...] [flags]
 
 Flags:
   -h, --help              help for build

@@ -366,8 +366,10 @@ func TestRunVerbSelection(t *testing.T) {
 	}
 }
 
-// An unknown component in --project is a usage-style error (exit 2) raised before any statement
-// runs, for every verb — a selection that would also have run nothing is still exit 2, not 3.
+// An unknown component in the selection is a usage-style error (exit 2) raised before any statement
+// runs, for every verb — a selection that would also have run nothing is still exit 2, not 3. The
+// selection carries positional names and `--project` values alike, so the message calls the name a
+// component, never a `--project` value.
 func TestRunVerbUnknownComponent(t *testing.T) {
 	for _, verb := range []string{VerbSetup, VerbBuild, VerbTest, VerbLint} {
 		t.Run(verb, func(t *testing.T) {
@@ -381,8 +383,9 @@ func TestRunVerbUnknownComponent(t *testing.T) {
 			if len(r.ran()) != 0 {
 				t.Errorf("ran %v, want none (unknown component rejected before running)", r.ran())
 			}
-			if !strings.Contains(errb.String(), "unknown --project") || !strings.Contains(errb.String(), "bogus") {
-				t.Errorf("stderr must name the unknown component; got:\n%s", errb.String())
+			want := "kc project: unknown component(s): bogus (known: root, frontend, backend)\n"
+			if errb.String() != want {
+				t.Errorf("stderr = %q, want %q (names the unknown component and the known ones)", errb.String(), want)
 			}
 		})
 	}
@@ -409,9 +412,9 @@ func TestRunVerbAbsentFile(t *testing.T) {
 			if len(r.ran()) != 0 {
 				t.Errorf("no statement should run on an absent file; ran %v", r.ran())
 			}
-			msg := errb.String()
-			if !strings.Contains(msg, "not set up") || !strings.Contains(msg, "kc project info") {
-				t.Errorf("absent-file error must be clear and point at `kc project info`; got:\n%s", msg)
+			want := "kc project: this project is not set up — no .kubecoder/project.yaml found in /repo (run `kc project info`)\n"
+			if msg := errb.String(); msg != want {
+				t.Errorf("absent-file error = %q, want %q (names the directory searched, points at `kc project info`)", msg, want)
 			}
 		})
 	}

@@ -983,8 +983,10 @@ func newProjectInfoCmd() *cobra.Command {
 // one constructor, so anything set here lands on four registered commands at once. The `--project` and
 // `-v/--verbose` flags are registered PER VERB (not persistent on the parent) so `kc project list
 // --project x` is an unknown-flag usage error that prints its diagnostic (exit 2). `--project` is a
-// StringSlice, giving WK-06's union of repeatable AND comma-list values for free; the runner owns
-// the unknown-component and manifest-error exit codes via the `exit` seam.
+// StringSlice, giving WK-06's union of repeatable AND comma-list values for free. A positional
+// argument names a component exactly as a `--project` value does, and the two join one selection, so
+// cobra rejects no positional here: the runner owns the unknown-component and manifest-error exit
+// codes via the `exit` seam.
 //
 // `--project`'s completion is registered here for the same reason — once in source, on all four
 // commands. Its error is discarded because the flag it names is registered on the line above, so the
@@ -993,11 +995,12 @@ func newProjectVerbCmd(verb, short string) *cobra.Command {
 	var projects []string
 	var verbose bool
 	cmd := &cobra.Command{
-		Use:   verb,
-		Short: short,
-		Args:  cobra.NoArgs,
+		Use:               verb + " [component...]",
+		Short:             short,
+		Args:              cobra.ArbitraryArgs,
+		ValidArgsFunction: projectComponentArgCompletion,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(projectRun(projectDeps(), verb, projects, verbose))
+			exit(projectRun(projectDeps(), verb, append(args, projects...), verbose))
 			return nil
 		},
 	}
