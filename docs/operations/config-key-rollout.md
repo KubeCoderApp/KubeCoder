@@ -103,6 +103,7 @@ is healthy on both halves.
 
 Expect a transient crashlooping new ReplicaSet and a dev with no controller as the normal shape of
 the window, and **verify the heal explicitly** afterwards — the new controller ReplicaSet pod
-`1/1 Running` and the live ConfigMap carrying the change ([deploy-hazards.md](deploy-hazards.md)).
+Running with every container ready and the live ConfigMap carrying the change
+([deploy-hazards.md](deploy-hazards.md)).
 `externalBaseUrl` and `internalBaseUrl` are this case as it stands: required, no default, and
 chart-delivered.

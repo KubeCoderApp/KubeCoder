@@ -36,7 +36,7 @@ the per-session `kc session status <name>`: the top-level one takes `NoArgs`, th
 | `kc env stop` | stop this pod's own env, and with it this pod; fires immediately, asks nothing |
 | `kc env rename <new name>` | rename this env's display name via the controller, then wait for it to reach the in-pod prompt |
 | `kc env describe [--output=json]` | full rundown of this env ([env-describe.md](env-describe.md)) |
-| `kc project setup\|build\|test\|lint [--project N]… [-v]` | run the selected components' statements; `setup`/`build` stop at the first failing one, `test`/`lint` run them all ([project.md](project.md)) |
+| `kc project setup\|build\|test\|lint [component]… [--project N]… [-v]` | run the selected components' statements; `setup`/`build` stop at the first failing one, `test`/`lint` run them all ([project.md](project.md)) |
 | `kc project list [--output=json]` | the component-keyed introspection primitive |
 | `kc project info` | the human capability report |
 | `kc timer create --title T (--at TIME \| --cron EXPR) --prompt-file F\|- [--model M] [--reasoning-effort E]` | create a timer for this env's own project ([timer-cli.md](timer-cli.md)) |
@@ -132,7 +132,7 @@ typed, so the request arrives through that symlink and lands on the cobra arm li
 invocation ([binary-modes.md](binary-modes.md)). The bare `cexec` symlink short-circuits before cobra
 and so completes nothing at all; `kc cexec` is the completing route to the same grammar.
 
-Past the command and flag **names** cobra completes from the tree itself, four targets register
+Past the command and flag **names** cobra completes from the tree itself, five targets register
 candidates of their own (`cmd/worker/completion.go`):
 
 | Target | Candidates | Read from |
@@ -140,6 +140,7 @@ candidates of their own (`cmd/worker/completion.go`):
 | the name positional at `session attach`/`send`/`interrupt`/`status`/`end` | the sessions that verb can act on | the daemon's loopback session list ([api/localhost-subpath.md](api/localhost-subpath.md)) |
 | `kc cexec`'s first positional | this pod's tool sidecars | the activation map ([cexec-tool-activation.md](cexec-tool-activation.md)) |
 | `--project` at `setup`/`build`/`test`/`lint` | the manifest's component names | `.kubecoder/project.yaml` ([project.md](project.md)) |
+| the component positionals at `setup`/`build`/`test`/`lint` | the manifest's component names not yet given as positionals | `.kubecoder/project.yaml` ([project.md](project.md)) |
 | `--output` at its six carriers | `human`, `json` | the constants the validator accepts ([cli-output-flag.md](cli-output-flag.md)) |
 
 **Nothing off-pod is dialled, under any deadline.** A TAB press sits on the operator's keystroke path,

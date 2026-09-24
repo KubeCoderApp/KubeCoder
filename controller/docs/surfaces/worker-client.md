@@ -90,7 +90,9 @@ legitimately run for minutes.
 
 A command that **runs but fails** — a red test, a nonzero build — is **data, not an error**: the
 worker answers `200` with `ok=false` and a nonzero `exitCode`, which the proxy passes straight
-through rather than manufacturing an HTTP failure out of a working command.
+through rather than manufacturing an HTTP failure out of a working command. A `build`, `test` or
+`lint` in which nothing ran is the same: a `200` with `nothingRan=true` and `exitCode` 3, passed
+through untouched.
 
 ## Error mapping
 

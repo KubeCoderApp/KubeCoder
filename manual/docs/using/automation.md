@@ -217,7 +217,10 @@ of a step that failed, in `failed_setup_steps`, and of no other.
 The four run verbs **block until the command finishes** — minutes, for a slow build — and then
 return the result. A command that ran and **failed** is a normal result with `ok: false`, not a
 tool error; only infrastructure problems (environment not running, an unknown component) surface
-as errors. The result's `output` is the same terse `[  OK  ]` / `[FAILED]` transcript
+as errors. A `build`, `test` or `lint` in which **nothing ran** — no repository had a statement for
+that verb in the scope you asked for — is a normal result too: `nothingRan: true`, exit code 3 and
+`ok: false`, which is neither a pass nor a failure. Where some repositories ran, the result is
+theirs. The result's `output` is the same terse `[  OK  ]` / `[FAILED]` transcript
 [`kc project`](../reference/cli/kc-project.md) prints, and it is always plain text: the colour and
 the screen-width alignment a terminal gets are never in it, whatever the environment is running.
 

@@ -41,7 +41,7 @@ Using another shell? Ask `kc` for its script instead: `kc completion zsh`, `kc c
 | `kc session send ` or `kc session interrupt ` | its **headless** sessions |
 | `kc session status ` or `kc session end ` | both kinds |
 | `kc cexec ` | the tool containers this environment runs |
-| `kc project build --project ` (also `setup`, `test`, `lint`) | the components in `.kubecoder/project.yaml` |
+| `kc project build ` or `kc project build --project ` (also `setup`, `test`, `lint`) | the components in `.kubecoder/project.yaml` |
 | `--output ` on any command that takes it | `human`, `json` |
 
 Four of those:
@@ -60,8 +60,9 @@ Four of those:
   [`kc cexec`](../reference/cli/kc-cexec.md) can reach — a `services:` sidecar such as a database or
   a queue is not a `kc cexec` target and is not offered. The list is a convenience and not a rule:
   completion changed nothing about which names `kc cexec` accepts.
-- **`--project` handles the comma form.** `kc project test --project api,` and then TAB completes to
-  `api,web`, and a component already named in the word is not offered a second time.
+- **A component is offered once.** `kc project test api ` and then TAB offers every component but
+  `api`. `--project` handles the comma form the same way: `kc project test --project api,` and then
+  TAB completes to `api,web`, and a component already named in the word is not offered a second time.
 
 ## When nothing comes back
 
@@ -72,7 +73,7 @@ nothing, and your shell falls back to completing filenames the way it would for 
 TAB does not hang, and it never prints an error into the line you are typing.
 
 The other three read a local file, or nothing at all, so they answer whether or not anything else in
-the environment is healthy. `kc project --project` offers nothing when the repository has no
+the environment is healthy. `kc project` offers no component names when the repository has no
 `.kubecoder/project.yaml`, and `kc cexec` offers nothing in an environment that runs no tool
 containers.
 

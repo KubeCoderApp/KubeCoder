@@ -319,7 +319,7 @@ func (m *Manifest) selectComponents(selected []string) ([]Component, error) {
 }
 
 // Names lists the component names in file order — the unknown-component error message's "known:"
-// list, and the candidate list `--project` shell completion offers.
+// list, and the candidates shell completion offers for a component name.
 func (m *Manifest) Names() []string {
 	out := make([]string, len(m.Components))
 	for i, c := range m.Components {

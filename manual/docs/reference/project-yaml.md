@@ -34,7 +34,8 @@ cd /work/myapp/backend && kc project list  # FAILS: there is no project.yaml her
 ```
 
 So from a shell, **where you stand decides which file runs** — and standing one folder too deep is
-an error, not a quiet fallback. Stand in the repository root.
+an error, not a quiet fallback; the error names the directory it looked in. Stand in the repository
+root.
 
 VS Code's [KubeCoder commands](../behavior/tunnel.md#the-kubecoder-commands) are this same reader with
 the standing done for you: `F1` → *KubeCoder: Build Project* and its siblings run `kc project` in the
@@ -109,9 +110,9 @@ The **order of the keys in the file is load-bearing**: components run, and are l
 order. A repository does not have to declare `root` — a repo that is only sub-projects can declare
 only those.
 
-The component names are what `--project` takes on the four execution verbs —
-[`kc project build`](cli/kc-project-build.md), `setup`, `test`, `lint` — and what
-[`kc project list`](cli/kc-project-list.md) reports.
+The component names are what the four execution verbs —
+[`kc project build`](cli/kc-project-build.md), `setup`, `test`, `lint` — take, as arguments or through
+`--project`, and what [`kc project list`](cli/kc-project-list.md) reports.
 
 ### `setup` / `build` / `test` / `lint`
 
@@ -131,14 +132,18 @@ setup:                                     # several, in order
   `lint` carry on and run every statement you declared. Either way the run exits non-zero if anything
   failed.
 - A verb a component does not declare is a **skip**, not a failure: `root` with no `build` is
-  perfectly normal, and `kc project build` just notes it and moves on.
+  perfectly normal, and `kc project build` just notes it and moves on; the exit code comes from the
+  components that did run. When **nothing** ran — every selected component skipped — `build`, `test`
+  and `lint` exit **3**, which is neither a pass nor a failure, so an empty run never reads as a green
+  one. `setup` exits 0.
 
 Running them:
 
 ```sh
 kc project build                              # every component, in file order
-kc project test --project backend             # one component
-kc project lint --project frontend,backend    # several
+kc project test backend                       # one component
+kc project lint frontend backend              # several
+kc project lint --project frontend,backend    # the same, as a flag
 ```
 
 The output is deliberately terse — one status line per statement, `[  OK  ]` or `[FAILED]`, and on
@@ -215,11 +220,12 @@ What the commands do about it:
 | --- | --- | --- | --- |
 | **No `project.yaml`** | prints *"not set up"*, exits **0** | fails loudly, exit **1** | fail loudly, exit **1** |
 | **Malformed `project.yaml`** | fails, exit **1** | fails, exit **1** | fail, exit **1** |
-| Unknown `--project NAME` | — | — | usage error, exit **2**, before anything runs |
+| Unknown component name | — | — | usage error, exit **2**, before anything runs |
+| No statement ran | — | — | `build` / `test` / `lint` exit **3**; `setup` exits **0** |
 
 [`kc project info`](cli/kc-project-info.md) is the deliberate exception: an absent manifest is a
 normal answer ("this repository has no curated automation"), not an error — so it is the safe thing
-for an agent to run first.
+for an agent to run first. Every *"not set up"* message names the directory it looked in.
 
 ### Starting one from VS Code
 

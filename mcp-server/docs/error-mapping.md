@@ -24,7 +24,8 @@ The `detail` is appended only when present.
 ## What is not an error
 
 - **A command that ran and failed.** The project verbs return `ProjectCommandResult` with
-  `ok=false` and a nonzero exit code as a **normal** result. A failing test suite is the answer to
+  `ok=false` and a nonzero exit code as a **normal** result, a `build`, `test` or `lint` in which
+  nothing ran (`nothingRan=true`, exit code 3) included. A failing test suite is the answer to
   the question that was asked; only an infrastructure failure — env not running, unknown verb,
   controller unreachable — is a tool error.
 - **Deleting an environment that is already gone.** The 404 is swallowed in the client and the tool

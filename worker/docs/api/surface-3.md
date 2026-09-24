@@ -181,5 +181,9 @@ repo — which is a different act from a north caller invoking a verb over surfa
   [../project-output.md](../project-output.md)). That is a property of **construction**:
   the fan-out's `projectcli.Deps` carries neither a width nor a colour decision, so this wire payload
   cannot drift with whatever terminal the daemon happens to have been started with. **A command that
-  runs but fails is a normal `200` `{ok:false, exitCode:<nonzero>, output}` — not an HTTP error.** A `project` selector present in
+  runs but fails is a normal `200` `{ok:false, exitCode:<nonzero>, output, nothingRan:false}` — not an
+  HTTP error.** So is a `build`, `test` or `lint` in which no repo ran anything — each lacking a
+  manifest, the selected component, or a statement for the verb: `exitCode` `3` with
+  `nothingRan:true` (`projectcli.ReportsNothingRan`). Such a repo neither sets the code nor stops the
+  fan-out, so a mixed run's code comes from the repos that ran. A `project` selector present in
   **no** repo is a **404**; a malformed manifest a **500**.

@@ -115,11 +115,11 @@ because the intermediate state that boots is the one where the key is absent and
 image's model covers it. Removing a **required, no-default** field has no clean order on dev
 ([config-key-rollout.md](config-key-rollout.md)).
 
-**Verify the heal explicitly**: the new controller ReplicaSet pod is `1/1 Running`, and the live
-`kubecoder-controller-config` ConfigMap in the stage's namespace carries the change. Where the key
-changes what an env **pod** carries — a mount, a port, an `env.json` field — a healthy controller is
-only half of it: the running env pods keep the shape they were composed with until each is next
-recreated.
+**Verify the heal explicitly**: the new controller ReplicaSet pod is Running with every container
+ready, and the live `kubecoder-controller-config` ConfigMap in the stage's namespace carries the
+change. Where the key changes what an env **pod** carries — a mount, a port, an `env.json` field —
+a healthy controller is only half of it: the running env pods keep the shape they were composed with
+until each is next recreated.
 
 prd takes the pair in one action. A promotion carries every commit on `main` up to the one it
 promotes, so promoting a commit at or after both halves moves the image and the chart change in one

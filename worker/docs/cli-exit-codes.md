@@ -30,7 +30,7 @@ A handful of exit-2 rejections are raised by the command itself rather than cobr
 `--output` **value** at any of its six carriers
 ([cli-output-flag.md](cli-output-flag.md)), `create-headless`'s two `-e/--env` refusals — a malformed token and
 a NAME under the reserved `KUBECODER_` prefix, each with its own reason on the one message line
-([sessions/headless-cli.md](sessions/headless-cli.md)) — `kc project`'s unknown `--project`
+([sessions/headless-cli.md](sessions/headless-cli.md)) — `kc project`'s unknown
 component, and `session attach`'s wrong positional count. A bad flag *value* is
 a rejection exactly as a bad flag *name* is; only who raises it differs. Those print their own
 one-line message and
@@ -125,10 +125,11 @@ document — nothing considered the request* — and the six that have a `5` arm
 
 Local commands:
 
-- **`kc project`** execution verbs — 0 all selected components succeeded, all-skips included / 1 a
-  non-zero statement (`setup`/`build` stop at the first, `test`/`lint` run every one and still exit 1)
-  or an absent/malformed `.kubecoder/project.yaml` / 2 a bad flag,
-  a stray arg, or an unknown `--project` component, all raised before any statement runs.
+- **`kc project`** execution verbs — 0 the selected components succeeded (a `setup` that ran nothing
+  included) / 1 a non-zero statement (`setup`/`build` stop at the first, `test`/`lint` run every one
+  and still exit 1) or an absent/malformed `.kubecoder/project.yaml` / 2 a bad flag or an unknown
+  component, positional or `--project`, both raised before any statement runs / **3** `build`, `test`
+  or `lint` ran no statement, every selected component skipping — not done, and not a failure.
   `kc project info` is the exception that reports an **absent** manifest as exit 0.
 - **`kc session list`** — 0 the list rendered, an empty list included / 1 the call failed / 2 a stray
   positional, a bad flag, or an unrecognised `--output` value.

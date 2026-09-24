@@ -15,8 +15,8 @@ They reuse the shared reader (`Load`), the parsed `Manifest`, and `ResolveCwd` �
 - **`list` — the component-keyed primitive (WK-08).** One row per component in `projects:` file
   order: name, its **effective cwd** (the resolved path the runner would use, via `ResolveCwd` — so
   `list` and the execution verbs agree on where each component runs), and its description. This is
-  the "which sub-projects exist" answer — the accepted `--project` values on the execution verbs (the
-  only commands that carry the flag) and the input the MCP `list_projects` tool surfaces.
+  the "which sub-projects exist" answer — the component names the execution verbs accept, as
+  positionals or `--project` values — and the input the MCP `list_projects` tool surfaces.
 
   ```
   root        /work/KubeCoder             the KubeCoder monorepo
@@ -68,14 +68,14 @@ The two introspection verbs deliberately diverge from each other on an **absent*
 `.kubecoder/project.yaml` — the single operator decision that pins their contracts:
 
 - **`info` is the sole exit-0-on-absent verb (WK-10).** An absent manifest is a normal informational
-  outcome: `info` prints a plain "this project is not set up — no build/test automation is
-  configured" line to **stdout** and exits **0**, so an agent can tell "no automation configured for
-  this repo" apart from "the command is broken". It is the message the execution verbs and `list`
+  outcome: `info` prints a plain "this project is not set up" line naming the directory it searched
+  to **stdout** and exits **0**, so an agent can tell "no automation configured for this repo" apart
+  from "the command is broken". It is the message the execution verbs and `list`
   point the reader at.
 - **`list` fails loudly like the execution verbs (WK-14).** An absent manifest is a clear, non-zero
-  error on **stderr** (the same "not set up … run `kc project info`" wording the execution verbs
-  use), exit **1** — NOT `info`'s exit-0 case. **`--output=json` does not change this**: the error
-  paths are identical across formats (an absent manifest is never `[]`); only the success and empty
-  renders differ.
+  error on **stderr** (the same "not set up … found in <dir> … run `kc project info`" wording the
+  execution verbs use), exit **1** — NOT `info`'s exit-0 case. **`--output=json` does not change
+  this**: the error paths are identical across formats (an absent manifest is never `[]`); only the
+  success and empty renders differ.
 - A **malformed** manifest is a loud, non-zero error (exit **1**) for **both** verbs, distinct from
   the absent case — the shared strict-decode error path.

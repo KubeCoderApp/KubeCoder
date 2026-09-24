@@ -62,10 +62,10 @@ projects:
 
 ## The execution verbs
 
-`kc project setup|build|test|lint [--project NAME]... [-v]` runs, for the chosen verb, each selected
-component's statements **in file order, in sequence**. What a failing statement ends is the verb's own
-answer (D262): **`setup` and `build` stop there** — their statements are ordered, install then build,
-so everything after a failure would run against a broken tree — while **`test` and `lint` run every
+`kc project setup|build|test|lint [COMPONENT]... [--project NAME]... [-v]` runs, for the chosen verb,
+each selected component's statements **in file order, in sequence**. What a failing statement ends
+is the verb's own answer (D262): **`setup` and `build` stop there** — their statements are ordered,
+install then build, so everything after a failure would run against a broken tree — while **`test` and `lint` run every
 remaining statement**, of that component and of every later one, because their statements are
 independent checks whose results are all wanted. Either way a run with any failed statement exits
 non-zero. `ContinuesAfterFailure(verb)` is the single place that answer is made: the statement loop
@@ -85,15 +85,28 @@ env's home ([setup/advisory.md](setup/advisory.md)).
 - **Component cwd.** A component's `cwd` is stored verbatim; the runner resolves the default — `root`
   is the repo root, every other key is a same-named subfolder, and an explicit `cwd` wins (absolute
   verbatim, else joined under the repo root).
-- **Selection (`--project`).** `--project NAME` selects a subset; it is repeatable **and** accepts a
-  comma-list (`--project backend` and `--project frontend,backend` both work), the effective
-  selection being their union (WK-06). Omitting it runs **all** components. The selected subset
-  always runs in file order, not selection order. An unknown component name is a clear usage-style
-  error raised before any statement runs. The flag is registered **per verb**, not on the `project`
-  parent, so `kc project list --project x` is a cobra unknown-flag error: it **prints**
-  `Error: unknown flag: --project` plus `list`'s usage block to stderr and exits 2.
+- **Selection (positionals and `--project`).** Component names select a subset, as positional
+  arguments (one name each) or through `--project NAME`, which is repeatable **and** accepts a
+  comma-list (`--project backend` and `--project frontend,backend` both work); the effective
+  selection is the union of all of them (WK-06). Naming none runs **all** components. The selected
+  subset always runs in file order, not selection order. An unknown name, by either route, is one
+  usage-style error — `kc project: unknown component(s): X (known: …)` — raised before any statement
+  runs, so cobra rejects no positional on these four verbs. The flag is registered **per verb**, not
+  on the `project` parent, so `kc project list --project x` is a cobra unknown-flag error: it
+  **prints** `Error: unknown flag: --project` plus `list`'s usage block to stderr and exits 2.
 - **Skips (WK-03).** A selected component with no statements for the verb (e.g. `root` has no
-  `build`) is a one-line skip note, not a status line and not a failure.
+  `build`) is a one-line skip note, not a status line and not a failure; the exit code comes from the
+  components that ran.
+- **Nothing ran exits 3 (D276).** When **every** selected component skips, `build`, `test` and
+  `lint` exit **3** (`ExitNothingRan`), with the skip lines still printed: nothing was checked, which
+  is neither a pass nor a failure. An exit 0 there reads as a pass to any caller that gates on the
+  code; 3 is not 0, so a caller that does not know it fails loudly, and it is neither 1 nor 2, so one
+  that does can tell it from a red run or a usage error. No flag turns it on or off. `setup` exits 0,
+  its nothing-to-do run staying a success for the pod-start walk that shares this runner.
+  `ReportsNothingRan(verb)` is that one answer, read here and by the remote fan-out, where a repo
+  that ran nothing counts like a skipped component and the result carries `nothingRan`
+  ([api/surface-3.md](api/surface-3.md#the-remote-project-command-surface)). An absent manifest is
+  exit 1, not 3: standing in the wrong directory is red.
 - **Output (WK-04/05).** The terse init.d status line each statement prints, its two layouts, the
   colour seam and the `-v` escape hatch: [project-output.md](project-output.md).
 
@@ -124,19 +137,20 @@ does not, and **no `config.yaml`/`Manifest` key exists for any of it** (WK-07).
 `kc project` owns its exit codes from inside `RunE` (via the shared `exit` seam), so only cobra's own
 usage errors reach the generic usage-2 path (see [binary-modes.md](binary-modes.md)):
 
-- **0** — every selected component's statements succeeded (including an all-skips run).
+- **0** — the selected components' statements succeeded (for `setup`, an all-skips run too).
 - **1** — a statement exited non-zero (the first one for `setup`/`build`, any one for
-  `test`/`lint`); an **absent** `.kubecoder/project.yaml`
-  (the project is not set up — the message points at `kc project info`); or a **malformed**
+  `test`/`lint`); an **absent** `.kubecoder/project.yaml` (the project is not set up — the message
+  names the working directory it looked in and points at `kc project info`); or a **malformed**
   `project.yaml` (invalid YAML, an unknown key, a wrong-shaped verb field). The absent and malformed
   messages are distinct.
-- **2** — a bad flag or stray argument (a cobra usage error: it **prints** the `Error: …` line plus that
-  command's usage block to stderr — no `kc project` rejection is ever silent), or an unknown component
-  named in `--project` (the runner's own usage-style message, raised before any statement runs, with no
-  usage block).
+- **2** — a bad flag (a cobra usage error: it **prints** the `Error: …` line plus that command's usage
+  block to stderr — no `kc project` rejection is ever silent), or an unknown component named
+  positionally or in `--project` (the runner's own usage-style message, raised before any statement
+  runs, with no usage block).
+- **3** — `build`, `test` or `lint` ran no statement: every selected component skipped.
 
-The introspection verbs share this map with **one deliberate exception**: `info` exits **0** on an
-absent manifest (its "not set up" report is a normal outcome, WK-10), whereas `list` exits **1** on
+The introspection verbs share codes 0 to 2 with **one deliberate exception**: `info` exits **0** on
+an absent manifest (its "not set up" report is a normal outcome, WK-10), whereas `list` exits **1** on
 an absent manifest like the execution verbs (WK-14). Both exit **1** on a malformed manifest and
 **2** on a bad flag / stray argument (e.g. `kc project list --project x`, which prints
 `Error: unknown flag: --project` and `list`'s usage block).

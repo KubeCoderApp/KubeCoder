@@ -64,8 +64,8 @@ the root [`docs/`](../../docs/index.md).
   and skip-parity flag, their off-codegen delivery channel, the always-`bash` login shell, and the
   on-connect preflight (D117).
 - [project.md](project.md) — the pure-local `kc project` runner over `.kubecoder/project.yaml`: the
-  hand-written Go mirror, the per-verb stopping rule (D262), `--project` selection, the exit-code map,
-  and the config.yaml boundary.
+  hand-written Go mirror, the per-verb stopping rule (D262), component selection (positional or
+  `--project`), the nothing-ran exit 3 (D276), the exit-code map, and the config.yaml boundary.
 - [project-output.md](project-output.md) — what a run prints: the terse init.d status line, its
   terminal-width-aligned and fixed-gap layouts, the colour seam resolved once at construction, and
   the discouraged `-v`.
