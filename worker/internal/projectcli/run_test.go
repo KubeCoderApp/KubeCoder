@@ -190,6 +190,119 @@ projects:
 	}
 }
 
+// When nothing ran in the requested scope, build, test and lint exit ExitNothingRan (3): with no
+// --project when no component has statements for the verb, and with --project naming only components
+// that have none. The skip lines stay and no statement runs.
+func TestRunVerbNothingRan(t *testing.T) {
+	yaml := `
+projects:
+  root:
+    setup: only-setup
+  worker:
+    setup: worker-setup
+    %s: worker-stmt
+`
+	for _, verb := range []string{VerbBuild, VerbTest, VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			other := VerbBuild
+			if verb == VerbBuild {
+				other = VerbTest
+			}
+			cases := []struct {
+				name     string
+				key      string
+				selected []string
+				skips    []string
+			}{
+				{"no component has any", other, nil, []string{"root", "worker"}},
+				{"the selected component has none", verb, []string{"root"}, []string{"root"}},
+			}
+			for _, c := range cases {
+				t.Run(c.name, func(t *testing.T) {
+					r := &fakeRunner{}
+					d, out, _ := depsFor(fmt.Sprintf(yaml, c.key), r)
+
+					if code := RunVerb(d, verb, c.selected, false); code != ExitNothingRan {
+						t.Fatalf("exit = %d, want %d (nothing ran)", code, ExitNothingRan)
+					}
+					if len(r.ran()) != 0 {
+						t.Errorf("ran %v, want none", r.ran())
+					}
+					for _, name := range c.skips {
+						if want := name + ": no " + verb + " statements — skipped"; !strings.Contains(out.String(), want) {
+							t.Errorf("missing skip line %q; got:\n%s", want, out.String())
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// In a mixed selection the exit code comes from the components that ran — 0 when they passed, 1 when
+// one failed, never ExitNothingRan — and the skipped component's line stays in the output.
+func TestRunVerbMixedScopeCodeFromComponentsThatRan(t *testing.T) {
+	for _, verb := range []string{VerbBuild, VerbTest, VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			yaml := fmt.Sprintf(`
+projects:
+  root:
+    setup: only-setup
+  worker:
+    %s: worker-stmt
+`, verb)
+			for _, c := range []struct {
+				name string
+				fail bool
+				want int
+			}{
+				{"passing", false, 0},
+				{"failing", true, exitError},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					r := &fakeRunner{fail: map[string]bool{"worker-stmt": c.fail}}
+					d, out, _ := depsFor(yaml, r)
+
+					if code := RunVerb(d, verb, nil, false); code != c.want {
+						t.Fatalf("exit = %d, want %d", code, c.want)
+					}
+					if want := "root: no " + verb + " statements — skipped"; !strings.Contains(out.String(), want) {
+						t.Errorf("missing skip line %q; got:\n%s", want, out.String())
+					}
+					if !equal(r.ran(), []string{"worker-stmt"}) {
+						t.Errorf("ran %v, want [worker-stmt]", r.ran())
+					}
+				})
+			}
+		})
+	}
+}
+
+// setup keeps exit 0 when it has nothing to do — through RunVerb and through RunManifest, the entry
+// the pod-start setup walk and the remote fan-out share.
+func TestSetupNothingToDoExitsZero(t *testing.T) {
+	yaml := "projects:\n  root:\n    build: only-build\n"
+	r := &fakeRunner{}
+	d, out, _ := depsFor(yaml, r)
+	if code := RunVerb(d, VerbSetup, nil, false); code != 0 {
+		t.Fatalf("RunVerb exit = %d, want 0 (setup never reports nothing ran)", code)
+	}
+	if !strings.Contains(out.String(), "root: no setup statements — skipped") {
+		t.Errorf("missing skip line; got:\n%s", out.String())
+	}
+
+	m, _, err := Load(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := RunManifest(d, m, VerbSetup, nil); code != 0 {
+		t.Errorf("RunManifest exit = %d, want 0 (setup never reports nothing ran)", code)
+	}
+	if len(r.ran()) != 0 {
+		t.Errorf("ran %v, want none", r.ran())
+	}
+}
+
 // -v/--verbose relays raw output for PASSING commands too (not just the failing one), for every verb.
 func TestRunVerbVerboseRelaysPassingOutput(t *testing.T) {
 	for _, verb := range []string{VerbSetup, VerbBuild, VerbTest, VerbLint} {
@@ -253,45 +366,54 @@ func TestRunVerbSelection(t *testing.T) {
 	}
 }
 
-// An unknown component in --project is a usage-style error (exit 2) raised before any statement runs.
+// An unknown component in --project is a usage-style error (exit 2) raised before any statement
+// runs, for every verb — a selection that would also have run nothing is still exit 2, not 3.
 func TestRunVerbUnknownComponent(t *testing.T) {
-	r := &fakeRunner{}
-	d, _, errb := depsFor(threeCompYAML, r)
+	for _, verb := range []string{VerbSetup, VerbBuild, VerbTest, VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			r := &fakeRunner{}
+			d, _, errb := depsFor(threeCompYAML, r)
 
-	code := RunVerb(d, VerbBuild, []string{"frontend", "bogus"}, false)
-	if code != exitUsage {
-		t.Fatalf("exit = %d, want %d (unknown component)", code, exitUsage)
-	}
-	if len(r.ran()) != 0 {
-		t.Errorf("ran %v, want none (unknown component rejected before running)", r.ran())
-	}
-	if !strings.Contains(errb.String(), "unknown --project") || !strings.Contains(errb.String(), "bogus") {
-		t.Errorf("stderr must name the unknown component; got:\n%s", errb.String())
+			code := RunVerb(d, verb, []string{"frontend", "bogus"}, false)
+			if code != exitUsage {
+				t.Fatalf("exit = %d, want %d (unknown component)", code, exitUsage)
+			}
+			if len(r.ran()) != 0 {
+				t.Errorf("ran %v, want none (unknown component rejected before running)", r.ran())
+			}
+			if !strings.Contains(errb.String(), "unknown --project") || !strings.Contains(errb.String(), "bogus") {
+				t.Errorf("stderr must name the unknown component; got:\n%s", errb.String())
+			}
+		})
 	}
 }
 
 // An absent project.yaml makes an execution verb fail loudly and non-zero (WK-13) — distinct from
-// info's exit-0 case and from a malformed file.
+// info's exit-0 case, from a malformed file, and from a nothing-ran run (exit 3).
 func TestRunVerbAbsentFile(t *testing.T) {
-	var out, errb bytes.Buffer
-	r := &fakeRunner{}
-	d := Deps{
-		Source: func() ([]byte, bool) { return nil, false },
-		Runner: r,
-		Pwd:    "/repo",
-		Out:    &out,
-		Err:    &errb,
-	}
-	code := RunVerb(d, VerbSetup, nil, false)
-	if code != exitError {
-		t.Fatalf("exit = %d, want %d (absent file, WK-13)", code, exitError)
-	}
-	if len(r.ran()) != 0 {
-		t.Errorf("no statement should run on an absent file; ran %v", r.ran())
-	}
-	msg := errb.String()
-	if !strings.Contains(msg, "not set up") || !strings.Contains(msg, "kc project info") {
-		t.Errorf("absent-file error must be clear and point at `kc project info`; got:\n%s", msg)
+	for _, verb := range []string{VerbSetup, VerbBuild, VerbTest, VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			var out, errb bytes.Buffer
+			r := &fakeRunner{}
+			d := Deps{
+				Source: func() ([]byte, bool) { return nil, false },
+				Runner: r,
+				Pwd:    "/repo",
+				Out:    &out,
+				Err:    &errb,
+			}
+			code := RunVerb(d, verb, nil, false)
+			if code != exitError {
+				t.Fatalf("exit = %d, want %d (absent file, WK-13)", code, exitError)
+			}
+			if len(r.ran()) != 0 {
+				t.Errorf("no statement should run on an absent file; ran %v", r.ran())
+			}
+			msg := errb.String()
+			if !strings.Contains(msg, "not set up") || !strings.Contains(msg, "kc project info") {
+				t.Errorf("absent-file error must be clear and point at `kc project info`; got:\n%s", msg)
+			}
+		})
 	}
 }
 

@@ -1103,12 +1103,16 @@ worker's own forgiving `POST /projects/{verb}` decode:
 ```
 `200` → a **project-command result**:
 ```jsonc
-{ "ok": false, "exitCode": 1, "output": "worker: go test ./...    [FAILED]\n<failed command output>\n" }
+{ "ok": false, "exitCode": 1, "output": "worker: go test ./...    [FAILED]\n<failed command output>\n", "nothingRan": false }
 ```
 - `ok` = `exitCode == 0`; `output` is the terse init.d-style status text (plus the failed command's
   combined output on failure). A command that **runs but fails** (e.g. a failing test) is a normal
   **`200` `ok=false`** result — **not** an HTTP error; the controller does not translate a nonzero
   `exitCode` into a 4xx/5xx.
+- `nothingRan` is `true` when no statement ran in any of the env's repos for a `build`, `test` or
+  `lint` — every repo lacked a manifest, the selected component, or a statement for the verb. The
+  result is then `exitCode` `3` and `ok=false`, still a normal `200`: neither a pass nor a failure.
+  With some repo having run, the code comes from the repos that ran. A `setup` result never sets it.
 - The `{verb}` is proxied one-for-one and is **not** validated here: an **unknown `{verb}`** (∉ the
   four literals) or a `project` selector naming **no** component is the worker's `404`, surfacing as
   `404 not-found`. A **malformed** `.kubecoder/project.yaml` is the worker's `500`, surfacing as

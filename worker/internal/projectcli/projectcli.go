@@ -61,6 +61,14 @@ func ContinuesAfterFailure(verb string) bool {
 	return false
 }
 
+// ReportsNothingRan reports whether a run of verb that ran no statement exits ExitNothingRan rather
+// than 0. It is false for `setup` alone, whose nothing-to-do run stays a success both here and in
+// the pod-start setup walk that shares this runner. Both levels read it: runComponents, and the
+// remote fan-out (internal/projects) for a run where no repo ran anything.
+func ReportsNothingRan(verb string) bool {
+	return verb != VerbSetup
+}
+
 // statusTag is one status marker: the literal text, plus the SGR sequence it is wrapped in on a
 // colour-capable writer. Colour never enters the layout — statusLine measures text alone.
 type statusTag struct {
@@ -109,13 +117,17 @@ const (
 )
 
 // Exit codes owned by the runner (surfaced verbatim through the cli-layer `exit` seam):
+//   - ExitNothingRan (3): a build, test or lint whose requested scope held no statement for the
+//     verb — every selected component skipped (ReportsNothingRan). Neither a pass nor a failure;
+//     a failing statement never yields it, since every statement failure collapses to exitError.
 //   - exitUsage (2): an unknown component named in `--project` — a usage-style error raised before
 //     any statement runs.
 //   - exitError (1): an absent project.yaml (WK-13), a malformed project.yaml, or any non-zero
 //     statement (WK-02).
 const (
-	exitUsage = 2
-	exitError = 1
+	ExitNothingRan = 3
+	exitUsage      = 2
+	exitError      = 1
 )
 
 // notSetUpErr is the loud, non-zero absent-file error shared by the execution verbs (WK-13) and
@@ -230,15 +242,19 @@ func RunManifest(d Deps, m *Manifest, verb string, selected []string) int {
 // one terse status line (WK-04) and, on failure, dumps that command's output. A failure ends the run
 // unless ContinuesAfterFailure(verb), in which case every remaining statement of this and every
 // later component still runs and the accumulated exit code is non-zero. The success path is
-// untouched by that choice: a passing statement prints its marker and nothing else.
+// untouched by that choice: a passing statement prints its marker and nothing else. When every
+// component skipped, the code is ExitNothingRan where ReportsNothingRan(verb); otherwise it comes
+// from the components that ran.
 func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 	code := 0
+	ran := false
 	for _, c := range comps {
 		stmts := c.Statements(verb)
 		if len(stmts) == 0 {
 			fmt.Fprintf(d.Out, "%s: no %s statements — skipped\n", c.Name, verb)
 			continue
 		}
+		ran = true
 		cwd := ResolveCwd(d.Pwd, c)
 		for _, stmt := range stmts {
 			out, err := d.Runner.Run(wexec.Spec{Args: []string{stmt}, Cwd: cwd, Env: d.Env, Shell: true})
@@ -256,6 +272,9 @@ func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 				writeOutput(d.Out, out)
 			}
 		}
+	}
+	if !ran && ReportsNothingRan(verb) {
+		return ExitNothingRan
 	}
 	return code
 }

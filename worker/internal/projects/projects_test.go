@@ -152,8 +152,8 @@ func TestRun_Passing_OkTrue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run() err = %v, want nil", err)
 	}
-	if !res.Ok || res.ExitCode != 0 {
-		t.Errorf("res = %+v, want ok=true exitCode=0", res)
+	if !res.Ok || res.ExitCode != 0 || res.NothingRan {
+		t.Errorf("res = %+v, want ok=true exitCode=0 nothingRan=false", res)
 	}
 	// Byte-exact: the transcript is a WIRE payload (the POST /projects/{verb} body), so it must stay
 	// the no-TTY fixed-gap layout — never padded to whatever terminal width the daemon was started
@@ -179,8 +179,8 @@ func TestRun_FailingCommand_OkFalseNonzeroExit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run() err = %v, want nil (a failing command is a normal ok=false result)", err)
 	}
-	if res.Ok || res.ExitCode == 0 {
-		t.Errorf("res = %+v, want ok=false exitCode!=0", res)
+	if res.Ok || res.ExitCode != 1 || res.NothingRan {
+		t.Errorf("res = %+v, want ok=false exitCode=1 nothingRan=false", res)
 	}
 	// Byte-exact, as above: the [FAILED] status line in the fixed-gap no-TTY layout, then the failed
 	// command's dump.
@@ -329,6 +329,115 @@ func TestRun_ContinuesAcrossReposForTestAndLint(t *testing.T) {
 			}
 			if !strings.Contains(res.Output, "a boom") {
 				t.Errorf("output must carry the failing repo's dump; got:\n%s", res.Output)
+			}
+		})
+	}
+}
+
+// When no repo runs anything, build, test and lint report nothing ran — exit 3, ok=false,
+// nothingRan=true — whether the repos lack a manifest, carry no statement for the verb, or the
+// selected component has none. The skip lines stay in the output.
+func TestRun_NothingRan(t *testing.T) {
+	for _, verb := range []string{projectcli.VerbBuild, projectcli.VerbTest, projectcli.VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			cases := []struct {
+				name    string
+				sources map[string]string
+				project *string
+				skip    string
+			}{
+				{"no repo has a manifest", map[string]string{}, nil, ""},
+				{"no repo has statements for the verb", map[string]string{
+					"/work/RepoA": "projects:\n  root:\n    setup: echo a\n",
+					"/work/RepoB": "projects:\n  backend:\n    setup: echo b\n",
+				}, nil, "backend: no " + verb + " statements — skipped"},
+				{"the selected component has none", map[string]string{
+					"/work/RepoA": "projects:\n  root:\n    setup: echo a\n  backend:\n    " + verb + ": echo b\n",
+				}, ptr("root"), "root: no " + verb + " statements — skipped"},
+			}
+			for _, c := range cases {
+				t.Run(c.name, func(t *testing.T) {
+					runner := &fakeRunner{}
+					s := serviceWith([]string{"RepoA", "RepoB"}, c.sources, runner)
+
+					res, err := s.Run(verb, c.project)
+					if err != nil {
+						t.Fatalf("Run() err = %v, want nil (nothing ran is a normal result)", err)
+					}
+					if res.Ok || res.ExitCode != projectcli.ExitNothingRan || !res.NothingRan {
+						t.Errorf("res = %+v, want ok=false exitCode=3 nothingRan=true", res)
+					}
+					if len(runner.calls) != 0 {
+						t.Errorf("runner calls = %+v, want none", runner.calls)
+					}
+					if c.skip != "" && !strings.Contains(res.Output, c.skip) {
+						t.Errorf("output must keep the skip line %q; got:\n%s", c.skip, res.Output)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Across repos the code comes from the repos that ran: a repo that ran nothing neither sets the code
+// nor stops the fan-out — build's stop-at-first-failure walk included — so a later repo still runs
+// and its pass or failure is the result.
+func TestRun_MixedRepos_CodeFromReposThatRan(t *testing.T) {
+	for _, verb := range []string{projectcli.VerbBuild, projectcli.VerbTest, projectcli.VerbLint} {
+		t.Run(verb, func(t *testing.T) {
+			for _, c := range []struct {
+				name     string
+				fail     bool
+				wantCode int
+			}{
+				{"passing", false, 0},
+				{"failing", true, 1},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					sources := map[string]string{
+						"/work/RepoA": "projects:\n  root:\n    setup: echo a\n",
+						"/work/RepoC": "projects:\n  root:\n    " + verb + ": run-c\n",
+					}
+					runner := &fakeRunner{fails: map[string]bool{"run-c": c.fail}}
+					s := serviceWith([]string{"RepoA", "NoManifest", "RepoC"}, sources, runner)
+
+					res, err := s.Run(verb, nil)
+					if err != nil {
+						t.Fatalf("Run() err = %v, want nil", err)
+					}
+					if res.ExitCode != c.wantCode || res.Ok != (c.wantCode == 0) || res.NothingRan {
+						t.Errorf("res = %+v, want exitCode=%d nothingRan=false", res, c.wantCode)
+					}
+					if len(runner.calls) != 1 || runner.calls[0].Args[0] != "run-c" {
+						t.Errorf("runner calls = %+v, want RepoC's statement (the empty repos do not stop the walk)", runner.calls)
+					}
+					if want := "root: no " + verb + " statements — skipped"; !strings.Contains(res.Output, want) {
+						t.Errorf("output must keep RepoA's skip line %q; got:\n%s", want, res.Output)
+					}
+				})
+			}
+		})
+	}
+}
+
+// setup keeps its codes through the fan-out: a run with nothing to do is ok=true, exit 0, and never
+// reports nothing ran.
+func TestRun_SetupNothingToDo_OkTrue(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		sources map[string]string
+	}{
+		{"no repo has a manifest", map[string]string{}},
+		{"no repo has setup statements", map[string]string{"/work/RepoA": "projects:\n  root:\n    build: echo a\n"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := serviceWith([]string{"RepoA", "RepoB"}, c.sources, &fakeRunner{})
+			res, err := s.Run(projectcli.VerbSetup, nil)
+			if err != nil {
+				t.Fatalf("Run() err = %v, want nil", err)
+			}
+			if !res.Ok || res.ExitCode != 0 || res.NothingRan {
+				t.Errorf("res = %+v, want ok=true exitCode=0 nothingRan=false", res)
 			}
 		})
 	}

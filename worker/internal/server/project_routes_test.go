@@ -102,6 +102,25 @@ func TestRunProject_FailingCommand_200_OkFalse(t *testing.T) {
 	}
 }
 
+// A run where nothing ran is a 200 carrying exitCode 3 and nothingRan=true on the wire, NOT an HTTP
+// error.
+func TestRunProject_NothingRan_200(t *testing.T) {
+	fp := &internaltest.FakeProjects{RunResult: contracts.ProjectCommandResult{Ok: false, ExitCode: 3, Output: "root: no test statements — skipped\n", NothingRan: true}}
+	h := server.New(readyProjects(fp))
+	rec := doBodyToken(t, h, "POST", "/projects/test", authToken, `{}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (nothing ran is not an HTTP error)", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"nothingRan":true`) {
+		t.Errorf("body = %s, want the wire field nothingRan=true", rec.Body.String())
+	}
+	var res contracts.ProjectCommandResult
+	decode(t, rec, &res)
+	if res.Ok || res.ExitCode != 3 || !res.NothingRan {
+		t.Errorf("res = %+v, want ok=false exitCode=3 nothingRan=true", res)
+	}
+}
+
 func TestRunProject_ForwardsSelector(t *testing.T) {
 	fp := &internaltest.FakeProjects{RunResult: contracts.ProjectCommandResult{Ok: true}}
 	h := server.New(readyProjects(fp))

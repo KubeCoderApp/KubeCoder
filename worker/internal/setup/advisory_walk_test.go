@@ -110,6 +110,33 @@ func TestAdvisoryWalksEveryConfiguredCheckoutCarryingAManifest(t *testing.T) {
 	}
 }
 
+// A checkout whose manifest carries no setup statement is a succeeded step: `setup` never reports
+// nothing ran, so the walk shares the runner without inheriting build/test/lint's exit 3.
+func TestAdvisoryWalkCheckoutWithoutSetupStatementsSucceeds(t *testing.T) {
+	root := t.TempDir()
+	writeRawProjectManifest(t, root, "alpha", "projects:\n  root:\n    build: make\n")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{
+		WorkRoot: root,
+		RepoDirs: []string{"alpha"},
+	})
+	cfg.Env.Cwd = "alpha"
+
+	rec := &recordingRunner{}
+	holder := setupstatus.New()
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, gitAuthSettled(), io.Discard)
+
+	if want := []string{"sudo /usr/bin/apt-get update"}; !equalStrings(rec.lines(), want) {
+		t.Fatalf("invocations = %v, want %v (the checkout has no setup statement)", rec.lines(), want)
+	}
+	step := stepByName(holder.Snapshot())["project-setup-alpha"]
+	if step.Status != contracts.SetupStepStatusSucceeded {
+		t.Errorf("project-setup-alpha status = %q, want succeeded", step.Status)
+	}
+	if !strings.Contains(step.OutputTail, "root: no setup statements — skipped") {
+		t.Errorf("project-setup-alpha tail = %q, want the skip line", step.OutputTail)
+	}
+}
+
 // A failing checkout is its own failed step: it neither stops the walk nor stops the env's own
 // `setup:` lines, and its transcript reaches both the status tail and the pod-log relay. Within one
 // checkout `setup` still stops at its first failing statement.

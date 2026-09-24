@@ -573,8 +573,10 @@ codegen closure):
   when the manifest omits it), `cwd` (the effective **`/work`-relative** working dir the verbs run in —
   the worker has already resolved the manifest `cwd` default = the component key), and `repo` (the
   originating repo dir, disambiguating same-named components — e.g. a `root` in each repo).
-- a **project-command result** — `ok` (`= exitCode == 0`), `exitCode` (the runner's exit code), and
-  `output` (the terse init.d-style status text, plus the failed command's combined output on failure).
+- a **project-command result** — `ok` (`= exitCode == 0`), `exitCode` (the runner's exit code),
+  `output` (the terse init.d-style status text, plus the failed command's combined output on failure),
+  and `nothingRan` (required: `true` when no statement ran in the requested scope of a `build`, `test`
+  or `lint`, with `exitCode` `3` — neither a pass nor a failure; a `setup` result never sets it).
 
 ### List projects
 `GET /projects`. `200` → the env-wide list, one row per component per repo, in `repoDirs` order then
@@ -599,13 +601,16 @@ the component selector, decoded **forgivingly** like `POST /sessions` — absent
 Runs `kc project <verb> [--project <component>]` with cwd = each target repo root, capturing the
 combined transcript. The fan-out follows the verb's own stopping rule: `setup` and `build` are
 **fail-fast across repos** (the first non-zero run stops the fan-out and carries its exit code),
-while `test` and `lint` run **every** repo and carry a non-zero exit if any of them failed. `200` →
-a **project-command result**:
+while `test` and `lint` run **every** repo and carry a non-zero exit if any of them failed. A repo
+that runs nothing — no manifest, the selected component absent, or no statement for the verb — neither
+sets the exit code nor stops the fan-out; the code comes from the repos that ran. When **no** repo ran
+anything, a `build`, `test` or `lint` result is `exitCode` `3` with `nothingRan=true` (so `ok=false`);
+a `setup` with nothing to do stays `ok=true`, `exitCode` `0`. `200` → a **project-command result**:
 ```jsonc
-{ "ok": false, "exitCode": 1, "output": "worker: go test ./...    [FAILED]\n<failed command output>\n" }
+{ "ok": false, "exitCode": 1, "output": "worker: go test ./...    [FAILED]\n<failed command output>\n", "nothingRan": false }
 ```
 - A command that **runs but fails** (e.g. a failing test) is a normal **`200` `ok=false`** result —
-  **not** an HTTP error.
+  **not** an HTTP error. So is a run where nothing ran (`exitCode` `3`, `nothingRan=true`).
 - An **unknown `{verb}`** (∉ the four literals) or a `project` selector naming **no** component in any
   repo → **`404` `not-found`**. A **malformed** `.kubecoder/project.yaml` → **`500`**.
 

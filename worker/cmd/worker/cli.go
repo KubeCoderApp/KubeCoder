@@ -916,7 +916,8 @@ func newProjectCmd() *cobra.Command {
 		Long: "project runs the curated automation declared in .kubecoder/project.yaml. The execution " +
 			"verbs (setup/build/test/lint) run each selected component's statements in file order " +
 			"with terse init.d-style output: setup and build stop at the first failing statement, " +
-			"test and lint run every statement and exit non-zero if any failed; `list` and `info` " +
+			"test and lint run every statement and exit non-zero if any failed; build, test and lint " +
+			"exit 3 when no statement ran in the requested scope; `list` and `info` " +
 			"introspect the manifest without running anything. It is pure-local: it reads the file " +
 			"and runs subprocesses, with no worker daemon, controller, or Kubernetes contact.",
 		Args: cobra.NoArgs,

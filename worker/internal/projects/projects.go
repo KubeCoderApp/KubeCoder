@@ -99,7 +99,10 @@ func (s *Service) List() (contracts.ProjectListResponse, error) {
 // result with ok=false and a non-zero exitCode, NOT an error. Repos are run in config order; a repo
 // whose run exits non-zero stops the fan-out and carries its exit code, unless
 // projectcli.ContinuesAfterFailure(verb) — `lint` and `test` run every repo and carry a non-zero
-// exit if any of them failed.
+// exit if any of them failed. A repo that ran nothing (no manifest, the selected component absent,
+// or no statement for the verb) neither sets the code nor stops the fan-out; when no repo ran
+// anything and projectcli.ReportsNothingRan(verb), the result is exit ExitNothingRan with
+// nothingRan=true.
 func (s *Service) Run(verb string, project *string) (contracts.ProjectCommandResult, error) {
 	if !projectcli.IsExecVerb(verb) {
 		return contracts.ProjectCommandResult{}, fmt.Errorf("%w: %q", ErrUnknownVerb, verb)
@@ -107,6 +110,7 @@ func (s *Service) Run(verb string, project *string) (contracts.ProjectCommandRes
 
 	var buf bytes.Buffer
 	exitCode := 0
+	nothingRan := projectcli.ReportsNothingRan(verb)
 	// A component selector must exist in at least one repo; an absent selector (all components) is
 	// trivially satisfied.
 	componentSeen := project == nil
@@ -128,7 +132,12 @@ func (s *Service) Run(verb string, project *string) (contracts.ProjectCommandRes
 			componentSeen = true
 			selected = []string{*project}
 		}
-		if code := projectcli.RunManifest(d, m, verb, selected); code != 0 {
+		code := projectcli.RunManifest(d, m, verb, selected)
+		if code == projectcli.ExitNothingRan {
+			continue
+		}
+		nothingRan = false
+		if code != 0 {
 			exitCode = code
 			if !projectcli.ContinuesAfterFailure(verb) {
 				break // mirroring the single-repo runner's per-verb stop
@@ -139,9 +148,13 @@ func (s *Service) Run(verb string, project *string) (contracts.ProjectCommandRes
 	if !componentSeen {
 		return contracts.ProjectCommandResult{}, fmt.Errorf("%w: %q", ErrUnknownComponent, *project)
 	}
+	if nothingRan {
+		exitCode = projectcli.ExitNothingRan
+	}
 	return contracts.ProjectCommandResult{
-		Ok:       exitCode == 0,
-		ExitCode: exitCode,
-		Output:   buf.String(),
+		Ok:         exitCode == 0,
+		ExitCode:   exitCode,
+		Output:     buf.String(),
+		NothingRan: nothingRan,
 	}, nil
 }
