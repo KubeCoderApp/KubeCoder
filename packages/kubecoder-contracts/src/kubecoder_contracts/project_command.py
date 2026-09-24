@@ -74,13 +74,16 @@ class ProjectCommandResult(CamelModel):
     """The terse result of a `kc project <verb>` run — worker output for `POST /projects/{verb}`.
 
     `ok` is `exit_code == 0`; `exit_code` is the runner's exit code; `output` is the terse
-    init.d-style status text (plus the failed command's combined output on failure). A command
-    that RUNS but FAILS (e.g. a failing test) is a normal result with `ok=false` and a nonzero
-    `exit_code`, NOT an error — the endpoints carry it as a 200 (an infrastructure failure is a
-    problem+json response, owned by the endpoint tasks). The model carries no error field beyond
-    `ok` / `exit_code`.
+    init.d-style status text (plus the failed command's combined output on failure).
+    `nothing_ran` is true when no statement ran in the requested scope of a `build`, `test` or
+    `lint` — neither a pass nor a failure; a `setup` result never sets it. A command that RUNS but
+    FAILS (e.g. a failing test) is a normal result with `ok=false` and a nonzero `exit_code`, NOT
+    an error — the endpoints carry it as a 200 (an infrastructure failure is a problem+json
+    response, owned by the endpoint tasks). The model carries no error field beyond `ok` /
+    `exit_code` / `nothing_ran`.
     """
 
     ok: bool
     exit_code: int  # → exitCode
     output: str
+    nothing_ran: bool  # → nothingRan

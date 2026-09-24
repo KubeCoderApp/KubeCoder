@@ -13,6 +13,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from kubecoder_mcp.context import build_context
 from kubecoder_mcp.controller_client import CONTROLLER_TIMEOUT_SECONDS
@@ -23,6 +24,7 @@ from .conftest import (
     list_tool_names,
     make_context,
     make_settings,
+    mcp_session,
     tool_error_text,
 )
 from .test_env_tools import EXPECTED_ENV_TOOLS
@@ -46,7 +48,7 @@ COLLIDING_LIST_JSON = {
     ]
 }
 
-OK_RESULT = {"ok": True, "exitCode": 0, "output": "build ok"}
+OK_RESULT = {"ok": True, "exitCode": 0, "output": "build ok", "nothingRan": False}
 
 
 def _recorder(response: httpx.Response, seen: dict) -> object:
@@ -137,7 +139,7 @@ def test_run_verb_absent_project_sends_no_body() -> None:  # absent ⇒ all comp
 
 
 def test_failing_command_is_normal_result_not_tool_error() -> None:  # CT-07
-    failed = {"ok": False, "exitCode": 1, "output": "2 tests failed"}
+    failed = {"ok": False, "exitCode": 1, "output": "2 tests failed", "nothingRan": False}
     context = make_context(
         lambda request: httpx.Response(200, json=env_json()),
         project_handler=lambda request: httpx.Response(200, json=failed),
@@ -149,6 +151,41 @@ def test_failing_command_is_normal_result_not_tool_error() -> None:  # CT-07
     assert result.structuredContent["ok"] is False
     assert result.structuredContent["exitCode"] == 1
     assert result.structuredContent["output"] == "2 tests failed"
+
+
+@pytest.mark.parametrize("tool", ["build_project", "test_project", "lint_project"])
+def test_nothing_ran_is_normal_result_with_field_intact(tool: str) -> None:  # R1
+    skipped = {
+        "ok": False,
+        "exitCode": 3,
+        "output": "root: no statements — skipped",
+        "nothingRan": True,
+    }
+    context = make_context(
+        lambda request: httpx.Response(200, json=env_json()),
+        project_handler=lambda request: httpx.Response(200, json=skipped),
+    )
+
+    result = call_tool(context, tool, {"env": "e-1", "project": "root"})
+
+    assert result.isError is False  # nothing ran is a normal tool result, never a tool error
+    assert result.structuredContent == skipped
+
+
+def test_run_verb_descriptions_explain_nothing_ran() -> None:
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+
+    async def _run() -> dict[str, str]:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            return {t.name: " ".join((t.description or "").split()) for t in tools.tools}
+
+    descriptions = asyncio.run(_run())
+
+    for tool in ("build_project", "test_project", "lint_project"):
+        assert "`nothingRan=true`" in descriptions[tool], tool
+        assert "neither a pass nor a failure" in descriptions[tool], tool
+    assert "nothingRan" not in descriptions["setup_project"]  # setup never reports nothing ran
 
 
 def test_env_not_running_becomes_tool_error() -> None:  # ① 409 → MCP tool error

@@ -375,7 +375,10 @@ def test_run_project_command_posts_no_body_when_no_selector() -> None:
         # Byte-for-byte the bodyless wire: no JSON body, no Content-Type (= all components).
         seen["body"] = request.content
         seen["content_type"] = request.headers.get("content-type", "")
-        return httpx.Response(200, json={"ok": True, "exitCode": 0, "output": "root: build [OK]\n"})
+        return httpx.Response(
+            200,
+            json={"ok": True, "exitCode": 0, "output": "root: build [OK]\n", "nothingRan": False},
+        )
 
     result = asyncio.run(
         _client(handler).run_project_command("10.2.0.9", "env-token", "build", None)
@@ -401,6 +404,7 @@ def test_run_project_command_sends_selector_body_when_given() -> None:
                 "ok": False,
                 "exitCode": 1,
                 "output": "worker: go test ./...    [FAILED]\n",
+                "nothingRan": False,
             },
         )
 
@@ -421,7 +425,9 @@ def test_run_project_command_verb_is_percent_encoded_in_path() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["raw_path"] = request.url.raw_path.decode()
-        return httpx.Response(200, json={"ok": True, "exitCode": 0, "output": ""})
+        return httpx.Response(
+            200, json={"ok": True, "exitCode": 0, "output": "", "nothingRan": False}
+        )
 
     asyncio.run(_client(handler).run_project_command("10.2.0.9", "t", "a/b", None))
 

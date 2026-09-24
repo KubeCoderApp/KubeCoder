@@ -60,7 +60,12 @@ _PROJECT_LIST_BODY = {
         {"project": "root", "description": "the monorepo", "cwd": "KubeCoder", "repo": "KubeCoder"}
     ]
 }
-_PROJECT_COMMAND_BODY = {"ok": True, "exitCode": 0, "output": "root: build    [OK]\n"}
+_PROJECT_COMMAND_BODY = {
+    "ok": True,
+    "exitCode": 0,
+    "output": "root: build    [OK]\n",
+    "nothingRan": False,
+}
 
 _POD_IP = "10.2.0.9"
 _TOKEN = "env-token"

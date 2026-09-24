@@ -41,7 +41,7 @@ from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.sessions import open_response_stream
 from kubecoder_controller.testing import build_controller_app
-from kubecoder_controller.worker_client import WorkerUnreachable
+from kubecoder_controller.worker_client import WorkerClient, WorkerUnreachable
 
 from .conftest import (
     CATALOG_SECRET_NAME,
@@ -1638,7 +1638,9 @@ def test_project_run_failing_command_is_200_ok_false(
         _pod_ip: str, _token: str, verb: str, project: str | None
     ) -> ProjectCommandResult:
         assert (verb, project) == ("test", "worker")
-        return ProjectCommandResult(ok=False, exit_code=1, output="worker: test    [FAILED]\n")
+        return ProjectCommandResult(
+            ok=False, exit_code=1, output="worker: test    [FAILED]\n", nothing_ran=False
+        )
 
     built.context.project_service._worker.run_project_command = fake_run  # type: ignore[method-assign]
     client = TestClient(built.app)
@@ -1648,7 +1650,49 @@ def test_project_run_failing_command_is_200_ok_false(
     )
 
     assert resp.status_code == 200
-    assert resp.json() == {"ok": False, "exitCode": 1, "output": "worker: test    [FAILED]\n"}
+    assert resp.json() == {
+        "ok": False,
+        "exitCode": 1,
+        "output": "worker: test    [FAILED]\n",
+        "nothingRan": False,
+    }
+
+
+@pytest.mark.parametrize("verb", ["build", "test", "lint"])
+def test_project_run_nothing_ran_is_200_with_field_intact(
+    verb: str, config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R1 at the ① route: the worker's nothing-ran JSON goes through the real WorkerClient parse and
+    # the route's response_model — a normal 200, never an HTTP error, with nothingRan intact.
+    env_id = "pvginkel-da-abc"
+    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
+    built.context.cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
+    )
+    built.core.secrets[f"{env_id}-control"] = SimpleNamespace(
+        data={"controlToken": base64.b64encode(b"tok").decode()}
+    )
+    worker_body = {
+        "ok": False,
+        "exitCode": 3,
+        "output": f"root: no {verb} statements — skipped\n",
+        "nothingRan": True,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/projects/{verb}"
+        return httpx.Response(200, json=worker_body)
+
+    built.context.project_service._worker = WorkerClient(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    client = TestClient(built.app)
+
+    resp = client.post(f"/environments/{env_id}/projects/{verb}", headers=AUTH)
+
+    assert resp.status_code == 200
+    assert resp.json() == worker_body
 
 
 def test_project_list_route_returns_200_body(

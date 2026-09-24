@@ -51,7 +51,7 @@ class FakeWorker:
         self.unreachable = unreachable
         self.http_status = http_status
         self.result = result or ProjectCommandResult(
-            ok=True, exit_code=0, output="root: build    [OK]\n"
+            ok=True, exit_code=0, output="root: build    [OK]\n", nothing_ran=False
         )
         self.calls: list[tuple[str, str, str]] = []
         self.run_args: list[tuple[str, str | None]] = []
@@ -150,7 +150,7 @@ def test_failing_command_is_200_ok_false_passthrough(
     # error. The proxy returns it verbatim; it never becomes an HTTP error.
     worker = FakeWorker(
         result=ProjectCommandResult(
-            ok=False, exit_code=1, output="worker: go test ./...    [FAILED]\n"
+            ok=False, exit_code=1, output="worker: go test ./...    [FAILED]\n", nothing_ran=False
         )
     )
     svc = _service(config, settings, metadata_store, worker)

@@ -4434,21 +4434,46 @@ def test_project_command_request_selector_optional() -> None:
 def test_project_command_result_exit_code_camel_alias() -> None:
     # The result's exit_code field serializes to the camelCase `exitCode` wire name; ok/output stay
     # verbatim. A failing command is data: ok=false with a nonzero exitCode round-trips.
-    failed = ProjectCommandResult(ok=False, exit_code=2, output="[fail] backend test: 1 failed")
+    failed = ProjectCommandResult(
+        ok=False, exit_code=2, output="[fail] backend test: 1 failed", nothing_ran=False
+    )
     wire = failed.model_dump(by_alias=True)
-    assert wire == {"ok": False, "exitCode": 2, "output": "[fail] backend test: 1 failed"}
+    assert wire == {
+        "ok": False,
+        "exitCode": 2,
+        "output": "[fail] backend test: 1 failed",
+        "nothingRan": False,
+    }
     assert ProjectCommandResult.model_validate(wire) == failed
     # Parses from the camelCase wire form (populate_by_name is on, but the wire uses the alias).
     parsed = ProjectCommandResult.model_validate(
-        {"ok": True, "exitCode": 0, "output": "[ ok ] backend build"}
+        {"ok": True, "exitCode": 0, "output": "[ ok ] backend build", "nothingRan": False}
     )
-    assert parsed.exit_code == 0 and parsed.ok is True
+    assert parsed.exit_code == 0 and parsed.ok is True and parsed.nothing_ran is False
 
 
-def test_project_command_result_requires_all_fields() -> None:
-    # All three fields are required — none carry error semantics beyond ok/exitCode.
+def test_project_command_result_nothing_ran_camel_alias() -> None:
+    # A run where nothing ran is data too: nothing_ran serializes to the camelCase `nothingRan`.
+    skipped = ProjectCommandResult(
+        ok=False, exit_code=3, output="root: no test statements — skipped\n", nothing_ran=True
+    )
+    wire = skipped.model_dump(by_alias=True)
+    assert wire == {
+        "ok": False,
+        "exitCode": 3,
+        "output": "root: no test statements — skipped\n",
+        "nothingRan": True,
+    }
+    assert ProjectCommandResult.model_validate(wire) == skipped
+
+
+@pytest.mark.parametrize("missing", ["ok", "exitCode", "output", "nothingRan"])
+def test_project_command_result_requires_all_fields(missing: str) -> None:
+    # Every field is required (D170: no optional-with-default on the wire).
+    wire = {"ok": True, "exitCode": 0, "output": "[ ok ] backend build", "nothingRan": False}
+    del wire[missing]
     with pytest.raises(ValidationError):
-        ProjectCommandResult.model_validate({"ok": True, "exitCode": 0})  # missing output
+        ProjectCommandResult.model_validate(wire)
 
 
 # --- timers (slice 227) -----------------------------------------------------------------

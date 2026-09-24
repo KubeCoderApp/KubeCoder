@@ -255,7 +255,9 @@ def test_run_project_command_posts_verb_path_and_body() -> None:
         seen["url"] = str(request.url)
         seen["auth"] = request.headers.get("authorization")
         seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"ok": True, "exitCode": 0, "output": "build ok"})
+        return httpx.Response(
+            200, json={"ok": True, "exitCode": 0, "output": "build ok", "nothingRan": False}
+        )
 
     result = asyncio.run(make_client(handler).run_project_command("e-1", "build", "backend"))
     assert seen["method"] == "POST"
@@ -271,7 +273,9 @@ def test_run_project_command_omits_body_when_no_project() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["body"] = request.content
-        return httpx.Response(200, json={"ok": True, "exitCode": 0, "output": "all ok"})
+        return httpx.Response(
+            200, json={"ok": True, "exitCode": 0, "output": "all ok", "nothingRan": False}
+        )
 
     asyncio.run(make_client(handler).run_project_command("e-1", "test", None))
     assert seen["body"] == b""  # body-less POST ⇒ all components
@@ -279,7 +283,9 @@ def test_run_project_command_omits_body_when_no_project() -> None:
 
 def test_run_project_command_failure_is_result_not_error() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": False, "exitCode": 1, "output": "tests failed"})
+        return httpx.Response(
+            200, json={"ok": False, "exitCode": 1, "output": "tests failed", "nothingRan": False}
+        )
 
     result = asyncio.run(make_client(handler).run_project_command("e-1", "test", None))
     assert result.ok is False  # a RUN-but-FAILED command is a normal 200 result

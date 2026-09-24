@@ -521,14 +521,15 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     # The optional `project` selector present + non-empty so the Go `*string,omitempty` never
     # drops on the remarshal; the absent-selector (all-components) shape is the minimal fixture.
     "ProjectCommandRequest": ProjectCommandRequest(project="backend"),
-    # NON-ZERO everywhere forces the (semantically impossible) ok=true + nonzero-exitCode pairing:
-    # `_assert_no_zero_values` requires a True bool and a nonzero int, yet ok=(exitCode==0). The
-    # realistic ok/exitCode pairings (success true/0, failure false/nonzero) live in the minimal
-    # fixture + the pytest tests, never here.
+    # NON-ZERO everywhere forces the (semantically impossible) ok=true + nonzero-exitCode +
+    # nothingRan=true combination: `_assert_no_zero_values` requires a True bool and a nonzero int,
+    # yet ok=(exitCode==0). The realistic pairings (success true/0, failure false/nonzero) live in
+    # the minimal fixture + the pytest tests, never here.
     "ProjectCommandResult": ProjectCommandResult(
         ok=True,
         exit_code=42,
         output="backend build ran",
+        nothing_ran=True,
     ),
 }
 
@@ -659,13 +660,14 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "ProjectListResponse": ProjectListResponse(),
     # All-optional input body → the optional `project` absent (= all components) → the empty {}.
     "ProjectCommandRequest": ProjectCommandRequest(),
-    # All three fields required → the minimal build equals the required-only build; the realistic
-    # SUCCESS pairing (ok=true ⟺ exitCode=0), legitimately Go-zero on exitCode (the minimal set is
-    # exempt from the no-zero-values guard).
+    # All fields required → the minimal build equals the required-only build; the realistic
+    # SUCCESS pairing (ok=true ⟺ exitCode=0, nothingRan=false), legitimately Go-zero on exitCode
+    # and nothingRan (the minimal set is exempt from the no-zero-values guard).
     "ProjectCommandResult": ProjectCommandResult(
         ok=True,
         exit_code=0,
         output="backend build passed",
+        nothing_ran=False,
     ),
 }
 

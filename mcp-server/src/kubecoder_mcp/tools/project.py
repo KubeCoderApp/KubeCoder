@@ -10,7 +10,8 @@ The four run verbs are **buffered, potentially minutes-long** calls (the control
 ``POST .../projects/{verb}`` open until the worker returns one JSON body), so they ride the
 context's **dedicated long-read** controller client (``project_controller``); the fast
 ``list_projects`` GET stays on the default ``controller``. A command that RUNS but FAILS
-(``ok=False``) is a **normal tool result**, not a tool error — only infra failures (env-not-running,
+(``ok=False``) is a **normal tool result**, not a tool error, and so is a build/test/lint where
+nothing ran (``nothingRan=True``) — only infra failures (env-not-running,
 unknown env/verb/component, worker-unreachable) surface as MCP tool errors via ``ControllerError``.
 """
 
@@ -75,21 +76,24 @@ def register_project_tools(mcp: FastMCP, context: AdapterContext) -> None:
     async def build_project(env: Env, project: Project = None) -> ProjectCommandResult:
         """Run `kc project build` in an environment (one, or all if `project` absent).
         Returns the terse per-command result; a command that runs but fails reports `ok=false` (a
-        normal result, not a tool error)."""
+        normal result, not a tool error). `nothingRan=true` means no build statement ran in that
+        scope: neither a pass nor a failure."""
         return await call_controller(project_controller.run_project_command(env, "build", project))
 
     @mcp.tool()
     async def test_project(env: Env, project: Project = None) -> ProjectCommandResult:
         """Run `kc project test` in an environment (one, or all if `project` absent).
         Returns the terse per-command result; a failing test reports `ok=false` (a normal
-        result, not a tool error)."""
+        result, not a tool error). `nothingRan=true` means no test ran in that scope: neither a
+        pass nor a failure."""
         return await call_controller(project_controller.run_project_command(env, "test", project))
 
     @mcp.tool()
     async def lint_project(env: Env, project: Project = None) -> ProjectCommandResult:
         """Run `kc project lint` in an environment (one, or all if `project` absent).
         Returns the terse per-command result; a lint failure reports `ok=false` (a normal
-        result, not a tool error)."""
+        result, not a tool error). `nothingRan=true` means no lint statement ran in that scope:
+        neither a pass nor a failure."""
         return await call_controller(project_controller.run_project_command(env, "lint", project))
 
     @mcp.tool()
