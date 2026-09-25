@@ -17,6 +17,10 @@ followed by one task on the lifespan loop:
    Everything else is retried: A not running, S unavailable, A's worker unreachable, and a previous
    deployment's worker, which has no inbox route and answers a bare ``text/plain`` 404.
 
+A note is taken for an in-fleet interactive caller (:meth:`NudgeService.caller`) of the headless
+send and response routes: when its send is accepted, and when the response it asks for is not ready
+(:meth:`NudgeService.response`), which then answers at once instead of waiting.
+
 The boot re-arms every stored note (:meth:`NudgeService.start`). A stop that leaves A stopped drops
 A's notes (:meth:`NudgeService.drop`, called by the stop, kill and delete routes and a timer's
 guarded stop); the stop inside a restart or an upgrade roll does not, so those keep them.
@@ -27,7 +31,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
+from dataclasses import dataclass
 from functools import partial
 
 import anyio.to_thread
@@ -56,6 +62,16 @@ def nudge_text(env_id: str, session: str, turn: int | None) -> str:
         f"Headless session {session} on environment {env_id} has {response}. "
         "Fetch it with get_session_response."
     )
+
+
+@dataclass(frozen=True)
+class Caller:
+    """A caller of the headless send and response routes that is nudged instead of waiting: the
+    interactive session ``session`` in environment ``env_id``, as its fleet MCP registration names
+    it."""
+
+    env_id: str
+    session: str
 
 
 class NudgeService:
@@ -109,6 +125,35 @@ class NudgeService:
                 headless_session,
             )
             self._arm(env_id, nudge)
+
+    async def caller(self, env_id: str, session: str) -> Caller | None:
+        """The caller two self-asserted identity headers name, when it is nudged: both are set and
+        ``env_id`` has a record. claude.ai sends neither and a headless turn an empty session name,
+        so both keep the wait."""
+        if not env_id or not session:
+            return None
+        if await anyio.to_thread.run_sync(self._meta.read, env_id) is None:
+            return None
+        return Caller(env_id, session)
+
+    async def response(
+        self, caller: Caller, env_id: str, name: str, offset: int | None
+    ) -> bytes | None:
+        """``name``'s response in ``env_id`` as it stands, read without waiting: the worker's frames
+        through the turn's result, or ``None`` once a note for ``caller`` is held — the turn still
+        running, or its worker unreachable. Any other refusal of the read is raised."""
+        try:
+            stream = await self._sessions.response(env_id, name, 0, offset)
+        except ProblemException as exc:
+            if exc.problem.type != ProblemType.worker_unreachable:
+                raise
+        else:
+            frames: list[bytes] = []
+            result, _ = await read_result(_recorded(stream, frames), offset)
+            if result is not None:
+                return b"".join(frames)
+        await self.take(caller.env_id, caller.session, env_id, name)
+        return None
 
     async def drop(self, env_id: str) -> None:
         """Drop every note whose nudge goes to ``env_id``: a stop that leaves it stopped, or its
@@ -224,6 +269,14 @@ class NudgeService:
         if token is None:
             return None
         return pod.pod_ip, token
+
+
+async def _recorded(stream: AsyncGenerator[bytes], frames: list[bytes]) -> AsyncGenerator[bytes]:
+    """``stream`` passed through, each chunk also appended to ``frames``."""
+    async with aclosing(stream):
+        async for chunk in stream:
+            frames.append(chunk)
+            yield chunk
 
 
 def _refused(response: httpx.Response) -> bool:

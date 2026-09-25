@@ -1,12 +1,14 @@
 """The headless-response nudge (slice 234): a pending note's watch, its nudge, its delivery, its
-drop and its re-arm at boot.
+drop and its re-arm at boot, and the notes the headless send and response routes take for a caller
+that is nudged instead of waiting.
 
 Every env's worker sits behind one ``httpx.MockTransport``, found by pod IP: the driven env's
-headless response stream and the orchestrator env's inbox. The service runs over a real
+headless send and response stream and the orchestrator env's inbox. The service runs over a real
 ``SessionService`` and ``WorkerClient`` on that transport, so a watch meets the same pre-flight
 (env status, pod IP, control token) and the same answer mapping a surface-① read does. Notes are
-taken through the service, or written straight into the store where a previous controller left
-them. The lifecycle routes that drop notes are ``test_api.py``'s, a timer's guarded stop is
+taken through the service, through the send and response routes served in-process over those same
+workers, or written straight into the store where a previous controller left them. The lifecycle
+routes that drop notes are ``test_api.py``'s, a timer's guarded stop is
 ``test_timer_scheduler.py``'s and the upgrade roll that keeps them is ``test_upgrade_roll.py``'s.
 """
 
@@ -41,6 +43,9 @@ C = "pvginkel-other-000003"
 GONE = "pvginkel-gone-000009"  # no record
 REPO = "pvginkel/KubeCoder"
 TOKEN = "control-token"
+AUTH = {"Authorization": "Bearer test-token"}
+# What the fleet registration of A's interactive session `claude` sends.
+CALLER = {"X-Kubecoder-Environment-Id": A, "X-Kubecoder-Session-Name": "claude"}
 
 
 def text(env_id: str, session: str, turn: int | None) -> str:
@@ -76,6 +81,9 @@ def log_frame(line: str, offset: int) -> bytes:
     return f"event: log\ndata: {json.dumps({'line': line, 'offset': offset})}\n\n".encode()
 
 
+INCOMPLETE = b'event: incomplete\ndata: "busy"\n\n'  # a bounded read's end, the turn running
+
+
 def problem(status: int, type_: str) -> httpx.Response:
     body = json.dumps({"type": type_, "title": type_, "status": status}).encode()
     return httpx.Response(
@@ -99,6 +107,9 @@ class Workers:
         self.opened: list[tuple[str, str, str | None, int | None]] = []
         self.answers: list[httpx.Response | Exception] = []  # inbox answers in turn, then 204
         self.inbox: list[tuple[str, str, dict[str, Any]]] = []  # every delivery attempt
+        self.send_answers: list[httpx.Response] = []  # headless send answers in turn, then 202
+        self.sends: list[tuple[str, str, str]] = []  # every headless send: (env id, name, message)
+        self.on_send: Callable[[], None] = lambda: None  # runs as a send arrives
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         env_id = self.envs[request.url.host]
@@ -118,6 +129,10 @@ class Workers:
             return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=_body(item)
             )
+        if parts[2] == "headless":  # POST /sessions/headless/{name}/messages
+            self.on_send()
+            self.sends.append((env_id, parts[3], json.loads(request.content)["message"]))
+            return self.send_answers.pop(0) if self.send_answers else httpx.Response(202)
         assert (request.method, parts[3]) == ("POST", "inbox"), request.url.path
         self.inbox.append((env_id, parts[2], json.loads(request.content)))
         answer = self.answers.pop(0) if self.answers else httpx.Response(204)
@@ -155,6 +170,7 @@ class Harness:
         sessions = SessionService(
             context.store, context.cache, context.k8s, worker, open_response_stream(self.client)
         )
+        context.session_service = sessions
         return NudgeService(
             context.metadata_store,
             context.store,
@@ -163,6 +179,16 @@ class Harness:
             sessions,
             worker,
             sleep=self._sleep,
+        )
+
+    def api(self) -> httpx.AsyncClient:
+        """Surface ① over the harness's workers, served in-process on the test's own loop, where
+        the notes its routes take are followed."""
+        self.context.nudges = self.service()
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(self.context)),
+            base_url="http://controller",
+            headers=AUTH,
         )
 
     async def _sleep(self, _seconds: float) -> None:
@@ -552,3 +578,248 @@ def test_the_lifespan_rearms_the_stored_notes_and_leaves_them_stored_at_shutdown
 
     assert context.nudges._watches == {}
     assert metadata_store.read(A).nudges == [note]
+
+
+# --- the caller that is nudged instead of waiting: the send and response routes ---------------
+
+SEND = f"/environments/{B}/sessions/headless/claude-1/messages"
+RESPONSE = f"/environments/{B}/sessions/headless/claude-1/response"
+
+# Callers that keep the wait: claude.ai names nothing, a headless turn no session, and an
+# environment without a record is no caller in the fleet.
+ANYONE_ELSE = {
+    "claude.ai": {},
+    "headless-turn": {"X-Kubecoder-Environment-Id": A, "X-Kubecoder-Session-Name": ""},
+    "no-session-name": {"X-Kubecoder-Environment-Id": A},
+    "no-environment-id": {"X-Kubecoder-Session-Name": "claude"},
+    "environment-without-record": {
+        "X-Kubecoder-Environment-Id": GONE,
+        "X-Kubecoder-Session-Name": "claude",
+    },
+}
+
+
+def _watches(h: Harness) -> list[tuple[str, str, str]]:
+    return [(n.session, n.headless_env_id, n.headless_session) for n in h.notes(A)]
+
+
+def test_an_accepted_send_takes_a_note_once_the_worker_took_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The send discards the previous turn's result; a note taken before it would fire on that one.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(A)
+    h.add_env(B)
+    gate = Gate()
+    h.workers.streams["claude-1"] = [[gate, result_frame(4)]]
+    held_at_send: list[list[PendingNudge]] = []
+    h.workers.on_send = lambda: held_at_send.append(h.notes(A))
+
+    async def scenario() -> None:
+        async with h.api() as api:
+            resp = await api.post(SEND, json={"message": "go"}, headers=CALLER)
+            assert resp.status_code == 202
+            assert resp.headers["KubeCoder-Nudge"] == "pending"
+            assert resp.content == b""
+            assert _watches(h) == [("claude", B, "claude-1")]
+            gate.open()
+            await _until(lambda: not h.notes(A))
+
+    asyncio.run(scenario())
+
+    assert h.workers.sends == [(B, "claude-1", "go")]
+    assert held_at_send == [[]]
+    assert h.delivered() == [(A, "claude", text(B, "claude-1", 4))]
+
+
+def test_a_refused_send_takes_no_note(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    h = _harness(config, settings, metadata_store)
+    h.add_env(A)
+    h.add_env(B)
+    h.workers.send_answers = [problem(409, "session-busy")]
+
+    async def scenario() -> httpx.Response:
+        async with h.api() as api:
+            return await api.post(SEND, json={"message": "go"}, headers=CALLER)
+
+    resp = asyncio.run(scenario())
+
+    assert (resp.status_code, resp.json()["type"]) == (409, "session-busy")
+    assert "KubeCoder-Nudge" not in resp.headers
+    assert h.notes(A) == []
+    assert h.workers.opened == []
+
+
+@pytest.mark.parametrize("caller", ANYONE_ELSE.values(), ids=ANYONE_ELSE.keys())
+def test_anyone_elses_send_takes_no_note(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caller: dict[str, str],
+) -> None:
+    h = _harness(config, settings, metadata_store)
+    h.add_env(A)
+    h.add_env(B)
+
+    async def scenario() -> httpx.Response:
+        async with h.api() as api:
+            return await api.post(SEND, json={"message": "go"}, headers=caller)
+
+    resp = asyncio.run(scenario())
+
+    assert resp.status_code == 202
+    assert "KubeCoder-Nudge" not in resp.headers
+    assert h.workers.sends == [(B, "claude-1", "go")]
+    assert h.notes(A) == []
+    assert h.workers.opened == []
+
+
+def test_a_ready_response_is_answered_at_once_whatever_the_wait(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    h = _harness(config, settings, metadata_store)
+    h.add_env(A)
+    h.add_env(B)
+    frames = log_frame("working", 12) + result_frame(3)
+    h.workers.streams["claude-1"] = [[frames]]
+
+    async def scenario() -> httpx.Response:
+        async with h.api() as api:
+            return await api.get(RESPONSE, params={"waitMs": 900000}, headers=CALLER)
+
+    resp = asyncio.run(scenario())
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.content == frames
+    assert "KubeCoder-Nudge" not in resp.headers
+    assert h.workers.opened == [(B, "claude-1", "0", None)]
+    assert h.notes(A) == []
+
+
+@pytest.mark.parametrize("state", ["turn-running", "worker-unreachable", "no-pod-ip"])
+def test_a_response_not_ready_takes_a_note_and_says_so_at_once(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, state: str
+) -> None:
+    # T's worker unreachable is not ready too — from the pre-flight and the worker alike: the
+    # note's watch reads again.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(A)
+    gate = Gate()
+    if state == "no-pod-ip":
+        h.add_env(B, running=False)
+        h.context.cache.set_pod(B, LivePod(phase="Running", ready=True, node_name="n", pod_ip=None))
+        h.workers.streams["claude-1"] = [[gate, result_frame(5)]]
+    else:
+        h.add_env(B)
+        first = [INCOMPLETE] if state == "turn-running" else httpx.ConnectError("refused")
+        h.workers.streams["claude-1"] = [first, [gate, result_frame(5)]]
+
+    async def scenario() -> httpx.Response:
+        async with h.api() as api:
+            resp = await api.get(RESPONSE, params={"waitMs": 900000}, headers=CALLER)
+            assert _watches(h) == [("claude", B, "claude-1")]
+            if state == "no-pod-ip":
+                await _until(lambda: h.sleeps >= 1)
+                h.bring_up(B)
+            else:
+                assert h.workers.opened[0] == (B, "claude-1", "0", None)
+            await _until(lambda: len(h.workers.opened) == (1 if state == "no-pod-ip" else 2))
+            gate.open()
+            await _until(lambda: not h.notes(A))
+            return resp
+
+    resp = asyncio.run(scenario())
+
+    assert resp.status_code == 200
+    assert resp.headers["KubeCoder-Nudge"] == "pending"
+    assert resp.content == b""
+    assert h.delivered() == [(A, "claude", text(B, "claude-1", 5))]
+
+
+def test_asking_again_takes_no_second_note(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # One result, one nudge: the send's note answers every later ask until the turn ends.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(A)
+    h.add_env(B)
+    gate = Gate()
+    h.workers.streams["claude-1"] = [[gate, result_frame(2)], [INCOMPLETE], [INCOMPLETE]]
+
+    async def scenario() -> None:
+        async with h.api() as api:
+            await api.post(SEND, json={"message": "go"}, headers=CALLER)
+            await _until(lambda: len(h.workers.opened) == 1)  # the send's note is watching
+            for _ in range(2):
+                resp = await api.get(RESPONSE, headers=CALLER)
+                assert resp.headers["KubeCoder-Nudge"] == "pending"
+            assert _watches(h) == [("claude", B, "claude-1")]
+            gate.open()
+            await _until(lambda: not h.notes(A))
+            h.workers.streams["claude-1"] = [[result_frame(2)]]
+            resp = await api.get(RESPONSE, headers=CALLER)
+            assert "KubeCoder-Nudge" not in resp.headers
+            assert resp.content == result_frame(2)
+
+    asyncio.run(scenario())
+
+    assert h.notes(A) == []
+    assert h.delivered() == [(A, "claude", text(B, "claude-1", 2))]
+
+
+@pytest.mark.parametrize(
+    "refusal", ["session-unknown", "environment-not-running", "environment-unknown"]
+)
+def test_a_final_error_is_answered_as_it_is_to_anyone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, refusal: str
+) -> None:
+    h = _harness(config, settings, metadata_store)
+    h.add_env(A)
+    h.add_env(B)
+    path, expected = RESPONSE, (404, "not-found")
+    if refusal == "session-unknown":
+        h.workers.streams["claude-1"] = [problem(404, "not-found")]
+    elif refusal == "environment-not-running":
+        h.take_down(B)
+        expected = (409, "conflict")
+    else:
+        path = RESPONSE.replace(B, GONE)
+
+    async def scenario() -> httpx.Response:
+        async with h.api() as api:
+            return await api.get(path, headers=CALLER)
+
+    resp = asyncio.run(scenario())
+
+    assert (resp.status_code, resp.json()["type"]) == expected
+    assert "KubeCoder-Nudge" not in resp.headers
+    assert h.notes(A) == []
+
+
+@pytest.mark.parametrize("caller", ANYONE_ELSE.values(), ids=ANYONE_ELSE.keys())
+def test_anyone_else_keeps_the_wait(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caller: dict[str, str],
+) -> None:
+    h = _harness(config, settings, metadata_store)
+    h.add_env(A)
+    h.add_env(B)
+    frames = log_frame("working", 12) + result_frame(3)
+    h.workers.streams["claude-1"] = [[frames]]
+
+    async def scenario() -> httpx.Response:
+        async with h.api() as api:
+            return await api.get(RESPONSE, params={"waitMs": 900000}, headers=caller)
+
+    resp = asyncio.run(scenario())
+
+    assert resp.status_code == 200
+    assert resp.content == frames
+    assert "KubeCoder-Nudge" not in resp.headers
+    assert h.workers.opened == [(B, "claude-1", "900000", None)]
+    assert h.notes(A) == []

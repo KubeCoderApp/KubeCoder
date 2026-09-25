@@ -40,8 +40,9 @@ per-app test directories coexist without `__init__.py`).
 One piece of process-global state needs resetting. At import, sse_starlette patches uvicorn's
 `Server.handle_exit` to set `AppStatus.should_exit`, and nothing clears it — so once any test in the
 process drives a uvicorn exit (the controller's `test_main.py` does), every event stream answered
-afterwards ends before its result. `test_transport.py` resets the flag in an autouse fixture, and
-`test_main.py` sets it and the automatic-drain switch through `monkeypatch`, so neither leaks.
+afterwards ends before its result. `test_transport.py` resets the flag in an autouse fixture,
+`test_session_tools.py` in a fixture its Streamable-HTTP tests use, and `test_main.py` sets it and
+the automatic-drain switch through `monkeypatch`, so none leaks.
 
 ## The modules
 

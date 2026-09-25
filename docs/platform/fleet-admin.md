@@ -157,6 +157,47 @@ first:
 So a wait is sized as though it holds the caller's turn — in the shape this project drives the fleet
 with, it does.
 
+### An interactive driver is nudged instead of polling (D277)
+
+An interactive session that drives headless sessions does not wait for their results. When the
+result of its `send_session_message` is available, a short message arrives in its own Claude
+session: `Headless session <name> on environment <env-id> has a response (turn <n>). Fetch it with
+get_session_response.` It fetches the response then. Nothing changes at the headless side, and
+claude.ai and headless callers keep the long-poll exactly.
+
+- **Who is nudged.** The fleet registration sends two headers on every call: the environment id,
+  written from `env.json`, and `${KUBECODER_SESSION_NAME:-}`, which only the tmux launch line
+  exports. An interactive session therefore names itself, a headless turn sends an empty name, and
+  claude.ai sends neither. The headers are self-asserted, like everything behind the shared fleet
+  credential. A sub-agent runs in its session's Claude process and sends the same headers, so it is
+  answered the same and the nudge reaches the main session: it reports back instead of waiting.
+- **When a note is taken.** A note says: tell session S in environment A when headless session T in
+  environment B has a response. The controller takes one when S's send is accepted, and again when S
+  asks for a response that is not ready, so "you'll be notified" is true whenever it is said. One
+  note is held per S and T, so one result yields one nudge. It fires exactly when
+  `get_session_response` would stop waiting: on T's result, or on a final refusal such as T or B
+  being gone. A worker that cannot be reached is read again.
+- **No poll to make.** For such a caller `get_session_response` ignores `wait_ms` and answers at
+  once: the result, a refusal, or `pending` — "Response not ready yet; you'll be notified in this
+  session when it is available. Do not poll." An unreachable worker gets it `pending` and a note
+  too, even when the adapter's own precheck is the call that met it.
+- **Outside MCP.** The controller composes the text and calls A's worker's generic delivery route,
+  which writes one cross-session message into S's Claude through its inbox socket
+  ([worker-api.md](../api/worker-api.md#deliver-a-message-into-an-interactive-session)). The adapter
+  still pushes nothing and has no notification tool (D151, amended in place): it forwards the
+  headers and renders ①'s `KubeCoder-Nudge` answer
+  ([controller-api.md](../api/controller-api.md#the-nudged-caller--send-and-response-d277)). The
+  inbox line format is Claude Code's own and undocumented; no automated guard catches a change to
+  it.
+- **Durable.** Notes live in A's `metadata.json` and are re-armed when the controller starts. A
+  controller restart loses none, and after a prd rollout each re-armed note fires, because the
+  watched session died with its pod. A stop that leaves A stopped, and A's delete, drop A's notes. A
+  restart or an upgrade roll keeps them, and the nudge is retried until S takes it.
+
+The shapes weighed and ruled out: headless sessions messaging the driver with `SendMessage`,
+interactive workers messaging over Remote Control, keeping the auto-backgrounded long-poll, a `kc`
+waiter or Monitor script, and MCP channels.
+
 ### What comes back, and what a driven session starts with
 
 - **Operations report their own result; `list_environments` rows are headlines** (D265). The rest
@@ -183,7 +224,8 @@ There is no resume-once-it-is-back primitive; with the wait the hand-off is mech
 reaches the caller as `controller rejected the request [<slug>, status <N>]`, and the **slug**, not
 the status code, is what branches it:
 
-- **`worker-unreachable` (502)** from `get_session_response` — the pod is away. Re-poll.
+- **`worker-unreachable` (502)** from `get_session_response` — the pod is away. Re-poll. An
+  interactive session gets `pending` instead and is nudged (above).
 - **`conflict` (409)** — the environment is not running. `get_environment` with `wait: settled`;
   if that answers `error` or `stopped`, the environment did not come back and the recipe ends there
   — surface it rather than re-entering this branch. Otherwise

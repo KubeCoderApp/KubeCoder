@@ -29,12 +29,16 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 import anyio.to_thread
-from fastapi import Depends, FastAPI, Query, Response
+from fastapi import Depends, FastAPI, Header, Query, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse, StreamingResponse
 
 from kubecoder_contracts import (
+    CALLER_ENV_HEADER,
+    CALLER_SESSION_HEADER,
     ENV_WAIT_OUTCOME_HEADER,
+    NUDGE_HEADER,
+    NUDGE_PENDING,
     CapacityView,
     CatalogPortView,
     CatalogServiceView,
@@ -105,6 +109,11 @@ from .podcomposer import CatalogUnavailable, SecretCatalog, required_catalog_key
 from .repos import GithubUnavailable
 
 logger = logging.getLogger(__name__)
+
+# 234 — the self-asserted identity a caller of the headless send and response routes names itself
+# with; NudgeService.caller decides whether it is nudged in its own session instead of waiting.
+CallerEnv = Annotated[str, Header(alias=CALLER_ENV_HEADER)]
+CallerSession = Annotated[str, Header(alias=CALLER_SESSION_HEADER)]
 
 
 async def _run_upgrade_roll(context: ControllerContext) -> None:
@@ -647,11 +656,23 @@ def create_app(context: ControllerContext) -> FastAPI:
         status_code=202,
         dependencies=operator_only,
     )
-    async def send_headless_message(env_id: str, name: str, body: HeadlessSendRequest) -> Response:
+    async def send_headless_message(
+        env_id: str,
+        name: str,
+        body: HeadlessSendRequest,
+        caller_env: CallerEnv = "",
+        caller_session: CallerSession = "",
+    ) -> Response:
         # 202 passthrough, no body (CT-25). A worker 409 session-busy surfaces as a distinct ①
         # 409 (session-busy type), not conflated with the env-not-running 409 conflict.
+        caller = await context.nudges.caller(caller_env, caller_session)
         await context.session_service.send(env_id, name, body.message)
-        return Response(status_code=202)
+        if caller is None:
+            return Response(status_code=202)
+        # Only once the worker took the send, which discarded the previous turn's result: a note
+        # taken before it would fire on that result.
+        await context.nudges.take(caller.env_id, caller.session, env_id, name)
+        return Response(status_code=202, headers={NUDGE_HEADER: NUDGE_PENDING})
 
     @app.get(
         "/environments/{env_id}/sessions/headless/{name}/response",
@@ -662,14 +683,26 @@ def create_app(context: ControllerContext) -> FastAPI:
         name: str,
         wait_ms: int | None = Query(None, alias="waitMs"),
         offset: int | None = Query(None),
-    ) -> StreamingResponse:
+        caller_env: CallerEnv = "",
+        caller_session: CallerSession = "",
+    ) -> Response:
+        caller = await context.nudges.caller(caller_env, caller_session)
+        if caller is not None:
+            # 234 — answered at once, `waitMs` ignored: the frames through the turn's result, or
+            # none and the nudge header once a note is held.
+            frames = await context.nudges.response(caller, env_id, name, offset)
+            if frames is None:
+                return Response(
+                    media_type="text/event-stream", headers={NUDGE_HEADER: NUDGE_PENDING}
+                )
+            return Response(frames, media_type="text/event-stream")
         # Surface ①'s one *passthrough* stream (CT-30): the worker SSE is streamed straight
         # through a FastAPI StreamingResponse over an httpx streaming GET on a dedicated client
         # (read timeout > worker heartbeat). The upstream status is verified before the first
         # byte, so a non-200 raises a problem+json here (no partial stream) rather than leaking a
         # 200 empty SSE.
-        frames = await context.session_service.response(env_id, name, wait_ms, offset)
-        return StreamingResponse(frames, media_type="text/event-stream")
+        stream = await context.session_service.response(env_id, name, wait_ms, offset)
+        return StreamingResponse(stream, media_type="text/event-stream")
 
     @app.get(
         "/environments/{env_id}/sessions/headless/{name}/log",

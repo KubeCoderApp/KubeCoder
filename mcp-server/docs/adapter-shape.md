@@ -38,7 +38,7 @@ gets.
 ## Polling only
 
 The surface has no server→client channel. There is no notification, subscribe or watch tool, and
-nothing is pushed — a caller learns an outcome by calling a tool for it, which is why both the
+nothing is pushed over MCP — a caller learns an outcome by calling a tool for it, which is why both the
 headless turn result and an environment reaching `ready`/`settled` arrive through a call the
 controller **holds open** ([session tools](session-tools.md),
 [timeouts](http-timeouts.md)) rather than through a push. A held call is still one ① call answered
@@ -46,6 +46,14 @@ once, so it costs the surface neither a subscription nor a second predicate: the
 is the controller's (D151). This is a promise to
 the client, not an implementation detail, so the test suite asserts that no registered tool name
 looks like a push (`tests/test_session_tools.py`'s `test_polling_only_no_notification_tool`).
+
+One push exists, and it does not travel over this surface (D277). An interactive session in a
+`fleetAdmin` environment names itself on its fleet calls, and is told in its own Claude session when
+a headless response it asked for is available: the controller writes that nudge through the
+caller's worker into Claude's cross-session inbox. The adapter forwards the two identity headers and
+renders what ① answers; the judgement of who is nudged is ①'s. The one exception this writes into
+the rule: `get_session_response` ignores the wait for such a caller and answers at once
+([session tools](session-tools.md#getting-the-answer-back)).
 
 That promise is what lets the transport be [stateless](transport.md), which in turn is what lets the
 Deployment scale and sit behind an ordinary Service.

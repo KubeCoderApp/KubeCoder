@@ -16,8 +16,11 @@ guard** (every handle-taking tool refuses a handle that now names another conver
 before it acts), the **headless-only guard**
 (the drive tools reject an interactive session), and the **long-poll
 streaming consumer** (SSE ``log``* → ``result`` → ``{turn, state, text}``; ``incomplete`` → running;
-a large ``waitMs`` forwarded; the dedicated streaming client, not the buffered one). Polling-only:
-no notification tool is registered.
+a large ``waitMs`` forwarded; the dedicated streaming client, not the buffered one), and the
+**in-fleet caller** (slice 234: the identity headers a call arrives with forwarded to ① on the send
+and response reads, ①'s ``KubeCoder-Nudge`` rendered as the send's ``notice`` and the ``pending``
+answer, the precheck's ``worker-unreachable`` answered ``pending`` once ① holds the note).
+Polling-only: no notification tool is registered.
 """
 
 from __future__ import annotations
@@ -27,14 +30,20 @@ import json
 from typing import Any
 
 import httpx
+import pytest
+from mcp.types import CallToolResult
+from sse_starlette.sse import AppStatus
 
+from kubecoder_contracts import CALLER_ENV_HEADER, CALLER_SESSION_HEADER
 from kubecoder_mcp.context import build_context
 from kubecoder_mcp.controller_client import RESPONSE_STREAM_TIMEOUT
+from kubecoder_mcp.tools.session import NOT_READY, NOTIFIED
 from kubecoder_mcp.waits import WAIT_MS_DEFAULT, WAIT_MS_MAX
 
 from .conftest import (
     call_tool,
     env_json,
+    http_mcp_session,
     list_tool_names,
     make_context,
     make_settings,
@@ -93,6 +102,11 @@ def _route(seen: list, table: dict, fallback: httpx.Response | None = None):
                 "path": request.url.path,
                 "params": dict(request.url.params),
                 "auth": request.headers.get("authorization"),
+                "caller": {
+                    name: request.headers[name]
+                    for name in (CALLER_ENV_HEADER, CALLER_SESSION_HEADER)
+                    if name in request.headers
+                },
                 "body": request.content,
             }
         )
@@ -1293,3 +1307,191 @@ def test_response_rides_dedicated_streaming_client() -> None:
         assert stream_client in context.http_clients
     finally:
         asyncio.run(context.aclose())
+
+
+# --- the in-fleet caller: nudged in its own session instead of waiting (slice 234) -------------
+
+SEND_PATH = f"/environments/{ENV}/sessions/headless/{NAME}/messages"
+# What the fleet registration of an interactive session sends; a headless turn names no session.
+IN_FLEET = {CALLER_ENV_HEADER: "pvginkel-orch-000001", CALLER_SESSION_HEADER: "claude"}
+HEADLESS_TURN = {CALLER_ENV_HEADER: "pvginkel-orch-000001", CALLER_SESSION_HEADER: ""}
+PENDING = {"KubeCoder-Nudge": "pending"}
+UNREACHABLE = httpx.Response(
+    502,
+    json={"type": "worker-unreachable", "title": "Environment unreachable", "status": 502},
+    headers={"content-type": "application/problem+json"},
+)
+
+
+@pytest.fixture
+def _no_leaked_uvicorn_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process-global flag sse_starlette sets on any uvicorn exit ends every event stream
+    answered afterwards (``docs/testing.md``); these tests answer over Streamable-HTTP."""
+    monkeypatch.setattr(AppStatus, "should_exit", False)
+
+
+def call_tool_over_http(
+    context: Any, name: str, arguments: dict[str, Any], headers: dict[str, str]
+) -> CallToolResult:
+    """Drive one tool over the real Streamable-HTTP transport, ``headers`` on the MCP request — the
+    only transport a caller's identity headers arrive on."""
+
+    async def _run() -> CallToolResult:
+        async with http_mcp_session(context, headers=headers) as session:
+            return await session.call_tool(name, arguments)
+
+    return asyncio.run(_run())
+
+
+def _stream(answer: httpx.Response, seen: list) -> Any:
+    return _route(seen, {("GET", RESPONSE_PATH): answer})
+
+
+@pytest.mark.usefixtures("_no_leaked_uvicorn_exit")
+def test_the_send_forwards_the_callers_identity_and_relays_that_it_will_be_notified() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(status="idle")),
+            ("POST", SEND_PATH): httpx.Response(202, headers=PENDING),
+        },
+    )
+
+    result = call_tool_over_http(
+        make_context(handler),
+        "send_session_message",
+        {"env": ENV, "session_id": NAME, "text": "do it"},
+        IN_FLEET,
+    )
+
+    assert result.isError is False
+    assert result.structuredContent == {"notice": NOTIFIED}
+    assert [(r["method"], r["caller"]) for r in seen] == [("GET", {}), ("POST", IN_FLEET)]
+
+
+@pytest.mark.usefixtures("_no_leaked_uvicorn_exit")
+def test_a_send_that_holds_no_nudge_answers_as_it_did() -> None:
+    # A headless turn's identity is forwarded as received; ① nudges no such caller and says nothing.
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(status="idle")),
+            ("POST", SEND_PATH): httpx.Response(202),
+        },
+    )
+
+    result = call_tool_over_http(
+        make_context(handler),
+        "send_session_message",
+        {"env": ENV, "session_id": NAME, "text": "do it"},
+        HEADLESS_TURN,
+    )
+
+    assert result.structuredContent == {}
+    assert seen[-1]["caller"] == HEADLESS_TURN
+
+
+@pytest.mark.usefixtures("_no_leaked_uvicorn_exit")
+def test_a_pending_response_says_it_is_not_ready_and_not_to_poll() -> None:
+    stream_seen: list = []
+    default = _route(
+        [], {("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(status="busy"))}
+    )
+    pending = httpx.Response(200, headers={"content-type": "text/event-stream", **PENDING})
+    context = make_context(default, stream_handler=_stream(pending, stream_seen))
+
+    result = call_tool_over_http(
+        context, "get_session_response", {"env": ENV, "session_id": NAME}, IN_FLEET
+    )
+
+    assert result.structuredContent == {"turn": None, "state": "pending", "text": NOT_READY}
+    assert stream_seen[-1]["caller"] == IN_FLEET
+
+
+@pytest.mark.usefixtures("_no_leaked_uvicorn_exit")
+def test_claude_ai_forwards_no_identity_and_keeps_the_long_poll() -> None:
+    stream_seen: list = []
+    body = sse(("result", {"turn": 3, "result": "here you go"}))
+    context = _response_context(body, stream_seen)
+
+    result = call_tool_over_http(
+        context, "get_session_response", {"env": ENV, "session_id": NAME}, {}
+    )
+
+    assert result.structuredContent == {"turn": 3, "state": "done", "text": "here you go"}
+    assert stream_seen[-1]["caller"] == {}
+    assert stream_seen[-1]["params"]["waitMs"] == str(WAIT_MS_DEFAULT)
+
+
+@pytest.mark.usefixtures("_no_leaked_uvicorn_exit")
+def test_the_precheck_meeting_the_worker_unreachable_is_answered_pending_once_noted() -> None:
+    # The precheck's ① status read is the first to meet the unreachable worker: ① takes the note on
+    # the response read, which the tool asks without a wait.
+    stream_seen: list = []
+    default = _route([], {("GET", STATUS_PATH): UNREACHABLE})
+    pending = httpx.Response(200, headers={"content-type": "text/event-stream", **PENDING})
+    context = make_context(default, stream_handler=_stream(pending, stream_seen))
+
+    result = call_tool_over_http(
+        context,
+        "get_session_response",
+        {"env": ENV, "session_id": NAME, "expect_conversation_id": "conv-1"},
+        IN_FLEET,
+    )
+
+    assert result.structuredContent == {"turn": None, "state": "pending", "text": NOT_READY}
+    assert [(r["params"], r["caller"]) for r in stream_seen] == [({"waitMs": "0"}, IN_FLEET)]
+
+
+@pytest.mark.usefixtures("_no_leaked_uvicorn_exit")
+def test_the_precheck_refusal_stands_when_no_nudge_is_held() -> None:
+    # ① answering the response read without the note — refused as well, or answered for a caller it
+    # does not nudge — leaves the precheck's own refusal the tool's answer.
+    for caller, answer in [
+        (IN_FLEET, UNREACHABLE),
+        (HEADLESS_TURN, httpx.Response(200, content=sse(("incomplete", "busy")))),
+    ]:
+        stream_seen: list = []
+        default = _route([], {("GET", STATUS_PATH): UNREACHABLE})
+        context = make_context(default, stream_handler=_stream(answer, stream_seen))
+
+        result = call_tool_over_http(
+            context, "get_session_response", {"env": ENV, "session_id": NAME}, caller
+        )
+
+        assert "[worker-unreachable, status 502]" in tool_error_text(result), caller
+        assert len(stream_seen) == 1, caller
+
+
+@pytest.mark.usefixtures("_no_leaked_uvicorn_exit")
+def test_without_identity_the_precheck_refusal_is_answered_without_another_read() -> None:
+    stream_seen: list = []
+    default = _route([], {("GET", STATUS_PATH): UNREACHABLE})
+    pending = httpx.Response(200, headers=PENDING)
+    context = make_context(default, stream_handler=_stream(pending, stream_seen))
+
+    result = call_tool_over_http(
+        context, "get_session_response", {"env": ENV, "session_id": NAME}, {}
+    )
+
+    assert "[worker-unreachable, status 502]" in tool_error_text(result)
+    assert stream_seen == []
+
+
+def test_both_drive_tools_tell_the_in_fleet_caller_and_its_sub_agents_not_to_wait() -> None:
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+
+    async def _run() -> dict[str, str]:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            return {t.name: t.description or "" for t in tools.tools}
+
+    descriptions = asyncio.run(_run())
+
+    for name in ("send_session_message", "get_session_response"):
+        text = " ".join(descriptions[name].split())
+        assert "interactive session in a KubeCoder environment with fleet access" in text, name
+        assert "do not poll" in text or "does not poll" in text, name
+        assert "A sub-agent of that session reports back instead of waiting" in text, name
