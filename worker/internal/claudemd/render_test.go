@@ -295,9 +295,10 @@ func TestFleetAccessSection(t *testing.T) {
 // do differently, which nothing else in the pod tells it at the moment a session starts. Each block
 // exists because the alternative is a wrong default — watching a pod through a sidecar's kubectl
 // instead of asking for a wait; sizing a wait for a hand-back that a sub-agent's call and a headless
-// session never get; treating an expired wait or a restarting pod as a failure. The full condition
-// list is the platform doc's (../../../docs/platform/fleet-admin.md); this is the eager half, and it
-// stays short because every granted session pays for it on every turn.
+// session never get; treating an expired wait or a restarting pod as a failure; polling for a
+// response an interactive session is notified of. The full condition list is the platform doc's
+// (../../../docs/platform/fleet-admin.md); this is the eager half, and it stays short because every
+// granted session pays for it on every turn.
 func TestFleetDriveGuidance(t *testing.T) {
 	on := render(t, Context{EnvId: "e", Cwd: "c", GithubLevel: "rw", FleetAdmin: true})
 	for _, want := range []string{
@@ -318,8 +319,20 @@ func TestFleetDriveGuidance(t *testing.T) {
 		// The knobs a headless session is driven with, and the opt-in that carries setup output.
 		"`agent`, `model` and `reasoning_effort`",
 		"include_setup_output=true",
-		// The restart recipe, in the conditions the controller actually returns.
-		"`worker-unreachable` (502)",
+		// An interactive driver is nudged (D277): it sends and stops, is told what the nudge looks
+		// like and what to do with it, and is answered at once rather than long-polled — sub-agents
+		// included, since they carry the session's identity. A headless driver keeps the wait.
+		"From an interactive session, send and stop: you are notified, so do not poll.",
+		"cross-session message from `kubecoder`",
+		"fetch the response with `get_session_response`",
+		"ignores `wait_ms` and answers at once, `pending`",
+		"A sub-agent reports back instead of waiting",
+		"the message reaches the main session",
+		"A headless session keeps the wait on `wait_ms`.",
+		// The restart recipe, in the conditions the controller actually returns — the re-poll on an
+		// unreachable worker is a headless caller's; an interactive caller is answered `pending`.
+		"answers a\nheadless caller `worker-unreachable` (502)",
+		"an interactive caller\ngets `pending` and is notified",
 		"`conflict` (409)",
 		"`session-busy` 409",
 		"resume=<conversation id>",
