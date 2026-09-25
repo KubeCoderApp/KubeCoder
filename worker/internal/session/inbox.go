@@ -1,10 +1,10 @@
 package session
 
-// inbox.go is the SINGLE place in the worker that knows Claude Code's cross-session inbox: the Unix
-// socket every running `claude` listens on for messages from other sessions, which process's socket
-// belongs to a KubeCoder session, and the line the socket accepts. None of it is documented by Claude
-// Code — the path and the line were read from the 2.1.282 bundle and proved live on that version — so
-// nothing outside this file may depend on any of it.
+// inbox.go and config.DefaultClaudeInboxDir are the only places in the worker that know Claude
+// Code's cross-session inbox: the Unix socket every running `claude` listens on for messages from
+// other sessions, which process's socket belongs to a KubeCoder session, and the line the socket
+// accepts. None of it is documented by Claude Code — the path and the line were read from the
+// 2.1.282 bundle and proved live on that version — so nothing else may depend on any of it.
 
 import (
 	"bytes"
