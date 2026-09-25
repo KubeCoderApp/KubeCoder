@@ -10,8 +10,9 @@ doc — read the entry for the area you are changing.
   Claude — the no-logic/no-state/no-worker rules, the polling-only promise, and the four-constructor
   startup graph.
 - [controller-client.md](controller-client.md) — the one place HTTP-to-controller logic lives: wire
-  models passed through verbatim, the three paths that produce a `ControllerError`, the SSE
-  response consumer, and why it is a copy of the bot's rather than a shared one.
+  models passed through verbatim, the caller-identity headers the headless send and response
+  forward, the three paths that produce a `ControllerError`, the SSE response consumer, and why it
+  is a copy of the bot's rather than a shared one.
 - [http-timeouts.md](http-timeouts.md) — the four `httpx` clients and why riding the wrong one is a
   correctness bug: 15s buffered, 630s for the project run verbs, a 60s read with no ceiling for the
   response stream, and 3960s for an env call held on a `wait`.
@@ -28,8 +29,9 @@ doc — read the entry for the area you are changing.
 - [session-tools.md](session-tools.md) — the family that actually translates: the name-not-UUID
   handle, the two meanings of `status`, `project`/`cwd` collapsed to one launch directory, the
   interactive start's first-turn seed, the headless start's four launch knobs and the `env_vars`
-  refusal beside them, the headless-only guard, and the long-poll that delivers a turn on the
-  surface's shared 15/60-minute wait budget.
+  refusal beside them, the headless-only guard, the long-poll that delivers a turn on the
+  surface's shared 15/60-minute wait budget, and the in-fleet interactive caller answered at once
+  and nudged instead (D277).
 - [session-conversation.md](session-conversation.md) — the second identity beside the handle (D259):
   `conversation_id` on both readers, `resume` carrying a conversation across a pod restart, and the
   opt-in `expect_conversation_id` assertion that refuses a handle now naming a stranger.

@@ -53,16 +53,18 @@ as it always did.
   the per-pod managed dir beside the preamble and the managed settings, registering the server key
   `kubecoder-fleet`. The bearer stays a `${KUBECODER_MCP_TOKEN}` reference the file never resolves,
   so the token is never written to disk
-  ([claude-launch.md](../../worker/docs/setup/claude-launch.md)). Its remaining key is a per-server
-  call `timeout`, which is what makes a held call usable — below.
+  ([claude-launch.md](../../worker/docs/setup/claude-launch.md)). Two more headers name the calling
+  environment and session, and are what qualifies an interactive driver for a nudge — below. Its
+  remaining key is a per-server call `timeout`, which is what makes a held call usable — below.
 - **Both launchers passing it.** The tmux launch line and the headless engine each hand Claude
   `--mcp-config` naming that file, so an interactive session and a headless one reach the fleet
   alike. A headless session created with `strictMcpConfig` gets none of it, mirroring how strict
   already drops the worker's loopback server
   ([headless-engine.md](../../worker/docs/sessions/headless-engine.md)).
 - **A `## KubeCoder fleet access` section in the rendered preamble**, so the agent is told what it
-  holds, that another environment is someone else's workspace, and that `kc timer` serves its own
-  project's timers where the adapter's `create_timer` serves any other
+  holds, that another environment is someone else's workspace, that an interactive session sends and
+  stops rather than polling for a headless response, and that `kc timer` serves its own project's
+  timers where the adapter's `create_timer` serves any other
   ([claude-md-template.md](../../worker/docs/setup/claude-md-template.md)).
 - **`capabilities.fleetAdmin.enabled` on the env snapshot**, the resolved answer rather than the
   repository's ask, which is what the fleet-facing surfaces read.
@@ -124,7 +126,8 @@ with `get_environment`, because re-issuing the verb would run the operation agai
 `get_environment`'s own reply marks nothing: `ready` is `status` reading `running`; `settled` is that
 plus a `setup` block with `setupRunning` false, since `status` reads `running` under a setup still
 going and `setupRunning` reads false before the environment has reported any.
-`get_session_response`'s turn long-poll shares that same budget.
+`get_session_response`'s turn long-poll shares that same budget, for every caller but a granted pod's
+interactive session, which is answered at once (below).
 
 None of it reaches a caller by itself. Claude Code's per-server `timeout` sets two timers on a tool
 call: the hard per-call timer is the value itself, and the idle watchdog, 300 s by default for an
@@ -204,7 +207,8 @@ waiter or Monitor script, and MCP channels.
   of an environment — pod, services, setup steps — is `get_environment`'s, and its setup output only
   under `include_setup_output: true`: a suppressed `outputTail` reads `""` beside the step's name and
   status, so the failed-step signal survives on every call. The preamble teaches this, and of the
-  reply fields only `wait_ended: expired`; the rest are in the tool descriptions, because every
+  reply fields only `wait_ended: expired` and `get_session_response`'s `pending`; the rest are in
+  the tool descriptions, because every
   granted session pays for the preamble in context.
 - **`start_headless_session` takes `agent`, `model`, `reasoning_effort` and `env_vars`** beside
   `cwd` and `resume`, so an unattended run chooses what its session drives with. `env_vars` is an

@@ -60,7 +60,7 @@ the `kc` help footer ([cli-tree.md](cli-tree.md#help)) and the per-env preamble'
 
 ## Path seams, not env vars
 
-Three container-local paths are plain `Config` fields defaulted to single-literal consts rather than
+Four container-local paths are plain `Config` fields defaulted to single-literal consts rather than
 delivered env vars, so production reads one value and tests point them at a `t.TempDir()`:
 
 - **`EnvNamePath`** (`/run/kubecoder/env-name`) — the per-pod file the in-pod shell prompt reads. At
@@ -78,6 +78,10 @@ delivered env vars, so production reads one value and tests point them at a `t.T
   ([capabilities/sshd.md](capabilities/sshd.md)). Deliberately **not** under `/run/kubecoder`: that
   one is node-backed and mounted read-only on every parity sidecar, while this is a dev-container-only
   tmpfs, because the env's SSH host private key lives here.
+- **`ClaudeInboxDir`** (`/tmp/cc-socks`) — where Claude Code binds each interactive session's
+  cross-session inbox socket, which inbox delivery writes to
+  ([sessions/inbox-delivery.md](sessions/inbox-delivery.md)). The path is Claude Code's, not the
+  worker's.
 
 The worker's **private state dir** is neither: it is the fixed literal `/var/lib/kubecoder-worker`
 that the controller provisions and mounts ([sessions/registry-and-tmux.md](sessions/registry-and-tmux.md)).

@@ -31,8 +31,9 @@ than memorising the roster:
 - **services the routes call** — environment, rename, sessions, projects, tunnel, repos, repo
   cleanup, capacity, timers;
 - **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations,
-  the SSH host-identity service and its loop, the timer scheduler and its loop, the upgrade roll, the
-  pod-alive observer, the last-Ready watermark observer, the departure detector and the notification
+  the SSH host-identity service and its loop, the timer scheduler and its loop, the pending nudges,
+  the upgrade roll, the pod-alive observer, the last-Ready watermark observer, the departure
+  detector and the notification
   manager;
 - **the process's shutdown mark** — one `ShutdownMark` per context, armed from uvicorn's signal
   handler and read by the stuck-env pass ([startup-and-daemons.md](startup-and-daemons.md));
@@ -56,7 +57,9 @@ kill / start / delete / reset / restart), `env_gate.py` (the per-env lifecycle g
 `client_credentials.py` (the minted-credential store on the share) and `client_enrollment.py` (the
 parked enrollment requests, process state); the timers `timers.py` (`TimerService`) over
 `timer_store.py` (the timer store on the share);
-the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
+the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the headless-response nudge
+`nudges.py` (`NudgeService`), the one cross-environment service, which reads one env's response
+through `sessions.py` and delivers into another env's worker; the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
 `dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`,
@@ -92,8 +95,8 @@ request and a ten-minute build.
 | Client | Used by | Timeout |
 | --- | --- | --- |
 | `http_client` | the GitHub API, for repo discovery | `GITHUB_TIMEOUT_SECONDS = 15.0` |
-| `worker_http_client` | every buffered worker call — sessions, tunnel, rename push | `WORKER_TIMEOUT_SECONDS = 15.0` |
-| `sessions_stream_http_client` | the headless response SSE passthrough | `STREAM_TIMEOUT` — 5 s connect, **60 s read** |
+| `worker_http_client` | every buffered worker call — sessions, tunnel, rename push, nudge delivery | `WORKER_TIMEOUT_SECONDS = 15.0` |
+| `sessions_stream_http_client` | the headless response SSE passthrough, and the nudges' watches over it | `STREAM_TIMEOUT` — 5 s connect, **60 s read** |
 | `notifications_http_client` | the per-env worker notification SSE subscriptions | `STREAM_TIMEOUT` |
 | `project_worker_http_client` | `kc project setup/build/test/lint` | `PROJECT_COMMAND_TIMEOUT` — 5 s connect, **600 s read** |
 

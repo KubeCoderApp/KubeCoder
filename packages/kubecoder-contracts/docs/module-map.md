@@ -12,7 +12,9 @@ module rather than being filed under whichever surface came first.
   shapes hanging off it. One schema for both, so a fetch and a frame are byte-identical.
 - **`controller_api.py`** — everything on ① that is not the `Environment`: the create and rename
   requests, `EnvWait` — the `none|ready|settled` levels a lifecycle call may be held to — and
-  `EnvWaitOutcome`, the `KubeCoder-Wait` header's answer on a held one, the repo cleanup's
+  `EnvWaitOutcome`, the `KubeCoder-Wait` header's answer on a held one, the headless send and
+  response routes' caller-identity header names (`CALLER_ENV_HEADER`, `CALLER_SESSION_HEADER`) and
+  their `KubeCoder-Nudge: pending` answer (`NUDGE_HEADER`, `NUDGE_PENDING`), the repo cleanup's
   `RepoCleanupResult`, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node capacity, the
   `/catalog` view, the generic `ListResponse[T]` envelope and the fleet's own
   `EnvironmentListResponse`, the named-client credential lifecycle (the client list, the mint pair,

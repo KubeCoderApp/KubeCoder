@@ -41,7 +41,9 @@ The bot reaches the controller over ① alone — the calls it makes, plus the f
 dials and holds. The **vscode-desktop** extension is a second such client, holding the same
 fleet-wide stream from the operator's own machine rather than from the cluster; it is the only ①
 client that is neither a chart Deployment nor in-pod. The mcp-server is a third north client of ①
-that opens no stream, its caller polling for outcomes instead. Inside the pod, `kc` and the in-pod
+that opens no stream, its caller polling for outcomes instead — bar a `fleetAdmin` pod's interactive
+session, which the controller tells through that pod's worker when a headless response it asked for
+is ready ([fleet-admin.md](../platform/fleet-admin.md), D277). Inside the pod, `kc` and the in-pod
 VS Code extension reach the daemon over its unauthenticated loopback listeners — and both also call
 ① for the environment they run in.
 

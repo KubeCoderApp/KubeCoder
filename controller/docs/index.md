@@ -60,7 +60,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   clients across three timeout regimes, and the two synchronous ones.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env then the
-  departure detector's arming, notifications, the SSH host-identity loop, then the upgrade roll
+  departure detector's arming, notifications, the pending nudges' re-arm, the SSH host-identity loop,
+  then the upgrade roll
   spawned behind the socket bind, and the timer loop behind the roll), the three kinds of
   concurrency, the bring-up executor and `BRINGUP_WORKERS`, the shutdown mark armed at the signal,
   the bounded connection drain, and the shutdown order.
@@ -89,8 +90,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 ## Lifecycle (`lifecycle/`)
 
 - [lifecycle/operations.md](lifecycle/operations.md) — the six operations (create / start / stop /
-  delete / reset / kill, D111), rename and the optional display name (D112), and the
-  record-don't-raise failure rule.
+  delete / reset / kill, D111), the pending nudges the stop, kill and delete routes drop, rename and
+  the optional display name (D112), and the record-don't-raise failure rule.
 - [lifecycle/gate.md](lifecycle/gate.md) — the per-env lifecycle gate (D127): the generation token
   that cancels a bring-up without blocking, the three safe points and the compensating delete, the
   single job slot, the outstanding-job count a held `wait` anchors on and the `on_settled` wake that
@@ -301,7 +302,12 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [surfaces/worker-client.md](surfaces/worker-client.md) — surface ③ outbound: what the control
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150), the project-command proxy (D152), the two pushes and what a failed one costs,
-  and the error mapping.
+  the retried nudge delivery, and the error mapping.
+- [surfaces/nudges.md](surfaces/nudges.md) — the headless-response nudge (D277), the controller's one
+  cross-environment action: the note held in the orchestrator's own record, taken on an accepted
+  send and on a not-ready response read and never twice, the watch that reads the response as
+  `get_session_response` does, the delivery retried until taken or refused, which stops drop the
+  notes and which keep them, and the boot re-arm after the cache warm.
 - [surfaces/notifications.md](surfaces/notifications.md) — the worker's server→client SSE stream
   (D074): the two forwards and the refresh's one further consumer (the pod-start SSH host-identity
   push), this channel's ownership of the worker-status cache entry (D097/D099),

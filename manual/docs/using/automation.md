@@ -303,12 +303,45 @@ Conventions for writing a session client:
   `wait_ms` defaulting to **15 minutes**, capped at **60**, an over-long ask cut to the cap. So the
   ordinary pattern is send → one `get_session_response` call → the whole answer. It returns
   `{turn, state, text}` with `state` one of `done`, `error` or `interrupted` — or `running`,
-  meaning the budget expired before the turn finished: call it again.
+  meaning the budget expired before the turn finished: call it again. From an interactive session in
+  a `fleetAdmin` environment it does not wait at all:
+  [you are told when the answer is ready](#told-instead-of-polling-in-a-fleetadmin-environment).
 - **`text` is the whole turn.** A turn that answers more than once — one that puts work in the
   background and picks it up again — is reported with every text it produced, in order and separated
   by blank lines, so a close-out it wrote early is in there beside its parting line rather than
   replaced by it. One exchange is left out: the environment's own question about [background work
   left running](#a-turn-that-leaves-background-work-running).
+
+### Told instead of polling, in a `fleetAdmin` environment
+
+An interactive session in a [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin)
+environment drives headless sessions without waiting for them: it sends, stops, and is told when
+each answer is ready. Nothing changes for the headless sessions it drives, and a headless session or
+a client outside KubeCoder keeps the long-poll above.
+
+- **`send_session_message` answers `{notice}`** there instead of `{}`: *You'll be notified in this
+  session when the response is available; fetch it with get_session_response then. Do not poll.*
+- **When the answer is ready, a message from `kubecoder` arrives in the session.** It names the
+  headless session, its environment and the turn:
+
+  > Headless session claude on environment pvginkel-foo-abc123 has a response (turn 3). Fetch it
+  > with get_session_response.
+
+  It needs no reply: call `get_session_response` then. When the headless session or its
+  environment is gone, the message carries no turn, and `get_session_response` reports what
+  happened. A session busy with a turn of its own gets the message at its next step. One whose
+  permission mode you switched by hand holds it until you approve it.
+- **`get_session_response` ignores `wait_ms` and answers at once**: the answer when the turn has
+  finished, an error when the session or its environment is gone, and otherwise `state: pending`
+  with `text` *Response not ready yet; you'll be notified in this session when it is available. Do
+  not poll.* A `pending` answer arranges the message just as the send does, and asking again
+  arranges no second one.
+- **A sub-agent is answered the same way**, and the message reaches the session that spawned it, so
+  a sub-agent reports back rather than waiting.
+- **The message is owed to the session, not to the moment.** If the environment it goes to is
+  restarting, or KubeCoder itself is, the message is delivered once the session is back.
+  Stopping or deleting that environment drops every message still owed to it, so a stopped session
+  is not woken later.
 
 ### A turn that leaves background work running
 
@@ -391,7 +424,9 @@ A tool error along the way names its cause, as
 `controller rejected the request [<reason>, status <code>]`. Three reasons matter here, and it is the
 reason rather than the status code that tells them apart:
 
-- **`worker-unreachable`** from a drive tool: the pod is away. Poll again.
+- **`worker-unreachable`** from a drive tool: the pod is away. Poll again. From an interactive
+  session in a `fleetAdmin` environment, `get_session_response` answers `pending` instead, and you
+  are told when the answer is ready.
 - **`conflict`**: the environment is not running. Wait for it as above, then resume. If that wait
   answers `error` or `stopped`, the environment did not come back — report it rather than retrying.
 - **`session-busy`**: that session is mid-turn and the environment is fine. It carries the same

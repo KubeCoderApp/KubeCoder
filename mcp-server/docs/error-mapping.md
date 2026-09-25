@@ -33,6 +33,10 @@ The `detail` is appended only when present.
   `delete_timer` on an unknown id is a `not-found` tool error, so a mistyped id never reads as done.
 - **A long-poll that times out.** `get_session_response` returns `state: running` so the caller
   re-polls; the turn is still alive.
+- **A response an in-fleet interactive caller is nudged about.** `get_session_response` returns
+  `state: pending` instead, and nothing is re-polled. That covers the headless session's worker
+  being unreachable too, once ① holds the note
+  ([session tools](session-tools.md#getting-the-answer-back)).
 
 ## Tools raise directly too
 

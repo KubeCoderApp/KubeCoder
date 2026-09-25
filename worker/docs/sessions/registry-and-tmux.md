@@ -166,6 +166,8 @@ measured evidence behind them and the accepted read cost: [last-activity.md](las
 
 ## Exact-match tmux targeting
 
-Every tmux `-t` site — has-session, kill, attach — uses `TmuxTarget(name)` = `"=" + name`. The leading
-`=` disables tmux's prefix matching, so an op on `claude` never accidentally crosses `claude-2`. This
-single helper is shared by the manager and the attach CLI.
+Every tmux `-t` site — has-session, kill, attach, and inbox delivery's list-panes — uses
+`TmuxTarget(name)` = `"=" + name`. The leading `=` disables tmux's prefix matching, so an op on
+`claude` never accidentally crosses `claude-2`. This single helper is shared by the manager and the
+attach CLI. List-panes appends a `:`, because it reads `-t` as a window
+([inbox-delivery.md](inbox-delivery.md#which-socket-is-the-sessions)).

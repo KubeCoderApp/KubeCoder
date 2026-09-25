@@ -40,14 +40,20 @@ through the shared unlocked atomic-write primitive at 0644, with no read and not
 environment the controller granted the `fleetAdmin` capability: the MCP registration that puts
 KubeCoder's north adapter in front of this pod's Claude, under the server key `kubecoder-fleet`. Its
 endpoint comes from the pod variable the controller projects and its bearer stays a `${VAR}`
-reference the file never resolves, so the token is never written to disk. Its remaining key is a
-per-server call `timeout` (`fleetmcp.CallTimeoutMs`, 65 minutes expressed in milliseconds), which is
-what makes a fleet tool's own wait usable at all: it is Claude Code's hard per-call timer, and it
-lifts the idle watchdog (300 s by default for an http server), which counts only responses and
-progress notifications — never the north adapter's keepalive pings — so without it a wait past five
-minutes dies client-side. `internal/fleetmcp` owns the path, the two variable
-names, the timeout and the content; nothing else in the worker spells them
-([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)).
+reference the file never resolves, so the token is never written to disk. Two more headers say who
+is calling: `X-Kubecoder-Environment-Id`, written literally from `env.json`, and
+`X-Kubecoder-Session-Name` as `${KUBECODER_SESSION_NAME:-}` — the in-pod server's own header, key
+and value alike ([../api/mcp-server.md](../api/mcp-server.md#which-session-is-calling), D251). So an
+interactive session sends its name and a headless turn sends it empty; the controller nudges a
+caller that names both (D277). Its remaining key is a per-server call `timeout`
+(`fleetmcp.CallTimeoutMs`, 65 minutes expressed in milliseconds), which is what makes a fleet tool's
+own wait usable at all: it is Claude Code's hard per-call timer, and it lifts the idle watchdog
+(300 s by default for an http server), which counts only responses and progress notifications —
+never the north adapter's keepalive pings — so without it a wait past five minutes dies client-side.
+`internal/fleetmcp` owns the path, the two variable names, the environment header, the timeout and
+the content; nothing else in the worker spells them. The session header is spelled in
+`internal/mcp` too, and `TestFleetRegistrationSaysWhoIsCalling` holds the two registrations to one
+key and value ([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)).
 
 Managed scope is what keeps a worker-owned registration out of `~/.claude/settings.json`, which is
 fleet-shared and the operator's ([../../../docs/platform/shared-home.md](../../../docs/platform/shared-home.md)).

@@ -30,7 +30,7 @@ the root [`docs/`](../../docs/index.md).
   rendered**, the caller's indent inside that budget, what folds and what prints whole, and the
   unbreakable token that may still overrun (D253).
 - [config-input.md](config-input.md) — the declarative input: strict-on-unknown-keys `env.json`, the
-  pod-env overlay, why required-ness is a per-command precondition, and the three path seams.
+  pod-env overlay, why required-ness is a per-command precondition, and the four path seams.
 - [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join rule, its five call
   sites, what the CLI sends, and the tmux-only missing-dir fallback.
 - [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
@@ -93,8 +93,8 @@ the root [`docs/`](../../docs/index.md).
   validated instead, and the remote project surface's deliberately `repoDirs`-only fan-out (D203).
 - [api/auth.md](api/auth.md) — the constant-time per-env bearer check, why it is wrapped **per route**,
   and why it is not the self-action token.
-- [api/problem-json.md](api/problem-json.md) — the five slugs, the always-absent `detail`, and the two
-  non-2xx paths that are plain text because the worker never renders them.
+- [api/problem-json.md](api/problem-json.md) — the seven slugs, the one problem that carries a
+  `detail`, and the two non-2xx paths that are plain text because the worker never renders them.
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556`
   sub-path (off-pod exclusion, not co-pod isolation), the cwd-carrying start, the two hook routes —
   the SessionStart report and the bodyless turn-boundary poke that folds the display fields — the VS
@@ -126,7 +126,8 @@ the root [`docs/`](../../docs/index.md).
   SessionStart hook and its report, the turn-boundary hooks and the two events they register on, the
   shared no-op guard that keeps both inert outside a worker-launched session, the
   resume→survival→fresh dance, the optimistic create path (D157), and the fleet MCP registration a
-  granted environment gets — including the call timeout that makes a fleet tool's wait usable.
+  granted environment gets — the two headers saying which environment and session is calling, and
+  the call timeout that makes a fleet tool's wait usable.
 - [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded preamble template,
   its seven rendered sections, the eager-cost policy and the `## Tooling` carve-out (D054/D187).
 - [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md) — the locked, atomic,
@@ -139,6 +140,10 @@ the root [`docs/`](../../docs/index.md).
   declines to write, naming and the cross-kind authority, the manager primitives, why the boot
   restore takes the mutex per row rather than across the loop, and exact-match tmux targeting
   (D069/D070).
+- [sessions/inbox-delivery.md](sessions/inbox-delivery.md) — writing one message into an interactive
+  session's Claude through Claude Code's undocumented cross-session inbox: the one line it takes, the
+  socket found per delivery from the tmux pane's pid rather than Claude's shared session registry,
+  the load-bearing trailing colon on the list-panes target, and the three refusals.
 - [sessions/last-activity.md](sessions/last-activity.md) — why `lastActivityAt` comes from transcript
   message **records** and never the file mtime, the discriminator, and the read cost (D164).
 - [sessions/working.md](sessions/working.md) — the required `working` on every session view (D269):

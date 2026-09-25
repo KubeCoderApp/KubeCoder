@@ -79,7 +79,9 @@ itself validates it.
 
 In a `fleetAdmin` environment the engine **prepends** the worker's own adapter registration to that
 list on every turn, so a session created with no `mcpConfig` at all still spawns one pair and a
-headless session reaches the fleet exactly as an interactive one does
+headless session reaches the fleet as an interactive one does. Its calls carry an empty session
+name, because its process never gets `KUBECODER_SESSION_NAME`, so it keeps the long-poll an
+interactive session is spared
 ([../../../docs/platform/fleet-admin.md](../../../docs/platform/fleet-admin.md)). It is computed per
 turn from `env.json`'s flag rather than held on the session, so it cannot go stale against the pod.
 An empty `mcpConfig` therefore emits no pair only where the environment holds no fleet reach.

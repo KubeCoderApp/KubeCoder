@@ -10,10 +10,11 @@ a not-found handler, so an unmatched path returns Go's plain-text `404 page not 
 mismatch on a registered pattern returns a plain-text `405`. Callers must treat a non-JSON body on
 those two as possible.
 
-`Detail` is never populated by any worker call site — the constructor takes no detail — so a worker
-problem document is always `{type, title, status}`.
+The constructor takes no detail, so a worker problem document is `{type, title, status}` — except
+`session-unavailable`, whose route sets `Detail` to the cause the delivery met
+([../sessions/inbox-delivery.md](../sessions/inbox-delivery.md)).
 
-## The five slugs
+## The seven slugs
 
 | Slug | Status | When |
 | --- | --- | --- |
@@ -21,6 +22,8 @@ problem document is always `{type, title, status}`.
 | `not-found` | 404 | a `{name}` op on an unknown session name, **and** an unknown project verb or component |
 | `capability-unavailable` | 409 | a tunnel route on an env with no tunnel capability, or an sshd route on an env with no sshd block |
 | `session-busy` | 409 | a headless `send` to a session already busy with an in-flight turn |
+| `conflict` | 409 | an inbox message addressed to a headless session, which has no inbox |
+| `session-unavailable` | 503 | an inbox message to an interactive session that cannot take one now — retryable, unlike `not-found` |
 | `internal` | 500 | see below |
 
 The 404 path uses the unknown-session sentinels — one for an interactive name, one for a headless name

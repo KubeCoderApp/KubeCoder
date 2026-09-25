@@ -1,8 +1,8 @@
 # The worker control client (surface ③, outbound)
 
 Everything the controller sends *south* into a per-env worker goes through `WorkerClient`
-(`worker_client.py`) and the five services that wrap it — `tunnel.py`, `sessions.py`,
-`projects.py`, `rename_service.py`, `ssh_identity.py`. The `httpx` clients it rides and their timeout regimes are
+(`worker_client.py`) and the six services that wrap it — `tunnel.py`, `sessions.py`,
+`projects.py`, `rename_service.py`, `ssh_identity.py`, `nudges.py`. The `httpx` clients it rides and their timeout regimes are
 [wiring.md](../architecture/wiring.md); the inbound ① half of the boundary is
 [api-boundary.md](../architecture/api-boundary.md).
 
@@ -12,9 +12,10 @@ The worker serves a small control API on a dedicated in-pod port (`44555` — hi
 never collides with a catalog or app port) on the pod IP, and every request carries the env's control
 token as a bearer (D004, D063 — [auth.md](../architecture/auth.md)). The controller reaches it
 **only** for things that must happen while the pod runs: the code-tunnel proxy, the session proxy,
-the project-command proxy, the live display-name push, the SSH host-identity push, and a `/status`
-read ([notifications.md](notifications.md)). It never tells the worker what it did with an answer:
-the surface is a read, a command and — for the two pushes — a state-delivery surface, never a
+the project-command proxy, the live display-name push, the SSH host-identity push, the delivery of a
+nudge into an interactive session, and a `/status` read ([notifications.md](notifications.md)). It
+never tells the worker what it did with an answer: the surface is a read, a command and — for the
+two pushes and the delivery — a state-delivery surface, never a
 handshake. It never polls the worker for env state — that comes from the
 [watch](../state/watch.md).
 
@@ -23,6 +24,10 @@ The host-identity `PUT` carries state only the controller has, so it is retried 
 loop's next tick until the worker holds it
 ([ssh-host-identity.md](../state/ssh-host-identity.md)); the whole identity goes every time, so a
 retry needs no read-back and a partial delivery cannot exist.
+
+A nudge delivery (`deliver_to_session`, `POST /sessions/{name}/inbox`) is retried on backoff until
+the worker takes it or refuses it as no such session, or a headless one — the note behind it is on
+the share, and the session it goes to may still be coming back ([nudges.md](nudges.md)).
 
 The reverse direction does not exist: there is **no worker→controller surface** (D002). The one
 server-push channel is still a stream the *controller* dials ([notifications.md](notifications.md)),

@@ -23,6 +23,7 @@ a file the operator edits.
 | `restartsAtLastReady` | the last-Ready restart watermark — [ready-watermark.md](ready-watermark.md) |
 | `quarantinedAt` | the repair's stand-in marker — [metadata-repair.md](metadata-repair.md) |
 | `mode`, `recoveryRefusal` | the env's declared `normal`/`recovery` mode and the refusal behind it — [recovery-mode.md](../lifecycle/recovery-mode.md) |
+| `nudges` | the pending notes whose nudge goes to one of this env's interactive sessions, `[]` in a record written before the field — [nudges.md](../surfaces/nudges.md) |
 
 `op` and `restartsAtLastReady`, plus the live pod, are the whole input to
 [status derivation](status-derivation.md); the record stores no status of its own.
