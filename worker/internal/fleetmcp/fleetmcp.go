@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
 // URLEnvVar and TokenEnvVar are the pod variables the controller projects onto the dev container of
@@ -25,6 +26,15 @@ import (
 const (
 	URLEnvVar   = "KUBECODER_MCP_URL"
 	TokenEnvVar = "KUBECODER_MCP_TOKEN"
+)
+
+// HeaderEnvironmentID and HeaderSessionName carry, on every fleet call, the calling environment's id
+// and the calling session's name. The session header is the in-pod server's own (mcp.HeaderSessionName,
+// D251), key and value alike; the setup suite holds the two registrations to that. Both are
+// self-asserted: the adapter's bearer is shared across the fleet, so nothing proves them.
+const (
+	HeaderEnvironmentID = "X-Kubecoder-Environment-Id"
+	HeaderSessionName   = "X-Kubecoder-Session-Name"
 )
 
 // ServerKey is the mcpServers key the registration writes. Claude derives every tool name from it
@@ -65,7 +75,12 @@ func ConfigPath(cfg *config.Config) string {
 // Claude Code 2.1.261 — `${VAR}` expands in both `url` and `headers`). The token is therefore never
 // written to disk; the file names the variable, and the pod is where its value lives. The call
 // timeout is what makes a fleet tool's own wait usable (CallTimeoutMs).
-func Registration(url string) map[string]any {
+//
+// Every call also says who is calling. The environment id is written literally: the file is this
+// pod's alone. The session name is the same ${KUBECODER_SESSION_NAME:-} expansion the in-pod server's
+// registration carries, so it resolves per process: an interactive session, whose launch line exports
+// the variable, sends its name; a headless turn, whose process never gets it, sends it empty.
+func Registration(url, envID string) map[string]any {
 	return map[string]any{
 		"mcpServers": map[string]any{
 			ServerKey: map[string]any{
@@ -73,7 +88,9 @@ func Registration(url string) map[string]any {
 				"url":     url,
 				"timeout": CallTimeoutMs,
 				"headers": map[string]any{
-					"Authorization": "Bearer ${" + TokenEnvVar + "}",
+					"Authorization":     "Bearer ${" + TokenEnvVar + "}",
+					HeaderEnvironmentID: envID,
+					HeaderSessionName:   "${" + session.EnvVarSessionName + ":-}",
 				},
 			},
 		},

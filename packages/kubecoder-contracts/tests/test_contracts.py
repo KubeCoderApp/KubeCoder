@@ -3433,6 +3433,7 @@ def test_problem_type_closure_is_additive() -> None:
         "secret-catalog-unavailable",
         "capability-unavailable",
         "session-busy",
+        "session-unavailable",
         "internal",
     ]
 

@@ -101,6 +101,41 @@ func TestFleetRegistrationWrittenForAGrantedEnvironment(t *testing.T) {
 	}
 }
 
+// Every fleet call says who is calling: the environment id, written literally from env.json, and the
+// calling session's name under the in-pod server's own header and expansion, so an interactive session
+// sends its name and a headless turn, whose process never gets the variable, sends it empty.
+func TestFleetRegistrationSaysWhoIsCalling(t *testing.T) {
+	t.Setenv(fleetmcp.URLEnvVar, testAdapterURL)
+	managedDir := t.TempDir()
+	home := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{
+		Home: home, ManagedClaudeMdDir: managedDir, FleetAdmin: true,
+	})
+	if err := RenderAndInstallClaude(cfg); err != nil {
+		t.Fatalf("RenderAndInstallClaude: %v", err)
+	}
+
+	entry := readJSON(t, filepath.Join(managedDir, fleetmcp.ConfigFile))["mcpServers"].(map[string]any)[fleetmcp.ServerKey].(map[string]any)
+	headers := entry["headers"].(map[string]any)
+	if headers["X-Kubecoder-Environment-Id"] != cfg.Env.EnvId {
+		t.Errorf("X-Kubecoder-Environment-Id = %v, want %q", headers["X-Kubecoder-Environment-Id"], cfg.Env.EnvId)
+	}
+	if want := "${KUBECODER_SESSION_NAME:-}"; headers["X-Kubecoder-Session-Name"] != want {
+		t.Errorf("X-Kubecoder-Session-Name = %v, want %q", headers["X-Kubecoder-Session-Name"], want)
+	}
+	if len(headers) != 3 {
+		t.Errorf("headers = %v, want Authorization and the two caller headers", headers)
+	}
+
+	// The session header is the loopback registration's own, key and value alike (D251).
+	loopback := readJSON(t, filepath.Join(home, ".claude.json"))["mcpServers"].(map[string]any)[mcpServerKey].(map[string]any)
+	for key, value := range loopback["headers"].(map[string]any) {
+		if headers[key] != value {
+			t.Errorf("fleet header %s = %v, want the loopback registration's %v", key, headers[key], value)
+		}
+	}
+}
+
 // The registration carries the per-server call timeout (fleetmcp.CallTimeoutMs) in milliseconds, and
 // it sits above the adapter's 60-minute wait clamp so the clamp is the rung a caller ever hits.
 func TestFleetRegistrationCarriesTheCallTimeout(t *testing.T) {

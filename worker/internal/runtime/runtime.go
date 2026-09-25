@@ -197,6 +197,11 @@ type Sessions interface {
 	// An untracked name returns the unknown-session sentinel (session.IsUnknownSession) and queues
 	// nothing — the in-pod MCP tool that calls this turns that into its own refusal.
 	QueueResumeNudge(name string) error
+	// DeliverMessage writes one message into the named interactive session's Claude inbox. An
+	// untracked name returns the unknown-session sentinel (session.IsUnknownSession); a tracked session
+	// whose pane or inbox socket cannot be reached returns session.ErrSessionUnavailable. The cross-kind
+	// Drive coordinator calls it for a name the headless engine does not own.
+	DeliverMessage(name, text string) error
 	// FoldDisplayFields folds every interactive row's derived display fields — its title derivation
 	// and lastActivityAt — onto the registry, writing only where a row's stored values moved, and
 	// reports whether it wrote. It is the turn-boundary route's body. A false means nothing was
@@ -264,6 +269,10 @@ type Drive interface {
 	// List only in order: most-recently-active first (the picker renders in list order from this one
 	// call) rather than by name.
 	ListLocal() contracts.SessionListResponse
+	// DeliverMessage writes one message into an interactive session's Claude inbox: nil once the line
+	// is written; session.ErrNotInteractive for a headless name; else the manager's answer
+	// (Sessions.DeliverMessage).
+	DeliverMessage(name, text string) error
 }
 
 // Runtime holds the resolved config and the capability handlers, plus the setup state

@@ -61,6 +61,10 @@ const (
 	// node-backed and mounted read-only on every tool/toolchain parity sidecar; nothing SSH-related
 	// touches ~/.ssh or the home tier either.
 	DefaultSshdDir = "/run/kubecoder-sshd"
+	// DefaultClaudeInboxDir is the directory Claude Code binds each process's cross-session inbox
+	// socket in, as <dir>/<pid>.sock, in the dev container. An undocumented Claude Code internal,
+	// read from the 2.1.282 bundle and seen live on that version.
+	DefaultClaudeInboxDir = "/tmp/cc-socks"
 )
 
 // Config is the fully-resolved runtime input: the mounted contract + the pod env bits.
@@ -101,6 +105,11 @@ type Config struct {
 	// "/run/kubecoder-sshd"); the capability reads THIS field so tests override it to a t.TempDir()
 	// path.
 	SshdDir string
+	// ClaudeInboxDir is the directory holding the interactive sessions' Claude inbox sockets. Like
+	// EnvNamePath it is a plain field defaulted in Load to a single-literal-source const
+	// (DefaultClaudeInboxDir = "/tmp/cc-socks"); delivery reads THIS field so tests point it at a
+	// directory of their own.
+	ClaudeInboxDir string
 }
 
 // ResolveLaunchCwd is the SINGLE cwd-normalization rule every resolution seam applies, per D091 —
@@ -232,6 +241,7 @@ func Load(environ map[string]string) (*Config, error) {
 		EnvNamePath:        envname.DefaultPath,
 		ManagedClaudeMdDir: DefaultManagedClaudeMdDir,
 		SshdDir:            DefaultSshdDir,
+		ClaudeInboxDir:     DefaultClaudeInboxDir,
 	}, nil
 }
 

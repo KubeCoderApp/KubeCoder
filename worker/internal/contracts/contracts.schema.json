@@ -270,6 +270,7 @@
         "secret-catalog-unavailable",
         "capability-unavailable",
         "session-busy",
+        "session-unavailable",
         "internal"
       ],
       "type": "string"

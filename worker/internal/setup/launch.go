@@ -46,6 +46,9 @@ type Launcher struct {
 	// tmuxAttached returns the set of tmux session names with a client attached (overridable in
 	// tests); backs the daemon-side TmuxAttached seam the manager reads for the interactive status.
 	tmuxAttached func() map[string]bool
+	// tmuxPanePid reads the pid of a tmux session's first pane (overridable in tests); backs the
+	// TmuxPanePid seam the manager's inbox delivery reads.
+	tmuxPanePid func(string) (int, error)
 	// newClock builds a fresh clock per survival poll (overridable in tests).
 	newClock func() clock
 	// surviveOverride, when set, replaces the survival-poll decision wholesale (tests).
@@ -59,6 +62,7 @@ func NewLauncher(cfg *config.Config, run wexec.Runner) *Launcher {
 		run:          run,
 		tmuxAlive:    session.TmuxSessionAlive,
 		tmuxAttached: session.AttachedTmuxSessions,
+		tmuxPanePid:  session.TmuxPanePid,
 		newClock:     func() clock { return newRealClock() },
 	}
 }
@@ -71,6 +75,10 @@ func (l *Launcher) TmuxAlive(name string) bool { return l.tmuxAlive(name) }
 // daemon-side attach detection the manager reads for the interactive unified status). It shares the
 // same injectable seam idiom as TmuxAlive, so a test drives it without a real tmux server.
 func (l *Launcher) TmuxAttached(name string) bool { return l.tmuxAttached()[name] }
+
+// TmuxPanePid returns the pid of the named tmux session's first pane, where the launch line runs
+// Claude (the same injectable seam idiom as TmuxAlive).
+func (l *Launcher) TmuxPanePid(name string) (int, error) { return l.tmuxPanePid(name) }
 
 func (l *Launcher) launchTmux(name, sessionID, cwd string, nudge session.Nudge, initialPrompt string) error {
 	env := withHomeOverride(os.Environ(), l.cfg.Home)

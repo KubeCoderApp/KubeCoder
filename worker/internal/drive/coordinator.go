@@ -19,7 +19,7 @@ import (
 
 // Interactive is the narrow tmux-manager surface the coordinator dispatches an interactive name to.
 // It is satisfied by *session.Manager (production) and the runtime.Sessions fake (tests) — both carry
-// List/ListLocal/Stop/Status. Kept narrow (four methods) so the coordinator depends only on what it
+// List/ListLocal/Stop/Status/DeliverMessage. Kept narrow so the coordinator depends only on what it
 // uses.
 type Interactive interface {
 	// List returns the interactive session views (each carrying mode = interactive).
@@ -32,6 +32,9 @@ type Interactive interface {
 	// Status returns the interactive status snapshot (with `attached`); the unknown-session sentinel
 	// (session.IsUnknownSession) for an unknown name.
 	Status(name string) (contracts.StatusSnapshot, error)
+	// DeliverMessage writes one message into the session's Claude inbox; the unknown-session sentinel
+	// for an unknown name, session.ErrSessionUnavailable for one that cannot take it now.
+	DeliverMessage(name, text string) error
 }
 
 // Coordinator wires the headless engine + the tmux manager behind the single NameAuthority. It is the
@@ -113,6 +116,16 @@ func (c *Coordinator) Status(ctx context.Context, name string, waitMs *int) (con
 		return c.engine.GetSession(ctx, name, waitMs)
 	}
 	return c.interactive.Status(name)
+}
+
+// DeliverMessage writes one message into an interactive session's Claude inbox. A headless name is
+// refused with session.ErrNotInteractive — interactive and headless names share one namespace, and a
+// headless session has no inbox; any other name goes to the manager.
+func (c *Coordinator) DeliverMessage(name, text string) error {
+	if c.authority.IsHeadless(name) {
+		return session.ErrNotInteractive
+	}
+	return c.interactive.DeliverMessage(name, text)
 }
 
 // End tears down a session kind-aware: a headless name → the engine's teardown; any other name → the
