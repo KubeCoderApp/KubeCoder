@@ -30,6 +30,7 @@ from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
 from .notification_cursors import NotificationCursorStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
+from .nudges import NudgeService
 from .pod_alive import PodAliveObserver
 from .podcomposer import PodComposer, SecretCatalog, deployment_facility_images
 from .projects import ProjectService
@@ -113,6 +114,9 @@ class ControllerContext:
     ssh_identity_loop: SshHostIdentityLoop
     # 227 — the per-project timers, on the share beside the minted client credentials.
     timers: TimerService
+    # 234 — the pending nudges: started in the lifespan once the cache is warm, and dropped for an
+    # env by the lifecycle routes and the timer's guarded stop.
+    nudges: NudgeService
     # 227 — runs a due timer in its project's first available environment. The loop is started
     # behind the boot upgrade roll (app.py); run-now drives the scheduler directly.
     timer_scheduler: TimerScheduler
@@ -272,6 +276,11 @@ def build_context(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
     )
 
+    # 234 — a pending note's watch reads the headless response through the session service; its
+    # nudge goes out on the shared worker client. Built ahead of the timer scheduler, whose guarded
+    # stop drops the stopped env's notes.
+    nudges = NudgeService(metadata_store, store, cache, k8s, session_service, worker_client)
+
     # 227 — the timer scheduler drives headless sessions in-process on the session service, and
     # starts nothing before the lifespan hands its loop the boot upgrade roll to wait on.
     timer_scheduler = TimerScheduler(
@@ -281,6 +290,7 @@ def build_context(
         env_service,
         env_waiter,
         session_service,
+        nudges,
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
     )
     timer_loop = TimerLoop(timer_scheduler)
@@ -425,6 +435,7 @@ def build_context(
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
         timers=timers,
+        nudges=nudges,
         timer_scheduler=timer_scheduler,
         timer_loop=timer_loop,
         env_service=env_service,

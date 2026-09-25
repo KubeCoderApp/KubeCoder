@@ -132,6 +132,27 @@ class ReadyWatermark(BaseModel):
     restarts: dict[str, int]  # container name → its own restart count, native sidecars included
 
 
+class PendingNudge(BaseModel):
+    """A pending note held in the record of the environment it is delivered in (slice 234): when
+    headless session ``headless_session`` in ``headless_env_id`` has a response, tell this
+    environment's interactive session ``session`` (``nudges.py``). ``id`` tells two notes for the
+    same watch apart, so removing one never removes a note taken after it."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    id: str
+    session: str
+    headless_env_id: str
+    headless_session: str
+
+    def same_watch(self, other: PendingNudge) -> bool:
+        return (self.session, self.headless_env_id, self.headless_session) == (
+            other.session,
+            other.headless_env_id,
+            other.headless_session,
+        )
+
+
 class EnvMetadata(BaseModel):
     """The durable per-env record (identity + lifecycle), persisted as ``metadata.json``."""
 
@@ -248,6 +269,12 @@ class EnvMetadata(BaseModel):
     # (``extra="ignore"`` plus these defaults), which is what it was.
     mode: EnvMode = EnvMode.normal
     recovery_refusal: str | None = None
+    # THE PENDING NUDGES (slice 234): notes whose nudge goes to one of this env's interactive
+    # sessions. They live here because their lifetime is this env's: a stop that leaves it stopped
+    # clears them (``nudges.py``) and a delete removes them with the record, while a restart or an
+    # upgrade roll keeps them. A note leaves the list once its nudge is delivered or dropped. An old
+    # ``metadata.json`` without the field loads with none.
+    nudges: list[PendingNudge] = []
 
     @property
     def op_instance(self) -> tuple[EnvOp, datetime]:
@@ -804,6 +831,37 @@ class MetadataStore:
             updated = meta.model_copy(update={"name": name})
             self.write(updated)
             return updated
+
+    def add_nudge(self, env_id: str, nudge: PendingNudge) -> bool:
+        """Store ``nudge`` unless a note for the same watch is already stored; ``True`` when it was
+        added. Raises ``KeyError`` when the env has no record."""
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None:
+                raise KeyError(env_id)
+            if any(held.same_watch(nudge) for held in meta.nudges):
+                return False
+            self.write(meta.model_copy(update={"nudges": [*meta.nudges, nudge]}))
+            return True
+
+    def remove_nudge(self, env_id: str, nudge_id: str) -> None:
+        """Remove the note ``nudge_id``; a note or a record already gone is left as it is."""
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None:
+                return
+            kept = [held for held in meta.nudges if held.id != nudge_id]
+            if len(kept) != len(meta.nudges):
+                self.write(meta.model_copy(update={"nudges": kept}))
+
+    def clear_nudges(self, env_id: str) -> list[PendingNudge]:
+        """Remove every note of the env and answer them. Writes nothing when there are none."""
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None or not meta.nudges:
+                return []
+            self.write(meta.model_copy(update={"nudges": []}))
+            return meta.nudges
 
     # --- recents MRU -------------------------------------------------------------------
 

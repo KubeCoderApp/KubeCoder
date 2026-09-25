@@ -1000,6 +1000,7 @@ def make_context(
     from kubecoder_controller.image_digests import ImageDigestResolver
     from kubecoder_controller.notification_cursors import NotificationCursorStore
     from kubecoder_controller.notifications import NotificationSubscriptionManager
+    from kubecoder_controller.nudges import NudgeService
     from kubecoder_controller.pod_alive import PodAliveObserver
     from kubecoder_controller.podcomposer import PodComposer, SecretCatalog
     from kubecoder_controller.projects import ProjectService
@@ -1137,6 +1138,9 @@ def make_context(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
     )
 
+    # 234 — the pending nudges, wired as the production root (context.py).
+    nudges = NudgeService(metadata_store, store, cache, k8s, session_service, worker_client)
+
     # 227 — the timer scheduler, wired as the production root (context.py) on the same clock as the
     # timers: a test drives a pass through ``timer_scheduler.tick_once()``.
     timer_scheduler = TimerScheduler(
@@ -1146,6 +1150,7 @@ def make_context(
         env_service,
         env_waiter,
         session_service,
+        nudges,
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
         **timer_kwargs,
     )
@@ -1278,6 +1283,7 @@ def make_context(
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
         timers=timers,
+        nudges=nudges,
         timer_scheduler=timer_scheduler,
         timer_loop=timer_loop,
         env_service=env_service,

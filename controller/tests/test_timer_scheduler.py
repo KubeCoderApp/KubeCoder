@@ -55,7 +55,7 @@ from kubecoder_controller.env_wait import DEFAULT_WAIT_MS, Held, answerable
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LivePod
-from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.metadata import EnvOp, MetadataStore, PendingNudge
 from kubecoder_controller.sessions import SessionService
 from kubecoder_controller.timer_scheduler import (
     CLAMP_MARK,
@@ -273,6 +273,7 @@ class Harness:
             self.context.env_service,  # type: ignore[arg-type]
             self,  # type: ignore[arg-type]
             self.sessions,
+            self.context.nudges,
             run_timeout=run_timeout,
             clock=self.clock,
             reopen_delay=0,
@@ -737,6 +738,36 @@ def test_a_stopped_environment_is_started_for_the_run_and_stopped_after_it(
     success = h.timer(timer.timer_id).last_success
     assert success is not None
     assert (success.env_id, success.result) == (BETA, "Started and done.")
+
+
+@pytest.mark.parametrize("stopped", [True, False], ids=["stopped", "left-running"])
+def test_the_guarded_stop_drops_the_nudges_owed_to_the_environment_it_stops(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, stopped: bool
+) -> None:
+    # Slice 234: a timer's stop leaves the environment stopped, so the nudges owed to its sessions
+    # go with it; an environment the guarded stop leaves running keeps them.
+    h = _harness(config, settings, metadata_store)
+    h.add_env(BETA, name="beta", running=False)
+    note = PendingNudge(
+        id="n1", session="claude", headless_env_id=ALPHA, headless_session="claude-4"
+    )
+    metadata_store.add_nudge(BETA, note)
+    h.create()
+    gate = Gate()
+    h.streams.default = [gate, result_frame()]
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(AT)
+        await _until(lambda: len(h.worker.sent) == 1)
+        if not stopped:
+            h.worker.sessions[BETA] = [session_view("claude", working=True)]
+        gate.open()
+        await run
+
+    asyncio.run(scenario())
+
+    assert h.stopped == ([BETA] if stopped else [])
+    assert metadata_store.read(BETA).nudges == ([] if stopped else [note])
 
 
 def test_the_start_takes_the_first_stopped_normal_unerrored_candidate_in_name_order(

@@ -171,6 +171,8 @@ def create_app(context: ControllerContext) -> FastAPI:
         # The cache is now warm, so the running set is derivable: dial every already-running env.
         if context.notifications is not None:
             await context.notifications.start()
+        # 234 — re-arm the pending nudges, after the watch warmed the cache (NudgeService.start).
+        await context.nudges.start()
         # 170 — the SSH host-identity renewal tick. It runs AFTER the subscribers: its pass walks
         # the worker-status cache, which only they fill, so a pass before them would find nothing.
         # An asyncio task rather than a daemon thread — its pass ends in a surface-③ call on the
@@ -214,6 +216,8 @@ def create_app(context: ControllerContext) -> FastAPI:
             # Ahead of the clients below: a timer run drives the worker clients this teardown
             # closes.
             await context.timer_loop.stop()
+            # Ahead of the clients below, which the nudges' watches and deliveries ride.
+            await context.nudges.stop()
             # Ahead of the notification subscribers and the clients below: an in-flight pass holds
             # the worker client this teardown goes on to close.
             await context.ssh_identity_loop.stop()
@@ -370,12 +374,16 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     @app.post("/environments/{env_id}/stop", response_model=Environment, dependencies=stop_auth)
     async def stop_environment(env_id: str, response: Response) -> Environment:
+        # A stop that leaves the env stopped drops the nudges owed to its sessions (slice 234), and
+        # so do kill and delete below; the stop inside a restart or an upgrade roll never does.
+        await context.nudges.drop(env_id)
         env = await anyio.to_thread.run_sync(context.env_service.stop, env_id)
         response.status_code = 200 if env.status == EnvStatus.stopped else 202
         return env
 
     @app.post("/environments/{env_id}/kill", response_model=Environment, dependencies=operator_only)
     async def kill_environment(env_id: str, response: Response) -> Environment:
+        await context.nudges.drop(env_id)
         env = await anyio.to_thread.run_sync(context.env_service.kill, env_id)
         response.status_code = 200 if env.status == EnvStatus.stopped else 202
         return env
@@ -401,6 +409,9 @@ def create_app(context: ControllerContext) -> FastAPI:
         dependencies=operator_only,
     )
     async def delete_environment(env_id: str) -> Environment:
+        # Ahead of the delete: its teardown removes the record, and a write racing that removal
+        # recreates the env's folder.
+        await context.nudges.drop(env_id)
         return await anyio.to_thread.run_sync(context.env_service.delete, env_id)
 
     @app.post(

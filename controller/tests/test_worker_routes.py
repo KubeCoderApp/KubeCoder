@@ -94,6 +94,8 @@ def _canned_response(method: str, path: str) -> httpx.Response:
         return httpx.Response(200, json=_SESSION_LOG_BODY)
     if path.endswith("/interrupt"):  # POST interrupt → 204
         return httpx.Response(204)
+    if path.endswith("/inbox"):  # POST a message into an interactive session → 204
+        return httpx.Response(204)
     if path == "/env-name":
         return httpx.Response(204)
     if path == "/projects" and method == "GET":
@@ -134,6 +136,7 @@ def _record_client_routes() -> set[tuple[str, str]]:
         await client.start_session(_POD_IP, _TOKEN)
         await client.stop_session(_POD_IP, _TOKEN, _NAME)
         await client.set_env_name(_POD_IP, _TOKEN, _NAME)
+        await client.deliver_to_session(_POD_IP, _TOKEN, _NAME, "hello")
         # 075 headless drive — the buffered ops (the response SSE is streamed separately).
         await client.create_headless(_POD_IP, _TOKEN, None)
         await client.send_headless(_POD_IP, _TOKEN, _NAME, "hello")
