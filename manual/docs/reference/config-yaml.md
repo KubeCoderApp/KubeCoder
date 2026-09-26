@@ -276,7 +276,11 @@ names the host it expected. An ordinary entry carries no such restriction: it ma
 `git clone` can reach, and only its token changes with the host.
 
 - An **ordinary** entry (`shared` absent or `false`): adding one is picked up by the next restart —
-  the missing checkout is cloned. Removing one changes nothing; the checkout stays on disk.
+  the missing checkout is cloned, and pod start runs its
+  [`setup`](project-yaml.md#setup-build-test-lint). That is all the restart does for it, so you can
+  skip the restart: `git clone` the entry's URL into the folder it names yourself and run
+  `kc project setup` in it, and the next restart finds the checkout and leaves it alone. Removing
+  one changes nothing; the checkout stays on disk.
 - A **shared** entry: the clone is made outside `/work` and mounted in, so adding one, removing one
   or flipping `shared` changes the pod's *mounts*. The restart clones it into the pool and brings the
   pod back with the mount in place. See [what a restart does to your working
