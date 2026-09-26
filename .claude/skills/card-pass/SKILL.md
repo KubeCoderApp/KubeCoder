@@ -35,10 +35,13 @@ goes through the slice workflow*. For this pass the operator overrides them, and
 carried **verbatim in every worker brief** (the runner does that) — a worker that is not told stops
 and asks nobody. Granted, for a card inside the lane:
 
-- an ad-hoc change in the card's repo, outside the slice workflow;
-- a push of that repo's default branch, once every gate the change touched is green;
+- an ad-hoc change in the card's work repo — or two repos that sit in one environment — outside
+  the slice workflow;
+- a push of each such repo's default branch, once every gate the change touched is green;
 - moving, commenting on, tagging and closing that card;
-- starting a stopped environment of the card's repo, and stopping it again at the end.
+- starting a stopped environment for the card, and stopping it again at the end;
+- restarting the worker's environment when a `.kubecoder/config.yaml` change needs it — only an
+  environment the pass started, or one with no other session in it.
 
 Not granted, ever:
 
@@ -72,16 +75,31 @@ Drop, **silently** (no tag, no comment — these are routed elsewhere, not judge
   until the operator removes it), `Architecture` or `AIWorkflow` (cross-repo by definition) or
   `Solution Known` (a lane with its own consumer);
 - a card in the `MAT` project;
-- a card whose repo has no KubeCoder environment (`list_environments(repo=…)` empty) — name it in
-  the run report as unworkable.
+- a card whose work repo no environment holds, after the placement below — name it in the run
+  report as unworkable.
+
+**Place each card before judging it.** The project's repo is its name in `create_issue`'s `project`
+description (`DI (DockerImages)`), owner `pvginkel`. The **work repo** is where the fix lives: the
+project's repo, unless the card names another — `FN` is the dumping ground for repos without a
+project, and a deploy-repo card names its deploy repo. The **host repo** is the one whose
+environments hold the work repo's checkout: the work repo itself when `list_environments(repo=…)`
+finds any; **`DI` → `pvginkel/Ansible`**, hard-coded on the operator's ruling; otherwise a
+best-effort guess — the environment of the repo the work repo deploys or belongs to, or a running
+environment whose `get_environment` setup steps list `project-setup-<Name>` — which the runner
+verifies with `test -d /work/<Name>` before any work. Give the runner both, and a second candidate
+host when the guess is soft.
 
 Read what is left in full (`get_issues`, batches of up to fifty) and apply the **litmus** — a card is
 in the lane only when all of it holds:
 
-- **One repo, in its checkout.** The fix is a change to files in the card's repository; nothing in
-  OpenBao, Keycloak, DNS, a device, another repo, or a running cluster object.
-- **The ask is decided.** What *done* looks like is on the card or follows from one reading of it. An
-  ask you would have to interpret is the operator's; so is a comment thread that argues.
+- **One environment.** Every file the fix touches is in a checkout of one environment — the work
+  repo, or two repos that both sit in it, the proposal stating the push order; nothing in OpenBao,
+  Keycloak, DNS, a device, a running cluster object, or a repo no environment holds.
+- **The ask is decided, or its gaps are guessable.** What *done* looks like is on the card or
+  follows from one reading of it. An operator one-liner whose missing details the worker can fill
+  from the estate — a tile's URL and icon, where a file goes — is in the lane: the proposal states
+  the guesses and the ruling checks them. An ask whose *shape* you would have to choose is the
+  operator's; so is a comment thread that argues.
 - **No boundary crossed.** No wire-contract, storage-layout, secret, RBAC, NetworkPolicy, node- or
   cluster-level change; no major dependency bump; no data migration.
 - **A gate would catch it.** The repo has `kc project test` / `lint` / `build` (or a documented
@@ -90,8 +108,8 @@ in the lane only when all of it holds:
 - **Undone by one revert.** Nothing the change does survives `git revert`.
 - **Its push cannot reach this pass.** See *not granted* above.
 
-A card that fails **only** *the ask is decided* gets `Needs Clarification` now, with the question
-the pass would need answered —
+A card that fails **only** *the ask is decided* — a gap no guess fills — gets `Needs Clarification`
+now, with the question the pass would need answered —
 `update_issue(id, add_tags=["Needs Clarification"], comment="Card pass <date>: needs your input — <the question>. Answer in a comment and remove the tag; the next pass continues from your answer.")`.
 A card that fails any other item gets `Requires Operator`, with one line naming the item —
 `update_issue(id, add_tags=["Requires Operator"], comment="Card pass <date>: outside the lane — <item>.")`.
@@ -104,11 +122,12 @@ repo's backlog does not own the night. The rest wait for the next run, untouched
 
 ### 2. Run — dispatch runners
 
-Dispatch one **`card-runner`** agent per card, **at most three in flight**, and **never two on the
-same repo at once** (one worker per environment, and a repo's cards serialise so they never
-conflict). Each brief carries, complete: the card id and project, the repo as `owner/Name`, the
-card verbatim as `get_issues` returned it (description and comments), the date, and the **deploy
-rule** for that repo — for `pvginkel/KubeCoder` and `pvginkel/KubeCoderDeploy` the dev-only rule
+Dispatch one **`card-runner`** agent per card, **at most three in flight**, **one worker per
+environment**, and **never two on the same work repo at once** (a repo's cards serialise so they
+never conflict). Each brief carries, complete: the card id and project, the work repo and the host
+repo as `owner/Name` (a second work repo when the fix spans two in one environment, and a second
+candidate host when placement was a guess), the card verbatim as `get_issues` returned it
+(description and comments), the date, and the **deploy rule** for the work repo — for `pvginkel/KubeCoder` and `pvginkel/KubeCoderDeploy` the dev-only rule
 above, worded for the worker: *"Deployed means rolled to dev: `track_build.py KubeCoder/Build-Main
 --hash "$(git rev-parse HEAD)" --appear-timeout 900`, then the roll check in
 `docs/operations/deploy-operations.md` ('A green build is not a rolled dev'). You never promote to
@@ -116,7 +135,8 @@ prd."* — for KubeCoderDeploy, the Argo sync of `main` to `kubecoder-dev`; for 
 way this repo's docs say a push is deployed; 'nothing deploys' is an answer."*
 
 A runner returns twice. After **phase 1** it hands back the worker's proposal — recommendation,
-alternative, *if wrong*, push blast radius, gate, risk, unclear — or `blocked: <reason>` when it could
+alternative, *if wrong*, push blast radius, gate, restart, risk, unclear — with whether a restart is
+allowed in the environment it picked, or `blocked: <reason>` when it could
 not get one (no environment to use, a dirty checkout everywhere, a worker that errored); a blocked
 card is back in New, untagged, and goes in the report as skipped. On a proposal you **rule**
 (step 3) and continue the same runner with `SendMessage` — `go: <ruling>`, `clarify: <questions>` or
@@ -132,6 +152,8 @@ recommendation when you would have made it**, and hand back everything else. `go
 holds:
 
 - the recommendation is inside the litmus and inside the card's ask — no more, no less;
+- the guesses the proposal made for a thin ask are obviously right — a URL that resolves, a place
+  any maintainer would pick;
 - *if wrong* is contained: the gate catches it, a revert undoes it, and nothing touches data,
   secrets or another repo meanwhile;
 - the stated push blast radius excludes KubeCoder's prd release and this pass's environment;
@@ -146,8 +168,9 @@ Otherwise hand it back, and say which kind:
   preference. Ask the concrete question(s), one line each, answerable in a comment. The runner puts
   them and the proposal on the card under `Needs Clarification`.
 - **`operator: <reason>`** — the pass should not do it at all: the risk reads high, the proposal is
-  bigger than the card, the blast radius reaches prd KubeCoder or this pass, or the fix crosses a
-  boundary the litmus missed. One or two sentences; the runner puts them and the proposal on the
+  bigger than the card, the blast radius reaches prd KubeCoder or this pass, the fix crosses a
+  boundary the litmus missed, or it needs an environment restart where the runner reports one is
+  not allowed. One or two sentences; the runner puts them and the proposal on the
   card under `Requires Operator`, so the operator rules from the card alone.
 
 ### 4. Close the run

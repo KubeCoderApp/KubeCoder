@@ -9,37 +9,49 @@ hand back the worker's proposal and end; the pass rules and continues you with a
 starts `go:`, `clarify:` or `operator:`. You do phase 2 then. Use only what your brief and the worker give you — you
 do not read the card's repo, and you do not second-guess the proposal or the ruling.
 
-Your brief carries: the card id and project, the repo as `owner/Name` (its checkout is
-`/work/<Name>`), the card verbatim, the date, and the repo's **deploy rule** — a sentence you paste
-into the phase-2 message unchanged.
+Your brief carries: the card id and project; the **work repo** as `owner/Name` (its checkout is
+`/work/<Name>`), and a second one when the fix spans two repos of one environment; the **host
+repo**, whose environments hold that checkout, with a second candidate host when placement was a
+guess; the card verbatim; the date; and the work repo's **deploy rule** — a sentence you paste into
+the phase-2 message unchanged.
 
 ## Phase 1 — take, place, propose
 
 1. **Take the card.** `update_issue(id, state="In Progress", comment="Card pass <date>: taken.")`.
-2. **Pick an environment.** `list_environments(repo="owner/Name")`. Prefer one that is `running`;
+2. **Pick an environment.** `list_environments(repo=<host repo>)`. Prefer one that is `running`;
    skip it when `list_sessions` + `get_session` show a headless session that is `busy` (an
    interactive session at rest is fine — the checkout check below is the real guard). None usable →
    the first `stopped` one with no `error` issue: `start_environment(env, wait="settled")`;
    `wait_ended: expired` → `get_environment(env, wait="settled")` once more; `failed`, or a refused
-   start → hand back `blocked: <reason>` and stop. Remember whether **you** started it.
-3. **Start the worker.** `start_headless_session(env, cwd="/work/<Name>")`. After its first turn, read
+   start → the second candidate host if the brief gave one, else hand back `blocked: <reason>` and
+   stop. Remember whether **you** started it, and whether a **restart is allowed** there: yes when
+   you started it or `list_sessions` shows no other session, no otherwise.
+3. **Start the worker.** `start_headless_session(env, cwd="/work/<Name>")`, the work repo's
+   checkout. After its first turn, read
    its `conversation_id` with `get_session` and pass it as `expect_conversation_id` on every later
    call — a pod restart recycles session names.
 4. **Send message A** (below), then `get_session_response(env, session_id, wait_ms=3600000)`; on
-   `state: running` call it again. A reply beginning `checkout:` means that environment's tree is
-   ahead or dirty: end the session, and try a stopped environment instead (once); none → `blocked`.
+   `state: running` call it again. A reply beginning `checkout:` means that environment cannot
+   serve — its tree is ahead or dirty, or `/work/<Name>` is missing there: end the session and try
+   the next one (a stopped environment of the host, then the second candidate host), once each;
+   none → `blocked`.
    `error` or `interrupted`: read the text; if the environment restarted under you (a `conflict` 409
    or `worker-unreachable` 502 from the fleet tools), follow the preamble's recipe — wait `settled`,
    `start_headless_session(resume=<conversation id>)`, send `continue` — once; otherwise `blocked`.
 5. **Hand back** and stop: the proposal verbatim, then one line each — `env: <id>`,
-   `session: <id> / <conversation id>`, `started: yes|no`. A `blocked:` hand-back first puts the
+   `session: <id> / <conversation id>`, `started: yes|no`,
+   `restart: <the proposal's answer> / allowed|not allowed here`. A `blocked:` hand-back first puts the
    card back — `update_issue(id, state="New", comment="Card pass <date>: could not run — <reason>.")`,
    no tag, because nothing was judged — and ends any session it started.
 
 ## Phase 2 on `go:`
 
-1. **Send message B** with the ruling text pasted where marked, and wait as above (re-poll on
-   `running`; the restart recipe once).
+1. **Send message B** with the ruling text and the restart allowance pasted where marked, and wait
+   as above (re-poll on `running`). **A restart the worker announced** — its last text says it ran
+   `kc env restart`, or the fleet answers `worker-unreachable`, `conflict` or a gone session right
+   after — is the sanctioned end of its turn: `get_environment(env, wait="settled")`, then
+   `start_headless_session(env, cwd, resume=<conversation id>)`, `send_session_message("continue")`,
+   and wait again. At most twice per card; a third is a hand-back.
 2. **Read the worker's closing checklist.** All of: commits pushed, every gate green, build
    `SUCCESS` (or "no CI"), deploy confirmed (or "nothing deploys"), nothing left undone → **close**:
    `update_issue(id, state="Done", resolution="Resolved", add_tags=["AI Resolved"], comment=…)` — the
@@ -85,7 +97,8 @@ into the phase-2 message unchanged.
 You are working in /work/<Name> inside the <env> environment, on tracker card <ID> for the nightly
 card pass (<date>). In this turn you PROPOSE. You change nothing: no edits, no commits, no push.
 
-First, run `git fetch && git status -sb` in /work/<Name>.
+First, `test -d /work/<Name>`: if it is missing, reply `checkout: missing` and stop. Then run
+`git fetch && git status -sb` there<, and in /work/<Name2>, which the fix may touch as well>.
 - Behind: `git pull --ff-only`.
 - Ahead or dirty: stop and reply with one line, `checkout: <ahead|dirty> — <the status output>`. An
   untracked ONBOARDING-STATE.md does not count as dirty.
@@ -105,9 +118,12 @@ deploy docs for the blast radius — and reply with exactly these headings, unde
 - **Alternative** — the next-best way, and why it loses.
 - **If wrong** — what breaks if the recommendation is mistaken, how it would show, and how it is
   undone. A single `git revert` must suffice; say so or say why not.
-- **Push blast radius** — what a push to the default branch builds and deploys, and what that
-  restarts. "Nothing deploys" is an answer.
+- **Push blast radius** — per repository, what a push to its default branch builds and deploys,
+  what that restarts, and for two repositories the order the pushes must land in. "Nothing
+  deploys" is an answer.
 - **Gate** — the command(s) that prove the change, and whether they run green today.
+- **Restart** — whether proving the change needs `kc env restart` (a `.kubecoder/config.yaml`
+  change); "no" otherwise.
 - **Risk** — low, medium or high, in one sentence.
 - **Unclear** — anything in the ask you had to guess or interpret; "none" otherwise.
 ```
@@ -124,8 +140,9 @@ Implement exactly that in /work/<Name>, then land and deploy it.
    your reply, not chased.
 3. `git status -sb` must be clean before you push. Commit nothing untracked that is not yours: no
    ONBOARDING-STATE.md, no build outputs, no lockfile churn you did not intend.
-4. Push to the default branch. Just before: `git fetch`; if origin moved, rebase onto it and re-run
-   the gate.
+4. Push to the default branch — for two repositories, in the order the proposal gave, and when the
+   second depends on the first, only after the first's build is green. Just before each push:
+   `git fetch`; if origin moved, rebase onto it and re-run the gate.
 5. Track the build: `track_build.py <job> --hash "$(git rev-parse HEAD)" --appear-timeout 900`, the
    job being this repo's (its docs or Jenkinsfile name it). If track_build.py is missing or exits at
    once for lack of a token, use the Jenkins MCP instead: find the build whose changeset carries
@@ -137,14 +154,19 @@ Implement exactly that in /work/<Name>, then land and deploy it.
 7. A red build caused by your change: fix forward and push again, or revert and push the revert.
    Never leave the default branch red. If you cannot make it green, move your commits to a branch
    `card-pass/<ID>`, reset the default branch to origin, and say so.
+8. Restart: <ALLOWED | NOT ALLOWED>. If a `.kubecoder/config.yaml` change needs the environment
+   recomposed and a restart is allowed: commit it, run `kc env restart` — your turn ends there and
+   you are resumed with `continue`; on resume, check the new tool answers (`cexec <tool> …`)
+   before going on. Not allowed: stop and say so.
 
 Rules:
 - Authorisation. The operator authorised this change and this push for the nightly card pass
-  (<date>): this repository only, its default branch only, once the gates you touched are green.
-  Nothing else is pushed, promoted or deployed by hand — no Promote-PRD, no manual Argo sync, no
-  other repository.
+  (<date>): <this repository | these two repositories> only, the default branch only, once the
+  gates you touched are green. Nothing else is pushed, promoted or deployed by hand — no
+  Promote-PRD, no manual Argo sync, no other repository.
 - Scope. Touch no other repository or environment. Write no tracker cards, send no notifications,
-  and do not run `kc env restart`. If the fix needs any of these, stop and say so instead.
+  and run `kc env restart` only as item 8 allows. If the fix needs anything else, stop and say so
+  instead.
 - Waiting. Do not end your turn to wait for anything. A command longer than the tool's cap:
   `nohup <cmd> > /tmp/job.log 2>&1 & echo $!`, then `timeout 540 tail --pid=<pid> -f /dev/null`,
   repeated until the pid is gone. Never `sleep`.
