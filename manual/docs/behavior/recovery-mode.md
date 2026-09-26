@@ -29,7 +29,7 @@ about it depends on the configuration that broke. You get:
 
 And nothing else. **None of what your file declares is in effect**: no services, no tool containers,
 no exposed ports, no image builder, no extra or shared repositories, no home overlays, none of your
-`env`, `secrets`, `packages` or `setup`. The card lists no services and no ports, and
+`env`, `secrets`, `secretFiles`, `packages` or `setup`. The card lists no services and no ports, and
 [`kc env describe`](../reference/cli/kc-env-describe.md) prints `(none)` for every section below the
 header.
 
@@ -77,9 +77,10 @@ Anything that stops KubeCoder building the environment from your file:
   `shared:` repository whose URL will not parse, a `repos:` entry landing on the primary repository's
   own folder;
 - a [name the catalog does not have](../reference/config-yaml.md#a-name-the-catalog-does-not-have) —
-  a `profile`, a `services` entry, a `tools[].use` or a `secrets` value your deployment's catalogs do
-  not hold, or a [key the catalog is missing](../reference/config-yaml.md#a-key-the-catalog-is-missing)
-  that a service you selected needs. Nothing is substituted or dropped to get such a file running;
+  a `profile`, a `services` entry, a `tools[].use`, a `secrets` value or a `secretFiles` entry your
+  deployment's catalogs do not hold, or a [key the catalog is
+  missing](../reference/config-yaml.md#a-key-the-catalog-is-missing) that a service you selected
+  needs. Nothing is substituted or dropped to get such a file running;
 - a **secret catalog the deployment cannot use** — unreadable, or missing a key the deployment itself
   names — which is not your file's fault at all: the error entry says so, and it is one to take to
   whoever runs the deployment.

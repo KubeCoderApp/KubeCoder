@@ -13,8 +13,9 @@ reader downstream is allowed to conclude from it.
 The floor is `podcomposer.recovery_manifest(repo)`: a `Manifest` naming the repo's own checkout
 directory as `cwd`, `github: none`, and nothing else — no profile (so the deployment's
 `defaultProfile` resolves), no services, no tools, no ports, no home overlays, no extra or shared
-repos, no secrets, and no kubeconfig grant, which it could not name in any case: grant names are the
-deployment's ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
+repos, no secrets or secret files, and no kubeconfig grant, which it could not name in any case:
+grant names are the deployment's
+([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
 `PodComposer.compose_recovery` composes it against an **empty** catalog-name set.
 
 That constant-ness is the property, not an implementation detail. The floor is the net a broken

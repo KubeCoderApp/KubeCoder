@@ -102,6 +102,9 @@ shared helper, so parity cannot drift between them:
   reading as an empty directory, the env-name file is readable there, and a rename of a running env
   is live in-tool with no extra machinery ([mounts.md](mounts.md)). Read `/run/kubecoder` exactly:
   the sshd volume's `/run/kubecoder-sshd` is a different volume and is **not** here.
+- **The `secretFiles` directory, read-only at `/run/secrets`**, when the manifest lists any key —
+  the dev container's own volume, so a tool reads a secret file at the path the mirrored environment
+  names ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md#secret-files-d279)).
 - **`HOME` plus the `KUBECODER_*` platform block**, merged over the tool's declared env
   ([pod-env.md](pod-env.md), D181).
 - **Shared `/tmp` and `/run/user/<uid>`** ([mounts.md](mounts.md)) — which is also where this

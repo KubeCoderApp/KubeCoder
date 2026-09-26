@@ -35,6 +35,7 @@ aggregate.
 | `env` and `secrets` names are POSIX env-var names | `Manifest` | a name breaks the shape |
 | `env` name is not platform-owned | `Manifest` | a `KUBECODER_*` or listed platform name |
 | `env` name is not duplicated | `Manifest` | a name repeats — refused, not resolved last-one-wins |
+| `secretFiles` key is not duplicated and is not also a `secrets` **value** | `Manifest` | a key repeats, or a `secrets` value names it — refused, not resolved either way |
 | `homeOverlays` entry is a single home-relative dir name | `Manifest` | absolute, contains `/`, is `.`/`..`, or blank |
 | every `capabilities.<name>` grant is a boolean | `ManifestCapabilities` (after) | a grant carries any other value — refused, never coerced |
 

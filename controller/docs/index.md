@@ -102,13 +102,13 @@ changing. Plan-writers assemble a slice's required reading from here.
   refusals as a synchronous 409 (D023), `/capacity` as a measured-usage + committed-limits view
   carrying the gate's own count-against-cap pair (D190) — and why its node needs no resolution of its
   own — and the placement failure that surfaces as a 500.
-- [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about a
-  repo's `.kubecoder/config.yaml`: the two seams that must agree, which faults take a bring-up into
-  recovery mode and where they are caught, why an extra repo may not land on the primary checkout
-  (D197), the one validator over the seven names a manifest draws from what the deployment offers and
-  the transition a dangling one refuses (D208) — the uncarved-out ESO add race included — why a
-  decision sits ahead of the dereference it governs, the catalog keys the deployment declares for
-  itself, and the one catalog resolution a bring-up or restart makes.
+- [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about
+  a repo's `.kubecoder/config.yaml`: the two seams that must agree, which faults take a bring-up
+  into recovery mode and where they are caught, why an extra repo may not land on the primary
+  checkout (D197), the one validator over the eight names a manifest draws from what the deployment
+  offers and the transition a dangling one refuses (D208) — the uncarved-out ESO add race included —
+  why a decision sits ahead of the dereference it governs, the catalog keys the deployment declares
+  for itself, and the one catalog resolution a bring-up or restart makes.
 - [lifecycle/recovery-mode.md](lifecycle/recovery-mode.md) — what a refused configuration costs
   (D205): the two modes, the constant floor and why config- and catalog-independence is the property
   rather than a detail, the durable mode's single writer and the paired refusal that validates with
@@ -239,10 +239,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   (D095), and both references as the app's pins, composed as written.
 - [kubernetes/mounts.md](kubernetes/mounts.md) — the volume inventory: the dev container's base
   mounts and which are shared onward, its two conditional dev-only ones (the builder socket and the
-  memory-backed sshd volume), shared runtime scratch, where its `/tmp` sticky bit comes from and
-  the exec sockets in it, service
-  data, the shared-repo overmounts (D122) and the three container classes that carry them, why no
-  container holds a Kubernetes credential (D136), and disjoint-by-construction volume names.
+  memory-backed sshd volume) and the `secretFiles` one shared onward, shared runtime scratch, where
+  its `/tmp` sticky bit comes from and the exec sockets in it, service data, the shared-repo
+  overmounts (D122) and the three container classes that carry them, why no container holds a
+  Kubernetes credential (D136), and disjoint-by-construction volume names.
 - [kubernetes/home-and-overlays.md](kubernetes/home-and-overlays.md) — the home stack as mounted: the
   three tiers and which dirs persist (D096/D115), the per-pod `.kube` the kubeconfigs land inside and
   the stubs it exists to prevent, what is rejected and what is a silent dedup, the home-seed init's
@@ -261,8 +261,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   the `workingDir` pin that survives `--cleanup`.
 - [kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md) — ESO-backed secrets
   projected by reference, never minted (D031/D018), the one per-env token read under its two
-  postures (only an absence mints; an unreadable Secret fails the bring-up), and the kubeconfig
-  files the deployment declares, with their tri-state grants (D085) and what the config load
+  postures (only an absence mints; an unreadable Secret fails the bring-up), the manifest's
+  `secretFiles` keys as whole-mounted `0440` files at `/run/secrets` on the dev container and every
+  tool sidecar, never also the manifest's own variable (D279), and the kubeconfig files the
+  deployment declares, with their tri-state grants (D085) and what the config load
   refuses about a declaration.
 - [kubernetes/env-exposure.md](kubernetes/env-exposure.md) — how an environment is named and
   exposed: the `exposure` block's DNS suffix and its two annotation-template maps with their homelab

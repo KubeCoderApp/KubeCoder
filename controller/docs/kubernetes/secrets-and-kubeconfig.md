@@ -47,8 +47,8 @@ pod, and how the catalog behind it is read.
   only its keys — once per composition, with no cache: the admissible secret names *are* those
   keys, resolved live, which is why a manifest can name a key the moment ESO materialises it with no
   config change, and why a cache would make the delay between an ESO update and admission
-  unpredictable. A catalog **value** is never read into the controller; it reaches the pod only as a
-  `secretKeyRef` the kubelet resolves.
+  unpredictable. A catalog **value** is never read into the controller; it reaches the pod only by
+  reference — a `secretKeyRef` or a Secret volume the kubelet resolves.
 - **The catalog must be readable, and must carry the keys the deployment declares for itself.**
   Composition refuses with `CatalogUnavailable` when the Secret cannot be read at all (absent, or the
   API read fails) or when it omits a catalog key the deployment names itself — a `kubeconfigs`
@@ -62,6 +62,45 @@ pod, and how the catalog behind it is read.
   [manifest-guards.md](../lifecycle/manifest-guards.md)). A Secret that reads fine with no keys
   is the *missing-key* case, not the unreadable one, and an unreadable catalog is never treated as an
   empty one — [admission.md](../lifecycle/admission.md).
+
+## Secret files (D279)
+
+A manifest's `secretFiles` lists catalog keys the environment receives as **files** rather than
+variables, each at `/run/secrets/<key>` holding the catalog value. It serves a consumer that wants a
+path, such as a password file, which a variable reaches only through a setup step writing it to
+disk, where the plaintext then outlives the pod on the env's durable storage.
+
+- **One Secret volume, `secret-files`**, over the catalog Secret, its `items` selecting exactly the
+  listed keys, each at a path equal to its key, `defaultMode` `0440`. Like the kubeconfig volumes it
+  is not `optional`: `validate_catalog_names` has already refused a key the catalog does not hold
+  ([manifest-guards.md](../lifecycle/manifest-guards.md)), and the recovery floor lists none.
+- **Mounted whole and read-only at `/run/secrets`** by `_secret_files_mounts`, which only
+  `_dev_mounts` and `_sidecar_parity_mounts` call: the dev container and every tool sidecar of both
+  authoring forms carry it, and no catalog service sidecar, samba, image builder or home-seed does.
+  The tool sidecars carry it because the consumer is as often a tool run through `cexec` as the dev
+  container itself ([sidecars.md](sidecars.md#tool-container-parity-d117)).
+- **Whole, where the kubeconfig files are `subPath`.** The kubelet refreshes a whole Secret volume
+  in place, so a changed catalog value reaches a running pod with no restart; and a Secret volume is
+  tmpfs, so no key reaches node disk. The *list* is part of the mount set, so adding or removing a
+  key takes a [restart](../lifecycle/restart.md).
+- **Root-owned, group the pod's `fsGroup`, mode `0440`.** The kubelet writes the files as root and
+  gives their group to `fsGroup`, the env uid
+  ([pod-composition.md](pod-composition.md#every-container-runs-as-the-configured-home-uid-d056)).
+  The group bit is what lets the non-root env user read them; an owner-only mode would lock it out.
+- **A key is a file or the manifest's own variable, never both.** `Manifest` refuses at parse a
+  `secretFiles` key that is also a `secrets` **value** — compared by value, so a variable merely
+  *named* like the key is no conflict — and a duplicate key
+  ([manifest-validation.md](../../../packages/kubecoder-contracts/docs/manifest-validation.md)). The
+  rule binds the manifest's own `secrets` only: the deployment-wide `controllerConfig.secrets` and
+  the `github` level's `GH_TOKEN` still project their variables for a key the manifest also lists
+  here, and a catalog service's own `secrets` stay its sidecar's.
+- **The worker is told nothing.** The env ConfigMap composes byte-identical with or without the
+  list, so neither `env.json`, the preamble nor `kc env describe` names the files; the manifest's
+  own `env` is how a consumer learns the path.
+- **`/run/secrets` is free only because the ServiceAccount-token automount is off**
+  ([mounts.md](mounts.md#no-container-holds-a-kubernetes-credential-d136)): on an image linking
+  `/var/run` to `/run`, the kubelet's `/var/run/secrets/kubernetes.io/serviceaccount` mount would
+  land beneath it.
 
 ## Kubeconfig files (D085)
 

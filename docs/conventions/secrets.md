@@ -6,8 +6,11 @@ spec names the Secret and the key, and the kubelet resolves it (D031). Nothing o
 ever holds a secret value.
 
 The rule for adding one: **put it in the ESO catalog, then name it** — in the repo manifest's
-`secrets:`, for the dev container, or in a `controllerConfig.services` entry's `secrets:`, for that
-service's sidecar ([catalogs.md](../../controller/docs/config/catalogs.md)). Never create a Secret
+`secrets:`, as a dev-container variable, or its `secretFiles:`, as a file on the dev container and
+every tool sidecar
+([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md#secret-files-d279)),
+or in a `controllerConfig.services` entry's `secrets:`, for that service's sidecar
+([catalogs.md](../../controller/docs/config/catalogs.md)). Never create a Secret
 directly, never bake one into an image or a config file. There is no controller-side list to update
 alongside it and no redeploy — the key becomes admissible as soon as ESO has materialised it. (The
 chart-side declaration is itself a chart edit, so that half does take a deploy; the *key* still does
@@ -90,10 +93,11 @@ that list is a demarcation on a single axis — **who declares the key** — and
 important the key is, and not which mechanism projects it.
 
 - **Names a repository's manifest declares** — `profile`, a `services` entry, a `secrets` value, a
-  `tools[].use`, the `github-rw` key a `github: rw` capability needs — are admitted against their
-  catalogs, and one that does not resolve **refuses that environment's next transition** rather than
-  being composed around: a `422` on a running env's restart, the recovery floor on every cold path
-  (D208, [manifest-guards.md](../../controller/docs/lifecycle/manifest-guards.md)).
+  `secretFiles` entry, a `tools[].use`, the `github-rw` key a `github: rw` capability needs — are
+  admitted against their catalogs, and one that does not resolve **refuses that environment's next
+  transition** rather than being composed around: a `422` on a running env's restart, the recovery
+  floor on every cold path (D208,
+  [manifest-guards.md](../../controller/docs/lifecycle/manifest-guards.md)).
 - **Keys a catalog *service entry* declares** — the operator's own `secrets:` map on a
   `controllerConfig.services` entry (D196) — refuse on the same terms, and refuse the **whole
   environment** rather than one variable: a sidecar started minus one of its declared secrets is

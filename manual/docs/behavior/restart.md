@@ -76,8 +76,8 @@ if the pool has not got it yet, and the new pod carries the mount, so it is ther
 
 There is nothing to choose and no half-measure: the pod is composed from scratch, so a restart
 applies **whatever the file now says** — the profile, the services, the ports and their HTTPS front
-doors, the projected secrets, the tool containers, the environment variables, the home overlays, the
-capabilities, the image builder. What the pod does at start —
+doors, the projected secrets and secret files, the tool containers, the environment variables, the
+home overlays, the capabilities, the image builder. What the pod does at start —
 [`packages:`](../reference/config-yaml.md#packages), each checkout's
 [`project.yaml`](../reference/project-yaml.md#setup-build-test-lint) setup,
 [`setup:`](../reference/config-yaml.md#setup), the preamble — runs again, with its current values.

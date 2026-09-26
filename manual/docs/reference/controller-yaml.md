@@ -1224,11 +1224,12 @@ naming something that is not in its catalog is **refused** when its environment 
 nothing is substituted and nothing is dropped to get it running. See
 [a name the catalog does not have](config-yaml.md#a-name-the-catalog-does-not-have).
 
-The fourth such name — a **value** in `secrets:` — is **not** resolved against this file. It is
-drawn from the **secret catalog**, and so are the keys *this* file names itself: a value in a
-[`services` entry's own `secrets:`](#services) map or in the top-level [`secrets`](#secrets) map, and
-a [`kubeconfigs`](#kubeconfigs) entry's `catalogKey`. A missing key refuses environments whichever
-file names it; what differs is who can fix it, and how many environments it refuses.
+Two more — a **value** in `secrets:` and an entry in `secretFiles:` — are **not** resolved against
+this file. They are drawn from the **secret catalog**, and so are the keys *this* file names itself:
+a value in a [`services` entry's own `secrets:`](#services) map or in the top-level
+[`secrets`](#secrets) map, and a [`kubeconfigs`](#kubeconfigs) entry's `catalogKey`. A missing key
+refuses environments whichever file names it; what differs is who can fix it, and how many
+environments it refuses.
 
 **Removing a name reaches every repository already using it**, not just the next one to select it.
 Such an environment is refused at its next build — which for a *running* one is the roll the

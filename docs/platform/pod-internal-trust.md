@@ -22,7 +22,7 @@ container:
 | Container | `KUBECODER_*` tokens | catalog secrets | shared home | `/work` | SSH host key |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | dev | ✓ | the manifest's, the deployment-wide ones, plus `GH_TOKEN` | ✓ | ✓ | ✓ |
-| tool / toolchain sidecar | ✓ | — | ✓ | ✓ | — |
+| tool / toolchain sidecar | ✓ | the manifest's `secretFiles`, as files | ✓ | ✓ | — |
 | catalog service sidecar | — | its own entry's `secrets:` | — | — | — |
 | image-builder sidecar | — | — | — | — | — |
 | Samba sidecar | — | — | — | ✓ | — |
@@ -49,8 +49,12 @@ reaches neither node disk nor a third-party image's mount namespace.
 - **The `fleetAdmin` pair** — the adapter endpoint and its bearer — reaches the **dev container
   only**, even though every tool sidecar carries the `KUBECODER_` block above: Claude runs nowhere
   else ([fleet-admin.md](fleet-admin.md)).
-- **The manifest `secrets`, the deployment-wide `controllerConfig.secrets` and `GH_TOKEN`** reach the
-  dev container only. A **catalog service
+- **The manifest `secrets`, the deployment-wide `controllerConfig.secrets` and `GH_TOKEN`** reach
+  the dev container only. The keys a manifest lists under `secretFiles` are the exception: read-only
+  files under `/run/secrets` on the dev container **and** every tool/toolchain sidecar, where a tool
+  run through `cexec` reads them
+  ([secrets-and-kubeconfig.md](../../controller/docs/kubernetes/secrets-and-kubeconfig.md#secret-files-d279)).
+  A **catalog service
   sidecar** holds a different set: whatever its own catalog entry declares under `secrets:` (D196,
   [catalogs.md](../../controller/docs/config/catalogs.md)), projected by `secretKeyRef` from the same
   ESO catalog. That declaration is the operator's, in the chart, and is **not** gated on the
@@ -125,8 +129,8 @@ Under the single-operator model these are documented rather than fixed:
    for its lifetime: the mirrored environment reaches it natively, so it is in that process's
    `environ` — but never on its argv or in the world-readable `/proc/<pid>/cmdline`
    ([exec-socket.md](../../worker/docs/exec-socket.md)). Removing the shared PID namespace would cost
-   tool-container parity its likeness; moving secrets out of env vars is a redesign this model does
-   not attempt.
+   tool-container parity its likeness; moving every secret out of env vars is a redesign this model
+   does not attempt.
 2. **Co-pod-reachable loopback surfaces.** The two unauthenticated listeners trust every co-pod
    container by construction. This stays a documentation boundary: no per-pod auth, token or uid is
    written on either surface.

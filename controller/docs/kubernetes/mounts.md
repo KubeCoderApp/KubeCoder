@@ -13,7 +13,7 @@ is [storage-and-metadata.md](../state/storage-and-metadata.md). Every hostPath v
 
 ## The dev container's base mounts
 
-Seven mounts, in the order the composer emits them, plus two conditional ones below:
+Seven mounts, in the order the composer emits them, plus three conditional ones below:
 
 | Mount | Volume | What it is |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ tool prompt can still read it — the worker ImageVolume read-only at the same `
 which is where its exec daemon comes from, and the env ConfigMap at the same `/etc/kubecoder`, byte
 for byte the dev container's mount, so the activation map a `cexec` resolves a target against is
 readable from inside a sidecar too ([sidecars.md](sidecars.md)). The vsix volume, `state`,
-`/etc/claude-code` and the two conditional mounts below reach nothing else.
+`/etc/claude-code` and the first two conditional mounts below reach nothing else.
 
 Two more reach the dev container and nothing else, each on its own condition.
 
@@ -59,6 +59,11 @@ mounts it read-only, which is exactly what the host key must avoid. The **contro
 unrelated memory-backed volume of its own at that same literal path
 ([controller-pod-containers.md](../../../docs/platform/controller-pod-containers.md#the-pods-volume-set));
 this page covers the env pod's.
+
+The third conditional mount is shared onward: the **secret files**, a read-only Secret volume at
+`/run/secrets`, in an environment whose manifest lists `secretFiles` — mounted by every tool sidecar
+as well and by nothing else
+([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md#secret-files-d279)).
 
 ## Shared runtime scratch
 
@@ -141,7 +146,7 @@ posture is [pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md)
 ## Volume names are disjoint by construction
 
 The fixed names (`worker`, `vsix`, `env-config`, `work`, `state`, `run-kubecoder`, `etc-claude-code`,
-`sshd`, `home`, `shared-tmp`, `run-user`, `samba-config`) and the derived prefixes
+`sshd`, `secret-files`, `home`, `shared-tmp`, `run-user`, `samba-config`) and the derived prefixes
 (`home-`, `svc-`, `shm-`, `sharedrepo-`, and `execsock-` for the image builder's socket volume)
 cannot collide across families — the prefixes are disjoint. Within one, a name built from a dict
 key (a service name, a container name) is unique by construction; one *derived* from an

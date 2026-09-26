@@ -84,11 +84,11 @@ The upgrade roll records a start refusal the same way, through the same `errors.
 ## What a restart applies, and what it costs
 
 Everything the pod spec and the env's Services are composed from: the profile and its resources,
-services, ports, secrets, the github level, tools, shared repos, `env`, home overlays, kube access
-and the image builder — plus everything that rides `env.json` on the env ConfigMap
-([env-configmap.md](../kubernetes/env-configmap.md)). There is no comparison against the running pod
-and no question of whether an edit "needs" a restart: applying a config change **is** recreating the
-pod.
+services, ports, secrets and secret files, the github level, tools, shared repos, `env`, home
+overlays, kube access and the image builder — plus everything that rides `env.json` on the env
+ConfigMap ([env-configmap.md](../kubernetes/env-configmap.md)). There is no comparison against the
+running pod and no question of whether an edit "needs" a restart: applying a config change **is**
+recreating the pod.
 
 The convergence work all belongs to bring-up, which is why restart adds none of its own:
 

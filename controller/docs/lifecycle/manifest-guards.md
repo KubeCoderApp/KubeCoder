@@ -99,7 +99,7 @@ own skip of the primary's directory against the same predicate
 `validate_catalog_names` is the single validator over the names a configuration draws from what the
 deployment declares — its two config catalogs, the live secret catalog and its kubeconfig grant
 names alike — and a name that does not resolve **refuses the transition** rather than being composed
-around. Seven names, six of them the repo's own:
+around. Eight names, seven of them the repo's own:
 
 | name | resolved against |
 | --- | --- |
@@ -107,6 +107,7 @@ around. Seven names, six of them the repo's own:
 | each `services` entry | `config.services` |
 | each `tools[].use` | `config.toolchains` |
 | each `secrets` **value** | the live catalog key set |
+| each `secretFiles` key | the live catalog key set |
 | the catalog key `capabilities.github`'s level needs | the live catalog key set |
 | every `capabilities` key but the built-ins `github` and `fleetAdmin` | the grant names `config.kubeconfigs` declares |
 | each catalog key a **selected service's own** entry declares (D196) | the live catalog key set |

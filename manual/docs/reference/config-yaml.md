@@ -9,8 +9,8 @@ It lives in the repository the environment was created from, at
 `<repo>/.kubecoder/config.yaml`. KubeCoder's **controller** reads it — from the checkout on disk,
 every time it builds or rebuilds the pod.
 
-Four of its keys take a **name** from your deployment's catalog rather than defining anything:
-`profile`, `services`, a `tools:` entry's `use:`, and a `secrets:` value.
+Five of its keys take a **name** from your deployment's catalog rather than defining anything:
+`profile`, `services`, a `tools:` entry's `use:`, a `secrets:` value and a `secretFiles:` entry.
 [`kc catalog`](cli/kc-catalog.md), run inside any environment, lists the names your deployment has
 — see [names that come from the catalog](#names-that-come-from-the-catalog).
 
@@ -54,10 +54,10 @@ reach a running environment by itself, and there is exactly one thing that appli
 [Stop](../behavior/lifecycle.md#stop) followed by a [Start](../behavior/lifecycle.md#start): each of
 them builds the environment's pod again from the file as it stands, so each of them applies
 everything on this page at once. The keys that *are* the pod — `profile`, `services`, `ports`,
-`secrets`, `capabilities`, `tools`, `env`, `homeOverlays`, `imageBuilder`, a `repos:` entry marked
-`shared: true` — and the keys that are read while the pod is being built — `setup`, `packages`,
-`preamble`, `cwd` — take effect together. A **new entry under `repos:`** is cloned by the same
-build; an existing checkout is never pulled, moved or deleted.
+`secrets`, `secretFiles`, `capabilities`, `tools`, `env`, `homeOverlays`, `imageBuilder`, a `repos:`
+entry marked `shared: true` — and the keys that are read while the pod is being built — `setup`,
+`packages`, `preamble`, `cwd` — take effect together. A **new entry under `repos:`** is cloned by
+the same build; an existing checkout is never pulled, moved or deleted.
 
 A restart re-reads the file and composes the environment **before** it stops anything, so an edit
 that leaves the file invalid costs you a refusal quoting what was wrong, not your environment. What
@@ -145,6 +145,11 @@ env:
 # `kc catalog` lists the catalog's key names, marking any every environment already gets.
 secrets:
   MY_API_KEY: <secret-catalog-key>
+
+# Secrets from the same catalog, written as read-only files at /run/secrets/<key> in the dev
+# container and every tool sidecar instead. A key is a file or a variable, never both.
+secretFiles:
+  - <another-secret-catalog-key>
 
 # apt packages installed into the dev container at pod start, before `setup:`.
 packages:
@@ -582,7 +587,8 @@ the one project that differs.
 **Not for secrets.** The value lives in your repository in the clear. There is no `valueFrom` — it
 is not a key this block has, so a file that reaches for it is rejected as an unknown key rather than
 quietly ignored. Secret material has its own path: [`secrets`](#secrets) projects values from the
-deployment's catalog without them ever appearing in your repo.
+deployment's catalog without them ever appearing in your repo, and [`secretFiles`](#secretfiles)
+writes them to files.
 
 **Do not name the same variable in both blocks.** The duplicate rule below covers one `env:` block;
 nothing checks a name across `env:` and `secrets:`. Declaring it in both is accepted, and *both*
@@ -658,6 +664,8 @@ secrets:
 The key on the left is the variable name your code sees; the value on the right is a key in the
 deployment's [catalog](#names-that-come-from-the-catalog). The secret value itself never appears in
 your repository. [`kc catalog`](cli/kc-catalog.md) lists the catalog's key names — never a value.
+A tool that reads its secret from a file rather than a variable takes the key under
+[`secretFiles`](#secretfiles) instead.
 
 **Your deployment may already give every environment some.** Its operator can name secrets that
 reach every environment's dev container with no entry in this file (the controller config's
@@ -677,6 +685,46 @@ restriction on which names you may use here, unlike [`env`](#env) — a `secrets
 choose.)
 
 **Takes effect on the next restart.**
+
+### `secretFiles`
+
+Secrets from the deployment's **secret catalog**, written into the environment as **files** rather
+than environment variables — for a tool that reads a password or a key from a path:
+
+```yaml
+secretFiles:
+  - <secret-catalog-key>                       # becomes /run/secrets/<secret-catalog-key>
+
+env:
+  - name: MY_TOOL_PASSWORD_FILE                # however your tool is told where the file is
+    value: /run/secrets/<secret-catalog-key>
+```
+
+Each entry is a key in the deployment's [catalog](#names-that-come-from-the-catalog), and each
+becomes the file `/run/secrets/<key>`, holding the value exactly as the catalog stores it.
+[`kc catalog`](cli/kc-catalog.md) lists the catalog's key names. Nothing else names the files —
+[`kc env describe`](cli/kc-env-describe.md) does not list them — so point your tool at the path
+yourself, as the `env:` entry above does.
+
+- **Where they are.** In the dev container and in every tool sidecar you reach with
+  [`kc cexec`](cli/kc-cexec.md), at the same path in each, so a tool run through `cexec` finds the
+  file the dev container's variable points it at. No service sidecar has them.
+- **Read-only, and readable by you.** Each file belongs to root, its group is the environment user's
+  and its mode is `0440`: the environment's user can read it, and nothing in the environment can
+  write, replace or delete it. The files are held in memory and never written to the environment's
+  disk, so no copy outlives the pod.
+- **A file, not also a variable.** This file does not also set a listed key as an environment
+  variable, and naming the same key as a [`secrets:`](#secrets) value as well refuses the file when
+  it is parsed — pick one. What your deployment hands every environment is not affected: one of its
+  [every-environment secrets](controller-yaml.md#secrets) for that key, or the GitHub token
+  [`capabilities.github`](#capabilities) grants, still arrives as its variable beside the file.
+- **A key the catalog does not hold refuses the file**, as a `secrets:` value does ([a name the
+  catalog does not have](#a-name-the-catalog-does-not-have)). A key listed twice is refused when the
+  file is parsed.
+
+**Adding or removing an entry takes effect on the next restart.** A **value** changed in the catalog
+does not wait for one: the file in the running environment follows it once your deployment's catalog
+has picked the change up.
 
 ### `packages`
 
@@ -824,8 +872,8 @@ brings — waits for the pod to be rebuilt.
 
 ## Names that come from the catalog
 
-Four things in this file are **names, not definitions**, and each is drawn from a **separate**
-catalog:
+Five things in this file are **names, not definitions**, each drawn from one of four **separate**
+catalogs:
 
 | In the file | Resolved against |
 | --- | --- |
@@ -833,6 +881,7 @@ catalog:
 | an entry in `services:` | the deployment's **services** |
 | a `use:` in `tools:` | the deployment's **toolchains** |
 | a **value** in `secrets:` | the deployment's **secret catalog** |
+| an entry in `secretFiles:` | the deployment's **secret catalog** |
 
 The four namespaces are separate: a name that is a toolchain is not thereby a profile. None of them
 is resolved against anything in your repository — they belong to your KubeCoder deployment. That is
@@ -844,7 +893,7 @@ change. From inside an environment, [`kc catalog`](cli/kc-catalog.md) prints you
 list — the services, toolchains, secret names and profiles you select here (`--output=json` for a
 machine-readable form). That is the list to copy names from when authoring this file.
 
-Where those names *come from* depends on which of the four you are after:
+Where those names *come from* depends on which of the four catalogs you are after:
 
 - **Profiles, services and toolchains** come from the **controller config** — the chart's
   controller-config values for your deployment, delivered at deploy time.
@@ -860,7 +909,7 @@ per-deployment names are declared with, and what each key does.
 [`controller.yaml` (Helm config)](controller-yaml.md) documents it in full.
 
 A name that is not in its catalog is **not** caught when the file is parsed — it is caught when the
-environment is composed, and all four are caught the same way: the file is refused, and one message
+environment is composed, and all five are caught the same way: the file is refused, and one message
 names every name that was wrong. See [a name the catalog does not
 have](#a-name-the-catalog-does-not-have).
 
@@ -901,6 +950,8 @@ The file is rejected in two places. Start here:
   the same Service port (same number + overlapping transport, counting `tcp/udp` as both).
 - A `secrets:` **key** must be a valid environment-variable name (a letter or `_`, then letters,
   digits and `_`).
+- A `secretFiles:` entry must not appear twice, and must not also be a **value** in `secrets:` — a
+  catalog key reaches the environment as a file or as a variable, not both.
 
 **When the environment is composed** — these depend on the deployment's catalog, on which repository
 the environment is *for*, and on how names collide inside the pod, so a file that parses can still be
@@ -921,11 +972,12 @@ rejected here:
 - A [`repos:`](#repos) entry landing on the **primary repository's own folder** — shared or ordinary,
   `path` written or derived. The environment's own repository is checked out there, this file
   included, so nothing else may claim it.
-- A **[name the catalog does not have](#a-name-the-catalog-does-not-have)** — `profile:`, an entry in
-  `services:`, a `use:` in `tools:`, or a **value** in `secrets:`. The catalogs are not in your
-  repository, so these cannot be checked any earlier. A service you named correctly can be rejected
-  here too, over [a key the catalog is missing](#a-key-the-catalog-is-missing) that the service
-  itself needs. Both have their own sections, below.
+- A **[name the catalog does not have](#a-name-the-catalog-does-not-have)** — `profile:`, an entry
+  in `services:`, a `use:` in `tools:`, a **value** in `secrets:`, or an entry in `secretFiles:`.
+  The catalogs are not in your repository, so these cannot be checked any earlier. A service you
+  named correctly can be rejected here too, over [a key the catalog is
+  missing](#a-key-the-catalog-is-missing) that the service itself needs. Both have their own
+  sections, below.
 - A [**kubeconfig grant**](#the-kubeconfig-grants) your deployment does not declare. The admissible
   grant names live in the deployment's controller config, not in your repository, so this one cannot
   be checked any earlier either. The refusal lists the names the deployment *does* declare, and rides
@@ -950,25 +1002,25 @@ Where a rejection lands depends on what you were doing:
 repository checked out where it always is, the environment's disk, and [whatever this deployment
 gives every environment](../behavior/recovery-mode.md#what-a-recovery-environment-gives-you), on the
 deployment's default profile. **Nothing you wrote applies** — no extra repositories, no services, no
-tool sidecars, no ports, no image builder, none of your `env`, `secrets`, `packages`, `setup` or
-`homeOverlays` — and the card reflects that, listing no services and no ports. It never
+tool sidecars, no ports, no image builder, none of your `env`, `secrets`, `secretFiles`, `packages`,
+`setup` or `homeOverlays` — and the card reflects that, listing no services and no ports. It never
 grants **more** than you asked for either: a recovery environment's GitHub level is `none` and its
 fleet reach is off, whatever your file said and whatever the deployment defaults to, so
 [`kc env describe`](cli/kc-env-describe.md) never reports a credential the environment is not
-holding. Nothing under such an environment's own `/work`
-is offered for clean-up: with none of your `repos:` in effect, what is checked out there is what the
-environment is working in, not a leftover copy.
+holding. Nothing under such an environment's own `/work` is offered for clean-up: with none of your
+`repos:` in effect, what is checked out there is what the environment is working in, not a leftover
+copy.
 
 Fix the file, then [**restart**](../behavior/restart.md) the environment, or Stop and Start it. The
 whole file was set aside when the pod was built, so only a new pod puts it back.
 
 ### A name the catalog does not have
 
-The four [catalog names](#names-that-come-from-the-catalog) — `profile:`, an entry in `services:`, a
-`use:` in `tools:`, and a **value** in `secrets:` — are not checked when the file is parsed, because
-the catalogs are not in your repository. They are checked when the environment is **composed**, and
-all four behave the same way: a name its catalog does not have **refuses the file**, exactly as an
-unknown key or a bad `homeOverlays` entry does.
+The five [catalog names](#names-that-come-from-the-catalog) — `profile:`, an entry in `services:`, a
+`use:` in `tools:`, a **value** in `secrets:` and an entry in `secretFiles:` — are not checked when
+the file is parsed, because the catalogs are not in your repository. They are checked when the
+environment is **composed**, and all five behave the same way: a name its catalog does not have
+**refuses the file**, exactly as an unknown key or a bad `homeOverlays` entry does.
 
 Nothing is substituted and nothing is dropped. You do not get an environment running on the default
 profile because you mistyped `profile:`, or one missing a sidecar because you mistyped a service
@@ -984,12 +1036,13 @@ lands](#validation-and-where-the-errors-show-up): restarting a running environme
 edit, not three restarts. Fix them — the live list is your deployment's, not this manual's, and
 [`kc catalog`](cli/kc-catalog.md) prints it from inside the environment — then restart.
 
-**A `secrets:` key you have only just added is the one case that is not a typo.** Those names are
-checked against the deployment's live secret catalog, which is synced from the operator's own secret
-store on an interval rather than the instant a key is added. A key that genuinely exists can
-therefore still be refused for a while after you add it. Nothing is wrong with your file: wait for
-the sync and restart again, or take it to whoever runs the deployment. A key that was working does
-not go missing this way — only removing it from the store does that.
+**A secret catalog key that has only just been added is the one case that is not a typo**, whether
+you name it in `secrets:` or in `secretFiles:`. Those names are checked against the deployment's
+live secret catalog, which is synced from the operator's own secret store on an interval rather than
+the instant a key is added. A key that genuinely exists can therefore still be refused for a while
+after you add it. Nothing is wrong with your file: wait for the sync and restart again, or take it
+to whoever runs the deployment. A key that was working does not go missing this way — only removing
+it from the store does that.
 
 ### A key the catalog is missing
 
