@@ -176,10 +176,12 @@ Otherwise hand it back, and say which kind:
 ### 4. Close the run
 
 - **Stop every environment the pass started** — the runners name them — and none it did not.
-- **One notification**, at the end, through the `notification` tool:
+- **One notification**, at the end, through the `notification` tool, and only when a card changed —
+  resolved, handed back, or labelled at selection:
   `Card pass <date>: N resolved (ids), M need your answer (ids), K require you (ids), J
-  unworkable/skipped.` Earlier only when the
-  whole pass is blocked — no capacity for any worker, the tracker or the fleet unreachable.
+  unworkable/skipped.` A night with nothing to take and nothing to label sends nothing. Earlier
+  only when the whole pass is blocked — no capacity for any worker, the tracker or the fleet
+  unreachable.
 - **The final reply is the run report**, and the timer keeps its last 4,096 bytes: one line per card
   taken (id · outcome · commit · build · deploy), then the ids labelled at selection, then the
   unworkable ones. Nothing else — the card comments hold the detail.
