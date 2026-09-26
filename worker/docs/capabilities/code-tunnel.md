@@ -85,7 +85,9 @@ symlink, so the multi-hundred-MB VS Code Remote server **survives pod restarts**
 onto the home path but is **not** shared across envs — the controller mounts it as a per-env
 persistent overlay, so each env keeps its own server tree and one env's servers are never another's
 blast radius. Only the version-keyed `servers` tree moves there; the mutable per-tunnel state stays
-on the per-pod overlay. It is idempotent and never wipes an existing persisted server. It
+on the per-pod overlay. The step is idempotent and deletes nothing: what the store keeps from one
+pod to the next — the servers the tunnel last ran — is the pod-start prune's rule
+([../vscode-server-stores.md](../vscode-server-stores.md)), which runs before this step. It
 always runs when the tunnel capability is present, before the tunnel starts (see
 [../setup/state-machine.md](../setup/state-machine.md)), because an API-triggered start later must
 still find the redirect in place.

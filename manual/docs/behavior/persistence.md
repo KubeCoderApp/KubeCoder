@@ -60,8 +60,8 @@ KubeCoder builds in five, and every environment gets all of them:
 | Directory | What it holds |
 | --- | --- |
 | `.cache` | the generic cache directory — general enough that every environment benefits |
-| `.vscode-server` | the VS Code Remote server a [Remote-SSH](ssh.md) window downloads (the big one), so reconnecting does not re-fetch it — your Machine settings are *not* in here, see above |
-| `.vscode-cli-servers` | the servers the VS Code CLI installs |
+| `.vscode-server` | the VS Code Remote server a [Remote-SSH](ssh.md) window downloads (the big one), so reconnecting does not re-fetch it, trimmed at every start (below) — your Machine settings are *not* in here, see above |
+| `.vscode-cli-servers` | the servers a [VS Code tunnel](tunnel.md) runs — trimmed at every start, and emptied where your deployment runs no tunnel |
 | `.vscode-remote-containers` | the VS Code remote-containers state |
 | `.vscode-cli-data` | the identity of a tunnel the environment runs, which is why a restart can come back on [the same tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit) — and why a Reset comes back on a new one |
 
@@ -84,6 +84,13 @@ has it. In an environment that does not declare it, it is an ordinary directory 
 yours to write in, empty until something writes to it, and seen by every other environment that does
 not overlay it. It is not a window into the environment that declared the overlay: that environment
 sees its own directory mounted over this one.
+
+The two VS Code server directories are **trimmed at every start**. Each keeps at most three
+servers — the ones the environment used most recently — and loses every older server and every
+download left half-finished, so a window from a VS Code version the environment has not run lately
+downloads its server again. Where your deployment runs no [tunnel](tunnel.md), `.vscode-cli-servers`
+is emptied instead. The rest of `.vscode-server` is left alone: its extensions and VS Code's own data
+stay.
 
 ### Per-pod: `~/.local` and `~/.kube`
 

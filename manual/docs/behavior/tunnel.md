@@ -111,7 +111,9 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   already finished before the window attached, that read only confirms what the attach read found;
   where it never finishes, no read is taken and nothing appears.
 - The VS Code Remote server (the big download) is **persisted across pod restarts**, so reconnecting
-  to an environment you have used before does not re-download it.
+  to an environment you have used before does not re-download it. Each start keeps the servers the
+  tunnel ran most recently and deletes older ones
+  ([what is kept](persistence.md#per-environment-the-persistent-overlays)).
 - **Settings you save at *Machine* scope are shared by every environment.** They land in one file for
   the whole KubeCoder rather than in the environment's own VS Code directory, so an editor
   preference you set once in an attached window is there in the next environment you attach to, and

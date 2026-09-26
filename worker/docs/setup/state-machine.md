@@ -50,6 +50,9 @@ so a `~/.claude.json` merge that declines to write (see
   a failure there must not hold a pod out of Ready, and it applies to every env pod rather than to
   the tunnel-gated set the two tunnel steps key off.
   [../vscode-machine-settings.md](../vscode-machine-settings.md).
+- **`pruneVscodeStores`** — the VS Code server-store prune must finish before sshd and this machine
+  start, which a step on the machine's own goroutine cannot promise.
+  [../vscode-server-stores.md](../vscode-server-stores.md).
 - **The sshd supervisor** — an env's workload does not need the transport, and a CA outage upstream
   of it must never hold an env not-ready. It runs as a background goroutine, not a step.
   [../capabilities/sshd.md](../capabilities/sshd.md).

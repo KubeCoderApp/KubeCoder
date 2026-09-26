@@ -91,7 +91,10 @@ buttons on the environment's row: an arrow that opens it in the window you are a
 window-with-plus that opens a new one.
 
 The first connection to an environment downloads the VS Code server into the environment's home,
-which [survives a pod restart](persistence.md), so later connections skip it.
+which [survives a pod restart](persistence.md), so later connections skip it. Each start keeps only
+the servers the environment ran most recently
+([what is kept](persistence.md#per-environment-the-persistent-overlays)), so a window from a VS Code
+version it has not run lately downloads its server again.
 
 **The session-restore extension installs itself.** (That is the in-environment one; the
 [desktop extension](../using/vscode-desktop.md) is separate and you install it yourself.) A

@@ -65,10 +65,13 @@ The attempt is spent **once, success or not**: a failed install is logged and no
 pod. Two rules decide which server it is spent on, and both read the tree's own directory name —
 what `serverLayouts` carries a `depth` for.
 
-- **A `<name>.staging` tree is never the target.** That suffix marks a server tree the VS Code CLI
-  is still unpacking, so it is a download in flight; under one attempt per pod it must not be the
-  tree that attempt goes to. Nothing here says such a tree could not install — a home tier holding
-  nothing but staging trees simply means the installer keeps waiting for a real one.
+- **A staging tree is never the target.** `<name>.staging` (CLIs before 1.137) and
+  `<name>.staging-<uuid>` (1.137 on) mark a server tree the VS Code CLI is still unpacking, so it is
+  a download in flight; under one attempt per pod it must not be the tree that attempt goes to.
+  `stagedTree` is the one test for both forms, shared with the pod-start store prune that deletes the
+  abandoned ones ([vscode-server-stores.md](vscode-server-stores.md)). Nothing here says such a tree
+  could not install — a home tier holding nothing but staging trees simply means the installer keeps
+  waiting for a real one.
 - **The newest tree wins, where the CLI says which that is.** `cli/servers/lru.json` is the CLI's
   own recency index, a JSON array of tree names most-recent-first, and the first of its names present
   among the globbed trees is the one installed through. It is an undocumented CLI internal that can

@@ -21,20 +21,23 @@ declaratively, so the worker never clones (D045), and the **serve path originate
    fleet-shared file ([vscode-machine-settings.md](vscode-machine-settings.md)) — the same shape as
    the step above, and for the same reason: per-pod state, every env pod, non-fatal, not a gating
    step.
-4. The session `ReportHolder` and the cross-kind `NameAuthority` are created **once** and threaded into
+4. `pruneVscodeStores` prunes the env's two VS Code server stores
+   ([vscode-server-stores.md](vscode-server-stores.md)) — non-fatal like the two steps above, and
+   synchronous here because sshd, the setup chain and the extension installer all start below.
+5. The session `ReportHolder` and the cross-kind `NameAuthority` are created **once** and threaded into
    every consumer that needs them — the holder into the session manager, the authority into the
    manager, the headless engine and the drive coordinator. One instance each is what makes them
    authoritative.
-5. `headless.SweepLogs()` clears orphaned headless logs, best-effort, before the engine exists — a
+6. `headless.SweepLogs()` clears orphaned headless logs, best-effort, before the engine exists — a
    failed sweep warns and never gates startup.
-6. The session manager, the headless engine, the code-tunnel capability and the launch-cwd
+7. The session manager, the headless engine, the code-tunnel capability and the launch-cwd
    discoverer are constructed and tied together by `runtime.New`, with the drive coordinator, the
    project service and the sshd capability injected after. The manager's title memo is seeded from
    the registry's own rows the moment it exists, before anything can pull `/status`
    ([sessions/session-title.md](sessions/session-title.md)).
-7. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
+8. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
    ([api/notifications.md](api/notifications.md)).
-8. One shared payload-less `status-changed` closure is built and injected into the five `/status`
+9. One shared payload-less `status-changed` closure is built and injected into the five `/status`
    producers that already exist — the session registry writer, the tunnel status setters, the sshd
    status setter, the advisory setup-status holder and the headless engine. It is also stored on the
    runtime itself as `Runtime.StatusSignal`, so the localhost turn-boundary route can fire it on the
@@ -43,11 +46,11 @@ declaratively, so the worker never clones (D045), and the **serve path originate
    `Projects` and `Sshd` that is a public field set after construction, defaulted to a no-op by
    `runtime.New` so no route can call nil. The sshd capability is constructed here too
    and injected onto the runtime as a public field, so `runtime.New`'s signature stays stable.
-9. `setup.BuildSteps` derives the ordered gating steps and seeds the state from their names
-   ([setup/state-machine.md](setup/state-machine.md)). The machine is the **sixth** `/status`
-   producer, so the same closure is injected here rather than in step 8: `runtime.New` leaves it nil
-   until the step list is known, and it must be wired before setup runs or the first transitions poke
-   nothing.
+10. `setup.BuildSteps` derives the ordered gating steps and seeds the state from their names
+    ([setup/state-machine.md](setup/state-machine.md)). The machine is the **sixth** `/status`
+    producer, so the same closure is injected here rather than in step 9: `runtime.New` leaves it nil
+    until the step list is known, and it must be wired before setup runs or the first transitions poke
+    nothing.
 
 The MCP handler is built before any listener binds, and a failure there **returns from `run()`** — a
 bad tool definition kills the process at startup rather than surfacing as a broken tool later.

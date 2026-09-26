@@ -85,6 +85,10 @@ the root [`docs/`](../../docs/index.md).
 - [vscode-machine-settings.md](vscode-machine-settings.md) — the Remote server's Machine
   `settings.json` symlinked onto one fleet-shared file: the two home tiers that make it work, the
   seed-only-when-absent rule, and why the establish is ungated and non-fatal.
+- [vscode-server-stores.md](vscode-server-stores.md) — the pod-start prune of the env's two VS Code
+  server stores (D278): the two most recently run server trees plus `lru.json`'s front kept, staging
+  trees and unkept `code-<commit>` binaries deleted, `lru.json` rewritten in the CLI's order, the
+  tunnel store emptied while the tunnel is off, and why it runs before sshd and the setup chain.
 
 ## HTTP surfaces (`api/`)
 
