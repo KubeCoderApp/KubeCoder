@@ -118,18 +118,28 @@ func prune(t *testing.T, cfg *config.Config) {
 }
 
 // Run-recency is the newest of the tree directory, its log.txt and its pid.txt: the two most recently
-// run trees stay and every other goes. An absent lru.json is not created.
+// run trees stay and every other goes, whichever of the three makes a tree recent. An absent lru.json
+// is not created.
 func TestPruneKeepsTheTwoMostRecentlyRunTrees(t *testing.T) {
-	cfg := pruneHome(t, false)
-	servers := remoteServers(cfg)
-	plantTree(t, servers, stable("a"), at(1), map[string]time.Time{"log.txt": at(2), "pid.txt": at(50)})
-	plantTree(t, servers, stable("b"), at(40), nil)
-	plantTree(t, servers, stable("c"), at(2), map[string]time.Time{"log.txt": at(30)})
-	plantTree(t, servers, stable("d"), at(3), ran(at(4)))
+	for _, newest := range []string{"tree directory", "log.txt", "pid.txt"} {
+		t.Run(newest, func(t *testing.T) {
+			cfg := pruneHome(t, false)
+			servers := remoteServers(cfg)
+			dirTime, files := at(1), ran(at(5))
+			if newest == "tree directory" {
+				dirTime = at(50)
+			} else {
+				files[newest] = at(50)
+			}
+			plantTree(t, servers, stable("a"), dirTime, files)
+			plantTree(t, servers, stable("b"), at(1), ran(at(20)))
+			plantTree(t, servers, stable("c"), at(2), ran(at(10)))
 
-	prune(t, cfg)
+			prune(t, cfg)
 
-	assertEntries(t, servers, stable("a"), stable("b"))
+			assertEntries(t, servers, stable("a"), stable("b"))
+		})
+	}
 }
 
 // The tree lru.json names first is kept beside the two most recently run, though its mtimes are older
