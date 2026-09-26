@@ -18,7 +18,10 @@ The MVP is done; the repo runs in maintenance mode.
 (`pvginkel/AIWorkflow`), and it is not vendored here: the skills, agents, scripts and contract docs
 all live in `plugins/dev/` there — start at its `docs/run-loop.md`, which the installed plugin
 carries under `~/.claude/plugins/cache/aiworkflow/dev/<version>/`. Do not edit application code ad
-hoc unless the operator explicitly tells you to. **A finding against the workflow itself** — its
+hoc unless the operator explicitly tells you to — the one standing instruction of that kind is the
+nightly **`card-pass`** skill (`.claude/skills/card-pass/`), which resolves low-to-medium-risk
+tracker tasks fleet-wide through worker sessions and closes them under `AI Resolved`. **A finding
+against the workflow itself** — its
 driver scripts, skills or docs — is never a KubeCoder slice: it is filed as an **operator action**
 and is worked from the orchestrator session, because a run-slice session editing the driver would
 be editing the process executing it.

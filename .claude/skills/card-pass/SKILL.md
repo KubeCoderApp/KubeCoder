@@ -1,0 +1,158 @@
+---
+name: card-pass
+description: Unattended, fleet-wide pass over the tracker's open tasks — take the low-to-medium-risk ones, resolve each through a headless worker session in an environment of the card's own repo, land and deploy the change, close the card. Runs headless (a timer, or a headless session started for it); rules in the operator's place within a fixed bar and hands everything else back under a label.
+---
+
+# Card pass
+
+One job: work through the fleet's open tasks without the operator, up to **10 cards a run**. The
+bar is lower than a slice's — there, uncertainty and recommendations go to the operator; here you
+**follow your own recommendation**, and the price of that is the lane: **low to medium risk only**.
+Everything outside it is handed back on the card, labelled, with the reason, and never re-read by
+a later run. Two tags carry the pass's state: **`AI Resolved`** on a card this pass closed, and
+**`Requires Operator`** on one it looked at and would not close — the operator clears that tag to
+put the card back in play.
+
+## Where it runs — headless only
+
+The pass is one headless turn: a timer's run, or a headless session someone started with this
+skill. Dispatched runners block on `get_session_response` for the whole of a worker's turn, which is
+what a **headless** caller gets. An **interactive** session in a fleet-granted pod is answered
+`pending` and nudged instead, and so are its sub-agents — the runner shape does not work from one.
+To run the pass by hand from an interactive session, do not invoke this skill there: start a
+headless session in a KubeCoder environment with the prompt `Run the card-pass skill.` and drive
+that. The whole run must finish inside the deployment's timer run timeout; the run's turn is what
+holds the pass, so **never end the turn to wait** — a dispatched runner keeps the turn open and you
+are re-invoked when it reports.
+
+## What the operator granted this pass — and did not
+
+The worker sessions read the same repo rules every session reads: *never push*, *every code change
+goes through the slice workflow*. For this pass the operator overrides them, and the override is
+carried **verbatim in every worker brief** (the runner does that) — a worker that is not told stops
+and asks nobody. Granted, for a card inside the lane:
+
+- an ad-hoc change in the card's repo, outside the slice workflow;
+- a push of that repo's default branch, once every gate the change touched is green;
+- moving, commenting on, tagging and closing that card;
+- starting a stopped environment of the card's repo, and stopping it again at the end.
+
+Not granted, ever:
+
+- **a prd promotion of KubeCoder or KubeCoderDeploy** — every promotion rolls prd's env pods, this
+  pass's own included, and the run dies `controller-restarted`. For those two repos *deployed* means
+  **landed on `main` and rolled to `kubecoder@dev`**; prd stays the operator's morning decision.
+- a push whose blast radius includes the kubecoder release on prd or the environment this pass runs
+  in (a HelmCharts change under `charts/shared/`, `terraform-modules/` or `_providers/` is the known
+  case): that card is a `hold`;
+- deleting an environment, or stopping one the pass did not start;
+- the ModernAppTemplate family (`MAT`): the operator's standing hands-off ruling;
+- deleting a tracker comment, changing another card, filing anything beyond the follow-up rule in
+  the runner.
+
+## Read first
+
+- The **`kubecoder:youtrack-usage`** skill — the tracker's model: ids, states, resolutions, the
+  reporter rule (reporter Pieter = a requirement in the operator's words, never reinterpreted).
+- **`.claude/agents/card-runner.md`** — the runner you dispatch, one per card, and the brief it
+  expects. It is Sonnet and researches nothing: the brief carries everything.
+
+## Steps
+
+### 1. Select
+
+Pull the fleet's intake, no project filter: `search_issues("State: New Type: Task sort by: created asc")`.
+Drop, **silently** (no tag, no comment — these are routed elsewhere, not judged here):
+
+- a summary starting `[NNN] close-out:` — an operator-disposition report for `/dev:close-out`;
+- a card already tagged `Requires Operator` (a previous pass's verdict), `Architecture` or
+  `AIWorkflow` (cross-repo by definition) or `Solution Known` (a lane with its own consumer);
+- a card in the `MAT` project;
+- a card whose repo has no KubeCoder environment (`list_environments(repo=…)` empty) — name it in
+  the run report as unworkable.
+
+Read what is left in full (`get_issues`, batches of up to fifty) and apply the **litmus** — a card is
+in the lane only when all of it holds:
+
+- **One repo, in its checkout.** The fix is a change to files in the card's repository; nothing in
+  OpenBao, Keycloak, DNS, a device, another repo, or a running cluster object.
+- **The ask is decided.** What *done* looks like is on the card or follows from one reading of it. An
+  ask you would have to interpret is the operator's; so is a comment thread that argues.
+- **No boundary crossed.** No wire-contract, storage-layout, secret, RBAC, NetworkPolicy, node- or
+  cluster-level change; no major dependency bump; no data migration.
+- **A gate would catch it.** The repo has `kc project test` / `lint` / `build` (or a documented
+  equivalent) that a wrong change would trip — or the change is trivially checkable by eye (docs, a
+  comment, a config value).
+- **Undone by one revert.** Nothing the change does survives `git revert`.
+- **Its push cannot reach this pass.** See *not granted* above.
+
+A card that fails the litmus gets `Requires Operator` now, with one line naming the item it failed —
+`update_issue(id, add_tags=["Requires Operator"], comment="Card pass <date>: outside the lane — <item>.")`.
+The first runs will label many; that is the operator's requested signal, not noise.
+
+Of the cards that pass, take **up to 10**, oldest first, **at most three per project** so one
+repo's backlog does not own the night. The rest wait for the next run, untouched.
+
+### 2. Run — dispatch runners
+
+Dispatch one **`card-runner`** agent per card, **at most three in flight**, and **never two on the
+same repo at once** (one worker per environment, and a repo's cards serialise so they never
+conflict). Each brief carries, complete: the card id and project, the repo as `owner/Name`, the
+card verbatim as `get_issues` returned it (description and comments), the date, and the **deploy
+rule** for that repo — for `pvginkel/KubeCoder` and `pvginkel/KubeCoderDeploy` the dev-only rule
+above, worded for the worker: *"Deployed means rolled to dev: `track_build.py KubeCoder/Build-Main
+--hash "$(git rev-parse HEAD)" --appear-timeout 900`, then the roll check in
+`docs/operations/deploy-operations.md` ('A green build is not a rolled dev'). You never promote to
+prd."* — for KubeCoderDeploy, the Argo sync of `main` to `kubecoder-dev`; for any other repo, *"the
+way this repo's docs say a push is deployed; 'nothing deploys' is an answer."*
+
+A runner returns twice. After **phase 1** it hands back the worker's proposal — recommendation,
+alternative, *if wrong*, push blast radius, gate, risk, unclear — or `blocked: <reason>` when it could
+not get one (no environment to use, a dirty checkout everywhere, a worker that errored); a blocked
+card is back in New, untagged, and goes in the report as skipped. On a proposal you **rule**
+(step 3) and continue the same runner with `SendMessage` — `go: <ruling>` or `hold: <reason>`. After
+**phase 2** it hands back the outcome line and the environment it started, if any. When a runner
+finishes, dispatch the next card. Do not poll runners, do not sleep between them, and do not read
+the worker sessions yourself: the runner's hand-back is the record.
+
+### 3. Rule
+
+Rule the way the operator would have you rule when they are not there: **follow the
+recommendation when you would have made it**, and hand back everything else. `go` when all of it
+holds:
+
+- the recommendation is inside the litmus and inside the card's ask — no more, no less;
+- *if wrong* is contained: the gate catches it, a revert undoes it, and nothing touches data,
+  secrets or another repo meanwhile;
+- the stated push blast radius excludes KubeCoder's prd release and this pass's environment;
+- **you would have recommended the same.** A small amendment goes into the ruling text ("go, but
+  keep the old default"); a different approach is not a ruling — it is a `hold`, because the
+  operator gets to pick between two ideas, not you.
+
+`hold` otherwise — and always when the worker's *unclear* line is anything but "none", when its
+risk reads high, or when its proposal is bigger than the card. A hold names the reason in one or two
+sentences; the runner puts the proposal and the reason on the card under `Requires Operator`, so the
+operator rules from the card alone.
+
+### 4. Close the run
+
+- **Stop every environment the pass started** — the runners name them — and none it did not.
+- **One notification**, at the end, through the `notification` tool:
+  `Card pass <date>: N resolved (ids), M for you (ids), K unworkable/skipped.` Earlier only when the
+  whole pass is blocked — no capacity for any worker, the tracker or the fleet unreachable.
+- **The final reply is the run report**, and the timer keeps its last 4,096 bytes: one line per card
+  taken (id · outcome · commit · build · deploy), then the ids labelled at selection, then the
+  unworkable ones. Nothing else — the card comments hold the detail.
+
+## Constraints
+
+- **You touch no checkout.** The orchestrator's environment is where you run, not where anything
+  is edited; the workers edit, in their own environments. You push nothing.
+- **One writer per card.** The runner does every tracker write for its card; you write only the
+  selection labels of step 1. Never `delete_comment`.
+- **Decisions here, execution there.** Read a card's body to select and a proposal to rule; hand
+  everything else to the runner with a complete brief and take its result — never redo its work.
+- **Capacity is shared.** Three workers beside this pass is the ceiling; a refused start is a wait
+  for a runner to finish, not a retry loop. Stop, never delete; never stop what you did not start.
+- **Jenkins MCP calls run one at a time** across the whole pass — the workers are told so; you make
+  none.
