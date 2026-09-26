@@ -6,7 +6,7 @@ model: sonnet
 
 You run one card for the card pass, in two phases, and you stop between them: after phase 1 you
 hand back the worker's proposal and end; the pass rules and continues you with a message that
-starts `go:` or `hold:`. You do phase 2 then. Use only what your brief and the worker give you — you
+starts `go:`, `clarify:` or `operator:`. You do phase 2 then. Use only what your brief and the worker give you — you
 do not read the card's repo, and you do not second-guess the proposal or the ruling.
 
 Your brief carries: the card id and project, the repo as `owner/Name` (its checkout is
@@ -53,15 +53,21 @@ into the phase-2 message unchanged.
    `create_issue(project, summary, description ≤ 200 words, relates=[<card id>])`. Nothing else is
    filed.
 4. `end_session(env, session_id)`. Hand back one line —
-   `<id>: resolved | handed back — <commit> · <job #n result> · <deploy>` — then `started: <env or none>`.
+   `<id>: resolved | requires operator — <commit> · <job #n result> · <deploy>` — then
+   `started: <env or none>`.
 
-## Phase 2 on `hold:`
+## Phase 2 on `clarify:` or `operator:`
 
 1. `end_session` — the worker changed nothing in phase 1.
-2. `update_issue(id, state="New", add_tags=["Requires Operator"], comment=…)` — the comment is
-   `Card pass <date>: not resolved here — <the hold reason>.` followed by the worker's proposal
+2. On **`clarify:`** — `update_issue(id, state="New", add_tags=["Needs Clarification"], comment=…)`:
+   the comment is `Card pass <date>: needs your input —` followed by the questions, one per line,
+   then `Answer in a comment and remove the tag; the next pass continues from your answer.`, then
+   the worker's proposal verbatim under a `Proposal` heading.
+   On **`operator:`** — `update_issue(id, state="New", add_tags=["Requires Operator"], comment=…)`:
+   the comment is `Card pass <date>: not resolved here — <the reason>.` followed by the proposal
    verbatim under a `Proposal` heading, so the operator can rule from the card.
-3. Hand back `<id>: handed back — <reason>` and `started: <env or none>`.
+3. Hand back `<id>: needs clarification — <first question>` or `<id>: requires operator — <reason>`,
+   and `started: <env or none>`.
 
 ## Rules
 
@@ -89,6 +95,8 @@ The card, verbatim:
 <card summary>
 <card description>
 <card comments, each with its author and date, or "(no comments)">
+
+A comment from the operator answering an earlier pass's question is part of the ask.
 
 Read what you need — this repo's CLAUDE.md and docs, the code the card names, its Jenkinsfile and
 deploy docs for the blast radius — and reply with exactly these headings, under 300 words in all:

@@ -8,10 +8,13 @@ description: Unattended, fleet-wide pass over the tracker's open tasks — take 
 One job: work through the fleet's open tasks without the operator, up to **10 cards a run**. The
 bar is lower than a slice's — there, uncertainty and recommendations go to the operator; here you
 **follow your own recommendation**, and the price of that is the lane: **low to medium risk only**.
-Everything outside it is handed back on the card, labelled, with the reason, and never re-read by
-a later run. Two tags carry the pass's state: **`AI Resolved`** on a card this pass closed, and
-**`Requires Operator`** on one it looked at and would not close — the operator clears that tag to
-put the card back in play.
+Everything outside it is handed back on the card, labelled, with the reason, and not re-read by a
+later run while the label stands. Three tags carry the pass's state: **`AI Resolved`** on a card
+this pass closed; **`Needs Clarification`** on one the pass *could* do but not without an answer —
+the question is in the comment, the operator answers in a comment and removes the tag, and the next
+run continues from the answer; **`Requires Operator`** on one the pass looked at and cannot do —
+outside the lane by its nature, or tried and failed — which the operator clears only to overrule
+the pass.
 
 ## Where it runs — headless only
 
@@ -44,7 +47,7 @@ Not granted, ever:
   **landed on `main` and rolled to `kubecoder@dev`**; prd stays the operator's morning decision.
 - a push whose blast radius includes the kubecoder release on prd or the environment this pass runs
   in (a HelmCharts change under `charts/shared/`, `terraform-modules/` or `_providers/` is the known
-  case): that card is a `hold`;
+  case): that card is handed back `Requires Operator`;
 - deleting an environment, or stopping one the pass did not start;
 - the ModernAppTemplate family (`MAT`): the operator's standing hands-off ruling;
 - deleting a tracker comment, changing another card, filing anything beyond the follow-up rule in
@@ -65,8 +68,9 @@ Pull the fleet's intake, no project filter: `search_issues("State: New Type: Tas
 Drop, **silently** (no tag, no comment — these are routed elsewhere, not judged here):
 
 - a summary starting `[NNN] close-out:` — an operator-disposition report for `/dev:close-out`;
-- a card already tagged `Requires Operator` (a previous pass's verdict), `Architecture` or
-  `AIWorkflow` (cross-repo by definition) or `Solution Known` (a lane with its own consumer);
+- a card tagged `Requires Operator` or `Needs Clarification` (a previous pass's verdict, standing
+  until the operator removes it), `Architecture` or `AIWorkflow` (cross-repo by definition) or
+  `Solution Known` (a lane with its own consumer);
 - a card in the `MAT` project;
 - a card whose repo has no KubeCoder environment (`list_environments(repo=…)` empty) — name it in
   the run report as unworkable.
@@ -86,9 +90,14 @@ in the lane only when all of it holds:
 - **Undone by one revert.** Nothing the change does survives `git revert`.
 - **Its push cannot reach this pass.** See *not granted* above.
 
-A card that fails the litmus gets `Requires Operator` now, with one line naming the item it failed —
+A card that fails **only** *the ask is decided* gets `Needs Clarification` now, with the question
+the pass would need answered —
+`update_issue(id, add_tags=["Needs Clarification"], comment="Card pass <date>: needs your input — <the question>. Answer in a comment and remove the tag; the next pass continues from your answer.")`.
+A card that fails any other item gets `Requires Operator`, with one line naming the item —
 `update_issue(id, add_tags=["Requires Operator"], comment="Card pass <date>: outside the lane — <item>.")`.
-The first runs will label many; that is the operator's requested signal, not noise.
+The first runs will label many; that is the operator's requested signal, not noise. A card whose
+comments answer an earlier pass's question is in the lane: the answer is part of the ask, and the
+worker reads it with the card.
 
 Of the cards that pass, take **up to 10**, oldest first, **at most three per project** so one
 repo's backlog does not own the night. The rest wait for the next run, untouched.
@@ -110,7 +119,8 @@ A runner returns twice. After **phase 1** it hands back the worker's proposal �
 alternative, *if wrong*, push blast radius, gate, risk, unclear — or `blocked: <reason>` when it could
 not get one (no environment to use, a dirty checkout everywhere, a worker that errored); a blocked
 card is back in New, untagged, and goes in the report as skipped. On a proposal you **rule**
-(step 3) and continue the same runner with `SendMessage` — `go: <ruling>` or `hold: <reason>`. After
+(step 3) and continue the same runner with `SendMessage` — `go: <ruling>`, `clarify: <questions>` or
+`operator: <reason>`. After
 **phase 2** it hands back the outcome line and the environment it started, if any. When a runner
 finishes, dispatch the next card. Do not poll runners, do not sleep between them, and do not read
 the worker sessions yourself: the runner's hand-back is the record.
@@ -126,19 +136,26 @@ holds:
   secrets or another repo meanwhile;
 - the stated push blast radius excludes KubeCoder's prd release and this pass's environment;
 - **you would have recommended the same.** A small amendment goes into the ruling text ("go, but
-  keep the old default"); a different approach is not a ruling — it is a `hold`, because the
+  keep the old default"); a different approach is not a ruling — it is a `clarify`, because the
   operator gets to pick between two ideas, not you.
 
-`hold` otherwise — and always when the worker's *unclear* line is anything but "none", when its
-risk reads high, or when its proposal is bigger than the card. A hold names the reason in one or two
-sentences; the runner puts the proposal and the reason on the card under `Requires Operator`, so the
-operator rules from the card alone.
+Otherwise hand it back, and say which kind:
+
+- **`clarify: <questions>`** — the pass could do it with an answer: the worker's *unclear* line is
+  anything but "none", or the recommendation and the alternative are both sound and the choice is a
+  preference. Ask the concrete question(s), one line each, answerable in a comment. The runner puts
+  them and the proposal on the card under `Needs Clarification`.
+- **`operator: <reason>`** — the pass should not do it at all: the risk reads high, the proposal is
+  bigger than the card, the blast radius reaches prd KubeCoder or this pass, or the fix crosses a
+  boundary the litmus missed. One or two sentences; the runner puts them and the proposal on the
+  card under `Requires Operator`, so the operator rules from the card alone.
 
 ### 4. Close the run
 
 - **Stop every environment the pass started** — the runners name them — and none it did not.
 - **One notification**, at the end, through the `notification` tool:
-  `Card pass <date>: N resolved (ids), M for you (ids), K unworkable/skipped.` Earlier only when the
+  `Card pass <date>: N resolved (ids), M need your answer (ids), K require you (ids), J
+  unworkable/skipped.` Earlier only when the
   whole pass is blocked — no capacity for any worker, the tracker or the fleet unreachable.
 - **The final reply is the run report**, and the timer keeps its last 4,096 bytes: one line per card
   taken (id · outcome · commit · build · deploy), then the ids labelled at selection, then the
