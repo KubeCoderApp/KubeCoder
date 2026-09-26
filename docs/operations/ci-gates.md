@@ -52,7 +52,8 @@ transitive — the generator reads the freshly emitted schema, so a Python model
 
 **This gate's `tsc` steps compile the just-emitted declarations**, not the committed copies, because
 the re-emit ran first in the same container — so regeneration and compile-proof go red together,
-before any image is built. That container (`modern-app-dev`) carries Node and npm, and this stage
+before any image is built. That container (`modern-app-toolchain`, the library's
+`kube-coder-modern-app-toolchain:node-24` image) carries Node and npm, and this stage
 runs each extension's `npm ci` itself: the two subprojects share no `node_modules`. Those installs
 are also what put `tsc` in the pod workspace for the two suite stages below, which every container
 in the pod shares — so this stage has to keep running first. Each of those stages runs its own

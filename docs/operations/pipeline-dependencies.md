@@ -13,7 +13,7 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | --- | --- | --- |
 | Jenkins (`jenkins.webathome.org`) — `KubeCoder/Build-Main`, `KubeCoder/Promote-PRD`, `DockerImages`, `AaC/*` | Pluggable, seam: aspirational — homelab-bound | `Jenkinsfile`, KubeCoderDeploy's `Jenkinsfile.promote` |
 | `JenkinsPipelineUtils` — a shared Groovy library defined outside every repo, so the pipeline is not readable from any checkout | Required by the Jenkins path — homelab-bound | `Jenkinsfile`'s `library identifier` directive |
-| Agent pod templates `jenkins-agent kaniko`, plus the `k8s` and `modern-app-dev` container templates the library supplies | Required by the Jenkins path — homelab-bound | `Jenkinsfile`'s `podTemplate` (`containerTemplates.k8s`, `containerTemplates.modern_app_dev`) |
+| Agent pod templates `jenkins-agent kaniko`, plus the `k8s` and `modern-app-toolchain` container templates the library supplies | Required by the Jenkins path — homelab-bound | `Jenkinsfile`'s `podTemplate` (`containerTemplates.k8s`, `containerTemplates.modern_app_toolchain`) |
 | `registry:5000/kube-coder-go-toolchain:latest` — the image the Go stage runs, the one the local `go` sidecar runs; it must carry tmux, `jq`, `curl` and a C compiler, and a `DockerImages` build of it reaches CI ungated | Required by the Jenkins path — built in `/work/DockerImages` | `Jenkinsfile`'s `golang` `containerTemplate` |
 | kaniko — all eight image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile`'s `helmCharts.kaniko` calls (the `stage('Build kubecoder-*')` blocks) |
 | `crane` on the promotion agent — `Promote-PRD` retags each pinned `dev-<n>` as `prd-<n>` and rebuilds nothing | Required by the promotion path | KubeCoderDeploy's `Jenkinsfile.promote`, its `crane --insecure tag` call |
@@ -37,7 +37,7 @@ re-checked against the new version.
 | Python | `>=3.13`, driven by uv | every `pyproject.toml` `requires-python` |
 | The Python images' base | `python:3.14-slim` — the interpreter those images actually run, above the workspace floor rather than equal to it | `controller/Dockerfile`'s `FROM`, `bot/Dockerfile`'s `FROM`, `mcp-server/Dockerfile`'s `FROM`, `manual/Dockerfile`'s `FROM` (build stage) |
 | `uv` | `ghcr.io/astral-sh/uv:0.12.5`, copied in from its own image because that base carries none | the same four Dockerfiles, one `COPY --from` each |
-| Node | `node:24-bookworm`, plus the library's `modern-app-dev` container | `Jenkinsfile`'s `node` `containerTemplate` |
+| Node | `node:24-bookworm`, plus the library's `modern-app-toolchain` container (`registry:5000/kube-coder-modern-app-toolchain:node-24`) | `Jenkinsfile`'s `node` `containerTemplate`, `containerTemplates.modern_app_toolchain` |
 | `go-jsonschema` | `v0.22.0` — the contracts drift gate's generator | `Jenkinsfile`'s `go install github.com/atombender/go-jsonschema` step |
 
 ## What each test suite needs

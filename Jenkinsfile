@@ -8,7 +8,7 @@ properties([disableConcurrentBuilds(abortPrevious: true), pipelineTriggers([gith
 
 podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
     containerTemplates.k8s('k8s'),
-    containerTemplates.modern_app_dev('modern-app-dev'),
+    containerTemplates.modern_app_toolchain('modern-app-toolchain'),
     // The golang container runs `go test -race ./...` over the whole worker module, four of
     // whose packages spawn real tmux servers concurrently (slice 175, #683). It runs the same
     // image the local `go` sidecar runs (.kubecoder/config.yaml, `- use: go`), so the suite
@@ -34,7 +34,7 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         }
 
         stage('Validate (lint + tests)') {
-            container('modern-app-dev') {
+            container('modern-app-toolchain') {
                 // --all-packages: the workspace root is package=false, so a plain
                 // `uv sync` installs only the root dev group (pytest/ruff) and NOT the
                 // members or their deps. --no-sync on `uv run` keeps that full env
@@ -67,7 +67,7 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         //
         // Any drift fails the build before the images are built.
         stage('Contracts drift gate') {
-            container('modern-app-dev') {
+            container('modern-app-toolchain') {
                 sh 'uv run --no-sync python -m tools.contracts_codegen'
                 // The TypeScript half of the same gate (slice 186, slice 181): compile the
                 // just-emitted declarations with `tsc --noEmit` in BOTH consumers, so regeneration
