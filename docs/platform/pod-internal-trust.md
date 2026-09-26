@@ -145,7 +145,7 @@ silently replaced — **does not hold as a whole**. How far it holds follows eac
 container running as uid 0:
 
 - **Floating upstream services do not hold it.** `postgres:18` (root),
-  `opensearchproject/opensearch:2`, `rabbitmq:4.3-management` (root) and the untagged `minio/minio`
+  `opensearchproject/opensearch:2`, `rabbitmq:4.3-management` (root) and `rustfs/rustfs:latest`
   declare `imagePullPolicy: Always`, so a re-pushed tag reaches the next start. Residual 1 stays open
   through the two root ones.
 - **Version-pinned upstream images hold it.** `ghcr.io/plumber-cd/terraform-backend-git:v0.1.11`

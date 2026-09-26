@@ -31,8 +31,8 @@ top-level manifest key rather than by a `tools:` selector
 - **`secrets`** — `{ENV_VAR: catalog-key}`, the ESO catalog keys this service needs on its sidecar.
   Below.
 
-The shipped catalog covers Postgres, OpenSearch, MinIO, RabbitMQ (D065) and a git-backed Terraform
-HTTP state backend.
+The shipped catalog covers Postgres, OpenSearch, RustFS (the `s3storage` service), RabbitMQ (D065)
+and a git-backed Terraform HTTP state backend.
 
 ## A service entry may declare the catalog secrets its sidecar needs (D196)
 
