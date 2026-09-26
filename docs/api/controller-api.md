@@ -399,8 +399,8 @@ built from, and `capabilities.github` is `none` for the same reason: the floor i
 grant at all, whatever the deployment default or the file says.
 
 Every **catalog-backed name** the manifest uses must resolve, and one that does not **refuses the
-transition** instead of being composed around. Seven names are checked: `profile`, each `services`
-entry, each `tools[].use`, each `secrets` **value**, the catalog keys a selected service's *own*
+transition** instead of being composed around. Eight names are checked: `profile`, each `services`
+entry, each `tools[].use`, each `secrets` **value**, each `secretFiles` key, the catalog keys a selected service's *own*
 catalog entry declares (the operator's file names none of those last, but a sidecar started without
 one is healthy-looking and broken on every request, so it refuses alike), the catalog key the
 `github` level itself needs — required of the env that **asks** for the level, never of the
