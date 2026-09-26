@@ -18,10 +18,21 @@ import (
 // pod's first Remote-SSH window waits for its extension.
 const InstallInterval = 30 * time.Second
 
-// stagingSuffix marks a CLI server tree the VS Code CLI is still unpacking: `<name>.staging` becomes
-// `<name>` when the download completes. The pod installs once and only once, so a tree in flight
-// must never be the one that attempt is spent on.
-const stagingSuffix = ".staging"
+// stagingMarker begins the suffix of a server tree the VS Code CLI is still unpacking: it stages
+// `<name>` as `<name>.staging` (CLIs before 1.137) or `<name>.staging-<uuid>` (1.137 and later) and
+// renames it to `<name>` when the download completes.
+const stagingMarker = ".staging"
+
+// stagedTree reports whether name is a download in flight or abandoned, and returns the `<name>` it
+// stages. It is the one staging test: the installer never spends the pod's one attempt on such a
+// tree, and the store prune deletes it.
+func stagedTree(name string) (string, bool) {
+	tree, rest, found := strings.Cut(name, stagingMarker)
+	if !found || (rest != "" && !strings.HasPrefix(rest, "-")) {
+		return "", false
+	}
+	return tree, true
+}
 
 // lruPath is the VS Code CLI's own recency index under the Remote server root: a JSON array of
 // server tree names, most-recent-first. It is an undocumented CLI internal, so it is read as a
@@ -34,7 +45,7 @@ var lruPath = filepath.Join("cli", "servers", "lru.json")
 // own server tree is NOT under this root — it lives in the per-pod CLI data dir — so these patterns
 // select exactly the servers no `code tunnel --install-extension` ever reaches. depth is how many
 // directories up from the entry point the tree's own directory sits — the name lru.json orders and
-// stagingSuffix marks.
+// stagedTree tests.
 var serverLayouts = []struct {
 	glob  string
 	depth int
@@ -140,7 +151,7 @@ func (i *Installer) servers() []server {
 				dir = filepath.Dir(dir)
 			}
 			name := filepath.Base(dir)
-			if strings.HasSuffix(name, stagingSuffix) {
+			if _, staging := stagedTree(name); staging {
 				continue
 			}
 			found = append(found, server{name: name, bin: bin})

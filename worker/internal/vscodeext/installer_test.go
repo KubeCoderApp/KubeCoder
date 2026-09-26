@@ -202,32 +202,66 @@ func TestInstallerWaitsForAServerToAppear(t *testing.T) {
 	assertInstalls(t, runner, inst.vsix, server)
 }
 
+// stagingForms are the two suffixes a download in flight carries: the legacy `.staging` of CLIs
+// before 1.137 and the `.staging-<uuid>` of 1.137 and later.
+var stagingForms = []string{".staging", ".staging-3f2a9c1e-8b4d-4e6f-a0b1-c2d3e4f5a6b7"}
+
 // A home tier whose only trees are downloads in flight keeps waiting for a real one rather than
-// spending the pod's attempt on a `.staging` tree the CLI is still unpacking.
+// spending the pod's attempt on a staging tree the CLI is still unpacking.
 func TestInstallerWaitsOutADownloadInFlight(t *testing.T) {
-	home := t.TempDir()
-	inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
-	fabricateServer(t, home, "cli/servers/Stable-abc123.staging/server")
+	for _, form := range stagingForms {
+		t.Run(form, func(t *testing.T) {
+			home := t.TempDir()
+			inst, runner := installerOver(t, home, "PK\x03\x04 vsix one")
+			fabricateServer(t, home, "cli/servers/Stable-abc123"+form+"/server")
 
-	done := runInBackground(context.Background(), inst)
-	time.Sleep(settleWindow)
-	assertInstalls(t, runner, inst.vsix)
+			done := runInBackground(context.Background(), inst)
+			time.Sleep(settleWindow)
+			assertInstalls(t, runner, inst.vsix)
 
-	server := fabricateServer(t, home, "cli/servers/Stable-def456/server")
-	awaitReturn(t, done, "after a real server appeared beside the staging one")
-	assertInstalls(t, runner, inst.vsix, server)
+			server := fabricateServer(t, home, "cli/servers/Stable-def456/server")
+			awaitReturn(t, done, "after a real server appeared beside the staging one")
+			assertInstalls(t, runner, inst.vsix, server)
+		})
+	}
 }
 
 // A staging tree is not the install target even when the CLI's recency index names it first.
 func TestInstallerNeverPicksAStagingTree(t *testing.T) {
-	home := t.TempDir()
-	inst, _ := installerOver(t, home, "PK\x03\x04 vsix one")
-	fabricateServer(t, home, "cli/servers/Stable-bbb222.staging/server")
-	real := fabricateServer(t, home, "cli/servers/Stable-aaa111/server")
-	writeLru(t, home, `["Stable-bbb222.staging","Stable-aaa111"]`)
+	for _, form := range stagingForms {
+		t.Run(form, func(t *testing.T) {
+			home := t.TempDir()
+			inst, _ := installerOver(t, home, "PK\x03\x04 vsix one")
+			fabricateServer(t, home, "cli/servers/Stable-bbb222"+form+"/server")
+			real := fabricateServer(t, home, "cli/servers/Stable-aaa111/server")
+			writeLru(t, home, `["Stable-bbb222`+form+`","Stable-aaa111"]`)
 
-	if got := inst.pick(); got != real {
-		t.Fatalf("pick() = %q, want the real tree %q", got, real)
+			if got := inst.pick(); got != real {
+				t.Fatalf("pick() = %q, want the real tree %q", got, real)
+			}
+		})
+	}
+}
+
+// The one staging test the installer and the store prune share: both forms name the tree they
+// stage, and a finished tree or a name that merely contains `.staging` is no staging tree.
+func TestStagedTree(t *testing.T) {
+	cases := []struct {
+		name    string
+		tree    string
+		staging bool
+	}{
+		{"Stable-abc123.staging", "Stable-abc123", true},
+		{"Stable-abc123.staging-3f2a9c1e-8b4d-4e6f-a0b1-c2d3e4f5a6b7", "Stable-abc123", true},
+		{"Stable-abc123", "", false},
+		{"Stable-abc123.stagingx", "", false},
+		{"lru.json", "", false},
+	}
+	for _, c := range cases {
+		tree, staging := stagedTree(c.name)
+		if tree != c.tree || staging != c.staging {
+			t.Errorf("stagedTree(%q) = (%q, %v), want (%q, %v)", c.name, tree, staging, c.tree, c.staging)
+		}
 	}
 }
 

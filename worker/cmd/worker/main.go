@@ -238,6 +238,11 @@ func run() error {
 	// every env pod, NON-fatal and not a gating BuildSteps step, like the env-name file above).
 	establishMachineSettings(cfg)
 
+	// Prune the env's VS Code server stores (every startup, NON-fatal, not a BuildSteps step). It runs
+	// here, synchronously, because sshd and the setup chain's retain-vscode-server step both start
+	// below: no Remote-SSH client or tunnel can run a server out of a store mid-prune.
+	pruneVscodeStores(cfg)
+
 	runner := wexec.OSRunner{}
 	// The standalone in-memory session-report holder (slice 044): the SessionStart hook POSTs a
 	// started-session report to the localhost surface and the manager folds it into the registry.
@@ -429,6 +434,14 @@ func establishEnvName(cfg *config.Config) {
 func establishMachineSettings(cfg *config.Config) {
 	if err := setup.LinkSharedMachineSettings(cfg); err != nil {
 		slog.Warn("failed to link the shared VS Code Machine settings", "error", err)
+	}
+}
+
+// pruneVscodeStores prunes the VS Code server stores (vscodeext.PruneStores). A failure is NON-fatal —
+// logged and swallowed, never returned — so the prune can never brick startup.
+func pruneVscodeStores(cfg *config.Config) {
+	if err := vscodeext.PruneStores(cfg); err != nil {
+		slog.Warn("failed to prune the VS Code server stores", "error", err)
 	}
 }
 
