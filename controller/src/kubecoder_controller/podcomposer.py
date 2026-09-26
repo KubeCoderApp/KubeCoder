@@ -183,6 +183,18 @@ RUN_KUBECODER_MOUNT_PATH = "/run/kubecoder"
 ETC_CLAUDE_CODE_VOLUME_NAME = "etc-claude-code"
 ETC_CLAUDE_CODE_MOUNT_PATH = "/etc/claude-code"
 
+# The manifest's ``secretFiles`` keys, each the file ``/run/secrets/<key>``: one Secret volume over
+# the catalog Secret selecting only those keys, mounted whole on the dev container and every
+# tool-parity sidecar. A whole-volume mount (no subPath) is what lets the kubelet refresh a rotated
+# key in a running pod, and a Secret volume is tmpfs, so no key reaches node disk. The kubelet
+# writes the files as root with their group the pod's ``fsGroup`` (the env uid's), so the non-root
+# env user reads them through 0440's group bit. The path is free only while the pod turns off the
+# SA-token automount, whose ``/var/run/secrets/...`` mount lands beneath it on an image linking
+# ``/var/run`` to ``/run``.
+SECRET_FILES_VOLUME_NAME = "secret-files"
+SECRET_FILES_MOUNT_PATH = "/run/secrets"
+SECRET_FILES_MODE = 0o440
+
 # Shared per-pod runtime scratch mounted into the dev container AND every tool sidecar (D117), so a
 # unix socket / runtime path (VS Code IPC, a /tmp build artefact, an X/wayland socket) made in one
 # is reachable from the other — a tool sidecar shares the dev container's /tmp + /run/user/<uid>
@@ -685,9 +697,9 @@ def validate_catalog_names(
     """Refuse a manifest naming something the deployment does not offer — the ONE validator over
     every such name: ``profile`` (against ``config.profiles``), every ``services`` entry
     (``config.services``), every ``tools`` selector's ``use`` (``config.toolchains``), every
-    ``secrets`` **value** and every catalog key a selected service's own catalog entry declares
-    (both against ``catalog_names``), the ``github`` level's own catalog key, and every
-    ``capabilities`` grant name (against ``config.kubeconfigs``).
+    ``secrets`` **value**, every ``secretFiles`` key and every catalog key a selected service's own
+    catalog entry declares (all against ``catalog_names``), the ``github`` level's own catalog key,
+    and every ``capabilities`` grant name (against ``config.kubeconfigs``).
 
     Raises :class:`ManifestInvalid`, which is what routes the refusal to its two destinations with
     no mapping code of its own: a ``422 validation-error`` on a RUNNING env's restart, with the old
@@ -738,6 +750,12 @@ def validate_catalog_names(
         if key not in catalog_names:
             problems.append(
                 f"secret {env_var} names the catalog key {key!r}, which the catalog does not hold"
+            )
+
+    for key in manifest.secret_files:
+        if key not in catalog_names:
+            problems.append(
+                f"secretFiles names the catalog key {key!r}, which the catalog does not hold"
             )
 
     # The github token is required of the env that ASKS for it, not of the deployment as a whole
@@ -819,8 +837,8 @@ def recovery_manifest(repo: str) -> Manifest:
     detail: the floor is the safety net a broken configuration falls into, so anything it read from
     that configuration could break it exactly when it is needed. Hence no profile (the deployment's
     default resolves), no services, no tools, no ports, no home overlays, no extra or shared repos,
-    no secrets, and no kubeconfig grant (it can name none: the grant names are the deployment's) —
-    and ``github: none``, because a recovery pod is not the environment the operator
+    no secrets or secret files, and no kubeconfig grant (it can name none: the grant names are the
+    deployment's) — and ``github: none``, because a recovery pod is not the environment the operator
     declared and gets no token it did not compose for (R4). A future "could recovery also mount X"
     is a decision to re-take, not a gap to fill.
 
@@ -1659,7 +1677,21 @@ class PodComposer:
             + self._shared_repo_mounts(manifest)
             + self._image_builder_socket_mount(manifest)
             + self._sshd_mount()
+            + self._secret_files_mounts(manifest)
         )
+
+    def _secret_files_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
+        """The ``secretFiles`` directory, read-only, on the dev container and every tool-parity
+        sidecar and nowhere else. Empty when the manifest lists no key."""
+        if not manifest.secret_files:
+            return []
+        return [
+            {
+                "name": SECRET_FILES_VOLUME_NAME,
+                "mountPath": SECRET_FILES_MOUNT_PATH,
+                "readOnly": True,
+            }
+        ]
 
     def _sshd_mount(self) -> list[dict[str, Any]]:
         """The sshd tmpfs on the DEV container and nowhere else (slice 170) — where the worker
@@ -1904,6 +1936,20 @@ class PodComposer:
                     f"{host}/{layout.shared_repo_rel_path(env_id, slug)}",
                 )
             )
+        # The ``secretFiles`` keys (SECRET_FILES_VOLUME_NAME). Not optional, like the kubeconfig
+        # volumes: ``validate_catalog_names`` has refused any key the catalog does not hold, and the
+        # recovery floor lists none.
+        if manifest.secret_files:
+            volumes.append(
+                {
+                    "name": SECRET_FILES_VOLUME_NAME,
+                    "secret": {
+                        "secretName": self._catalog_secret_name,
+                        "items": [{"key": key, "path": key} for key in manifest.secret_files],
+                        "defaultMode": SECRET_FILES_MODE,
+                    },
+                }
+            )
         # One ``medium: Memory`` emptyDir per tool/toolchain that declares ``shm_size`` (D117),
         # mounted at /dev/shm on ONLY that sidecar (see _sidecar_parity_mounts). Additive + pod-
         # lifetime; no filtered view drives a delete.
@@ -2138,7 +2184,8 @@ class PodComposer:
         shared home stack (``_home_stack_mounts`` — the identical stack the dev container mounts),
         the shared ``/tmp`` + ``/run/user`` runtime mounts, each shared repo's ``/work/<path>``
         overmount (``_shared_repo_mounts`` — so a ``cexec`` into the sidecar reads the same checkout
-        the dev container does, not the empty dir under it), and — when the tool/toolchain declares
+        the dev container does, not the empty dir under it), the ``secretFiles`` directory
+        (``_secret_files_mounts``), and — when the tool/toolchain declares
         ``shm_size`` — its own ``/dev/shm`` Memory emptyDir. A tool sidecar mounting these resolves
         the same identity, ``HOME``, home contents, and ``/tmp`` + socket namespace as the dev
         container, differing only by the image's binaries. Since slice 125 it also mounts the worker
@@ -2170,6 +2217,7 @@ class PodComposer:
         mounts += self._home_stack_mounts(manifest, kubeconfigs)
         mounts += self._shared_runtime_mounts()
         mounts += self._shared_repo_mounts(manifest)
+        mounts += self._secret_files_mounts(manifest)
         if shm_size is not None:
             mounts.append({"name": _shm_volume(name), "mountPath": "/dev/shm"})
         return mounts

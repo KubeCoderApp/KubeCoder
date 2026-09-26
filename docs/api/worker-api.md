@@ -933,6 +933,14 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   `ENV_VAR_NAME → catalog-name` (e.g. `OPENAI_API_KEY → openai-api-key`); the controller injects each
   as that env var via `secretKeyRef` against the ESO catalog Secret
   ([D031](../../../KubeCoderSpecs/decisions.md#d031)) — the app sees exactly the names it expects, with no glue layer.
+- **Secret files named by the manifest**: each catalog key the manifest lists under `secretFiles:`
+  is the file `/run/secrets/<key>` — one read-only Secret volume over the ESO catalog Secret, in
+  memory, mounted whole (no `subPath`, so a rotated key reaches the running pod) on the dev
+  container and every tool/toolchain sidecar and on no other container; root-owned, mode `0440`,
+  its group the env uid's through the pod's `fsGroup`. A listed key is no variable of the
+  manifest's own (a manifest naming it as a `secrets:` value too is refused at parse); the
+  deployment's `controllerConfig.secrets` and the `github` level's `GH_TOKEN` still project theirs.
+  The worker is not told about these files, and the recovery pod carries none.
 - **Deployment-wide secret env vars**: the deployment's `controllerConfig.secrets` maps
   `ENV_VAR_NAME → catalog-name` the same way, and the controller injects each entry onto **every**
   env's dev container by the same `secretKeyRef`, with nothing in the manifest. A name the manifest

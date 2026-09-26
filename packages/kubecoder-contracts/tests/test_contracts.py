@@ -4063,6 +4063,36 @@ def test_manifest_secrets_validator_uses_the_shared_name_predicate() -> None:
     assert Manifest.model_validate({"secrets": {"HOME": "k"}}).secrets["HOME"] == "k"
 
 
+def test_manifest_secret_files_reads_its_camel_case_key_and_defaults_empty() -> None:
+    assert Manifest.model_validate({}).secret_files == []
+    manifest = Manifest.model_validate({"secretFiles": ["ansible-vault-password", "other-key"]})
+    assert manifest.secret_files == ["ansible-vault-password", "other-key"]
+
+
+def test_manifest_rejects_a_duplicate_secret_files_key() -> None:
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"secretFiles": ["vault-key", "vault-key"]})
+    assert "duplicate secretFiles key 'vault-key'" in str(exc.value)
+
+
+def test_manifest_rejects_a_secret_files_key_also_named_as_a_secrets_value() -> None:
+    # A catalog key is delivered as a file or as the env's own variable, never both: the overlap is
+    # refused at parse rather than resolved either way.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {"secrets": {"VAULT": "vault-key"}, "secretFiles": ["other-key", "vault-key"]}
+        )
+    assert "'vault-key'" in str(exc.value)
+    assert "'other-key'" not in str(exc.value)
+
+
+def test_manifest_secret_files_are_compared_with_secrets_values_not_names() -> None:
+    manifest = Manifest.model_validate(
+        {"secrets": {"VAULT": "other-key"}, "secretFiles": ["VAULT"]}
+    )
+    assert manifest.secret_files == ["VAULT"]
+
+
 def test_manifest_empty_collections_stay_valid() -> None:
     # R1/R3: empty is never a duplicate or a bad value.
     manifest = Manifest.model_validate({"services": [], "ports": [], "secrets": {}, "repos": []})

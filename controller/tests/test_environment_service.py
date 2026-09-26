@@ -40,6 +40,7 @@ from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.podcomposer import (
+    SECRET_FILES_VOLUME_NAME,
     SYSTEM_PERSISTENT_OVERLAY_DIRS,
     PodComposer,
     SecretCatalog,
@@ -536,6 +537,7 @@ def _issue_texts(h: Harness, env_id: str) -> list[str]:
         ("profile", "ghost-profile", "ghost-profile"),
         ("services", ["ghost-service"], "ghost-service"),
         ("secrets", {"OPENAI_API_KEY": "ghost-key"}, "ghost-key"),
+        ("secretFiles", ["ghost-file-key"], "ghost-file-key"),
         ("tools", [{"use": "ghost-toolchain"}], "ghost-toolchain"),
     ],
 )
@@ -543,10 +545,10 @@ def test_create_with_a_dangling_catalog_name_enters_recovery(
     tmp_path: Path, key: str, value: Any, needle: str
 ) -> None:
     # TS-ENV-05, restored by slice 153 with recovery as the destination. Every catalog-backed name a
-    # manifest can author — the profile, a services entry, a secrets VALUE, a tools selector — takes
-    # the SAME cold-path route: the floor pod, `recovery`, and the refusal on the durable mode
-    # naming what does not resolve. Parametrized over all four because "one validator, one
-    # destination" is precisely the ruling, and a per-name test cannot pin it.
+    # manifest can author — the profile, a services entry, a secrets VALUE, a secretFiles key, a
+    # tools selector — takes the SAME cold-path route: the floor pod, `recovery`, and the refusal on
+    # the durable mode naming what does not resolve. Parametrized over every name because "one
+    # validator, one destination" is precisely the ruling, and a per-name test cannot pin it.
     manifest = {"cwd": "DesignAssistant", "capabilities": {"github": "rw"}, key: value}
     h = _harness(tmp_path, git=WritingGit(manifest))
 
@@ -557,6 +559,8 @@ def test_create_with_a_dangling_catalog_name_enters_recovery(
     assert refreshed.status != EnvStatus.error
     assert refreshed.mode is EnvMode.recovery
     assert env.env_id in h.core.pods_named  # the floor pod WAS applied — the env is reachable
+    floor_volumes = {v["name"] for v in h.core.pods_named[env.env_id]["spec"]["volumes"]}
+    assert SECRET_FILES_VOLUME_NAME not in floor_volumes  # the floor lists no secret file
     assert _recorded(h, env.env_id) is None
     meta = h.meta.read(env.env_id)
     assert meta is not None
@@ -1520,6 +1524,7 @@ def test_restart_refuses_an_invalid_config_with_the_composition_error(tmp_path: 
         ("profile", "ghost-profile", "ghost-profile"),
         ("services", ["ghost-service"], "ghost-service"),
         ("secrets", {"OPENAI_API_KEY": "ghost-key"}, "ghost-key"),
+        ("secretFiles", ["ghost-file-key"], "ghost-file-key"),
         ("tools", [{"use": "ghost-toolchain"}], "ghost-toolchain"),
     ],
 )
@@ -1529,7 +1534,7 @@ def test_restart_refuses_a_dangling_catalog_name_before_the_stop(
     # Slice 153's OTHER destination (R2): on a RUNNING env the same fault is refuse-before-stop, not
     # recovery. The env keeps everything it is running with — pod, Services, repos and its issue
     # list — and the dev fixes the file from inside the environment the refusal preserved. Driven
-    # over all four manifest-authored names because "one refusal class for all of them" is the
+    # over every manifest-authored name because "one refusal class for all of them" is the
     # ruling, and it reaches this seam through a completely different code path from bring-up's.
     running = {"cwd": "DesignAssistant", "ports": [{"name": "web", "port": 5000, "type": "http"}]}
     h, env_id = _running_env(tmp_path, manifest=running)

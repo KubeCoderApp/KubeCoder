@@ -38,6 +38,7 @@ from kubecoder_controller.podcomposer import (
     IMAGE_BUILDER_CONTAINER_NAME,
     IMAGE_BUILDER_SOCKET_ENV_VAR,
     RUN_USER_VOLUME,
+    SECRET_FILES_VOLUME_NAME,
     SHARED_TMP_VOLUME,
     TOOL_ACTIVATION_CONFIG_KEY,
     VSIX_MOUNT_PATH,
@@ -5463,3 +5464,131 @@ def test_the_recovery_floor_carries_no_deployment_wide_secret(catalog_keys) -> N
     assert "JENKINS_TOKEN" not in _dev_env_names(composed)
     assert CATALOG_SECRET_NAME not in json.dumps(composed.pod)
     assert composed.pod == _compose_recovery().pod
+
+
+# --- secretFiles: catalog keys delivered as files (slice 230) ----------------------------------
+
+_VAULT_KEY = "ansible-vault-password"
+_SECRET_FILES_CATALOG_KEYS = (*SAMPLE_CATALOG_KEYS, _VAULT_KEY)
+# Every container class a pod composes: the dev container, both tool-parity flavours, the two
+# catalog services, samba, the image builder and home-seed. `secrets` is emptied so no key is also
+# one of the env's own variables.
+_SECRET_FILES_MANIFEST = {
+    **SAMPLE_MANIFEST,
+    "secrets": {},
+    "secretFiles": [_VAULT_KEY, "openai-api-key"],
+    "tools": [_TOOL_RENAMED, {"use": "esp-idf"}],
+    "imageBuilder": True,
+}
+
+
+def _compose_secret_files(manifest_dict=None):
+    return _compose_manifest(
+        manifest_dict if manifest_dict is not None else _SECRET_FILES_MANIFEST,
+        config_dict={
+            **SAMPLE_CONFIG,
+            "samba": SAMBA_CONFIG_BLOCK,
+            "kaniko": IMAGE_BUILDER_CONFIG_BLOCK,
+        },
+        catalog=fake_secret_catalog(_SECRET_FILES_CATALOG_KEYS),
+    )
+
+
+def _all_containers(composed) -> list[dict]:
+    spec = composed.pod["spec"]
+    return [*spec["initContainers"], *spec["containers"]]
+
+
+def test_secret_files_are_one_catalog_secret_volume_at_mode_0440() -> None:
+    # V08/V10: one Secret volume over the catalog Secret selecting exactly the listed keys, each
+    # file named after its key. 0440 under the pod's fsGroup: the kubelet writes the files as root
+    # and gives their group to the env uid, the only way the non-root env user can read them.
+    composed = _compose_secret_files()
+    assert _kube_volumes(composed)[SECRET_FILES_VOLUME_NAME] == {
+        "name": SECRET_FILES_VOLUME_NAME,
+        "secret": {
+            "secretName": CATALOG_SECRET_NAME,
+            "items": [
+                {"key": _VAULT_KEY, "path": _VAULT_KEY},
+                {"key": "openai-api-key", "path": "openai-api-key"},
+            ],
+            "defaultMode": 0o440,
+        },
+    }
+    security = composed.pod["spec"]["securityContext"]
+    assert security["fsGroup"] == security["runAsUser"] == 1000
+
+
+def test_secret_files_reach_the_dev_container_and_every_tool_sidecar_only() -> None:
+    # V08/V10: the whole directory, read-only, with no subPath (a rotated key reaches the running
+    # pod), on the dev container and both tool-parity flavours — and on no catalog service, samba,
+    # image builder or home-seed, all of which this pod composes.
+    composed = _compose_secret_files()
+    dev_name = composed.pod["spec"]["containers"][0]["name"]
+    expected = {"name": SECRET_FILES_VOLUME_NAME, "mountPath": "/run/secrets", "readOnly": True}
+    carriers = {}
+    for container in _all_containers(composed):
+        mounts = [
+            m for m in container.get("volumeMounts", []) if m["name"] == SECRET_FILES_VOLUME_NAME
+        ]
+        if mounts:
+            carriers[container["name"]] = mounts
+    assert carriers == {name: [expected] for name in (dev_name, "esp-idf-tool", "esp-idf")}
+    others = {c["name"] for c in _all_containers(composed)} - set(carriers)
+    assert others == {
+        "minio",
+        "postgres",
+        "samba",
+        IMAGE_BUILDER_CONTAINER_NAME,
+        HOME_SEED_NAME,
+    }
+
+
+def test_a_secret_files_key_sets_no_variable_and_tells_the_worker_nothing() -> None:
+    # V09: listing keys adds no variable to any container, and the env-config the worker reads is
+    # the one the same manifest composes without them.
+    without = {k: v for k, v in _SECRET_FILES_MANIFEST.items() if k != "secretFiles"}
+    with_files = _compose_secret_files()
+    bare = _compose_secret_files(without)
+
+    def envs(composed) -> dict[str, list]:
+        return {c["name"]: c.get("env", []) for c in _all_containers(composed)}
+
+    assert envs(with_files) == envs(bare)
+    assert _VAULT_KEY not in json.dumps(envs(with_files))
+    assert with_files.config_map == bare.config_map
+
+
+def test_a_manifest_without_secret_files_composes_no_secret_files_volume() -> None:
+    composed = _compose()
+    assert SECRET_FILES_VOLUME_NAME not in _kube_volumes(composed)
+    assert not any(
+        m["name"] == SECRET_FILES_VOLUME_NAME
+        for container in _all_containers(composed)
+        for m in container.get("volumeMounts", [])
+    )
+
+
+def test_a_secret_files_key_leaves_deployment_and_capability_variables_for_it() -> None:
+    # Q1 ruling: the no-variable promise covers the env's own `secrets:` only. The deployment-wide
+    # `controllerConfig.secrets` entry and the `github: rw` GH_TOKEN for the same catalog keys are
+    # still projected, beside the files.
+    composed = _compose_deployment_secrets(
+        {**SAMPLE_MANIFEST, "secretFiles": ["jenkins-token", "github-rw"]}
+    )
+    env = {e["name"]: e for e in composed.pod["spec"]["containers"][0]["env"]}
+    assert env["JENKINS_TOKEN"]["valueFrom"]["secretKeyRef"]["key"] == "jenkins-token"
+    assert env["GH_TOKEN"]["valueFrom"]["secretKeyRef"]["key"] == "github-rw"
+    items = _kube_volumes(composed)[SECRET_FILES_VOLUME_NAME]["secret"]["items"]
+    assert [item["key"] for item in items] == ["jenkins-token", "github-rw"]
+
+
+def test_an_unheld_secret_files_key_refuses_naming_the_key() -> None:
+    # V11: the refusal an unheld `secrets` value gets — the same ManifestInvalid, so a 422 on
+    # restart and recovery on bring-up — naming the key and not the sibling that resolves.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "secretFiles": ["ghost-file-key", "github-rw"]})
+    message = str(exc.value)
+    assert "ghost-file-key" in message
+    assert "github-rw" not in message
+    _assert_bare_fact(message)

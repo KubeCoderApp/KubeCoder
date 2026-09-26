@@ -448,6 +448,8 @@ class Manifest(ManifestBase):
     # key -> no alias (cf. `preamble` / `secrets` / `packages`).
     env: list[ManifestEnv] = Field(default_factory=list)
     secrets: dict[str, str] = Field(default_factory=dict)  # ENV_VAR_NAME -> catalog name
+    # Catalog keys delivered as the files `/run/secrets/<key>` rather than as env vars.
+    secret_files: list[str] = Field(default_factory=list, alias="secretFiles")
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)  # hooks run after clone, in cwd
     preamble: Preamble = Field(default_factory=Preamble)
@@ -633,4 +635,22 @@ class Manifest(ManifestBase):
                     f"secret key {key!r} is not a valid POSIX environment-variable name "
                     "(a letter or '_', followed by letters, digits and '_')"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_secret_files(self) -> Manifest:
+        # A catalog key reaches the environment as a file or as one of its own `secrets` variables,
+        # never both: a key named in both places is refused rather than resolved either way. A
+        # duplicate is refused, like every other named list here.
+        as_variables = set(self.secrets.values())
+        seen: set[str] = set()
+        for key in self.secret_files:
+            if key in seen:
+                raise ValueError(f"duplicate secretFiles key {key!r}")
+            if key in as_variables:
+                raise ValueError(
+                    f"secretFiles key {key!r} is also a secrets value: a catalog key is delivered "
+                    "as a file or as an environment variable, not both"
+                )
+            seen.add(key)
         return self
