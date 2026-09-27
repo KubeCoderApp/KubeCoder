@@ -154,9 +154,11 @@ Implement exactly that in /work/<Name>, then land and deploy it.
    "=== Argo CD follow ===" section reports each app rolled, that is the roll. Its other stops
    (exits 4 to 7) end in a "Result:" line that says what happened and what to do; one that needs
    the operator, or a change outside this card (the .kubecoder/config.yaml declaration exit 4 asks
-   for), goes under Left undone. When it says it found no handoff line to follow, the deploy rule
-   alone decides. Jenkins answering 502 for about five minutes after a push that redeploys it is not
-   a failure: wait it out.
+   for), goes under Left undone. An exit 0 that rolled nothing confirms no deploy: when it says it
+   found no handoff line to follow, or its "Result:" reads "nothing to wait for" (the build pushed
+   no new commit, or no Application follows what it pushed), the deploy rule alone decides. Jenkins
+   answering 502 for about five minutes after a push that redeploys it is not a failure: wait it
+   out.
 7. A red build caused by your change: fix forward and push again, or revert and push the revert.
    Never leave the default branch red. If you cannot make it green, move your commits to a branch
    `card-pass/<ID>`, reset the default branch to origin, and say so.
