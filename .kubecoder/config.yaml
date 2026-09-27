@@ -30,6 +30,10 @@ repos:
   # environment is assembled from — so a toolchain gap found while working here
   # is fixable here.
   - url: https://github.com/pvginkel/DockerImages
+  # The node KubeCoder runs on is provisioned here, with AnsibleSpecs as its spec
+  # repo — both cross-repo phase targets (docs/conventions/cross-repo-tasks.md).
+  - url: https://github.com/pvginkel/Ansible
+  - url: https://github.com/pvginkel/AnsibleSpecs
 
 capabilities:
   github: rw
