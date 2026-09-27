@@ -142,7 +142,9 @@ A **New** row is any folder holding a `CLAUDE.md` that git **tracks** — anywhe
 not just at its root. The repositories searched are the ones
 [`.kubecoder/config.yaml`](../reference/config-yaml.md) names *and* every other git repository sitting
 directly under `/work`, so a repository you cloned inside the pod yourself shows up too: the list is
-rebuilt every time the picker opens, with nothing to apply and no restart. Two things do not count — a
+rebuilt every time the picker opens, with nothing to apply and no restart. One cloned under
+`/work/scratch/` is a level too deep and is not listed, which is why that is [where a repository you
+only need for a while goes](persistence.md#work-your-checkouts). Two things do not count — a
 `CLAUDE.md` git does not know about, and a differently-spelled name (`claude.md`, `CLAUDE.md.bak`).
 So if a folder you expected is missing, the first thing to check is whether its `CLAUDE.md` is
 actually in the repository.

@@ -290,6 +290,10 @@ names the host it expected. An ordinary entry carries no such restriction: it ma
 Use `shared: true` for big read-only reference repositories that every environment of the project
 wants and none of them writes.
 
+A repository you need for one task rather than for the environment is not an entry at all: clone it
+yourself under `/work/scratch/<Repo>`, where it stays out of the session picker and is never set up
+at pod start ([where it goes](../behavior/persistence.md#work-your-checkouts)).
+
 ### `capabilities`
 
 #### `capabilities.github`

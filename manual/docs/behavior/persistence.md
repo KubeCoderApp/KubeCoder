@@ -130,6 +130,18 @@ repository at the path its [`repos:`](../reference/config-yaml.md#repos) entry g
 - It is **wiped** by [Reset](lifecycle.md#reset), which then re-clones from scratch, and by
   [Delete](lifecycle.md#delete).
 
+**A repository you need only for the task at hand goes under `/work/scratch/`**, not beside your
+checkouts: `git clone <url> /work/scratch/<Repo>`. That is the place for something you clone to
+read, to compare against, or to make a one-off change in, and it takes no `repos:` entry. Everything
+directly under `/work` reads as one of the environment's own checkouts — to you, to a Claude session
+looking around, and to the [session picker](sessions.md#the-picker), which offers every git
+repository sitting there as a folder to start in. One level down, it is none of those. The clone
+lives on the same storage as the rest of `/work`, so it survives a restart, is there in a
+[`kc cexec`](../reference/cli/kc-cexec.md) and on [the file share](../using/files.md), and is wiped
+by a Reset. Nothing pulls it and pod start does not run its
+[`setup`](../reference/project-yaml.md#setup-build-test-lint); a repository every session of the
+environment wants belongs in `repos:` instead.
+
 A repository marked [`shared: true`](../reference/config-yaml.md#repos) is the exception: it is not
 a checkout of this environment's own, but **one clone shared by every environment of the same
 repository**, mounted in at the path you gave it. Two environments of the same project see the same
