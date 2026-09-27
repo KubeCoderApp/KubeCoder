@@ -129,10 +129,12 @@ repo as `owner/Name` (a second work repo when the fix spans two in one environme
 candidate host when placement was a guess), the card verbatim as `get_issues` returned it
 (description and comments), the date, and the **deploy rule** for the work repo — for `pvginkel/KubeCoder` and `pvginkel/KubeCoderDeploy` the dev-only rule
 above, worded for the worker: *"Deployed means rolled to dev: `track_build.py KubeCoder/Build-Main
---hash "$(git rev-parse HEAD)" --appear-timeout 900`, then the roll check in
-`docs/operations/deploy-operations.md` ('A green build is not a rolled dev'). You never promote to
-prd."* — for KubeCoderDeploy, the Argo sync of `main` to `kubecoder-dev`; for any other repo, *"the
-way this repo's docs say a push is deployed; 'nothing deploys' is an answer."*
+--hash "$(git rev-parse HEAD)" --appear-timeout 900` waits past the green build until Argo CD has
+rolled its pin commit to `kubecoder-dev`, and its exit 0 with the summary reporting `kubecoder-dev`
+rolled is the deploy. Its other stops are in `docs/operations/deploy-operations.md` ('A green build
+is not a rolled dev'). You never promote to prd."* — for KubeCoderDeploy, the Argo sync of `main`
+to `kubecoder-dev`; for any other repo, *"the way this repo's docs say a push is deployed; 'nothing
+deploys' is an answer."*
 
 A runner returns twice. After **phase 1** it hands back the worker's proposal — recommendation,
 alternative, *if wrong*, push blast radius, gate, restart, risk, unclear — with whether a restart is

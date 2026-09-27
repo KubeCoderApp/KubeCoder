@@ -149,8 +149,14 @@ Implement exactly that in /work/<Name>, then land and deploy it.
    your commit, then read it until it finishes — ONE Jenkins MCP call at a time, never concurrent.
    A disabled job, or a repo with no CI: say so; the push is then the end of the line. A build
    superseded by a later one is reported by the later one's result.
-6. Confirm the deploy. <DEPLOY RULE> A green build is not a rolled deploy. Jenkins answering 502
-   for about five minutes after a push that redeploys it is not a failure: wait it out.
+6. Confirm the deploy. <DEPLOY RULE> A green build is not a rolled deploy. track_build.py follows
+   a green build into the Argo CD sync of the commit it pushed to a deploy repo: when its summary's
+   "=== Argo CD follow ===" section reports each app rolled, that is the roll. Its other stops
+   (exits 4 to 7) end in a "Result:" line that says what happened and what to do; one that needs
+   the operator, or a change outside this card (the .kubecoder/config.yaml declaration exit 4 asks
+   for), goes under Left undone. When it says it found no handoff line to follow, the deploy rule
+   alone decides. Jenkins answering 502 for about five minutes after a push that redeploys it is not
+   a failure: wait it out.
 7. A red build caused by your change: fix forward and push again, or revert and push the revert.
    Never leave the default branch red. If you cannot make it green, move your commits to a branch
    `card-pass/<ID>`, reset the default branch to origin, and say so.

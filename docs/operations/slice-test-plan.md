@@ -84,9 +84,12 @@ image changes (§2 step 4), never a permission one.
    choose; the driver never pushes for you.
 
 5. **Wait for the CI build** with `track_build.py` — never hand-poll Jenkins; the command is in
-   [deploy-operations.md](deploy-operations.md). The green build ends at its pin commit, and Argo's
-   sync of that commit rolls `kubecoder@dev`: confirm dev runs the build (the commands are in the
-   same place) before any live check. A red build routes per §4 before any live check.
+   [deploy-operations.md](deploy-operations.md). The green build ends at its pin commit, and the
+   tracker follows that commit into Argo's sync of `kubecoder@dev`: its exit `0`, with the summary
+   reporting `kubecoder-dev` rolled, is dev running the build, and the live checks start there. A
+   red build (exit `1`) or a failed roll (exit `5`, the diagnosis file named in the summary) routes
+   per §4 before any live check. Every other stop, and what it asks of you, is in the same doc's
+   "A green build is not a rolled dev".
 
 ## 3. Live tests on `kubecoder@dev`
 
