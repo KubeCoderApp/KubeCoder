@@ -125,11 +125,10 @@ the commit is on `main` and changes no file prd renders, so a promotion that car
 nothing on prd, and D178 needs no exception. Declare the key in that file only; the shared
 `chart/values.yaml` reaches prd at the next promotion ([config-key-rollout.md](config-key-rollout.md)).
 
-1. **Confirm dev runs the image that knows the key**: the controller Deployment names the
-   `dev-<n>` of the Build-Main that carries the slice, and has finished rolling out (Path 1's
-   commands). A value that lands ahead of that image is a half-landed pair: dev's controller
-   refuses to start, and neither the build nor the sync goes red
-   ([deploy-hazards.md](deploy-hazards.md)).
+1. **Confirm dev runs the image that knows the key**: `track_build.py` on the Build-Main that
+   carries the slice exited `0` with `kubecoder-dev` rolled (Path 1). A value that lands ahead of
+   that image is a half-landed pair: dev's controller refuses to start, and neither the build nor
+   the sync goes red ([deploy-hazards.md](deploy-hazards.md)).
 2. **Commit the value and push.** Pull `main` first, since every Build-Main commits its pins into
    this same file. Add the key at the end of the `controllerConfig:` block, clear of the `images:`
    pins, so a pin commit landing in between cannot conflict with the revert. A key that a startup
