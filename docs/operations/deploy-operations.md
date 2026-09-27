@@ -142,6 +142,15 @@ build number. It **rebuilds nothing**, so prd runs the exact bits validated on d
 cluster credential: Argo syncing `prd` to `kubecoder-prd` is the deploy. What it refuses is in
 KubeCoderDeploy's `README.md`, "Promotion".
 
+`track_build.py KubeCoder/Promote-PRD --buildnr <m>` follows a promotion as Path 1 follows
+Build-Main. Once `prd` names the commit, the job prints `pvginkel/KubeCoderDeploy <sha> pushed to
+prd.`, and the tracker waits for `kubecoder-prd`, the Application that tracks `prd`, to roll that
+commit, with Path 1's exit statuses. A re-run that only records the release tag prints
+`pvginkel/KubeCoderDeploy <sha> already on prd: nothing pushed.` instead, and the tracker reports
+`kubecoder-prd`'s current state without waiting. A run that fails at *Recording the release* has
+already moved `prd`: it is red, so the tracker follows nothing, and Argo syncs `kubecoder-prd` all
+the same.
+
 One promotion carries everything the commit renders for prd — the seven pins, the chart and
 `config/prd/values.yaml` — into one sync, so a chart change reaches prd together with the image it
 was written for ([config-key-rollout.md](config-key-rollout.md)). The desktop VS Code extension's
