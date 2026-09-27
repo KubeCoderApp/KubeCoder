@@ -2,7 +2,8 @@
 
 You are running inside a **KubeCoder** dev environment — a per-project workspace in
 Kubernetes. Repositories are checked out under `/work`; your working directory is
-`/work/DesignAssistant`.
+`/work/DesignAssistant`. Clone any other repository you need under `/work/scratch/`, not
+directly into `/work`.
 
 ## GitHub access
 
