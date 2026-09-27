@@ -223,18 +223,6 @@ class EnvWaitOutcome(StrEnum):
     not_answered = "not-answered"
 
 
-# The request headers an in-fleet caller names itself with on the headless send and response routes
-# (slice 234): its environment's id and its interactive session's name, as the fleet MCP
-# registration sends them. Self-asserted, as everything behind the fleet credential is.
-CALLER_ENV_HEADER = "X-Kubecoder-Environment-Id"
-CALLER_SESSION_HEADER = "X-Kubecoder-Session-Name"
-
-# The response header those two routes answer with when the caller is nudged in its own session once
-# the response is available, instead of waiting for it; its one value.
-NUDGE_HEADER = "KubeCoder-Nudge"
-NUDGE_PENDING = "pending"
-
-
 class RepoCleanupResult(Environment):
     """`POST /environments/{envId}/repos/cleanup`'s `200`: the updated `Environment` plus the copies
     this call removed — `[]` when nothing was detected. A `200` leaves no copy in place: a refused

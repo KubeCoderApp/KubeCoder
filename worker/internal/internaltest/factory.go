@@ -295,10 +295,6 @@ func (f *FakeSessions) FoldDisplayFields() bool {
 	return f.FoldWrote
 }
 
-// DeliverMessage accepts every message: inbox delivery is tested against the real manager and a real
-// socket listener, never through this fake.
-func (f *FakeSessions) DeliverMessage(name, text string) error { return nil }
-
 func (f *FakeSessions) RestoreAll() error              { return nil }
 func (f *FakeSessions) FlipRunningToWasRunning() error { return nil }
 func (f *FakeSessions) RunMonitor(context.Context)     {}
@@ -352,9 +348,6 @@ type FakeDrive struct {
 	// GET /local/sessions returns; ListResp is the surface-③ one. They are separate fields so a
 	// test can prove the two routes read different lists.
 	ListLocalResp contracts.SessionListResponse
-
-	DeliverErr   error
-	DeliverCalls []DriveSend
 }
 
 func (f *FakeDrive) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
@@ -422,11 +415,6 @@ func (f *FakeDrive) Status(_ context.Context, name string, waitMs *int) (contrac
 func (f *FakeDrive) End(name string) error {
 	f.EndCalls = append(f.EndCalls, name)
 	return f.EndErr
-}
-
-func (f *FakeDrive) DeliverMessage(name, text string) error {
-	f.DeliverCalls = append(f.DeliverCalls, DriveSend{Name: name, Message: text})
-	return f.DeliverErr
 }
 
 func (f *FakeDrive) List() contracts.SessionListResponse      { return f.ListResp }

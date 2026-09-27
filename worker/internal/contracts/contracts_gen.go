@@ -233,7 +233,6 @@ const ProblemTypeNamespaceNotWhitelisted ProblemType = "namespace-not-whiteliste
 const ProblemTypeNotFound ProblemType = "not-found"
 const ProblemTypeSecretCatalogUnavailable ProblemType = "secret-catalog-unavailable"
 const ProblemTypeSessionBusy ProblemType = "session-busy"
-const ProblemTypeSessionUnavailable ProblemType = "session-unavailable"
 const ProblemTypeUnauthenticated ProblemType = "unauthenticated"
 const ProblemTypeValidationError ProblemType = "validation-error"
 const ProblemTypeWorkerUnreachable ProblemType = "worker-unreachable"

@@ -15,12 +15,6 @@ family adds **no** controller/worker surface. It is **layered** (`slice.md:127-1
 Every tool carries the explicit ``env`` (CT-20). Delivery is **polling only** — there is no
 notification/push tool (CT-18). Reach sessions **only** via surface ① (CT-19).
 
-**The in-fleet caller (slice 234, D277).** The two drive tools that send and fetch a turn forward
-the caller-identity headers their call arrived with to ①, which decides whether it nudges that
-caller in its own Claude session — outside MCP — once the response is available. It then says so
-(``KubeCoder-Nudge``), and the tool tells the caller not to poll; ``get_session_response`` is then
-answered at once, whatever ``wait_ms`` asked.
-
 **Identity (M1).** The MCP ``session_id`` **is** the ① session ``name`` (the stable ``claude`` /
 ``claude-2`` key, not a Claude UUID): every returned handle is the ① ``name`` and every incoming
 ``session_id`` is sent as the ① ``{name}`` path param. ``start_session`` returns
@@ -65,24 +59,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 
-from kubecoder_contracts import (
-    CALLER_ENV_HEADER,
-    CALLER_SESSION_HEADER,
-    ProblemType,
-    SessionMode,
-    SessionState,
-    StatusSnapshot,
-)
+from kubecoder_contracts import SessionMode, SessionState, StatusSnapshot
 
 from ..context import AdapterContext
-from ..controller_client import ControllerClient, ControllerError
+from ..controller_client import ControllerClient
 from ..waits import WAIT_MS_DEFAULT, WAIT_MS_MAX, clamp_wait_ms
 from .environment import Env
-from .errors import call_controller, to_tool_error
+from .errors import call_controller
 
 # `get_session_response` takes its long-poll budget from the adapter's shared wait budget
 # (`waits.py`): a **large** default, so one call holds the ① response stream open for the whole turn
@@ -92,16 +79,6 @@ from .errors import call_controller, to_tool_error
 # the cap is the surface's one budget, not a limit of this stream (unlike the 10s-capped
 # `get_session` wake-on-idle, which the worker caps). A caller that wants to stay responsive passes
 # a small `wait_ms` explicitly.
-
-
-# What a caller ① nudges is told (slice 234): the send's `notice`, and a response not ready yet.
-NOTIFIED = (
-    "You'll be notified in this session when the response is available; fetch it with "
-    "get_session_response then. Do not poll."
-)
-NOT_READY = (
-    "Response not ready yet; you'll be notified in this session when it is available. Do not poll."
-)
 
 
 # --- reusable arg annotations ----------------------------------------------------------
@@ -247,11 +224,9 @@ class SessionDetail(SessionInfo):
 
 
 class SessionResponse(BaseModel):
-    """The ``get_session_response`` outcome. ``state`` ∈
-    ``running | done | error | interrupted | pending``; ``running`` = the bounded wait expired (or
-    the stream ended) with no terminal result, so re-poll. On ``running`` there is no turn/text yet
-    (``turn``/``text`` are ``None``). ``pending`` answers a caller ① nudges: no result yet, and
-    ``text`` says it is notified when there is one."""
+    """The ``get_session_response`` outcome. ``state`` ∈ ``running | done | error | interrupted``;
+    ``running`` = the bounded wait expired (or the stream ended) with no terminal result, so
+    re-poll. On ``running`` there is no turn/text yet (``turn``/``text`` are ``None``)."""
 
     turn: int | None
     state: str
@@ -372,17 +347,10 @@ async def _require_headless(
 ) -> None:
     """Guard the headless-only drive tools (CT-17): look the session's kind up via its status
     snapshot and reject an **interactive** session with a clean tool error rather than forwarding a
-    doomed drive call."""
-    snapshot = await call_controller(controller.get_session_status(env, session_id, None))
-    _check_headless(env, session_id, snapshot, expect_conversation_id)
-
-
-def _check_headless(
-    env: str, session_id: str, snapshot: StatusSnapshot, expect_conversation_id: str | None
-) -> None:
-    """The snapshot half of :func:`_require_headless`. The caller's optional conversation assertion
-    is checked **first**: an interactive session under a handle the caller expected to name its own
+    doomed drive call. The one snapshot answers the caller's optional conversation assertion too,
+    checked **first**: an interactive session under a handle the caller expected to name its own
     headless conversation is the stale-handle case, not a wrong-kind mistake."""
+    snapshot = await call_controller(controller.get_session_status(env, session_id, None))
     _assert_conversation(env, snapshot, expect_conversation_id)
     if snapshot.mode != SessionMode.headless:
         raise ToolError(
@@ -390,38 +358,6 @@ def _check_headless(
             "(send_session_message / get_session_response / get_session_log / interrupt_session) "
             "are headless-only. Use start_headless_session to create a driveable session."
         )
-
-
-def _caller(ctx: Context) -> dict[str, str]:
-    """The caller-identity headers this tool call arrived with, to forward to ① as received. An
-    in-fleet caller's fleet MCP registration sends them; claude.ai sends none, and a call that
-    arrived over no HTTP request carries none."""
-    request = ctx.request_context.request
-    if request is None:
-        return {}
-    return {
-        name: request.headers[name]
-        for name in (CALLER_ENV_HEADER, CALLER_SESSION_HEADER)
-        if name in request.headers
-    }
-
-
-def _pending() -> SessionResponse:
-    return SessionResponse(turn=None, state="pending", text=NOT_READY)
-
-
-async def _noted_past_precheck(
-    controller: ControllerClient, env: str, session_id: str, caller: dict[str, str]
-) -> bool:
-    """Whether ① holds a nudge for ``caller`` once the precheck met ``session_id``'s worker
-    unreachable: the response read ① takes the note on, asked not to wait. Any other answer leaves
-    the precheck's refusal the tool's own — this read is not the caller's, so its refusal is not
-    reported."""
-    try:
-        reply = await controller.stream_session_response(env, session_id, 0, None, caller)
-    except ControllerError:
-        return False
-    return reply.nudge_pending
 
 
 def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
@@ -577,28 +513,19 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 "synchronously. Errors (`session-busy`) if the session is already busy."
             ),
         ],
-        ctx: Context,
         expect_conversation_id: ExpectConversationId = None,
     ) -> dict[str, str]:
         """Send a message to an **idle** headless session; returns immediately (`{}`). Flips the
         session to `busy` synchronously and **errors if it is already busy** (`session-busy` — one
-        message in flight, no queue). Sent from an interactive session in a KubeCoder environment
-        with fleet access, it returns `{notice}` instead: that session is notified when the
-        response is available and fetches it with get_session_response then — it does not poll. A
-        sub-agent of that session reports back instead of waiting: it sends its session's identity,
-        so it is answered the same and the notification reaches the main session. Headless-only;
-        errors on an interactive session."""
+        message in flight, no queue). Headless-only; errors on an interactive session."""
         await _require_headless(controller, env, session_id, expect_conversation_id)
-        nudged = await call_controller(
-            controller.send_session_message(env, session_id, text, _caller(ctx))
-        )
-        return {"notice": NOTIFIED} if nudged else {}
+        await call_controller(controller.send_session_message(env, session_id, text))
+        return {}
 
     @mcp.tool()
     async def get_session_response(
         env: Env,
         session_id: SessionId,
-        ctx: Context,
         wait_ms: Annotated[
             int,
             Field(
@@ -607,43 +534,20 @@ def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
                 f"current turn completes, or until this elapses (→ `state: running`, re-poll). "
                 f"Defaults to {WAIT_MS_DEFAULT} (15 min), so one call usually returns the whole "
                 f"turn, and is capped at {WAIT_MS_MAX} (60 min) — a larger ask is clamped down to "
-                f"the cap, never refused. Ignored from an interactive session in a KubeCoder "
-                f"environment with fleet access, which is answered at once.",
+                f"the cap, never refused.",
             ),
         ] = WAIT_MS_DEFAULT,
         expect_conversation_id: ExpectConversationId = None,
     ) -> SessionResponse:
-        """Fetch the response for the current message — the **sole** delivery path. Long-polls:
-        with a large `wait_ms` one call returns the whole turn. Returns `{turn, state, text}`,
-        `state` ∈ `running | done | error | interrupted | pending` (`running` = the wait expired
-        with no terminal result — re-poll). Called from an interactive session in a KubeCoder
-        environment with fleet access, it ignores `wait_ms` and answers at once, and `pending` says
-        the response is not ready yet: that session is notified when it is available — do not
-        poll. A sub-agent of that session reports back instead of waiting: it sends its session's
-        identity, so it gets the same immediate answer and the notification reaches the main
-        session. Headless-only; errors on an interactive session."""
-        caller = _caller(ctx)
-        try:
-            snapshot = await controller.get_session_status(env, session_id, None)
-        except ControllerError as exc:
-            # The precheck met the worker unreachable: ① takes the note on the response read for a
-            # caller it nudges.
-            if (
-                caller
-                and exc.problem.type == ProblemType.worker_unreachable
-                and await _noted_past_precheck(stream_controller, env, session_id, caller)
-            ):
-                return _pending()
-            raise to_tool_error(exc) from exc
-        _check_headless(env, session_id, snapshot, expect_conversation_id)
-        reply = await call_controller(
-            stream_controller.stream_session_response(
-                env, session_id, clamp_wait_ms(wait_ms), None, caller
-            )
+        """Fetch the response for the current message — the **sole** delivery path (polling only).
+        Long-polls: with a large `wait_ms` one call returns the whole turn. Returns
+        `{turn, state, text}`, `state` ∈ `running | done | error | interrupted` (`running` = the
+        wait expired with no terminal result — re-poll). Headless-only; errors on an interactive
+        session."""
+        await _require_headless(controller, env, session_id, expect_conversation_id)
+        result = await call_controller(
+            stream_controller.stream_session_response(env, session_id, clamp_wait_ms(wait_ms), None)
         )
-        if reply.nudge_pending:
-            return _pending()
-        result = reply.result
         if result is None:
             return SessionResponse(turn=None, state="running", text=None)
         if result.interrupted:

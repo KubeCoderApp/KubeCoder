@@ -328,13 +328,9 @@ provide it. Your file is right in that case and nothing you change in it turns f
 that one to whoever runs KubeCoder.
 
 - **Takes effect on the next restart** — it changes what the pod carries.
-- **An interactive session there is told when a headless session it drives has an answer**, rather
-  than polling for it
-  ([told instead of polling](../using/automation.md#told-instead-of-polling-in-a-fleetadmin-environment)).
 - What the environment holds is the deployment's own MCP credential, shared with every other
-  `fleetAdmin` environment. There is no per-environment identity behind it: a call names its
-  environment, but nothing proves the name, so nothing distinguishes one granted environment's
-  actions from another's.
+  `fleetAdmin` environment. There is no per-environment identity behind it, so nothing distinguishes
+  one granted environment's actions from another's.
 
 #### The kubeconfig grants
 

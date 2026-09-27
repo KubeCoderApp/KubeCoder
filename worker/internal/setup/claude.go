@@ -166,13 +166,13 @@ func writeManagedSettings(path, hookPath, activityPath string) error {
 // whole, like the managed settings beside it, and only in an environment the controller granted the
 // capability. The endpoint is read from the pod variable the controller projects, which is set
 // exactly where the flag this write is gated on is true; the bearer stays a ${VAR} reference the
-// file never resolves. The environment id is env.json's.
+// file never resolves.
 func writeFleetMCPConfig(cfg *config.Config) error {
 	path := fleetmcp.ConfigPath(cfg)
 	if path == "" {
 		return nil
 	}
-	return atomicWriteJSON(path, fleetmcp.Registration(os.Getenv(fleetmcp.URLEnvVar), cfg.Env.EnvId), 0o644)
+	return atomicWriteJSON(path, fleetmcp.Registration(os.Getenv(fleetmcp.URLEnvVar)), 0o644)
 }
 
 // writeClaudeSettings writes ~/.claude/settings.json: the skipDangerousModePermissionPrompt flag,

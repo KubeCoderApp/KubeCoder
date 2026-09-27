@@ -37,7 +37,7 @@ from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import INTERNAL_DETAIL, INTERNAL_TITLE, ProblemException
 from kubecoder_controller.live import LivePod
-from kubecoder_controller.metadata import EnvOp, MetadataStore, PendingNudge
+from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.notification_cursors import NotificationCursorStore
 from kubecoder_controller.sessions import open_response_stream
 from kubecoder_controller.testing import build_controller_app
@@ -879,51 +879,6 @@ def _restartable_running_env(
         context.worker_status_cache, "pvginkel-da-abc", setup=_SETTLED_SETUP, setup_final=True
     )
     return TestClient(create_app(context)), context, core, executor
-
-
-# --- the pending nudges owed to an env's sessions (slice 234) ---------------------------------
-
-_NOTE = PendingNudge(
-    id="n1", session="claude", headless_env_id="pvginkel-work-000002", headless_session="claude-1"
-)
-
-
-@pytest.mark.parametrize("action", ["stop", "kill", "delete"])
-def test_a_stop_that_leaves_the_env_stopped_drops_its_pending_nudges(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, action: str
-) -> None:
-    # The stop route is also `kc env stop`'s self-action and the MCP `stop_environment` twin. The
-    # delete's teardown is held back, so the note is gone from a record the delete has not removed.
-    write_env(metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", op=EnvOp.start)
-    metadata_store.add_nudge("pvginkel-da-abc", _NOTE)
-    context = make_context(
-        config, settings, metadata_store, core_v1=FakeCoreV1(), executor=DeferredExecutor()
-    )
-    context.cache.set_pod(
-        "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
-    )
-    client = TestClient(create_app(context))
-
-    if action == "delete":
-        resp = client.delete("/environments/pvginkel-da-abc", headers=AUTH)
-    else:
-        resp = client.post(f"/environments/pvginkel-da-abc/{action}", headers=AUTH)
-
-    assert resp.status_code == 202
-    assert metadata_store.read("pvginkel-da-abc").nudges == []
-
-
-def test_a_restart_keeps_the_envs_pending_nudges(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    client, _context, _core, executor = _restartable_running_env(config, settings, metadata_store)
-    metadata_store.add_nudge("pvginkel-da-abc", _NOTE)
-
-    resp = client.post("/environments/pvginkel-da-abc/restart", headers=AUTH)
-    executor.run_pending()
-
-    assert resp.status_code == 202
-    assert metadata_store.read("pvginkel-da-abc").nudges == [_NOTE]
 
 
 def test_restart_with_a_wait_is_not_answered_by_the_pre_bring_up_snapshot(

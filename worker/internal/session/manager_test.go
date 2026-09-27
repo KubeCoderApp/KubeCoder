@@ -25,7 +25,6 @@ type fakeLauncher struct {
 	dies      map[string]bool  // by name: AwaitSurvival reports false (Claude collapsed in the settle window)
 	alive     map[string]bool
 	attached  map[string]bool // by name: a tmux client is attached (drives Manager.Status)
-	panePids  map[string]int  // by name: the pane pid TmuxPanePid reads; absent => no pane (an error)
 	// holder + reportOnLaunch model a started-session report ALREADY waiting in the holder by the
 	// time the launch's fold runs (ordering ii, PATH 2c): a successful launch (either shape) Puts the
 	// scripted report for the name into the shared holder, so the manager's holder.Read sees the
@@ -154,18 +153,6 @@ func (f *fakeLauncher) TmuxAttached(name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.attached[name]
-}
-
-// TmuxPanePid returns the scripted pane pid for the name, or an error when none is scripted — the
-// answer tmux gives for a session that is not alive.
-func (f *fakeLauncher) TmuxPanePid(name string) (int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	pid, ok := f.panePids[name]
-	if !ok {
-		return 0, fmt.Errorf("can't find session: %s", name)
-	}
-	return pid, nil
 }
 
 // setAttached seeds the scripted attached set for the manager Status attach-detection tests.

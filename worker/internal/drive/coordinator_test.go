@@ -2,7 +2,6 @@ package drive_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,16 +22,6 @@ type fakeInteractive struct {
 	localViews []contracts.SessionView
 	known      map[string]bool
 	stopCalls  []string
-	// deliverCalls records the names DeliverMessage was asked to deliver to.
-	deliverCalls []string
-}
-
-func (f *fakeInteractive) DeliverMessage(name, text string) error {
-	f.deliverCalls = append(f.deliverCalls, name)
-	if !f.known[name] {
-		return session.ErrUnknownSession
-	}
-	return nil
 }
 
 func (f *fakeInteractive) List() contracts.SessionListResponse {
@@ -294,29 +283,6 @@ func TestStatusDispatch(t *testing.T) {
 	// An unknown name (neither kind) surfaces the interactive unknown-session sentinel (→ 404).
 	if _, err := c.Status(context.Background(), "ghost", nil); !session.IsUnknownSession(err) {
 		t.Errorf("Status(ghost) err = %v, want ErrUnknownSession", err)
-	}
-}
-
-// TestDeliverMessageDispatch proves a headless name is refused before the manager is reached — a
-// headless session has no inbox — and any other name goes to the interactive DeliverMessage, whose
-// answer passes through unchanged.
-func TestDeliverMessageDispatch(t *testing.T) {
-	fi := &fakeInteractive{known: map[string]bool{"claude": true}}
-	c, engine, authority := newCoordinator(t, fi)
-	authority.Allocate(contracts.SessionModeInteractive)
-	hName := mustCreate(t, engine)
-
-	if err := c.DeliverMessage(hName, "hello"); !session.IsNotInteractive(err) {
-		t.Errorf("DeliverMessage(%s) err = %v, want ErrNotInteractive", hName, err)
-	}
-	if err := c.DeliverMessage("claude", "hello"); err != nil {
-		t.Errorf("DeliverMessage(claude) err = %v, want nil", err)
-	}
-	if err := c.DeliverMessage("ghost", "hello"); !session.IsUnknownSession(err) {
-		t.Errorf("DeliverMessage(ghost) err = %v, want ErrUnknownSession", err)
-	}
-	if got := strings.Join(fi.deliverCalls, ","); got != "claude,ghost" {
-		t.Errorf("interactive DeliverMessage calls = %q, want claude,ghost (never the headless name)", got)
 	}
 }
 

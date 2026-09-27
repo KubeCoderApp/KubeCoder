@@ -44,10 +44,6 @@ serialization between the two halves is [gate.md](gate.md).
 - **delete** — set `op=delete` and schedule the teardown, answering `202`. A `404` (already gone) is
   treated as success by the bot.
 
-The stop, kill and delete routes first drop the pending nudges owed to the env's interactive
-sessions: an env left stopped is not woken later. The stop inside restart does not, and neither does
-the upgrade roll's, since both envs come back up ([nudges.md](../surfaces/nudges.md)).
-
 ## Rename — the optional display name (D112/D113)
 
 An environment has an **optional display name**, separate from its immutable `env_id` (the Kubernetes

@@ -94,7 +94,6 @@ PROBLEM_TYPE_SLUGS = [
     "secret-catalog-unavailable",
     "capability-unavailable",
     "session-busy",
-    "session-unavailable",
     "internal",
 ]
 

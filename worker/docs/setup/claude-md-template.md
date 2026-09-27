@@ -172,10 +172,7 @@ preamble is what tells the agent the reach is fleet-wide and that another enviro
 else's workspace, and an unprompted caution does not belong behind a command. It also says which
 timer surface to reach for — `kc timer` for the environment's own project, the adapter's
 `create_timer` for any other ([timer-cli.md](../timer-cli.md)) — since such an environment holds
-both. And it tells an interactive session to send and stop: the nudge that follows arrives
-unprompted, and a session not told would long-poll, as a headless driver still does
-([fleet-admin.md](../../../docs/platform/fleet-admin.md#an-interactive-driver-is-nudged-instead-of-polling-d277)).
-Both are a knowing
+both. Both are a knowing
 departure from the D147 split rather than drift back into it.
 
 ## Goldens

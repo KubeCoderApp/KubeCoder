@@ -78,8 +78,8 @@ also reaches fleet-wide clients without a route at all, on the fleet stream's
 | `GET /environments/{envId}/sessions/{name}` | unified status snapshot; optional `waitMs` wake-on-idle | operator | `200` `StatusSnapshot` |
 | `DELETE /environments/{envId}/sessions/{name}` | end it | operator | `204` |
 | `POST /environments/{envId}/sessions/headless` | create a headless session; the create fields forward verbatim | operator | `200` `StatusSnapshot` |
-| `POST /environments/{envId}/sessions/headless/{name}/messages` | send a turn; a nudged caller's note is taken once the worker accepts it (D277) | operator | `202`, no body; `KubeCoder-Nudge: pending` for a nudged caller |
-| `GET /environments/{envId}/sessions/headless/{name}/response` | SSE passthrough of the turn's output; `waitMs`, `offset` — a nudged caller is answered at once, `waitMs` ignored (D277) | operator | `200` `text/event-stream`; an empty one with `KubeCoder-Nudge: pending` when a nudged caller's response is not ready |
+| `POST /environments/{envId}/sessions/headless/{name}/messages` | send a turn | operator | `202`, no body |
+| `GET /environments/{envId}/sessions/headless/{name}/response` | SSE passthrough of the turn's output; `waitMs`, `offset` | operator | `200` `text/event-stream` |
 | `GET /environments/{envId}/sessions/headless/{name}/log` | read the session log; `head`, `tail` | operator | `200` `SessionLogResponse` |
 | `POST /environments/{envId}/sessions/headless/{name}/interrupt` | interrupt the in-flight turn | operator | `204` |
 

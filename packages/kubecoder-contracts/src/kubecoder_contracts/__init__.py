@@ -8,11 +8,7 @@ repo-owned manifest, and the worker input contract. Imported by the controller, 
 from __future__ import annotations
 
 from .controller_api import (
-    CALLER_ENV_HEADER,
-    CALLER_SESSION_HEADER,
     ENV_WAIT_OUTCOME_HEADER,
-    NUDGE_HEADER,
-    NUDGE_PENDING,
     AgentNotification,
     CapacityEnvironment,
     CapacityView,
@@ -156,8 +152,6 @@ from .worker_input import (
 __all__ = [
     # controller_api
     "AgentNotification",
-    "CALLER_ENV_HEADER",
-    "CALLER_SESSION_HEADER",
     "CapacityEnvironment",
     "CapacityView",
     "CatalogPortView",
@@ -182,8 +176,6 @@ __all__ = [
     "ListResponse",
     "MintClientCredentialRequest",
     "MintedClientCredential",
-    "NUDGE_HEADER",
-    "NUDGE_PENDING",
     "PendingClientEnrollment",
     "ProfileItem",
     "RenameEnvironmentRequest",

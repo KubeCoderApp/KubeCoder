@@ -122,8 +122,6 @@ reply shape, because the description is all a caller reads before it calls.
     extensions).
   - `start_headless_session` returns the handle with the agent and model the session launched
     with; `start_session` the handle alone.
-  - `send_session_message` returns `{}`, or `{notice}` to an in-fleet interactive caller that is
-    nudged when the response is available ([session tools](session-tools.md#getting-the-answer-back)).
   - `create_timer` returns `{timer_id, next_run_at}`; `delete_timer` and `run_timer` return `{}`.
     A run's outcome is read back with `get_timer`, as the adapter polls only.
   - The project verbs return `ProjectCommandResult` unshaped — a command's output is what the

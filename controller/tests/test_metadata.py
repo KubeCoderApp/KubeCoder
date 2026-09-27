@@ -19,7 +19,6 @@ from kubecoder_controller.metadata import (
     EnvMetadata,
     EnvOp,
     MetadataStore,
-    PendingNudge,
     new_metadata,
 )
 from kubecoder_controller.status import derive_status
@@ -210,83 +209,6 @@ def test_old_metadata_without_name_loads_with_none(tmp_path: Path) -> None:
     loaded = store.read("e-old")
     assert loaded is not None
     assert loaded.name is None
-
-
-# --- the pending nudges (slice 234) ---------------------------------------------------------
-
-
-def _nudge(nudge_id: str, headless_session: str = "claude-1") -> PendingNudge:
-    return PendingNudge(
-        id=nudge_id,
-        session="claude",
-        headless_env_id="pvginkel-work-000002",
-        headless_session=headless_session,
-    )
-
-
-def test_old_metadata_without_nudges_loads_with_none(tmp_path: Path) -> None:
-    store = MetadataStore(tmp_path)
-    created = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-    raw = json.dumps(
-        {"envId": "e-old", "repo": "ns/Repo", "op": "start", "createdAt": created.isoformat()}
-    )
-    path = store.metadata_path("e-old")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(raw, encoding="utf-8")
-
-    loaded = store.read("e-old")
-    assert loaded is not None
-    assert loaded.nudges == []
-
-
-def test_a_note_is_stored_once_per_watch_in_camelcase(tmp_path: Path) -> None:
-    store = MetadataStore(tmp_path)
-    write_env(store, "pvginkel-orch-000001", "ns/Repo")
-
-    assert store.add_nudge("pvginkel-orch-000001", _nudge("n1"))
-    assert not store.add_nudge("pvginkel-orch-000001", _nudge("n2"))
-    assert store.add_nudge("pvginkel-orch-000001", _nudge("n3", "claude-2"))
-
-    assert [n.id for n in store.read("pvginkel-orch-000001").nudges] == ["n1", "n3"]
-    on_disk = json.loads(store.metadata_path("pvginkel-orch-000001").read_text())
-    assert on_disk["nudges"][0] == {
-        "id": "n1",
-        "session": "claude",
-        "headlessEnvId": "pvginkel-work-000002",
-        "headlessSession": "claude-1",
-    }
-
-
-def test_removing_a_note_leaves_one_taken_after_it_for_the_same_watch(tmp_path: Path) -> None:
-    store = MetadataStore(tmp_path)
-    write_env(store, "pvginkel-orch-000001", "ns/Repo")
-    store.add_nudge("pvginkel-orch-000001", _nudge("n1"))
-    store.remove_nudge("pvginkel-orch-000001", "n1")
-    store.add_nudge("pvginkel-orch-000001", _nudge("n2"))
-
-    store.remove_nudge("pvginkel-orch-000001", "n1")
-
-    assert [n.id for n in store.read("pvginkel-orch-000001").nudges] == ["n2"]
-
-
-def test_clear_nudges_answers_the_notes_it_removed(tmp_path: Path) -> None:
-    store = MetadataStore(tmp_path)
-    write_env(store, "pvginkel-orch-000001", "ns/Repo")
-    store.add_nudge("pvginkel-orch-000001", _nudge("n1"))
-    store.add_nudge("pvginkel-orch-000001", _nudge("n2", "claude-2"))
-
-    assert [n.id for n in store.clear_nudges("pvginkel-orch-000001")] == ["n1", "n2"]
-    assert store.read("pvginkel-orch-000001").nudges == []
-    assert store.clear_nudges("pvginkel-orch-000001") == []
-
-
-def test_a_note_needs_the_record_it_is_stored_in(tmp_path: Path) -> None:
-    store = MetadataStore(tmp_path)
-    with pytest.raises(KeyError):
-        store.add_nudge("pvginkel-ghost-000009", _nudge("n1"))
-    store.remove_nudge("pvginkel-ghost-000009", "n1")
-    assert store.clear_nudges("pvginkel-ghost-000009") == []
-    assert not store.metadata_path("pvginkel-ghost-000009").exists()
 
 
 def test_name_round_trips_through_write_read(tmp_path: Path) -> None:

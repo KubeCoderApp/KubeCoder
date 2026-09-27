@@ -2,18 +2,12 @@
 
 `controller_client.py` is the **only** place that knows how to talk HTTP to the controller. Every
 ① call a tool makes is one method call on it; nothing else in the adapter constructs a URL, sets or
-reads a ① header, or reads a status code. The surface it speaks is specified in
+reads a header, or reads a status code. The surface it speaks is specified in
 [`api/controller-api.md`](../../docs/api/controller-api.md).
 
 `ControllerClient` wraps one `httpx.AsyncClient`, prefixes the configured base URL, and sends
 `Authorization: Bearer <client_token>` on every request. Four instances exist, differing only in the
 client they wrap — see [timeouts](http-timeouts.md).
-
-The headless send and response read take one more argument, `caller`: the caller-identity headers
-the tool call arrived with (`X-Kubecoder-Environment-Id`, `X-Kubecoder-Session-Name`), forwarded to
-① as received, and both read ①'s `KubeCoder-Nudge` answer back. `send_session_message` returns
-whether ① holds a nudge for the caller; `stream_session_response` returns it as `nudge_pending`
-beside the result ([session tools](session-tools.md#getting-the-answer-back)).
 
 ## Wire models pass through verbatim
 
@@ -54,12 +48,11 @@ an environment that is already gone satisfies the request.
 `stream_session_response` is the one method that does not buffer. It opens the ① headless response
 SSE with `client.stream(...)`, checks the status before reading any frame (a non-200 is read and
 raised as an ordinary `ControllerError`, exactly like the buffered methods), then walks
-`aiter_lines()` to a single outcome, returned as `ResponseReply.result`:
+`aiter_lines()` to a single outcome:
 
-- `event: result` → the terminal `ResultEvent`.
+- `event: result` → the terminal `ResultEvent`, returned.
 - `event: incomplete` → `None` — the bounded wait expired with the turn still running.
-- a stream that ends with no terminal frame → `None`, which is also what an empty stream answered
-  with `KubeCoder-Nudge: pending` reads as.
+- a stream that ends with no terminal frame → `None`.
 - `event: log` frames are **skipped**; `get_session_log` is the forensic path, so the streaming
   consumer does not accumulate them.
 - `: keepalive` comment lines are ignored — they exist only to hold the stream open.

@@ -45,7 +45,7 @@ from kubecoder_controller.errors import (
     cause_text,
 )
 from kubecoder_controller.live import live_pod_from_obj
-from kubecoder_controller.metadata import EnvOp, MetadataStore, PendingNudge
+from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.stuck_env import GRACE
 from kubecoder_controller.testing import pod_key
 from kubecoder_controller.upgrade_roll import (
@@ -548,28 +548,6 @@ def test_a_failed_graceful_delete_escalates_to_the_force_kill_path(
     assert meta.issues == []
     status = context.store.get("env-wedged").status
     assert status not in {EnvStatus.error, EnvStatus.stopped, EnvStatus.stopping}
-
-
-@pytest.mark.parametrize("wedged", [False, True], ids=["stop", "escalated-to-kill"])
-def test_a_rolled_env_keeps_the_nudges_owed_to_its_sessions(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, wedged: bool
-) -> None:
-    # Slice 234: the roll's stop, or its force-Kill escalation, is on its way back up, so the
-    # nudges owed to the env's sessions stay — retried until it is back.
-    core = WedgedCore(wedged={"env-rolled"} if wedged else set())
-    context = make_context(config, settings, metadata_store, core_v1=core)
-    write_env(metadata_store, "env-rolled", REPO, op=EnvOp.start)
-    _seed_running(core, context.cache, "env-rolled", deployment_id=OLD)
-    note = PendingNudge(
-        id="n1", session="claude", headless_env_id="env-other", headless_session="claude-1"
-    )
-    metadata_store.add_nudge("env-rolled", note)
-
-    context.upgrade_roll.roll()
-
-    assert _stamp(core, "env-rolled") == SAMPLE_DEPLOYMENT_ID
-    assert (core.pod_delete_kwargs["env-rolled"].get("grace_period_seconds") == 0) is wedged
-    assert metadata_store.read("env-rolled").nudges == [note]
 
 
 def test_an_undeletable_pod_ends_in_error_and_the_pass_moves_on(

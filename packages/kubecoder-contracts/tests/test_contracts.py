@@ -12,11 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from kubecoder_contracts import (
-    CALLER_ENV_HEADER,
-    CALLER_SESSION_HEADER,
     ENV_WAIT_OUTCOME_HEADER,
-    NUDGE_HEADER,
-    NUDGE_PENDING,
     PLATFORM_ENV_NAMES,
     PLATFORM_ENV_PREFIX,
     AgentNotification,
@@ -3437,7 +3433,6 @@ def test_problem_type_closure_is_additive() -> None:
         "secret-catalog-unavailable",
         "capability-unavailable",
         "session-busy",
-        "session-unavailable",
         "internal",
     ]
 
@@ -4175,15 +4170,6 @@ def test_env_wait_outcome_header_and_values() -> None:
     # 223: the header a held create/start/reset/restart answers with, and its two values.
     assert ENV_WAIT_OUTCOME_HEADER == "KubeCoder-Wait"
     assert [outcome.value for outcome in EnvWaitOutcome] == ["answered", "not-answered"]
-
-
-def test_the_nudged_callers_headers() -> None:
-    # 234: the identity the fleet registration sends (worker `fleetmcp.HeaderEnvironmentID` /
-    # `HeaderSessionName`) and the answer the headless send and response routes give a caller that
-    # is nudged instead of waiting.
-    assert CALLER_ENV_HEADER == "X-Kubecoder-Environment-Id"
-    assert CALLER_SESSION_HEADER == "X-Kubecoder-Session-Name"
-    assert (NUDGE_HEADER, NUDGE_PENDING) == ("KubeCoder-Nudge", "pending")
 
 
 def test_dead_weight_kind_values() -> None:

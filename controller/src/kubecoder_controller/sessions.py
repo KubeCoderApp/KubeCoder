@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncGenerator, Callable, Coroutine
-from contextlib import AbstractAsyncContextManager, aclosing
+from contextlib import AbstractAsyncContextManager
 from typing import TypeVar
 from urllib.parse import quote
 
@@ -38,9 +38,7 @@ import httpx
 from kubecoder_contracts import (
     EnvStatus,
     HeadlessCreateRequest,
-    LogEvent,
     ProblemType,
-    ResultEvent,
     SessionCwdsResponse,
     SessionListResponse,
     SessionLogResponse,
@@ -106,37 +104,6 @@ def open_response_stream(
         )
 
     return factory
-
-
-async def read_result(
-    stream: AsyncGenerator[bytes], offset: int | None
-) -> tuple[ResultEvent | None, int | None]:
-    """Read a headless response stream (the worker's SSE, passed through) to the turn's result.
-    Answers the result, else ``None`` when the stream ended short of one, and the log offset read
-    up to, which reopens the stream past the lines already read."""
-    event: str | None = None
-    data = ""
-    pending = b""
-    async with aclosing(stream):
-        try:
-            async for chunk in stream:
-                pending += chunk
-                *lines, pending = pending.split(b"\n")
-                for raw in lines:
-                    line = raw.decode("utf-8").removesuffix("\r")
-                    if line.startswith("event:"):
-                        event = line.removeprefix("event:").strip()
-                    elif line.startswith("data:"):
-                        data = line.removeprefix("data:").removeprefix(" ")
-                    elif not line:
-                        if event == "result":
-                            return ResultEvent.model_validate_json(data), offset
-                        if event == "log":
-                            offset = LogEvent.model_validate_json(data).offset
-                        event, data = None, ""
-        except httpx.TransportError as exc:
-            logger.info("a headless response stream dropped: %r", exc)
-    return None, offset
 
 
 class SessionService:

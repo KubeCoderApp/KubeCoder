@@ -143,9 +143,7 @@ Code and product conventions:
   half is an env var rather than a `controllerConfig` key, the per-pod `--mcp-config` registration
   both launchers pass, why the bearer rather than the route is what an ungranted env lacks, and the
   drive contract a granted pod holds: the waits and their two levels, the registration's 65-minute
-  call timeout, when a long call is handed back and when it is not, how an interactive driver is
-  nudged in its own session instead of polling for a headless response (D277), and the restart
-  recipe.
+  call timeout, when a long call is handed back and when it is not, and the restart recipe.
 - [platform/cluster-quirks.md](platform/cluster-quirks.md) — prd-cluster facts that constrain pod
   and manifest authoring: ImageVolume `subPath` is silently ignored, a mount nests inside an
   ImageVolume only where the mountpoint already exists, and `registry:5000` holds only the operator's

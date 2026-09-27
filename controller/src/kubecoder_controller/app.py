@@ -29,16 +29,12 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 import anyio.to_thread
-from fastapi import Depends, FastAPI, Header, Query, Response
+from fastapi import Depends, FastAPI, Query, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse, StreamingResponse
 
 from kubecoder_contracts import (
-    CALLER_ENV_HEADER,
-    CALLER_SESSION_HEADER,
     ENV_WAIT_OUTCOME_HEADER,
-    NUDGE_HEADER,
-    NUDGE_PENDING,
     CapacityView,
     CatalogPortView,
     CatalogServiceView,
@@ -110,11 +106,6 @@ from .repos import GithubUnavailable
 
 logger = logging.getLogger(__name__)
 
-# 234 — the self-asserted identity a caller of the headless send and response routes names itself
-# with; NudgeService.caller decides whether it is nudged in its own session instead of waiting.
-CallerEnv = Annotated[str, Header(alias=CALLER_ENV_HEADER)]
-CallerSession = Annotated[str, Header(alias=CALLER_SESSION_HEADER)]
-
 
 async def _run_upgrade_roll(context: ControllerContext) -> None:
     """The boot upgrade roll (083, D156), off the event loop and off the startup path.
@@ -180,8 +171,6 @@ def create_app(context: ControllerContext) -> FastAPI:
         # The cache is now warm, so the running set is derivable: dial every already-running env.
         if context.notifications is not None:
             await context.notifications.start()
-        # 234 — re-arm the pending nudges, after the watch warmed the cache (NudgeService.start).
-        await context.nudges.start()
         # 170 — the SSH host-identity renewal tick. It runs AFTER the subscribers: its pass walks
         # the worker-status cache, which only they fill, so a pass before them would find nothing.
         # An asyncio task rather than a daemon thread — its pass ends in a surface-③ call on the
@@ -225,8 +214,6 @@ def create_app(context: ControllerContext) -> FastAPI:
             # Ahead of the clients below: a timer run drives the worker clients this teardown
             # closes.
             await context.timer_loop.stop()
-            # Ahead of the clients below, which the nudges' watches and deliveries ride.
-            await context.nudges.stop()
             # Ahead of the notification subscribers and the clients below: an in-flight pass holds
             # the worker client this teardown goes on to close.
             await context.ssh_identity_loop.stop()
@@ -383,16 +370,12 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     @app.post("/environments/{env_id}/stop", response_model=Environment, dependencies=stop_auth)
     async def stop_environment(env_id: str, response: Response) -> Environment:
-        # A stop that leaves the env stopped drops the nudges owed to its sessions (slice 234), and
-        # so do kill and delete below; the stop inside a restart or an upgrade roll never does.
-        await context.nudges.drop(env_id)
         env = await anyio.to_thread.run_sync(context.env_service.stop, env_id)
         response.status_code = 200 if env.status == EnvStatus.stopped else 202
         return env
 
     @app.post("/environments/{env_id}/kill", response_model=Environment, dependencies=operator_only)
     async def kill_environment(env_id: str, response: Response) -> Environment:
-        await context.nudges.drop(env_id)
         env = await anyio.to_thread.run_sync(context.env_service.kill, env_id)
         response.status_code = 200 if env.status == EnvStatus.stopped else 202
         return env
@@ -418,9 +401,6 @@ def create_app(context: ControllerContext) -> FastAPI:
         dependencies=operator_only,
     )
     async def delete_environment(env_id: str) -> Environment:
-        # Ahead of the delete: its teardown removes the record, and a write racing that removal
-        # recreates the env's folder.
-        await context.nudges.drop(env_id)
         return await anyio.to_thread.run_sync(context.env_service.delete, env_id)
 
     @app.post(
@@ -656,23 +636,11 @@ def create_app(context: ControllerContext) -> FastAPI:
         status_code=202,
         dependencies=operator_only,
     )
-    async def send_headless_message(
-        env_id: str,
-        name: str,
-        body: HeadlessSendRequest,
-        caller_env: CallerEnv = "",
-        caller_session: CallerSession = "",
-    ) -> Response:
+    async def send_headless_message(env_id: str, name: str, body: HeadlessSendRequest) -> Response:
         # 202 passthrough, no body (CT-25). A worker 409 session-busy surfaces as a distinct ①
         # 409 (session-busy type), not conflated with the env-not-running 409 conflict.
-        caller = await context.nudges.caller(caller_env, caller_session)
         await context.session_service.send(env_id, name, body.message)
-        if caller is None:
-            return Response(status_code=202)
-        # Only once the worker took the send, which discarded the previous turn's result: a note
-        # taken before it would fire on that result.
-        await context.nudges.take(caller.env_id, caller.session, env_id, name)
-        return Response(status_code=202, headers={NUDGE_HEADER: NUDGE_PENDING})
+        return Response(status_code=202)
 
     @app.get(
         "/environments/{env_id}/sessions/headless/{name}/response",
@@ -683,26 +651,14 @@ def create_app(context: ControllerContext) -> FastAPI:
         name: str,
         wait_ms: int | None = Query(None, alias="waitMs"),
         offset: int | None = Query(None),
-        caller_env: CallerEnv = "",
-        caller_session: CallerSession = "",
-    ) -> Response:
-        caller = await context.nudges.caller(caller_env, caller_session)
-        if caller is not None:
-            # 234 — answered at once, `waitMs` ignored: the frames through the turn's result, or
-            # none and the nudge header once a note is held.
-            frames = await context.nudges.response(caller, env_id, name, offset)
-            if frames is None:
-                return Response(
-                    media_type="text/event-stream", headers={NUDGE_HEADER: NUDGE_PENDING}
-                )
-            return Response(frames, media_type="text/event-stream")
+    ) -> StreamingResponse:
         # Surface ①'s one *passthrough* stream (CT-30): the worker SSE is streamed straight
         # through a FastAPI StreamingResponse over an httpx streaming GET on a dedicated client
         # (read timeout > worker heartbeat). The upstream status is verified before the first
         # byte, so a non-200 raises a problem+json here (no partial stream) rather than leaking a
         # 200 empty SSE.
-        stream = await context.session_service.response(env_id, name, wait_ms, offset)
-        return StreamingResponse(stream, media_type="text/event-stream")
+        frames = await context.session_service.response(env_id, name, wait_ms, offset)
+        return StreamingResponse(frames, media_type="text/event-stream")
 
     @app.get(
         "/environments/{env_id}/sessions/headless/{name}/log",

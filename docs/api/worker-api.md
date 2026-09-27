@@ -323,30 +323,6 @@ failing tmux spawn or a failing registry write — and then no row is persisted 
 Stopping a session is the kind-agnostic `DELETE /sessions/{name}`, under
 [Unified status / end / list](#unified-status--end--list).
 
-### Deliver a message into an interactive session
-`POST /sessions/{name}/inbox` writes one message into the named **interactive** session's running
-Claude, through Claude Code's cross-session inbox — the channel one Claude session messages another
-by. The text is the caller's and is delivered verbatim:
-```jsonc
-{ "message": "Headless session claude on environment pvginkel-foo-abc123 has a response (turn 3). Fetch it with get_session_response." }
-```
-The worker wraps it as a cross-session message from the sender `kubecoder`, in the permission mode
-KubeCoder launches every interactive session in (`bypass`), and writes it to the inbox socket of the
-Claude process in the session's tmux pane, looked up at delivery time — so a message follows a
-relaunch of Claude in that session. It does not wait for the session to go idle: a session busy
-mid-turn takes the message at its next tool step. A session whose permission mode was switched by
-hand holds the message for its user's approval. The socket sends no receipt, so a delivery means
-the line was written, not that Claude read it.
-
-- `204`, no body — delivered.
-- `503 session-unavailable` — the session exists but cannot take a message now: its tmux session is
-  not alive (stopped, or not yet restored after a pod start), or its Claude is not listening on its
-  inbox yet. `detail` carries the cause. A later delivery may succeed.
-- `404 not-found` — no session of that name.
-- `409 conflict` — the name is a headless session, which has no inbox.
-
-The route is surface ③'s alone: the localhost sub-path does not mount it.
-
 ## Headless sessions (surface ③)
 
 Alongside the interactive tmux sessions, the worker drives **headless** sessions: a queue-less
@@ -748,11 +724,11 @@ malformed/empty body reads as `""` — a clear):
 |---|---|
 | `200` | read; tunnel state; sshd status; session list; session start op result; status snapshot; session log; project list; project-command result (incl. `ok=false` for a failing command); the `/notifications` and headless `response` SSE streams |
 | `202` | headless turn accepted (`…/messages`) — no body |
-| `204` | tunnel stopped; session ended; turn interrupted; message delivered into an interactive session's inbox; env-name updated/cleared; sshd host identity accepted |
+| `204` | tunnel stopped; session ended; turn interrupted; env-name updated/cleared; sshd host identity accepted |
 | `401` | bad/absent per-env control token (every route except the two probes) |
-| `404` | `not-found` — a session name the route cannot resolve (status, headless drive ops, inbox); unknown project `{verb}` or component |
-| `409` | capability not enabled (`capability-unavailable`); headless send to a busy session (`session-busy`); an inbox message to a headless session (`conflict`) |
-| `503` | not ready (worker gating setup in progress) — on `/readyz`; an interactive session that cannot take an inbox message now (`session-unavailable`) |
+| `404` | `not-found` — a session name the route cannot resolve (status, headless drive ops); unknown project `{verb}` or component |
+| `409` | capability not enabled (`capability-unavailable`); headless send to a busy session (`session-busy`) |
+| `503` | not ready (worker gating setup in progress) — on `/readyz` |
 | `500` | `internal` (incl. a malformed `.kubecoder/project.yaml` on the project routes) |
 
 ---

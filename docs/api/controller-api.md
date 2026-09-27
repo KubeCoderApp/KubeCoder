@@ -1063,33 +1063,6 @@ stateless, proxy-gated and worker-origin-mapped as above. Headless-only ops live
 - **`POST /environments/{envId}/sessions/headless/{name}/interrupt`** — interrupt the in-flight
   turn; proxies `POST /sessions/headless/{name}/interrupt`. `204` passthrough.
 
-#### The nudged caller — send and response ([D277](../../../KubeCoderSpecs/decisions.md#d277))
-The send and the response routes take two optional request headers naming their caller, as the
-fleet MCP registration of a `fleetAdmin` environment sends them: **`X-Kubecoder-Environment-Id`**,
-the caller's environment id, and **`X-Kubecoder-Session-Name`**, its interactive session's name.
-Both are self-asserted, like everything behind the fleet credential. A caller that sends both
-non-empty, naming an environment the controller holds a record for, is **nudged**: once the headless
-session's response is available, the controller writes a message saying so into that interactive
-session, through the caller's own worker's
-[inbox route](worker-api.md#deliver-a-message-into-an-interactive-session). Any other caller gets
-exactly the answers above. That covers a caller with neither header (claude.ai), one with an empty
-session name (a headless turn) and one naming an environment without a record.
-
-For a nudged caller:
-
-- **send** — once the worker has accepted the send, the controller takes a note and answers `202`
-  with the response header **`KubeCoder-Nudge: pending`**. A refused send takes no note and answers
-  as above.
-- **response** — `waitMs` is ignored and the read answers at once. The turn's result comes back as a
-  `200` stream of the worker's frames through `event: result`. A final refusal (`404`, `409`, `500`)
-  comes back as above. Otherwise the controller takes a note and answers `200` with an empty
-  `text/event-stream` body and `KubeCoder-Nudge: pending`. That covers a turn still running and a
-  headless session whose worker is unreachable, so this route never answers such a caller
-  `502 worker-unreachable`.
-
-A note is taken once per caller session and headless session: asking again while one is held takes
-no second note, so one result yields one nudge.
-
 ---
 
 ## Projects (per environment)

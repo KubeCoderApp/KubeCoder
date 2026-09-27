@@ -30,8 +30,6 @@ class ProblemType(StrEnum):
     secret_catalog_unavailable = "secret-catalog-unavailable"
     capability_unavailable = "capability-unavailable"
     session_busy = "session-busy"
-    # A session that exists but cannot take the request now. Retryable, unlike `not-found`.
-    session_unavailable = "session-unavailable"
     internal = "internal"
 
 

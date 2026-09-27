@@ -24,10 +24,7 @@ loopback inside an env pod.
 - **Every tool names its target explicitly.** An environment, session or project tool takes an
   `env`, `create_environment` excepted, which names a `repo`; a timer tool takes a `repo` or a timer
   id, never an `env` (D153). There is no "current environment".
-- **Polling only** (D151). No notification, subscribe or watch tool, and nothing pushed to the
-  client over MCP. An in-fleet interactive caller is nudged outside this surface, controller →
-  worker → Claude's inbox (D277); the one exception that writes in is that `get_session_response`
-  ignores the wait for such a caller.
+- **Polling only.** No notification, subscribe or watch tool, and nothing pushed to the client.
 - **Ride the right HTTP client.** The project run verbs use `project_controller`, the response
   long-poll uses `sessions_stream_controller`, an env call that actually waits uses
   `env_wait_controller`, everything else the default. Getting this wrong makes healthy calls die as

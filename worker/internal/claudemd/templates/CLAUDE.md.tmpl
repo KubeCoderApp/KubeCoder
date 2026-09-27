@@ -61,20 +61,12 @@ needs it. That tool also takes `agent`, `model` and `reasoning_effort`.
 **Operations report their own result; `list_environments` rows are headlines.** For the rest — pod,
 services, setup steps — call `get_environment`; `include_setup_output=true` adds the steps' output.
 
-**From an interactive session, send and stop: you are notified, so do not poll.** When the response
-to `send_session_message` is available, a cross-session message from `kubecoder` names the headless
-session and its environment; it needs no reply — fetch the response with `get_session_response`
-then. From an interactive session that tool ignores `wait_ms` and answers at once, `pending` until
-the response is available. A sub-agent reports back instead of waiting: it is answered the same,
-and the message reaches the main session. A headless session keeps the wait on `wait_ms`.
-
-**When an environment restarts under a session you drive**, `get_session_response` answers a
-headless caller `worker-unreachable` (502) while the pod is away — re-poll it; an interactive caller
-gets `pending` and is notified. A `conflict` (409) means the environment is not running:
-`get_environment` with `wait: settled`, then `start_headless_session(resume=<conversation id>)`,
-then send "continue" — but if that wait comes back `error` or `stopped`, the environment did not
-return: report that instead of retrying. A `session-busy` 409 is a different signal — that session
-is mid-turn.
+**When an environment restarts under a session you drive**, `get_session_response` answers
+`worker-unreachable` (502) while the pod is away — re-poll it. A `conflict` (409) means the
+environment is not running: `get_environment` with `wait: settled`, then
+`start_headless_session(resume=<conversation id>)`, then send "continue" — but if that wait comes
+back `error` or `stopped`, the environment did not return: report that instead of retrying. A
+`session-busy` 409 is a different signal — that session is mid-turn.
 
 **Timers: `kc timer` for this project, `create_timer` for any other.** `kc timer` acts on this
 environment's own project alone; the MCP timer tools name a `repo` and reach every project.

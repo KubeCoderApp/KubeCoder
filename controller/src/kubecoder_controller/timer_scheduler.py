@@ -59,12 +59,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
+from contextlib import aclosing, suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
 import anyio.to_thread
+import httpx
 
 from kubecoder_contracts import (
     Environment,
@@ -73,6 +74,7 @@ from kubecoder_contracts import (
     EnvWait,
     EnvWaitOutcome,
     HeadlessCreateRequest,
+    LogEvent,
     ProblemType,
     ResultEvent,
     TimerFailure,
@@ -89,8 +91,7 @@ from .env_wait import DEFAULT_WAIT_MS, EnvWaitService
 from .environment_service import EnvironmentService
 from .errors import ProblemException
 from .metadata import MetadataStore
-from .nudges import NudgeService
-from .sessions import SessionService, read_result
+from .sessions import SessionService
 from .store import EnvironmentStore
 from .timer_store import StoredTimer
 from .timers import TimerService, project_slug
@@ -161,7 +162,6 @@ class TimerScheduler:
         env_service: EnvironmentService,
         env_waiter: EnvWaitService,
         sessions: SessionService,
-        nudges: NudgeService,
         *,
         run_timeout: timedelta,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -173,7 +173,6 @@ class TimerScheduler:
         self._env_service = env_service
         self._waiter = env_waiter
         self._sessions = sessions
-        self._nudges = nudges
         self._run_timeout = run_timeout
         self._clock = clock
         self._reopen_delay = reopen_delay
@@ -518,7 +517,6 @@ class TimerScheduler:
                 "timer %s: %s, which its run started, is not stopped: %s", timer_id, env_id, detail
             )
             return
-        await self._nudges.drop(env_id)
         try:
             await anyio.to_thread.run_sync(self._env_service.stop, env_id)
         except ProblemException as exc:
@@ -598,7 +596,7 @@ class TimerScheduler:
             offset: int | None = None
             while True:
                 stream = await self._sessions.response(env_id, name, None, offset)
-                result, offset = await read_result(stream, offset)
+                result, offset = await _read_result(stream, offset)
                 if result is not None:
                     return result
                 logger.info(
@@ -731,6 +729,37 @@ class TimerLoop:
             await self._scheduler.tick_once()
         except Exception:  # noqa: BLE001 — a pass failure must never kill the loop
             logger.exception("timer pass raised")
+
+
+async def _read_result(
+    stream: AsyncGenerator[bytes], offset: int | None
+) -> tuple[ResultEvent | None, int | None]:
+    """Read a headless response stream (the worker's SSE, passed through) to the turn's result.
+    Answers the result, else ``None`` when the stream ended short of one, and the log offset read
+    up to, which reopens the stream past the lines already read."""
+    event: str | None = None
+    data = ""
+    pending = b""
+    async with aclosing(stream):
+        try:
+            async for chunk in stream:
+                pending += chunk
+                *lines, pending = pending.split(b"\n")
+                for raw in lines:
+                    line = raw.decode("utf-8").removesuffix("\r")
+                    if line.startswith("event:"):
+                        event = line.removeprefix("event:").strip()
+                    elif line.startswith("data:"):
+                        data = line.removeprefix("data:").removeprefix(" ")
+                    elif not line:
+                        if event == "result":
+                            return ResultEvent.model_validate_json(data), offset
+                        if event == "log":
+                            offset = LogEvent.model_validate_json(data).offset
+                        event, data = None, ""
+        except httpx.TransportError as exc:
+            logger.info("timer run: the response stream dropped: %r", exc)
+    return None, offset
 
 
 async def _logged(work: Awaitable[object], message: str, *args: object) -> None:

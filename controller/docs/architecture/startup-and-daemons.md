@@ -1,6 +1,6 @@
 # Startup, shutdown and the daemon loops
 
-The FastAPI lifespan brings eight subsystems up in a fixed order, then tears them down. The order is
+The FastAPI lifespan brings seven subsystems up in a fixed order, then tears them down. The order is
 load-bearing — several steps read the live pod cache and would silently do nothing against a cold
 one — so this doc is its single home; the docs for the individual subsystems describe what each pass
 *does* and link here for where it sits. What gets *built* (and by whom) is
@@ -33,20 +33,17 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
 4. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
    running set is derivable, and this call actively dials every already-running env's worker SSE
    stream ([notifications.md](../surfaces/notifications.md)).
-5. **The pending nudges are re-armed** — one watch task per note stored on the share. They must come
-   after the warm: before it every environment reads not running, and each watch would end on that
-   and nudge its orchestrator with no turn ([nudges.md](../surfaces/nudges.md)).
-6. **The SSH host-identity loop** starts after the subscribers, because its pass walks the
-   worker-status cache and only the subscribers fill it — a pass before them would find nothing.
-   Starting it is non-blocking (it creates a task), and pod-start pushes do not wait for it: the subscriber's
+5. **The SSH host-identity loop** starts after them, because its pass walks the worker-status cache
+   and only the subscribers fill it — a pass before them would find nothing. Starting it is
+   non-blocking (it creates a task), and pod-start pushes do not wait for it: the subscriber's
    `/status` re-pull carries those
    ([ssh-host-identity.md](../state/ssh-host-identity.md)).
-7. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
+6. **The upgrade roll** is **spawned, not awaited** (D156). It is the one startup pass whose cost
    is O(fleet), and uvicorn creates the listening socket only after this half of the lifespan
    *returns* — so awaiting it here would hold `:8080` closed for the whole roll, with every probe
    getting connection-refused rather than a `503`. Nothing is awaited after the spawn, so the pass
    cannot begin until the socket is open ([upgrade-roll.md](../lifecycle/upgrade-roll.md)).
-8. **The timer loop** is started behind the roll: `timer_loop.start(after=roll)` creates its task and
+7. **The timer loop** is started behind the roll: `timer_loop.start(after=roll)` creates its task and
    awaits nothing. The task waits for the roll to finish, because a timer run started under it would
    lose its pod mid-turn. It then runs its boot pass over the runs the last controller lost, and
    only then its first tick ([schedule.md](../timers/schedule.md)).
@@ -60,7 +57,7 @@ stamp — three of the roll's five gates, in that order. Its position relative t
 subscribers carries nothing: that set converges through `on_env_changed`.
 
 Steps 1–3 are blocking cluster and disk work and all run through `anyio.to_thread.run_sync`, so a
-slow initial list never blocks the event loop the server is about to serve on; step 7 does the same
+slow initial list never blocks the event loop the server is about to serve on; step 6 does the same
 from inside its task.
 
 `GET /readyz` reports the truth of this sequence rather than a flag: config loaded, the cluster
@@ -91,8 +88,7 @@ wrong one is how the event loop stalls:
   async worker client — and hops its own blocking work (the share, the `step` subprocess) off the
   loop from inside the pass. **The timer loop is a task for the same reason**: every timer run drives
   headless sessions on that client, and each run is a task of its own, so a long turn never holds the
-  tick. **Each pending nudge is a task too**, for the same reason: its watch holds a headless
-  response stream and its delivery calls the worker client.
+  tick.
 
 ## The bring-up executor
 
@@ -135,11 +131,10 @@ issue on.
 The background upgrade roll is joined **first**, ahead of every other step: its `stop` → `start`
 ops submit to the bring-up executor, which the lines below shut down. The watch stops next, then the
 stuck-env and tunnel-reservation loops. The timer loop is stopped after them, cancelling its tick
-and every run in flight, because a run drives the worker clients the teardown closes. The pending
-nudges' watches are cancelled and joined next, for the same reason, leaving their notes stored for
-the next boot. The SSH host-identity loop is cancelled next, **ahead of the notification
-subscribers**, because an in-flight pass holds the worker client the teardown goes on to close. The
-notification subscribers are then cancelled and joined under a bounded wait. The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
+and every run in flight, because a run drives the worker clients the teardown closes. The SSH
+host-identity loop is cancelled next, **ahead of the notification subscribers**, because an
+in-flight pass holds the worker client the teardown goes on to close. The notification subscribers are then cancelled and joined under a bounded
+wait. The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
 blocking the pod's termination grace on one is not worth it. Last, the five async `httpx` clients are closed, followed by the
 two synchronous ones — the tunnel-reclaim sidecar's, then the registry digest lookup's — which are
 closed rather than awaited ([wiring.md](wiring.md)).

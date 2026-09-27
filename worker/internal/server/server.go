@@ -175,10 +175,6 @@ func New(rt *runtime.Runtime) http.Handler {
 	// claude/claude-N so there is no real collision.
 	mux.HandleFunc("GET /sessions/{name}", requireToken(token, statusUnified(rt)))
 
-	// Cross-session delivery into an interactive session's Claude inbox. The caller writes the text;
-	// the worker adds only the wrapper and its own sender name.
-	mux.HandleFunc("POST /sessions/{name}/inbox", requireToken(token, deliverInbox(rt)))
-
 	// The headless-drive primitive (surface z, slice 075). Headless-only ops carry `headless` in the
 	// path; the shared handlers reach the same Drive coordinator the localhost sub-path uses.
 	mux.HandleFunc("POST /sessions/headless", requireToken(token, createHeadless(rt)))

@@ -31,7 +31,6 @@ the same fixture. Add a route there, not only here.
 | `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) — the same set `/status` carries |
 | `GET /sessions/{name}` | bearer | the **unified** status snapshot (either kind); optional wake-on-idle `waitMs` |
 | `DELETE /sessions/{name}` | bearer | the **unified** end (kind-aware: headless teardown or tmux stop); idempotent 204 |
-| `POST /sessions/{name}/inbox` | bearer | deliver one message into an **interactive** session's Claude → **204 no body**; **503 `session-unavailable`** while it cannot take one, 404 unknown, 409 a headless name ([../sessions/inbox-delivery.md](../sessions/inbox-delivery.md)) |
 | `POST /sessions/headless` | bearer | create a headless session → 200 status snapshot |
 | `POST /sessions/headless/{name}/messages` | bearer | send a turn → **202 no body**; **409 `session-busy`** if busy; 404 unknown |
 | `GET /sessions/headless/{name}/response` | bearer | the **response SSE stream** (`waitMs`/`offset`); see below |

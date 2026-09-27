@@ -110,17 +110,6 @@ class WorkerClient:
     async def stop_session(self, pod_ip: str, token: str, name: str) -> None:
         await self._request("DELETE", pod_ip, f"/sessions/{quote(name, safe='')}", token)
 
-    async def deliver_to_session(self, pod_ip: str, token: str, name: str, message: str) -> None:
-        # One message into an interactive session's Claude inbox (slice 234); the worker answers
-        # 204. Every refusal raises through _request's raise_for_status for the caller to read.
-        await self._request(
-            "POST",
-            pod_ip,
-            f"/sessions/{quote(name, safe='')}/inbox",
-            token,
-            json_body={"message": message},
-        )
-
     async def set_env_name(self, pod_ip: str, token: str, name: str) -> None:
         # The best-effort live display-name push (slice 052, A2b): rewrite the running pod's
         # runtime name file without a restart. ``name`` is the already-trimmed value; an empty

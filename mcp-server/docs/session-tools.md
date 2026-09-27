@@ -125,27 +125,14 @@ optional conversation assertion too, checked first
 
 ## Getting the answer back
 
-`get_session_response` is the **sole** delivery path of a turn's response; nothing is pushed over
-MCP ([polling only](adapter-shape.md#polling-only)). It long-polls on the adapter's one shared wait budget
+`get_session_response` is the **sole** delivery path; nothing is pushed
+([polling only](adapter-shape.md)). It long-polls on the adapter's one shared wait budget
 (`waits.py`) — `wait_ms` defaults to **15 minutes** and is **clamped at 60**, never refused. The
 default is large on purpose: one call then covers a whole turn, and a headless client burns the
 fewest round-trips and tokens. The transport imposes neither number — the
 [streaming client](http-timeouts.md) has no total ceiling — they are the budget every held call on
 this surface shares with the [env tools' `wait`](../../docs/api/controller-api.md). A caller that
 would rather stay responsive passes a small `wait_ms` and re-polls.
-
-The one exception is the **in-fleet interactive caller** (D277). An interactive session in a
-`fleetAdmin` environment calls with two identity headers, which the send and the response forward to
-① as received. ① decides whether it nudges that caller and says so with `KubeCoder-Nudge: pending`
-([controller-api.md](../../docs/api/controller-api.md#the-nudged-caller--send-and-response-d277)).
-For such a caller `get_session_response` ignores `wait_ms` and answers at once: the result, a
-refusal, or `pending` with the text "Response not ready yet; you'll be notified in this session when
-it is available. Do not poll." The send answers `{notice}`, saying the same. The nudge travels
-controller → worker → Claude's inbox, outside the MCP surface. A sub-agent sends its session's
-headers, so it is answered the same and the nudge reaches the main session. When the kind check's
-status read meets the headless session's worker unreachable, the tool asks ① for the response
-anyway, without a wait, and answers `pending` once ① holds the note. Any other answer — a caller ①
-does not nudge, or a worker back by then — leaves the status read's refusal standing.
 
 The terminal `ResultEvent` maps to `{turn, state, text}`:
 
@@ -155,7 +142,6 @@ The terminal `ResultEvent` maps to `{turn, state, text}`:
 | `error` | the result is flagged `is_error` |
 | `interrupted` | the turn was interrupted |
 | `running` | no terminal result within `wait_ms` — re-poll; `turn` and `text` are null |
-| `pending` | an in-fleet interactive caller's response is not ready; it is nudged when it is — no re-poll; `turn` is null, `text` says so |
 
 `get_session_log` is the forensic path, returning the condensed lines joined into one blob. Its two
 arguments do not mean what their names suggest independently: **`head` is the line count** and

@@ -59,9 +59,6 @@ type launcher interface {
 	// TmuxAttached reports whether the named tmux session has a client attached — the daemon-side
 	// attach detection the unified interactive status snapshot reports, injected like TmuxAlive.
 	TmuxAttached(name string) bool
-	// TmuxPanePid returns the pid of the process in the named tmux session's first pane — the launched
-	// Claude (TmuxPanePid). An error means the session has no pane to read: it is not alive in tmux.
-	TmuxPanePid(name string) (int, error)
 }
 
 // killSessionFunc kills a named tmux session. The Manager.kill field is typed with it so tests

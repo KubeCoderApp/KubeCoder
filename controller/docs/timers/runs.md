@@ -82,7 +82,7 @@ headless routes proxy:
 1. `create_headless`, with the timer's `model` and `reasoningEffort` and nothing else;
 2. `send` of the prompt;
 3. a walk of `response`, the worker's SSE passed through, to the terminal `result` event
-   (`sessions.read_result`, which the nudges' watches read with too).
+   (`_read_result`).
 
 A stream that ends short of the result, or drops at the transport, is reopened after `REOPEN_DELAY`
 (1 s) at the last log `offset` read, so lines already seen are not read again.
@@ -110,9 +110,8 @@ outcome, `failed / start` included. The stop does three things:
    means `stopped` or `deleting`; `error`, which keeps its evidence for the operator; claimed by
    another run; or `running` with a live read finding a working session other than the run's own. An
    environment that is gone, or whose live read fails, is left as it is.
-3. **Otherwise it stops it**, first dropping the pending nudges owed to its sessions, as the stop
-   route does ([nudges.md](../surfaces/nudges.md)). That includes an environment still in transition
-   when the hold ran out: an unbounded hold would keep a stuck start from ever recording.
+3. **Otherwise it stops it.** That includes an environment still in transition when the hold ran
+   out: an unbounded hold would keep a stuck start from ever recording.
 
 An attached terminal is not use (D269), so an operator's idle session does not keep a timer-started
 environment up.

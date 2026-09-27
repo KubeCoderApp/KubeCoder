@@ -347,21 +347,3 @@ def test_both_composition_roots_wire_one_shutdown_mark_to_the_stuck_env_pass(
         assert context.stuck_env._shutdown is context.shutdown
         context.shutdown.mark()
         assert context.stuck_env._shutdown.marked
-
-
-def test_both_composition_roots_wire_one_nudge_service(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # Slice 234: the lifecycle routes drop an env's notes through ``context.nudges`` and a timer's
-    # guarded stop through its scheduler's, so the two must be one service — a second one's watches
-    # would go on to nudge an env whose notes the other dropped.
-    from kubecoder_controller.context import build_context
-    from kubecoder_controller.k8s import K8sClient
-
-    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
-    production = build_context(settings, config, k8s)
-    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
-
-    for context in (production, test_root):
-        assert context.timer_scheduler._nudges is context.nudges
-        assert context.nudges._sessions is context.session_service

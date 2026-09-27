@@ -17,15 +17,12 @@ already-gone env is success (the controller returns 404 and treats 404-on-delete
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 import httpx
 
 from kubecoder_contracts import (
     ENV_WAIT_OUTCOME_HEADER,
-    NUDGE_HEADER,
-    NUDGE_PENDING,
     CreateEnvironmentRequest,
     CreateTimerRequest,
     Environment,
@@ -110,16 +107,6 @@ class EnvOpReply:
     wait_outcome: EnvWaitOutcome | None
 
 
-@dataclass(frozen=True)
-class ResponseReply:
-    """A headless response read's answer: the turn's result, ``None`` when ① answered none, and
-    whether ① holds a nudge for the caller — its ``KubeCoder-Nudge`` header. A caller ① nudges is
-    told in its own session when the response is available."""
-
-    result: ResultEvent | None
-    nudge_pending: bool
-
-
 class ControllerClient:
     def __init__(self, client: httpx.AsyncClient, base_url: str, token: str | None) -> None:
         self._client = client
@@ -130,13 +117,7 @@ class ControllerClient:
         return {"Authorization": f"Bearer {self._token}"} if self._token else {}
 
     async def _request(
-        self,
-        method: str,
-        path: str,
-        *,
-        params: dict | None = None,
-        json: dict | None = None,
-        headers: Mapping[str, str] | None = None,
+        self, method: str, path: str, *, params: dict | None = None, json: dict | None = None
     ) -> httpx.Response:
         try:
             resp = await self._client.request(
@@ -144,7 +125,7 @@ class ControllerClient:
                 f"{self._base}{path}",
                 params=params,
                 json=json,
-                headers={**self._headers(), **(headers or {})},
+                headers=self._headers(),
             )
         except httpx.RequestError as exc:
             # A transport failure (connection refused, DNS failure, a read-timeout on the client
@@ -423,23 +404,16 @@ class ControllerClient:
 
     # --- headless drive ----------------------------------------------------------------
 
-    async def send_session_message(
-        self, env_id: str, name: str, text: str, caller: Mapping[str, str]
-    ) -> bool:
+    async def send_session_message(self, env_id: str, name: str, text: str) -> None:
         """Send one turn to an **idle** headless session (surface ①
         ``POST .../sessions/headless/{name}/messages``). Flips it ``busy`` synchronously (``202``);
         a send while already ``busy`` is the distinct ``409 session-busy`` — it raises a
         :class:`ControllerError` whose ``problem.type`` is ``session-busy`` (NOT conflated with the
-        env-not-running ``409 conflict``). ``caller`` is the identity headers the tool call carried,
-        forwarded as received; answers whether ① holds a nudge for that caller."""
+        env-not-running ``409 conflict``)."""
         body = HeadlessSendRequest(message=text).model_dump(by_alias=True)
-        resp = await self._request(
-            "POST",
-            f"/environments/{env_id}/sessions/headless/{name}/messages",
-            json=body,
-            headers=caller,
+        await self._request(
+            "POST", f"/environments/{env_id}/sessions/headless/{name}/messages", json=body
         )
-        return resp.headers.get(NUDGE_HEADER) == NUDGE_PENDING
 
     async def get_session_log(
         self, env_id: str, name: str, head: int | None, tail: int | None
@@ -463,23 +437,16 @@ class ControllerClient:
         await self._request("POST", f"/environments/{env_id}/sessions/headless/{name}/interrupt")
 
     async def stream_session_response(
-        self,
-        env_id: str,
-        name: str,
-        wait_ms: int | None,
-        offset: int | None,
-        caller: Mapping[str, str],
-    ) -> ResponseReply:
+        self, env_id: str, name: str, wait_ms: int | None, offset: int | None
+    ) -> ResultEvent | None:
         """Consume the headless response SSE to a single outcome (surface ①
         ``GET .../sessions/headless/{name}/response``). Forwards a **large** ``waitMs`` (+ optional
         ``offset``) so one call holds the stream open for the whole turn, then reads ``event: log``
         (LogEvent)* — skipped, ``get_session_log`` is the forensic path — through to the terminal
         ``event: result`` (ResultEvent), returned. If the bounded ``waitMs`` expires first the
-        worker emits a non-terminal ``event: incomplete`` → no result (the tool maps that to
+        worker emits a non-terminal ``event: incomplete`` → return ``None`` (the tool maps that to
         ``state: running`` for the caller to re-poll); a stream that ends without a terminal frame
-        is likewise none. ``: keepalive`` comment heartbeats are ignored. ``caller`` is the identity
-        headers the tool call carried, forwarded as received: ① answers a caller it nudges at once,
-        ignoring ``waitMs``, and says whether it holds a nudge for it.
+        is likewise ``None``. ``: keepalive`` comment heartbeats are ignored.
 
         MUST ride the DEDICATED streaming client (``RESPONSE_STREAM_TIMEOUT``, read > the 20s worker
         heartbeat) — the default 15s buffered client would kill a quiet-but-alive turn between
@@ -491,7 +458,7 @@ class ControllerClient:
         if offset is not None:
             params["offset"] = offset
         url = f"{self._base}/environments/{env_id}/sessions/headless/{name}/response"
-        headers = {**self._headers(), **caller, "Accept": "text/event-stream"}
+        headers = {**self._headers(), "Accept": "text/event-stream"}
         try:
             async with self._client.stream(
                 "GET", url, params=params or None, headers=headers
@@ -499,10 +466,7 @@ class ControllerClient:
                 if resp.status_code >= 400:
                     await resp.aread()
                     raise self._error(resp)
-                return ResponseReply(
-                    result=await self._consume_response_sse(resp),
-                    nudge_pending=resp.headers.get(NUDGE_HEADER) == NUDGE_PENDING,
-                )
+                return await self._consume_response_sse(resp)
         except httpx.RequestError as exc:
             raise self._transport_error() from exc
 

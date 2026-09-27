@@ -276,38 +276,6 @@ def test_start_session_raises_on_non_2xx() -> None:
         asyncio.run(_client(handler).start_session("10.2.0.9", "env-token"))
 
 
-# --- deliver_to_session (slice 234) --------------------------------------------------------
-
-
-def test_deliver_to_session_posts_the_message_to_the_sessions_inbox() -> None:
-    seen: dict[str, object] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        seen["method"] = request.method
-        seen["auth"] = request.headers.get("authorization", "")
-        seen["json"] = json.loads(request.content)
-        return httpx.Response(204)
-
-    asyncio.run(_client(handler).deliver_to_session("10.2.0.9", "control-tok", "claude-2", "hi"))
-
-    assert seen["url"] == "http://10.2.0.9:44555/sessions/claude-2/inbox"
-    assert seen["method"] == "POST"
-    assert seen["auth"] == "Bearer control-tok"
-    assert seen["json"] == {"message": "hi"}
-
-
-def test_deliver_to_session_raises_the_workers_refusal() -> None:
-    def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            503, json={"type": "session-unavailable", "title": "t", "status": 503}
-        )
-
-    with pytest.raises(httpx.HTTPStatusError) as caught:
-        asyncio.run(_client(handler).deliver_to_session("10.2.0.9", "t", "claude", "hi"))
-    assert caught.value.response.status_code == 503
-
-
 # --- set_env_name (slice 052, EP-02) ---------------------------------------------------
 
 
