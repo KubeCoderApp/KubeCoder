@@ -4772,10 +4772,17 @@ _GUARD_PROFILE_ENV = [{"name": "PROFILE_ONLY", "value": "p"}]
 _GUARD_MANIFEST_ENV = [{"name": "MANIFEST_ONLY", "value": "m"}]
 _GUARD_SECRETS = {"OPENAI_API_KEY": "openai-api-key"}
 _GUARD_DEPLOYMENT_SECRETS = {"DEPLOYMENT_ONLY": "openai-api-key"}
+_GUARD_DEPLOYMENT_ENV = {"DEPLOYMENT_PLAIN_ONLY": "d"}
 # The exception set, fixed HERE rather than read back out of the composer's output. Three classes:
 # the author-chosen manifest.secrets keys, the merged profile+manifest user set, and the
-# deployment-wide secrets' names.
-_GUARD_DECLARED_NAMES = {"PROFILE_ONLY", "MANIFEST_ONLY", "OPENAI_API_KEY", "DEPLOYMENT_ONLY"}
+# deployment-wide env and secrets names.
+_GUARD_DECLARED_NAMES = {
+    "PROFILE_ONLY",
+    "MANIFEST_ONLY",
+    "OPENAI_API_KEY",
+    "DEPLOYMENT_ONLY",
+    "DEPLOYMENT_PLAIN_ONLY",
+}
 
 
 def test_every_platform_env_name_is_reserved_zero_exception_case() -> None:
@@ -4809,14 +4816,15 @@ def test_every_platform_env_name_is_reserved_zero_exception_case() -> None:
 
 def test_every_emitted_env_name_is_reserved_or_declared_coexistence_case() -> None:
     """The coexistence case: with a profile `env`, a manifest `env`, `manifest.secrets` AND the
-    deployment-wide `secrets` all declared, every emitted name is either covered by the reserved
-    rule or is one of the names this fixture literally declared.
+    deployment-wide `env` and `secrets` all declared, every emitted name is either covered by the
+    reserved rule or is one of the names this fixture literally declared.
 
     This proves the guard TOLERATES the declared classes without being weakened by them — the
     exception set is still a fixed literal, so an unreserved platform var still falls through.
     """
     config_dict = {
         **_config_with_profile_env(_GUARD_PROFILE_ENV),
+        "env": _GUARD_DEPLOYMENT_ENV,
         "secrets": _GUARD_DEPLOYMENT_SECRETS,
     }
     composed = _compose_with_name_and_manifest(
@@ -5464,6 +5472,100 @@ def test_the_recovery_floor_carries_no_deployment_wide_secret(catalog_keys) -> N
     assert "JENKINS_TOKEN" not in _dev_env_names(composed)
     assert CATALOG_SECRET_NAME not in json.dumps(composed.pod)
     assert composed.pod == _compose_recovery().pod
+
+
+# --- slice 236: the deployment-wide plain environment ------------------------------------
+
+_JENKINS_URL = "https://jenkins.example"
+
+
+def _compose_deployment_env(manifest_dict=None, *, env=None, secrets=None):
+    config_dict = {
+        **SAMPLE_CONFIG,
+        "env": env if env is not None else {"JENKINS_URL": _JENKINS_URL},
+        "secrets": secrets or {},
+    }
+    return _compose_manifest(
+        manifest_dict if manifest_dict is not None else SAMPLE_MANIFEST,
+        config_dict=config_dict,
+        catalog=fake_secret_catalog(_JENKINS_KEYS),
+    )
+
+
+def test_a_deployment_wide_plain_value_reaches_the_dev_container_as_a_value() -> None:
+    # Nothing in the repo's manifest names it, and the dev container carries it as a plain value —
+    # no Secret reference.
+    assert "JENKINS_URL" not in SAMPLE_MANIFEST.get("env", [])
+    composed = _compose_deployment_env()
+    assert _dev_env_map(composed)["JENKINS_URL"] == {"name": "JENKINS_URL", "value": _JENKINS_URL}
+
+
+def test_deployment_wide_plain_values_sit_between_the_user_env_and_the_secret_refs() -> None:
+    composed = _compose_deployment_env(
+        {**SAMPLE_MANIFEST, "env": [{"name": "REPO_ONLY", "value": "r"}]},
+        env={"JENKINS_URL": _JENKINS_URL, "JENKINS_ROOT": "/"},
+        secrets={"JENKINS_TOKEN": "jenkins-token"},
+    )
+    assert _dev_env_names(composed)[-5:] == [
+        "REPO_ONLY",
+        "JENKINS_URL",
+        "JENKINS_ROOT",
+        "JENKINS_TOKEN",
+        "OPENAI_API_KEY",
+    ]
+
+
+def test_the_repos_plain_env_entry_wins_over_the_deployments_plain_value() -> None:
+    composed = _compose_deployment_env(
+        {**SAMPLE_MANIFEST, "env": [{"name": "JENKINS_URL", "value": "https://mine"}]}
+    )
+    assert _dev_env_names(composed).count("JENKINS_URL") == 1
+    assert _dev_env_map(composed)["JENKINS_URL"] == {"name": "JENKINS_URL", "value": "https://mine"}
+
+
+def test_the_repos_secrets_entry_wins_over_the_deployments_plain_value() -> None:
+    composed = _compose_deployment_env(
+        {**SAMPLE_MANIFEST, "secrets": {"JENKINS_URL": "jenkins-token"}}
+    )
+    assert _dev_env_names(composed).count("JENKINS_URL") == 1
+    assert _dev_env_map(composed)["JENKINS_URL"] == _catalog_entry("JENKINS_URL", "jenkins-token")
+
+
+def test_the_repos_declaration_drops_only_its_own_plain_name() -> None:
+    composed = _compose_deployment_env(
+        {**SAMPLE_MANIFEST, "env": [{"name": "JENKINS_URL", "value": "https://mine"}]},
+        env={"JENKINS_URL": _JENKINS_URL, "JENKINS_ROOT": "/"},
+    )
+    assert _dev_env_map(composed)["JENKINS_ROOT"] == {"name": "JENKINS_ROOT", "value": "/"}
+
+
+def test_deployment_wide_plain_values_reach_no_sidecar() -> None:
+    config_dict = copy.deepcopy({**SAMPLE_CONFIG, "env": {"JENKINS_URL": _JENKINS_URL}})
+    config_dict["services"]["gitproxy"] = copy.deepcopy(SECRET_SERVICE_BLOCK)
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "services": [*SAMPLE_MANIFEST["services"], "gitproxy"],
+            "tools": [_TOOL_RENAMED, {"use": "esp-idf"}],
+        },
+        config_dict=config_dict,
+        catalog=fake_secret_catalog(_JENKINS_KEYS),
+    )
+    assert "JENKINS_URL" in _dev_env_names(composed)
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert {"gitproxy", "esp-idf", "esp-idf-tool"} <= init_names
+    assert _JENKINS_URL not in json.dumps(composed.pod["spec"]["initContainers"])
+
+
+def test_the_recovery_floor_carries_the_deployment_wide_plain_values() -> None:
+    # A plain value references no catalog key, so the floor — composed against an empty catalog
+    # set — carries it like the default profile's own env.
+    composed = _compose_recovery(
+        config_dict={**SAMPLE_CONFIG, "env": {"JENKINS_URL": _JENKINS_URL}},
+        catalog=fake_secret_catalog(None),
+    )
+    assert _dev_env_map(composed)["JENKINS_URL"] == {"name": "JENKINS_URL", "value": _JENKINS_URL}
+    assert CATALOG_SECRET_NAME not in json.dumps(composed.pod)
 
 
 # --- secretFiles: catalog keys delivered as files (slice 230) ----------------------------------

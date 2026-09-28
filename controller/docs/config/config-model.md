@@ -226,7 +226,7 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   here: the catalog is live where this load is not, so a key the live catalog lacks refuses the
   environments selecting that service, never the controller's own startup
   ([manifest-guards.md](../lifecycle/manifest-guards.md)).
-- **`assert_deployment_secret_env_names`** — a deployment-wide `secrets` name becomes an env-var
+- **`assert_deployment_env_names`** — a deployment-wide `secrets` name becomes an env-var
   name on every env's dev container verbatim, so it must be a valid POSIX name, must not be
   platform-owned — the rule `assert_profile_env_names` applies, because these entries sit below the
   platform block and a platform name there would silently replace `HOME`, `GH_TOKEN` or a

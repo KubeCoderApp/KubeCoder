@@ -96,7 +96,7 @@ operator's, and the worker writes nothing into that file for it (D138). Only the
 - **The dev container only**, like a manifest's `secrets`: no service, toolchain or inline-tool
   sidecar carries them. A tool still sees them through `cexec`'s env mirror, like the rest of the
   dev container's environment.
-- **Names are guarded at load, keys at composition.** `config.assert_deployment_secret_env_names`
+- **Names are guarded at load, keys at composition.** `config.assert_deployment_env_names`
   refuses controller startup on a name that is not POSIX, is platform-owned — these entries sit
   below the platform block, where a repeat would silently win — or repeats a profile `env` name
   ([config-model.md](../config/config-model.md#startup-guards)); with the manifest drop above, that

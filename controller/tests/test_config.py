@@ -781,6 +781,81 @@ def test_unknown_deployment_secret_catalog_key_still_loads(tmp_path: Path) -> No
     assert load_config(_write(tmp_path, data)).secrets == {"TOKEN": "no-such-catalog-key"}
 
 
+# --- slice 236: the deployment-wide plain environment ------------------------------------
+
+
+def _config_with_deployment_env(env: dict[str, str], secrets: dict[str, str] | None = None) -> dict:
+    return {**copy.deepcopy(SAMPLE_CONFIG), "env": env, "secrets": secrets or {}}
+
+
+def test_deployment_env_round_trip(tmp_path: Path) -> None:
+    env = {"JENKINS_URL": "https://jenkins.example", "EMPTY": ""}
+    config = load_config(_write(tmp_path, _config_with_deployment_env(env)))
+    assert config.env == env
+
+
+def test_deployment_env_default_empty(tmp_path: Path) -> None:
+    # A config that does not carry the key loads as before (D191): the image knowing the key rolls
+    # ahead of the stage values that set it.
+    assert "env" not in SAMPLE_CONFIG
+    assert load_config(_write(tmp_path, SAMPLE_CONFIG)).env == {}
+
+
+@pytest.mark.parametrize(
+    "bad_name", ["HOME", "TZ", "PATH", "GH_TOKEN", "KUBECODER_MCP_TOKEN", "KUBECODER_MINTED_LATER"]
+)
+def test_deployment_env_platform_owned_name_refuses_start(tmp_path: Path, bad_name: str) -> None:
+    data = _config_with_deployment_env({bad_name: "value"})
+    with pytest.raises(ConfigError, match="owned by the platform") as exc:
+        load_config(_write(tmp_path, data))
+    assert f"env {bad_name!r}" in str(exc.value)
+
+
+@pytest.mark.parametrize("bad_name", ["", "MY-VAR", "2FAST", "MY VAR", "MY.VAR"])
+def test_deployment_env_non_posix_name_refuses_start(tmp_path: Path, bad_name: str) -> None:
+    data = _config_with_deployment_env({bad_name: "value"})
+    with pytest.raises(ConfigError, match="POSIX environment-variable names") as exc:
+        load_config(_write(tmp_path, data))
+    assert f"env {bad_name!r}" in str(exc.value)
+
+
+def test_deployment_env_repeating_a_profile_env_name_refuses_start(tmp_path: Path) -> None:
+    data = _config_with_deployment_env({"REALM": "homelab"})
+    data["profiles"]["claude-dev"]["env"] = [{"name": "REALM", "value": "homelab-dev"}]
+    with pytest.raises(ConfigError, match="cannot repeat a name a profile's env declares") as exc:
+        load_config(_write(tmp_path, data))
+    assert "env 'REALM'" in str(exc.value) and "'claude-dev'" in str(exc.value)
+
+
+def test_a_name_in_both_deployment_wide_maps_refuses_start(tmp_path: Path) -> None:
+    # One variable, one declaration: plain here and secret there would leave the pod carrying both.
+    data = _config_with_deployment_env(
+        {"JENKINS_TOKEN": "plain", "JENKINS_URL": "https://jenkins.example"},
+        secrets={"JENKINS_TOKEN": "jenkins-token"},
+    )
+    with pytest.raises(ConfigError, match="both the deployment-wide env and secrets maps") as exc:
+        load_config(_write(tmp_path, data))
+    assert "'JENKINS_TOKEN'" in str(exc.value)
+    assert "JENKINS_URL" not in str(exc.value)
+
+
+def test_deployment_env_and_secret_names_report_every_offender_in_one_error(tmp_path: Path) -> None:
+    data = _config_with_deployment_env(
+        {"HOME": "a", "MY-VAR": "b", "REALM": "c", "SHARED": "d", "JENKINS_URL": "e"},
+        secrets={"GH_TOKEN": "f", "SHARED": "g", "JENKINS_TOKEN": "jenkins-token"},
+    )
+    data["profiles"]["claude-dev"]["env"] = [{"name": "REALM", "value": "homelab-dev"}]
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write(tmp_path, data))
+    message = str(exc.value)
+    assert "owned by the platform" in message
+    assert "env 'HOME'" in message and "secret 'GH_TOKEN'" in message
+    assert "POSIX environment-variable names" in message and "env 'MY-VAR'" in message
+    assert "profile's env" in message and "env 'REALM'" in message
+    assert "both the deployment-wide env and secrets maps" in message and "'SHARED'" in message
+    assert "JENKINS_URL" not in message and "JENKINS_TOKEN" not in message
+
+
 # --- slice 012 / 202: ServicePort.type default + the kubeconfigs declaration -----------
 
 

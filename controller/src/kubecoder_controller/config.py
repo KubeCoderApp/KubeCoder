@@ -25,9 +25,9 @@ error, not a silent default. It likewise refuses a profile whose setup-wide ``en
 platform-owned variable, repeats a name, or uses a non-POSIX name (D167; see
 :func:`assert_profile_env_names`), and a service whose ``secrets`` declares a non-POSIX env-var
 name or one its own container ``env`` already carries — or whose container ``env`` holds a
-non-mapping entry (see :func:`assert_service_secret_env_names`), and a deployment-wide ``secrets``
-name that is non-POSIX, platform-owned or a profile ``env`` name (see
-:func:`assert_deployment_secret_env_names`). The SSH transport adds the last
+non-mapping entry (see :func:`assert_service_secret_env_names`), and a deployment-wide ``env`` or
+``secrets`` name that is non-POSIX, platform-owned, a profile ``env`` name or declared by both maps
+(see :func:`assert_deployment_env_names`). The SSH transport adds the last
 three: an enabled ``sshd`` with no ``authorizedKeys``, and an ``sshd.stepCa`` block missing either
 ``KUBECODER_STEP_CA_PROVISIONER_PASSWORD`` or a ``KUBECODER_STEP_CA_ROOT`` naming a readable file
 (see :func:`assert_sshd_config`).
@@ -822,9 +822,16 @@ class ControllerConfig(ConfigModel):
     # no sidecar. A repo manifest declaring the same name — in ``secrets`` or ``env`` — wins for its
     # own env. Every key is required of the catalog as a whole
     # (``podcomposer.required_catalog_keys``). The names are refused at startup by
-    # :func:`assert_deployment_secret_env_names`. Default-empty: prd runs on it until the stage
+    # :func:`assert_deployment_env_names`. Default-empty: prd runs on it until the stage
     # values declare the map.
     secrets: dict[str, str] = Field(default_factory=dict)
+    # The deployment-wide plain environment (slice 236), ``secrets``' sibling for a value that is
+    # no secret: ``ENV_VAR -> literal value``, projected as a plain value onto EVERY env's dev
+    # container and onto no sidecar. A repo manifest declaring the same name — in ``env`` or
+    # ``secrets`` — wins for its own env. The names are refused at startup by
+    # :func:`assert_deployment_env_names`. Default-empty (D191): the key ships one release ahead of
+    # the stage values that set it.
+    env: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("digest_registries")
     @classmethod
@@ -1183,20 +1190,21 @@ def assert_service_secret_env_names(config: ControllerConfig) -> None:
         raise ConfigError("; ".join(problems))
 
 
-def assert_deployment_secret_env_names(config: ControllerConfig) -> None:
-    """Startup guards on every deployment-wide ``secrets`` key, which is projected verbatim as a
-    dev-container env var name on every environment: it must be a valid POSIX environment-variable
-    name, it must not be a name the platform owns, and it must not repeat a name some profile's
-    ``env`` declares.
+def assert_deployment_env_names(config: ControllerConfig) -> None:
+    """Startup guards on every name the deployment-wide ``env`` and ``secrets`` maps declare, each
+    projected verbatim as a dev-container env var name on every environment: it must be a valid
+    POSIX environment-variable name, it must not be a name the platform owns, it must not repeat a
+    name some profile's ``env`` declares, and it must not be declared by both maps.
 
     The platform rule is the one :func:`assert_profile_env_names` applies, imported from
     ``kubecoder_contracts``: the composer appends these entries after the platform block, and the
     API server accepts a container carrying one name twice with the last entry winning — so a
     platform name here would silently replace ``HOME``, ``GH_TOKEN`` or a ``KUBECODER_`` variable.
-    A profile ``env`` name is the deployment declaring one variable twice, refused for the same
-    reason :func:`assert_service_secret_env_names` refuses a service secret shadowing its
-    container's own ``env``. A repo manifest's names are not checked here: the repo's declaration
-    wins for its own env (``podcomposer.PodComposer._deployment_secrets``).
+    A profile ``env`` name, or a name in both maps, is the deployment declaring one variable twice,
+    refused for the same reason :func:`assert_service_secret_env_names` refuses a service secret
+    shadowing its container's own ``env``. A repo manifest's names are not checked here: the repo's
+    declaration wins for its own env (``podcomposer.PodComposer._deployment_env`` and
+    ``_deployment_secrets``).
 
     The catalog KEY is not checked here, for the reason
     :func:`assert_service_secret_env_names` gives. Offenders accumulate into one message."""
@@ -1207,8 +1215,9 @@ def assert_deployment_secret_env_names(config: ControllerConfig) -> None:
     invalid: list[str] = []
     platform: list[str] = []
     shadowed: list[str] = []
-    for env_var in config.secrets:
-        label = f"secret {env_var!r}"
+    labelled = [(f"env {name!r}", name) for name in config.env]
+    labelled += [(f"secret {name!r}", name) for name in config.secrets]
+    for label, env_var in labelled:
         if not is_valid_env_var_name(env_var):
             invalid.append(label)
         if is_platform_env_name(env_var):
@@ -1216,22 +1225,28 @@ def assert_deployment_secret_env_names(config: ControllerConfig) -> None:
         if env_var in profile_env:
             profiles = ", ".join(repr(name) for name in profile_env[env_var])
             shadowed.append(f"{label} (env of profile {profiles})")
+    both = [repr(name) for name in config.env if name in config.secrets]
     problems: list[str] = []
     if invalid:
         problems.append(
-            "deployment-wide secret names must be valid POSIX environment-variable names (a letter "
-            "or '_', followed by letters, digits and '_'); invalid: " + ", ".join(invalid)
+            "deployment-wide env and secret names must be valid POSIX environment-variable names "
+            "(a letter or '_', followed by letters, digits and '_'); invalid: " + ", ".join(invalid)
         )
     if platform:
         problems.append(
-            "deployment-wide secret names owned by the platform cannot be declared (the "
+            "deployment-wide env and secret names owned by the platform cannot be declared (the "
             f"{PLATFORM_ENV_PREFIX!r} prefix is reserved by D106, and the platform sets a fixed "
             "set of unprefixed names); offending: " + ", ".join(platform)
         )
     if shadowed:
         problems.append(
-            "a deployment-wide secret cannot repeat a name a profile's env declares; offending: "
-            + ", ".join(shadowed)
+            "a deployment-wide env or secret name cannot repeat a name a profile's env declares; "
+            "offending: " + ", ".join(shadowed)
+        )
+    if both:
+        problems.append(
+            "a name cannot be declared by both the deployment-wide env and secrets maps; "
+            "offending: " + ", ".join(both)
         )
     if problems:
         raise ConfigError("; ".join(problems))
@@ -1307,7 +1322,7 @@ def load_config(
     assert_memory_limits(config)
     assert_profile_env_names(config)
     assert_service_secret_env_names(config)
-    assert_deployment_secret_env_names(config)
+    assert_deployment_env_names(config)
     assert_sshd_config(config, environ)
     return config
 

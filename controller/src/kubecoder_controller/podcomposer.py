@@ -1515,7 +1515,8 @@ class PodComposer:
         deployment_secrets: dict[str, str],
     ) -> list[dict[str, Any]]:
         """The dev container's env list: the platform block below, then the merged
-        profile+manifest user `env` (D167), then the deployment-wide catalog secret refs
+        profile+manifest user `env` (D167), then the deployment-wide plain values
+        (:meth:`_deployment_env`), then the deployment-wide catalog secret refs
         (:meth:`_deployment_secrets`), then the manifest's catalog secret refs.
 
         The single site that builds this list — every name the platform projects onto the dev
@@ -1619,9 +1620,12 @@ class PodComposer:
         merged: dict[str, str] = {entry.name: entry.value for entry in profile.env}
         merged.update((entry.name, entry.value) for entry in manifest.env)
         env.extend({"name": key, "value": value} for key, value in merged.items())
-        # Disjoint from every name above: the platform and profile names are refused at load
-        # (`config.assert_deployment_secret_env_names`) and the manifest's are dropped by
-        # `_deployment_secrets`.
+        # Disjoint from every name above and from each other: the platform and profile names, and a
+        # name in both maps, are refused at load (`config.assert_deployment_env_names`) and the
+        # manifest's are dropped by `_deployment_env` and `_deployment_secrets`.
+        env.extend(
+            {"name": key, "value": value} for key, value in self._deployment_env(manifest).items()
+        )
         env.extend(self._catalog_ref(env_var, key) for env_var, key in deployment_secrets.items())
         # The manifest's named secrets: ENV_VAR -> catalog key (D031). The merged plain set is
         # inserted ABOVE this loop deliberately. An author may legally name the same variable in
@@ -2405,6 +2409,20 @@ class PodComposer:
                 )
             )
         return projections
+
+    def _deployment_env(self, manifest: Manifest) -> dict[str, str]:
+        """The deployment-wide plain values (``config.env``) this env's dev container receives:
+        every entry, minus a name the repo's manifest declares itself — in plain ``env`` or in
+        ``secrets`` — whose declaration wins for its own env.
+
+        No catalog-key gate, unlike :meth:`_deployment_secrets`: a plain value references no key of
+        the catalog Secret, so the recovery floor carries these entries like a live pod does."""
+        repo_names = set(manifest.secrets) | {entry.name for entry in manifest.env}
+        return {
+            env_var: value
+            for env_var, value in self._config.env.items()
+            if env_var not in repo_names
+        }
 
     def _deployment_secrets(
         self, manifest: Manifest, catalog_names: frozenset[str]
