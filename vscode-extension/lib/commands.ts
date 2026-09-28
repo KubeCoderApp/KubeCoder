@@ -195,16 +195,16 @@ export function stopConfirmed(choice: string | undefined): boolean {
   return choice === STOP_BUTTON;
 }
 
-// F1 → "KubeCoder: Restart" (slice 174, R1). Stop's twin, shaped the same way and for
-// the same reason: a controller call with a modal in front of it, its copy and button
-// here and its POST in extension.ts.
+// F1 → "KubeCoder: Restart Environment" (slice 174, R1). Stop's twin, shaped the same way
+// and for the same reason: a controller call with a modal in front of it, its copy and
+// button here and its POST in extension.ts.
 //
 // It is a second entry rather than a way into the warning surface's restart flow, which
 // refuses outright unless a standing issue list exists — a healthy environment is
 // exactly when the operator reaches for this. Nothing here touches that flow's dialog,
 // its in-flight guard or its status-bar state.
 export const RESTART_COMMAND = 'kubecoder.restartEnvironment';
-export const RESTART_COMMAND_TITLE = 'KubeCoder: Restart';
+export const RESTART_COMMAND_TITLE = 'KubeCoder: Restart Environment';
 export const RESTART_BUTTON = 'Restart';
 const RESTART_DIALOG_BUTTONS: readonly string[] = Object.freeze([RESTART_BUTTON]);
 

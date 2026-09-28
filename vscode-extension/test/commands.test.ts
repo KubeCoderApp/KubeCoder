@@ -453,7 +453,7 @@ test('contributes the restart command id and title to the palette', () => {
   );
   assert.ok(entry, 'package.json contributes no ' + RESTART_COMMAND + ' command');
   assert.strictEqual(entry.title, RESTART_COMMAND_TITLE);
-  assert.strictEqual(RESTART_COMMAND_TITLE, 'KubeCoder: Restart');
+  assert.strictEqual(RESTART_COMMAND_TITLE, 'KubeCoder: Restart Environment');
 });
 
 // The palette's two lifecycle entries are distinct commands with distinct ids, and

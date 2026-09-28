@@ -122,8 +122,8 @@ const ENV_ID_ENV_VAR = 'KUBECODER_ENVIRONMENT_ID';
 // The status-bar item's click target (slice 120). Deliberately NOT in package.json
 // contributes, so the palette offers no manual entry point into THIS flow: the surface's
 // only two entry points are the item itself and the startup notification's Restart
-// button. The palette's own "KubeCoder: Restart" is a different command with its own
-// dialog, and it drives none of this surface's state.
+// button. The palette's own "KubeCoder: Restart Environment" is a different command with
+// its own dialog, and it drives none of this surface's state.
 const WARNINGS_COMMAND = 'kubecoder.environmentWarnings';
 
 let output: vscode.OutputChannel | null = null;
@@ -853,11 +853,11 @@ async function runStopCommand(): Promise<void> {
   log('stop accepted, the environment is shutting down');
 }
 
-// F1 → "KubeCoder: Restart" (slice 174, R1). Stop's twin: the same invocation-time
-// precondition read, the same modal-then-POST shape, the same report. It is a second
-// entry rather than a way into the warning surface's flow, which refuses unless a
-// standing issue list exists (runWarningFlow) — the palette entry has to act on a
-// healthy environment too. It sets none of that surface's state: no restartInFlight, no
+// F1 → "KubeCoder: Restart Environment" (slice 174, R1). Stop's twin: the same
+// invocation-time precondition read, the same modal-then-POST shape, the same report. It
+// is a second entry rather than a way into the warning surface's flow, which refuses
+// unless a standing issue list exists (runWarningFlow) — the palette entry has to act on
+// a healthy environment too. It sets none of that surface's state: no restartInFlight, no
 // restarting presentation, so a restart pressed here leaves the item saying what the
 // environment last reported.
 //
@@ -1003,7 +1003,7 @@ export function activate(context: vscode.ExtensionContext): Promise<unknown> {
     )
   );
 
-  // F1 → "KubeCoder: Stop Environment" and "KubeCoder: Restart". Registered
+  // F1 → "KubeCoder: Stop Environment" and "KubeCoder: Restart Environment". Registered
   // unconditionally, like the entries above: each reads its own precondition when invoked
   // and asks before it acts. Neither depends on the warning surface having been built.
   context.subscriptions.push(
