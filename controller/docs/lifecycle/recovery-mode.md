@@ -31,7 +31,9 @@ set projects nothing whatever the deployment's grant defaults say. What the work
 from those same projections, so the floor cannot describe a kubeconfig its pod lacks — not because
 the two agree, but because there is only one list. The deployment-wide catalog secrets take the same
 gate (`_deployment_secrets`, D275): a non-`optional` `secretKeyRef` to a key the catalog lacks holds
-the dev container in `CreateContainerConfigError`, so the floor carries none of them.
+the dev container in `CreateContainerConfigError`, so the floor carries none of them. The
+deployment-wide plain values reference no key and take no gate (D280): the floor carries them, as it
+does the default profile's `env`.
 
 The floor is deliberately **not** `build_default_manifest`. That is D060's absent-file onboarding
 manifest ([provisioning.md](provisioning.md)): it is per-deployment configuration, and its

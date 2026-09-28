@@ -108,12 +108,12 @@ price — the pod is recreated and the sessions running in it are lost. **Yes, r
 `stopping` → `starting` → `running`. A refusal is reported in the same message, and the environment
 carries on running.
 
-**From VS Code**, press `F1` and pick **KubeCoder: Restart**. It asks first: a dialog naming the
-environment and saying what the restart costs — the configuration is re-read and the pod recreated,
-this window loses its connection, and the sessions running in the pod end. **Restart** does it;
-Cancel, Escape and dismissing it do nothing at all. The entry is there whatever the environment is
-reporting, including nothing at all. A refusal comes back as a message naming what was wrong, and the
-environment carries on running.
+**From VS Code**, press `F1` and pick **KubeCoder: Restart Environment**. It asks first: a dialog
+naming the environment and saying what the restart costs — the configuration is re-read and the pod
+recreated, this window loses its connection, and the sessions running in the pod end. **Restart**
+does it; Cancel, Escape and dismissing it do nothing at all. The entry is there whatever the
+environment is reporting, including nothing at all. A refusal comes back as a message naming what
+was wrong, and the environment carries on running.
 
 The environment's **status-bar indicator** is a second way in, with a dialog of its own. It appears
 only when the environment reports errors or warnings ([once you are

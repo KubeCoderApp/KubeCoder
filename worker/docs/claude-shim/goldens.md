@@ -7,9 +7,10 @@ value the shim authors rather than replays is what a *failing* hook reports, bec
 hook succeeded ([modes.md](modes.md)). How a capture becomes one run's output is
 [templating.md](templating.md).
 
-`internal/claudeshim/goldens/` holds the seventeen captures, the `capture.sh` that produced them, and a
+`internal/claudeshim/goldens/` holds the eighteen captures, the `capture.sh` that produced them, and a
 `provenance.json` recording, per capture, the binary and date it came from and its argv, stdin and
-exit status. They sit **beside** the library: `goldens.go` embeds the seventeen and exports
+exit status, plus an `env` where the run added variables to the binary's environment. They sit
+**beside** the library: `goldens.go` embeds the eighteen and exports
 `Golden(name)` plus a `Golden…` constant per name, so a reader package's agreement test parses the
 raw capture through that accessor and the import direction stays one-way. `capture.sh` and `provenance.json` are the record, not
 inputs, and are not embedded.
@@ -26,6 +27,7 @@ inputs, and are not embedded.
 | `headless_wakeup.jsonl` | a `ScheduleWakeup` the model ends its turn on, firing a second turn in the same process: a `command_lifecycle` with `state: started` ahead of that turn's `init`, and one with `state: completed` after its `result`, as the stream's last event |
 | `headless_nudge_taskstop.jsonl` | a moved call still running at the model's `result`, then the worker's nudge as a second envelope: the nudge's turn opens on `init`, stops the task with `TaskStop` (a `task_updated` to `status: killed`, then a `stopped` notification) and ends on its own `result`, with no delivery turn after it |
 | `headless_nudge_waiting.jsonl` | the same call, the nudge answered with a `result` of exactly `WAITING`; the kept task then completes into a delivery turn |
+| `headless_subagents_resumed.jsonl` | two background `Agent` sub-agents, each notified and then resumed through `SendMessage` — one addressed by its agentId, one by its name — the model ending a turn while each resumed agent runs: the resume emits `task_started` again for the same id under the `SendMessage`'s `tool_use_id`, ahead of that call's tool result, whose `tool_use_result` carries `resumedAgentId`; the resumed run's notification carries the same `tool_use_id` and is delivered in a turn of its own, and the first run's notification is not repeated |
 | `transcript_headless.jsonl` | the transcript that successful turn wrote |
 | `transcript_interactive.jsonl` | an interactive session's transcript after one turn |
 | `status_interactive.json` | the `~/.claude/sessions/<pid>.json` of an idle interactive session, copied while it was alive |
@@ -33,27 +35,39 @@ inputs, and are not embedded.
 
 ## What `capture.sh` does
 
-One run produces all seventeen, into a throwaway `HOME` under the fixed capture root
-`/tmp/claude-shim-capture`. Fixed rather than overridable because the captures embed it — `cwd`,
-`transcript_path`, the transcript's project directory — so a re-capture diffs only where the binary's
-output actually changed. The script owns that tree and wipes it on start.
+With no argument a run takes every scenario and produces all eighteen, into a throwaway `HOME` under
+the fixed capture root `/tmp/claude-shim-capture`. Fixed rather than overridable because the
+captures embed it — `cwd`, `transcript_path`, the transcript's project directory — so a re-capture
+diffs only where the binary's output actually changed. The script owns that tree and wipes it on
+start. `capture.sh <scenario>...` takes only the named scenarios — the names are the script's
+`SCENARIOS` list — and leaves every other golden and its `provenance.json` entry as committed; a
+selection that leaves out a golden with no committed entry fails the run.
 
 The throwaway home holds a copy of the operator's `.credentials.json`, a `settings.json` carrying
-`skipDangerousModePermissionPrompt`, and a `.claude.json` answering onboarding. Without those last
-two the interactive launch parks on a first-run wizard and never writes a status file.
+`skipDangerousModePermissionPrompt` and `syncClaudeAiSkills: false`, and a `.claude.json` answering
+onboarding. Without the prompt skip and the onboarding answer the interactive launch parks on a
+first-run wizard and never writes a status file. The skill sync is off because a stream's
+`system`/`commands_changed` records would otherwise list the account's claude.ai skills, which the
+scrub's redaction check refuses.
 
 - **The headless captures** are driven with `buildArgv`'s list verbatim, including the cross-session
   refusal payload it passes as `--settings`, and the worker's own one-line user envelope on stdin.
   `runClaude` feeds that envelope from a file, so stdin reaches EOF at once — and at EOF the CLI
   kills a task still running and notifies it `stopped` with no delivery turn. The moved, absorbed,
-  wakeup and nudge captures need what the CLI does with stdin held open, as the engine holds it, so
-  they go through `driveClaude` instead: its `drive.py` writes the envelope and closes stdin only once
-  the run settles — at least the results the scenario needs, no task still running, and 20 s with no
-  line. In `nudge` mode it also writes the worker's nudge as a second envelope, once a result has left
-  tasks running and 10 s have passed with no line, naming each task by its `task_started` `task_id`
-  and `description`. The engine waits 60 s; the stream carries no timestamps, so the longer wait
-  would record nothing different. Every envelope a run wrote lands in `provenance.json`'s `stdin`,
-  and a driven run that never settles fails the capture.
+  wakeup, nudge and resumed sub-agent captures need what the CLI does with stdin held open, as the
+  engine holds it, so they go through `driveClaude` instead: its `drive.py` writes the envelope and
+  closes stdin only once the run settles — at least the results the scenario needs, no task still
+  running, and 20 s with no line. In `nudge` mode it also writes the worker's nudge as a second
+  envelope, once a result has left tasks running and 10 s have passed with no line, naming each task
+  by its `task_started` `task_id` and `description`. The engine waits 60 s; the stream carries no
+  timestamps, so the longer wait would record nothing different. Every envelope a run wrote lands in
+  `provenance.json`'s `stdin`, and a driven run that never settles fails the capture. A scenario
+  that needs a variable in the binary's environment writes it to `$RAW/<name>.env` first;
+  `driveClaude` adds those lines to the launch and `provenance.json` records them as the entry's
+  `env`. The resumed sub-agent capture is the one that does, with
+  `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`: the binary offers the `Agent` tool's `name` parameter
+  only with agent teams enabled, and the refusal payload denies `ListAgents`, so without it an
+  agentId is the only address a sub-agent has.
 - **The hook bodies** come from a hook of the script's own, registered through `--settings`, which
   fires *beside* the managed registrations rather than replacing them — the same additive merge the
   shim itself implements — so one run yields all three events' stdin.
@@ -71,7 +85,8 @@ golden does not parse, if a value of a shape the scrub maps or any of the conten
 the scrub, or if a task capture's stream no longer brackets its `result` the way the scenario that
 takes it exists to record — a run the model answered differently would otherwise land a hollow
 golden and report success. `goldens_test.go` holds the committed bytes to that last one too, and
-`goldens_redaction_test.go` to the redaction. The script rewrites `provenance.json` on every run.
+`goldens_redaction_test.go` to the redaction. The script rewrites `provenance.json` on every run,
+with a fresh entry for each capture it took and the committed one for every other.
 
 ## When a re-capture is owed
 
@@ -93,7 +108,7 @@ and whole events no worker parser reads stay in.
 
 | Shape | Synthetic value |
 | --- | --- |
-| uuid | `00000000-0000-4000-8000-<group><10 digits>`, `<group>` being `01` success, `02` error, `03` task, `04` hooks, `05` interactive, `06` mid-turn task, `07` sub-agents, `08` moved task, `09` absorbed completion, `10` wakeup, `11` nudge answered with `TaskStop`, `12` nudge answered `WAITING` |
+| uuid | `00000000-0000-4000-8000-<group><10 digits>`, `<group>` being `01` success, `02` error, `03` task, `04` hooks, `05` interactive, `06` mid-turn task, `07` sub-agents, `08` moved task, `09` absorbed completion, `10` wakeup, `11` nudge answered with `TaskStop`, `12` nudge answered `WAITING`, `13` resumed sub-agents |
 | `msg_` / `req_` / `toolu_` ids | the prefix plus 24 digits |
 | task id | `t` plus 8 digits |
 | the claude.ai bridge session, in both its shapes (`cse_…`, `/code/session_…`) | 24 digits |
@@ -108,7 +123,8 @@ and whole events no worker parser reads stay in.
 Because it maps by shape and by a small set of keys, a live value in a shape it does not map survives
 it, and the script's own verification pass can only re-check the shapes the map covers. An assistant
 `thinking` block's `signature` is one such: an opaque blob the scrub never touches, carried through
-into the goldens as captured.
+into the goldens as captured. A `SendMessage` resume result's `message` is another: it names the
+resumed agent by a seven-character prefix of its live id, which no worker parser reads.
 
 ### The redaction
 

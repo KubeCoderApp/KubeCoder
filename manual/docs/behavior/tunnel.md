@@ -85,7 +85,7 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   that stops being true takes itself off again. When the list empties, the way into that restart
   dialog goes with it — nothing brings it back — and the indicator goes too, unless the environment
   is still running its start-up setup (below). Restarting an environment that is reporting nothing is
-  the palette's job instead: **KubeCoder: Restart**, below. If the window loses touch
+  the palette's job instead: **KubeCoder: Restart Environment**, below. If the window loses touch
   with the environment it keeps showing what it last knew rather than clearing — and picks up again
   when the connection comes back.
 
@@ -144,7 +144,7 @@ The same extension puts the environment's own verbs on the **command palette** �
 | **KubeCoder: List Project Components** | `kc project list`, in a terminal likewise |
 | **KubeCoder: Project Info** | `kc project info`, in a terminal likewise |
 | **KubeCoder: Stop Environment** | asks for confirmation, then [stops the environment](lifecycle.md#stop) — this window loses its connection |
-| **KubeCoder: Restart** | asks for confirmation, then [restarts the environment](restart.md) — this window loses its connection while the pod is recreated |
+| **KubeCoder: Restart Environment** | asks for confirmation, then [restarts the environment](restart.md) — this window loses its connection while the pod is recreated |
 
 **Start Claude Session also has a button.** It sits in the terminal panel's own title bar as a
 sparkle icon that hovers as *KubeCoder: Start Claude Session*, the same name the palette gives it,

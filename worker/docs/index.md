@@ -222,11 +222,12 @@ the root [`docs/`](../../docs/index.md).
 - [claude-shim/modes.md](claude-shim/modes.md) — what each mode then does: the headless turn loop
   ended by EOF and its two-prefix scripting table, the interactive start order and its never-`busy`
   status file, and the command-hook discovery both modes share.
-- [claude-shim/goldens.md](claude-shim/goldens.md) — the seventeen captures of the real binary, the
-  dev-container-only `capture.sh` that takes them (holding stdin open for the ones a stdin EOF would
-  distort) and the `provenance.json` that records what produced them, the standing chore that catches drift from the real binary, the textual per-group
-  scrub with its synthetic values and the redaction that blanks machine- and account-specific
-  payloads, and what the captures turned out to hold.
+- [claude-shim/goldens.md](claude-shim/goldens.md) — the eighteen captures of the real binary, the
+  dev-container-only `capture.sh` that takes them, all or the named scenarios (holding stdin open
+  for the ones a stdin EOF would distort) and the `provenance.json` that records what produced them,
+  the standing chore that catches drift from the real binary, the textual per-group scrub with its
+  synthetic values and the redaction that blanks machine- and account-specific payloads, and what
+  the captures turned out to hold.
 - [claude-shim/templating.md](claude-shim/templating.md) — how a capture becomes one run's output:
   what is rewritten (session id, every identifier, the capture root, the unscripted answer) and what
   is replayed exactly as captured.

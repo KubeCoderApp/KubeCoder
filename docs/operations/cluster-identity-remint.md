@@ -43,11 +43,14 @@ on one side and under-grants on the other.
 
 No other binding names `kubecoder-ro` on either cluster. Its read role is
 [`kubecoder-ro-read.yaml`](kubecoder-ro-read.yaml), one manifest for both clusters: get, list and
-watch on every resource in every API group, cluster-scoped resources and RBAC objects included —
-**except** core `secrets` and the six subresources that open a channel into a workload rather than
-read an object: `nodes/proxy`, `pods/proxy`, `services/proxy`, `pods/exec`, `pods/attach`,
-`pods/portforward`. The role holds no write verb. prd's `development` RoleBinding is the one write
-`kubecoder-ro` carries, and through `edit` it reads that namespace's Secrets too.
+watch on every resource in every API group it names — every readable group either cluster served
+when it was written — cluster-scoped resources and RBAC objects included, **except** core `secrets`
+and the six subresources that open a channel into a workload rather than read an object:
+`nodes/proxy`, `pods/proxy`, `services/proxy`, `pods/exec`, `pods/attach`, `pods/portforward`. A
+group a cluster gains later reads Forbidden until the manifest names it ([Verifying the finished
+state](#verifying-the-finished-state)). The role holds no write verb. prd's `development`
+RoleBinding is the one write `kubecoder-ro` carries, and through `edit` it reads that namespace's
+Secrets too.
 
 Those identities back three kubeconfigs, and **neither cluster's half is optional**: the base file
 merges both clusters, and one write file is minted entirely against dev.

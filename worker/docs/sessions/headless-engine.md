@@ -120,7 +120,7 @@ Two properties of the payload are load-bearing:
   accepted, not overlooked, and the pin reds if the carve-out is tidied away.
 
 A sub-agent the session resumes this way runs again, and the turn holds for it exactly as for a
-fresh dispatch (KC-101). The resume is read off the session's own `SendMessage` result — the
+fresh dispatch. The resume is read off the session's own `SendMessage` result — the
 `resumedAgentId` of a tool result whose record carries no `parent_tool_use_id` — never off the
 call's `to`, which is the agentId or, where the Agent tool offers its `name` parameter (only with
 agent teams enabled), a name. It re-opens that id as a running, deliverable task until a

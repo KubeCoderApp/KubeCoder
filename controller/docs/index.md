@@ -249,7 +249,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   preamble rendered outside the home (D137).
 - [kubernetes/pod-env.md](kubernetes/pod-env.md) — environment variables: the dev container's
   platform block, plain `env` declared at two levels and merged (D167), the deployment-wide catalog
-  secrets every env's dev container receives and the repo's precedence over them (D275), the
+  secrets and plain values every env's dev container receives and the repo's precedence over them
+  (D275, D280), the
   `KUBECODER_*` block
   projected natively onto tool sidecars and how an existing env picks it up (D181), and the trust
   boundary that draws.

@@ -119,7 +119,7 @@ start — logging the problem and exiting — when:
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
   `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and all three of its
   keys). Everything else has a default, and `services`, `toolchains`, `whitelist`, `kubeconfigs`,
-  `nodes` and `secrets` default to empty;
+  `nodes`, `env` and `secrets` default to empty;
 - `defaultProfile` does not name a key of `profiles`;
 - `externalBaseUrl` or `internalBaseUrl` is not an `http`/`https` origin carrying a host;
 - a toolchain has a non-positive `shmSize`, an `activationWrapper` that is empty or whose first
@@ -198,8 +198,8 @@ Two things around this are easy to get wrong:
   has changed here since its pod was built: a profile's `mainContainer` image, resources, memory
   limit and `env`, a service's `container` and its [`secrets`](#services), every toolchain's
   `container` and its [`homeOverlays`](#toolchains), the [`kubeconfigs`](#kubeconfigs) it projects
-  and the grant defaults an environment does not override itself, the [`secrets`](#secrets) every
-  environment gets, and the [`sshd`](#sshd) keys that may log in to it.
+  and the grant defaults an environment does not override itself, the [`env`](#env) and
+  [`secrets`](#secrets) every environment gets, and the [`sshd`](#sshd) keys that may log in to it.
 
     You will not normally have to do that, because the deploy that delivered the change already
     recreated every running environment. It shows up when one was left behind — the roll skips an
@@ -404,6 +404,11 @@ codeTunnel:
 timers:
   runTimeoutMinutes: 60               # default 60; must be above 0. One value for every timer
 
+# OPTIONAL (default empty). Plain variables EVERY environment's dev container gets, whatever its
+# profile and with no entry in its .kubecoder/config.yaml: ENV_VAR -> value, in the clear.
+env:
+  CI_URL: https://ci.example.com      # a string; quote a value YAML reads as a number or boolean
+
 # OPTIONAL (default empty). Secrets EVERY environment's dev container gets, with no entry in its
 # .kubecoder/config.yaml: ENV_VAR -> secret-catalog key, handed over by reference.
 secrets:
@@ -524,7 +529,9 @@ that are true for every environment on this profile, such as the Keycloak realm 
 authenticate against. Each entry is a `{name, value}` pair, written in the clear; there is no
 `valueFrom`, and secret material belongs in the
 [secret catalog](#what-this-file-defines-and-what-selects-it) instead — the top-level
-[`secrets`](#secrets) is how every environment gets one.
+[`secrets`](#secrets) is how every environment gets one. A plain value every environment needs
+whatever its profile belongs in the top-level [`env`](#env); a name cannot be declared both there
+and in a profile's `env`.
 
 - **It is a field of the profile, a sibling of `mainContainer` — not a key inside it.** Writing the
   variables under `mainContainer.env` looks equivalent and is not: the controller assigns the dev
@@ -1167,6 +1174,39 @@ default.
   environment first sends its prompt only once the environment is up, and the timeout starts
   then.
 
+### `env`
+
+**Optional**, default empty. Plain, non-secret environment variables **every** environment gets,
+whatever its profile: a map of environment-variable name to value, written here in the clear.
+
+```yaml
+env:
+  CI_URL: https://ci.example.com
+```
+
+Each entry reaches the dev container of every environment as that variable, with that value. It is
+the place for a setting every project needs that is no secret — a CI server's address, say — which
+would otherwise be repeated in every repository's `config.yaml` or in every profile's
+[`env`](#profiles). A credential belongs in [`secrets`](#secrets) instead: nothing here is hidden.
+
+- **Values are strings.** Quote one YAML would read as something else — `"8080"`, `"true"` — or the
+  controller refuses to start.
+- **The dev container only.** No service or tool sidecar gets these variables. A command run with
+  [`kc cexec`](../behavior/cexec.md) from the dev container carries them across, as it does the
+  rest of the dev container's environment — bar the names
+  [a tool never receives](config-yaml.md#the-cexec-name-caveat-some-names-never-reach-a-tool).
+- **A repository's own entry wins.** A `.kubecoder/config.yaml` that declares the same variable —
+  in its `env:` or its `secrets:` — gets its own entry for it, and the one here is left out of that
+  environment. Nothing is refused.
+- **[`kc catalog`](cli/kc-catalog.md) does not list them.** It marks the [`secrets`](#secrets)
+  every environment gets, and leaves these values out.
+- **The environment-variable name is checked at startup.** It must be a well-formed name (a letter
+  or `_`, then letters, digits and `_`), it must not be one the platform owns — the same names a
+  profile's [`env`](#profiles) may not use — it must not repeat a name a profile's `env` declares,
+  and it must not also be a [`secrets`](#secrets) name. Any of these **refuses controller startup**.
+- **A recovery environment gets them too**, unlike the secrets: a plain value needs nothing from the
+  secret catalog.
+
 ### `secrets`
 
 **Optional**, default empty. Secrets **every** environment gets: a map of environment-variable name
@@ -1203,9 +1243,10 @@ catalog key may be named under several variables.
   name it here.
 - **The environment-variable name is checked at startup.** It must be a well-formed name (a letter
   or `_`, then letters, digits and `_`), it must not be one the platform owns — the same names a
-  profile's [`env`](#profiles) may not use — and it must not repeat a name a profile's `env`
-  declares. Any of these **refuses controller startup**. The catalog *key* is not checked there,
-  because the catalog is live where this file is read once: an absent key is the refusal above.
+  profile's [`env`](#profiles) may not use — and it must not repeat a name a profile's `env` or the
+  top-level [`env`](#env) declares. Any of these **refuses controller startup**. The catalog *key*
+  is not checked there, because the catalog is live where this file is read once: an absent key is
+  the refusal above.
 - **A recovery environment gets none of them**, because it is built without the secret catalog.
 
 ## What this file defines, and what selects it

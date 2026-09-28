@@ -9,7 +9,7 @@ unconditionally:
 | KubeCoder: Restore Session Terminals | `kubecoder.restoreSessions` | re-runs the boot restore ([restore-flow.md](restore-flow.md)) |
 | KubeCoder: Start Claude Session | `kubecoder.startSession` | a panel running `kc session --ui --attach --omit-current-folder` in the work root |
 | KubeCoder: Stop Environment | `kubecoder.stopEnvironment` | a modal confirmation, then `POST /environments/{envId}/stop` — the environment stays down until it is started again |
-| KubeCoder: Restart | `kubecoder.restartEnvironment` | a modal confirmation, then `POST /environments/{envId}/restart` — the configuration is re-read and the pod recreated |
+| KubeCoder: Restart Environment | `kubecoder.restartEnvironment` | a modal confirmation, then `POST /environments/{envId}/restart` — the configuration is re-read and the pod recreated |
 | KubeCoder: Setup Project | `kubecoder.projectSetup` | `kc project setup` in the env's primary repo |
 | KubeCoder: Build Project | `kubecoder.projectBuild` | `kc project build`, likewise |
 | KubeCoder: Test Project | `kubecoder.projectTest` | `kc project test`, likewise |

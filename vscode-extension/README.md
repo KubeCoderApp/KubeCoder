@@ -65,7 +65,7 @@ can read: **"KubeCoder: Setup Project"**, **"KubeCoder: Build Project"**,
 explicit invocation, and the only one that writes — a starter `.kubecoder/project.yaml` when the
 manifest is absent — writes on a second, explicit press.
 
-**KubeCoder: Stop Environment** and **KubeCoder: Restart** join the palette with a modal
+**KubeCoder: Stop Environment** and **KubeCoder: Restart Environment** join the palette with a modal
 confirmation each — the two commands that take down the pod this window is attached to. Stop leaves
 the environment stopped until it is started again; Restart re-reads its configuration and recreates
 the pod, and an invalid configuration is refused with its error while the environment keeps

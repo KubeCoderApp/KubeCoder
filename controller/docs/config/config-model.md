@@ -32,8 +32,9 @@ facility images on ([pod-composition.md](../kubernetes/pod-composition.md#facili
 admission caps and `defaultManifest` ([admission.md](../lifecycle/admission.md)); the `kubeconfigs`
 this deployment projects under `~/.kube` (D085,
 [secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)); the deployment-wide `secrets`
-map every env's dev container receives (D275,
-[pod-env.md](../kubernetes/pod-env.md#deployment-wide-catalog-secrets-d275)); `externalBaseUrl`,
+and `env` maps every env's dev container receives, catalog secrets and plain values (D275,
+[pod-env.md](../kubernetes/pod-env.md#deployment-wide-catalog-secrets-d275); D280,
+[pod-env.md](../kubernetes/pod-env.md#deployment-wide-plain-values-d280)); `externalBaseUrl`,
 `internalBaseUrl` and the optional `headlampLogsUrl`; the
 `exposure` block that names and publishes an environment
 ([env-exposure.md](../kubernetes/env-exposure.md)); `maxTunnels`
@@ -226,12 +227,12 @@ first create. A model-level `ValidationError` is wrapped into that same `ConfigE
   here: the catalog is live where this load is not, so a key the live catalog lacks refuses the
   environments selecting that service, never the controller's own startup
   ([manifest-guards.md](../lifecycle/manifest-guards.md)).
-- **`assert_deployment_env_names`** — a deployment-wide `secrets` name becomes an env-var
+- **`assert_deployment_env_names`** — a deployment-wide `env` or `secrets` name becomes an env-var
   name on every env's dev container verbatim, so it must be a valid POSIX name, must not be
   platform-owned — the rule `assert_profile_env_names` applies, because these entries sit below the
   platform block and a platform name there would silently replace `HOME`, `GH_TOKEN` or a
-  `KUBECODER_` variable — and must not repeat a name some profile's `env` declares, the deployment
-  declaring one variable twice (D275,
+  `KUBECODER_` variable — and must not repeat a name some profile's `env` declares, nor be declared
+  by both maps, either being the deployment declaring one variable twice (D275, D280,
   [pod-env.md](../kubernetes/pod-env.md#deployment-wide-catalog-secrets-d275)).
   A repo manifest's names are not checked here: the repo's declaration wins for its own env. The
   catalog **key** is unchecked for the reason above, and a key the live catalog lacks makes the

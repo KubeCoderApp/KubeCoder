@@ -586,7 +586,10 @@ block in the same `{name, value}` shape, authored by whoever deployed KubeCoder 
 [`profiles`](controller-yaml.md#profiles)). The two levels are **merged**: a name declared at only
 one of them is present as declared, and on a name declared at both, **the value you write here
 wins**. So the profile holds what is true for the whole deployment, and this file overrides it for
-the one project that differs.
+the one project that differs. The deployment can also set plain variables on every environment
+whatever its profile (the controller config's top-level [`env`](controller-yaml.md#env)); for one of
+those, your own declaration of the name — in `env:` or in [`secrets:`](#secrets) — is the one this
+environment gets.
 
 **Not for secrets.** The value lives in your repository in the clear. There is no `valueFrom` — it
 is not a key this block has, so a file that reaches for it is rejected as an unknown key rather than

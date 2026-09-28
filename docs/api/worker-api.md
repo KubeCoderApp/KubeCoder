@@ -766,7 +766,7 @@ implementer's call; this fixes the *content*.
   "setup": ["uv sync"],                     // hooks the worker runs in cwd. default []
   "repoDirs": ["DesignAssistant", "shared-lib"],  // ordered /work-relative dir NAMES of the already-cloned checkouts (primary first, then extras in config order) — the `kc project` fan-out set (D045: the controller clones, this only names the dirs). default []
   "kubeconfigs": [                          // the kubeconfig files the controller file-projected for this env (D085), in projection order — one entry per file the pod carries under ~/.kube, each carrying the deployment's own description of it. Read only to render the CLAUDE.md kubeconfig section (declarative, no fetch and no stat of ~/.kube — D003). default [] — a deployment that declares no kubeconfig projects none and the section is omitted
-    { "file": "config", "description": "contexts dev and prd (current prd), read-only on both clusters plus read-write in prd's development namespace" }
+    { "file": "config", "description": "contexts dev and prd (current prd), read-only on every resource of both clusters except Secrets and the exec, attach, portforward and proxy subresources, plus read-write in prd's development namespace" }
   ],
   "imageBuilder": false,                    // present-flag: true iff this env's pod carries the image builder (the manifest's `imageBuilder` opt-in, resolved against the deployment's builder block). Read only to decide whether the rendered CLAUDE.md teaches the `kaniko` client. default false
   "fleetAdmin": false,                      // present-flag: true iff this env's pod carries fleet reach — the manifest's `capabilities.fleetAdmin` opt-in, resolved against the MCP adapter endpoint + bearer reference the controller's own deployment was handed. True is exactly the case where `KUBECODER_MCP_URL` and `KUBECODER_MCP_TOKEN` are set on the dev container (below), so the worker registers the adapter with Claude only where the credential to reach it exists. default false
@@ -923,6 +923,11 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   itself declares — in `secrets:` or in `env:` — is the manifest's: the dev container carries the
   manifest's entry for it and not the deployment's. No sidecar carries these variables, and the
   recovery pod carries none of them.
+- **Deployment-wide plain env vars**: the deployment's `controllerConfig.env` maps
+  `ENV_VAR_NAME → value`, and the controller sets each entry on **every** env's dev container as a
+  plain value, with nothing in the manifest. A name the manifest itself declares — in `secrets:` or
+  in `env:` — is the manifest's, as above, and no sidecar carries these variables; unlike the
+  deployment's secrets, the recovery pod carries them too.
 - **Tunnel env**: `VSCODE_CLI_DATA_DIR` (→ the **per-env persistent** `~/.vscode-cli-data`
   overlay, so the CLI's `code_tunnel.json` tunnel identity survives the pod —
   [D188](../../../KubeCoderSpecs/decisions.md#d188)), `VSCODE_CLI_USE_FILE_KEYCHAIN=1`, `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT=1`

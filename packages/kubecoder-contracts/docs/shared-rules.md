@@ -12,8 +12,8 @@ Four names are exported under this rule today. The controller imports all four, 
 
 `manifest.py`, with `PLATFORM_ENV_NAMES` and `PLATFORM_ENV_PREFIX`. The manifest's `env` validator
 applies it here; the controller imports the **predicate** (never the set) wherever it needs the same
-rule — guarding the profile-level `env` and the deployment-wide `secrets` names it reads from its own
-config.
+rule — guarding the profile-level `env` and the deployment-wide `env` and `secrets` names it reads
+from its own config.
 
 Two properties make it durable, and both are deliberate:
 
