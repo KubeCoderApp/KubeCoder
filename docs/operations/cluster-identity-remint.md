@@ -327,7 +327,10 @@ The last loop is the coverage check, and it is how a cluster is caught outgrowin
 name besides `secrets` is a resource the role does not reach — a new API group, which an operator's
 CRDs bring, or a new core resource, which a Kubernetes upgrade brings. Run it after either. Add the
 group to the manifest's second rule, or the core resource to its first, and re-apply per "The read
-role on a cluster that is running". A core subresource an upgrade adds is not in `api-resources`:
+role on a cluster that is running". The second rule's `resources: ["*"]` matches subresources too,
+so read a new group's first: `kubectl get --raw /apis/<group>/<version>` lists them. When one opens
+a channel into a workload (a `console`, `vnc` or `exec`-like subresource), give that group a rule of
+its own that names its resources instead. A core subresource an upgrade adds is not in `api-resources`:
 `kubectl get --raw /api/v1` lists each one with its verbs.
 
 The writes, by their effect, using each credential itself:
