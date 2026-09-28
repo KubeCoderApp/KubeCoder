@@ -1,0 +1,84 @@
+# kubecoder-ro's read grant, applied by hand on both clusters — the recipe is
+# cluster-identity-remint.md. RBAC has no deny: the core group is listed by resource so that
+# `secrets` and the subresources nodes/proxy, pods/proxy, services/proxy, pods/exec, pods/attach
+# and pods/portforward stay out, and every other group is listed by name, so a group missing
+# here is unreadable. One file serves both clusters: a group a cluster does not serve grants
+# nothing there. authentication.k8s.io and authorization.k8s.io are absent because they serve
+# create-only review resources.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubecoder-ro-read
+rules:
+  - apiGroups: [""]
+    resources:
+      - componentstatuses
+      - configmaps
+      - endpoints
+      - events
+      - limitranges
+      - namespaces
+      - namespaces/status
+      - nodes
+      - nodes/status
+      - persistentvolumeclaims
+      - persistentvolumeclaims/status
+      - persistentvolumes
+      - persistentvolumes/status
+      - pods
+      - pods/ephemeralcontainers
+      - pods/log
+      - pods/resize
+      - pods/status
+      - podtemplates
+      - replicationcontrollers
+      - replicationcontrollers/scale
+      - replicationcontrollers/status
+      - resourcequotas
+      - resourcequotas/status
+      - serviceaccounts
+      - services
+      - services/status
+    verbs: [get, list, watch]
+  - apiGroups:
+      - admissionregistration.k8s.io
+      - apiextensions.k8s.io
+      - apiregistration.k8s.io
+      - apps
+      - argoproj.io
+      - autoscaling
+      - batch
+      - certificates.k8s.io
+      - coordination.k8s.io
+      - crd.projectcalico.org
+      - discovery.k8s.io
+      - events.k8s.io
+      - external-secrets.io
+      - flowcontrol.apiserver.k8s.io
+      - generators.external-secrets.io
+      - metallb.io
+      - metrics.k8s.io
+      - networking.k8s.io
+      - node.k8s.io
+      - policy
+      - policy.networking.k8s.io
+      - postgresql.cnpg.io
+      - rbac.authorization.k8s.io
+      - resource.k8s.io
+      - scheduling.k8s.io
+      - storage.k8s.io
+    resources: ["*"]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubecoder-ro-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubecoder-ro-read
+subjects:
+  - kind: ServiceAccount
+    name: kubecoder-ro
+    namespace: kube-system

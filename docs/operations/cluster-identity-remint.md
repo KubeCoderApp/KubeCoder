@@ -35,11 +35,19 @@ on one side and under-grants on the other.
 | --- | --- | --- |
 | ServiceAccount `kubecoder-ro` | yes | yes |
 | ServiceAccount `kubecoder-rw` | yes | yes |
-| Read binding | ClusterRoleBinding `kubecoder-ro-view` → `view` | ClusterRoleBinding `kubecoder-ro-view` → `view`, and nothing more |
+| Read binding | ClusterRoleBinding `kubecoder-ro-read` → ClusterRole `kubecoder-ro-read` | the same, and nothing more |
 | Write in `development` | RoleBinding `development/kubecoder-dev-edit` → `edit`, subject `kubecoder-ro` | **does not exist** |
 | Write binding | ClusterRoleBinding `kubecoder-rw-admin` → `cluster-admin` | ClusterRoleBinding `kubecoder-rw-edit` → `edit`, not `cluster-admin` |
 | Token Secrets | `kubecoder-ro-token`, `kubecoder-rw-token` — both `type: kubernetes.io/service-account-token`, annotated `kubernetes.io/service-account.name` | same two, same type and annotation |
 | Their data keys | `ca.crt`, `namespace`, `token` | `namespace`, `token` — **no `ca.crt`** |
+
+No other binding names `kubecoder-ro` on either cluster. Its read role is
+[`kubecoder-ro-read.yaml`](kubecoder-ro-read.yaml), one manifest for both clusters: get, list and
+watch on every resource in every API group, cluster-scoped resources and RBAC objects included —
+**except** core `secrets` and the six subresources that open a channel into a workload rather than
+read an object: `nodes/proxy`, `pods/proxy`, `services/proxy`, `pods/exec`, `pods/attach`,
+`pods/portforward`. The role holds no write verb. prd's `development` RoleBinding is the one write
+`kubecoder-ro` carries, and through `edit` it reads that namespace's Secrets too.
 
 Those identities back three kubeconfigs, and **neither cluster's half is optional**: the base file
 merges both clusters, and one write file is minted entirely against dev.
@@ -72,11 +80,14 @@ kubectl create serviceaccount kubecoder-rw -n kube-system
 
 ## 2. The bindings — one recipe per cluster, not one run twice
 
+The read role and its binding come from the manifest; the `apply` lines run from a KubeCoder
+checkout's root. A node's `sudo microk8s kubectl` has no checkout to read: stream the file in with
+`kubectl apply -f -`, as the dev block of the next section does.
+
 prd:
 
 ```bash
-kubectl create clusterrolebinding kubecoder-ro-view \
-  --clusterrole=view --serviceaccount=kube-system:kubecoder-ro
+kubectl apply -f docs/operations/kubecoder-ro-read.yaml
 kubectl create rolebinding kubecoder-dev-edit -n development \
   --clusterrole=edit --serviceaccount=kube-system:kubecoder-ro
 kubectl create clusterrolebinding kubecoder-rw-admin \
@@ -86,8 +97,7 @@ kubectl create clusterrolebinding kubecoder-rw-admin \
 dev:
 
 ```bash
-kubectl create clusterrolebinding kubecoder-ro-view \
-  --clusterrole=view --serviceaccount=kube-system:kubecoder-ro
+kubectl apply -f docs/operations/kubecoder-ro-read.yaml
 kubectl create clusterrolebinding kubecoder-rw-edit \
   --clusterrole=edit --serviceaccount=kube-system:kubecoder-rw
 ```
@@ -95,6 +105,45 @@ kubectl create clusterrolebinding kubecoder-rw-edit \
 Do not add the `development` RoleBinding on dev and do not widen dev's `kubecoder-rw` to
 `cluster-admin`: `cluster-admin` on prd is the deliberate grant `~/.kube/config-prd-write` is
 documented to carry, and the dev-side widening was never made.
+
+### The read role on a cluster that is running
+
+The manifest is also applied to a live cluster — to move it onto the role, and again whenever the
+manifest changes. Apply first, then retire the bindings the role replaced — `kubecoder-ro-view` →
+`view` on both clusters, and on prd `kubecoder-ro-argocd` → ClusterRole `kubecoder-ro-argocd` — so
+`kubecoder-ro` is never without its reads. Every line is a no-op once it has nothing left to do, so
+the block serves either cluster and any re-run.
+
+prd, from a KubeCoder environment, where `~/.kube/config-prd-write` is `cluster-admin`:
+
+```bash
+kubectl --kubeconfig ~/.kube/config-prd-write apply -f docs/operations/kubecoder-ro-read.yaml
+kubectl --kubeconfig ~/.kube/config-prd-write delete clusterrolebinding \
+  kubecoder-ro-view kubecoder-ro-argocd --ignore-not-found
+kubectl --kubeconfig ~/.kube/config-prd-write delete clusterrole kubecoder-ro-argocd --ignore-not-found
+```
+
+dev: no credential an environment holds can write ClusterRoles there — dev's `kubecoder-rw` is
+`edit` — so the same three lines run on srvk8sdev over SSH, with the option pile of
+`/work/Ansible/docs/live-infra-access.md`, from a machine holding both checkouts and the `ansible`
+key:
+
+```bash
+cd /work/Ansible/ansible
+dev_kubectl() {
+  ssh -o UserKnownHostsFile=files/known_hosts.d/homelab -o GlobalKnownHostsFile=/dev/null \
+    -o HostKeyAlgorithms=ssh-ed25519-cert-v01@openssh.com,ssh-ed25519 \
+    -o IdentityFile=~/.ssh/id_ed25519_ansible -o IdentitiesOnly=yes \
+    ansible@srvk8sdev sudo microk8s kubectl "$@"
+}
+dev_kubectl apply -f - < /work/KubeCoder/docs/operations/kubecoder-ro-read.yaml
+dev_kubectl delete clusterrolebinding kubecoder-ro-view kubecoder-ro-argocd --ignore-not-found
+dev_kubectl delete clusterrole kubecoder-ro-argocd --ignore-not-found
+```
+
+Under any other admin credential for dev, the prd block with that kubeconfig in place of
+`~/.kube/config-prd-write` does the same. Either way, finish with "Verifying the finished state"
+against the cluster.
 
 ## 3. The tokens — the non-expiring kind, on both clusters
 
@@ -233,34 +282,57 @@ already stopped need nothing here; they pick the new files up on their next star
 
 ## Verifying the finished state
 
-Read-only throughout — this is how the inventory above was taken. The procedure itself is never
+Read-only throughout; the output it expects is the inventory above. The procedure itself is never
 rehearsed: recreating cluster identities on a working cluster to prove a document is not worth the
 risk.
 
-On **prd**, read the objects. These need `~/.kube/config-prd-write` (or the node) on every line —
-under the default kubeconfig they are three `Forbidden`s, because that is the `kubecoder-ro`
-identity and `view` excludes RBAC objects and Secrets:
+`kubecoder-ro` reads RBAC objects, so the default kubeconfig takes the inventory on either cluster —
+the lines below for prd, then again with `--context dev`. Only the token Secrets need a write
+credential: `~/.kube/config-prd-write` on prd, `~/.kube/config-dev-write` on dev.
 
 ```bash
-kubectl --kubeconfig ~/.kube/config-prd-write -n kube-system get sa kubecoder-ro kubecoder-rw
-kubectl --kubeconfig ~/.kube/config-prd-write get clusterrolebinding kubecoder-ro-view kubecoder-rw-admin \
-  -o custom-columns=NAME:.metadata.name,ROLE:.roleRef.name,SUBJECT:.subjects[0].name
-kubectl --kubeconfig ~/.kube/config-prd-write -n development get rolebinding kubecoder-dev-edit \
-  -o custom-columns=NAME:.metadata.name,ROLE:.roleRef.name,SUBJECT:.subjects[0].name
+kubectl --context prd -n kube-system get sa kubecoder-ro kubecoder-rw
+kubectl --context prd get clusterrolebindings,rolebindings -A \
+  -o custom-columns='KIND:.kind,NAMESPACE:.metadata.namespace,NAME:.metadata.name,ROLE:.roleRef.name,SUBJECTS:.subjects[*].name' \
+  | grep -E 'KIND|kubecoder-r[ow]'
 kubectl --kubeconfig ~/.kube/config-prd-write -n kube-system get secret kubecoder-ro-token kubecoder-rw-token \
   -o custom-columns=NAME:.metadata.name,TYPE:.type
 ```
 
-Expect `view`/`kubecoder-ro`, `cluster-admin`/`kubecoder-rw`, `edit`/`kubecoder-ro`, and both
-Secrets `kubernetes.io/service-account-token`.
+The bindings listed are the inventory's and no others: on prd `kubecoder-ro-read` →
+`kubecoder-ro-read` and `development/kubecoder-dev-edit` → `edit` for `kubecoder-ro`, and
+`kubecoder-rw-admin` → `cluster-admin` for `kubecoder-rw`; on dev `kubecoder-ro-read` and
+`kubecoder-rw-edit` → `edit`. Both Secrets are `kubernetes.io/service-account-token`.
 
-On **dev**, no credential KubeCoder holds can read RBAC objects, so assert the grants by their
-effect, using each credential itself:
+`kubecoder-ro`'s read grant, by its effect under the default kubeconfig — once per cluster:
 
 ```bash
-kubectl --context dev auth can-i get deployments -n development     # yes — cluster-wide `view`
+ctx=prd   # then again with ctx=dev
+kubectl --context $ctx top nodes                          # succeeds
+kubectl --context $ctx get pv                             # succeeds
+kubectl --context $ctx auth can-i get secrets -A          # no
+kubectl --context $ctx auth can-i create deployments -A   # no
+for r in nodes/proxy pods/proxy services/proxy pods/exec pods/attach pods/portforward; do
+  kubectl --context $ctx auth can-i get "${r%/*}" --subresource="${r#*/}" -A
+done                                                      # no, six times
+kubectl --context $ctx api-resources --verbs=list -o name | while read -r r; do
+  kubectl --context $ctx auth can-i list "$r" -A >/dev/null || echo "$r"
+done                                                      # secrets, and nothing else
+```
+
+The last loop is the coverage check, and it is how a cluster is caught outgrowing the manifest: any
+name besides `secrets` is a resource the role does not reach — a new API group, which an operator's
+CRDs bring, or a new core resource, which a Kubernetes upgrade brings. Run it after either. Add the
+group to the manifest's second rule, or the core resource to its first, and re-apply per "The read
+role on a cluster that is running". A core subresource an upgrade adds is not in `api-resources`:
+`kubectl get --raw /api/v1` lists each one with its verbs.
+
+The writes, by their effect, using each credential itself:
+
+```bash
+kubectl --context prd auth can-i create deployments -n development  # yes — `edit`
+kubectl --context prd auth can-i get secrets -n development         # yes — `edit` includes Secrets
 kubectl --context dev auth can-i create deployments -n development  # no  — no RoleBinding on dev
-kubectl --context dev auth can-i list nodes                         # no  — `view` excludes nodes
 
 KUBECONFIG=~/.kube/config-dev-write kubectl auth can-i create deployments -n default  # yes
 KUBECONFIG=~/.kube/config-dev-write kubectl auth can-i get secrets -n kube-system     # yes
