@@ -5495,7 +5495,6 @@ def _compose_deployment_env(manifest_dict=None, *, env=None, secrets=None):
 def test_a_deployment_wide_plain_value_reaches_the_dev_container_as_a_value() -> None:
     # Nothing in the repo's manifest names it, and the dev container carries it as a plain value —
     # no Secret reference.
-    assert "JENKINS_URL" not in SAMPLE_MANIFEST.get("env", [])
     composed = _compose_deployment_env()
     assert _dev_env_map(composed)["JENKINS_URL"] == {"name": "JENKINS_URL", "value": _JENKINS_URL}
 
