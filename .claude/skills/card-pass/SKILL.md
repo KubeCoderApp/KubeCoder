@@ -39,6 +39,8 @@ and asks nobody. Granted, for a card inside the lane:
   the slice workflow;
 - a push of each such repo's default branch, once every gate the change touched is green;
 - moving, commenting on, tagging and closing that card;
+- updating the fleet's installed plugin after a push to a plugin marketplace repo — a change landed
+  unattended is installed unattended;
 - starting a stopped environment for the card, and stopping it again at the end;
 - restarting the worker's environment when a `.kubecoder/config.yaml` change needs it — only an
   environment the pass started, or one with no other session in it.
@@ -133,8 +135,15 @@ above, worded for the worker: *"Deployed means rolled to dev: `track_build.py Ku
 rolled its pin commit to `kubecoder-dev`, and its exit 0 with the summary reporting `kubecoder-dev`
 rolled is the deploy. Its other stops are in `docs/operations/deploy-operations.md` ('A green build
 is not a rolled dev'). You never promote to prd."* — for KubeCoderDeploy, the Argo sync of `main`
-to `kubecoder-dev`; for any other repo, *"the way this repo's docs say a push is deployed; 'nothing
-deploys' is an answer."*
+to `kubecoder-dev`; for a **plugin marketplace repo** — one whose URL is a marketplace `source` in
+`~/.claude/settings.json`'s `extraKnownMarketplaces` (today AIWorkflow → `aiworkflow`,
+KubeCoderConfig → `kubecoder-config`) — *"Deployed means installed: after the push, with the
+plugin's version bumped per the repo's rules, run `claude plugin marketplace update <marketplace>`
+and `claude plugin update <plugin>@<marketplace>` for each plugin the change touched, and report
+the installed version from `~/.claude/plugins/installed_plugins.json`. `~/.claude` is the shared
+home, so this updates every environment; running sessions keep the old copy until they restart."*;
+for any other repo, *"the way this repo's docs say a push is deployed; 'nothing deploys' is an
+answer."*
 
 A runner returns twice. After **phase 1** it hands back the worker's proposal — recommendation,
 alternative, *if wrong*, push blast radius, gate, restart, risk, unclear — with whether a restart is
