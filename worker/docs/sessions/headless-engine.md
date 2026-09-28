@@ -119,6 +119,20 @@ Two properties of the payload are load-bearing:
   only: an agent that learns a peer's name some other way can still send to it. That softness is
   accepted, not overlooked, and the pin reds if the carve-out is tidied away.
 
+A sub-agent the session resumes this way runs again, and the turn holds for it exactly as for a
+fresh dispatch (KC-101). The resume is read off the session's own `SendMessage` result — the
+`resumedAgentId` of a tool result whose record carries no `parent_tool_use_id` — never off the
+call's `to`, which is the agentId or, where the Agent tool offers its `name` parameter (only with
+agent teams enabled), a name. It re-opens that id as a running, deliverable task until a
+`task_notification` carrying the `SendMessage` call's `tool_use_id`, which is what the resumed run's
+own notification carries: one carrying any other is an earlier run's and never closes the resumed
+run, though the first an id gets still charges its delivery. The `task_started` a resume also emits —
+the same id, under the `SendMessage`'s `tool_use_id` — is not the signal, and a start for an id
+already notified stays dropped. While held, the resumed agent is a running task to everything below:
+a nudge names it by the description its dispatch gave it, and a resume that never notifies parks the
+send as a fresh dispatch that never notifies does. `headless_subagents_resumed.jsonl` is the capture
+the rule is read from.
+
 A `--settings` `permissions` rule loses to a policy-settings tier that sets
 `allowManagedPermissionRulesOnly`. The worker does write a managed-settings file at that tier
 ([../setup/claude-launch.md](../setup/claude-launch.md), D235) — but it carries `hooks` and nothing
@@ -138,7 +152,8 @@ model with, and one for each nudge the worker writes (below), so a completion qu
 reaped with the process. The log
 **accumulates across turns** so byte offsets are monotonic; the 1h reaper (and `end`) deletes it.
 
-Which completions owe a turn is read off `task_started` and `task_updated`. A **backgrounded** task's
+Which completions owe a turn is read off `task_started` and `task_updated`, and a resumed
+sub-agent's off the resume's result (above). A **backgrounded** task's
 tool_result was already answered, so its completion cannot ride on it and the CLI has to wake the
 model with a turn of its own; a foreground task's completion **is** its tool_result and lands inline.
 A foreground task the CLI moves to the background while it runs — a Bash call that hit its timeout —

@@ -25,9 +25,10 @@ type turnTracker struct {
 	// started is every tracked id in `task_started` order, the order a nudge names tasks in.
 	started []string
 
-	// notified is every id already accounted for, because the stream re-emits `task_started` for ids
-	// it has already notified and repeats a `task_notification` for the same id.
-	notified map[string]bool
+	// notified is every id already accounted for, as the task last ran. The stream emits
+	// `task_started` again for an id it has already notified — a resume does — and repeats a
+	// `task_notification` for the same id; only a resume's result re-opens one (resume).
+	notified map[string]task
 
 	// owed is how many `result` events are still to come, and starts at one: the model's own.
 	owed int
@@ -58,6 +59,11 @@ type task struct {
 	backgrounded    bool
 	ownedBySubagent bool
 
+	// resumedBy is the tool_use_id of the SendMessage call that resumed the task. The resumed run's
+	// own `task_notification` carries it, so a notification carrying any other is an earlier run's and
+	// does not end this one.
+	resumedBy string
+
 	// named is set once a nudge has named the task; no later nudge names it again.
 	named bool
 }
@@ -69,7 +75,7 @@ type task struct {
 func (k task) deliverable() bool { return k.backgrounded && !k.ownedBySubagent }
 
 func newTurnTracker() *turnTracker {
-	return &turnTracker{pending: map[string]task{}, notified: map[string]bool{}, owed: 1}
+	return &turnTracker{pending: map[string]task{}, notified: map[string]task{}, owed: 1}
 }
 
 // observe feeds one parsed stream-json event and returns true iff it is a terminal `result`.
@@ -88,7 +94,8 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 	switch {
 	case typ == "system" && sub == "task_started":
 		_, tracked := t.pending[id]
-		if id == "" || tracked || t.notified[id] {
+		_, done := t.notified[id]
+		if id == "" || tracked || done {
 			return false // a re-emitted start would hold the turn open for work that is already over
 		}
 		t.pending[id] = task{
@@ -117,11 +124,25 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 		if !tracked {
 			return false
 		}
+		if k.resumedBy != "" && getStr(obj, "tool_use_id") != k.resumedBy {
+			// An earlier run's notification leaves the resumed run running. The first one an id gets
+			// is still that run's completion, and owes its delivery.
+			if _, done := t.notified[id]; !done {
+				t.notified[id] = k
+				if k.deliverable() {
+					t.owed++
+				}
+			}
+			return false
+		}
 		delete(t.pending, id)
-		t.notified[id] = true
+		t.notified[id] = k
 		if k.deliverable() {
 			t.owed++
 		}
+
+	case typ == "user":
+		t.resume(obj)
 
 	case typ == "result":
 		t.betweenTurns = true
@@ -142,6 +163,39 @@ func (t *turnTracker) observe(obj map[string]any) bool {
 		return t.owed == 0
 	}
 	return false
+}
+
+// resume re-opens the agent a top-level tool result reports as resumed — the result of a SendMessage
+// that woke a stopped agent — as a running task until its resumed run's own notification. The result
+// is the signal, not SendMessage's `to`, which may name the agent rather than carry its id, and not
+// the `task_started` the resume emits, which the stream also emits for work already over. The
+// resumed agent's completion is delivered into this conversation like a dispatched one's.
+func (t *turnTracker) resume(obj map[string]any) {
+	id := getStr(getMap(obj, "tool_use_result"), "resumedAgentId")
+	if id == "" || getStr(obj, "parent_tool_use_id") != "" {
+		return // no resume, or a sub-agent's own
+	}
+	k, running := t.pending[id]
+	if !running {
+		last, seen := t.notified[id]
+		if !seen {
+			t.started = append(t.started, id)
+		}
+		k = task{description: last.description}
+	}
+	k.backgrounded, k.ownedBySubagent = true, false
+	k.resumedBy = toolResultID(obj)
+	t.pending[id] = k
+}
+
+// toolResultID returns the tool_use_id of a user event's tool_result block.
+func toolResultID(obj map[string]any) string {
+	for _, block := range getSlice(getMap(obj, "message"), "content") {
+		if b, ok := block.(map[string]any); ok && getStr(b, "type") == "tool_result" {
+			return getStr(b, "tool_use_id")
+		}
+	}
+	return ""
 }
 
 // awaitingDelivery reports the one ambiguous end a turn can reach: a `result` has landed and no turn

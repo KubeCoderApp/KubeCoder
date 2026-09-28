@@ -14,11 +14,13 @@ import (
 // quietly vacuous. goldens/capture.sh refuses such a run at capture time; this holds the same of the
 // committed bytes.
 
-// taskEvent is one task-bookkeeping event: where it falls in the stream, the task it names, its
-// status, and the two flags that decide whose conversation the task's completion is delivered into.
+// taskEvent is one task-bookkeeping event: where it falls in the stream, the task it names, the tool
+// call it answers for, its status, and the two flags that decide whose conversation the task's
+// completion is delivered into.
 type taskEvent struct {
 	at            int
 	id            string
+	use           string
 	kind          string
 	status        string
 	backgrounded  bool
@@ -65,6 +67,7 @@ func readCaptureShape(t *testing.T, name string) captureShape {
 		event := taskEvent{
 			at:            at,
 			id:            recordString(record, "task_id"),
+			use:           recordString(record, "tool_use_id"),
 			kind:          recordString(record, "task_type"),
 			status:        recordString(record, "status"),
 			backgrounded:  recordBool(record, "is_backgrounded"),
@@ -385,4 +388,114 @@ func TestCapturedTaskStreamsHoldTheirOrdering(t *testing.T) {
 			t.Error("no system/init inside the turn: a reset on init would not fire before the turn's own result")
 		}
 	})
+
+	// KC-101: two background sub-agents, each notified and then resumed by the session's own
+	// SendMessage — alpha addressed by its agentId, bravo by its name — whose result names the agent it
+	// resumed. The resumed run notifies under the SendMessage's tool_use_id, after the model has ended
+	// a turn on it, and its completion is delivered in a turn of its own.
+	t.Run("sub-agents resumed by agentId and by name", func(t *testing.T) {
+		shape := readCaptureShape(t, GoldenHeadlessSubagentsResumed)
+		requireSecondTurn(t, GoldenHeadlessSubagentsResumed, shape)
+		calls, results := sessionToolCalls(t, GoldenHeadlessSubagentsResumed)
+
+		agentIDs := map[string]string{}
+		for use, call := range calls {
+			if call.tool == "Agent" {
+				agentIDs[recordString(call.input, "name")] = recordString(results[use].payload, "agentId")
+			}
+		}
+		for _, want := range []struct{ name, by string }{{"alpha", "agentId"}, {"bravo", "name"}} {
+			agentID := agentIDs[want.name]
+			if agentID == "" {
+				t.Errorf("no background agent launched under the name %s", want.name)
+				continue
+			}
+			address := want.name
+			if want.by == "agentId" {
+				address = agentID
+			}
+			send, found := "", false
+			for use, call := range calls {
+				if call.tool == "SendMessage" && recordString(call.input, "to") == address && (!found || call.at < calls[send].at) {
+					send, found = use, true
+				}
+			}
+			if !found {
+				t.Errorf("no SendMessage addressed %s by its %s", want.name, want.by)
+				continue
+			}
+			if len(ofTask(before(shape.notified, calls[send].at), agentID)) == 0 {
+				t.Errorf("%s was sent to before it was notified: the send resumed nothing", want.name)
+			}
+			resumed := results[send]
+			if got := recordString(resumed.payload, "resumedAgentId"); got != agentID {
+				t.Errorf("the SendMessage to %s reports resuming %q, want %s", address, got, agentID)
+				continue
+			}
+			var again []taskEvent
+			for _, event := range withStatus(ofTask(after(shape.notified, resumed.at), agentID), "completed") {
+				if event.use == send {
+					again = append(again, event)
+				}
+			}
+			if len(again) == 0 {
+				t.Errorf("%s's resumed run never notified completed under the SendMessage's tool_use_id", want.name)
+				continue
+			}
+			yielded := false
+			for _, result := range shape.results {
+				yielded = yielded || (result > resumed.at && result < again[0].at)
+			}
+			if !yielded {
+				t.Errorf("no result between %s's resume and its resumed completion: the model waited for it", want.name)
+			}
+			if len(resultsAfter(shape, again[0].at)) == 0 {
+				t.Errorf("no result after %s's resumed completion: the CLI ran no delivery turn for it", want.name)
+			}
+		}
+	})
+}
+
+// toolCall is one tool call the session itself made, and toolResult the structured result its
+// tool_result record carries.
+type toolCall struct {
+	at    int
+	tool  string
+	input map[string]any
+}
+
+type toolResult struct {
+	at      int
+	payload map[string]any
+}
+
+// sessionToolCalls returns a capture's top-level tool calls and their results, by tool_use_id. A
+// sub-agent's own records carry the parent_tool_use_id of the Agent call that launched it.
+func sessionToolCalls(t *testing.T, name string) (map[string]toolCall, map[string]toolResult) {
+	t.Helper()
+	records, err := goldenRecords(name)
+	if err != nil {
+		t.Fatalf("reading golden %s: %v", name, err)
+	}
+	calls, results := map[string]toolCall{}, map[string]toolResult{}
+	for at, record := range records {
+		if recordString(record, "parent_tool_use_id") != "" {
+			continue
+		}
+		for _, block := range messageBlocks(record) {
+			typed, ok := block.(map[string]any)
+			if !ok {
+				continue
+			}
+			switch recordString(typed, "type") {
+			case "tool_use":
+				input, _ := typed["input"].(map[string]any)
+				calls[recordString(typed, "id")] = toolCall{at: at, tool: recordString(typed, "name"), input: input}
+			case "tool_result":
+				payload, _ := record["tool_use_result"].(map[string]any)
+				results[recordString(typed, "tool_use_id")] = toolResult{at: at, payload: payload}
+			}
+		}
+	}
+	return calls, results
 }

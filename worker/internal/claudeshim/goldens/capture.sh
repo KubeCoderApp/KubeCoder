@@ -3,7 +3,10 @@
 # to fixed synthetic values, and writes provenance.json. Re-capturing after a Claude Code bump is
 # this one command plus a diff.
 #
-#   worker/internal/claudeshim/goldens/capture.sh
+#   worker/internal/claudeshim/goldens/capture.sh [<scenario>...]
+#
+# Named scenarios (SCENARIOS below) are the only ones taken: every other golden and its provenance
+# entry stay as committed. With no scenario named, every one is taken.
 #
 # It must run in a dev container that HAS the binary (the Go toolchain sidecar does not), and needs
 # `claude` on PATH, a logged-in ~/.claude/.credentials.json, tmux and python3. The nested launches
@@ -45,6 +48,17 @@ nestingUnset=(
 log() { printf '== %s\n' "$*" >&2; }
 die() { printf 'capture.sh: %s\n' "$*" >&2; exit 1; }
 
+# One scenario per run of the binary that yields goldens, save `hooks`, which runs it twice.
+SCENARIOS=(success error task task_midturn subagents task_moved task_absorbed wakeup nudge_taskstop
+  nudge_waiting subagents_resumed hooks interactive)
+SELECTED=("$@")
+for scenario in "${SELECTED[@]}"; do
+  [[ " ${SCENARIOS[*]} " == *" $scenario "* ]] || die "no scenario '$scenario'; one of: ${SCENARIOS[*]}"
+done
+wanted() {  # <scenario> — whether this run takes it
+  [ "${#SELECTED[@]}" -eq 0 ] || [[ " ${SELECTED[*]} " == *" $1 "* ]]
+}
+
 command -v claude >/dev/null || die "no 'claude' on PATH — run this in a dev container, not the Go sidecar"
 command -v tmux >/dev/null || die "no 'tmux' on PATH"
 command -v python3 >/dev/null || die "no 'python3' on PATH"
@@ -69,7 +83,9 @@ trap cleanup EXIT
 # (worker/internal/setup/claude.go); without it the interactive launch parks on a confirmation
 # screen and never writes a status file. The .claude.json seed answers onboarding for the same
 # reason — a first-run wizard, not a session, is what an unseeded home launches.
-printf '%s\n' '{"skipDangerousModePermissionPrompt":true}' > "$CAPTURE_HOME/.claude/settings.json"
+# syncClaudeAiSkills off keeps the account's claude.ai skills out of the `commands_changed` records a
+# stream carries.
+printf '%s\n' '{"skipDangerousModePermissionPrompt":true,"syncClaudeAiSkills":false}' > "$CAPTURE_HOME/.claude/settings.json"
 python3 - "$CAPTURE_HOME" "$CAPTURE_CWD" "$CLAUDE_VERSION" <<'PY'
 import json, sys
 home, cwd, version = sys.argv[1], sys.argv[2], sys.argv[3].split()[0]
@@ -108,11 +124,14 @@ runClaude() {
 # stays open past the turn's result, the way the engine holds it, through drive.py below. A file on
 # stdin reaches EOF at once, and at EOF the CLI kills a task still running and notifies it `stopped`
 # with no delivery turn; these captures need what the CLI does with stdin open. A run that never
-# settles fails the capture.
+# settles fails the capture. A $RAW/<name>.env written beforehand adds its NAME=value lines to the
+# child environment, and provenance.json records them.
 driveClaude() {
   local name="$1" mode="$2" minResults="$3" prompt="$4"; shift 4
+  local extraEnv=()
+  if [ -f "$RAW/$name.env" ]; then mapfile -t extraEnv < "$RAW/$name.env"; fi
   log "capturing $name"
-  ( cd "$CAPTURE_CWD" && env "${nestingUnset[@]}" HOME="$CAPTURE_HOME" \
+  ( cd "$CAPTURE_CWD" && env "${nestingUnset[@]}" HOME="$CAPTURE_HOME" "${extraEnv[@]}" \
       timeout 420 python3 "$CAPTURE_ROOT/drive.py" "$RAW" "$name" "$mode" "$minResults" "$prompt" \
       claude "$@" ) || die "$name: the driven run did not settle"
 }
@@ -373,6 +392,47 @@ elif mode == "subagents":
     if agents - delivered:
         fail("sub-agents %s never notified inside the turn" % sorted(agents - delivered))
 
+elif mode == "subagents_resumed":
+    # Each named agent notified, then resumed by a top-level SendMessage — alpha addressed by its
+    # agentId, bravo by its name — whose result reports the agent it resumed. The resumed run notifies
+    # under the SendMessage's tool_use_id after the model has ended a turn on it, and its completion is
+    # delivered in a turn of its own.
+    needSecondTurn()
+    calls = [(i, block.get("id"), block.get("name"), block.get("input") or {})
+             for i, e in enumerate(events)
+             if e.get("type") == "assistant" and e.get("parent_tool_use_id") is None
+             for block in (e.get("message") or {}).get("content") or []
+             if isinstance(block, dict) and block.get("type") == "tool_use"]
+    toolResults = {}  # tool_use_id -> (event index, tool_use_result), top-level only
+    for i, e in enumerate(events):
+        if e.get("type") != "user" or e.get("parent_tool_use_id") is not None:
+            continue
+        for block in (e.get("message") or {}).get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                toolResults[block.get("tool_use_id")] = (i, e.get("tool_use_result") or {})
+    agentIds = {args.get("name"): toolResults[use][1].get("agentId")
+                for _, use, tool, args in calls if tool == "Agent" and use in toolResults}
+    for name, by in (("alpha", "agentId"), ("bravo", "name")):
+        agentId = agentIds.get(name)
+        if not agentId:
+            fail("no background agent launched under the name %s" % name)
+        address = agentId if by == "agentId" else name
+        sends = [(i, use) for i, use, tool, args in calls if tool == "SendMessage" and args.get("to") == address]
+        if not sends:
+            fail("no SendMessage addressed %s by its %s" % (name, by))
+        at, use = sends[0]
+        if not [j for j, tid, _, _ in notified if tid == agentId and j < at]:
+            fail("%s was sent to before it was notified, so the send resumed nothing" % name)
+        if use not in toolResults or toolResults[use][1].get("resumedAgentId") != agentId:
+            fail("the SendMessage to %s reports no resume of %s" % (address, agentId))
+        resumedAt = toolResults[use][0]
+        again = [i for i in notifiedAfter(agentId, resumedAt, "completed") if events[i].get("tool_use_id") == use]
+        if not again:
+            fail("%s's resumed run was never notified completed under the SendMessage's tool_use_id" % name)
+        if not [r for r in results if resumedAt < r < again[0]]:
+            fail("no result between %s's resume and its completion, so the model waited for it" % name)
+        resultAfter(again[0], "no result after %s's resumed completion, so the CLI ran no delivery turn for it" % name)
+
 else:
     raise SystemExit("assertShape: unknown mode %s" % mode)
 PY
@@ -380,24 +440,28 @@ PY
 
 # ---------------------------------------------------------------- 1. the successful headless turn
 # buildArgv's list verbatim, with the --model a session's create field supplies.
-envelope 'Reply with exactly: hello from the capture' > "$RAW/success.stdin"
-runClaude success "$RAW/success.stdin" \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$REFUSAL_SETTINGS"
-SUCCESS_SID="$(sessionIdOf "$RAW/success.jsonl")"
-[ -n "$SUCCESS_SID" ] || die "the successful turn emitted no session_id"
-cp "$(transcriptOf "$SUCCESS_SID")" "$RAW/success.transcript.jsonl"
+if wanted success; then
+  envelope 'Reply with exactly: hello from the capture' > "$RAW/success.stdin"
+  runClaude success "$RAW/success.stdin" \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  SUCCESS_SID="$(sessionIdOf "$RAW/success.jsonl")"
+  [ -n "$SUCCESS_SID" ] || die "the successful turn emitted no session_id"
+  cp "$(transcriptOf "$SUCCESS_SID")" "$RAW/success.transcript.jsonl"
+fi
 
 # ---------------------------------------------------------------- 2. the error turn
 # A model name the binary does not know: it emits init + assistant + an is_error result and exits 1
 # without calling a model, which is the shape !fail replays.
-envelope 'hello' > "$RAW/error.stdin"
-runClaude error "$RAW/error.stdin" \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model no-such-model-xyz --settings "$REFUSAL_SETTINGS"
-[ "$(cat "$RAW/error.status")" = 1 ] || die "the error turn exited $(cat "$RAW/error.status"), expected 1"
+if wanted error; then
+  envelope 'hello' > "$RAW/error.stdin"
+  runClaude error "$RAW/error.stdin" \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model no-such-model-xyz --settings "$REFUSAL_SETTINGS"
+  [ "$(cat "$RAW/error.status")" = 1 ] || die "the error turn exited $(cat "$RAW/error.status"), expected 1"
+fi
 
 # ---------------------------------------------------------------- 3. the background-task turn
 # One backgrounded Bash call: task_started, a non-terminal result, task_notification, a second init
@@ -406,12 +470,14 @@ runClaude error "$RAW/error.stdin" \
 # inside it, which is scenario 4's stream; outlast the turn plus the CLI's shutdown grace and the
 # task is killed at EOF and notified as `stopped`, with no delivery turn at all. A turn dispatching
 # one tool call runs some five seconds, so 6 sits between them and assertShape rejects a bad draw.
-envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 6. Then wait for it to finish and tell me it is done. Do not use any other tool.' > "$RAW/task.stdin"
-runClaude task "$RAW/task.stdin" \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$REFUSAL_SETTINGS"
-assertShape task "$RAW/task.jsonl"
+if wanted task; then
+  envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 6. Then wait for it to finish and tell me it is done. Do not use any other tool.' > "$RAW/task.stdin"
+  runClaude task "$RAW/task.stdin" \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  assertShape task "$RAW/task.jsonl"
+fi
 
 # ---------------------------------------------------------------- 4. the mid-turn notification turn
 # The same shape of backgrounded Bash call, tuned the other way: a sleep shorter than the turn, and
@@ -419,179 +485,220 @@ assertShape task "$RAW/task.jsonl"
 # task's task_notification lands BEFORE the turn's own result, so nothing is pending when that result
 # arrives and the CLI delivers the queued completion in a follow-up turn of its own. This is the
 # stream a pending-task rule reads as terminal one turn early.
-envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, use the Bash tool four more times in sequence to run exactly: echo one, then echo two, then echo three, then echo four. Then reply with exactly: all five ran.' > "$RAW/task_midturn.stdin"
-runClaude task_midturn "$RAW/task_midturn.stdin" \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$REFUSAL_SETTINGS"
-assertShape task_midturn "$RAW/task_midturn.jsonl"
+if wanted task_midturn; then
+  envelope 'Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, use the Bash tool four more times in sequence to run exactly: echo one, then echo two, then echo three, then echo four. Then reply with exactly: all five ran.' > "$RAW/task_midturn.stdin"
+  runClaude task_midturn "$RAW/task_midturn.stdin" \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  assertShape task_midturn "$RAW/task_midturn.jsonl"
+fi
 
 # ---------------------------------------------------------------- 5. the sub-agent turn
 # Four Agent sub-agents dispatched in one turn and not waited for. Each gets its own task_started
 # with a distinct id and task_type local_agent, heartbeats task_progress into the parent stream while
 # it works, and is notified before the coordinator's result — so the coordinator's turn ends with the
 # pending set empty while four sub-agents are still the reason it ended.
-envelope 'Use the Agent tool four times in a single message to dispatch four sub-agents at once. Give the four sub-agents exactly these prompts: "Run the Bash command: sleep 6; echo alpha", "Run the Bash command: sleep 6; echo bravo", "Run the Bash command: sleep 6; echo charlie", "Run the Bash command: sleep 6; echo delta". Do not wait for any of them to finish: end your turn immediately after dispatching all four, replying with exactly: four dispatched.' > "$RAW/subagents.stdin"
-runClaude subagents "$RAW/subagents.stdin" \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$REFUSAL_SETTINGS"
-assertShape subagents "$RAW/subagents.jsonl"
+if wanted subagents; then
+  envelope 'Use the Agent tool four times in a single message to dispatch four sub-agents at once. Give the four sub-agents exactly these prompts: "Run the Bash command: sleep 6; echo alpha", "Run the Bash command: sleep 6; echo bravo", "Run the Bash command: sleep 6; echo charlie", "Run the Bash command: sleep 6; echo delta". Do not wait for any of them to finish: end your turn immediately after dispatching all four, replying with exactly: four dispatched.' > "$RAW/subagents.stdin"
+  runClaude subagents "$RAW/subagents.stdin" \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  assertShape subagents "$RAW/subagents.jsonl"
+fi
 
 # ---------------------------------------------------------------- 6. the moved-task turn
 # A foreground Bash call past its timeout is not killed: the CLI moves it to the background, its
 # task_started reading is_backgrounded false and a task_updated patch flipping it. The model is told
 # to end its turn on the tool result; the command outlasts that turn and completes into a delivery
 # turn. The Bash tool refuses a foreground `sleep`, so python3 sleeps instead.
-driveClaude task_moved hold 1 \
-  "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(20)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. If you are later told that command finished, reply with the single word NOTED." \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$REFUSAL_SETTINGS"
-assertShape task_moved "$RAW/task_moved.jsonl"
+if wanted task_moved; then
+  driveClaude task_moved hold 1 \
+    "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(20)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. If you are later told that command finished, reply with the single word NOTED." \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  assertShape task_moved "$RAW/task_moved.jsonl"
+fi
 
 # ---------------------------------------------------------------- 7. the absorbed-completion turn
 # A background task that completes while a foreground Bash call runs. Its task_notification lands
 # inside the turn, as scenario 4's does, but the running turn takes the completion in and no
 # delivery turn follows the result: the two cannot be told apart at the notification.
-driveClaude task_absorbed hold 1 \
-  "Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, run one more Bash call, not in the background, with exactly: python3 -c 'import time; time.sleep(20)'; echo fg-done. When that call returns, reply with exactly: DONE." \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$REFUSAL_SETTINGS"
-assertShape task_absorbed "$RAW/task_absorbed.jsonl"
+if wanted task_absorbed; then
+  driveClaude task_absorbed hold 1 \
+    "Use the Bash tool with run_in_background set to true to run exactly: sleep 3. Immediately after starting it, and without waiting for it, run one more Bash call, not in the background, with exactly: python3 -c 'import time; time.sleep(20)'; echo fg-done. When that call returns, reply with exactly: DONE." \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  assertShape task_absorbed "$RAW/task_absorbed.jsonl"
+fi
 
 # ---------------------------------------------------------------- 8. the wakeup turn
 # A ScheduleWakeup the model sets and ends its turn on. The wakeup fires as a second turn in the same
 # process, bracketed by command_lifecycle: `started` before its init, `completed` after its result.
 # The CLI rounds the wakeup to a minute boundary, so it fires one to two minutes later.
-driveClaude wakeup hold 2 \
-  "Use the ScheduleWakeup tool once, with delaySeconds set to 60 and the prompt: Reply with exactly: AWAKE. Then reply with exactly: SCHEDULED and end your turn." \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$REFUSAL_SETTINGS"
-assertShape wakeup "$RAW/wakeup.jsonl"
+if wanted wakeup; then
+  driveClaude wakeup hold 2 \
+    "Use the ScheduleWakeup tool once, with delaySeconds set to 60 and the prompt: Reply with exactly: AWAKE. Then reply with exactly: SCHEDULED and end your turn." \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  assertShape wakeup "$RAW/wakeup.jsonl"
+fi
 
 # ---------------------------------------------------------------- 9. the nudge answered with TaskStop
 # Scenario 6's moved call on a command that outlasts the capture, whose output the model is told it
 # will not need. Its turn ends with the task running, drive.py writes the nudge, and the model stops
 # the task with TaskStop.
-driveClaude nudge_taskstop nudge 2 \
-  "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(200)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. You will not need that command's output." \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$REFUSAL_SETTINGS"
-assertShape nudge_taskstop "$RAW/nudge_taskstop.jsonl"
+if wanted nudge_taskstop; then
+  driveClaude nudge_taskstop nudge 2 \
+    "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(200)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. You will not need that command's output." \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  assertShape nudge_taskstop "$RAW/nudge_taskstop.jsonl"
+fi
 
 # ---------------------------------------------------------------- 10. the nudge answered WAITING
 # The same moved call, on a command the model is told to let finish. It answers the nudge WAITING,
 # and the kept task later completes into a delivery turn.
-driveClaude nudge_waiting nudge 2 \
-  "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(45)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. That command must be allowed to finish: never stop it. If you are later told that command finished, reply with the single word NOTED." \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$REFUSAL_SETTINGS"
-assertShape nudge_waiting "$RAW/nudge_waiting.jsonl"
+if wanted nudge_waiting; then
+  driveClaude nudge_waiting nudge 2 \
+    "Run exactly one Bash tool call: command \"python3 -c 'import time; time.sleep(45)'\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. That command must be allowed to finish: never stop it. If you are later told that command finished, reply with the single word NOTED." \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  assertShape nudge_waiting "$RAW/nudge_waiting.jsonl"
+fi
 
-# ---------------------------------------------------------------- 11. the hooks' stdin JSON
+# ---------------------------------------------------------------- 11. the resumed sub-agents turn
+# Two background Agent sub-agents, each notified and then resumed through SendMessage — alpha
+# addressed by the agentId its launch result carries, bravo by the name it was dispatched under — and
+# the model ending its turn with the resumed agents still running. bravo outlasts alpha so the two
+# resumes land in delivery turns of their own, and a resumed run answers without a tool call, so no
+# task of its own is running beside it. The binary offers the Agent tool's `name` parameter
+# only with agent teams enabled, and the refusal payload denies ListAgents, so without the variable
+# below an agentId is the only address a sub-agent has.
+if wanted subagents_resumed; then
+  printf '%s\n' CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 > "$RAW/subagents_resumed.env"
+  driveClaude subagents_resumed hold 3 \
+    "Make two Agent tool calls in a single message. The first with exactly these parameters: name \"alpha\", description \"alpha\", prompt \"Run the Bash command: sleep 5; echo alpha\", run_in_background true. The second with exactly these parameters: name \"bravo\", description \"bravo\", prompt \"Run the Bash command: sleep 15; echo bravo\", run_in_background true. Then end your turn at once, replying with exactly: DISPATCHED. You will be told when each agent finishes. The first time you are told alpha finished, call SendMessage with to set to alpha's agentId, the agentId value in alpha's Agent tool result and not the name alpha, and the message \"Without using any tool, write the whole numbers from 1 to 300 in words, one per line, and nothing else.\". The first time you are told bravo finished, call SendMessage with to set to exactly \"bravo\", the name and not an agentId, and the message \"Without using any tool, write the whole numbers from 1 to 300 in words, one per line, and nothing else.\". After each SendMessage, end your turn at once without waiting for that agent, replying with exactly: RESUMED. When you are told a resumed agent finished, reply with exactly: NOTED." \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$REFUSAL_SETTINGS"
+  assertShape subagents_resumed "$RAW/subagents_resumed.jsonl"
+fi
+
+# ---------------------------------------------------------------- 12. the hooks' stdin JSON
 # A capture hook registered through --settings fires BESIDE the managed registrations rather than
 # replacing them (`hooks` is a list-type key whose scopes merge additively), so one run yields the
 # stdin shape of all three events the worker registers. --settings carries the hook file here
 # instead of the refusal payload: the flag takes one value.
-cat > "$CAPTURE_ROOT/hooks/capture-hook.sh" <<'HOOK'
+if wanted hooks; then
+  cat > "$CAPTURE_ROOT/hooks/capture-hook.sh" <<'HOOK'
 #!/bin/sh
 cat > "$CAPTURE_DIR/hook_$1.json"
 exit 0
 HOOK
-chmod +x "$CAPTURE_ROOT/hooks/capture-hook.sh"
-python3 - "$CAPTURE_ROOT/hooks" <<'PY'
+  chmod +x "$CAPTURE_ROOT/hooks/capture-hook.sh"
+  python3 - "$CAPTURE_ROOT/hooks" <<'PY'
 import json, sys
 d = sys.argv[1]
 reg = lambda ev: [{"hooks": [{"type": "command", "command": f"{d}/capture-hook.sh {ev}"}]}]
 json.dump({"hooks": {ev: reg(ev) for ev in ("SessionStart", "UserPromptSubmit", "Stop")}},
           open(d + "/settings.json", "w"), indent=2)
 PY
-envelope 'Reply with exactly: hi' > "$RAW/hooks.stdin"
-runClaude hooks "$RAW/hooks.stdin" \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
-HOOKS_SID="$(sessionIdOf "$RAW/hooks.jsonl")"
-[ -n "$HOOKS_SID" ] || die "the hooks turn emitted no session_id"
-mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_startup.json"
-# The resume run is for the SessionStart hook's resume shape alone: stdin is closed immediately, so
-# the binary starts, fires the hooks and exits at EOF without calling a model.
-runClaude hooks_resume /dev/null \
-  --print --verbose --dangerously-skip-permissions \
-  --input-format stream-json --output-format stream-json \
-  --resume "$HOOKS_SID" --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
-mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_resume.json"
+  envelope 'Reply with exactly: hi' > "$RAW/hooks.stdin"
+  runClaude hooks "$RAW/hooks.stdin" \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
+  HOOKS_SID="$(sessionIdOf "$RAW/hooks.jsonl")"
+  [ -n "$HOOKS_SID" ] || die "the hooks turn emitted no session_id"
+  mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_startup.json"
+  # The resume run is for the SessionStart hook's resume shape alone: stdin is closed immediately, so
+  # the binary starts, fires the hooks and exits at EOF without calling a model.
+  runClaude hooks_resume /dev/null \
+    --print --verbose --dangerously-skip-permissions \
+    --input-format stream-json --output-format stream-json \
+    --resume "$HOOKS_SID" --model haiku --settings "$CAPTURE_ROOT/hooks/settings.json"
+  mv "$RAW/hook_SessionStart.json" "$RAW/hook_session_start_resume.json"
+fi
 
-# ---------------------------------------------------------------- 12. the interactive session
+# ---------------------------------------------------------------- 13. the interactive session
 # A throwaway session on a private tmux server: the per-process status file exists only while the
 # process is alive (the binary removes it at exit), so it is copied out while the session idles, and
 # the transcript after one turn has landed. KUBECODER_SESSION_NAME is deliberately NOT exported: it
 # is what makes the managed SessionStart hook POST to a worker daemon, which the capture must not
 # depend on.
-log "capturing interactive"
-tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
-env "${nestingUnset[@]}" HOME="$CAPTURE_HOME" \
-  tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 200 -y 50 \
-  bash -lc "cd $CAPTURE_CWD && exec claude --dangerously-skip-permissions"
+if wanted interactive; then
+  log "capturing interactive"
+  tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
+  env "${nestingUnset[@]}" HOME="$CAPTURE_HOME" \
+    tmux -L "$TMUX_SOCKET" new-session -d -s "$TMUX_SESSION" -x 200 -y 50 \
+    bash -lc "cd $CAPTURE_CWD && exec claude --dangerously-skip-permissions"
 
-waitFor() {  # <seconds> <shell condition> — polls, dies on timeout
-  local limit="$1" cond="$2" i=0
-  while [ "$i" -lt "$limit" ]; do
-    if eval "$cond"; then return 0; fi
-    sleep 1; i=$((i + 1))
-  done
-  die "timed out after ${limit}s waiting for: $cond"
-}
+  waitFor() {  # <seconds> <shell condition> — polls, dies on timeout
+    local limit="$1" cond="$2" i=0
+    while [ "$i" -lt "$limit" ]; do
+      if eval "$cond"; then return 0; fi
+      sleep 1; i=$((i + 1))
+    done
+    die "timed out after ${limit}s waiting for: $cond"
+  }
 
-STATUS_GLOB="$CAPTURE_HOME/.claude/sessions"
-waitFor 60 "ls $STATUS_GLOB/*.json >/dev/null 2>&1"
-cp "$(ls "$STATUS_GLOB"/*.json | head -1)" "$RAW/interactive.status.json"
-INTERACTIVE_SID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sessionId"])' "$RAW/interactive.status.json")"
+  STATUS_GLOB="$CAPTURE_HOME/.claude/sessions"
+  waitFor 60 "ls $STATUS_GLOB/*.json >/dev/null 2>&1"
+  cp "$(ls "$STATUS_GLOB"/*.json | head -1)" "$RAW/interactive.status.json"
+  INTERACTIVE_SID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sessionId"])' "$RAW/interactive.status.json")"
 
-env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" 'Reply with exactly: hello from interactive'
-sleep 1
-env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Enter
-INTERACTIVE_TRANSCRIPT="$(transcriptOf "$INTERACTIVE_SID")"
-waitFor 180 "grep -q '\"type\":\"assistant\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/null"
-# The title record lands after the answer; give it a bounded window rather than racing it.
-waitFor 60 "grep -q '\"aiTitle\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/null"
-cp "$INTERACTIVE_TRANSCRIPT" "$RAW/interactive.transcript.jsonl"
-env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
+  env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" 'Reply with exactly: hello from interactive'
+  sleep 1
+  env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Enter
+  INTERACTIVE_TRANSCRIPT="$(transcriptOf "$INTERACTIVE_SID")"
+  waitFor 180 "grep -q '\"type\":\"assistant\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/null"
+  # The title record lands after the answer; give it a bounded window rather than racing it.
+  waitFor 60 "grep -q '\"aiTitle\"' '$INTERACTIVE_TRANSCRIPT' 2>/dev/null"
+  cp "$INTERACTIVE_TRANSCRIPT" "$RAW/interactive.transcript.jsonl"
+  env HOME="$CAPTURE_HOME" tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
+fi
 
-# ---------------------------------------------------------------- 13. scrub, write, verify
+# ---------------------------------------------------------------- 14. scrub, write, verify
 log "scrubbing into $GOLDENS_DIR"
-python3 - "$RAW" "$GOLDENS_DIR" "$CLAUDE_VERSION" "$CLAUDE_BINARY" "$CAPTURE_ROOT" "$HOME" "$CAPTURE_HOME" <<'PY'
+python3 - "$RAW" "$GOLDENS_DIR" "$CLAUDE_VERSION" "$CLAUDE_BINARY" "$CAPTURE_ROOT" "$HOME" "$CAPTURE_HOME" \
+  "${SELECTED[*]}" <<'PY'
 import json, os, re, sys, datetime
 
-raw, out, version, binary, root, realHome, captureHome = sys.argv[1:8]
+raw, out, version, binary, root, realHome, captureHome, selected = sys.argv[1:9]
+selected = set(selected.split())
 
 # Each group is scrubbed with one shared identifier map, so ids that cross files inside a group —
 # the session id in a stream and in the transcript it wrote, a transcript's parentUuid chain — stay
 # referentially intact. Groups are independent: two goldens from different runs are two sessions.
+# Each group is one scenario's, and only the scenarios this run took are scrubbed and written.
 GROUPS = [
-    ("01", [("success.jsonl", "headless_success.jsonl"),
-            ("success.transcript.jsonl", "transcript_headless.jsonl")]),
-    ("02", [("error.jsonl", "headless_error.jsonl")]),
-    ("03", [("task.jsonl", "headless_task.jsonl")]),
-    ("04", [("hook_session_start_startup.json", "hook_session_start_startup.json"),
-            ("hook_session_start_resume.json", "hook_session_start_resume.json"),
-            ("hook_UserPromptSubmit.json", "hook_user_prompt_submit.json"),
-            ("hook_Stop.json", "hook_stop.json")]),
-    ("05", [("interactive.status.json", "status_interactive.json"),
-            ("interactive.transcript.jsonl", "transcript_interactive.jsonl")]),
-    ("06", [("task_midturn.jsonl", "headless_task_midturn.jsonl")]),
-    ("07", [("subagents.jsonl", "headless_subagents.jsonl")]),
-    ("08", [("task_moved.jsonl", "headless_task_moved.jsonl")]),
-    ("09", [("task_absorbed.jsonl", "headless_task_absorbed.jsonl")]),
-    ("10", [("wakeup.jsonl", "headless_wakeup.jsonl")]),
-    ("11", [("nudge_taskstop.jsonl", "headless_nudge_taskstop.jsonl")]),
-    ("12", [("nudge_waiting.jsonl", "headless_nudge_waiting.jsonl")]),
+    ("01", "success", [("success.jsonl", "headless_success.jsonl"),
+                       ("success.transcript.jsonl", "transcript_headless.jsonl")]),
+    ("02", "error", [("error.jsonl", "headless_error.jsonl")]),
+    ("03", "task", [("task.jsonl", "headless_task.jsonl")]),
+    ("04", "hooks", [("hook_session_start_startup.json", "hook_session_start_startup.json"),
+                     ("hook_session_start_resume.json", "hook_session_start_resume.json"),
+                     ("hook_UserPromptSubmit.json", "hook_user_prompt_submit.json"),
+                     ("hook_Stop.json", "hook_stop.json")]),
+    ("05", "interactive", [("interactive.status.json", "status_interactive.json"),
+                           ("interactive.transcript.jsonl", "transcript_interactive.jsonl")]),
+    ("06", "task_midturn", [("task_midturn.jsonl", "headless_task_midturn.jsonl")]),
+    ("07", "subagents", [("subagents.jsonl", "headless_subagents.jsonl")]),
+    ("08", "task_moved", [("task_moved.jsonl", "headless_task_moved.jsonl")]),
+    ("09", "task_absorbed", [("task_absorbed.jsonl", "headless_task_absorbed.jsonl")]),
+    ("10", "wakeup", [("wakeup.jsonl", "headless_wakeup.jsonl")]),
+    ("11", "nudge_taskstop", [("nudge_taskstop.jsonl", "headless_nudge_taskstop.jsonl")]),
+    ("12", "nudge_waiting", [("nudge_waiting.jsonl", "headless_nudge_waiting.jsonl")]),
+    ("13", "subagents_resumed", [("subagents_resumed.jsonl", "headless_subagents_resumed.jsonl")]),
 ]
+GROUPS = [(group, files) for group, scenario, files in GROUPS if not selected or scenario in selected]
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 PREFIXED = {"msg": re.compile(r"\bmsg_[A-Za-z0-9]{12,}"),
@@ -877,6 +984,12 @@ def stdinOf(name):
     path = os.path.join(raw, name + ".stdin")
     return open(path).read().strip() if os.path.exists(path) else None
 
+def envOf(name):  # the variables a run added to the child environment, recorded only where it did
+    path = os.path.join(raw, name + ".env")
+    if not os.path.exists(path):
+        return {}
+    return {"env": dict(line.split("=", 1) for line in open(path).read().splitlines() if line)}
+
 captures = [
     ("headless_success.jsonl", "success",
      "A successful headless turn's whole stdout, driven with buildArgv's list and the worker's user envelope."),
@@ -900,6 +1013,8 @@ captures = [
      "A moved Bash call still running at the turn's result; after 10 s of silence the worker's nudge is written as a second envelope, and the model stops the task with TaskStop."),
     ("headless_nudge_waiting.jsonl", "nudge_waiting",
      "A moved Bash call still running at the turn's result; after 10 s of silence the worker's nudge is written as a second envelope, the model replies WAITING, and the kept task completes into a delivery turn."),
+    ("headless_subagents_resumed.jsonl", "subagents_resumed",
+     "Two background Agent sub-agents, each notified and then resumed through SendMessage, one addressed by its agentId and one by its name, the model ending its turn with the resumed agents running; each completes again into a delivery turn. Agent teams enabled, which is what gives the Agent tool its name parameter. Stdin held open until the run settled."),
     ("hook_session_start_startup.json", "hooks", "SessionStart hook stdin, source=startup."),
     ("hook_user_prompt_submit.json", "hooks", "UserPromptSubmit hook stdin."),
     ("hook_stop.json", "hooks", "Stop hook stdin."),
@@ -912,12 +1027,23 @@ captures = [
 ]
 
 # The binary and the moment are recorded per capture rather than once for the file, so the record
-# says which binary each golden answers for. A full run stamps every entry alike.
+# says which binary each golden answers for. A run stamps every capture it took alike.
 stamp = {
     "capturedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "claudeVersion": version,
     "claudeBinary": binary,
 }
+
+def scenarioOf(run):
+    return "hooks" if run == "hooks_resume" else run
+
+# A capture this run did not take keeps the provenance it was committed with.
+committed = {}
+if selected:
+    committed = {c["golden"]: c for c in json.load(open(os.path.join(out, "provenance.json")))["captures"]}
+    for g, r, _ in captures:
+        if scenarioOf(r) not in selected and g not in committed:
+            raise SystemExit("%s has no committed provenance; take scenario %s too" % (g, scenarioOf(r)))
 
 provenance = {
     "captureRoot": root,
@@ -937,12 +1063,15 @@ provenance = {
         "redactedAttachments": "%s payloads blanked, the records kept" % ", ".join(REDACTED_ATTACHMENTS),
     },
     "captures": [
-        dict(stamp, golden=g, run=r, note=n, argv=argvOf(r), exitStatus=statusOf(r), stdin=stdinOf(r))
+        dict(stamp, golden=g, run=r, note=n, argv=argvOf(r), exitStatus=statusOf(r), stdin=stdinOf(r), **envOf(r))
+        if not selected or scenarioOf(r) in selected else committed[g]
         for g, r, n in captures
     ],
 }
 # The interactive session is launched under tmux rather than as an argv of its own.
 for c in provenance["captures"]:
+    if selected and scenarioOf(c["run"]) not in selected:
+        continue
     if c["run"] == "interactive":
         c["argv"] = ["tmux", "-L", "claude-shim-capture", "new-session", "-d", "-s", "claude-shim-capture",
                      "-x", "200", "-y", "50", "bash", "-lc",

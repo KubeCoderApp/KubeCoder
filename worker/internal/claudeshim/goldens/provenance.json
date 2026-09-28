@@ -281,6 +281,33 @@
       "stdin": "{\"message\":{\"content\":\"Run exactly one Bash tool call: command \\\"python3 -c 'import time; time.sleep(45)'\\\" with the Bash timeout parameter set to 5000. Do not use run_in_background. When the tool result comes back, reply with the single word RETURNED and end your turn. That command must be allowed to finish: never stop it. If you are later told that command finished, reply with the single word NOTED.\",\"role\":\"user\"},\"type\":\"user\"}\n{\"message\":{\"content\":\"[KubeCoder worker] Your turn ended while background tasks are still running: `t00000001` (`python3 -c 'import time; time.sleep(45)'`). This headless session cannot report your answer until they exit. If you no longer need a task, stop it with the TaskStop tool. If you are deliberately waiting on it, reply WAITING and end your turn.\",\"role\":\"user\"},\"type\":\"user\"}"
     },
     {
+      "capturedAt": "2026-09-28T08:57:35Z",
+      "claudeVersion": "2.1.283 (Claude Code)",
+      "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.283",
+      "golden": "headless_subagents_resumed.jsonl",
+      "run": "subagents_resumed",
+      "note": "Two background Agent sub-agents, each notified and then resumed through SendMessage, one addressed by its agentId and one by its name, the model ending its turn with the resumed agents running; each completes again into a delivery turn. Agent teams enabled, which is what gives the Agent tool its name parameter. Stdin held open until the run settled.",
+      "argv": [
+        "claude",
+        "--print",
+        "--verbose",
+        "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "haiku",
+        "--settings",
+        "{\"crossSessionInbound\":\"refuse\",\"permissions\":{\"deny\":[\"ListAgents\"]}}"
+      ],
+      "exitStatus": 0,
+      "stdin": "{\"message\":{\"content\":\"Make two Agent tool calls in a single message. The first with exactly these parameters: name \\\"alpha\\\", description \\\"alpha\\\", prompt \\\"Run the Bash command: sleep 5; echo alpha\\\", run_in_background true. The second with exactly these parameters: name \\\"bravo\\\", description \\\"bravo\\\", prompt \\\"Run the Bash command: sleep 15; echo bravo\\\", run_in_background true. Then end your turn at once, replying with exactly: DISPATCHED. You will be told when each agent finishes. The first time you are told alpha finished, call SendMessage with to set to alpha's agentId, the agentId value in alpha's Agent tool result and not the name alpha, and the message \\\"Without using any tool, write the whole numbers from 1 to 300 in words, one per line, and nothing else.\\\". The first time you are told bravo finished, call SendMessage with to set to exactly \\\"bravo\\\", the name and not an agentId, and the message \\\"Without using any tool, write the whole numbers from 1 to 300 in words, one per line, and nothing else.\\\". After each SendMessage, end your turn at once without waiting for that agent, replying with exactly: RESUMED. When you are told a resumed agent finished, reply with exactly: NOTED.\",\"role\":\"user\"},\"type\":\"user\"}",
+      "env": {
+        "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"
+      }
+    },
+    {
       "capturedAt": "2026-09-11T20:05:39Z",
       "claudeVersion": "2.1.261 (Claude Code)",
       "claudeBinary": "/tmp/claude-shim-capture/home/.local/share/claude/versions/2.1.261",

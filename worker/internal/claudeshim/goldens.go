@@ -22,6 +22,7 @@ import (
 //go:embed goldens/headless_task_moved.jsonl goldens/headless_task_absorbed.jsonl
 //go:embed goldens/headless_wakeup.jsonl
 //go:embed goldens/headless_nudge_taskstop.jsonl goldens/headless_nudge_waiting.jsonl
+//go:embed goldens/headless_subagents_resumed.jsonl
 //go:embed goldens/transcript_headless.jsonl goldens/transcript_interactive.jsonl
 //go:embed goldens/status_interactive.json
 //go:embed goldens/hook_session_start_startup.json goldens/hook_session_start_resume.json
@@ -32,23 +33,24 @@ var goldenFS embed.FS
 // agreement tests parse the raw capture and the shim's own output with the same parser and compare
 // what each derives — the import direction stays one-way, from them to here.
 const (
-	GoldenHeadlessSuccess         = "headless_success.jsonl"
-	GoldenHeadlessError           = "headless_error.jsonl"
-	GoldenHeadlessTask            = "headless_task.jsonl"
-	GoldenHeadlessTaskMidTurn     = "headless_task_midturn.jsonl"
-	GoldenHeadlessSubagents       = "headless_subagents.jsonl"
-	GoldenHeadlessTaskMoved       = "headless_task_moved.jsonl"
-	GoldenHeadlessTaskAbsorbed    = "headless_task_absorbed.jsonl"
-	GoldenHeadlessWakeup          = "headless_wakeup.jsonl"
-	GoldenHeadlessNudgeTaskStop   = "headless_nudge_taskstop.jsonl"
-	GoldenHeadlessNudgeWaiting    = "headless_nudge_waiting.jsonl"
-	GoldenTranscriptHeadless      = "transcript_headless.jsonl"
-	GoldenTranscriptInteractive   = "transcript_interactive.jsonl"
-	GoldenStatusInteractive       = "status_interactive.json"
-	GoldenHookSessionStartStartup = "hook_session_start_startup.json"
-	GoldenHookSessionStartResume  = "hook_session_start_resume.json"
-	GoldenHookUserPromptSubmit    = "hook_user_prompt_submit.json"
-	GoldenHookStop                = "hook_stop.json"
+	GoldenHeadlessSuccess          = "headless_success.jsonl"
+	GoldenHeadlessError            = "headless_error.jsonl"
+	GoldenHeadlessTask             = "headless_task.jsonl"
+	GoldenHeadlessTaskMidTurn      = "headless_task_midturn.jsonl"
+	GoldenHeadlessSubagents        = "headless_subagents.jsonl"
+	GoldenHeadlessTaskMoved        = "headless_task_moved.jsonl"
+	GoldenHeadlessTaskAbsorbed     = "headless_task_absorbed.jsonl"
+	GoldenHeadlessWakeup           = "headless_wakeup.jsonl"
+	GoldenHeadlessNudgeTaskStop    = "headless_nudge_taskstop.jsonl"
+	GoldenHeadlessNudgeWaiting     = "headless_nudge_waiting.jsonl"
+	GoldenHeadlessSubagentsResumed = "headless_subagents_resumed.jsonl"
+	GoldenTranscriptHeadless       = "transcript_headless.jsonl"
+	GoldenTranscriptInteractive    = "transcript_interactive.jsonl"
+	GoldenStatusInteractive        = "status_interactive.json"
+	GoldenHookSessionStartStartup  = "hook_session_start_startup.json"
+	GoldenHookSessionStartResume   = "hook_session_start_resume.json"
+	GoldenHookUserPromptSubmit     = "hook_user_prompt_submit.json"
+	GoldenHookStop                 = "hook_stop.json"
 )
 
 // Golden returns one capture's bytes, by file name.

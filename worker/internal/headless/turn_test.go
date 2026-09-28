@@ -153,9 +153,10 @@ func TestTurnTracker(t *testing.T) {
 		}
 	})
 
-	// TS-215-08 (V01): the stream repeats both bookkeeping events for an id it has already accounted
-	// for; re-tracking one would hold the turn open for work that is over.
-	t.Run("repeated start and notification for one id are accounted once", func(t *testing.T) {
+	// TS-215-08 (V01), KC-101 (V02): the stream repeats both bookkeeping events for an id it has
+	// already accounted for, and a start alone is no resume; re-tracking one would hold the turn open
+	// for work that is over.
+	t.Run("an id no resume re-opened has its repeated start and notification accounted once", func(t *testing.T) {
 		tr := newTurnTracker()
 		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":true}`))
 		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","is_backgrounded":true}`))
@@ -226,6 +227,125 @@ func TestTurnTracker(t *testing.T) {
 		}
 		if !tr.observe(obj(t, `{"type":"result"}`)) {
 			t.Fatal("the delivery turn's result IS terminal")
+		}
+	})
+}
+
+// resumeResult is the session's own SendMessage result reporting that it resumed agent id: a
+// top-level user record whose tool_result answers call use, shaped as the resumed-sub-agents capture
+// carries it.
+func resumeResult(t *testing.T, id, use string) map[string]any {
+	t.Helper()
+	return obj(t, `{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"`+use+
+		`","type":"tool_result","content":[{"type":"text","text":"resumed"}]}]},"tool_use_result":{"success":true,`+
+		`"message":"Resuming agent","resumedAgentId":"`+id+`"}}`)
+}
+
+// sendMessage is the session's own SendMessage call to an agent, under tool_use_id use.
+func sendMessage(t *testing.T, to, use string) map[string]any {
+	t.Helper()
+	return obj(t, `{"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[`+
+		`{"type":"tool_use","id":"`+use+`","name":"SendMessage","input":{"to":"`+to+`","message":"again"}}]}}`)
+}
+
+// deliveredAgent is a tracker whose model dispatched background agent a under Agent call u0 and
+// ended its turn, and whose delivery turn for a's completion is now under way.
+func deliveredAgent(t *testing.T) *turnTracker {
+	t.Helper()
+	tr := newTurnTracker()
+	tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"u0","description":"Alpha","is_backgrounded":true,"task_type":"local_agent"}`))
+	if tr.observe(obj(t, `{"type":"result","result":"dispatched"}`)) {
+		t.Fatal("the model's own result is NOT terminal while a runs")
+	}
+	tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"u0","status":"completed"}`))
+	tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+	return tr
+}
+
+// KC-101 (V01, V02, V04): a sub-agent the session resumes with SendMessage runs again, and the turn
+// holds for it exactly as for a fresh dispatch. The resume is read off the SendMessage's own result,
+// never its `to`; the resumed run ends only on the notification carrying that call's tool_use_id.
+func TestTurnTrackerHoldsResumedAgents(t *testing.T) {
+	for _, to := range []string{"a", "alpha"} {
+		t.Run("resumed by SendMessage to "+to+", the agent holds the turn until its completion is delivered", func(t *testing.T) {
+			tr := deliveredAgent(t)
+			tr.observe(sendMessage(t, to, "u1"))
+			tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"u1","description":"Alpha","is_backgrounded":true,"task_type":"local_agent"}`))
+			tr.observe(resumeResult(t, "a", "u1"))
+			if tr.observe(obj(t, `{"type":"result","result":"resumed"}`)) {
+				t.Fatal("the model ended its turn with the resumed agent running: a yield, NOT the end")
+			}
+			if tr.awaitingDelivery() {
+				t.Fatal("a turn with a resumed agent running is not awaiting a delivery")
+			}
+			tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"u1","status":"completed"}`))
+			tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+			if !tr.observe(obj(t, `{"type":"result","result":"noted"}`)) {
+				t.Fatal("the resumed run's delivery IS terminal")
+			}
+		})
+	}
+
+	t.Run("a repeat of the earlier run's notification leaves the resumed run running", func(t *testing.T) {
+		tr := deliveredAgent(t)
+		tr.observe(resumeResult(t, "a", "u1"))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"u0","status":"completed"}`))
+		if tr.observe(obj(t, `{"type":"result","result":"resumed"}`)) {
+			t.Fatal("a notification of the earlier run does not end the resumed one")
+		}
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"u1","status":"completed"}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+		if !tr.observe(obj(t, `{"type":"result","result":"noted"}`)) {
+			t.Fatal("the resumed run's delivery IS terminal: the repeat owed nothing")
+		}
+	})
+
+	t.Run("the earlier run's first notification landing after the resume still owes its delivery", func(t *testing.T) {
+		tr := newTurnTracker()
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"u0","is_backgrounded":true}`))
+		tr.observe(obj(t, `{"type":"result","result":"dispatched"}`))
+		tr.observe(resumeResult(t, "a", "u1"))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"u0","status":"completed"}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"u1","status":"completed"}`))
+		tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+		if tr.observe(obj(t, `{"type":"result","result":"first run"}`)) {
+			t.Fatal("delivery 1 of 2 is NOT terminal: both runs' completions are queued")
+		}
+		tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+		if !tr.observe(obj(t, `{"type":"result","result":"resumed run"}`)) {
+			t.Fatal("delivery 2 of 2 IS terminal")
+		}
+	})
+
+	t.Run("an agent dispatched in an earlier send and resumed in this one holds the turn", func(t *testing.T) {
+		tr := newTurnTracker()
+		tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"u1","is_backgrounded":true,"task_type":"local_agent"}`))
+		tr.observe(resumeResult(t, "a", "u1"))
+		if tr.observe(obj(t, `{"type":"result","result":"resumed"}`)) {
+			t.Fatal("the model ended its turn with the resumed agent running: a yield, NOT the end")
+		}
+		tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"u1","status":"completed"}`))
+		if !tr.observe(obj(t, `{"type":"result","result":"noted"}`)) {
+			t.Fatal("the resumed run's delivery IS terminal")
+		}
+	})
+
+	t.Run("a resume a sub-agent's own tool result reports re-opens nothing", func(t *testing.T) {
+		tr := deliveredAgent(t)
+		sub := resumeResult(t, "a", "u1")
+		sub["parent_tool_use_id"] = "u0"
+		tr.observe(sub)
+		if !tr.observe(obj(t, `{"type":"result","result":"delivered"}`)) {
+			t.Fatal("only the session's own SendMessage result re-opens an agent")
+		}
+	})
+
+	t.Run("a SendMessage that resumed nothing re-opens nothing", func(t *testing.T) {
+		tr := deliveredAgent(t)
+		tr.observe(sendMessage(t, "alpha", "u1"))
+		tr.observe(obj(t, `{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"u1","type":"tool_result","content":[]}]},"tool_use_result":{"success":false,"message":"No agent named 'alpha' is reachable."}}`))
+		if !tr.observe(obj(t, `{"type":"result","result":"not sent"}`)) {
+			t.Fatal("a send that resumed nothing leaves nothing running")
 		}
 	})
 }
@@ -351,6 +471,9 @@ func TestTurnTrackerOverTheCaptures(t *testing.T) {
 		{claudeshim.GoldenHeadlessNudgeTaskStop, onQuietWindow, true},
 		// V05: after WAITING the send is held until the kept task's delivery turn.
 		{claudeshim.GoldenHeadlessNudgeWaiting, onLastResult, true},
+		// KC-101: the model ends turns with only resumed sub-agents running; their completions are
+		// delivered before the send ends.
+		{claudeshim.GoldenHeadlessSubagentsResumed, onLastResult, false},
 	}
 	for _, c := range captures {
 		t.Run(c.name, func(t *testing.T) {
@@ -397,6 +520,71 @@ func TestTurnTrackerOverTheCaptures(t *testing.T) {
 				t.Errorf("the capture ends awaiting a delivery = %v, want %v", got, c.end == onQuietWindow)
 			}
 		})
+	}
+}
+
+// TestTurnTrackerHoldsResumedAgentsOverTheCapture (KC-101: V01–V04): over the capture of two
+// sub-agents resumed through SendMessage — one addressed by its agentId, one by its name — each
+// resumed agent is a running task from the result reporting its resume until its resumed run's
+// notification, the model ends a turn on it at least once in between, and the send does not end
+// before the resumed completions.
+func TestTurnTrackerHoldsResumedAgentsOverTheCapture(t *testing.T) {
+	tracker := newTurnTracker()
+	sends := map[string]string{}   // the session's SendMessage calls: tool_use_id -> `to`
+	held := map[string]string{}    // resumed agent -> the SendMessage that resumed it
+	addressed := map[string]bool{} // "agentId", "name"
+	yields, lastResumedCompletion, terminalAt := 0, -1, -1
+	for i, line := range captureLines(t, claudeshim.GoldenHeadlessSubagentsResumed) {
+		event, ok := parseObj(line)
+		if !ok {
+			t.Fatalf("line %d is not a stream-json event: %s", i+1, line)
+		}
+		if tracker.observe(event) && terminalAt < 0 {
+			terminalAt = i
+		}
+		topLevel := getStr(event, "parent_tool_use_id") == ""
+		switch typ, sub := getStr(event, "type"), getStr(event, "subtype"); {
+		case typ == "assistant" && topLevel:
+			for _, block := range getSlice(getMap(event, "message"), "content") {
+				if call, _ := block.(map[string]any); getStr(call, "name") == "SendMessage" {
+					sends[getStr(call, "id")] = getStr(getMap(call, "input"), "to")
+				}
+			}
+		case typ == "user" && topLevel:
+			if id := getStr(getMap(event, "tool_use_result"), "resumedAgentId"); id != "" {
+				use := toolResultID(event)
+				held[id] = use
+				if sends[use] == id {
+					addressed["agentId"] = true
+				} else {
+					addressed["name"] = true
+				}
+			}
+		case typ == "system" && sub == "task_notification":
+			if id := getStr(event, "task_id"); held[id] != "" && held[id] == getStr(event, "tool_use_id") {
+				delete(held, id)
+				lastResumedCompletion = i
+			}
+		case typ == "result" && len(held) > 0:
+			yields++
+		}
+		for id := range held {
+			if _, running := tracker.pending[id]; !running {
+				t.Errorf("event %d: resumed agent %s is not held as running", i+1, id)
+			}
+		}
+	}
+	if !addressed["agentId"] || !addressed["name"] {
+		t.Fatalf("the capture resumes by %v, want by agentId and by name", addressed)
+	}
+	if yields == 0 {
+		t.Error("no result landed while a resumed agent ran: the capture never ends a turn on one")
+	}
+	if len(held) != 0 {
+		t.Errorf("resumed agents %v never notified their resumed run", held)
+	}
+	if terminalAt >= 0 && terminalAt < lastResumedCompletion {
+		t.Errorf("terminal result at event %d, before the resumed completion at event %d", terminalAt+1, lastResumedCompletion+1)
 	}
 }
 
@@ -524,6 +712,30 @@ func TestNudgeNamesEachRunningTaskOnce(t *testing.T) {
 	tr.observe(obj(t, `{"type":"result","result":"a delivered"}`))
 	if got := tr.nudge(); !slices.Equal(got, []namedTask{{"c", "Sleep c"}}) {
 		t.Errorf("the second nudge names %v, want the new task alone", got)
+	}
+}
+
+// KC-101 (V04): a resumed agent is a running task to the nudge too. A nudge named the agent's first
+// run; the resumed run is named again, by the description its dispatch gave it.
+func TestNudgeNamesAResumedAgent(t *testing.T) {
+	tr := newTurnTracker()
+	tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+	tr.observe(obj(t, `{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"u0","description":"Alpha","is_backgrounded":true}`))
+	tr.observe(obj(t, `{"type":"result","result":"dispatched"}`))
+	if got := tr.nudge(); !slices.Equal(got, []namedTask{{"a", "Alpha"}}) {
+		t.Fatalf("the first nudge names %v, want the first run", got)
+	}
+	tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+	tr.observe(obj(t, `{"type":"result","result":"WAITING"}`))
+	tr.observe(obj(t, `{"type":"system","subtype":"task_notification","task_id":"a","tool_use_id":"u0"}`))
+	tr.observe(obj(t, `{"type":"system","subtype":"init"}`))
+	tr.observe(resumeResult(t, "a", "u1"))
+	tr.observe(obj(t, `{"type":"result","result":"resumed"}`))
+	if !tr.nudgeDue() {
+		t.Fatal("a nudge is due: the result left the resumed agent running")
+	}
+	if got := tr.nudge(); !slices.Equal(got, []namedTask{{"a", "Alpha"}}) {
+		t.Errorf("the nudge names %v, want the resumed agent", got)
 	}
 }
 
