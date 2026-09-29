@@ -24,7 +24,7 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | GitHub — the push to `main` is the only build trigger | Required by the Jenkins path | [deploy-operations.md](deploy-operations.md) |
 | The devlock — a cooperative `flock` lease serialising the sessions that roll `kubecoder@dev` (D179) | Required by the run loop | `../KubeCoderSpecs/scripts/devlock.sh`, `.aiworkflowrc`'s `[devlock]` `lease` key |
 | `track_build.py` + `$JENKINS_TOKEN` — waits for a pushed build, then for Argo CD to roll the deploy commit it pushed, read with the default `~/.kube/config` and the `/work/KubeCoderDeploy` clone | Optional | `/work/DockerImages/kube-coder-dev-local-home/track_build.py`, which reaches `PATH` through that image |
-| The architecture validator (`architecture.webathome.org`) — validates the hand-authored model and archives it; builds and deploys nothing | Optional — homelab-bound | `Jenkinsfile.architecture`'s `stage('Architecture')`, `scripts/arch-validate.py` |
+| The architecture validator (`architecture.webathome.org`) — validates the hand-authored model and archives it; builds and deploys nothing | Optional — homelab-bound | `Jenkinsfile.architecture`'s `stage('Architecture')`, which runs `arch-validate` in the `aac-tools` image |
 
 ## Pinned toolchains
 
