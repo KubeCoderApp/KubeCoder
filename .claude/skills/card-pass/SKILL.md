@@ -85,20 +85,23 @@ description (`DI (DockerImages)`), owner `pvginkel`. The **work repo** is where 
 project's repo, unless the card names another — `FN` is the dumping ground for repos without a
 project, and a deploy-repo card names its deploy repo. The **host repo** is the one whose
 environments hold the work repo's checkout: the work repo itself when `list_environments(repo=…)`
-finds any; **`DI` → `pvginkel/Ansible`**, hard-coded on the operator's ruling; a **chart-only
-project** — its repo is a deploy repo alone, with no application repo and no environment of its own
-(PrometheusDeploy) — **→ `pvginkel/Ansible`** too, on the same ruling, its checkout a **scratch
-clone** at `/work/scratch/<Name>` that the worker clones, or refreshes, before any work; otherwise a
-best-effort guess — the environment of the repo the work repo deploys or belongs to, or a running
-environment whose `get_environment` setup steps list `project-setup-<Name>` — which the runner
-verifies with `test -d /work/<Name>` before any work. Give the runner both, and a second candidate
-host when the guess is soft.
+finds any; **`DI` → `pvginkel/Ansible`**, hard-coded on the operator's ruling. A **deploy repo**
+(`<App>Deploy`) lives with the application it deploys — KubeCoderDeploy in a KubeCoder environment;
+where the names part, the application's environment is the one whose `list_projects` lists the
+deploy repo (FieldnotesDeploy → FieldnotesApp; the Fieldnotes environment is the store's, and
+hands-off). A deploy repo with no such home (PrometheusDeploy) → **`pvginkel/Ansible`**, on the
+operator's ruling: its upkeep is IaC maintenance. Mark every deploy repo `checkout:
+clone-if-missing` — the worker uses `/work/<Name>` when the environment holds it and otherwise
+clones, or refreshes, `/work/scratch/<Name>`. Anything else is a best-effort guess — the
+environment of the repo the work repo belongs to, or a running environment whose `list_projects`
+lists it — which the runner verifies with `test -d /work/<Name>` before any work. Give the runner
+both, and a second candidate host when the guess is soft.
 
 Read what is left in full (`get_issues`, batches of up to fifty) and apply the **litmus** — a card is
 in the lane only when all of it holds:
 
 - **One environment.** Every file the fix touches is in a checkout of one environment — the work
-  repo, or two repos that both sit in it (a placed scratch clone counts), the proposal stating the
+  repo, or two repos that both sit in it (a deploy repo's scratch clone counts), the proposal stating the
   push order; nothing in OpenBao, Keycloak, DNS, a device, a running cluster object, or a repo no
   environment holds.
 - **The ask is decided, or its gaps are guessable.** What *done* looks like is on the card or
@@ -132,7 +135,7 @@ Dispatch one **`card-runner`** agent per card, **at most three in flight**, **on
 environment**, and **never two on the same work repo at once** (a repo's cards serialise so they
 never conflict). Each brief carries, complete: the card id and project, the work repo and the host
 repo as `owner/Name` (a second work repo when the fix spans two in one environment, and a second
-candidate host when placement was a guess, and `checkout: scratch` for a scratch clone), the card verbatim as `get_issues` returned it
+candidate host when placement was a guess, and `checkout: clone-if-missing` for a deploy repo), the card verbatim as `get_issues` returned it
 (description and comments), the date, and the **deploy rule** for the work repo — for `pvginkel/KubeCoder` and `pvginkel/KubeCoderDeploy` the dev-only rule
 above, worded for the worker: *"Deployed means rolled to dev: `track_build.py KubeCoder/Build-Main
 --hash "$(git rev-parse HEAD)" --appear-timeout 900` waits past the green build until Argo CD has
