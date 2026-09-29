@@ -85,7 +85,10 @@ description (`DI (DockerImages)`), owner `pvginkel`. The **work repo** is where 
 project's repo, unless the card names another — `FN` is the dumping ground for repos without a
 project, and a deploy-repo card names its deploy repo. The **host repo** is the one whose
 environments hold the work repo's checkout: the work repo itself when `list_environments(repo=…)`
-finds any; **`DI` → `pvginkel/Ansible`**, hard-coded on the operator's ruling; otherwise a
+finds any; **`DI` → `pvginkel/Ansible`**, hard-coded on the operator's ruling; a **chart-only
+project** — its repo is a deploy repo alone, with no application repo and no environment of its own
+(PrometheusDeploy) — **→ `pvginkel/Ansible`** too, on the same ruling, its checkout a **scratch
+clone** at `/work/scratch/<Name>` that the worker clones, or refreshes, before any work; otherwise a
 best-effort guess — the environment of the repo the work repo deploys or belongs to, or a running
 environment whose `get_environment` setup steps list `project-setup-<Name>` — which the runner
 verifies with `test -d /work/<Name>` before any work. Give the runner both, and a second candidate
@@ -95,8 +98,9 @@ Read what is left in full (`get_issues`, batches of up to fifty) and apply the *
 in the lane only when all of it holds:
 
 - **One environment.** Every file the fix touches is in a checkout of one environment — the work
-  repo, or two repos that both sit in it, the proposal stating the push order; nothing in OpenBao,
-  Keycloak, DNS, a device, a running cluster object, or a repo no environment holds.
+  repo, or two repos that both sit in it (a placed scratch clone counts), the proposal stating the
+  push order; nothing in OpenBao, Keycloak, DNS, a device, a running cluster object, or a repo no
+  environment holds.
 - **The ask is decided, or its gaps are guessable.** What *done* looks like is on the card or
   follows from one reading of it. An operator one-liner whose missing details the worker can fill
   from the estate — a tile's URL and icon, where a file goes — is in the lane: the proposal states
@@ -128,7 +132,7 @@ Dispatch one **`card-runner`** agent per card, **at most three in flight**, **on
 environment**, and **never two on the same work repo at once** (a repo's cards serialise so they
 never conflict). Each brief carries, complete: the card id and project, the work repo and the host
 repo as `owner/Name` (a second work repo when the fix spans two in one environment, and a second
-candidate host when placement was a guess), the card verbatim as `get_issues` returned it
+candidate host when placement was a guess, and `checkout: scratch` for a scratch clone), the card verbatim as `get_issues` returned it
 (description and comments), the date, and the **deploy rule** for the work repo — for `pvginkel/KubeCoder` and `pvginkel/KubeCoderDeploy` the dev-only rule
 above, worded for the worker: *"Deployed means rolled to dev: `track_build.py KubeCoder/Build-Main
 --hash "$(git rev-parse HEAD)" --appear-timeout 900` waits past the green build until Argo CD has

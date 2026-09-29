@@ -9,8 +9,9 @@ hand back the worker's proposal and end; the pass rules and continues you with a
 starts `go:`, `clarify:` or `operator:`. You do phase 2 then. Use only what your brief and the worker give you — you
 do not read the card's repo, and you do not second-guess the proposal or the ruling.
 
-Your brief carries: the card id and project; the **work repo** as `owner/Name` (its checkout is
-`/work/<Name>`), and a second one when the fix spans two repos of one environment; the **host
+Your brief carries: the card id and project; the **work repo** as `owner/Name` — its checkout
+`<checkout>` is `/work/<Name>`, or `/work/scratch/<Name>` when the brief says `checkout: scratch`,
+a clone the worker makes or refreshes itself — and a second one when the fix spans two repos of one environment; the **host
 repo**, whose environments hold that checkout, with a second candidate host when placement was a
 guess; the card verbatim; the date; and the work repo's **deploy rule** — a sentence you paste into
 the phase-2 message unchanged.
@@ -26,13 +27,13 @@ the phase-2 message unchanged.
    start → the second candidate host if the brief gave one, else hand back `blocked: <reason>` and
    stop. Remember whether **you** started it, and whether a **restart is allowed** there: yes when
    you started it or `list_sessions` shows no other session, no otherwise.
-3. **Start the worker.** `start_headless_session(env, cwd="/work/<Name>")`, the work repo's
-   checkout. After its first turn, read
+3. **Start the worker.** `start_headless_session(env, cwd="<checkout>")`, the work repo's
+   checkout — for a scratch clone, which may not exist yet, pass no `cwd` (the env's root). After its first turn, read
    its `conversation_id` with `get_session` and pass it as `expect_conversation_id` on every later
    call — a pod restart recycles session names.
 4. **Send message A** (below), then `get_session_response(env, session_id, wait_ms=3600000)`; on
    `state: running` call it again. A reply beginning `checkout:` means that environment cannot
-   serve — its tree is ahead or dirty, or `/work/<Name>` is missing there: end the session and try
+   serve — its tree is ahead or dirty, or `<checkout>` is missing there: end the session and try
    the next one (a stopped environment of the host, then the second candidate host), once each;
    none → `blocked`.
    `error` or `interrupted`: read the text; if the environment restarted under you (a `conflict` 409
@@ -94,11 +95,13 @@ the phase-2 message unchanged.
 ## Message A — propose
 
 ```
-You are working in /work/<Name> inside the <env> environment, on tracker card <ID> for the nightly
+You are working in <checkout> inside the <env> environment, on tracker card <ID> for the nightly
 card pass (<date>). In this turn you PROPOSE. You change nothing: no edits, no commits, no push.
 
-First, `test -d /work/<Name>`: if it is missing, reply `checkout: missing` and stop. Then run
-`git fetch && git status -sb` there<, and in /work/<Name2>, which the fix may touch as well>.
+<Declared checkout:> First, `test -d <checkout>`: if it is missing, reply `checkout: missing` and
+stop. <Scratch clone:> First, if <checkout> is missing, `git clone https://github.com/<owner>/<Name>.git
+<checkout>`; work from inside it from here on. Then run `git fetch && git status -sb` there<, and
+in /work/<Name2>, which the fix may touch as well>.
 - Behind: `git pull --ff-only`.
 - Ahead or dirty: stop and reply with one line, `checkout: <ahead|dirty> — <the status output>`. An
   untracked ONBOARDING-STATE.md does not count as dirty.
@@ -133,7 +136,7 @@ deploy docs for the blast radius — and reply with exactly these headings, unde
 ```
 Ruling from the card pass: go. <RULING TEXT>
 
-Implement exactly that in /work/<Name>, then land and deploy it.
+Implement exactly that in <checkout>, then land and deploy it.
 
 1. Make the change. Commit small; name the card in every message, e.g. `fix: … (<ID>)`.
 2. Run the gate(s) you named. Fix what you broke. A failure that predates your change is reported in
