@@ -188,6 +188,21 @@ objects and plans the Terraform against mocked providers. Loading the rendered c
 through the controller's own parser is the recipe in
 [cross-repo-tasks.md](../conventions/cross-repo-tasks.md).
 
+No build runs on a push to `main`, so the tracker follows the pushed commit into Argo CD itself,
+reading neither Jenkins nor `$JENKINS_TOKEN`. Run it from `/work/KubeCoderDeploy` after the push:
+
+```bash
+track_build.py --deploy KubeCoderDeploy main "$(git rev-parse HEAD)"
+```
+
+It waits on every Application that tracks `main`, which is `kubecoder-dev`, as Path 1 waits on a
+pin commit. Exit `0` with the summary's `=== Argo CD follow ===` section reporting
+`kubecoder-dev` rolled **is** the roll. Path 1's stops, `4` to `7`, and its diagnosis are this
+path's too. Exit `3` is also the mode's two refusals, made before anything is waited on, and the
+summary's `Result:` line names which: no Argo CD Application follows the repo and branch, or
+`main` at origin does not contain the commit — the push has not landed, or the command named
+another commit.
+
 ## The control plane replaces its pods, never overlaps them (D141)
 
 A sync that changes a Deployment's pod template replaces its pod, and both the controller and the

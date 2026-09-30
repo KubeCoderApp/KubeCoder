@@ -145,12 +145,19 @@ never conflict). Each brief carries, complete: the card id and project, the work
 repo as `owner/Name` (a second work repo when the fix spans two in one environment, and a second
 candidate host when placement was a guess, and `checkout: clone-if-missing` for a deploy repo), the card verbatim as `get_issues` returned it
 (description and comments), the state it was selected in (`New` or `Accepted`), the date, and the **deploy rule** for the work repo — for `pvginkel/KubeCoder` and `pvginkel/KubeCoderDeploy` the dev-only rule
-above, worded for the worker: *"Deployed means rolled to dev: `track_build.py KubeCoder/Build-Main
+above, worded for the worker; for KubeCoder: *"Deployed means rolled to dev: `track_build.py KubeCoder/Build-Main
 --hash "$(git rev-parse HEAD)" --appear-timeout 900` waits past the green build until Argo CD has
 rolled its pin commit to `kubecoder-dev`, and its exit 0 with the summary reporting `kubecoder-dev`
 rolled is the deploy. Its other stops are in `docs/operations/deploy-operations.md` ('A green build
-is not a rolled dev'). You never promote to prd."* — for KubeCoderDeploy, the Argo sync of `main`
-to `kubecoder-dev`; for a **plugin marketplace repo** — one whose URL is a marketplace `source` in
+is not a rolled dev'). You never promote to prd."*; for KubeCoderDeploy: *"Deployed means rolled
+to dev. `main` has no build: after the push, in the checkout you pushed from, `track_build.py
+--deploy KubeCoderDeploy main "$(git rev-parse HEAD)"` waits until Argo CD has rolled that commit
+to `kubecoder-dev`, and its exit 0 with the summary reporting `kubecoder-dev` rolled is the
+deploy. Exit 3 is also its two refusals, which wait on nothing, and its 'Result:' line names
+which: `main` at origin does not contain the commit (push it, or name the commit you pushed, and
+re-run), or no Argo CD Application follows `KubeCoderDeploy main` (the operator's). Its other
+stops are in `docs/operations/deploy-operations.md` ('Path 3'). You never promote to prd."*; for a
+**plugin marketplace repo** — one whose URL is a marketplace `source` in
 `~/.claude/settings.json`'s `extraKnownMarketplaces` (today AIWorkflow → `aiworkflow`,
 KubeCoderConfig → `kubecoder-config`) — *"Deployed means installed: after the push, with the
 plugin's version bumped per the repo's rules, run `claude plugin marketplace update <marketplace>`

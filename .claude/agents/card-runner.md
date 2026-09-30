@@ -156,7 +156,7 @@ Implement exactly that in the checkout you proposed from, then land and deploy i
    job being this repo's (its docs or Jenkinsfile name it). If track_build.py is missing or exits at
    once for lack of a token, use the Jenkins MCP instead: find the build whose changeset carries
    your commit, then read it until it finishes — ONE Jenkins MCP call at a time, never concurrent.
-   A disabled job, or a repo with no CI: say so; the push is then the end of the line. A build
+   A disabled job, or a repo with no CI: say so, and go on to 6. A build
    superseded by a later one is reported by the later one's result.
 6. Confirm the deploy. <DEPLOY RULE> A green build is not a rolled deploy. track_build.py follows
    a green build into the Argo CD sync of the commit it pushed to a deploy repo: when its summary's
