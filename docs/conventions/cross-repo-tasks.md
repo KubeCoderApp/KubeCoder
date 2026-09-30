@@ -29,9 +29,10 @@ dirty-checks there (the dev plugin's `run-loop.md`). What a chart or image chang
   phase reports red — a missing `yamllint` — for a reason unrelated to its diff. The fix is
   `kc project setup` from that repo's root; nothing in a sibling repo is ever edited to make it go
   away.
-  **DockerImages and AnsibleSpecs carry no manifest**, so there is no deterministic gate for them:
-  the reviewer is told the test state is unverified, and the *phase's verification recipe below is
-  the gate* — the executor runs it, the reviewer re-runs it.
+  **DockerImages carries one too**, whose components gate their own code; its Dockerfile-only image
+  directories have none, and **AnsibleSpecs carries no manifest**. For those there is no
+  deterministic gate: the reviewer is told the test state is unverified, and the *phase's
+  verification recipe below is the gate* — the executor runs it, the reviewer re-runs it.
 - **The session still spawns in KubeCoder.** Agent definitions resolve from the invoking repo, so
   the executor's session cwd is the KubeCoder root and the dispatch names the sibling path. The
   sibling's `CLAUDE.md` is not auto-loaded — the phase's plan section points at it when its rules
