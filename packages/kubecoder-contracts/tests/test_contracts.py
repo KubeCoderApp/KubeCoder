@@ -73,6 +73,7 @@ from kubecoder_contracts import (
     ProjectManifest,
     ProjectView,
     PromptRunAccepted,
+    PromptRunOutcome,
     RenameEnvironmentRequest,
     RepoCleanupResult,
     RepoItem,
@@ -107,6 +108,7 @@ from kubecoder_contracts import (
     TimerLog,
     TimerLogRecord,
     TimerRunning,
+    TimerSuccess,
     ToolchainSelector,
     TunnelState,
     TunnelStatus,
@@ -4655,13 +4657,46 @@ def test_a_prompt_run_request_names_a_repo_and_a_prompt_and_nothing_to_steer_the
         "prompt": "Go.",
         "model": "opus",
         "reasoningEffort": "high",
+        "webhookUrl": "https://hooks.example/runs",
     }
     request = CreatePromptRunRequest.model_validate(wire)
     assert (request.model, request.reasoning_effort) == ("opus", "high")
+    assert request.webhook_url == "https://hooks.example/runs"
     bare = CreatePromptRunRequest.model_validate({"repo": "o/n", "prompt": "Go."})
-    assert (bare.model, bare.reasoning_effort) == (None, None)
+    assert (bare.model, bare.reasoning_effort, bare.webhook_url) == (None, None, None)
     for extra in ({"envId": "e-1"}, {"sessionName": "claude-1"}):
         with pytest.raises(ValidationError):
             CreatePromptRunRequest.model_validate({**wire, **extra})
     accepted = PromptRunAccepted(run_id="0f1e2d3c4b5a6978")
     assert accepted.model_dump(mode="json", by_alias=True) == {"runId": "0f1e2d3c4b5a6978"}
+
+
+def test_a_prompt_run_outcome_carries_exactly_one_record_and_keeps_its_nulls_present() -> None:
+    at = datetime(2026, 9, 18, 8, 0, tzinfo=UTC)
+    failure = TimerFailure(
+        scheduled_for=at,
+        started_at=at,
+        ended_at=at,
+        outcome=TimerFailureOutcome.skipped,
+        reason=TimerFailureReason.no_environment,
+    )
+    outcome = PromptRunOutcome(run_id="0f1e2d3c4b5a6978", repo="o/n", failure=failure)
+    wire = outcome.model_dump(mode="json", by_alias=True)
+    assert set(wire) == {"runId", "repo", "success", "failure", "log"}
+    assert (wire["success"], wire["log"]) == (None, None)
+    assert (wire["failure"]["outcome"], wire["failure"]["reason"]) == ("skipped", "no-environment")
+    assert PromptRunOutcome.model_validate(wire) == outcome
+    success = TimerSuccess(
+        scheduled_for=at,
+        started_at=at,
+        ended_at=at,
+        env_id="e-1",
+        session_name="claude-1",
+        result="done",
+        conversation_id="0f5c2a9e",
+    )
+    ok = PromptRunOutcome(run_id="0f1e2d3c4b5a6978", repo="o/n", success=success, log=["a"])
+    assert ok.model_dump(mode="json", by_alias=True)["success"]["conversationId"] == "0f5c2a9e"
+    for records in ({}, {"success": success, "failure": failure}):
+        with pytest.raises(ValidationError, match="exactly one of success / failure"):
+            PromptRunOutcome(run_id="0f1e2d3c4b5a6978", repo="o/n", **records)

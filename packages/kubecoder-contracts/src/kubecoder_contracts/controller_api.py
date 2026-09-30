@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import AwareDatetime, BeforeValidator, Field
+from pydantic import AwareDatetime, BeforeValidator, Field, model_validator
 
 from ._base import CamelModel
 from .environment import DeadWeightCopy, Environment, EnvStatus, PortType
@@ -486,12 +486,34 @@ class CreatePromptRunRequest(CamelModel):
     prompt: str
     model: str | None = None
     reasoning_effort: str | None = None
+    # An absolute http(s) URL the run's outcome is delivered to, best effort; absent or null: none.
+    webhook_url: str | None = None
 
 
 class PromptRunAccepted(CamelModel):
     """`POST /prompt-runs`'s answer, given at once while the run carries on."""
 
     run_id: str  # opaque and random, so it never repeats across controller restarts
+
+
+class PromptRunOutcome(CamelModel):
+    """The body a prompt run delivers to its `webhookUrl` once it has ended. Exactly one of
+    `success` / `failure` is set: the record a timer's `lastSuccess` / `lastFailure` would hold for
+    the same run, `scheduledFor` and `startedAt` both the moment the run was asked for."""
+
+    run_id: str
+    repo: str
+    success: TimerSuccess | None = None
+    failure: TimerFailure | None = None
+    # The run's condensed log lines as the worker answered them; null when the run reached no
+    # session or the log could not be read.
+    log: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _one_record(self) -> PromptRunOutcome:
+        if (self.success is None) == (self.failure is None):
+            raise ValueError("exactly one of success / failure must be set")
+        return self
 
 
 class TimerGone(CamelModel):

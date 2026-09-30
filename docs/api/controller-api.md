@@ -1493,11 +1493,13 @@ A **prompt run** is one prompt the controller runs once, at once, as it runs a t
 ### `POST /prompt-runs` — run a prompt
 ```jsonc
 { "repo": "pvginkel/KubeCoder", "prompt": "…",
-  "model": "opus", "reasoningEffort": "high" }  // optional; absent, null or empty → the engine's default
+  "model": "opus", "reasoningEffort": "high",          // optional; absent, null or empty → the engine's default
+  "webhookUrl": "https://hooks.example/prompt-runs" }  // optional; absent or null → no delivery
 ```
 `202` → `{ "runId": "8c1f4e2a9b7d3c60" }`, at once, while the run carries on. `runId` is opaque and
-random, so it never repeats across controller restarts. No route reads or lists a run afterwards,
-and nothing reports its outcome: the controller logs it.
+random, so it never repeats across controller restarts. No route reads or lists a run afterwards:
+its outcome reaches the caller only through [its webhook](#the-webhook--a-prompt-runs-outcome),
+and the controller logs it. A run asked for without `webhookUrl` delivers nothing.
 
 - **The run is a timer's run**, step for step: the pick among the project's environments, matched
   by slug; the claims every run honours, whatever its kind, so a prompt run and a timer run never
@@ -1513,10 +1515,45 @@ and nothing reports its outcome: the controller logs it.
   `system/prompt-runs/`, until the run has ended. The restart's pass over lost runs
   ([How a timer runs](#how-a-timer-runs)) ends a lost run's session if that survived the restart,
   and gives an environment the run had started the guarded stop, holding it from every run until
-  that is done.
+  that is done. Nothing is delivered for a lost run.
 - `422 validation-error` iff `repo` is not in `owner/Name` form; `prompt` is empty or blank, or over
-  65,536 characters; or the body carries a field not shown here, such as an environment or a
-  session.
+  65,536 characters; `webhookUrl` is not an absolute `http` or `https` URL; or the body carries a
+  field not shown here, such as an environment or a session.
+
+### The webhook — a prompt run's outcome
+A run asked for with a `webhookUrl` has its outcome delivered there once it has fully ended: after
+the guarded stop of an environment it started, the point where a timer's run writes its record.
+
+```jsonc
+// POST <webhookUrl>, Content-Type: application/json — no signature, secret or authorization header
+{
+  "runId": "8c1f4e2a9b7d3c60",               // the id the 202 answered
+  "repo": "pvginkel/KubeCoder",
+  "success": null,                           // exactly one of success / failure is set
+  "failure": {
+    "scheduledFor": "2026-09-30T09:00:00Z",  // scheduledFor and startedAt: the moment the run was asked for
+    "startedAt": "2026-09-30T09:00:00Z",
+    "endedAt": "2026-09-30T09:14:40Z",
+    "outcome": "failed", "reason": "turn-error",
+    "envId": "pvginkel-kubecoder-000002", "sessionName": "claude-3",
+    "result": "…", "judged": [], "conversationId": "0f5c2a9e-…"
+  },
+  "log": [ "…" ]                             // the condensed log lines; null when the run reached no session or the read failed
+}
+```
+
+- `success` / `failure` is the record a timer's `lastSuccess` / `lastFailure` holds for the same
+  run ([Resource: `Timer`](#resource-timer)), field for field; which of the two is set is how a
+  receiver tells a success from a skip or a failure. `log` is sent whole, as the worker answered it.
+- **Delivery is best effort.** A `2xx` answer ends it. Any other answer, a redirect included, a
+  connection error or an attempt past its own 10-second timeout is a failure, and the next attempt
+  follows: 1 s after the first failure, the delay doubling after each further one up to 5 minutes.
+  No attempt starts more than an hour after the first, about twenty attempts in all; when the last
+  fails, the delivery is dropped with a log line naming the run. The figures are fixed, not
+  configuration.
+- **A delivery lives in the controller's memory only.** A controller restart or shutdown drops every
+  delivery still pending, and nothing sends it again.
+- A delivery holds no environment and no claim, and never delays a run.
 
 ---
 

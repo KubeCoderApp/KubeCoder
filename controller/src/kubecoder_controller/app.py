@@ -216,7 +216,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             context.stuck_env_loop.stop()
             context.tunnel_reservation_loop.stop()
             # Ahead of the clients below: a timer run and a standalone run drive the worker clients
-            # this teardown closes.
+            # this teardown closes, and a standalone run's webhook delivery the webhook client.
             await context.timer_loop.stop()
             await context.standalone_runs.stop()
             # Ahead of the notification subscribers and the clients below: an in-flight pass holds
@@ -231,6 +231,7 @@ def create_app(context: ControllerContext) -> FastAPI:
                 context.worker_http_client,
                 context.sessions_stream_http_client,
                 context.notifications_http_client,
+                context.webhook_http_client,
                 context.project_worker_http_client,
             ):
                 if client is not None:

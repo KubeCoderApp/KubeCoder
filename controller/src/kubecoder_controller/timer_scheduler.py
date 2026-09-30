@@ -37,22 +37,16 @@ from functools import partial
 
 import anyio.to_thread
 
-from kubecoder_contracts import (
-    TimerFailure,
-    TimerFailureReason,
-    TimerRunning,
-    TimerSuccess,
-)
+from kubecoder_contracts import TimerFailureReason
 
 from .prompt_run import (
     PromptRunner,
-    RunEnd,
     RunFailure,
     RunReached,
     RunRequest,
-    RunSuccess,
     log_end,
     logged,
+    outcome_record,
 )
 from .timer_store import StoredTimer
 from .timers import TimerService
@@ -103,7 +97,10 @@ class TimerScheduler:
             )
             await logged(
                 anyio.to_thread.run_sync(
-                    self._timers.finish, timer.timer_id, _record(run, end), None
+                    self._timers.finish,
+                    timer.timer_id,
+                    outcome_record(end, scheduled_for=run.scheduled_for, started_at=run.started_at),
+                    None,
                 ),
                 "timer %s: the lost run's outcome could not be recorded",
                 timer.timer_id,
@@ -185,7 +182,7 @@ class TimerScheduler:
         label = _label(timer_id)
         end = await self._runner.run(request, label, report)
         try:
-            record = _record(run, end)
+            record = outcome_record(end, scheduled_for=run.scheduled_for, started_at=run.started_at)
             await anyio.to_thread.run_sync(self._timers.finish, timer_id, record, end.log)
         except Exception:  # noqa: BLE001 — one run's fault must not reach the loop
             logger.exception("timer %s: the run's outcome could not be recorded", timer_id)
@@ -200,7 +197,12 @@ class TimerScheduler:
             log_end(label, retry)
             await logged(
                 anyio.to_thread.run_sync(
-                    self._timers.finish, timer_id, _record(run, retry), retry.log
+                    self._timers.finish,
+                    timer_id,
+                    outcome_record(
+                        retry, scheduled_for=run.scheduled_for, started_at=run.started_at
+                    ),
+                    retry.log,
                 ),
                 "timer %s: the run's outcome could not be recorded",
                 timer_id,
@@ -264,29 +266,3 @@ class TimerLoop:
 def _label(timer_id: str) -> str:
     """How a timer's run is named in log lines and in another run's judged detail."""
     return f"timer {timer_id}"
-
-
-def _record(run: TimerRunning, end: RunEnd) -> TimerSuccess | TimerFailure:
-    """The timer record of the run ``running`` held, ended as ``end``."""
-    if isinstance(end, RunSuccess):
-        return TimerSuccess(
-            scheduled_for=run.scheduled_for,
-            started_at=run.started_at,
-            ended_at=end.ended_at,
-            env_id=end.env_id,
-            session_name=end.session_name,
-            result=end.result,
-            conversation_id=end.conversation_id,
-        )
-    return TimerFailure(
-        scheduled_for=run.scheduled_for,
-        started_at=run.started_at,
-        ended_at=end.ended_at,
-        outcome=end.outcome,
-        reason=end.reason,
-        env_id=end.env_id,
-        session_name=end.session_name,
-        result=end.result,
-        judged=end.judged,
-        conversation_id=end.conversation_id,
-    )

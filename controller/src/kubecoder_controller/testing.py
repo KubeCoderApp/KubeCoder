@@ -983,6 +983,7 @@ def make_context(
     registry: FakeRegistry | None = None,
     enrollments: Any | None = None,
     timer_clock: Any | None = None,
+    webhook_transport: httpx.AsyncBaseTransport | None = None,
     booting: bool = False,
 ) -> ControllerContext:
     """A wired controller context over the fakes. ``booting=True`` composes it as the process has
@@ -1026,6 +1027,7 @@ def make_context(
         TunnelReservationService,
     )
     from kubecoder_controller.upgrade_roll import UpgradeRollService
+    from kubecoder_controller.webhooks import WebhookSender
     from kubecoder_controller.worker_client import WorkerClient
 
     config = storage_aligned_config(config, metadata_store.root)
@@ -1161,8 +1163,12 @@ def make_context(
         **timer_kwargs,
     )
     timer_scheduler = TimerScheduler(timers, prompt_runner, **timer_kwargs)
+    webhook_http_client = httpx.AsyncClient(transport=webhook_transport)
     standalone_runs = StandaloneRunService(
-        StandaloneRunStore(metadata_store.root), prompt_runner, **timer_kwargs
+        StandaloneRunStore(metadata_store.root),
+        prompt_runner,
+        WebhookSender(webhook_http_client),
+        **timer_kwargs,
     )
     timer_loop = TimerLoop(
         timer_scheduler,
@@ -1309,6 +1315,7 @@ def make_context(
         executor=executor,
         http_client=None,
         notifications=notifications,
+        webhook_http_client=webhook_http_client,
     )
 
 

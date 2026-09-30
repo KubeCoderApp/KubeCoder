@@ -10,20 +10,27 @@ run adds around it.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+import threading
 import time
 from datetime import timedelta
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from kubecoder_contracts import (
     CreatePromptRunRequest,
     HeadlessCreateRequest,
+    PromptRunOutcome,
+    TimerFailure,
+    TimerFailureOutcome,
     TimerFailureReason,
     TimerJudgedEnvironment,
+    TimerSuccess,
 )
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
@@ -32,6 +39,7 @@ from kubecoder_controller.prompt_run import PromptRunner
 from kubecoder_controller.standalone_run_store import StandaloneRunStore, StoredRun
 from kubecoder_controller.standalone_runs import StandaloneRunService
 from kubecoder_controller.timers import MAX_PROMPT_LENGTH
+from kubecoder_controller.webhooks import WebhookSender
 
 from .conftest import make_context, parked_watch
 from .test_timer_scheduler import (
@@ -51,13 +59,41 @@ BOT = {"Authorization": "Bearer test-token"}  # sample_settings' `bot` client
 
 BODY = {"repo": REPO, "prompt": "Triage the board."}
 
+HOOK = "https://hooks.example/prompt-runs"
 
-def _service(h: Harness, runner: PromptRunner | None = None) -> StandaloneRunService:
+
+class Receiver:
+    """A webhook receiver behind a mock transport: each body it got, the environments stopped by
+    then, and ``status`` for its answer."""
+
+    def __init__(self, h: Harness | None = None, status: int = 204) -> None:
+        self.h = h
+        self.status = status
+        self.bodies: list[dict[str, Any]] = []
+        self.stopped_then: list[list[str]] = []
+        self.lock = threading.Lock()  # the route test's receiver answers on the app's loop thread
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == HOOK
+        with self.lock:
+            self.bodies.append(json.loads(request.content))
+            self.stopped_then.append(list(self.h.stopped) if self.h is not None else [])
+        return httpx.Response(self.status)
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self)
+
+
+def _service(
+    h: Harness, runner: PromptRunner | None = None, receiver: Receiver | None = None
+) -> StandaloneRunService:
     """A standalone run service over the share, on ``runner`` — else the one the harness's timers
-    run on, so the two kinds share their claims."""
+    run on, so the two kinds share their claims — delivering to ``receiver``."""
+    client = httpx.AsyncClient(transport=(receiver or Receiver(h)).transport())
     return StandaloneRunService(
         StandaloneRunStore(h.context.metadata_store.root),
         runner or h.scheduler._runner,
+        WebhookSender(client),
         clock=h.clock,
     )
 
@@ -81,7 +117,8 @@ def test_a_run_answers_its_id_at_once_and_keeps_its_progress_on_the_share_until_
     # progress follows it on the share, and goes once the run has ended.
     h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
-    service = _service(h)
+    receiver = Receiver(h)
+    service = _service(h, receiver=receiver)
     gate = Gate()
     h.streams.default = [gate, result_frame("All done.")]
 
@@ -112,6 +149,8 @@ def test_a_run_answers_its_id_at_once_and_keeps_its_progress_on_the_share_until_
     assert h.worker.sent == [(ALPHA, "claude-1", "Triage the board.")]
     assert h.worker.ops(ALPHA) == ["list", "create", "send", "status", "log", "stop"]
     assert _in_flight(h) == []
+    # V11: asked for with no webhook, the run is fire-and-forget.
+    assert receiver.bodies == []
 
 
 def test_an_env_the_run_started_is_its_to_stop_and_the_share_says_so_mid_run(
@@ -199,6 +238,140 @@ def test_timer_runs_and_standalone_runs_never_share_an_environment(
     assert _in_flight(h) == []
 
 
+# --- the webhook ----------------------------------------------------------------------------------
+
+
+def test_a_run_with_a_webhook_delivers_its_success_and_log_once_its_guarded_stop_is_done(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V03 / V10: the outcome goes to the webhook once the run has fully ended — after the guarded
+    # stop of the environment it started — as the record a timer's `lastSuccess` would hold, with
+    # the moment the run was asked for as its schedule and start, and its condensed log beside it.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(BETA, running=False)
+    h.worker.conversations["claude-1"] = "0f5c2a9e"
+    receiver = Receiver(h)
+    service = _service(h, receiver=receiver)
+    h.streams.default = [result_frame("All done.")]
+
+    async def scenario() -> str:
+        run_id = await service.start(_request(webhookUrl=HOOK))
+        await asyncio.gather(*service._tasks)
+        await _until(lambda: len(receiver.bodies) == 1)
+        return run_id
+
+    run_id = asyncio.run(scenario())
+
+    [body] = receiver.bodies
+    assert body["failure"] is None
+    assert PromptRunOutcome.model_validate(body) == PromptRunOutcome(
+        run_id=run_id,
+        repo=REPO,
+        success=TimerSuccess(
+            scheduled_for=NOW,
+            started_at=NOW,
+            ended_at=NOW,
+            env_id=BETA,
+            session_name="claude-1",
+            result="All done.",
+            conversation_id="0f5c2a9e",
+        ),
+        log=["the log of claude-1"],
+    )
+    assert receiver.stopped_then == [[BETA]]
+
+
+@pytest.mark.parametrize(
+    ("envs", "frames", "failure", "log"),
+    [
+        pytest.param(
+            [],
+            [],
+            TimerFailure(
+                scheduled_for=NOW,
+                started_at=NOW,
+                ended_at=NOW,
+                outcome=TimerFailureOutcome.skipped,
+                reason=TimerFailureReason.no_environment,
+            ),
+            None,
+            id="skipped-no-environment",
+        ),
+        pytest.param(
+            [ALPHA],
+            [result_frame("It broke.", is_error=True)],
+            TimerFailure(
+                scheduled_for=NOW,
+                started_at=NOW,
+                ended_at=NOW,
+                outcome=TimerFailureOutcome.failed,
+                reason=TimerFailureReason.turn_error,
+                env_id=ALPHA,
+                session_name="claude-1",
+                result="It broke.",
+                conversation_id="claude-1-conversation",
+            ),
+            ["the log of claude-1"],
+            id="failed-turn-error",
+        ),
+    ],
+)
+def test_a_run_that_did_not_succeed_delivers_its_failure(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    envs: list[str],
+    frames: list[bytes],
+    failure: TimerFailure,
+    log: list[str] | None,
+) -> None:
+    # V10 / V11: a skip is delivered like any other outcome, never held until an environment exists
+    # (D268); a receiver tells a failure from a success by which record is set. A run that reached
+    # no session has no log.
+    h = make_harness(config, settings, metadata_store)
+    for env_id in envs:
+        h.add_env(env_id)
+    h.streams.default = frames
+    receiver = Receiver(h)
+    service = _service(h, receiver=receiver)
+
+    async def scenario() -> str:
+        run_id = await service.start(_request(webhookUrl=HOOK))
+        await asyncio.gather(*service._tasks)
+        await _until(lambda: len(receiver.bodies) == 1)
+        return run_id
+
+    run_id = asyncio.run(scenario())
+
+    [body] = receiver.bodies
+    assert (body["success"], body["log"]) == (None, log)
+    assert PromptRunOutcome.model_validate(body) == PromptRunOutcome(
+        run_id=run_id, repo=REPO, failure=failure, log=log
+    )
+
+
+def test_stopping_the_service_drops_the_deliveries_still_pending(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V04: a delivery lives in memory only; a controller shutdown drops one still retrying.
+    h = make_harness(config, settings, metadata_store)
+    receiver = Receiver(h, status=503)
+    service = _service(h, receiver=receiver)
+
+    async def scenario() -> None:
+        await service.start(_request(webhookUrl=HOOK))
+        await asyncio.gather(*service._tasks)
+        await _until(lambda: len(receiver.bodies) == 1)
+        assert len(service._webhooks._tasks) == 1  # waiting to retry
+        await service.stop()
+        await asyncio.sleep(0.01)
+        assert service._webhooks._tasks == set()
+
+    asyncio.run(scenario())
+
+    assert len(receiver.bodies) == 1
+
+
 # --- the route ------------------------------------------------------------------------------------
 
 
@@ -240,6 +413,30 @@ def test_the_route_accepts_a_repo_with_no_environment_and_answers_a_fresh_id_eac
         )
 
 
+def test_the_route_delivers_the_runs_outcome_to_its_webhook_under_the_id_it_answered(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V03 / V11: through the route and the lifespan's boot pass, a project with no environment has
+    # its skip delivered to the webhook the request named.
+    receiver = Receiver()
+    context = make_context(config, settings, metadata_store, webhook_transport=receiver.transport())
+    with parked_watch(context.watch), TestClient(create_app(context)) as client:
+        answer = client.post(
+            "/prompt-runs",
+            headers=BOT,
+            json={**BODY, "repo": "netide/Thing", "webhookUrl": HOOK},
+        )
+        deadline = time.monotonic() + 5
+        while not receiver.bodies:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    assert answer.status_code == 202, answer.text
+    [body] = receiver.bodies
+    assert (body["runId"], body["repo"]) == (answer.json()["runId"], "netide/Thing")
+    assert (body["failure"]["outcome"], body["failure"]["reason"]) == ("skipped", "no-environment")
+
+
 @pytest.mark.parametrize(
     "fields",
     [
@@ -251,6 +448,11 @@ def test_the_route_accepts_a_repo_with_no_environment_and_answers_a_fresh_id_eac
         # V02: a run takes no environment and no session control.
         pytest.param({"envId": ALPHA}, id="env-id"),
         pytest.param({"sessionName": "claude-1"}, id="session-name"),
+        pytest.param({"webhookUrl": ""}, id="webhook-empty"),
+        pytest.param({"webhookUrl": "ftp://hooks.example/x"}, id="webhook-not-http"),
+        pytest.param({"webhookUrl": "/prompt-runs"}, id="webhook-relative"),
+        pytest.param({"webhookUrl": "hooks.example/x"}, id="webhook-no-scheme"),
+        pytest.param({"webhookUrl": "http://"}, id="webhook-no-host"),
     ],
 )
 def test_a_request_that_breaks_a_rule_is_refused_and_starts_nothing(
@@ -295,11 +497,12 @@ def test_a_lost_run_gets_its_session_ended_and_the_env_it_started_stopped_and_he
     h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, running=False)
     timer = h.create(cron="0 3 * * *")
-    service = _service(h)
+    receiver = Receiver(h)
+    service = _service(h, receiver=receiver)
     h.streams.default = [HANG]
 
     async def crash() -> str:
-        run_id = await service.start(_request())
+        run_id = await service.start(_request(webhookUrl=HOOK))
         await _until(lambda: len(h.worker.sent) == 1)
         await service.stop()  # the run dies with its controller
         return run_id
@@ -314,7 +517,7 @@ def test_a_lost_run_gets_its_session_ended_and_the_env_it_started_stopped_and_he
     h.settle_gate = Gate()
     timers, scheduler = h.restarted(recovered=False)
     runner = scheduler._runner
-    restarted = _service(h, runner)
+    restarted = _service(h, runner, receiver)
 
     async def boot() -> None:
         await scheduler.run_now(timer.timer_id)
@@ -342,6 +545,8 @@ def test_a_lost_run_gets_its_session_ended_and_the_env_it_started_stopped_and_he
     assert ("stop", BETA, "claude-1") in h.worker.calls
     assert h.stopped == [BETA]
     assert _in_flight(h) == []
+    # Nothing is delivered for the lost run, though it was asked for with a webhook.
+    assert receiver.bodies == []
 
 
 def test_a_lost_run_in_an_env_it_only_picked_ends_its_session_and_leaves_the_env(

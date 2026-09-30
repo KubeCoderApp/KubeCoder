@@ -71,9 +71,11 @@ from kubecoder_contracts import (
     LogEvent,
     ProblemType,
     ResultEvent,
+    TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
     TimerJudgedEnvironment,
+    TimerSuccess,
     visible_name_key,
 )
 
@@ -165,6 +167,36 @@ class RunFailure:
 
 
 RunEnd = RunSuccess | RunFailure
+
+
+def outcome_record(
+    end: RunEnd, *, scheduled_for: datetime, started_at: datetime
+) -> TimerSuccess | TimerFailure:
+    """The outcome record of a run ended as ``end`` — a timer's ``lastSuccess`` / ``lastFailure``,
+    a standalone run's delivered outcome."""
+    if isinstance(end, RunSuccess):
+        return TimerSuccess(
+            scheduled_for=scheduled_for,
+            started_at=started_at,
+            ended_at=end.ended_at,
+            env_id=end.env_id,
+            session_name=end.session_name,
+            result=end.result,
+            conversation_id=end.conversation_id,
+        )
+    return TimerFailure(
+        scheduled_for=scheduled_for,
+        started_at=started_at,
+        ended_at=end.ended_at,
+        outcome=end.outcome,
+        reason=end.reason,
+        env_id=end.env_id,
+        session_name=end.session_name,
+        result=end.result,
+        judged=end.judged,
+        conversation_id=end.conversation_id,
+    )
+
 
 Report = Callable[[RunReached], Awaitable[None]]
 

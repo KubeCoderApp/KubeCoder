@@ -58,6 +58,7 @@ from .tunnel_reservations import (
 )
 from .upgrade_roll import UpgradeRollService
 from .watch import WatchLoop
+from .webhooks import WebhookSender
 from .worker_client import WorkerClient
 
 GITHUB_TIMEOUT_SECONDS = 15.0
@@ -143,6 +144,7 @@ class ControllerContext:
     sessions_stream_http_client: httpx.AsyncClient | None = None
     notifications: NotificationSubscriptionManager | None = None
     notifications_http_client: httpx.AsyncClient | None = None
+    webhook_http_client: httpx.AsyncClient | None = None
 
     def readiness(self) -> tuple[bool, dict[str, bool]]:
         """``/readyz`` truth: config loaded (always, since we got here), k8s reachable, the
@@ -301,7 +303,12 @@ def build_context(
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
     )
     timer_scheduler = TimerScheduler(timers, prompt_runner)
-    standalone_runs = StandaloneRunService(StandaloneRunStore(metadata_store.root), prompt_runner)
+    # 237 — a standalone run's outcome goes to its caller's webhook, on a client of its own: each
+    # attempt carries its own timeout (webhooks.py).
+    webhook_http_client = httpx.AsyncClient()
+    standalone_runs = StandaloneRunService(
+        StandaloneRunStore(metadata_store.root), prompt_runner, WebhookSender(webhook_http_client)
+    )
     timer_loop = TimerLoop(
         timer_scheduler,
         partial(prompt_runner.recover, timer_scheduler.recover, standalone_runs.recover),
@@ -465,4 +472,5 @@ def build_context(
         sessions_stream_http_client=sessions_stream_http_client,
         notifications=notifications,
         notifications_http_client=notifications_http_client,
+        webhook_http_client=webhook_http_client,
     )
