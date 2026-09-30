@@ -247,15 +247,18 @@ def test_a_run_with_a_webhook_delivers_its_success_and_log_once_its_guarded_stop
     # V03 / V10: the outcome goes to the webhook once the run has fully ended — after the guarded
     # stop of the environment it started — as the record a timer's `lastSuccess` would hold, with
     # the moment the run was asked for as its schedule and start, and its condensed log beside it.
+    # The clock moves between the asking and the end, so the two moments differ.
     h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, running=False)
     h.worker.conversations["claude-1"] = "0f5c2a9e"
     receiver = Receiver(h)
     service = _service(h, receiver=receiver)
     h.streams.default = [result_frame("All done.")]
+    ended = NOW + timedelta(minutes=7)
 
     async def scenario() -> str:
         run_id = await service.start(_request(webhookUrl=HOOK))
+        h.clock.now = ended
         await asyncio.gather(*service._tasks)
         await _until(lambda: len(receiver.bodies) == 1)
         return run_id
@@ -270,7 +273,7 @@ def test_a_run_with_a_webhook_delivers_its_success_and_log_once_its_guarded_stop
         success=TimerSuccess(
             scheduled_for=NOW,
             started_at=NOW,
-            ended_at=NOW,
+            ended_at=ended,
             env_id=BETA,
             session_name="claude-1",
             result="All done.",
