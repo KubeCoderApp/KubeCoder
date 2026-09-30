@@ -217,7 +217,7 @@ def test_registers_the_full_tool_surface() -> None:  # env + project + session +
         | set(EXPECTED_SESSION_TOOLS)
         | set(EXPECTED_TIMER_TOOLS)
     )
-    assert len(names) == 31
+    assert len(names) == 32
 
 
 def test_polling_only_no_notification_tool() -> None:  # CT-18

@@ -1,12 +1,14 @@
 """Timer MCP tools — the per-project scheduled prompts, managed across every project.
 
 list / get / create / delete / run-now, and a run's log, each over the operator's surface-①
-``/timers`` routes. A timer belongs to a project, named by its ``repo``, never to an environment:
-each run picks one of the project's environments when it falls due, so no tool here takes an ``env``
-(D153's second exception class, ``docs/tool-surface.md``). Replies follow D265: ``get_timer``
-returns the contracts ``Timer``, ``get_timer_log`` a run's whole log, ``list_timers`` headline rows,
-and each operation its own result. A run's outcome is read back with ``get_timer`` and its log with
-``get_timer_log``; the family never subscribes.
+``/timers`` routes; ``run_prompt`` runs one prompt as a timer's run is, over ``/prompt-runs``. A
+timer and a prompt run belong to a project, named by its ``repo``, never to an environment: each run
+picks one of the project's environments, so no tool here takes an ``env`` (D153's second exception
+class, ``docs/tool-surface.md``). Replies follow D265: ``get_timer`` returns the contracts
+``Timer``, ``get_timer_log`` a run's whole log, ``list_timers`` headline rows, and each operation
+its own result. A timer run's outcome is read back with ``get_timer`` and its log with
+``get_timer_log``; a prompt run's reaches its caller only through its webhook. The family never
+subscribes.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
-from kubecoder_contracts import CreateTimerRequest, Timer, TimerLogRecord
+from kubecoder_contracts import CreatePromptRunRequest, CreateTimerRequest, Timer, TimerLogRecord
 
 from ..context import AdapterContext
 from .errors import call_controller
@@ -56,6 +58,10 @@ class TimerRow(BaseModel):
 class CreatedTimer(BaseModel):
     timer_id: str
     next_run_at: datetime | None
+
+
+class StartedPromptRun(BaseModel):
+    run_id: str
 
 
 class TimerRunLog(BaseModel):
@@ -220,3 +226,54 @@ def register_timer_tools(mcp: FastMCP, context: AdapterContext) -> None:
         the timer's run is in flight."""
         await call_controller(controller.run_timer(timer_id))
         return {}
+
+    @mcp.tool()
+    async def run_prompt(
+        repo: Annotated[
+            str,
+            Field(description="The `owner/Name` repo whose project runs the prompt."),
+        ],
+        prompt: Annotated[str, Field(description="The prompt the run sends.")],
+        model: Annotated[
+            str | None,
+            Field(
+                description="Optional model for the run's session. Absent ⇒ none is passed, and "
+                "Claude's own configuration in the environment decides."
+            ),
+        ] = None,
+        reasoning_effort: Annotated[
+            str | None,
+            Field(
+                description="Optional reasoning-effort level for the run's session. Absent ⇒ none "
+                "is passed, and Claude's own configuration in the environment decides."
+            ),
+        ] = None,
+        webhook_url: Annotated[
+            str | None,
+            Field(
+                description="Optional absolute `http` or `https` URL the run's outcome is POSTed "
+                "to once the run has ended. Absent ⇒ the outcome is delivered nowhere."
+            ),
+        ] = None,
+    ) -> StartedPromptRun:
+        """Run a prompt once, now, exactly as a timer's run: a headless session in one of the
+        `repo` project's environments — the first one free, or a stopped one started for it and
+        stopped after; a run with no environment to use is skipped, never held. No environment of
+        the project needs to exist. Returns `{run_id}` at once while the run carries on.
+
+        The outcome arrives only by webhook: once the run has ended, `webhook_url` is POSTed
+        `{runId, repo, success, failure, log}` — `runId` the id returned here, exactly one of
+        `success` / `failure` set to the record a timer's `lastSuccess` / `lastFailure` would hold,
+        and `log` the run's condensed log lines. Delivery is best effort: a failed attempt is
+        retried for up to an hour, and a controller restart drops a pending delivery — a run in
+        flight at the restart delivers nothing. No tool reads a run back, so a run without
+        `webhook_url` reports to nobody. A refused field is a tool error naming it."""
+        request = CreatePromptRunRequest(
+            repo=repo,
+            prompt=prompt,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            webhook_url=webhook_url,
+        )
+        accepted = await call_controller(controller.run_prompt(request))
+        return StartedPromptRun(run_id=accepted.run_id)

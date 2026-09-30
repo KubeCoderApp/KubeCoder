@@ -60,9 +60,9 @@ SERVER_NAME = "kubecoder-mcp"
 SERVER_INSTRUCTIONS = (
     "KubeCoder MCP adapter — drive KubeCoder dev environments over the controller REST boundary. "
     "Every environment, session and project tool takes an explicit `env` identifier, except "
-    "`create_environment`, which names the `repo` to create one for. The timer tools take none: a "
-    "timer belongs to a project, named by its `repo`, and each run picks one of that project's "
-    "environments."
+    "`create_environment`, which names the `repo` to create one for. The timer tools and "
+    "`run_prompt` take none: a timer or a prompt run belongs to a project, named by its `repo`, "
+    "and each run picks one of that project's environments."
 )
 STREAMABLE_HTTP_PATH = "/mcp"
 

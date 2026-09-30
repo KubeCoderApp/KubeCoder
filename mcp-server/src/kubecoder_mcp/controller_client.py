@@ -24,6 +24,7 @@ import httpx
 from kubecoder_contracts import (
     ENV_WAIT_OUTCOME_HEADER,
     CreateEnvironmentRequest,
+    CreatePromptRunRequest,
     CreateTimerRequest,
     Environment,
     EnvironmentListResponse,
@@ -37,6 +38,7 @@ from kubecoder_contracts import (
     ProjectCommandRequest,
     ProjectCommandResult,
     ProjectListResponse,
+    PromptRunAccepted,
     RenameEnvironmentRequest,
     RepoCleanupResult,
     ResultEvent,
@@ -336,6 +338,15 @@ class ControllerClient:
         """Start an extra run of the timer now (``202``); a run already in flight is a ``409``."""
         resp = await self._request("POST", f"/timers/{timer_id}/run")
         return Timer.model_validate(resp.json())
+
+    # --- prompt runs -------------------------------------------------------------------
+
+    async def run_prompt(self, request: CreatePromptRunRequest) -> PromptRunAccepted:
+        """Start a prompt run in the project ``request.repo`` names (``202``), answered at once with
+        its id. An absent optional stays off the wire; ① applies every content rule."""
+        body = request.model_dump(mode="json", by_alias=True, exclude_none=True)
+        resp = await self._request("POST", "/prompt-runs", json=body)
+        return PromptRunAccepted.model_validate(resp.json())
 
     # --- sessions (shared lifecycle) ---------------------------------------------------
 

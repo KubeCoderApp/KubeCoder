@@ -16,7 +16,15 @@ import pytest
 from .conftest import call_tool, list_tool_names, make_context, mcp_session, tool_error_text
 
 EXPECTED_TIMER_TOOLS = sorted(
-    ["list_timers", "get_timer", "get_timer_log", "create_timer", "delete_timer", "run_timer"]
+    [
+        "list_timers",
+        "get_timer",
+        "get_timer_log",
+        "create_timer",
+        "delete_timer",
+        "run_timer",
+        "run_prompt",
+    ]
 )
 
 
@@ -96,6 +104,14 @@ def test_no_timer_tool_takes_an_env() -> None:  # D153: the family names a repo,
         assert set(tools[name].inputSchema["properties"]) == {"timer_id"}, name
     assert set(tools["get_timer_log"].inputSchema["properties"]) == {"timer_id", "record"}
     assert tools["get_timer_log"].inputSchema["required"] == ["timer_id"]
+    assert set(tools["run_prompt"].inputSchema["properties"]) == {
+        "repo",
+        "prompt",
+        "model",
+        "reasoning_effort",
+        "webhook_url",
+    }
+    assert tools["run_prompt"].inputSchema["required"] == ["repo", "prompt"]
 
 
 # --- list_timers -------------------------------------------------------------------------
@@ -457,6 +473,68 @@ def test_run_timer_while_running_is_a_conflict_tool_error() -> None:
     assert "the timer's run is in flight" in text
 
 
+# --- run_prompt ----------------------------------------------------------------------------
+
+
+def test_run_prompt_posts_the_camelcase_body_and_replies_with_the_run_id() -> None:
+    seen: list[httpx.Request] = []
+    context = make_context(_recorder(httpx.Response(202, json={"runId": "8c1f4e2a9b7d3c60"}), seen))
+
+    result = call_tool(
+        context,
+        "run_prompt",
+        {
+            "repo": "pvginkel/KubeCoder",
+            "prompt": "Triage the open issues.",
+            "model": "opus",
+            "reasoning_effort": "high",
+            "webhook_url": "https://hooks.example/prompt-runs",
+        },
+    )
+
+    assert result.isError is False
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/prompt-runs")
+    assert request.headers["authorization"] == "Bearer api-token"
+    assert json.loads(request.content) == {
+        "repo": "pvginkel/KubeCoder",
+        "prompt": "Triage the open issues.",
+        "model": "opus",
+        "reasoningEffort": "high",
+        "webhookUrl": "https://hooks.example/prompt-runs",
+    }
+    # The operation's own result: the run id alone (D265).
+    assert result.structuredContent == {"run_id": "8c1f4e2a9b7d3c60"}
+
+
+def test_run_prompt_omits_what_was_not_given() -> None:
+    seen: list[httpx.Request] = []
+    context = make_context(_recorder(httpx.Response(202, json={"runId": "8c1f4e2a9b7d3c60"}), seen))
+
+    result = call_tool(context, "run_prompt", {"repo": "pvginkel/KubeCoder", "prompt": "p"})
+
+    assert result.isError is False
+    assert json.loads(seen[0].content) == {"repo": "pvginkel/KubeCoder", "prompt": "p"}
+
+
+def test_run_prompt_refusal_is_a_tool_error_with_its_detail() -> None:
+    context = make_context(
+        lambda request: _problem(
+            422, "validation-error", "Validation failed", "webhookUrl: not an absolute http(s) URL"
+        )
+    )
+
+    result = call_tool(
+        context,
+        "run_prompt",
+        {"repo": "pvginkel/KubeCoder", "prompt": "p", "webhook_url": "/relative"},
+    )
+
+    text = tool_error_text(result)
+    assert "validation-error" in text
+    assert "webhookUrl: not an absolute http(s) URL" in text
+
+
 def test_transport_failure_is_a_tool_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
@@ -475,6 +553,7 @@ REPLY_SHAPES = {
     "create_timer": ["`{timer_id, next_run_at}`"],
     "delete_timer": ["`{}`"],
     "run_timer": ["`{}`", "get_timer"],
+    "run_prompt": ["`{run_id}`", "only by webhook", "best effort", "reports to nobody"],
 }
 
 
