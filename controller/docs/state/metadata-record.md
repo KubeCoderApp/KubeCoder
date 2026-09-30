@@ -5,9 +5,9 @@ derived from live Kubernetes objects (D046), persisted as `metadata.json` in the
 folder it sits in is [storage-and-metadata.md](storage-and-metadata.md); the projection that reads it
 is [reconcile-from-cluster.md](reconcile-from-cluster.md).
 
-The env's *shape* is deliberately **not** stored here. Profile, services, ports and ref are read from
-the on-disk manifest on every reconstitution (D045), so the record never has to be kept in step with
-a file the operator edits.
+The env's *shape* is deliberately **not** stored here. Profile, services, ports, ref and the declared
+repos are read from the on-disk manifest on every reconstitution (D045), so the record never has to
+be kept in step with a file the operator edits.
 
 ## The fields
 

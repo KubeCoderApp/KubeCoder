@@ -5,8 +5,8 @@ Sources, per env:
 
 - ``metadata.json`` on ZFS → identity (``envId``/``repo``), ``createdAt``, desired ``op``.
 - the on-disk ``.kubecoder/config.yaml`` → the env's *shape* (profile, services, ports,
-  capabilities, ref) — read fresh every time (D045), so an ad-hoc edit takes effect on the
-  next read.
+  capabilities, ref, the declared repos) — read fresh every time (D045), so an ad-hoc edit
+  takes effect on the next read.
 - the live pod/service (from the watch cache) → pod phase/ready/node, the LB IP.
 - the in-memory :class:`~kubecoder_controller.live.WorkerStatusCache`, holding the last
   ``WorkerStatus`` the SSE subscriber pulled from the env's worker ``GET /status`` (surface

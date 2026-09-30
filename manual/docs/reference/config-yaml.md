@@ -290,6 +290,14 @@ names the host it expected. An ordinary entry carries no such restriction: it ma
 Use `shared: true` for big read-only reference repositories that every environment of the project
 wants and none of them writes.
 
+**Seeing what an environment declares.** Inside the environment,
+[`kc env describe`](cli/kc-env-describe.md) ends with a `repos:` block — `repos` in its
+`--output=json` — listing the primary repository first and then each entry here in order: its URL,
+the absolute folder it is checked out or mounted at (`/work/<path>`), whether it is shared, and the
+`ref` it names, if any. It reads this file as it stands, so an entry you just added is listed before
+the restart that clones it. When the file is invalid, or the environment is in
+[recovery mode](../behavior/recovery-mode.md), only the primary repository is listed.
+
 A repository you need for one task rather than for the environment is not an entry at all: clone it
 yourself under `/work/scratch/<Repo>`, where it stays out of the session picker and is never set up
 at pod start ([where it goes](../behavior/persistence.md#work-your-checkouts)).

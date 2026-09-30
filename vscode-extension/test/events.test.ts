@@ -968,7 +968,7 @@ function envStateOpener(
 }
 
 // An environment as the controller pushes it: camelCase, `issues` always present. Only
-// a slice of the twenty fields — the reader hands the frame on verbatim, so what it does
+// a slice of its fields — the reader hands the frame on verbatim, so what it does
 // not read is carried through untouched. The slice is projected off the generated
 // declaration, so a contract rename breaks the compile rather than the fixture.
 type EnvironmentBody = Pick<Environment, 'envId' | 'name' | 'status' | 'mode' | 'setupRunning'> &

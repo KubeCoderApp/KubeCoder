@@ -46,7 +46,8 @@ the uv workspace, and runs under `go test` — see
 - **The session surfaces**, both kinds: the unified list and its required `SessionMode`, the flat
   `StatusSnapshot`, the headless request bodies, and the SSE `LogEvent` / `ResultEvent` payloads.
 - **The manifests as wire shapes** — `ProjectManifest`'s scalar-or-list verb normalization and the
-  `Autopatch.cycle` grammar, plus the remote project-command views.
+  leniencies it shares with `kc`'s Go reader (a null `projects:`, component or statement item is
+  empty; `Autopatch.cycle` is optional and any string), plus the project list and run views.
 - **Retirement proofs.** When a field is removed it is asserted *absent from the dump*, *rejected on
   parse*, and gone from `__all__`. This is how the no-tombstones rule is enforced mechanically rather
   than by review.

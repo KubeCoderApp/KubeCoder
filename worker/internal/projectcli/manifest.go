@@ -42,8 +42,8 @@ type Component struct {
 }
 
 // Autopatch is the reserved top-level `autopatch:` block. Today it carries only the cadence string;
-// nothing in the worker reads it (the cadence is validated by task 01's pydantic model and consumed
-// by the Ansible scheduler, both out of scope here).
+// nothing in KubeCoder reads it or checks its form — it is reserved for the out-of-scope Ansible
+// scheduler.
 type Autopatch struct {
 	Cycle string
 }

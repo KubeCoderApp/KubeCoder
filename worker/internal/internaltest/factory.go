@@ -647,7 +647,7 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 	authority := session.NewNameAuthority()
 	rt.Drive = drive.New(sessions, headless.NewEngine(cfg, authority), authority)
 	// Default the env-wide project coordinator over the config's repo dirs (empty by default, so the
-	// fan-out touches no real filesystem/subprocess and List/Run answer their success statuses for the
+	// fan-out touches no real filesystem/subprocess and Run answers its success status for the
 	// route-inventory probe). A test that needs scripted behaviour overrides rt.Projects with a
 	// FakeProjects.
 	rt.Projects = projects.New(cfg)

@@ -211,7 +211,7 @@ of a step that failed, in `failed_setup_steps`, and of no other.
 
 | Tool | Does |
 | --- | --- |
-| `list_projects` | the components commands can run in — `{project, description, cwd}` rows; a `repo` field joins a row only when the same project name appears in more than one of the env's repos. It answers for a stopped environment too, from the repos its next start checks out |
+| `list_projects` | the components commands can run in — `{project, description, cwd}` rows; a `repo` field joins a row only when the same project name appears in more than one of the env's repos. It answers for a stopped environment too; [which repositories it reads](../reference/project-yaml.md#who-reads-it) |
 | `build_project` / `test_project` / `lint_project` / `setup_project` | run the matching `kc project` verb, in one component or (with no `project`) all of them |
 
 The four run verbs **block until the command finishes** — minutes, for a slow build — and then

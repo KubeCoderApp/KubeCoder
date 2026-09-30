@@ -7,7 +7,8 @@ the contracts' ``ProjectManifest``, and the rows are the ones the worker's own r
 produce for the same files. Which repos are listed depends on the status. A running env lists the
 repos its pod was composed with: the env ConfigMap's ``repoDirs``, with each shared repo's clone
 located through the ``sharedrepo-<slug>`` mounts on the live pod. Any other env lists
-``Environment.repos``, which is what its next start composes.
+``Environment.repos``: ``config.yaml`` as it stands now, or the primary alone for a recovery env or
+one with no readable file.
 
 ``POST /environments/{id}/projects/{verb}`` forwards to the worker's surface-③ route on the pod IP +
 control port, like the code-tunnel / session proxies: the env must be ``running`` (else ``409``),

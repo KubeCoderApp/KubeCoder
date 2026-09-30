@@ -30,17 +30,17 @@ so the call graph stays single-directional and a worker never needs to know wher
 
 ## Every proxy is stateless and re-resolves per call
 
-`tunnel.py`, `sessions.py` and `projects.py` share one shape: resolve the env's `(pod IP, control
-token)` **off the event loop** (`anyio.to_thread` — the read touches k8s and disk), then `await` the
-async `httpx` call. Resolution is the enforcement point: an unknown env is the controller's own
-`404`, an env that is not `running` is `409 conflict`, and a missing pod IP or unreadable token is a
-`502`. The last two refuse in **one shared wording**: both fire on an env the store already calls
-`running`, so neither is a cause the caller can act on differently, and which of them fired goes to
-the log at `debug` rather than onto the wire. The token is read back from the per-env Secret on
-every call because the controller generates it at bring-up and keeps no copy (D019). No proxy holds
-per-session or per-project state, so a controller restart costs a caller nothing but the in-flight
-request. (An env whose worker cannot answer still has a session set — but that one is read off the
-worker's own registry on the share, not through these proxies:
+`tunnel.py`, `sessions.py` and the project run in `projects.py` share one shape: resolve the env's
+`(pod IP, control token)` **off the event loop** (`anyio.to_thread` — the read touches k8s and
+disk), then `await` the async `httpx` call. Resolution is the enforcement point: an unknown env is
+the controller's own `404`, an env that is not `running` is `409 conflict`, and a missing pod IP or
+unreadable token is a `502`. The last two refuse in **one shared wording**: both fire on an env the
+store already calls `running`, so neither is a cause the caller can act on differently, and which of
+them fired goes to the log at `debug` rather than onto the wire. The token is read back from the
+per-env Secret on every call because the controller generates it at bring-up and keeps no copy
+(D019). No proxy holds per-session or per-project state, so a controller restart costs a caller
+nothing but the in-flight request. (An env whose worker cannot answer still has a session set — but
+that one is read off the worker's own registry on the share, not through these proxies:
 [status-derivation.md](../state/status-derivation.md).)
 
 `WorkerClient` itself sends a JSON body **only when one is given** and query params only when
@@ -82,11 +82,12 @@ disconnect or a normal end — exits the stream context so the worker's turn rea
 
 ### The project-command proxy (D152)
 
-`ProjectService` fronts `GET /projects` (the env-wide list) and `POST /projects/{verb}`
-(`kc project setup|build|test|lint`, with an optional component selector). The controller keeps no
-project state and validates no verb — `{verb}` is proxied one-for-one, so an unknown verb is the
-worker's `404`. It rides a **dedicated long-read-timeout client** because a build, test or setup can
-legitimately run for minutes.
+`ProjectService` fronts `POST /projects/{verb}` (`kc project setup|build|test|lint`, with an
+optional component selector). The env's project list is not proxied: the controller reads it off the
+share itself ([project-list.md](project-list.md)). The controller keeps no project state and
+validates no verb — `{verb}` is proxied one-for-one, so an unknown verb is the worker's `404`. It
+rides a **dedicated long-read-timeout client** because a build, test or setup can legitimately run
+for minutes.
 
 A command that **runs but fails** — a red test, a nonzero build — is **data, not an error**: the
 worker answers `200` with `ok=false` and a nonzero `exitCode`, which the proxy passes straight

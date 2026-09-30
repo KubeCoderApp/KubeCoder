@@ -5,15 +5,16 @@ The north-facing MCP adapter's project tools (`list_projects`, plus
 `build_project` / `test_project` / `lint_project` / `setup_project`) drive them: the controller's
 `GET /environments/{envId}/projects` answers the env-wide project list itself, and `POST
 /projects/{verb}` runs a `kc project` verb over the controller→worker path. These are the flat
-wire shapes those endpoints exchange, defined once here and projected to Go via codegen (D067) —
-the worker (surface ③) and controller (surface ①) mirror them identically. See
+wire shapes those endpoints exchange, defined once here. The list pair is the controller's alone;
+the run pair (`ProjectCommandRequest` / `ProjectCommandResult`) is projected to Go via codegen
+(D067), so the worker (surface ③) and controller (surface ①) mirror it identically. See
 docs/api/worker-api.md and docs/api/controller-api.md.
 
 Unlike `ProjectManifest` (D148, `project.py`) — the author-facing `.kubecoder/project.yaml`
 schema of record, deliberately kept OUTSIDE the Go-codegen closure because its `str | list[str]`
 verb union has no faithful Go projection — these views are **flat** (plain `str`/`int`/`bool`
-fields plus a list of flat objects), so they project cleanly and JOIN the worker Go closure, its
-golden fixtures, and the CN-07 route inventory (see docs/go-codegen.md).
+fields plus a list of flat objects), so the run pair projects cleanly and JOINS the worker Go
+closure, its golden fixtures, and the CN-07 route inventory (see docs/go-codegen.md).
 
 **No MCP tool-def model is defined here.** The north-facing MCP adapter (D151, slice 076) is
 Python and registers its tools in-process against the MCP SDK, reusing these contract models

@@ -4,11 +4,12 @@ This is the author-facing file naming a repo's **stable build/test/lint/setup en
 one set per build unit ("component"). It lives beside `.kubecoder/config.yaml` (the
 environment-shape `Manifest`) but owns a distinct concern: `config.yaml` owns the environment's
 *shape* (extra repos, apt packages, secrets, toolchain sidecars), `project.yaml` owns *project
-automation*. Unlike `config.yaml` (controller-parsed), `project.yaml` is read by `kc` (the worker
-Go binary), which hand-writes its own Go mirror of this schema — so this model is the **schema of
-record**, not a codegen source, and is deliberately kept OUTSIDE the worker Go-codegen closure
-(the `str | list[str]` verb union has no faithful Go projection, and `kc` reads YAML the generated
-json-tagged struct would not serve). See `docs/project-manifest.md` and `docs/go-codegen.md`.
+automation*. The controller parses it with this model only to list an env's projects; everything
+that runs a verb reads it through `kc` (the worker Go binary), which hand-writes its own Go mirror
+of this schema — so this model is the **schema of record**, not a codegen source, and is
+deliberately kept OUTSIDE the worker Go-codegen closure (the `str | list[str]` verb union has no
+faithful Go projection, and `kc` reads YAML the generated json-tagged struct would not serve). See
+`docs/project-manifest.md` and `docs/go-codegen.md`.
 """
 
 from __future__ import annotations

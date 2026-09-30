@@ -16,7 +16,9 @@ They reuse the shared reader (`Load`), the parsed `Manifest`, and `ResolveCwd` �
   order: name, its **effective cwd** (the resolved path the runner would use, via `ResolveCwd` — so
   `list` and the execution verbs agree on where each component runs), and its description. This is
   the "which sub-projects exist" answer — the component names the execution verbs accept, as
-  positionals or `--project` values — and the input the MCP `list_projects` tool surfaces.
+  positionals or `--project` values — and, per repo, the components the MCP `list_projects` tool
+  reports, which the controller reads from the same file
+  ([project-list.md](../../controller/docs/surfaces/project-list.md)).
 
   ```
   root        /work/KubeCoder             the KubeCoder monorepo

@@ -39,10 +39,12 @@ surface-① responses into its own subset types — the rename result, the `Prob
 (its `type`, `title` and `detail`, plus the three `admission-blocked` extension members and a
 `validation-error`'s `errors` list, which `kc` renders), the catalog view, a `Timer` subset carrying only what `kc timer list`
 renders beside the document it was decoded from ([timer-cli.md](timer-cli.md)), and an
-`Environment` subset that reads only the **live** fields `kc` renders — the compose-time half of
-`kc env describe`'s rundown comes off the pod's own env file instead
-([env-describe.md](env-describe.md)), so a field a config edit could arrive early through is not
-decoded here at all. They are explicitly *not* contracts: the
+`Environment` subset that reads only what `kc` renders from the controller: the **live** fields,
+and the declared `repos` — the one block `kc env describe` reports as `config.yaml` declares it now
+rather than as the pod was composed. The compose-time half of the rundown comes off the pod's own
+env file instead ([env-describe.md](env-describe.md)), so the other fields a config edit could
+arrive early through — the ports, the endpoints, the memory limit, the compose-time capabilities —
+are not decoded here at all. They are explicitly *not* contracts: the
 worker is a client here, and a tolerant subset means a controller field addition cannot break `kc`.
 `envdescribecli` then projects that further into its **own** render shape, so `--output=json` emits
 kc's view rather than the raw controller document; `kc timer list --output=json` is the one that

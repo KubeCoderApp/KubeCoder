@@ -118,7 +118,7 @@ function configFor(port: number, baseUrl?: string): ControllerConfig {
   return { baseUrl: baseUrl || 'http://127.0.0.1:' + port, credential: CREDENTIAL };
 }
 
-// An environment as the controller lists it: a slice of the twenty fields, projected off the
+// An environment as the controller lists it: a slice of its fields, projected off the
 // generated declaration so a contract rename breaks the compile rather than the fixture. The
 // client hands the decoded body back verbatim, so what it does not read rides through untouched.
 type EnvironmentBody = Pick<Environment, 'envId' | 'name' | 'status'>;

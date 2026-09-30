@@ -278,10 +278,10 @@ type Runtime struct {
 	Notifier    Notifier
 	OpenSession OpenSignaler
 	Cwds        CwdLister
-	// Projects is the env-wide project-command coordinator (slice 076) the surface-③ /projects
-	// routes reach. Like Drive it is a PUBLIC field set after construction (main.go injects
-	// projects.New over the config's repo dirs; the test factory defaults one), keeping the
-	// runtime.New signature stable.
+	// Projects is the env-wide project-command coordinator (slice 076) the surface-③
+	// POST /projects/{verb} route reaches. Like Drive it is a PUBLIC field set after construction
+	// (main.go injects projects.New over the config's repo dirs; the test factory defaults one),
+	// keeping the runtime.New signature stable.
 	Projects Projects
 	// Viewers is the VS Code viewer-presence claim table (slice 108) the localhost
 	// POST /local/viewers route records reports through. A public field like Drive and Projects, set

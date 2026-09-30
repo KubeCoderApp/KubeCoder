@@ -16,11 +16,12 @@ controller's gathering seam — the sources, the join key, and what the projecti
    worker's own registry beside this file rather than copied into it
    ([status-derivation.md](status-derivation.md)).
 2. the on-disk **`.kubecoder/config.yaml`** manifest in the primary checkout → the env's *shape*
-   (profile, services, ports, capabilities, ref). Read **fresh every time** (D045), so an ad-hoc edit
-   takes effect on the next read. The one env whose file is *not* read is one in
-   [recovery mode](../lifecycle/recovery-mode.md), whose pod is the constant floor: its declarations
-   were never applied, so projecting them would describe a pod that does not exist, and the file is
-   no evidence either way — a manifest refused by a validator or by `compose` parses perfectly here.
+   (profile, services, ports, capabilities, ref, the declared `repos`). Read **fresh every time**
+   (D045), so an ad-hoc edit takes effect on the next read. The one env whose file is *not* read is
+   one in [recovery mode](../lifecycle/recovery-mode.md), whose pod is the constant floor: its
+   declarations were never applied, so projecting them would describe a pod that does not exist, and
+   the file is no evidence either way — a manifest refused by a validator or by `compose` parses
+   perfectly here.
 3. the live **pod and Service** snapshots from the watch cache (`live.py`) → phase, ready, node and
    the LB IP, plus the container names the pod's spec declares ([watch.md](watch.md)). The env's DNS
    name is **not** among them — it is derived from the env-id and the deployment's suffix, never read
@@ -125,7 +126,7 @@ projection guards is the divergence, and it resolves it in the **pod's** favour:
 catalog Secret. It also diagnoses the divergence no further than answering around it — no cause is
 attributed, an edit since bring-up and a withdrawn catalog entry being indistinguishable from here. A
 `recovery` env is not this case at all: `_load_manifest` answers *absent* off the mode alone without
-opening the file, so no services and no ports follow
+opening the file, so no services and no ports follow, and `repos` names the primary alone
 ([recovery-mode.md](../lifecycle/recovery-mode.md)).
 
 The ordinary read-model caveat is the general form of the same rule: the manifest is read fresh while

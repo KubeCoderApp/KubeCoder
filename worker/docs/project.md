@@ -12,10 +12,12 @@ extension puts one palette entry on each, run in the env's primary repo as a VS 
 ([vscode-extension/docs/palette-commands.md](../../vscode-extension/docs/palette-commands.md)). It is
 this CLI they run — a process in one of that window's terminals, not the remote surface below.
 
-The same runner is also exposed **remotely** on surface ③ (`GET /projects`,
-`POST /projects/{verb}`) so the north MCP adapter can list an env's projects and run its automation
-without an interactive session; the daemon fans this single-repo, cwd-bound core out over the env's
-repos. See [api/surface-3.md](api/surface-3.md#the-remote-project-command-surface).
+The same runner is also exposed **remotely** on surface ③ (`POST /projects/{verb}`) so the north
+MCP adapter can run an env's automation without an interactive session; the daemon fans this
+single-repo, cwd-bound core out over the env's repos. See
+[api/surface-3.md](api/surface-3.md#the-remote-project-command-surface). The env's project *list*
+is not the worker's: the controller reads each repo's manifest off the share itself
+([controller/docs/surfaces/project-list.md](../../controller/docs/surfaces/project-list.md)).
 
 ## Pure-local, like cexec
 
@@ -124,7 +126,8 @@ justification for two files:
 - **`config.yaml`** (`Manifest`) owns the environment's **shape** — extra repos, apt `packages`,
   secrets, toolchain sidecars. It is **controller-parsed** at (re)constitution.
 - **`project.yaml`** (`ProjectManifest`) owns **project automation** — how to set up, build, test,
-  and lint the repo's build units. It is **`kc`-parsed**, pure-local.
+  and lint the repo's build units. It is **`kc`-parsed**, pure-local, for everything that runs a
+  verb; the controller parses it too, only to list an env's projects.
 
 Because of this, build/test/lint does **not** belong in `config.yaml`, and setup needs no bridge
 between the two files: at pod start the worker runs the project setup itself, in every configured

@@ -82,8 +82,9 @@ not read at all:
 - **`_load_manifest` answers "absent" without opening the file.** Its declarations were never
   applied, so projecting them would describe a pod that does not exist — and the file is no evidence
   either way, a manifest refused by a validator or by `compose` parsing perfectly on the next read.
-  No services, no ports and no `ref` follow from that, and the broken-manifest `warning` is
-  suppressed with it ([issues-channel.md](../state/issues-channel.md)).
+  No services, no ports and no `ref` follow from that, `repos` names the primary repo alone, and
+  the broken-manifest `warning` is suppressed with it
+  ([issues-channel.md](../state/issues-channel.md)).
 - **`capabilities.fleetAdmin.enabled` is `false`**, and no gap warning rides with it: the floor pod
   was composed from no manifest, so the env is not asking
   ([fleet-admin.md](../../../docs/platform/fleet-admin.md)).

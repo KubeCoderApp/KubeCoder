@@ -6,9 +6,9 @@ answer. An agent asked to build runs [`kc project build`](cli/kc-project-build.m
 build, not a plausible guess at one; a green `kc project build && kc project test` is a signal you
 can trust.
 
-It is read **inside the environment**, not by the pod builder: editing it takes effect on the next
-run — there is nothing to apply and nothing to restart. Unlike `config.yaml`, the environment does
-not have to be rebuilt for a change here to count.
+It is read **as it stands, every time it is used** — building the pod never reads it: editing it
+takes effect on the next run, and there is nothing to apply and nothing to restart. Unlike
+`config.yaml`, the environment does not have to be rebuilt for a change here to count.
 
 ## Which file do you want?
 
@@ -57,6 +57,18 @@ Two consequences:
 - A **malformed** `project.yaml` in *any* repository of the environment fails the whole env-wide
   listing — not just that repository's. A broken file in a repo you are not working in will still
   break the remote list.
+
+The listing answers whether or not the environment is running; running the verbs needs it running.
+Which repositories it reads depends on that:
+
+- **A running environment** — the repositories its pod was started with, the same ones the verbs
+  run in. A repository you add to [`repos:`](config-yaml.md#repos) joins the list with the restart
+  that checks it out.
+- **An environment that is not running** — the repositories `config.yaml` lists as it stands now.
+  When that file is invalid, or the environment is in [recovery mode](../behavior/recovery-mode.md),
+  only the primary repository.
+
+A repository with no checkout to read contributes nothing to the list.
 
 **3. The environment itself, at pod start.** It runs the `setup` verb — and only that one — in the
 primary repository and in every extra [`repos:`](config-yaml.md#repos) checkout that has a

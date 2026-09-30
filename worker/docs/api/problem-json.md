@@ -32,7 +32,7 @@ a busy 409 through distinctly from its own env-not-running 409.
 
 The 500 sources are wider than a session launch: a failed drive op, a failed `POST /env-name` write or
 remove, a host-identity `PUT` whose body the sshd capability cannot use (a decode failure and a
-key or certificate that does not parse map alike), the project list and run routes,
+key or certificate that does not parse map alike), the project run route,
 `POST /local/sessions/{name}/open`, and a response writer that
 is not an `http.Flusher` on any of the three SSE handlers.
 

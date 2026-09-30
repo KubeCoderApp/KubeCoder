@@ -31,7 +31,7 @@ And nothing else. **None of what your file declares is in effect**: no services,
 no exposed ports, no image builder, no extra or shared repositories, no home overlays, none of your
 `env`, `secrets`, `secretFiles`, `packages` or `setup`. The card lists no services and no ports, and
 [`kc env describe`](../reference/cli/kc-env-describe.md) prints `(none)` for every section below the
-header.
+header but `repos:`, which names your primary repository alone.
 
 Three absences are worth calling out because they are not simply "your file, ignored":
 

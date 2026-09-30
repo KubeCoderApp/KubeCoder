@@ -272,10 +272,11 @@ def build_context(
     session_service = SessionService(
         store, cache, k8s, worker_client, open_response_stream(sessions_stream_http_client)
     )
-    # 076 — the per-env project-command proxy: list the env's projects + run `kc project <verb>`
-    # in the pod. Stateless like the tunnel/session proxies, but on a DEDICATED worker client whose
-    # long read timeout (PROJECT_COMMAND_TIMEOUT) outlives a minutes-long build/test/setup — the
-    # shared 15 s worker client would abort a still-running command as a spurious 502.
+    # 076 — the env's project list (read off the share) and the project-command proxy that runs
+    # `kc project <verb>` in the pod. The proxy is stateless like the tunnel/session proxies, but on
+    # a DEDICATED worker client whose long read timeout (PROJECT_COMMAND_TIMEOUT) outlives a
+    # minutes-long build/test/setup — the shared 15 s worker client would abort a still-running
+    # command as a spurious 502.
     project_worker_http_client = httpx.AsyncClient(timeout=PROJECT_COMMAND_TIMEOUT)
     project_service = ProjectService(
         store,

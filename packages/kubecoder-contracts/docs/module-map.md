@@ -36,9 +36,9 @@ module rather than being filed under whichever surface came first.
   `SessionView` and `StatusSnapshot`. The SSE response stream frames two **flat** payloads —
   `LogEvent` and the terminal `ResultEvent` — named by the SSE `event:` field rather than by a union
   tag, the same reason `notifications.py` is flat.
-- **`project_command.py`** — the remote project-command pair (D152): listing an env's build units and
-  running `kc project <verb>` in the env pod, proxied on ①. Deliberately flat, so unlike
-  `project.py` these shapes join the worker Go closure.
+- **`project_command.py`** — the env's project list, which the controller answers on ① itself, and
+  the remote project-command pair (D152) that runs `kc project <verb>` in the env pod, proxied on ①.
+  All four are flat, but only the run pair joins the worker Go closure: the worker serves no list.
 - **`setup_status.py`** — the advisory setup progress the worker publishes, surfaced verbatim on
   `WorkerStatus.setup` and on `Environment.setup`.
 

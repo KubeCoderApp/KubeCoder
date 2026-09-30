@@ -109,7 +109,7 @@ function configFor(port: number, baseUrl?: string): ControllerConfig {
 }
 
 // An environment snapshot as the controller sends it: camelCase, `issues` always
-// present. Only a slice of the twenty fields — the client returns the body verbatim,
+// present. Only a slice of its fields — the client returns the body verbatim,
 // so the shape it does not read is carried through untouched. The slice is projected
 // off the generated declaration, so a contract rename breaks the compile rather than
 // the fixture.

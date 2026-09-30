@@ -53,7 +53,7 @@ Unknown keys are rejected everywhere (`extra="forbid"`), never silently dropped.
 
 ## Deliberately outside the worker Go-codegen closure
 
-Unlike the surface-③ wire shapes — including `project_command.py`'s remote-command views, which *do*
+Unlike the surface-③ wire shapes — including `project_command.py`'s run pair, which *does*
 project — `ProjectManifest` is not in `ROOT_MODELS` and is not emitted into
 `worker/internal/contracts/` ([go-codegen.md](go-codegen.md)). Two reasons:
 

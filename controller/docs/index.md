@@ -305,6 +305,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   client is for and what it is not, stateless per-call re-resolution, sessions, the headless drive
   proxy (D149/D150), the project-command proxy (D152), the two pushes and what a failed one costs,
   and the error mapping.
+- [surfaces/project-list.md](surfaces/project-list.md) — `GET …/projects` answered off the share in
+  every env status, no worker call: a running env walks the repos its pod was composed with (the env
+  ConfigMap's `repoDirs`, shared clones found through the pod's mounts), every other env its declared
+  repos, and a `project.yaml` reader that follows `kc`'s.
 - [surfaces/notifications.md](surfaces/notifications.md) — the worker's server→client SSE stream
   (D074): the two forwards and the refresh's one further consumer (the pod-start SSH host-identity
   push), this channel's ownership of the worker-status cache entry (D097/D099),

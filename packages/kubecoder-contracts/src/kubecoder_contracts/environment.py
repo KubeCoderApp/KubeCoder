@@ -334,8 +334,9 @@ class Environment(CamelModel):
     # outcome and by nothing else, so it survives a stop and every op transition and is left only
     # by a successful normal bring-up. A `recovery` env's pod is the constant floor: the refusal
     # behind it rides the `issues` channel (D165 binds that channel, so there is no second prose
-    # field for it), and the env projects no services, no ports and `github: none` whatever the
-    # file on disk says. Consumers branch on THIS, never on issue prose.
+    # field for it), and the env projects no services, no ports, `repos` naming the primary alone
+    # and `github: none` whatever the file on disk says. Consumers branch on THIS, never on issue
+    # prose.
     mode: EnvMode
 
     pod: PodInfo | None = None  # null while stopped/deleting
