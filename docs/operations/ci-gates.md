@@ -141,15 +141,16 @@ the two binaries that script pipes a report through — are test dependencies of
 no skip guard behind them.
 
 **The `golang` container runs the image the local `go` toolchain sidecar runs**, named in this repo's
-`Jenkinsfile` as `registry:5000/kube-coder-go-toolchain:latest` and pulled `alwaysPullImage: true`.
+`Jenkinsfile` as `registry:5000/kube-coder-go-toolchain:latest` and pulled `Always`, as the library's
+`podYaml` pulls every container it renders.
 One image across both homes is what makes a CI-only failure in the Go suite reproducible on a
 workstation rather than only arguable: the suite drives one tmux, not two whose versions can diverge,
 and the worker's real-tmux helper carries timing guards written against the tmux it actually meets
 ([../../worker/docs/testing.md](../../worker/docs/testing.md)). The image floats on `:latest`, as the
-sidecar's does, which is what makes the pull policy load-bearing — without it the Kubernetes plugin
-falls back to `IfNotPresent` and a node's cached layer reopens the gap silently. `tmux -V` is not a
-gate: it records in the build log which tmux the real-tmux suite ran against, so a version move in
-the shared image reads as itself rather than as a flake.
+sidecar's does, which is what makes the pull policy load-bearing — under `IfNotPresent` a node's
+cached layer would reopen the gap silently. `tmux -V` is not a gate: it records in the build log
+which tmux the real-tmux suite ran against, so a version move in the shared image reads as itself
+rather than as a flake.
 
 **The `golang` container declares its own share** — 2 CPU / 2Gi requested, 4 CPU / 4Gi limit — in
 this repo's `Jenkinsfile` rather than inheriting from the `jenkins-agent kaniko` pod template, which
