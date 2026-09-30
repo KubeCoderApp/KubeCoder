@@ -23,6 +23,7 @@ from kubecoder_contracts import (
     TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
+    TimerLogRecord,
     TimerRunning,
     TimerSuccess,
 )
@@ -383,6 +384,88 @@ def test_run_now_runs_through_the_scheduler_and_records_its_outcome(
     assert (failure["outcome"], failure["reason"]) == ("skipped", "no-environment")
     assert failure["scheduledFor"] == "2026-09-18T08:00:00Z"
     assert read == {**created, "lastFailure": failure}
+
+
+# --- a run's log ------------------------------------------------------------------------
+
+
+def test_the_log_route_reads_the_latest_run_or_the_record_named(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06 / V08: without an argument the later record's run; `record` names either. A record whose
+    # run left no log reads `lines: null`, never the previous run's.
+    _seed(metadata_store)
+    context = _context(config, settings, metadata_store)
+    client = TestClient(create_app(context))
+    later = NOW + timedelta(hours=1)
+    context.timers.finish("0a1b2c3d", _success(NOW), ["line one", "line two"])
+    context.timers.finish("0a1b2c3d", _failure(later), None)
+
+    latest = client.get("/timers/0a1b2c3d/log", headers=BOT)
+    assert latest.status_code == 200, latest.text
+    assert latest.json() == {
+        "record": "failure",
+        "startedAt": "2026-09-18T09:00:00Z",
+        "endedAt": "2026-09-18T09:00:00Z",
+        "lines": None,
+    }
+    success = client.get("/timers/0a1b2c3d/log", headers=BOT, params={"record": "success"})
+    assert success.json() == {
+        "record": "success",
+        "startedAt": "2026-09-18T08:00:00Z",
+        "endedAt": "2026-09-18T08:00:00Z",
+        "lines": ["line one", "line two"],
+    }
+    failure = client.get("/timers/0a1b2c3d/log", headers=BOT, params={"record": "failure"})
+    assert failure.json() == latest.json()
+
+
+def test_the_log_route_answers_not_found_for_no_timer_or_no_such_run(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    _seed(metadata_store)
+    context = _context(config, settings, metadata_store)
+    client = TestClient(create_app(context))
+
+    for params, title in (
+        ({}, "timer '0a1b2c3d' has never run"),
+        ({"record": "failure"}, "timer '0a1b2c3d' has no last failure"),
+    ):
+        response = client.get("/timers/0a1b2c3d/log", headers=BOT, params=params)
+        assert (response.status_code, response.json()["type"]) == (404, "not-found")
+        assert response.json()["title"] == title
+    context.timers.finish("0a1b2c3d", _failure(NOW), ["failed"])
+    response = client.get("/timers/0a1b2c3d/log", headers=BOT, params={"record": "success"})
+    assert response.json()["title"] == "timer '0a1b2c3d' has no last success"
+
+    missing = client.get("/timers/ffffffff/log", headers=BOT)
+    assert (missing.status_code, missing.json()["title"]) == (404, "timer 'ffffffff' not found")
+    refused = client.get("/timers/0a1b2c3d/log", headers=BOT, params={"record": "latest"})
+    assert (refused.status_code, refused.json()["type"]) == (422, "validation-error")
+
+
+@pytest.mark.parametrize("family", ["fleet", "env"])
+def test_deleting_a_timer_through_either_family_deletes_its_logs(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, family: str
+) -> None:
+    # V09.
+    write_env(metadata_store, ENV_ID, ENV_REPO)
+    _seed(metadata_store)
+    _seed(metadata_store, timer_id="1f2e3d4c")
+    context = _context(config, settings, metadata_store)
+    client = TestClient(create_app(context))
+    for timer_id in ("0a1b2c3d", "1f2e3d4c"):
+        context.timers.finish(timer_id, _success(NOW), ["ok"])
+        context.timers.finish(timer_id, _failure(NOW), ["failed"])
+
+    path = "/timers/0a1b2c3d" if family == "fleet" else f"/environments/{ENV_ID}/timers/0a1b2c3d"
+    assert client.delete(path, headers=BOT).status_code == 204
+
+    assert sorted(p.name for p in _logs_dir(metadata_store).iterdir()) == [
+        "1f2e3d4c-failure.json",
+        "1f2e3d4c-success.json",
+    ]
+    assert client.get("/timers/0a1b2c3d/log", headers=BOT).status_code == 404
 
 
 # --- the env family --------------------------------------------------------------------
@@ -790,9 +873,10 @@ def test_finish_records_the_outcome_and_clears_running(
         session_name="claude-2",
         result="Done.",
     )
-    service.finish("0a1b2c3d", success)
+    service.finish("0a1b2c3d", success, ["the success"])
     read = service.get("0a1b2c3d")
     assert (read.running, read.last_success, read.last_failure) == (None, success, None)
+    assert service.log("0a1b2c3d").lines == ["the success"]
 
     service.run_pass(at + timedelta(minutes=5))
     failure = TimerFailure(
@@ -802,9 +886,10 @@ def test_finish_records_the_outcome_and_clears_running(
         outcome=TimerFailureOutcome.skipped,
         reason=TimerFailureReason.no_environment,
     )
-    service.finish("0a1b2c3d", failure)
+    service.finish("0a1b2c3d", failure, None)
     read = service.get("0a1b2c3d")
     assert (read.running, read.last_success, read.last_failure) == (None, success, failure)
+    assert service.log("0a1b2c3d", TimerLogRecord.failure).lines is None
 
 
 def _success(ended_at: datetime) -> TimerSuccess:
@@ -816,6 +901,20 @@ def _success(ended_at: datetime) -> TimerSuccess:
         session_name="claude-1",
         result="Done.",
     )
+
+
+def _failure(started_at: datetime) -> TimerFailure:
+    return TimerFailure(
+        scheduled_for=started_at,
+        started_at=started_at,
+        ended_at=started_at,
+        outcome=TimerFailureOutcome.skipped,
+        reason=TimerFailureReason.no_environment,
+    )
+
+
+def _logs_dir(metadata_store: MetadataStore) -> Path:
+    return Path(metadata_store.root) / "system" / "timer-logs"
 
 
 def test_a_fired_one_off_is_retired_a_week_after_its_last_run_and_publishes_its_going(
@@ -840,6 +939,20 @@ def test_a_fired_one_off_is_retired_a_week_after_its_last_run_and_publishes_its_
 
     assert service.list() == []
     assert TimerStore(metadata_store.root).list() == ()
+
+
+def test_the_retired_one_off_takes_its_logs_with_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V09: the one-off retention is a deletion like any other.
+    _seed(metadata_store, cron=None, at=NOW, last_scheduled_for=NOW)
+    service = _context(config, settings, metadata_store).timers
+    service.finish("0a1b2c3d", _success(NOW), ["ok"])
+    service.finish("0a1b2c3d", _failure(NOW), ["failed"])
+
+    assert service.retire(NOW + ONE_OFF_RETENTION) == ["0a1b2c3d"]
+
+    assert list(_logs_dir(metadata_store).iterdir()) == []
 
 
 def test_retention_counts_from_the_last_run_and_spares_what_can_still_run(

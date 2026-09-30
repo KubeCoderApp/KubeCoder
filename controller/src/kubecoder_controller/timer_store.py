@@ -22,6 +22,17 @@ dropped from the set with an error naming it; the next write leaves it out.
 
 **One observer sees every change** (:meth:`TimerStore.observe`): it is handed the set as it stands,
 then each set a write commits, all under the lock, so it sees them in commit order.
+
+**Each timer keeps two run logs beside the file** — the condensed log of the run behind
+``lastSuccess`` and of the one behind ``lastFailure`` (slice 237)::
+
+    <zfs>/system/timer-logs/<timerId>-success.json   # {"startedAt", "endedAt", "lines": [...]}
+    <zfs>/system/timer-logs/<timerId>-failure.json
+
+A log is written in the write that lands its record (:meth:`TimerStore.record_run`), ahead of it,
+and names its record's run by ``startedAt`` / ``endedAt``: a log that names another run — the two
+files are not replaced as one — reads as none, so a record never reads the previous run's log. A
+record landing with no log removes its kind's file; deleting a timer removes both.
 """
 
 from __future__ import annotations
@@ -31,6 +42,7 @@ import logging
 import re
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -38,13 +50,14 @@ from croniter import CroniterBadDateError, croniter
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
-from kubecoder_contracts import TimerFailure, TimerRunning, TimerSuccess
+from kubecoder_contracts import TimerFailure, TimerLogRecord, TimerRunning, TimerSuccess
 
 from .config import SYSTEM_SUBDIR
 
 logger = logging.getLogger(__name__)
 
 TIMERS_FILENAME = "timers.json"
+TIMER_LOGS_DIRNAME = "timer-logs"
 
 CRON_FIELDS = 5
 
@@ -111,6 +124,40 @@ class StoredTimer(BaseModel):
         return self
 
 
+class _StoredLog(BaseModel):
+    """A run's condensed log as the share holds it, naming its record's run."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True)
+
+    started_at: datetime
+    ended_at: datetime
+    lines: list[str]
+
+
+@dataclass(frozen=True)
+class RunLog:
+    """One of a timer's records and the log of its run, read together."""
+
+    kind: TimerLogRecord
+    record: TimerSuccess | TimerFailure
+    lines: list[str] | None  # None: the run left no log
+
+
+def run_record(timer: StoredTimer, kind: TimerLogRecord) -> TimerSuccess | TimerFailure | None:
+    return timer.last_success if kind is TimerLogRecord.success else timer.last_failure
+
+
+def latest_record(timer: StoredTimer) -> TimerLogRecord | None:
+    """The kind of the timer's later record, else ``None`` on a timer that has never run. A timer's
+    runs never overlap, so the later start is the later run."""
+    success, failure = timer.last_success, timer.last_failure
+    if success is None and failure is None:
+        return None
+    if failure is None or (success is not None and success.started_at > failure.started_at):
+        return TimerLogRecord.success
+    return TimerLogRecord.failure
+
+
 def _unobserved(_timers: tuple[StoredTimer, ...]) -> None:
     """The observer of a store nobody has called :meth:`TimerStore.observe` on."""
 
@@ -167,6 +214,8 @@ class TimerStore:
             kept = tuple(t for t in self._timers if t.timer_id != timer_id or not in_scope(t))
             if len(kept) == len(self._timers):
                 return False
+            for kind in TimerLogRecord:
+                self._log_path(timer_id, kind).unlink(missing_ok=True)
             self._commit(kept)
         return True
 
@@ -187,6 +236,60 @@ class TimerStore:
                 self._commit(tuple(after if t.timer_id == timer_id else t for t in self._timers))
         return before, after
 
+    def record_run(
+        self,
+        timer_id: str,
+        kind: TimerLogRecord,
+        change: Callable[[StoredTimer], StoredTimer],
+        log: list[str] | None,
+    ) -> bool:
+        """Replace the timer under ``timer_id`` with ``change`` of it, which lands its ``kind``
+        record, and that kind's log with ``log`` — ``None``: the run left none — under the lock.
+        ``False`` when there is no such timer, and no log is written. Raises
+        :class:`TimerStoreUnreadable` when the file was never read, ahead of the ``False``."""
+        self._refuse_unread_write()
+        with self._lock:
+            before = self.get(timer_id)
+            if before is None:
+                return False
+            after = change(before)
+            record = run_record(after, kind)
+            assert record is not None  # `change` lands the kind's record
+            path = self._log_path(timer_id, kind)
+            if log is None:
+                path.unlink(missing_ok=True)
+            else:
+                stored = _StoredLog(
+                    started_at=record.started_at, ended_at=record.ended_at, lines=log
+                )
+                _replace(path, stored.model_dump_json(by_alias=True))
+            self._commit(tuple(after if t.timer_id == timer_id else t for t in self._timers))
+        return True
+
+    def run_log(self, timer_id: str, kind: TimerLogRecord | None) -> RunLog | None:
+        """The timer's ``kind`` record — with ``None``, its later one — and that record's run's log,
+        read together under the lock. ``None`` when there is no such timer or record."""
+        with self._lock:
+            timer = self.get(timer_id)
+            if timer is None:
+                return None
+            if kind is None:
+                kind = latest_record(timer)
+            if kind is None:
+                return None
+            record = run_record(timer, kind)
+            if record is None:
+                return None
+            path = self._log_path(timer_id, kind)
+            if not path.is_file():
+                return RunLog(kind, record, None)
+            stored = _StoredLog.model_validate_json(path.read_bytes())
+        ran = (stored.started_at, stored.ended_at) == (record.started_at, record.ended_at)
+        return RunLog(kind, record, stored.lines if ran else None)
+
+    def _log_path(self, timer_id: str, kind: TimerLogRecord) -> Path:
+        return self._root / SYSTEM_SUBDIR / TIMER_LOGS_DIRNAME / f"{timer_id}-{kind.value}.json"
+
     def _refuse_unread_write(self) -> None:
         if self._unread:
             raise TimerStoreUnreadable(
@@ -198,12 +301,8 @@ class TimerStore:
     def _commit(self, timers: tuple[StoredTimer, ...]) -> None:
         """Write ``timers`` to the share, make them the process's set and hand them to the observer
         — the one path every change takes. The caller holds the lock."""
-        path = self.path
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"timers": [t.model_dump(mode="json", by_alias=True) for t in timers]}
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        _replace(self.path, json.dumps(payload, indent=2) + "\n")
         self._timers = timers
         self._observer(timers)
 
@@ -250,3 +349,11 @@ class TimerStore:
                 continue
             timers.append(timer)
         return timers
+
+
+def _replace(path: Path, content: str) -> None:
+    """Write ``path`` whole, tmp-then-replace, so a reader sees the old file or the new one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(path)

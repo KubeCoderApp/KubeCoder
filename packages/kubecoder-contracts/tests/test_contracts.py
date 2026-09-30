@@ -102,6 +102,8 @@ from kubecoder_contracts import (
     TimerFailureOutcome,
     TimerFailureReason,
     TimerJudgedEnvironment,
+    TimerLog,
+    TimerLogRecord,
     TimerRunning,
     ToolchainSelector,
     TunnelState,
@@ -4629,3 +4631,17 @@ def test_a_timer_serialises_camel_case_with_its_nulls_present() -> None:
     assert wire["lastFailure"]["reason"] == "no-capacity"
     assert wire["lastFailure"]["judged"] == [{"envId": "e-1", "detail": "stopped"}]
     assert Timer.model_validate(wire) == timer
+
+
+def test_a_timer_log_names_its_record_and_keeps_a_null_log_present() -> None:
+    at = datetime(2026, 9, 18, 8, 0, tzinfo=UTC)
+    log = TimerLog(record=TimerLogRecord.failure, started_at=at, ended_at=at)
+    wire = log.model_dump(mode="json", by_alias=True)
+    assert wire == {
+        "record": "failure",
+        "startedAt": "2026-09-18T08:00:00Z",
+        "endedAt": "2026-09-18T08:00:00Z",
+        "lines": None,
+    }
+    assert TimerLog.model_validate({**wire, "lines": ["a", ""]}).lines == ["a", ""]
+    assert {r.value for r in TimerLogRecord} == {"success", "failure"}

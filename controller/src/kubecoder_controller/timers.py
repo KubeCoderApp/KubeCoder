@@ -17,9 +17,10 @@ as a read answers it: the service observes its store from construction on.
 
 The scheduler (``timer_scheduler.py``) consumes due occurrences and writes run records through this
 service: :meth:`TimerService.run_pass` marks a due timer's run started, :meth:`TimerService.run_now`
-an extra one the operator asked for, and a run ends in :meth:`TimerService.finish`. A one-off whose
+an extra one the operator asked for, and a run ends in :meth:`TimerService.finish`, which keeps the
+run's condensed log beside its record; :meth:`TimerService.log` reads it back. A one-off whose
 occurrence is consumed is kept :data:`ONE_OFF_RETENTION` from its last run, so its outcome stays
-readable; then :meth:`TimerService.retire` deletes it.
+readable; then :meth:`TimerService.retire` deletes it, its logs with it.
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ from kubecoder_contracts import (
     ProblemType,
     Timer,
     TimerFailure,
+    TimerLog,
+    TimerLogRecord,
     TimerRunning,
     TimerSuccess,
 )
@@ -251,8 +254,24 @@ class TimerService:
         return self.project(timer)
 
     def delete(self, timer_id: str) -> None:
-        """Drop the timer; it runs no more. A run already in flight is not touched."""
+        """Drop the timer and its logs; it runs no more. A run already in flight is not touched."""
         self._delete(timer_id, lambda _timer: True)
+
+    def log(self, timer_id: str, kind: TimerLogRecord | None = None) -> TimerLog:
+        """The condensed log of the run behind the timer's ``kind`` record, else behind its later
+        one. ``404`` for an unknown timer, and for one with no such record."""
+        found = self._store.run_log(timer_id, kind)
+        if found is None:
+            if self._store.get(timer_id) is None:
+                raise _timer_not_found(timer_id)
+            what = "has never run" if kind is None else f"has no last {kind.value}"
+            raise ProblemException(404, ProblemType.not_found, f"timer {timer_id!r} {what}")
+        return TimerLog(
+            record=found.kind,
+            started_at=found.record.started_at,
+            ended_at=found.record.ended_at,
+            lines=found.lines,
+        )
 
     # --- the env family: the environment's own project -----------------------------------
 
@@ -336,12 +355,21 @@ class TimerService:
         deleted."""
         self._store.update(timer_id, partial(_with_running, fields=fields))
 
-    def finish(self, timer_id: str, record: TimerSuccess | TimerFailure) -> None:
-        """Record a run's outcome and clear ``running``. A timer deleted mid-run stays deleted, and
-        the outcome is discarded."""
-        field = "last_success" if isinstance(record, TimerSuccess) else "last_failure"
-        self._store.update(
-            timer_id, lambda timer: timer.model_copy(update={field: record, "running": None})
+    def finish(
+        self, timer_id: str, record: TimerSuccess | TimerFailure, log: list[str] | None
+    ) -> None:
+        """Record a run's outcome with its condensed log — ``None``: the run left none — and clear
+        ``running``. A timer deleted mid-run stays deleted, and the outcome and log are
+        discarded."""
+        if isinstance(record, TimerSuccess):
+            field, kind = "last_success", TimerLogRecord.success
+        else:
+            field, kind = "last_failure", TimerLogRecord.failure
+        self._store.record_run(
+            timer_id,
+            kind,
+            lambda timer: timer.model_copy(update={field: record, "running": None}),
+            log,
         )
 
     def _consume(self, timer: StoredTimer, now: datetime) -> StoredTimer:

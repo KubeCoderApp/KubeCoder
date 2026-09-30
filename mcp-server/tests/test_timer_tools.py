@@ -16,7 +16,7 @@ import pytest
 from .conftest import call_tool, list_tool_names, make_context, mcp_session, tool_error_text
 
 EXPECTED_TIMER_TOOLS = sorted(
-    ["list_timers", "get_timer", "create_timer", "delete_timer", "run_timer"]
+    ["list_timers", "get_timer", "get_timer_log", "create_timer", "delete_timer", "run_timer"]
 )
 
 
@@ -94,6 +94,8 @@ def test_no_timer_tool_takes_an_env() -> None:  # D153: the family names a repo,
     assert tools["create_timer"].inputSchema["required"] == ["repo", "title", "prompt"]
     for name in ("get_timer", "delete_timer", "run_timer"):
         assert set(tools[name].inputSchema["properties"]) == {"timer_id"}, name
+    assert set(tools["get_timer_log"].inputSchema["properties"]) == {"timer_id", "record"}
+    assert tools["get_timer_log"].inputSchema["required"] == ["timer_id"]
 
 
 # --- list_timers -------------------------------------------------------------------------
@@ -344,6 +346,64 @@ def test_create_timer_at_without_an_offset_is_refused_before_the_controller() ->
     assert seen == []
 
 
+# --- get_timer_log ---------------------------------------------------------------------
+
+
+def _log_json(record: str, lines: list[str] | None) -> dict[str, Any]:
+    return {
+        "record": record,
+        "startedAt": "2026-09-18T03:00:00+02:00",
+        "endedAt": "2026-09-18T03:10:00+02:00",
+        "lines": lines,
+    }
+
+
+def test_get_timer_log_reads_the_latest_run_and_joins_its_lines() -> None:
+    seen: list[httpx.Request] = []
+    body = _log_json("success", ["● Read file", "  └ 12 lines", ""])
+    context = make_context(_recorder(httpx.Response(200, json=body), seen))
+
+    result = call_tool(context, "get_timer_log", {"timer_id": "t-1"})
+
+    assert result.isError is False
+    [request] = seen
+    assert (request.method, request.url.path) == ("GET", "/timers/t-1/log")
+    assert dict(request.url.params) == {}
+    assert request.headers["authorization"] == "Bearer api-token"
+    assert result.structuredContent == {
+        "record": "success",
+        "started_at": "2026-09-18T03:00:00+02:00",
+        "ended_at": "2026-09-18T03:10:00+02:00",
+        "text": "● Read file\n  └ 12 lines\n",
+    }
+
+
+def test_get_timer_log_names_the_record_and_a_run_with_no_log_reads_null() -> None:
+    seen: list[httpx.Request] = []
+    context = make_context(_recorder(httpx.Response(200, json=_log_json("failure", None)), seen))
+
+    result = call_tool(context, "get_timer_log", {"timer_id": "t-1", "record": "failure"})
+
+    assert result.isError is False
+    assert dict(seen[0].url.params) == {"record": "failure"}
+    assert (result.structuredContent["record"], result.structuredContent["text"]) == (
+        "failure",
+        None,
+    )
+
+
+def test_get_timer_log_with_no_such_run_is_a_tool_error() -> None:
+    context = make_context(
+        lambda request: _problem(404, "not-found", "timer 't-1' has no last success")
+    )
+
+    result = call_tool(context, "get_timer_log", {"timer_id": "t-1", "record": "success"})
+
+    text = tool_error_text(result)
+    assert "not-found" in text
+    assert "has no last success" in text
+
+
 # --- delete_timer / run_timer ------------------------------------------------------------
 
 
@@ -411,6 +471,7 @@ def test_transport_failure_is_a_tool_error() -> None:
 REPLY_SHAPES = {
     "list_timers": ["timer_id", "schedule", "next_run_at", "last_run_at", "last_outcome"],
     "get_timer": ["lastSuccess", "lastFailure"],
+    "get_timer_log": ["`{record, started_at, ended_at, text}`", "null", "not-found"],
     "create_timer": ["`{timer_id, next_run_at}`"],
     "delete_timer": ["`{}`"],
     "run_timer": ["`{}`", "get_timer"],

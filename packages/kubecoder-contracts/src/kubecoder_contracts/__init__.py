@@ -46,6 +46,8 @@ from .controller_api import (
     TimerFailureReason,
     TimerGone,
     TimerJudgedEnvironment,
+    TimerLog,
+    TimerLogRecord,
     TimerRunning,
     TimerSuccess,
 )
@@ -190,6 +192,8 @@ __all__ = [
     "TimerFailureReason",
     "TimerGone",
     "TimerJudgedEnvironment",
+    "TimerLog",
+    "TimerLogRecord",
     "TimerRunning",
     "TimerSuccess",
     # environment

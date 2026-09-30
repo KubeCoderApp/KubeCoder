@@ -1260,7 +1260,9 @@ and serves that project's timers only — a timer of any other project answers `
 `403`.
 
 Timers live in one deployment-wide file on the share, `system/timers.json`, which the controller
-reads **once, at startup**, so every timer survives a controller restart. An absent file is no
+reads **once, at startup**, so every timer survives a controller restart. Each timer's two run logs
+are kept beside that file, in `system/timer-logs/`, never inside it
+([`GET /timers/{timerId}/log`](#get-timerstimeridlog--a-runs-log)). An absent file is no
 timers. A file that is present and produced no timer list is logged as an error and never refuses
 startup: every list reads empty, and every create, delete and run now answers `409 conflict` titled
 `the timer store is unreadable` rather than being written over the timers still on the share, until
@@ -1359,8 +1361,9 @@ how late it started. A one-off's occurrence is its `at`.
   `reasoningEffort` (no agent, no environment variables, `strictMcpConfig` false), the prompt sent,
   and read to the turn's result. `controllerConfig.timers.runTimeoutMinutes` (default 60) bounds the
   turn from the send. The run ends its session in every outcome that created one, first reading
-  the session's conversation id. That read is best effort: one that fails leaves `conversationId`
-  `null` and changes neither the outcome nor its reason.
+  the session's conversation id and its whole condensed log. Each read is best effort: one that
+  fails leaves `conversationId` `null` or the run with no log, and changes neither the outcome nor
+  its reason.
 - **The record.** A turn that completes lands in `lastSuccess`, its `result` the turn's text clamped
   to 4096 bytes of UTF-8 (a longer text keeps its tail, behind `…`), and its `conversationId` the
   session's conversation. Every other ending lands in `lastFailure`:
@@ -1378,8 +1381,15 @@ how late it started. A one-off's occurrence is its `at`.
   | `failed` / `controller-error` | the controller hit an error it does not handle; the traceback is in its log | the environment, if the run reached one / the session, if created / `[]` / the conversation, if the session was created |
 
   A skip consumes its occurrence like any run: it is not retried or queued.
+- **The run's log** lands beside its record as the record is written: the timer keeps the
+  condensed log of the run behind `lastSuccess` and of the one behind `lastFailure`, each replaced
+  when the next record of its kind lands, so a failure's log survives the next success. A record
+  whose run left no log — a skip, a start that failed, a run a controller restart lost, a log that
+  could not be read — has none, never an earlier run's.
+  [`GET /timers/{timerId}/log`](#get-timerstimeridlog--a-runs-log) reads it.
 - **Deleting a timer whose run is in flight** stops its later occurrences only. The run finishes
-  and ends its session, and its outcome is discarded: no read or frame shows the timer again.
+  and ends its session, and its outcome and log are discarded: no read or frame shows the timer
+  again.
 - **A controller restart loses a run in flight**, and nothing re-attaches to it. Once the
   restart's upgrade roll has finished, and before the first check, the controller records every
   timer whose `running` is set `failed` / `controller-restarted` and clears `running`. It then ends
@@ -1388,8 +1398,8 @@ how late it started. A one-off's occurrence is its `at`.
   waits for it.
 - **A one-off is kept a week after its last run.** Once its occurrence is consumed, a one-off stays
   readable, its outcome included, until seven days after its last run ended — a run now restarts the
-  week. The next check after that deletes it, which pushes `timer-gone`. A cron timer, a one-off
-  whose `at` is still ahead, and a timer whose run is in flight are never deleted.
+  week. The next check after that deletes it, its logs with it, which pushes `timer-gone`. A cron
+  timer, a one-off whose `at` is still ahead, and a timer whose run is in flight are never deleted.
 
 ### `GET /timers` — list
 `200` → `{ "items": [ <Timer>, … ] }`: every timer of every project, in creation order. An optional
@@ -1416,7 +1426,7 @@ how late it started. A one-off's occurrence is its `at`.
 `200` → the `Timer`; `404 not-found` for an unknown id.
 
 ### `DELETE /timers/{timerId}` — delete
-No body. `204`: the timer is gone, and none of its later occurrences runs.
+No body. `204`: the timer is gone, its run logs with it, and none of its later occurrences runs.
 
 - `404 not-found` for an unknown id.
 - `409 conflict` iff the timer store is unreadable — ahead of the `404`, which would deny a timer out
@@ -1435,6 +1445,27 @@ occurrence ([How a timer runs](#how-a-timer-runs)); there is no environment-scop
 - `409 conflict` while the timer's run is in flight (`running` is set) — a run a controller restart
   lost included, until the restart's check has recorded it — and iff the timer store is unreadable,
   ahead of the `404`.
+
+### `GET /timers/{timerId}/log` — a run's log
+The condensed log of the run behind one of the timer's records, whole, as the worker answered it
+when the run ended its session; there is no environment-scoped twin. `?record=success` names the
+run behind `lastSuccess` and `?record=failure` the one behind `lastFailure`; without it, the later
+of the two, the timer's last run.
+
+`200` →
+```jsonc
+{
+  "record": "failure",                  // success | failure: whose run this is
+  "startedAt": "2026-09-19T01:00:02Z",  // that record's startedAt / endedAt
+  "endedAt": "2026-09-19T01:14:40Z",
+  "lines": [ "…" ]                      // the condensed log lines; null when the run left none
+}
+```
+
+- `lines` is `null` for a record whose run left no log ([How a timer runs](#how-a-timer-runs)).
+- `404 not-found` for an unknown id, for a timer that has never run, and for a named record the
+  timer does not have.
+- `422 validation-error` for any other `record`.
 
 ### `GET /environments/{envId}/timers` — the environment's project's timers
 `200` → `{ "items": [ <Timer>, … ] }`: the timers of the project the environment's record names, in

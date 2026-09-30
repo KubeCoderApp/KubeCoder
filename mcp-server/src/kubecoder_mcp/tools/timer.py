@@ -1,11 +1,12 @@
 """Timer MCP tools — the per-project scheduled prompts, managed across every project.
 
-list / get / create / delete / run-now, each over the operator's surface-① ``/timers`` routes. A
-timer belongs to a project, named by its ``repo``, never to an environment: each run picks one of
-the project's environments when it falls due, so no tool here takes an ``env`` (D153's second
-exception class, ``docs/tool-surface.md``). Replies follow D265: ``get_timer`` returns the contracts
-``Timer``, ``list_timers`` headline rows, and each operation its own result. A run's outcome is read
-back with ``get_timer``; the family never subscribes.
+list / get / create / delete / run-now, and a run's log, each over the operator's surface-①
+``/timers`` routes. A timer belongs to a project, named by its ``repo``, never to an environment:
+each run picks one of the project's environments when it falls due, so no tool here takes an ``env``
+(D153's second exception class, ``docs/tool-surface.md``). Replies follow D265: ``get_timer``
+returns the contracts ``Timer``, ``get_timer_log`` a run's whole log, ``list_timers`` headline rows,
+and each operation its own result. A run's outcome is read back with ``get_timer`` and its log with
+``get_timer_log``; the family never subscribes.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
-from kubecoder_contracts import CreateTimerRequest, Timer
+from kubecoder_contracts import CreateTimerRequest, Timer, TimerLogRecord
 
 from ..context import AdapterContext
 from .errors import call_controller
@@ -55,6 +56,16 @@ class TimerRow(BaseModel):
 class CreatedTimer(BaseModel):
     timer_id: str
     next_run_at: datetime | None
+
+
+class TimerRunLog(BaseModel):
+    """The ``get_timer_log`` read — the run's condensed lines joined into one text blob, ``None``
+    when the run left no log."""
+
+    record: TimerLogRecord
+    started_at: datetime
+    ended_at: datetime
+    text: str | None
 
 
 def _schedule(timer: Timer) -> str:
@@ -113,6 +124,31 @@ def register_timer_tools(mcp: FastMCP, context: AdapterContext) -> None:
         record split in two — `lastSuccess`, and `lastFailure`, whose `outcome` is `skipped` or
         `failed` with a `reason` and, for an `in-use` skip, each environment judged and why."""
         return await call_controller(controller.get_timer(timer_id))
+
+    @mcp.tool()
+    async def get_timer_log(
+        timer_id: TimerId,
+        record: Annotated[
+            TimerLogRecord | None,
+            Field(
+                description="`success` for the run behind `lastSuccess`, `failure` for the one "
+                "behind `lastFailure`. Absent ⇒ the later of the two: the timer's last run."
+            ),
+        ] = None,
+    ) -> TimerRunLog:
+        """Read the condensed activity log of a timer's last success or last failure, kept with
+        the timer after the run's session is gone. Returns `{record, started_at, ended_at, text}`:
+        `record` is `success` or `failure`, the two times name the run, and `text` is its whole
+        log, the condensed lines joined by newlines — null when that run left none (a skip, a
+        start that failed, a run lost to a controller restart, or a log that could not be read).
+        A timer with no such run is a `not-found` tool error."""
+        log = await call_controller(controller.get_timer_log(timer_id, record))
+        return TimerRunLog(
+            record=log.record,
+            started_at=log.started_at,
+            ended_at=log.ended_at,
+            text="\n".join(log.lines) if log.lines is not None else None,
+        )
 
     @mcp.tool()
     async def create_timer(

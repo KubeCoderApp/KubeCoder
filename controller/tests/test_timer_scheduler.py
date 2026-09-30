@@ -17,6 +17,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -46,6 +47,7 @@ from kubecoder_contracts import (
     TimerFailureOutcome,
     TimerFailureReason,
     TimerJudgedEnvironment,
+    TimerLogRecord,
     TimerSuccess,
 )
 from kubecoder_controller.app import create_app
@@ -490,6 +492,45 @@ def test_a_due_timer_runs_in_the_first_available_environment_and_records_its_res
     assert read.last_scheduled_for == AT
     assert read.next_run_at is None  # a one-off, consumed
     assert h.published(timer.timer_id) == read
+
+
+def test_each_runs_log_is_kept_whole_beside_its_own_record_and_read_through_the_timer(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06 / V08 / V09: the log read as the run ends its session lands beside the record of its
+    # kind, as the worker answered it. A failure's log survives the next success, and a record
+    # whose run left none — a failed log read, a skip — never reads the previous run's.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    timer = h.create(cron="*/5 * * * *")
+    timers = h.context.timers
+    success, failure = TimerLogRecord.success, TimerLogRecord.failure
+    whole = [f"line {n}: " + "x" * 4096 for n in range(500)]
+    h.worker.logs = {"claude-1": whole, "claude-2": ["the failed turn"]}
+    h.streams.script = [[result_frame()], [result_frame("broke", is_error=True)]]
+
+    asyncio.run(h.run_at(NOW + timedelta(minutes=5)))
+    asyncio.run(h.run_at(NOW + timedelta(minutes=10)))
+    asyncio.run(h.run_at(NOW + timedelta(minutes=15)))
+
+    assert timers.log(timer.timer_id, success).lines == ["the log of claude-3"]
+    assert timers.log(timer.timer_id, failure).lines == ["the failed turn"]
+    assert timers.log(timer.timer_id).record is success
+
+    h.worker.fail_on = {"log"}
+    asyncio.run(h.run_at(NOW + timedelta(minutes=20)))
+    h.worker.fail_on = set()
+    h.worker.sessions[ALPHA] = [session_view("claude", working=True)]
+    asyncio.run(h.run_at(NOW + timedelta(minutes=25)))
+
+    read = h.timer(timer.timer_id)
+    assert read.last_success is not None
+    assert read.last_success.session_name == "claude-4"
+    assert read.last_failure is not None
+    assert read.last_failure.reason is TimerFailureReason.in_use
+    assert timers.log(timer.timer_id, success).lines is None
+    assert timers.log(timer.timer_id, failure).lines is None
+    assert timers.log(timer.timer_id).record is failure
 
 
 def test_the_create_request_carries_no_agent_env_or_strict_mcp_config(
@@ -1430,18 +1471,21 @@ def test_a_refused_record_write_is_logged_and_retried_as_controller_error(
     timer = h.create()
     real_finish = h.context.timers.finish
     writes: list[TimerSuccess | TimerFailure] = []
+    logs: list[list[str] | None] = []
 
-    def finish(timer_id: str, record: TimerSuccess | TimerFailure) -> None:
+    def finish(timer_id: str, record: TimerSuccess | TimerFailure, log: list[str] | None) -> None:
         writes.append(record)
+        logs.append(log)
         if refusals is None or len(writes) <= refusals:
             raise OSError("the share refused the write")
-        real_finish(timer_id, record)
+        real_finish(timer_id, record, log)
 
     h.context.timers.finish = finish  # type: ignore[method-assign]
 
     asyncio.run(h.run_at(AT))
 
     assert [type(record) for record in writes] == [TimerSuccess, TimerFailure]
+    assert logs == [["the log of claude-1"], ["the log of claude-1"]]
     assert h.worker.ops(ALPHA) == ["list", "create", "send", "status", "log", "stop"]
     read = h.timer(timer.timer_id)
     if refusals is None:
@@ -1460,6 +1504,7 @@ def test_a_refused_record_write_is_logged_and_retried_as_controller_error(
             "claude-1",
             "claude-1-conversation",
         )
+        assert h.context.timers.log(timer.timer_id).lines == ["the log of claude-1"]
 
 
 def test_a_refused_record_write_after_the_guarded_stop_does_not_run_it_again(
@@ -1473,11 +1518,11 @@ def test_a_refused_record_write_after_the_guarded_stop_does_not_run_it_again(
     real_finish = h.context.timers.finish
     writes: list[TimerSuccess | TimerFailure] = []
 
-    def finish(timer_id: str, record: TimerSuccess | TimerFailure) -> None:
+    def finish(timer_id: str, record: TimerSuccess | TimerFailure, log: list[str] | None) -> None:
         writes.append(record)
         if len(writes) == 1:
             raise OSError("the share refused the write")
-        real_finish(timer_id, record)
+        real_finish(timer_id, record, log)
 
     h.context.timers.finish = finish  # type: ignore[method-assign]
 
@@ -1524,9 +1569,11 @@ def test_a_timer_deleted_mid_run_finishes_its_run_and_does_not_come_back(
 
     asyncio.run(scenario())
 
-    assert h.worker.ops(ALPHA)[-1] == "stop"
+    assert h.worker.ops(ALPHA)[-2:] == ["log", "stop"]
     assert h.context.timers.list() == []
     assert h.published(timer.timer_id) is None
+    # V09: the run's log is discarded with its outcome.
+    assert not (Path(metadata_store.root) / "system" / "timer-logs").exists()
 
 
 # --- run now and retention ---------------------------------------------------------------------
@@ -1712,6 +1759,14 @@ def test_the_boot_pass_records_a_lost_run_ends_its_session_and_stops_the_env_it_
     h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     timer = h.create()
+    earlier = TimerFailure(
+        scheduled_for=NOW,
+        started_at=NOW,
+        ended_at=NOW,
+        outcome=TimerFailureOutcome.failed,
+        reason=TimerFailureReason.turn_error,
+    )
+    h.context.timers.finish(timer.timer_id, earlier, ["the earlier failure"])
     h.streams.default = [HANG]
 
     async def crash() -> None:
@@ -1725,6 +1780,8 @@ def test_the_boot_pass_records_a_lost_run_ends_its_session_and_stops_the_env_it_
 
     asyncio.run(_recover(scheduler))
 
+    # V08: the lost run's record has no log, and never reads the earlier failure's.
+    assert timers.log(timer.timer_id).lines is None
     read = timers.get(timer.timer_id)
     assert read.running is None
     assert read.last_failure is not None
@@ -1917,10 +1974,12 @@ def test_a_boot_pass_step_that_raises_for_one_lost_run_strands_no_other(
     if failing == "record":
         real_finish = timers.finish
 
-        def finish(timer_id: str, record: TimerSuccess | TimerFailure) -> None:
+        def finish(
+            timer_id: str, record: TimerSuccess | TimerFailure, log: list[str] | None
+        ) -> None:
             if timer_id == first.timer_id:
                 raise OSError("the share refused the write")
-            real_finish(timer_id, record)
+            real_finish(timer_id, record, log)
 
         timers.finish = finish  # type: ignore[method-assign]
     else:

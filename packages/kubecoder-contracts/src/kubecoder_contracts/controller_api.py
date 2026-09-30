@@ -428,6 +428,25 @@ class TimerFailure(CamelModel):
     conversation_id: str | None = None
 
 
+class TimerLogRecord(StrEnum):
+    """Which of a timer's two records a log read names."""
+
+    success = "success"  # `lastSuccess`
+    failure = "failure"  # `lastFailure`
+
+
+class TimerLog(CamelModel):
+    """`GET /timers/{timerId}/log` — the condensed log of the run behind one of a timer's
+    records."""
+
+    record: TimerLogRecord
+    # That record's `startedAt` / `endedAt`, naming the run the log is of.
+    started_at: datetime
+    ended_at: datetime
+    # The run's condensed log lines as the worker answered them; null when the run left none.
+    lines: list[str] | None = None
+
+
 class Timer(CamelModel):
     """A per-project scheduled prompt — the resource `/timers` and `/environments/{envId}/timers`
     serve.

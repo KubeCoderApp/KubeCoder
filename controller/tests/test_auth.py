@@ -1039,6 +1039,7 @@ def test_env_token_is_refused_on_another_envs_timers_and_on_the_fleet_family(
         client.get("/timers", headers=own),
         client.post("/timers", headers=own, json={**TIMER_BODY, "repo": "netide/Thing"}),
         client.get(f"/timers/{theirs.timer_id}", headers=own),
+        client.get(f"/timers/{theirs.timer_id}/log", headers=own),
         client.delete(f"/timers/{theirs.timer_id}", headers=own),
         client.post(f"/timers/{theirs.timer_id}/run", headers=own),
     ):

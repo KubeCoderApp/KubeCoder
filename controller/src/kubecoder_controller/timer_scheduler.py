@@ -9,15 +9,17 @@ scheduled for the moment it was asked for.
 
 What belongs to the timer wraps the run: ``running`` is filled in as the run reports how far it
 got — the environment it picked or started, then its session — and the run's end is recorded in
-``lastSuccess`` or ``lastFailure``, clearing ``running``, which publishes. A timer deleted mid-run
-stays deleted, and the outcome is discarded. A record write that raises is retried once as
-``failed / controller-error``, so only a share refusing both leaves ``running`` set.
+``lastSuccess`` or ``lastFailure``, its condensed log beside it, clearing ``running``, which
+publishes. A timer deleted mid-run stays deleted, and the outcome and log are discarded. A record
+write that raises is retried once as ``failed / controller-error``, so only a share refusing both
+leaves ``running`` set.
 
 **The boot pass** (:meth:`TimerScheduler.recover`) handles the runs a previous controller left in
 flight — the ``running`` records the store held when the scheduler was built. Each is recorded
-``failed / controller-restarted`` and its session is stopped if it survived the restart. An
-environment it started is claimed, and gets the guarded stop as a task of its own. A step that
-raises for one lost run is logged, and that run's later steps and every other lost run still run.
+``failed / controller-restarted`` with no log, and its session is stopped if it survived the
+restart. An environment it started is claimed, and gets the guarded stop as a task of its own. A
+step that raises for one lost run is logged, and that run's later steps and every other lost run
+still run.
 A run is never re-attached. No run starts before the boot pass is done: the loop ticks only after
 it, and a run asked for earlier waits for it. A claim is one run's, not its timer's: the timer's
 next run can start while the boot pass's guarded stop of its lost run still holds.
@@ -106,7 +108,9 @@ class TimerScheduler:
                 session_name=run.session_name,
             )
             await logged(
-                anyio.to_thread.run_sync(self._timers.finish, timer.timer_id, _record(run, end)),
+                anyio.to_thread.run_sync(
+                    self._timers.finish, timer.timer_id, _record(run, end), None
+                ),
                 "timer %s: the lost run's outcome could not be recorded",
                 timer.timer_id,
             )
@@ -191,7 +195,8 @@ class TimerScheduler:
         label = _label(timer_id)
         end = await self._runner.run(request, label, report)
         try:
-            await anyio.to_thread.run_sync(self._timers.finish, timer_id, _record(run, end))
+            record = _record(run, end)
+            await anyio.to_thread.run_sync(self._timers.finish, timer_id, record, end.log)
         except Exception:  # noqa: BLE001 — one run's fault must not reach the loop
             logger.exception("timer %s: the run's outcome could not be recorded", timer_id)
             retry = RunFailure(
@@ -204,7 +209,9 @@ class TimerScheduler:
             )
             log_end(label, retry)
             await logged(
-                anyio.to_thread.run_sync(self._timers.finish, timer_id, _record(run, retry)),
+                anyio.to_thread.run_sync(
+                    self._timers.finish, timer_id, _record(run, retry), retry.log
+                ),
                 "timer %s: the run's outcome could not be recorded",
                 timer_id,
             )

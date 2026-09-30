@@ -73,6 +73,8 @@ from kubecoder_contracts import (
     SshdState,
     StatusSnapshot,
     Timer,
+    TimerLog,
+    TimerLogRecord,
     TunnelStatus,
 )
 
@@ -767,7 +769,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     # `repo`. `/environments/{env_id}/timers` is also an env's own (`timers` self-action): it names
     # no repo and serves only the env's project, so a timer id of any other project is a 404 there,
     # never a 403. Reads are in-memory; a create or delete writes the share, so it runs off the
-    # loop, as does the env family's read of the env's record.
+    # loop, as do a run log's read and the env family's read of the env's record.
 
     @app.get("/timers", response_model=ListResponse[Timer], dependencies=operator_only)
     def list_timers(repo: str | None = None) -> ListResponse[Timer]:
@@ -785,6 +787,10 @@ def create_app(context: ControllerContext) -> FastAPI:
     async def delete_timer(timer_id: str) -> Response:
         await anyio.to_thread.run_sync(context.timers.delete, timer_id)
         return Response(status_code=204)
+
+    @app.get("/timers/{timer_id}/log", response_model=TimerLog, dependencies=operator_only)
+    async def get_timer_log(timer_id: str, record: TimerLogRecord | None = None) -> TimerLog:
+        return await anyio.to_thread.run_sync(context.timers.log, timer_id, record)
 
     # `async def`: the run it starts is a task on the event loop the scheduler's runs share.
     @app.post(

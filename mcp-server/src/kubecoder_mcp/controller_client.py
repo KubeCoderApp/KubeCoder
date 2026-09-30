@@ -46,6 +46,8 @@ from kubecoder_contracts import (
     SessionStartRequest,
     StatusSnapshot,
     Timer,
+    TimerLog,
+    TimerLogRecord,
 )
 
 from .waits import WAIT_MS_DEFAULT
@@ -322,6 +324,13 @@ class ControllerClient:
     async def delete_timer(self, timer_id: str) -> None:
         """Delete a timer. Unlike an env's delete, an unknown id (404) raises."""
         await self._request("DELETE", f"/timers/{timer_id}")
+
+    async def get_timer_log(self, timer_id: str, record: TimerLogRecord | None) -> TimerLog:
+        """The condensed log of the run behind the timer's ``record``, else behind its later one;
+        a timer with no such run is a ``404``."""
+        params = {"record": record.value} if record is not None else None
+        resp = await self._request("GET", f"/timers/{timer_id}/log", params=params)
+        return TimerLog.model_validate(resp.json())
 
     async def run_timer(self, timer_id: str) -> Timer:
         """Start an extra run of the timer now (``202``); a run already in flight is a ``409``."""

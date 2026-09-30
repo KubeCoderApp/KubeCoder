@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,9 +19,16 @@ from kubecoder_contracts import (
     TimerFailureOutcome,
     TimerFailureReason,
     TimerJudgedEnvironment,
+    TimerLogRecord,
     TimerRunning,
+    TimerSuccess,
 )
-from kubecoder_controller.timer_store import StoredTimer, TimerStore, TimerStoreUnreadable
+from kubecoder_controller.timer_store import (
+    RunLog,
+    StoredTimer,
+    TimerStore,
+    TimerStoreUnreadable,
+)
 
 T0 = datetime(2026, 9, 18, 8, 0, tzinfo=UTC)
 
@@ -268,3 +276,144 @@ def test_update_replaces_one_timer_and_commits_only_a_change(tmp_path: Path) -> 
     store.delete("0a1b2c3d", _anything)
     assert store.update("0a1b2c3d", lambda t: t.model_copy(update={"title": "Back"})) is None
     assert [t.timer_id for t in TimerStore(tmp_path).list()] == ["1f2e3d4c"]
+
+
+# --- the run logs (slice 237) ----------------------------------------------------------------
+
+SUCCESS = TimerLogRecord.success
+FAILURE = TimerLogRecord.failure
+
+
+def _success(minute: int) -> TimerSuccess:
+    at = T0.replace(minute=minute)
+    return TimerSuccess(
+        scheduled_for=at,
+        started_at=at,
+        ended_at=at.replace(second=30),
+        env_id="pvginkel-kubecoder-a3efb1",
+        session_name="claude-1",
+        result="Done.",
+    )
+
+
+def _failure(minute: int) -> TimerFailure:
+    at = T0.replace(minute=minute)
+    return TimerFailure(
+        scheduled_for=at,
+        started_at=at,
+        ended_at=at.replace(second=30),
+        outcome=TimerFailureOutcome.failed,
+        reason=TimerFailureReason.turn_error,
+    )
+
+
+def _lands(record: TimerSuccess | TimerFailure) -> Callable[[StoredTimer], StoredTimer]:
+    field = "last_success" if isinstance(record, TimerSuccess) else "last_failure"
+    return lambda timer: timer.model_copy(update={field: record, "running": None})
+
+
+def test_a_run_log_is_kept_beside_the_timers_file_whole_and_survives_a_new_store(
+    tmp_path: Path,
+) -> None:
+    # V06 / V09: beside `timers.json`, never inside it, stored as the worker answered it.
+    store = TimerStore(tmp_path)
+    store.add(_timer())
+    lines = [f"line {n} " + "x" * 1000 for n in range(2000)]
+
+    assert store.record_run("0a1b2c3d", SUCCESS, _lands(_success(1)), lines) is True
+
+    assert "lines" not in store.path.read_text(encoding="utf-8")
+    assert sorted(p.name for p in (tmp_path / "system" / "timer-logs").iterdir()) == [
+        "0a1b2c3d-success.json"
+    ]
+    reopened = TimerStore(tmp_path)
+    assert reopened.get("0a1b2c3d") == store.get("0a1b2c3d")
+    assert reopened.run_log("0a1b2c3d", SUCCESS) == RunLog(SUCCESS, _success(1), lines)
+    assert reopened.run_log("0a1b2c3d", None) == RunLog(SUCCESS, _success(1), lines)
+
+
+def test_each_log_is_replaced_by_its_own_kind_and_a_record_with_none_reads_none(
+    tmp_path: Path,
+) -> None:
+    # V08: a failure's log survives the next success; a record whose run left no log never reads
+    # the previous run's.
+    store = TimerStore(tmp_path)
+    store.add(_timer())
+    store.record_run("0a1b2c3d", FAILURE, _lands(_failure(1)), ["failed run"])
+    store.record_run("0a1b2c3d", SUCCESS, _lands(_success(2)), ["first success"])
+    store.record_run("0a1b2c3d", SUCCESS, _lands(_success(3)), ["second success"])
+
+    assert store.run_log("0a1b2c3d", FAILURE) == RunLog(FAILURE, _failure(1), ["failed run"])
+    assert store.run_log("0a1b2c3d", None) == RunLog(SUCCESS, _success(3), ["second success"])
+
+    store.record_run("0a1b2c3d", FAILURE, _lands(_failure(4)), None)
+
+    assert store.run_log("0a1b2c3d", FAILURE) == RunLog(FAILURE, _failure(4), None)
+    assert store.run_log("0a1b2c3d", None) == RunLog(FAILURE, _failure(4), None)
+    assert store.run_log("0a1b2c3d", SUCCESS) == RunLog(SUCCESS, _success(3), ["second success"])
+    assert not (tmp_path / "system" / "timer-logs" / "0a1b2c3d-failure.json").exists()
+
+
+def test_a_log_that_names_another_run_reads_as_none(tmp_path: Path) -> None:
+    # V08: the log and the record are two files, not replaced as one — a log left from another run
+    # (the share stopped between the two writes) is not the record's.
+    store = TimerStore(tmp_path)
+    store.add(_timer())
+    store.record_run("0a1b2c3d", SUCCESS, _lands(_success(1)), ["the first run"])
+    stale = (tmp_path / "system" / "timer-logs" / "0a1b2c3d-success.json").read_bytes()
+    store.record_run("0a1b2c3d", SUCCESS, _lands(_success(2)), ["the second run"])
+    (tmp_path / "system" / "timer-logs" / "0a1b2c3d-success.json").write_bytes(stale)
+
+    assert TimerStore(tmp_path).run_log("0a1b2c3d", SUCCESS) == RunLog(SUCCESS, _success(2), None)
+
+
+def test_a_timer_with_no_such_record_or_no_such_timer_reads_no_log(tmp_path: Path) -> None:
+    store = TimerStore(tmp_path)
+    store.add(_timer())
+
+    assert store.run_log("0a1b2c3d", None) is None
+    assert store.run_log("0a1b2c3d", SUCCESS) is None
+    store.record_run("0a1b2c3d", FAILURE, _lands(_failure(1)), ["failed run"])
+    assert store.run_log("0a1b2c3d", SUCCESS) is None
+    assert store.run_log("ffffffff", None) is None
+
+
+def test_a_run_landing_on_a_deleted_timer_writes_no_log(tmp_path: Path) -> None:
+    # V09: a timer deleted mid-run leaves no log behind, as its outcome is discarded.
+    store = TimerStore(tmp_path)
+    store.add(_timer())
+    store.delete("0a1b2c3d", _anything)
+
+    assert store.record_run("0a1b2c3d", SUCCESS, _lands(_success(1)), ["orphan"]) is False
+
+    assert not (tmp_path / "system" / "timer-logs").exists()
+    assert store.list() == ()
+
+
+def test_deleting_a_timer_deletes_both_its_logs_and_no_other(tmp_path: Path) -> None:
+    # V09: every deletion goes through `delete`, which takes the timer's two logs with it.
+    store = TimerStore(tmp_path)
+    store.add(_timer("0a1b2c3d"))
+    store.add(_timer("1f2e3d4c"))
+    for timer_id in ("0a1b2c3d", "1f2e3d4c"):
+        store.record_run(timer_id, SUCCESS, _lands(_success(1)), ["ok"])
+        store.record_run(timer_id, FAILURE, _lands(_failure(2)), ["failed"])
+
+    assert store.delete("0a1b2c3d", lambda _t: False) is False
+    assert store.delete("0a1b2c3d", _anything) is True
+
+    assert sorted(p.name for p in (tmp_path / "system" / "timer-logs").iterdir()) == [
+        "1f2e3d4c-failure.json",
+        "1f2e3d4c-success.json",
+    ]
+    assert store.run_log("1f2e3d4c", SUCCESS) == RunLog(SUCCESS, _success(1), ["ok"])
+
+
+def test_an_unreadable_file_refuses_a_run_record(tmp_path: Path) -> None:
+    (tmp_path / "system").mkdir()
+    (tmp_path / "system" / "timers.json").write_text("{not json", encoding="utf-8")
+    store = TimerStore(tmp_path)
+
+    with pytest.raises(TimerStoreUnreadable):
+        store.record_run("0a1b2c3d", SUCCESS, _lands(_success(1)), ["x"])
+    assert not (tmp_path / "system" / "timer-logs").exists()
