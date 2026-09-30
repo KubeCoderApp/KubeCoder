@@ -305,10 +305,10 @@ type DeclaredRepo struct {
 // leaves, the service states and the declared repos. Adding fields leaves the name+status decode
 // `kc status` depends on unchanged.
 //
-// Of everything the controller re-derives from the env's on-disk config.yaml, only Repos is decoded:
-// it is `kc env describe`'s one block that reports what the file declares now rather than what the
-// pod was composed from. The rest — the application ports, the endpoints block, the memory limit and
-// the three compose-time capability leaves (github, fleetAdmin, samba) — is deliberately NOT decoded:
+// Repos is re-derived from the env's on-disk config.yaml, and it is `kc env describe`'s one block
+// that reports what the file declares now rather than what the pod was composed from. Other fields
+// derived the same way — the application ports, the endpoints block, the memory limit and the three
+// compose-time capability leaves (github, fleetAdmin, samba) — are deliberately NOT decoded:
 // `kc env describe` reads those from the pod's own mounted env file instead, so a config edit still
 // waiting on a restart cannot reach them. Their absence here is what makes that structural rather
 // than a convention.
