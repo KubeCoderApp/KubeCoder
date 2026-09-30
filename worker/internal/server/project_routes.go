@@ -10,25 +10,13 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 )
 
-// The env-wide project-command routes (slice 076): the surface-③ front door onto the `kc project`
-// runner, fanned out over the env's repos by the runtime.Projects seam. GET /projects lists every
-// repo's components; POST /projects/{verb} runs a curated verb in the env's repos. Both are
-// token-protected like the rest of ③ and reach rt.Projects — the handlers hold no fan-out logic.
-// Errors map through the seam's sentinels: projects.ErrUnknownVerb / ErrUnknownComponent → 404
-// not-found, any other error (a malformed manifest) → 500 internal. A command that RUNS but fails
-// is a normal 200 ProjectCommandResult with ok=false, NOT an HTTP error.
-
-// listProjects returns the env-wide project list (200 ProjectListResponse; 500 malformed manifest).
-func listProjects(rt *runtime.Runtime) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		resp, err := rt.Projects.List()
-		if err != nil {
-			writeInternal(w, "failed to list projects")
-			return
-		}
-		writeJSON(w, http.StatusOK, resp)
-	}
-}
+// The env-wide project-command route (slice 076): the surface-③ front door onto the `kc project`
+// runner, fanned out over the env's repos by the runtime.Projects seam. POST /projects/{verb} runs a
+// curated verb in the env's repos; it is token-protected like the rest of ③ and reaches rt.Projects —
+// the handler holds no fan-out logic. Errors map through the seam's sentinels:
+// projects.ErrUnknownVerb / ErrUnknownComponent → 404 not-found, any other error (a malformed
+// manifest) → 500 internal. A command that RUNS but fails is a normal 200 ProjectCommandResult with
+// ok=false, NOT an HTTP error.
 
 // runProject runs `kc project <verb>` across the env's repos and returns the terse result (200
 // ProjectCommandResult; 404 unknown verb/component; 500 malformed manifest). The request body is the

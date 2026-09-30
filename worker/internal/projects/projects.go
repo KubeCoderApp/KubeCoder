@@ -1,7 +1,6 @@
 // Package projects is the env-wide project-command surface (slice 076): it fans out the single-repo
 // `kc project` runner (internal/projectcli) across the env's repo dirs so the surface-③
-// GET /projects and POST /projects/{verb} endpoints can list every repo's components and run a
-// curated verb (setup/build/test/lint) in each. `kc project` is cwd-bound — it reads exactly one
+// POST /projects/{verb} endpoint can run a curated verb (setup/build/test/lint) in each repo. `kc project` is cwd-bound — it reads exactly one
 // `.kubecoder/project.yaml` at the process cwd with no tree-walk — so this package sets cwd = each
 // repo root per invocation, over the manifest's declared repo dirs alone (WorkerEnvConfig.repoDirs,
 // in configured order). Launch-cwd discovery (internal/cwds) is the wider of the two since D104: it
@@ -23,7 +22,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
-	"github.com/pvginkel/KubeCoder/worker/internal/workpath"
 )
 
 // ErrUnknownVerb is the sentinel a Run with a `{verb}` outside the four execution verbs returns; the
@@ -42,7 +40,7 @@ var (
 type depsFunc func(repoRoot string, out, errW io.Writer) projectcli.Deps
 
 // Service fans the single-repo projectcli runner out over the env's repo dirs. It is the concrete
-// runtime.Projects the surface-③ handlers reach through.
+// runtime.Projects the surface-③ handler reaches through.
 type Service struct {
 	workRoot string
 	repoDirs []string
@@ -58,38 +56,6 @@ func New(cfg *config.Config) *Service {
 // newWith is the seam-injecting constructor the package tests use directly.
 func newWith(workRoot string, repoDirs []string, depsFor depsFunc) *Service {
 	return &Service{workRoot: workRoot, repoDirs: repoDirs, depsFor: depsFor}
-}
-
-// List returns the env-wide project list: one ProjectView per component per repo, in repo-dir order
-// then `projects:` file order, each row carrying its originating repo dir (disambiguating same-named
-// components across repos). A repo with no `.kubecoder/project.yaml` contributes no rows (not an
-// error); a MALFORMED manifest fails the whole list with a wrapped error (→ 500) rather than being
-// silently dropped.
-func (s *Service) List() (contracts.ProjectListResponse, error) {
-	views := make([]contracts.ProjectView, 0)
-	for _, rel := range s.repoDirs {
-		root := config.ResolveLaunchCwd(s.workRoot, rel)
-		m, found, err := projectcli.Load(s.depsFor(root, io.Discard, io.Discard))
-		if err != nil {
-			return contracts.ProjectListResponse{}, fmt.Errorf("malformed .kubecoder/project.yaml in %s: %w", rel, err)
-		}
-		if !found {
-			continue
-		}
-		for _, c := range m.Components {
-			view := contracts.ProjectView{
-				Project: c.Name,
-				Cwd:     workpath.Display(projectcli.ResolveCwd(root, c)),
-				Repo:    rel,
-			}
-			if c.Description != "" {
-				desc := c.Description
-				view.Description = &desc
-			}
-			views = append(views, view)
-		}
-	}
-	return contracts.ProjectListResponse{Projects: views}, nil
 }
 
 // Run runs `kc project <verb>` across the env's repos (cwd = each repo root), selecting the optional

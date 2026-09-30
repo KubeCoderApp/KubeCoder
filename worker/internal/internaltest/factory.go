@@ -579,26 +579,16 @@ type FakeCwds struct {
 
 func (f *FakeCwds) Cwds() contracts.SessionCwdsResponse { return f.Report }
 
-// FakeProjects is a scripted runtime.Projects for the surface-③ project-route tests: List returns
-// ListResp unless ListErr is set; Run returns RunResult unless RunErr is set (set RunErr to
-// projects.ErrUnknownVerb / ErrUnknownComponent to drive the 404 mapping, or a plain error to drive
-// the 500 malformed-manifest mapping) and records the verb + selector each call received so a test
-// asserts the handler forwarded them. The multi-repo fan-out itself is unit-tested against a real
+// FakeProjects is a scripted runtime.Projects for the surface-③ project-route tests: Run returns
+// RunResult unless RunErr is set (set RunErr to projects.ErrUnknownVerb / ErrUnknownComponent to
+// drive the 404 mapping, or a plain error to drive the 500 malformed-manifest mapping) and records
+// the verb + selector each call received so a test asserts the handler forwarded them. The multi-repo fan-out itself is unit-tested against a real
 // projects.Service, not this fake.
 type FakeProjects struct {
-	ListResp    contracts.ProjectListResponse
-	ListErr     error
 	RunResult   contracts.ProjectCommandResult
 	RunErr      error
 	RunVerbs    []string
 	RunProjects []*string
-}
-
-func (f *FakeProjects) List() (contracts.ProjectListResponse, error) {
-	if f.ListErr != nil {
-		return contracts.ProjectListResponse{}, f.ListErr
-	}
-	return f.ListResp, nil
 }
 
 func (f *FakeProjects) Run(verb string, project *string) (contracts.ProjectCommandResult, error) {

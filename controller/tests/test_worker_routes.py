@@ -55,11 +55,6 @@ _STATUS_SNAPSHOT_BODY = {
     "status": "idle",
 }
 _SESSION_LOG_BODY = {"lines": ["[00:01] started", "[00:02] done"]}
-_PROJECT_LIST_BODY = {
-    "projects": [
-        {"project": "root", "description": "the monorepo", "cwd": "KubeCoder", "repo": "KubeCoder"}
-    ]
-}
 _PROJECT_COMMAND_BODY = {
     "ok": True,
     "exitCode": 0,
@@ -96,8 +91,6 @@ def _canned_response(method: str, path: str) -> httpx.Response:
         return httpx.Response(204)
     if path == "/env-name":
         return httpx.Response(204)
-    if path == "/projects" and method == "GET":
-        return httpx.Response(200, json=_PROJECT_LIST_BODY)
     if path.startswith("/projects/") and method == "POST":  # POST /projects/{verb}
         return httpx.Response(200, json=_PROJECT_COMMAND_BODY)
     if path.startswith("/sessions/"):

@@ -73,8 +73,6 @@ var cases = map[string]func(t *testing.T, data []byte) []byte{
 	"SetupStatus":              roundTrip[SetupStatus],
 	"SetupStep":                roundTrip[SetupStep],
 
-	"ProjectView":           roundTrip[ProjectView],
-	"ProjectListResponse":   roundTrip[ProjectListResponse],
 	"ProjectCommandRequest": roundTrip[ProjectCommandRequest],
 	"ProjectCommandResult":  roundTrip[ProjectCommandResult],
 }

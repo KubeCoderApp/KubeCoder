@@ -563,32 +563,14 @@ tree-walk), so the **worker owns the multi-repo fan-out**: it iterates the env's
 input contract below; primary repo first, then extras), cwd = `/work/<repoDir>` per invocation. The
 fan-out set is **exactly** those configured dirs, so a repo cloned into a running pod is never a
 fan-out target. Same per-env **bearer auth** as the rest of surface ③; the controller
-proxies both on surface ① (`/environments/{envId}/projects[/{verb}]`).
+proxies it on surface ① (`/environments/{envId}/projects/{verb}`).
 
-Two flat wire shapes back these routes (defined in `kubecoder-contracts`, projected to the worker Go
-codegen closure):
-
-- a **project view** — one row of the env-wide list: `project` (the component name, the `projects:`
-  map key: `root` = the repo itself, else a folder name), `description` (the component's summary, absent
-  when the manifest omits it), `cwd` (the effective **`/work`-relative** working dir the verbs run in —
-  the worker has already resolved the manifest `cwd` default = the component key), and `repo` (the
-  originating repo dir, disambiguating same-named components — e.g. a `root` in each repo).
-- a **project-command result** — `ok` (`= exitCode == 0`), `exitCode` (the runner's exit code),
-  `output` (the terse init.d-style status text, plus the failed command's combined output on failure),
-  and `nothingRan` (required: `true` when no statement ran in the requested scope of a `build`, `test`
-  or `lint`, with `exitCode` `3` — neither a pass nor a failure; a `setup` result never sets it).
-
-### List projects
-`GET /projects`. `200` → the env-wide list, one row per component per repo, in `repoDirs` order then
-`projects:` file order. A repo with **no** `.kubecoder/project.yaml` contributes **no** rows (not an
-error); a **malformed** manifest fails the whole list with a **500**.
-```jsonc
-{ "projects": [
-    { "project": "root",    "description": "the KubeCoder monorepo", "cwd": "KubeCoder",            "repo": "KubeCoder" },
-    { "project": "worker",  "description": "in-pod Go agent",        "cwd": "KubeCoder/worker",     "repo": "KubeCoder" },
-    { "project": "root",    "cwd": "shared-lib",                     "repo": "shared-lib" }
-  ] }
-```
+One flat wire shape backs the route's response (defined in `kubecoder-contracts`, projected to the
+worker Go codegen closure): a **project-command result** — `ok` (`= exitCode == 0`), `exitCode` (the
+runner's exit code), `output` (the terse init.d-style status text, plus the failed command's combined
+output on failure), and `nothingRan` (required: `true` when no statement ran in the requested scope of
+a `build`, `test` or `lint`, with `exitCode` `3` — neither a pass nor a failure; a `setup` result
+never sets it).
 
 ### Run a project command
 `POST /projects/{verb}` with `{verb}` ∈ `setup | build | test | lint`. Optional request body carrying
@@ -722,14 +704,14 @@ malformed/empty body reads as `""` — a clear):
 ## Status-code summary
 | Code | When |
 |---|---|
-| `200` | read; tunnel state; sshd status; session list; session start op result; status snapshot; session log; project list; project-command result (incl. `ok=false` for a failing command); the `/notifications` and headless `response` SSE streams |
+| `200` | read; tunnel state; sshd status; session list; session start op result; status snapshot; session log; project-command result (incl. `ok=false` for a failing command); the `/notifications` and headless `response` SSE streams |
 | `202` | headless turn accepted (`…/messages`) — no body |
 | `204` | tunnel stopped; session ended; turn interrupted; env-name updated/cleared; sshd host identity accepted |
 | `401` | bad/absent per-env control token (every route except the two probes) |
 | `404` | `not-found` — a session name the route cannot resolve (status, headless drive ops); unknown project `{verb}` or component |
 | `409` | capability not enabled (`capability-unavailable`); headless send to a busy session (`session-busy`) |
 | `503` | not ready (worker gating setup in progress) — on `/readyz` |
-| `500` | `internal` (incl. a malformed `.kubecoder/project.yaml` on the project routes) |
+| `500` | `internal` (incl. a malformed `.kubecoder/project.yaml` on the project route) |
 
 ---
 

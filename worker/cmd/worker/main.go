@@ -310,7 +310,7 @@ func run() error {
 	// receive), so it is injected as a public field after construction (like SetupState).
 	rt.Drive = drive.New(sessions, headlessEngine, nameAuthority)
 	// The env-wide project-command coordinator (slice 076): fans the single-repo `kc project` runner
-	// out over the config's repo dirs for the surface-③ GET /projects + POST /projects/{verb} routes.
+	// out over the config's repo dirs for the surface-③ POST /projects/{verb} route.
 	// A public field like Drive (it composes projectcli seams runtime.New does not receive).
 	rt.Projects = projects.New(cfg)
 	// The VS Code viewer-presence claim table (slice 108): which tmux client PIDs the connected

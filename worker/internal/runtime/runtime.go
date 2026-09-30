@@ -87,15 +87,11 @@ type OpenSignaler interface {
 }
 
 // Projects is the env-wide project-command surface (slice 076): the seam the surface-③
-// GET /projects and POST /projects/{verb} handlers reach through. The concrete impl
-// (projects.Service) fans the single-repo `kc project` runner out over the env's repo dirs; the
-// server maps its typed errors (projects.ErrUnknownVerb / ErrUnknownComponent → 404, a malformed
+// POST /projects/{verb} handler reaches through. The concrete impl (projects.Service) fans the
+// single-repo `kc project` runner out over the env's repo dirs; the server maps its typed errors (projects.ErrUnknownVerb / ErrUnknownComponent → 404, a malformed
 // manifest → 500). Exposed as an interface so the HTTP layer stays decoupled from projectcli and
 // tests inject a fake.
 type Projects interface {
-	// List returns the env-wide project list (one ProjectView per component per repo); a malformed
-	// manifest returns an error the server maps to 500.
-	List() (contracts.ProjectListResponse, error)
 	// Run runs `kc project <verb>` across the env's repos, selecting the optional component, and
 	// returns the terse combined output + exit code. An unknown verb / component returns a 404
 	// sentinel; a malformed manifest a plain error (→ 500); a command that runs but fails is a normal

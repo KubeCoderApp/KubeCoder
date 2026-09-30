@@ -37,7 +37,6 @@ the same fixture. Add a route there, not only here.
 | `GET /sessions/headless/{name}/log` | bearer | condensed-log `head`/`tail` (condensed lines only) |
 | `POST /sessions/headless/{name}/interrupt` | bearer | interrupt the in-flight turn → **204 no body** |
 | `GET /sessions/cwds` | bearer | the launch-cwd candidates **and** the env's configured launch folder (proxied by the controller on surface ①) |
-| `GET /projects` | bearer | the **env-wide** project list (fan-out over the env's repos); see below |
 | `POST /projects/{verb}` | bearer | run `kc project <verb>` across the env's repos; `404` unknown verb/component, `500` malformed manifest |
 | `POST /env-name` | bearer | the live-rename push: rewrite/remove the per-pod env-name file (204) |
 | `GET /notifications` | bearer | the SSE notification stream |
@@ -145,12 +144,11 @@ with no SSE body.
 
 ## The remote project-command surface
 
-Two routes expose the [`kc project`](../project.md) runner **remotely**, so the north MCP adapter (a
-controller ① client) can list an env's projects and run its curated automation without an interactive
-session. The handlers hold **no** fan-out logic — they delegate to the `runtime.Projects` seam
-(`internal/projects`), which fans the **single-repo, cwd-bound** `kc project` core out over the env's
-`repoDirs` — the manifest's declared repo dirs alone, in configured order — setting cwd = each repo
-root per invocation. It reuses the `projectcli` reader + runner over its injectable `Deps` seams (a
+One route exposes the [`kc project`](../project.md) runner **remotely**, so the north MCP adapter (a
+controller ① client) can run an env's curated automation without an interactive session. The handler
+holds **no** fan-out logic — it delegates to the `runtime.Projects` seam (`internal/projects`), which
+fans the **single-repo, cwd-bound** `kc project` core out over the env's `repoDirs` — the manifest's
+declared repo dirs alone, in configured order — setting cwd = each repo root per invocation. It reuses the `projectcli` reader + runner over its injectable `Deps` seams (a
 per-repo byte source + subprocess runner), so the fan-out is unit-tested with fakes.
 
 **`repoDirs` is the whole fan-out, deliberately (D203).**
@@ -162,12 +160,6 @@ at from outside. An in-pod agent that wants such a repo's tests reads its
 `.kubecoder/project.yaml` and runs them itself — ad hoc, and an understood risk on someone else's
 repo — which is a different act from a north caller invoking a verb over surface ①.
 
-- **`GET /projects` → `200` `ProjectListResponse`.** One `ProjectView`
-  (`project`/`description`/`cwd`/`repo`) per component per repo, in `repoDirs` order then `projects:`
-  file order; `cwd` is the effective **`/work`-relative** working dir (the resolved
-  `ProjectComponent.cwd` default), `repo` the originating repo dir (disambiguating same-named
-  components across repos). A repo with no `.kubecoder/project.yaml` contributes no rows (**not** an
-  error); a **malformed** manifest fails the whole list with a **500**.
 - **`POST /projects/{verb}` → `200` `ProjectCommandResult`.** `{verb}` ∈ `setup|build|test|lint`
   (an unknown verb is a **404** before any repo is touched). The optional `ProjectCommandRequest`
   body carries a `project` component selector (absent = **all** components in all repos), decoded

@@ -20,48 +20,6 @@ func readyProjects(fp *internaltest.FakeProjects) *runtime.Runtime {
 	return readyWith(rt)
 }
 
-// --- GET /projects -----------------------------------------------------------
-
-func TestListProjects_200(t *testing.T) {
-	fp := &internaltest.FakeProjects{ListResp: contracts.ProjectListResponse{Projects: []contracts.ProjectView{
-		{Project: "root", Cwd: "RepoA", Repo: "RepoA", Description: strptr("the repo")},
-		{Project: "backend", Cwd: "RepoA/backend", Repo: "RepoA"},
-	}}}
-	h := server.New(readyProjects(fp))
-	rec := do(t, h, "GET", "/projects", authToken)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	var resp contracts.ProjectListResponse
-	decode(t, rec, &resp)
-	if len(resp.Projects) != 2 {
-		t.Fatalf("projects = %d, want 2", len(resp.Projects))
-	}
-	if resp.Projects[0].Project != "root" || resp.Projects[0].Repo != "RepoA" || resp.Projects[0].Cwd != "RepoA" {
-		t.Errorf("row0 = %+v, want root/RepoA/RepoA", resp.Projects[0])
-	}
-	if resp.Projects[1].Description != nil {
-		t.Errorf("row1 description = %v, want nil", *resp.Projects[1].Description)
-	}
-}
-
-func TestListProjects_MalformedManifest_500(t *testing.T) {
-	fp := &internaltest.FakeProjects{ListErr: errors.New("malformed .kubecoder/project.yaml in RepoA")}
-	h := server.New(readyProjects(fp))
-	rec := do(t, h, "GET", "/projects", authToken)
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", rec.Code)
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
-		t.Errorf("content-type = %q, want problem+json", ct)
-	}
-	var prob contracts.Problem
-	decode(t, rec, &prob)
-	if prob.Type != "internal" {
-		t.Errorf("problem type = %q, want internal", prob.Type)
-	}
-}
-
 // --- POST /projects/{verb} ---------------------------------------------------
 
 func TestRunProject_200_Ok(t *testing.T) {
@@ -191,7 +149,6 @@ func TestRunProject_MalformedBody_NilSelector_No4xx(t *testing.T) {
 func TestProjectRoutes_RequireToken(t *testing.T) {
 	h := server.New(readyProjects(&internaltest.FakeProjects{}))
 	for _, tc := range []struct{ method, path string }{
-		{"GET", "/projects"},
 		{"POST", "/projects/build"},
 	} {
 		rec := do(t, h, tc.method, tc.path, "") // no token

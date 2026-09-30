@@ -280,45 +280,6 @@ type ProjectCommandResult struct {
 	Output string `json:"output"`
 }
 
-// The env-wide project list — the controller's `GET
-// /environments/{envId}/projects`.
-//
-// One `ProjectView` per component per repo, in repo order then `projects:` file
-// order. A repo
-// with no `.kubecoder/project.yaml` contributes no rows (not an error).
-type ProjectListResponse struct {
-	// Projects corresponds to the JSON schema field "projects".
-	Projects []ProjectView `json:"projects,omitempty"`
-}
-
-// One row of the env-wide project list — a `.kubecoder/project.yaml` component
-// projected
-// for the MCP `list_projects` tool.
-//
-// `project` is the component name (the `projects:` map key: `root` = the repo
-// itself, else a
-// folder name). `description` is the component's human summary (absent when the
-// manifest omits
-// it). `cwd` is the effective `/work`-relative working dir the verbs run in — the
-// `ProjectComponent.cwd` default (= the component key) already resolved. `repo` is
-// the repo's
-// `/work`-relative dir, whole (`lib/vendor`); it disambiguates same-named
-// components across the
-// env's repos (a `root` in each cloned repo).
-type ProjectView struct {
-	// Cwd corresponds to the JSON schema field "cwd".
-	Cwd string `json:"cwd"`
-
-	// Description corresponds to the JSON schema field "description".
-	Description *string `json:"description,omitempty"`
-
-	// Project corresponds to the JSON schema field "project".
-	Project string `json:"project"`
-
-	// Repo corresponds to the JSON schema field "repo".
-	Repo string `json:"repo"`
-}
-
 type ReadyStep struct {
 	// Error corresponds to the JSON schema field "error".
 	Error *string `json:"error,omitempty"`
