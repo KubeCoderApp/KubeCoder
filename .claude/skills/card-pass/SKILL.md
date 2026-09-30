@@ -69,13 +69,16 @@ Not granted, ever:
 
 ### 1. Select
 
-Pull the fleet's intake, no project filter: `search_issues("State: New Type: Task sort by: created asc")`.
+Pull two queues, no project filter: the **triaged** cards,
+`search_issues("tag: {Solution Known} State: Accepted Type: Task sort by: created asc")`, and the
+**intake**, `search_issues("State: New Type: Task sort by: created asc")`. A `Solution Known` card
+waits for a batch slice that low-traffic projects never fill, so the pass takes it first; a batch
+slice gets what the pass hands back.
 Drop, **silently** (no tag, no comment — these are routed elsewhere, not judged here):
 
 - a summary starting `[NNN] close-out:` — an operator-disposition report for `/dev:close-out`;
 - a card tagged `Requires Operator` or `Needs Clarification` (a previous pass's verdict, standing
-  until the operator removes it), `Architecture` or `AIWorkflow` (cross-repo by definition) or
-  `Solution Known` (a lane with its own consumer);
+  until the operator removes it), `Architecture` or `AIWorkflow` (cross-repo by definition);
 - a card in the `MAT` project;
 - a card whose work repo no environment holds, after the placement below — name it in the run
   report as unworkable.
@@ -108,7 +111,8 @@ in the lane only when all of it holds:
   follows from one reading of it. An operator one-liner whose missing details the worker can fill
   from the estate — a tile's URL and icon, where a file goes — is in the lane: the proposal states
   the guesses and the ruling checks them. An ask whose *shape* you would have to choose is the
-  operator's; so is a comment thread that argues.
+  operator's; so is a comment thread that argues. A `Solution Known` card's `## Acceptance
+  criteria` section settles this item — unless a later comment argues with it.
 - **No boundary crossed.** No wire-contract, storage-layout, secret, RBAC, NetworkPolicy, node- or
   cluster-level change; no major dependency bump; no data migration.
 - **A gate would catch it.** The repo has `kc project test` / `lint` / `build` (or a documented
@@ -126,8 +130,12 @@ The first runs will label many; that is the operator's requested signal, not noi
 comments answer an earlier pass's question is in the lane: the answer is part of the ask, and the
 worker reads it with the card.
 
-Of the cards that pass, take **up to 10**, oldest first, **at most three per project** so one
-repo's backlog does not own the night. The rest wait for the next run, untouched.
+A selection label leaves the state and the `Solution Known` tag alone: a triaged card the pass
+cannot do stays in its batch.
+
+Of the cards that pass, take **up to 10** — the `Solution Known` ones first, then the intake, each
+oldest first — **at most three per project** so one repo's backlog does not own the night. The rest
+wait for the next run, untouched.
 
 ### 2. Run — dispatch runners
 
@@ -136,7 +144,7 @@ environment**, and **never two on the same work repo at once** (a repo's cards s
 never conflict). Each brief carries, complete: the card id and project, the work repo and the host
 repo as `owner/Name` (a second work repo when the fix spans two in one environment, and a second
 candidate host when placement was a guess, and `checkout: clone-if-missing` for a deploy repo), the card verbatim as `get_issues` returned it
-(description and comments), the date, and the **deploy rule** for the work repo — for `pvginkel/KubeCoder` and `pvginkel/KubeCoderDeploy` the dev-only rule
+(description and comments), the state it was selected in (`New` or `Accepted`), the date, and the **deploy rule** for the work repo — for `pvginkel/KubeCoder` and `pvginkel/KubeCoderDeploy` the dev-only rule
 above, worded for the worker: *"Deployed means rolled to dev: `track_build.py KubeCoder/Build-Main
 --hash "$(git rev-parse HEAD)" --appear-timeout 900` waits past the green build until Argo CD has
 rolled its pin commit to `kubecoder-dev`, and its exit 0 with the summary reporting `kubecoder-dev`
@@ -156,7 +164,7 @@ A runner returns twice. After **phase 1** it hands back the worker's proposal �
 alternative, *if wrong*, push blast radius, gate, restart, risk, unclear — with whether a restart is
 allowed in the environment it picked, or `blocked: <reason>` when it could
 not get one (no environment to use, a dirty checkout everywhere, a worker that errored); a blocked
-card is back in New, untagged, and goes in the report as skipped. On a proposal you **rule**
+card is back in the state it was selected in, untagged, and goes in the report as skipped. On a proposal you **rule**
 (step 3) and continue the same runner with `SendMessage` — `go: <ruling>`, `clarify: <questions>` or
 `operator: <reason>`. After
 **phase 2** it hands back the outcome line and the environment it started, if any. When a runner
@@ -169,7 +177,8 @@ Rule the way the operator would have you rule when they are not there: **follow 
 recommendation when you would have made it**, and hand back everything else. `go` when all of it
 holds:
 
-- the recommendation is inside the litmus and inside the card's ask — no more, no less;
+- the recommendation is inside the litmus and inside the card's ask — no more, no less; on a
+  `Solution Known` card it meets every acceptance criterion;
 - the guesses the proposal made for a thin ask are obviously right — a URL that resolves, a place
   any maintainer would pick;
 - *if wrong* is contained: the gate catches it, a revert undoes it, and nothing touches data,

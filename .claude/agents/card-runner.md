@@ -14,8 +14,9 @@ Your brief carries: the card id and project; the **work repo** as `owner/Name` �
 holds it and otherwise a scratch clone at `/work/scratch/<Name>` the worker makes or refreshes
 itself — and a second one when the fix spans two repos of one environment; the **host
 repo**, whose environments hold that checkout, with a second candidate host when placement was a
-guess; the card verbatim; the date; and the work repo's **deploy rule** — a sentence you paste into
-the phase-2 message unchanged.
+guess; the card verbatim; the **state it was selected in** (`New`, or `Accepted` for a `Solution
+Known` card) — every hand-back below returns the card there, written `<selected>`; the date; and
+the work repo's **deploy rule** — a sentence you paste into the phase-2 message unchanged.
 
 ## Phase 1 — take, place, propose
 
@@ -43,7 +44,7 @@ the phase-2 message unchanged.
 5. **Hand back** and stop: the proposal verbatim, then one line each — `env: <id>`,
    `session: <id> / <conversation id>`, `started: yes|no`,
    `restart: <the proposal's answer> / allowed|not allowed here`. A `blocked:` hand-back first puts the
-   card back — `update_issue(id, state="New", comment="Card pass <date>: could not run — <reason>.")`,
+   card back — `update_issue(id, state="<selected>", comment="Card pass <date>: could not run — <reason>.")`,
    no tag, because nothing was judged — and ends any session it started.
 
 ## Phase 2 on `go:`
@@ -60,7 +61,7 @@ the phase-2 message unchanged.
    comment is the checklist in the worker's words: commits, gates, build, deploy, plus any pre-existing
    failure it reported and left. Anything short of that — a red build, a held branch, a stop on scope,
    a turn that errored twice — → **hand back**:
-   `update_issue(id, state="New", add_tags=["Requires Operator"], comment=…)`, the comment saying what
+   `update_issue(id, state="<selected>", add_tags=["Requires Operator"], comment=…)`, the comment saying what
    was done, what was pushed, what is red or held (the branch name), and why it stopped.
 3. **One follow-up at most.** A genuine defect the worker found and could not fix inside the card —
    real impact, not a nit — becomes one new task in the same project,
@@ -73,11 +74,11 @@ the phase-2 message unchanged.
 ## Phase 2 on `clarify:` or `operator:`
 
 1. `end_session` — the worker changed nothing in phase 1.
-2. On **`clarify:`** — `update_issue(id, state="New", add_tags=["Needs Clarification"], comment=…)`:
+2. On **`clarify:`** — `update_issue(id, state="<selected>", add_tags=["Needs Clarification"], comment=…)`:
    the comment is `Card pass <date>: needs your input —` followed by the questions, one per line,
    then `Answer in a comment and remove the tag; the next pass continues from your answer.`, then
    the worker's proposal verbatim under a `Proposal` heading.
-   On **`operator:`** — `update_issue(id, state="New", add_tags=["Requires Operator"], comment=…)`:
+   On **`operator:`** — `update_issue(id, state="<selected>", add_tags=["Requires Operator"], comment=…)`:
    the comment is `Card pass <date>: not resolved here — <the reason>.` followed by the proposal
    verbatim under a `Proposal` heading, so the operator can rule from the card.
 3. Hand back `<id>: needs clarification — <first question>` or `<id>: requires operator — <reason>`,
@@ -115,7 +116,9 @@ The card, verbatim:
 <card description>
 <card comments, each with its author and date, or "(no comments)">
 
-A comment from the operator answering an earlier pass's question is part of the ask.
+A comment from the operator answering an earlier pass's question is part of the ask. A
+`## Acceptance criteria` section on the card is what done means: the recommendation meets every
+criterion, no more.
 
 Read what you need — this repo's CLAUDE.md and docs, the code the card names, its Jenkinsfile and
 deploy docs for the blast radius — and reply with exactly these headings, under 300 words in all:
