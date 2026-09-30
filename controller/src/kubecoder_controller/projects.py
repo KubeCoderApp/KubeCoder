@@ -27,10 +27,11 @@ from __future__ import annotations
 
 import logging
 import posixpath
-from collections.abc import Callable, Coroutine
+import re
+from collections.abc import Callable, Coroutine, Hashable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import anyio.to_thread
 import httpx
@@ -75,6 +76,48 @@ _WORK_ROOT = "/work"
 _WORK_PREFIX = "/work/"
 # The component key that names the repo itself rather than a folder of it.
 _ROOT_COMPONENT = "root"
+
+
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+class _ProjectYamlLoader(yaml.SafeLoader):
+    """YAML read the way the worker's Go reader (yaml.v3) reads ``project.yaml``, so both accept
+    the same files: a plain scalar is its literal text (``on`` and ``2024`` are strings) unless it
+    is a null, and a mapping key given twice is an error."""
+
+    yaml_implicit_resolvers = {}
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Hashable, Any]:
+        seen: dict[str, int] = {}
+        for key, _ in node.value:
+            if not isinstance(key, yaml.ScalarNode) or key.tag == _MERGE_TAG:
+                continue
+            if key.value in seen:
+                raise yaml.constructor.ConstructorError(
+                    None,
+                    None,
+                    f"mapping key {key.value!r} already defined at line {seen[key.value]}",
+                    key.start_mark,
+                )
+            seen[key.value] = key.start_mark.line + 1
+        return super().construct_mapping(node, deep)
+
+
+_ProjectYamlLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:null", re.compile(r"^(?:~|null|Null|NULL|)$"), ["~", "n", "N", ""]
+)
+_ProjectYamlLoader.add_implicit_resolver(_MERGE_TAG, re.compile(r"^<<$"), ["<"])
+
+
+def _load_project_yaml(data: bytes) -> ProjectManifest:
+    """The file's first YAML document — the only one yaml.v3 reads — as a ``ProjectManifest``."""
+    loader = _ProjectYamlLoader(data)
+    try:
+        raw = loader.get_data() if loader.check_data() else None
+    finally:
+        loader.dispose()
+    return ProjectManifest() if raw is None else ProjectManifest.model_validate(raw)
 
 
 class _ComposedRepoDirs(BaseModel):
@@ -195,8 +238,7 @@ class ProjectService:
         if not path.is_file():
             return None
         try:
-            raw = yaml.safe_load(path.read_bytes())
-            return ProjectManifest() if raw is None else ProjectManifest.model_validate(raw)
+            return _load_project_yaml(path.read_bytes())
         except (yaml.YAMLError, ValidationError) as exc:
             logger.warning("project list env=%s: malformed %s: %s", env_id, path, exc)
             raise ProblemException(

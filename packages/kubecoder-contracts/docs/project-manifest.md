@@ -44,11 +44,10 @@ discoverable.
     it verbatim and does not resolve that default, because it does not know the key.
   - `jenkins` — the pipeline name. Repo-level on `root`, since a repo has one Jenkinsfile; a rare
     per-component override is permitted elsewhere.
-- **`Autopatch`** — the `autopatch:` block, today carrying only `cycle` (a cadence like `2w`: a
-  positive integer plus a unit `h/d/w/m/y`, validated at parse). It is **reserved for the
-  out-of-scope Ansible CronJob scheduler and read by nothing** — not here, not in the worker, which
-  parses it only so an unknown key still fails. It is defined now so the opt-in and cadence travel
-  with the repo and avoid a later rename.
+- **`Autopatch`** — the `autopatch:` block, today carrying only an optional `cycle` (a cadence like
+  `2w`, whose form nothing checks). It is **reserved for the out-of-scope Ansible CronJob scheduler
+  and read by nothing** — not here, not in the worker, which parses it only so an unknown key still
+  fails. It is defined now so the opt-in and cadence travel with the repo and avoid a later rename.
 
 Unknown keys are rejected everywhere (`extra="forbid"`), never silently dropped.
 

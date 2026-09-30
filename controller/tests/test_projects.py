@@ -327,11 +327,53 @@ def test_stopped_list_skips_a_shared_repo_whose_url_names_no_clone(
 
 
 @pytest.mark.parametrize(
+    ("body", "rows"),
+    [
+        ("projects:\n  # root:\n  #   build: make\n", []),  # a null `projects:`
+        ("projects:\n  web: {}\n  docs:\n", [("web", None, "DA/web"), ("docs", None, "DA/docs")]),
+        ("autopatch:\n  cycle: weekly\n", []),  # the cadence's form is not checked
+        ("autopatch: {}\n", []),
+        ("autopatch:\n  cycle:\n", []),
+        ("projects:\n  root:\n    description: 2024\n", [("root", "2024", "DA")]),
+        ("projects:\n  root:\n    description: 1.50\n", [("root", "1.50", "DA")]),
+        ("projects:\n  root:\n    description: 2024-01-01\n", [("root", "2024-01-01", "DA")]),
+        ("projects:\n  root:\n    description: yes\n", [("root", "yes", "DA")]),
+        ("projects:\n  root:\n    cwd: 2024\n", [("root", None, "DA/2024")]),
+        ("projects:\n  on: {}\n  1: {}\n", [("on", None, "DA/on"), ("1", None, "DA/1")]),
+        ("projects:\n  web:\n    build: [make, 42, true]\n", [("web", None, "DA/web")]),
+        ("projects:\n  web:\n    build:\n      - make\n      -\n", [("web", None, "DA/web")]),
+        ("projects:\n  web:\n    build: 42\n", [("web", None, "DA/web")]),
+        (
+            "projects:\n  a: &a\n    cwd: x\n  b:\n    <<: *a\n",
+            [("a", None, "DA/x"), ("b", None, "DA/x")],
+        ),
+        ("projects:\n  web: {}\n---\n: : [\n", [("web", None, "DA/web")]),  # the first document
+    ],
+)
+def test_list_accepts_every_project_yaml_the_worker_reader_accepts(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    body: str,
+    rows: list[tuple[str, str | None, str]],
+) -> None:
+    """The rows the worker's Go reader (yaml.v3) gives each file: a scalar reads as its literal
+    text, a null as the empty value, and only the first YAML document is read."""
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
+    _project_yaml(_work(metadata_store) / "DA", body)
+
+    assert _rows(svc) == [(*row, "DA") for row in rows]
+
+
+@pytest.mark.parametrize(
     ("body", "reason"),
     [
         ("projects: [\n", "while parsing"),  # not YAML
         ("- a list\n", "(document root)"),  # not a mapping
         ("projects:\n  root:\n    bogus: 1\n", "projects.root.bogus"),  # an unknown key
+        ("projects:\n  a: {}\n  'a': {}\n", "already defined"),  # a duplicate key, at any level
+        ("projects:\n  a:\n    build: x\n    build: y\n", "already defined"),
+        ("projects: {}\nprojects: {}\n", "already defined"),
     ],
 )
 def test_a_malformed_project_yaml_in_any_repo_fails_the_whole_list_500(

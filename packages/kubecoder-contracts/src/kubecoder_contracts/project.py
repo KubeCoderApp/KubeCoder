@@ -13,18 +13,11 @@ json-tagged struct would not serve). See `docs/project-manifest.md` and `docs/go
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator
 
 from .manifest import ManifestBase
-
-# An `autopatch.cycle` cadence: a positive integer followed by a unit (h/d/w/m/y), e.g. "2w".
-# Reserved for the out-of-scope Ansible scheduler — validated here so a malformed cadence fails
-# at parse, but read by nothing in this package. The `> 0` check is enforced separately on the
-# captured numeric part (this pattern alone still matches `0w`), mirroring `_SHM_QUANTITY`.
-_CYCLE = re.compile(r"^(?P<value>[0-9]+)(?P<unit>[hdwmy])$")
 
 
 class ProjectComponent(ManifestBase):
@@ -57,36 +50,26 @@ class ProjectComponent(ManifestBase):
     def _coerce_statements(cls, value: Any) -> Any:
         # A verb accepts a bare string (one statement) or a list of strings (many, in order); an
         # absent or YAML-null field is no statements (empty list — the worker's skip case, not an
-        # error). A scalar wraps to a single-element list; a list passes through for element
-        # validation; any other type falls through to the normal `list[str]` type error.
+        # error), and a YAML-null list item is no statement. A scalar wraps to a single-element
+        # list; any other type falls through to the normal `list[str]` type error.
         if value is None:
             return []
         if isinstance(value, str):
             return [value]
+        if isinstance(value, list):
+            return [item for item in value if item is not None]
         return value
 
 
 class Autopatch(ManifestBase):
     """Top-level `autopatch:` block — reserved for the out-of-scope Ansible CronJob scheduler.
 
-    Defined + validated so the auto-patch opt-in and cadence travel *with the repo* and avoid a
-    later rename; **consumed by nothing** in this package. Today it carries only `cycle`, a cadence
-    string like `2w`.
+    Defined so the auto-patch opt-in and cadence travel *with the repo* and avoid a later rename;
+    **consumed by nothing** in this package. Today it carries only `cycle`, a cadence string like
+    `2w`. Its form is not checked, by this model or by `kc`.
     """
 
-    cycle: str
-
-    @model_validator(mode="after")
-    def _validate_cycle(self) -> Autopatch:
-        # A malformed/empty cadence fails at parse (naming the offending value), matching the
-        # `_validate_tool` / shmSize style — even though nothing in this package reads it.
-        match = _CYCLE.fullmatch(self.cycle)
-        if match is None or int(match.group("value")) <= 0:
-            raise ValueError(
-                f"autopatch cycle {self.cycle!r} is not a valid cadence "
-                "(a positive integer followed by a unit h/d/w/m/y, e.g. '2w')"
-            )
-        return self
+    cycle: str | None = None
 
 
 class ProjectManifest(ManifestBase):
@@ -100,3 +83,14 @@ class ProjectManifest(ManifestBase):
 
     projects: dict[str, ProjectComponent] = Field(default_factory=dict)
     autopatch: Autopatch | None = None
+
+    @field_validator("projects", mode="before")
+    @classmethod
+    def _null_is_empty(cls, value: Any) -> Any:
+        # A YAML-null `projects:` (every entry commented out) is no components, and a YAML-null
+        # component (a bare `docs:`) is one with no fields, as `kc`'s Go reader reads them.
+        if value is None:
+            return {}
+        if isinstance(value, dict):
+            return {name: {} if body is None else body for name, body in value.items()}
+        return value

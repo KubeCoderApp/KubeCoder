@@ -4421,9 +4421,8 @@ def test_project_manifest_is_lenient_when_empty() -> None:
     assert pm.autopatch is None
 
 
-def test_project_autopatch_cycle_validates_and_round_trips() -> None:
-    # PM-04: a well-formed cadence validates and round-trips (validated even though nothing here
-    # consumes it — reserved for the out-of-scope Ansible scheduler).
+def test_project_autopatch_cycle_round_trips() -> None:
+    # PM-04: a cadence round-trips (reserved for the out-of-scope Ansible scheduler).
     pm = ProjectManifest.model_validate({"autopatch": {"cycle": "3d"}})
     assert pm.autopatch is not None
     assert pm.autopatch.cycle == "3d"
@@ -4431,18 +4430,27 @@ def test_project_autopatch_cycle_validates_and_round_trips() -> None:
     assert Autopatch.model_validate({"cycle": "12w"}).cycle == "12w"
 
 
-@pytest.mark.parametrize("bad_cycle", ["", "  ", "2x", "w", "0w", "2 w", "2weeks", "-2w", "2.5w"])
-def test_project_autopatch_rejects_malformed_cycle(bad_cycle: str) -> None:
-    # PM-04: a malformed/empty cadence raises at parse, naming the offending value.
-    with pytest.raises(ValidationError) as exc:
-        ProjectManifest.model_validate({"autopatch": {"cycle": bad_cycle}})
-    assert "cycle" in str(exc.value)
+@pytest.mark.parametrize("cycle", ["weekly", "0w", ""])
+def test_project_autopatch_cycle_form_is_not_checked(cycle: str) -> None:
+    # `kc` accepts any cadence, so the schema of record does too.
+    pm = ProjectManifest.model_validate({"autopatch": {"cycle": cycle}})
+    assert pm.autopatch is not None
+    assert pm.autopatch.cycle == cycle
 
 
-def test_project_autopatch_requires_cycle() -> None:
-    # PM-04: an autopatch block with no cycle is rejected (cycle is the required member).
-    with pytest.raises(ValidationError):
-        ProjectManifest.model_validate({"autopatch": {}})
+def test_project_autopatch_cycle_is_optional() -> None:
+    assert ProjectManifest.model_validate({"autopatch": {}}).autopatch == Autopatch(cycle=None)
+
+
+def test_project_manifest_null_projects_and_components_are_empty() -> None:
+    # A null `projects:` is no components; a null component is one with no fields.
+    assert ProjectManifest.model_validate({"projects": None}).projects == {}
+    pm = ProjectManifest.model_validate({"projects": {"docs": None}})
+    assert pm.projects == {"docs": ProjectComponent()}
+
+
+def test_project_component_null_list_item_is_no_statement() -> None:
+    assert ProjectComponent.model_validate({"build": ["make", None]}).build == ["make"]
 
 
 # --- Remote project-command wire shapes (slice 076, D152) -------------------------------
