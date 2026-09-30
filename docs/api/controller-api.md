@@ -1316,9 +1316,9 @@ falls where the clock skips has no occurrence: its `nextRunAt` is `null` and it 
 no-capacity, start, worker-unreachable, timeout, controller-restarted, turn-error,
 controller-error }`, and `judged` lists the environments a run considered and could not use, each
 `{ envId, detail }`. In both records, `conversationId` is the conversation the run's session was
-bound to, the id a session resumes it by. It is `null` when the run created no session, when a
-controller restart lost the run, when it could not be read, and on a record written before the
-field existed.
+bound to, the id a session resumes it by. A session is bound to one only once its turn begins. It
+is `null` when the run created no session or its turn never began, when a controller restart lost
+the run, when it could not be read, and on a record written before the field existed.
 
 ### How a timer runs
 
@@ -1374,11 +1374,11 @@ how late it started. A one-off's occurrence is its `at`.
   | `skipped` / `in-use` | none of its environments is available and none can be started, or the environment it started was taken meanwhile | null, or the started environment / null / each environment and why / null |
   | `skipped` / `no-capacity` | none of its environments is available, and admission refused starting a stopped one | null / null / each environment and why / null |
   | `failed` / `start` | the start was refused otherwise, or the started environment did not settle: it came up `error` or `stopped`, or was not settled within 15 minutes | the environment / null / that environment and why / null |
-  | `failed` / `worker-unreachable` | the worker did not answer, or the environment stopped under the run | the environment / the session, if created / `[]` / the conversation, if the session was created |
-  | `failed` / `timeout` | the turn outran the run timeout; the run interrupted it | the environment / the session / `[]` / the conversation |
-  | `failed` / `turn-error` | the turn ended in an error or was interrupted by someone else (its text in `result`), or the worker refused one of the run's session calls | the environment / the session, if created / `[]` / the conversation, if the session was created |
+  | `failed` / `worker-unreachable` | the worker did not answer, or the environment stopped under the run | the environment / the session, if created / `[]` / the conversation, if the turn began |
+  | `failed` / `timeout` | the turn outran the run timeout; the run interrupted it | the environment / the session / `[]` / the conversation, if the turn began |
+  | `failed` / `turn-error` | the turn ended in an error or was interrupted by someone else (its text in `result`), or the worker refused one of the run's session calls | the environment / the session, if created / `[]` / the conversation, if the turn began |
   | `failed` / `controller-restarted` | the controller restarted while the run was in flight | the environment / the session, as `running` had them / `[]` / null: the id is read only as a run ends its session |
-  | `failed` / `controller-error` | the controller hit an error it does not handle; the traceback is in its log | the environment, if the run reached one / the session, if created / `[]` / the conversation, if the session was created |
+  | `failed` / `controller-error` | the controller hit an error it does not handle; the traceback is in its log | the environment, if the run reached one / the session, if created / `[]` / the conversation, if the turn began |
 
   A skip consumes its occurrence like any run: it is not retried or queued.
 - **The run's log** lands beside its record as the record is written: the timer keeps the
