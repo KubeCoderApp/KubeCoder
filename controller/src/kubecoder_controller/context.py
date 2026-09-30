@@ -8,6 +8,7 @@ from __future__ import annotations
 from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -41,6 +42,8 @@ from .repos import GithubRepoFetcher, RepoService
 from .sessions import SessionService, open_response_stream
 from .shutdown import ShutdownMark
 from .ssh_identity import SshHostIdentityLoop, SshHostIdentityService, build_step_ca_client
+from .standalone_run_store import StandaloneRunStore
+from .standalone_runs import StandaloneRunService
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .stuck_env import StuckEnvLoop, StuckEnvService
@@ -120,6 +123,8 @@ class ControllerContext:
     # 227 — runs a due timer through the prompt runner. The loop is started behind the boot upgrade
     # roll (app.py); run-now drives the scheduler directly.
     timer_scheduler: TimerScheduler
+    # 237 — runs a prompt asked for through `POST /prompt-runs`, on the same runner.
+    standalone_runs: StandaloneRunService
     timer_loop: TimerLoop
     env_service: EnvironmentService | None = None
     # The sync httpx client behind the reclaim sidecar actuator — closed by the lifespan.
@@ -284,8 +289,9 @@ def build_context(
     )
 
     # 227 / 237 — the prompt runner drives headless sessions in-process on the session service; the
-    # timer scheduler runs through it, and starts nothing before the lifespan hands its loop the
-    # boot upgrade roll to wait on.
+    # timer scheduler and the standalone runs run through it. No run picks before the boot pass
+    # over both kinds' lost runs, which the timer loop runs once the lifespan's boot upgrade roll
+    # is done.
     prompt_runner = PromptRunner(
         store,
         metadata_store,
@@ -295,7 +301,11 @@ def build_context(
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
     )
     timer_scheduler = TimerScheduler(timers, prompt_runner)
-    timer_loop = TimerLoop(timer_scheduler)
+    standalone_runs = StandaloneRunService(StandaloneRunStore(metadata_store.root), prompt_runner)
+    timer_loop = TimerLoop(
+        timer_scheduler,
+        partial(prompt_runner.recover, timer_scheduler.recover, standalone_runs.recover),
+    )
 
     # 170 — the controller-owned SSH host identity: the key on the share, the step-ca certificate
     # over it, and the surface-③ push. Built before the notification manager, whose /status re-pull
@@ -439,6 +449,7 @@ def build_context(
         timers=timers,
         prompt_runner=prompt_runner,
         timer_scheduler=timer_scheduler,
+        standalone_runs=standalone_runs,
         timer_loop=timer_loop,
         env_service=env_service,
         tunnel_reclaim_client=tunnel_reclaim_client,

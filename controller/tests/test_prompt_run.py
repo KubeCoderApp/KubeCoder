@@ -9,6 +9,7 @@ its records, the boot pass — and the run's every ending are tested there, thro
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import timedelta
 
 import pytest
@@ -234,3 +235,41 @@ def test_a_report_that_raises_is_a_run_that_raises_and_the_run_ends_what_it_bega
         log=["the log of claude-1"],
     )
     assert h.worker.ops(ALPHA) == ["list", "create", "status", "log", "stop"]
+
+
+def test_no_run_picks_before_the_boot_pass_which_runs_every_owners_pass_in_turn(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # V12: each owner's pass over its lost runs claims what they started, so a run asked for
+    # earlier waits for every pass. A pass that raises holds back neither the next pass nor the
+    # runs.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    runner = h.new_runner(recovered=False)
+    passes: list[str] = []
+
+    async def first() -> None:
+        passes.append("first")
+        raise RuntimeError("the pass broke")
+
+    async def second() -> None:
+        passes.append("second")
+
+    async def scenario() -> RunEnd:
+        run = asyncio.create_task(_run(runner))
+        await asyncio.sleep(0.05)
+        assert h.worker.calls == []
+        await runner.recover(first, second)
+        end, _reached = await run
+        return end
+
+    with caplog.at_level(logging.ERROR):
+        end = asyncio.run(scenario())
+
+    assert passes == ["first", "second"]
+    assert isinstance(end, RunSuccess)
+    [raised] = [r for r in caplog.records if r.exc_info]
+    assert raised.getMessage() == "a boot pass over lost runs raised"

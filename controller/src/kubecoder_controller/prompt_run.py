@@ -43,7 +43,10 @@ run is starting is claimed too: a start re-submits a bring-up for any environmen
 ``running``, so the claim is what keeps a second run from starting it again.
 
 **A run lost to a controller restart** is its owner's to find; the runner gives it the cleanup:
-:meth:`PromptRunner.end_lost_session` and :meth:`PromptRunner.lost_run_stop`.
+:meth:`PromptRunner.end_lost_session` and :meth:`PromptRunner.lost_run_stop`. **The boot pass**
+(:meth:`PromptRunner.recover`) runs every owner's pass over the runs a previous controller left in
+flight, and no run picks before it is done: a pass claims each environment a lost run started, and
+a pick made earlier could take it.
 """
 
 from __future__ import annotations
@@ -230,10 +233,22 @@ class PromptRunner:
         # env id → the claim of the run that holds it. Touched on the event loop only.
         self._claims: dict[str, _Claim] = {}
         self._pick_lock = asyncio.Lock()
+        self._recovered = asyncio.Event()
+
+    async def recover(self, *passes: Callable[[], Awaitable[object]]) -> None:
+        """The boot pass: each owner's pass over the runs a previous controller left in flight, in
+        turn; then runs may pick. A pass that raises is logged, and the next still runs."""
+        try:
+            for recover in passes:
+                await logged(recover(), "a boot pass over lost runs raised")
+        finally:
+            self._recovered.set()
 
     async def run(self, request: RunRequest, label: str, report: Report) -> RunEnd:
-        """Run ``request`` to its end, calling ``report`` each time the run gets further. A
-        ``report`` that raises is a run that raises. Cancellation ends nothing the run began."""
+        """Run ``request`` to its end, once the boot pass is done, calling ``report`` each time the
+        run gets further. A ``report`` that raises is a run that raises. Cancellation ends nothing
+        the run began."""
+        await self._recovered.wait()
         run = _Run(request, label, report)
         try:
             end = await self._execute(run)

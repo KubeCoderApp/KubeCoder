@@ -475,6 +475,25 @@ class Timer(CamelModel):
     last_failure: TimerFailure | None = None
 
 
+class CreatePromptRunRequest(CamelModel):
+    """`POST /prompt-runs` — one prompt, run as a timer's run is, in the first available environment
+    of the project `repo` names (`owner/Name`). No environment of that project needs to exist. An
+    absent, null or empty `model` / `reasoningEffort` leaves the engine's own default. The
+    controller applies the content rules — see `docs/api/controller-api.md` § Prompt runs.
+    """
+
+    repo: str
+    prompt: str
+    model: str | None = None
+    reasoning_effort: str | None = None
+
+
+class PromptRunAccepted(CamelModel):
+    """`POST /prompt-runs`'s answer, given at once while the run carries on."""
+
+    run_id: str  # opaque and random, so it never repeats across controller restarts
+
+
 class TimerGone(CamelModel):
     """The fleet stream's timer departure frame (`event: timer-gone`): the timer behind `timerId`
     no longer exists. The whole payload, as `EnvironmentGone` is for an env."""

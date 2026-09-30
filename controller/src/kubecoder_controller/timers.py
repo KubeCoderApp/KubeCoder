@@ -228,10 +228,7 @@ class TimerService:
         if not title:
             raise _invalid("timer title must not be empty")
         require_display_name(title, "timer title")
-        if not spec.prompt.strip():
-            raise _invalid("timer prompt must not be empty")
-        if len(spec.prompt) > MAX_PROMPT_LENGTH:
-            raise _invalid(f"timer prompt must be at most {MAX_PROMPT_LENGTH} characters")
+        require_prompt(spec.prompt, "timer prompt")
         if (spec.at is None) == (spec.cron is None):
             raise _invalid("a timer takes exactly one of `at` or `cron`")
         now = self._clock()
@@ -242,8 +239,8 @@ class TimerService:
             prompt=spec.prompt,
             at=spec.at.astimezone(UTC) if spec.at is not None else None,
             cron=self._cron(spec.cron, now) if spec.cron is not None else None,
-            model=_default_when_empty(spec.model),
-            reasoning_effort=_default_when_empty(spec.reasoning_effort),
+            model=default_when_empty(spec.model),
+            reasoning_effort=default_when_empty(spec.reasoning_effort),
             created_at=now,
         )
         try:
@@ -464,7 +461,16 @@ def _with_running(timer: StoredTimer, fields: dict[str, Any]) -> StoredTimer:
     return timer.model_copy(update={"running": timer.running.model_copy(update=fields)})
 
 
-def _default_when_empty(value: str | None) -> str | None:
+def require_prompt(prompt: str, subject: str) -> None:
+    """Refuse ``422 validation-error`` unless ``prompt`` — what ``subject`` names in the refusal —
+    is not blank and holds at most :data:`MAX_PROMPT_LENGTH` characters."""
+    if not prompt.strip():
+        raise _invalid(f"{subject} must not be empty")
+    if len(prompt) > MAX_PROMPT_LENGTH:
+        raise _invalid(f"{subject} must be at most {MAX_PROMPT_LENGTH} characters")
+
+
+def default_when_empty(value: str | None) -> str | None:
     """An engine parameter, with an empty value meaning the engine's own default."""
     stripped = value.strip() if value is not None else ""
     return stripped or None

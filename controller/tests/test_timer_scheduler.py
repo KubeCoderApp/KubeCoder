@@ -17,6 +17,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -292,8 +293,11 @@ class Harness:
         service.start = self._start  # type: ignore[method-assign]
         service.stop = stop  # type: ignore[method-assign]
 
-    def new_runner(self, run_timeout: timedelta = timedelta(minutes=60)) -> PromptRunner:
-        return PromptRunner(
+    def new_runner(
+        self, run_timeout: timedelta = timedelta(minutes=60), *, recovered: bool = True
+    ) -> PromptRunner:
+        """A runner; ``recovered``: its boot pass, with no lost run to handle, is done."""
+        runner = PromptRunner(
             self.context.store,
             self.context.metadata_store,
             self.context.env_service,  # type: ignore[arg-type]
@@ -303,14 +307,23 @@ class Harness:
             clock=self.clock,
             reopen_delay=0,
         )
+        if recovered:
+            asyncio.run(runner.recover())
+        return runner
 
     def new_scheduler(
-        self, timers: TimerService, run_timeout: timedelta = timedelta(minutes=60)
+        self,
+        timers: TimerService,
+        run_timeout: timedelta = timedelta(minutes=60),
+        *,
+        recovered: bool = True,
     ) -> TimerScheduler:
-        return TimerScheduler(timers, self.new_runner(run_timeout), clock=self.clock)
+        runner = self.new_runner(run_timeout, recovered=recovered)
+        return TimerScheduler(timers, runner, clock=self.clock)
 
-    def restarted(self) -> tuple[TimerService, TimerScheduler]:
-        """A controller restart's timers, read back off the share, and its scheduler."""
+    def restarted(self, *, recovered: bool = True) -> tuple[TimerService, TimerScheduler]:
+        """A controller restart's timers, read back off the share, and its scheduler; with
+        ``recovered`` false, its runner holds every run until the boot pass."""
         timers = TimerService(
             TimerStore(self.context.metadata_store.root),
             self.context.metadata_store,
@@ -318,7 +331,7 @@ class Harness:
             timezone=self.context.config.timezone,
             clock=self.clock,
         )
-        return timers, self.new_scheduler(timers)
+        return timers, self.new_scheduler(timers, recovered=recovered)
 
     def _start(self, env_id: str) -> Environment:
         if self.start_refusal is not None:
@@ -1687,7 +1700,7 @@ def test_a_run_now_waits_for_the_boot_pass_and_a_lost_run_is_in_flight_until_it(
     lost = h.create(cron="0 3 * * *", title="lost")
     fresh = h.create(cron="0 3 * * *", title="fresh")
     h.context.timers.run_now(lost.timer_id)  # the last controller's run, never finished
-    timers, scheduler = h.restarted()
+    timers, scheduler = h.restarted(recovered=False)
 
     async def scenario() -> None:
         with pytest.raises(ProblemException) as refused:
@@ -1696,7 +1709,7 @@ def test_a_run_now_waits_for_the_boot_pass_and_a_lost_run_is_in_flight_until_it(
         await scheduler.run_now(fresh.timer_id)
         await asyncio.sleep(0.05)
         assert h.worker.calls == []
-        await scheduler.recover()
+        await scheduler._runner.recover(scheduler.recover)
         await asyncio.gather(*scheduler._runs)
 
     asyncio.run(scenario())
@@ -2034,9 +2047,8 @@ def test_the_loop_runs_the_boot_pass_once_the_roll_is_done_and_before_the_first_
         ticked.set()
         return []
 
-    h.scheduler.recover = recover  # type: ignore[method-assign]
     h.scheduler.tick_once = tick  # type: ignore[method-assign]
-    loop = TimerLoop(h.scheduler, tick=3600)
+    loop = TimerLoop(h.scheduler, recover, tick=3600)
 
     async def scenario() -> None:
         roll: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -2067,7 +2079,7 @@ def test_the_loop_ticks_only_once_the_boot_roll_is_done(
         return []
 
     h.scheduler.tick_once = record  # type: ignore[method-assign]
-    loop = TimerLoop(h.scheduler, tick=0.01)
+    loop = TimerLoop(h.scheduler, h.scheduler.recover, tick=0.01)
 
     async def scenario() -> None:
         roll: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -2091,7 +2103,7 @@ def test_stopping_the_loop_cancels_a_run_in_flight_which_records_nothing(
     h.add_env(ALPHA)
     timer = h.create()
     h.streams.default = [HANG]
-    loop = TimerLoop(h.scheduler, tick=3600)
+    loop = TimerLoop(h.scheduler, h.scheduler.recover, tick=3600)
 
     async def scenario() -> None:
         roll: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -2118,7 +2130,7 @@ def test_a_pass_that_raises_does_not_end_the_loop(
         raise RuntimeError("boom")
 
     h.scheduler.tick_once = boom  # type: ignore[method-assign]
-    asyncio.run(TimerLoop(h.scheduler).tick_once())  # must not raise
+    asyncio.run(TimerLoop(h.scheduler, h.scheduler.recover).tick_once())  # must not raise
 
 
 def test_both_composition_roots_wire_the_scheduler(
@@ -2130,7 +2142,13 @@ def test_both_composition_roots_wire_the_scheduler(
     for context in (production, test_root):
         scheduler = context.timer_scheduler
         runner = context.prompt_runner
+        standalone = context.standalone_runs
         assert context.timer_loop._scheduler is scheduler
+        # The loop's boot pass: the timers' own, then the standalone runs', then picks open.
+        boot = context.timer_loop._recover
+        assert isinstance(boot, partial)
+        assert (boot.func, boot.args) == (runner.recover, (scheduler.recover, standalone.recover))
+        assert standalone._runner is runner
         assert scheduler._timers is context.timers
         assert scheduler._runner is runner
         assert runner._sessions is context.session_service

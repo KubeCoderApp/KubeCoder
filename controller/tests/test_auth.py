@@ -1042,6 +1042,7 @@ def test_env_token_is_refused_on_another_envs_timers_and_on_the_fleet_family(
         client.get(f"/timers/{theirs.timer_id}/log", headers=own),
         client.delete(f"/timers/{theirs.timer_id}", headers=own),
         client.post(f"/timers/{theirs.timer_id}/run", headers=own),
+        client.post("/prompt-runs", headers=own, json={"repo": "netide/Thing", "prompt": "Go."}),
     ):
         assert response.status_code == 403, response.request.url
         assert response.json()["type"] == "forbidden"

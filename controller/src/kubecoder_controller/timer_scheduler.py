@@ -14,22 +14,23 @@ publishes. A timer deleted mid-run stays deleted, and the outcome and log are di
 write that raises is retried once as ``failed / controller-error``, so only a share refusing both
 leaves ``running`` set.
 
-**The boot pass** (:meth:`TimerScheduler.recover`) handles the runs a previous controller left in
-flight — the ``running`` records the store held when the scheduler was built. Each is recorded
-``failed / controller-restarted`` with no log, and its session is stopped if it survived the
-restart. An environment it started is claimed, and gets the guarded stop as a task of its own. A
-step that raises for one lost run is logged, and that run's later steps and every other lost run
+**The timers' boot pass** (:meth:`TimerScheduler.recover`) handles the runs a previous controller
+left in flight — the ``running`` records the store held when the scheduler was built. Each is
+recorded ``failed / controller-restarted`` with no log, and its session is stopped if it survived
+the restart. An environment it started is claimed, and gets the guarded stop as a task of its own.
+A step that raises for one lost run is logged, and that run's later steps and every other lost run
 still run.
-A run is never re-attached. No run starts before the boot pass is done: the loop ticks only after
-it, and a run asked for earlier waits for it. A claim is one run's, not its timer's: the timer's
-next run can start while the boot pass's guarded stop of its lost run still holds.
+A run is never re-attached. It is one part of the boot pass (:meth:`PromptRunner.recover`), which
+the loop runs before its first tick; a run asked for earlier waits for it in the runner. A claim is
+one run's, not its timer's: the timer's next run can start while the boot pass's guarded stop of
+its lost run still holds.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
 from datetime import UTC, datetime
 from functools import partial
@@ -77,20 +78,13 @@ class TimerScheduler:
         self._runs: set[asyncio.Task[None]] = set()
         # The runs a previous controller left in flight: nothing in this process has run yet.
         self._lost = timers.in_flight()
-        self._recovered = asyncio.Event()
 
     async def recover(self) -> list[asyncio.Task[None]]:
-        """The boot pass over the runs a previous controller left in flight. It must finish before
-        the first :meth:`tick_once`, which would otherwise read their ``running`` as a run in
+        """The timers' boot pass over the runs a previous controller left in flight. It must finish
+        before the first :meth:`tick_once`, which would otherwise read their ``running`` as a run in
         flight and consume every occurrence as overlap. Answers the guarded stops it started: the
         boot upgrade roll restarts a running environment, so one a lost run started can still be
         coming up."""
-        try:
-            return await self._recover()
-        finally:
-            self._recovered.set()
-
-    async def _recover(self) -> list[asyncio.Task[None]]:
         lost, self._lost = self._lost, []
         stops: list[asyncio.Task[None]] = []
         for timer in lost:
@@ -142,12 +136,8 @@ class TimerScheduler:
         timer with ``running`` set. The run itself waits for the boot pass."""
         timer = await anyio.to_thread.run_sync(self._timers.run_now, timer_id)
         logger.info("timer %s: a run now was asked for", timer_id)
-        self._spawn(self._run_once_recovered(timer), f"timer-run-{timer_id}")
+        self._spawn(self._run(timer), f"timer-run-{timer_id}")
         return timer
-
-    async def _run_once_recovered(self, timer: StoredTimer) -> None:
-        await self._recovered.wait()
-        await self._run(timer)
 
     def _spawn(self, work: Coroutine[None, None, None], name: str) -> asyncio.Task[None]:
         task = asyncio.create_task(work, name=name)
@@ -219,12 +209,19 @@ class TimerScheduler:
 
 class TimerLoop:
     """The periodic driver for :meth:`TimerScheduler.tick_once`: an ``asyncio`` task, because a
-    run drives the shared async worker client. The boot pass (:meth:`TimerScheduler.recover`) and
-    the first tick wait for the boot upgrade roll, which restarts running environments; a run
-    started under it would lose its pod mid-turn."""
+    run drives the shared async worker client. The boot pass — ``recover``, every owner's pass over
+    lost runs (:meth:`PromptRunner.recover`) — and the first tick wait for the boot upgrade roll,
+    which restarts running environments; a run started under it would lose its pod mid-turn."""
 
-    def __init__(self, scheduler: TimerScheduler, *, tick: float = TICK) -> None:
+    def __init__(
+        self,
+        scheduler: TimerScheduler,
+        recover: Callable[[], Awaitable[object]],
+        *,
+        tick: float = TICK,
+    ) -> None:
         self._scheduler = scheduler
+        self._recover = recover
         self._tick = tick
         self._task: asyncio.Task[None] | None = None
 
@@ -250,7 +247,7 @@ class TimerLoop:
         # asyncio.wait rather than awaiting `after`: cancelling this task must not cancel the roll.
         await asyncio.wait([after])
         try:
-            await self._scheduler.recover()
+            await self._recover()
         except Exception:  # noqa: BLE001 — a boot-pass failure must never kill the loop
             logger.exception("timer boot pass raised")
         while True:

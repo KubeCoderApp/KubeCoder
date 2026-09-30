@@ -27,6 +27,7 @@ from kubecoder_contracts import (
     CatalogView,
     CodeTunnelCapability,
     CreateEnvironmentTimerRequest,
+    CreatePromptRunRequest,
     CreateTimerRequest,
     DeadWeightCopy,
     DeadWeightKind,
@@ -71,6 +72,7 @@ from kubecoder_contracts import (
     ProjectListResponse,
     ProjectManifest,
     ProjectView,
+    PromptRunAccepted,
     RenameEnvironmentRequest,
     RepoCleanupResult,
     RepoItem,
@@ -4645,3 +4647,21 @@ def test_a_timer_log_names_its_record_and_keeps_a_null_log_present() -> None:
     }
     assert TimerLog.model_validate({**wire, "lines": ["a", ""]}).lines == ["a", ""]
     assert {r.value for r in TimerLogRecord} == {"success", "failure"}
+
+
+def test_a_prompt_run_request_names_a_repo_and_a_prompt_and_nothing_to_steer_the_session() -> None:
+    wire = {
+        "repo": "pvginkel/KubeCoder",
+        "prompt": "Go.",
+        "model": "opus",
+        "reasoningEffort": "high",
+    }
+    request = CreatePromptRunRequest.model_validate(wire)
+    assert (request.model, request.reasoning_effort) == ("opus", "high")
+    bare = CreatePromptRunRequest.model_validate({"repo": "o/n", "prompt": "Go."})
+    assert (bare.model, bare.reasoning_effort) == (None, None)
+    for extra in ({"envId": "e-1"}, {"sessionName": "claude-1"}):
+        with pytest.raises(ValidationError):
+            CreatePromptRunRequest.model_validate({**wire, **extra})
+    accepted = PromptRunAccepted(run_id="0f1e2d3c4b5a6978")
+    assert accepted.model_dump(mode="json", by_alias=True) == {"runId": "0f1e2d3c4b5a6978"}

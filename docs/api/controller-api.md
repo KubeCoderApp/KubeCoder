@@ -1394,8 +1394,9 @@ how late it started. A one-off's occurrence is its `at`.
   restart's upgrade roll has finished, and before the first check, the controller records every
   timer whose `running` is set `failed` / `controller-restarted` and clears `running`. It then ends
   the run's session if that survived the restart, and gives an environment the run had started the
-  same guarded stop, holding it from every run until that is done. A run now asked for before then
-  waits for it.
+  same guarded stop, holding it from every run until that is done. The same pass cleans up after
+  the [prompt runs](#post-prompt-runs--run-a-prompt) the restart lost. A run now or a prompt run
+  asked for before then waits for it.
 - **A one-off is kept a week after its last run.** Once its occurrence is consumed, a one-off stays
   readable, its outcome included, until seven days after its last run ended — a run now restarts the
   week. The next check after that deletes it, its logs with it, which pushes `timer-gone`. A cron
@@ -1480,6 +1481,42 @@ The `POST /timers` body without `repo`; a body naming one is a `422`. `200` → 
 No body. `204` as `DELETE /timers/{timerId}`. `404 not-found` alike for an environment with no
 record, an unknown timer id, and a timer of another project. `409 conflict` iff the timer store is
 unreadable, ahead of the timer's `404`.
+
+---
+
+## Prompt runs — a timer's run, on demand
+
+A **prompt run** is one prompt the controller runs once, at once, as it runs a timer's
+([How a timer runs](#how-a-timer-runs)), with no timer around it. The route is operator-only, like
+`/timers`, and has no environment-scoped twin.
+
+### `POST /prompt-runs` — run a prompt
+```jsonc
+{ "repo": "pvginkel/KubeCoder", "prompt": "…",
+  "model": "opus", "reasoningEffort": "high" }  // optional; absent, null or empty → the engine's default
+```
+`202` → `{ "runId": "8c1f4e2a9b7d3c60" }`, at once, while the run carries on. `runId` is opaque and
+random, so it never repeats across controller restarts. No route reads or lists a run afterwards,
+and nothing reports its outcome: the controller logs it.
+
+- **The run is a timer's run**, step for step: the pick among the project's environments, matched
+  by slug; the claims every run honours, whatever its kind, so a prompt run and a timer run never
+  share an environment; the start when none is available; the turn under
+  `controllerConfig.timers.runTimeoutMinutes`; the session ended in every outcome, its conversation
+  id and condensed log read first; the guarded stop of an environment the run started; and the
+  outcomes of the reason table. The one step a timer's run has and a prompt run lacks is the write
+  of the timer's record.
+- **A project with no environment** is accepted. Its run is skipped `no-environment` at once and is
+  never held until an environment exists.
+- **A controller restart loses a run in flight**, as it loses a timer's. How far the run got — the
+  environment it picked or started, and its session — is kept on the share, one file per run in
+  `system/prompt-runs/`, until the run has ended. The restart's pass over lost runs
+  ([How a timer runs](#how-a-timer-runs)) ends a lost run's session if that survived the restart,
+  and gives an environment the run had started the guarded stop, holding it from every run until
+  that is done.
+- `422 validation-error` iff `repo` is not in `owner/Name` form; `prompt` is empty or blank, or over
+  65,536 characters; or the body carries a field not shown here, such as an environment or a
+  session.
 
 ---
 

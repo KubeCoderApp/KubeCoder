@@ -46,6 +46,7 @@ from kubecoder_contracts import (
     ClientSource,
     CreateEnvironmentRequest,
     CreateEnvironmentTimerRequest,
+    CreatePromptRunRequest,
     CreateTimerRequest,
     EnrollClientRequest,
     Environment,
@@ -62,6 +63,7 @@ from kubecoder_contracts import (
     ProjectCommandRequest,
     ProjectCommandResult,
     ProjectListResponse,
+    PromptRunAccepted,
     RenameEnvironmentRequest,
     RepoCleanupResult,
     RepoSort,
@@ -213,9 +215,10 @@ def create_app(context: ControllerContext) -> FastAPI:
             context.watch.stop()
             context.stuck_env_loop.stop()
             context.tunnel_reservation_loop.stop()
-            # Ahead of the clients below: a timer run drives the worker clients this teardown
-            # closes.
+            # Ahead of the clients below: a timer run and a standalone run drive the worker clients
+            # this teardown closes.
             await context.timer_loop.stop()
+            await context.standalone_runs.stop()
             # Ahead of the notification subscribers and the clients below: an in-flight pass holds
             # the worker client this teardown goes on to close.
             await context.ssh_identity_loop.stop()
@@ -818,6 +821,19 @@ def create_app(context: ControllerContext) -> FastAPI:
     async def delete_environment_timer(env_id: str, timer_id: str) -> Response:
         await anyio.to_thread.run_sync(context.timers.delete_for_env, env_id, timer_id)
         return Response(status_code=204)
+
+    # --- prompt runs (237) ------------------------------------------------------------------
+    # A timer's run on demand, operator-only like `/timers`. `async def`: the run it starts is a
+    # task on the event loop the timers' runs share.
+
+    @app.post(
+        "/prompt-runs",
+        response_model=PromptRunAccepted,
+        status_code=202,
+        dependencies=operator_only,
+    )
+    async def run_prompt(body: CreatePromptRunRequest) -> PromptRunAccepted:
+        return PromptRunAccepted(run_id=await context.standalone_runs.start(body))
 
     # --- clients (the named-client credential lifecycle, 187) ---------------------------
     # Surface ①'s named clients come in two halves, and both are listed here: the chart-provisioned

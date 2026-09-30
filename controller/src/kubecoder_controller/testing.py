@@ -19,6 +19,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1012,6 +1013,8 @@ def make_context(
         SshHostIdentityLoop,
         SshHostIdentityService,
     )
+    from kubecoder_controller.standalone_run_store import StandaloneRunStore
+    from kubecoder_controller.standalone_runs import StandaloneRunService
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.stuck_env import StuckEnvLoop, StuckEnvService
     from kubecoder_controller.timer_scheduler import TimerLoop, TimerScheduler
@@ -1145,8 +1148,8 @@ def make_context(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
     )
 
-    # 227 / 237 — the prompt runner and the timer scheduler, wired as the production root
-    # (context.py) on the same clock as the timers: a test drives a pass through
+    # 227 / 237 — the prompt runner, the timer scheduler and the standalone runs, wired as the
+    # production root (context.py) on the same clock as the timers: a test drives a pass through
     # ``timer_scheduler.tick_once()``.
     prompt_runner = PromptRunner(
         store,
@@ -1158,7 +1161,13 @@ def make_context(
         **timer_kwargs,
     )
     timer_scheduler = TimerScheduler(timers, prompt_runner, **timer_kwargs)
-    timer_loop = TimerLoop(timer_scheduler)
+    standalone_runs = StandaloneRunService(
+        StandaloneRunStore(metadata_store.root), prompt_runner, **timer_kwargs
+    )
+    timer_loop = TimerLoop(
+        timer_scheduler,
+        partial(prompt_runner.recover, timer_scheduler.recover, standalone_runs.recover),
+    )
 
     # 170 — the SSH host-identity service + its renewal loop, wired exactly as the production
     # root (context.py) but with NO step-ca client: a driven app must never shell out to `step`.
@@ -1289,6 +1298,7 @@ def make_context(
         timers=timers,
         prompt_runner=prompt_runner,
         timer_scheduler=timer_scheduler,
+        standalone_runs=standalone_runs,
         timer_loop=timer_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
