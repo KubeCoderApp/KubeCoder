@@ -49,10 +49,11 @@ func modeValue(t *testing.T, rundown string) string {
 // the raw vscode:// deep link behind it.
 const sshOpenURL = "https://kubecoder.home/environments/env-abc/ssh/open"
 
-// fullEnv is the LIVE half of the join used across the render tests: the display name, status, mode,
-// the readiness of each composed service, and the two lifecycle capabilities. It carries no ports, no
-// DNS name, no memory limit and no github / fleet-admin / samba leaf — those are compose-time facts
-// the self-read no longer even decodes.
+// fullEnv is the self-read half of the join used across the render tests: the display name, status,
+// mode, the readiness of each composed service, the two lifecycle capabilities and the declared repos
+// (the primary on a named ref, then a shared extra naming none). It carries no ports, no DNS name, no
+// memory limit and no github / fleet-admin / samba leaf — those are compose-time facts the self-read
+// no longer even decodes.
 func fullEnv() controllerclient.Environment {
 	return controllerclient.Environment{
 		Name:   strptr("my-env"),
@@ -66,8 +67,17 @@ func fullEnv() controllerclient.Environment {
 			CodeTunnel: controllerclient.TunnelCapability{State: "active", URL: "https://kubecoder.home/tunnel"},
 			Sshd:       controllerclient.SshdCapability{State: "running", URL: sshOpenURL},
 		},
+		Repos: []controllerclient.DeclaredRepo{
+			{URL: primaryRepoURL, Dir: "/work/DesignAssistant", Shared: false, Ref: strptr("develop")},
+			{URL: sharedRepoURL, Dir: "/work/libs/thing", Shared: true},
+		},
 	}
 }
+
+const (
+	primaryRepoURL = "https://github.com/pvginkel/DesignAssistant.git"
+	sharedRepoURL  = "https://github.com/netide/Thing.git"
+)
 
 // composedPod lays the COMPOSE-TIME half over a Deps: what this pod's own mounted env file carries —
 // its DNS name, its memory limit, its three composed capabilities, one application port, and two
@@ -137,6 +147,8 @@ func TestJoinRendersBothHalvesHuman(t *testing.T) {
 		"rw", "enabled", "active", "running", // capabilities: the env file's github/fleet-admin/samba, the self-read's code-tunnel/sshd
 		"running", // status
 		"8Gi",     // memory limit
+		"  /work/DesignAssistant  " + primaryRepoURL + "  (ref develop)\n", // declared repos (self-read)
+		"  /work/libs/thing  " + sharedRepoURL + "  (shared)\n",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("human view missing %q; got:\n%s", want, s)
@@ -192,6 +204,12 @@ func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
 			Name string `json:"name"`
 			Port int    `json:"port"`
 		} `json:"ports"`
+		Repos []struct {
+			URL    string  `json:"url"`
+			Dir    string  `json:"dir"`
+			Shared bool    `json:"shared"`
+			Ref    *string `json:"ref"`
+		} `json:"repos"`
 	}
 	if err := json.Unmarshal([]byte(raw), &view); err != nil {
 		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, raw)
@@ -212,6 +230,17 @@ func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
 	}
 	if len(view.Services) != 2 || view.Ports[0].Name != "web" {
 		t.Errorf("projected services/ports wrong: services=%+v ports=%+v", view.Services, view.Ports)
+	}
+	if len(view.Repos) != 2 ||
+		view.Repos[0].URL != primaryRepoURL || view.Repos[0].Dir != "/work/DesignAssistant" || view.Repos[0].Shared ||
+		view.Repos[0].Ref == nil || *view.Repos[0].Ref != "develop" ||
+		view.Repos[1].URL != sharedRepoURL || view.Repos[1].Dir != "/work/libs/thing" || !view.Repos[1].Shared ||
+		view.Repos[1].Ref != nil {
+		t.Errorf("projected repos wrong: %+v", view.Repos)
+	}
+	// A repo whose manifest names no ref projects a present null, as the self-read carries it.
+	if !strings.Contains(raw, `"ref": null`) {
+		t.Errorf("a repo with no ref must project \"ref\": null; got:\n%s", raw)
 	}
 
 	// It is kc's projection, not a raw Environment: excluded/never-present keys must be absent.
@@ -549,6 +578,9 @@ func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
 	if !strings.Contains(out.String(), "issues:\n  (none)") {
 		t.Errorf("an empty issues channel must render its own (none); got:\n%s", out.String())
 	}
+	if !strings.Contains(out.String(), "repos:\n  (none)") {
+		t.Errorf("an empty repo list must render its own (none); got:\n%s", out.String())
+	}
 	// A null display name falls back to the env-id on the header.
 	if !strings.Contains(out.String(), "env-abc") {
 		t.Errorf("a null name must fall back to the env-id; got:\n%s", out.String())
@@ -560,14 +592,16 @@ func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
 		t.Fatalf("json exit = %d, want 0", code)
 	}
 	if !strings.Contains(out2.String(), `"sections": []`) || !strings.Contains(out2.String(), `"services": []`) ||
-		!strings.Contains(out2.String(), `"ports": []`) || !strings.Contains(out2.String(), `"issues": []`) {
+		!strings.Contains(out2.String(), `"ports": []`) || !strings.Contains(out2.String(), `"issues": []`) ||
+		!strings.Contains(out2.String(), `"repos": []`) {
 		t.Errorf("empty projected slices must render []; got:\n%s", out2.String())
 	}
 }
 
 // A recovery env (D205): the rundown names the mode in its header, carries the controller's refusal
-// through the issues channel (D165) — severity, title, detail verbatim, in both views — and reports
-// the floor's constant `github: none` grant, which the floor pod's own env file carries.
+// through the issues channel (D165) — severity, title, detail verbatim, in both views — reports the
+// floor's constant `github: none` grant, which the floor pod's own env file carries, and lists the
+// primary repo alone, which is all the controller's record names for it.
 func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 	const refusal = "services.web.port: value is not a valid integer"
 	recovery := controllerclient.Environment{
@@ -579,6 +613,7 @@ func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 			Title:    "The environment is in recovery mode",
 			Detail:   "KubeCoder refused this environment's configuration: " + refusal + ". Fix .kubecoder/config.yaml, then restart the environment.",
 		}},
+		Repos: []controllerclient.DeclaredRepo{{URL: primaryRepoURL, Dir: "/work/DesignAssistant"}},
 	}
 
 	d, _, out, _ := depsFor(recovery, "", nil)
@@ -599,6 +634,9 @@ func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 			t.Errorf("human view missing %q; got:\n%s", want, s)
 		}
 	}
+	if want := "repos:\n  /work/DesignAssistant  " + primaryRepoURL + "\n"; !strings.HasSuffix(s, want) {
+		t.Errorf("human view must end on the primary repo alone %q; got:\n%s", want, s)
+	}
 
 	d2, _, out2, _ := depsFor(recovery, "", nil)
 	emptyPod(&d2)
@@ -613,9 +651,15 @@ func TestRecoveryModeAndItsRefusalRender(t *testing.T) {
 			Title    string `json:"title"`
 			Detail   string `json:"detail"`
 		} `json:"issues"`
+		Repos []struct {
+			Dir string `json:"dir"`
+		} `json:"repos"`
 	}
 	if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
 		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
+	}
+	if len(view.Repos) != 1 || view.Repos[0].Dir != "/work/DesignAssistant" {
+		t.Errorf("projected repos = %+v, want the primary alone", view.Repos)
 	}
 	if view.Mode != "recovery" || view.Status != "running" {
 		t.Errorf("projected mode/status = %q/%q, want recovery/running", view.Mode, view.Status)
@@ -844,5 +888,47 @@ func TestJSONBlurbIsUnfolded(t *testing.T) {
 	}
 	if view.Instructions != long || len(view.Sections) != 1 || view.Sections[0].Instructions != long {
 		t.Errorf("json must carry the authored text unfolded; got %q / %+v", view.Instructions, view.Sections)
+	}
+}
+
+// The repo list is the self-read's, entry for entry and in its order, in both forms: each repo's
+// absolute checkout dir and URL, `shared` and a ref where the manifest names one. It is config.yaml as
+// the controller reads it now, so it can name a repo the pod was never composed with — nothing in the
+// pod's own env file is consulted for it.
+func TestReposAreTheSelfReadsDeclaredList(t *testing.T) {
+	env := fullEnv()
+	env.Repos = []controllerclient.DeclaredRepo{
+		{URL: primaryRepoURL, Dir: "/work/DesignAssistant"},
+		{URL: sharedRepoURL, Dir: "/work/libs/thing", Shared: true, Ref: strptr("main")},
+		{URL: "https://github.com/pvginkel/Added.git", Dir: "/work/lib/vendor"}, // added to config.yaml since the pod started
+	}
+
+	d, _, out, _ := depsFor(env, "", nil)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("human exit = %d, want 0", code)
+	}
+	want := "repos:\n" +
+		"  /work/DesignAssistant  " + primaryRepoURL + "\n" +
+		"  /work/libs/thing  " + sharedRepoURL + "  (shared, ref main)\n" +
+		"  /work/lib/vendor  https://github.com/pvginkel/Added.git\n"
+	if !strings.HasSuffix(out.String(), want) {
+		t.Errorf("human repos block wrong; want suffix:\n%s\ngot:\n%s", want, out.String())
+	}
+
+	d2, _, out2, _ := depsFor(env, "", nil)
+	if code := Run(d2, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0", code)
+	}
+	var view describeView
+	if err := json.Unmarshal(out2.Bytes(), &view); err != nil {
+		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, out2.String())
+	}
+	wantRepos := []repoView{
+		{URL: primaryRepoURL, Dir: "/work/DesignAssistant"},
+		{URL: sharedRepoURL, Dir: "/work/libs/thing", Shared: true, Ref: strptr("main")},
+		{URL: "https://github.com/pvginkel/Added.git", Dir: "/work/lib/vendor"},
+	}
+	if !reflect.DeepEqual(view.Repos, wantRepos) {
+		t.Errorf("projected repos = %+v, want %+v", view.Repos, wantRepos)
 	}
 }

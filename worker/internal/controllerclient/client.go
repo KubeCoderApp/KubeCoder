@@ -289,17 +289,29 @@ type Issue struct {
 	Detail   string `json:"detail"`
 }
 
+// DeclaredRepo is the worker-local decode of one entry of the self-read's `repos` list: a repo the
+// env's config.yaml declares as it stands now, the primary first. Dir is the absolute in-pod checkout
+// directory; Ref is nil when the manifest names none.
+type DeclaredRepo struct {
+	URL    string  `json:"url"`
+	Dir    string  `json:"dir"`
+	Shared bool    `json:"shared"`
+	Ref    *string `json:"ref"`
+}
+
 // Environment is the worker-local decode of the controller's Environment self-read (NOT a contracts
 // type). It is a TOLERANT subset: only the fields the `kc` introspection commands render. `kc status`
 // reads Name + Status + Mode + Issues; `kc env describe` additionally reads the two live capability
-// leaves and the service states. Adding fields leaves the name+status decode `kc status` depends on unchanged.
+// leaves, the service states and the declared repos. Adding fields leaves the name+status decode
+// `kc status` depends on unchanged.
 //
-// What is deliberately NOT decoded is everything the controller re-derives from the env's on-disk
-// config.yaml: the application ports, the endpoints block, the memory limit and the three
-// compose-time capability leaves (github, fleetAdmin, samba). Those are compose-time facts and
-// `kc env describe` reads them from the pod's own mounted env file instead, so a config edit still
-// waiting on a restart cannot reach the rundown. Their absence here is what makes that structural
-// rather than a convention.
+// Of everything the controller re-derives from the env's on-disk config.yaml, only Repos is decoded:
+// it is `kc env describe`'s one block that reports what the file declares now rather than what the
+// pod was composed from. The rest — the application ports, the endpoints block, the memory limit and
+// the three compose-time capability leaves (github, fleetAdmin, samba) — is deliberately NOT decoded:
+// `kc env describe` reads those from the pod's own mounted env file instead, so a config edit still
+// waiting on a restart cannot reach them. Their absence here is what makes that structural rather
+// than a convention.
 type Environment struct {
 	// Name is the env's display name (string|null on the wire); nil when unset → callers fall back
 	// to the env-id.
@@ -313,6 +325,7 @@ type Environment struct {
 	Issues       []Issue         `json:"issues"`
 	Services     []ServiceStatus `json:"services"`
 	Capabilities Capabilities    `json:"capabilities"`
+	Repos        []DeclaredRepo  `json:"repos"`
 }
 
 // EnvResponse is the single typed classification SelfRead returns.

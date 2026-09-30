@@ -182,8 +182,8 @@ func TestSelfReadBearerRequestShapingAndDecode(t *testing.T) {
 }
 
 // A 200 decodes the LIVE env-facts subset `kc env describe` renders — each composed service's
-// readiness and the two lifecycle capabilities (codeTunnel / sshd) — from a realistic Environment
-// payload; the name+status `kc status` reads still decode alongside them. The payload's compose-time
+// readiness, the two lifecycle capabilities (codeTunnel / sshd) and the declared repos — from a
+// realistic Environment payload; the name+status `kc status` reads still decode alongside them. The payload's compose-time
 // keys ride along undecoded on purpose: `exposedPorts`, `ports`, `endpoints`, `memoryLimit` and the
 // `github` / `fleetAdmin` / `samba` capability leaves are read from the pod's own mounted env file,
 // and this decode is the tolerant subset that proves they cost nothing here.
@@ -210,6 +210,10 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 			"ports": [ { "name": "web", "port": 5000, "type": "http", "url": "http://` + testEnvID + `.home:5000" } ],
 			"endpoints": { "dnsName": "` + testEnvID + `.home", "loadBalancerIP": "10.2.1.37" },
 			"memoryLimit": "8Gi",
+			"repos": [
+				{ "url": "https://github.com/pvginkel/DesignAssistant.git", "dir": "/work/DesignAssistant", "shared": false, "ref": "develop" },
+				{ "url": "https://github.com/netide/Thing.git", "dir": "/work/libs/thing", "shared": true, "ref": null }
+			],
 			"repoDirs": [ "DesignAssistant" ],
 			"packages": [ "uv" ]
 		}`))
@@ -244,6 +248,14 @@ func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
 		env.Services[1].Name != "minio" {
 		t.Fatalf("services = %+v, want postgres+minio with their states", env.Services)
 	}
+	develop := "develop"
+	wantRepos := []controllerclient.DeclaredRepo{
+		{URL: "https://github.com/pvginkel/DesignAssistant.git", Dir: "/work/DesignAssistant", Shared: false, Ref: &develop},
+		{URL: "https://github.com/netide/Thing.git", Dir: "/work/libs/thing", Shared: true, Ref: nil},
+	}
+	if !reflect.DeepEqual(env.Repos, wantRepos) {
+		t.Errorf("repos = %+v, want %+v", env.Repos, wantRepos)
+	}
 }
 
 // A recovery env's 200 decodes the mode (D205) and the issues channel (D165) that carries the
@@ -262,6 +274,7 @@ func TestSelfReadDecodesRecoveryModeAndIssues(t *testing.T) {
 			],
 			"services": [],
 			"ports": [],
+			"repos": [ { "url": "https://github.com/pvginkel/DesignAssistant.git", "dir": "/work/DesignAssistant", "shared": false, "ref": null } ],
 			"capabilities": { "github": { "level": "none" } }
 		}`))
 	}))
@@ -279,6 +292,9 @@ func TestSelfReadDecodesRecoveryModeAndIssues(t *testing.T) {
 		env.Issues[0].Title != "The environment is in recovery mode" ||
 		!strings.Contains(env.Issues[0].Detail, "services.web.port") {
 		t.Fatalf("issues = %+v, want the one recovery-mode error with its refusal", env.Issues)
+	}
+	if len(env.Repos) != 1 || env.Repos[0].Dir != "/work/DesignAssistant" || env.Repos[0].Ref != nil {
+		t.Errorf("repos = %+v, want the primary alone with a null ref", env.Repos)
 	}
 	// The floor's constant `github: none` grant rides along undecoded, like every other compose-time
 	// leaf: `kc env describe` reads the grant off the recovery pod's own env file.

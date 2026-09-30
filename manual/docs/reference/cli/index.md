@@ -19,7 +19,7 @@ candidates of its own.
 | [`kc catalog`](kc-catalog.md) | List the deploy-time catalog (services, toolchains, secret names, profiles); --output=json emits JSON |
 | [`kc cexec`](kc-cexec.md) | Exec into a sibling tool container in the same env pod |
 | [`kc env`](kc-env.md) | Per-env operations (describe / rename / restart / stop) |
-| [`kc env describe`](kc-env-describe.md) | Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, mode, issues, and memory limit; --output=json emits the projected view |
+| [`kc env describe`](kc-env-describe.md) | Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, mode, issues, memory limit, and declared repos; --output=json emits the projected view |
 | [`kc env rename`](kc-env-rename.md) | Rename this env's display name via the controller (clears it on a blank name) |
 | [`kc env restart`](kc-env-restart.md) | Apply this env's configuration by recreating its pod (refusing, untouched, if it does not compose) |
 | [`kc env stop`](kc-env-stop.md) | Stop this environment (and with it this pod) |

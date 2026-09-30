@@ -3,16 +3,18 @@
 `kc env describe` is the read-only command an agent runs to learn what its environment is and what it
 can do (D186). It **joins two halves, split by nature rather than by convenience**: every fact the
 pod was *composed* with comes off the pod's own mounted `env.json`, and only what the controller
-alone knows is self-read. It adds **no new route** — it reuses the controller's existing env
-self-read.
+alone knows is self-read — that, and the repos the environment declares. It adds **no new route** —
+it reuses the controller's existing env self-read.
 
 That split is what makes the rundown a uniform picture of **this pod**. The env ConfigMap is written
 only immediately before the pod that mounts it is created (D260,
 [env-configmap.md](../../controller/docs/kubernetes/env-configmap.md)), whereas the controller's
 projection re-reads the repo's `.kubecoder/config.yaml` on every read
 ([reconcile-from-cluster.md](../../controller/docs/state/reconcile-from-cluster.md), D045). So a
-config edit still waiting on a restart reaches the fleet-facing surfaces at once and this command not
-at all — which is the whole point: it reports what is running, never what is merely written down.
+config edit still waiting on a restart reaches the fleet-facing surfaces at once and this command's
+picture of the pod not at all: it reports what is running, never what is merely written down. The
+**declared repos** are the one block that reports the file instead, and they say so
+([below](#the-declared-repos-configyaml-as-it-stands-now)).
 
 ## The compose-time half: the pod's own `env.json`
 
@@ -64,20 +66,40 @@ nothing live to say about it.
 
 The mode and the issues are what let an agent inside the pod learn *why* the rundown looks the way it
 does. An environment in [recovery mode](../../controller/docs/lifecycle/recovery-mode.md) is running
-a minimal stand-in pod, so every section below the header reads `(none)` — and the one error entry
-the controller derives from the mode, carrying the refusal verbatim, is the only thing that says so.
+a minimal stand-in pod, so `repos:` names the primary repo alone and every other section below the
+header reads `(none)` — and the one error entry the controller derives from the mode, carrying the
+refusal verbatim, is the only thing that says so.
 Both are rendered **generically**: nothing selects an entry by title and nothing parses a detail
 (D165).
 
 Dev credentials appear **only** where the operator-authored blurb already carries them. There is no
 structured credentials field, and nothing is sourced from ESO or Secrets.
 
+## The declared repos: `config.yaml` as it stands now
+
+The self-read also carries the repos the environment declares — the controller's `repos` list on the
+`Environment` record ([controller-api.md](../../docs/api/controller-api.md)) — and the command
+projects it one-to-one: one `{url, dir, shared, ref}` entry per repo, the **primary first** with
+`shared: false`, then each `repos:` extra of `.kubecoder/config.yaml` in declared order. `dir` is the
+**absolute in-pod checkout directory**, never the file's relative `path`; for a shared repo it is
+where the pod mounts the project's clone. `ref` is `null` where the file names none.
+
+This is the one block that is **not** a picture of this pod. The controller reads the list live off
+`config.yaml` on every read, so it answers "does this environment check out `github.com/o/r`?" the
+moment the file says so: after an edit it **runs ahead of the restart** that applies it, and can
+name a repo the pod does not check out yet — or no longer name one it still does. It is deliberately
+not the pod's composed `repoDirs`, which is what the remote project commands fan out over
+([api/surface-3.md](api/surface-3.md)); in that window the two may differ. An environment with no
+readable `config.yaml` — recovery mode included — lists its primary repo alone.
+
 ## Output
 
 The human render is sectioned: a header block (name, status, `mode:`, memory limit, DNS name), then
-the `issues:` block, then the capabilities, the env-level instructions, and the three joined
-sections. `fleet-admin` renders as a bare `enabled`/`disabled` — composition already resolved the
-environment's ask against what the deployment can hand it, so one word is the whole answer
+the `issues:` block, then the capabilities, the env-level instructions, the three joined sections,
+and last the `repos:` block — one line per repo, its `dir` and `url` followed by a `(shared, ref …)`
+note carrying whichever of the two applies. `fleet-admin` renders as a bare `enabled`/`disabled` —
+composition already resolved the environment's ask against what the deployment can hand it, so one
+word is the whole answer
 ([fleet-admin.md](../../docs/platform/fleet-admin.md)). The two worker-derived capabilities —
 code-tunnel and sshd — share one projection, a
 lifecycle state plus the controller's https link where the snapshot carries one, so they render
@@ -109,8 +131,9 @@ here that is **not** folded: it is the controller's own refusal text and prints 
 `--output=json` carries the source of both, folded by nothing.
 
 `--output=json` emits **kc's own projected view**, not the raw controller `Environment` — a
-deliberately narrower shape that excludes the repo dirs and packages, and that carries `mode` and
-`issues[]` in the same positions the human render puts them. The decision logic lives in
+deliberately narrower shape that excludes the pod's composed `repoDirs` and packages, carries the
+declared repos as `repos: [{url, dir, shared, ref}]`, and carries `mode`, `issues[]` and `repos[]` in
+the same positions the human render puts them. The decision logic lives in
 `internal/envdescribecli`; the worker-local tolerant decode of the controller's document is in
 `internal/controllerclient` ([contracts.md](contracts.md)).
 

@@ -625,30 +625,33 @@ func newEnvCmd() *cobra.Command {
 // newEnvDescribeCmd builds `kc env describe`: the read-only per-env rundown that JOINS the pod's own
 // compose-time facts (the mounted env.json — the D147 blurbs, the ports, the composed services, the
 // memory limit, the DNS name, the image-builder flag and the three composed capabilities) with the
-// controller's env self-read
-// (`GET /environments/{envId}`, D184) via this env's self-action token, which supplies only what is
-// live. Like the other read-only introspection verbs (`kc project list`, `kc catalog`) it takes
-// `Args: cobra.NoArgs` — a stray positional AND an unknown flag are a cobra usage error (exit 2) —
-// and owns its exit code via the `exit` seam (0 on render / 1 on a precondition / transport / auth /
-// unexpected-status failure).
+// controller's env self-read (`GET /environments/{envId}`, D184) via this env's self-action token,
+// which supplies what is live and the repos the env's config.yaml declares now. Like the other
+// read-only introspection verbs (`kc project list`, `kc catalog`) it takes `Args: cobra.NoArgs` — a
+// stray positional AND an unknown flag are a cobra usage error (exit 2) — and owns its exit code via
+// the `exit` seam (0 on render / 1 on a precondition / transport / auth / unexpected-status failure).
 // `--output=json` swaps the human rundown for kc's own projected describe view (D186); the flag absent
 // ⇒ the human rundown; an unrecognised value is its own exit-2 rejection via checkOutputValue.
 func newEnvDescribeCmd() *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
 		Use:   "describe",
-		Short: "Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, mode, issues, and memory limit; --output=json emits the projected view",
+		Short: "Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, mode, issues, memory limit, and declared repos; --output=json emits the projected view",
 		Long: "describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs " +
 			"(what each tool or service is for, including any operator-authored dev credentials the blurb " +
 			"carries), the service and application ports, the env DNS name, the memory limit, the image " +
 			"builder where this pod carries one, capabilities (github / fleet-admin / code-tunnel / samba / " +
-			"sshd), status, the environment's mode (normal or recovery), and its outstanding errors and " +
-			"warnings. Everything the pod was composed with is read from the pod's own mounted env file, " +
-			"which the controller writes only just before creating the pod, so a config.yaml edit still " +
-			"waiting on a restart is never reported as live; what the controller alone knows — status, " +
-			"mode, name, issues, the code-tunnel and sshd states, and each service's readiness — is " +
-			"self-read with this env's self-action token. --output=json emits kc's own projected " +
-			"describe view.",
+			"sshd), status, the environment's mode (normal or recovery), its outstanding errors and " +
+			"warnings, and the repos its .kubecoder/config.yaml declares (each one's URL, in-pod " +
+			"checkout directory, whether it is shared, and its ref; the primary repo first). Everything " +
+			"the pod was composed with is read from the pod's own mounted env file, which the controller " +
+			"writes only just before creating the pod, so a config.yaml edit still waiting on a restart " +
+			"is never reported as live; what the controller alone knows — status, mode, name, issues, " +
+			"the code-tunnel and sshd states, and each service's readiness — is self-read with this " +
+			"env's self-action token. The repo list is self-read too, and it is the one exception: it " +
+			"is config.yaml as it stands now, so after an edit it can run ahead of a restart and list a " +
+			"repo the pod does not check out yet. --output=json emits kc's own projected describe " +
+			"view, the repos as repos: [{url, dir, shared, ref}].",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !checkOutputValue(cmd, output) {

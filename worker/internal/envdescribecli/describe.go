@@ -9,10 +9,13 @@
 //     the three composed capabilities (the github grant level, fleet reach, the Samba sidecar).
 //     That file is written only immediately before the pod that mounts it is created
 //     (worker-api.md), so what it carries is what THIS pod was composed from: a `.kubecoder/config.yaml`
-//     edit still waiting on a restart cannot reach the rundown.
+//     edit still waiting on a restart cannot reach any of these facts.
 //   - the controller's env self-read (`GET /environments/{envId}`, D184) presented with the per-env
 //     self-action token, for what is genuinely LIVE — status, mode, name, the issues channel, the
-//     code-tunnel and sshd lifecycle states, and each composed service's readiness.
+//     code-tunnel and sshd lifecycle states, and each composed service's readiness — and for the
+//     repos the env declares. That list is the controller's live read of config.yaml as it stands
+//     now, the one block that can run ahead of a restart: a repo added there is listed before the
+//     restart that clones it.
 //
 // Two blocks join the sources rather than taking one: `services:` pairs the composed list with the
 // self-read's readiness, and `capabilities:` splits leaf by leaf — the three composed grants off the
@@ -81,8 +84,9 @@ type Deps struct {
 
 // describeView is kc's OWN projected describe shape — a local Go struct with lowercase json keys,
 // assembled from the join. It is deliberately NOT the raw controller Environment (slice.md §3 #5):
-// repoDirs/packages are excluded and the shape matches the `kc project list` / `kc session status`
-// projection idiom. Its json tags double as `--output=json`'s render shape.
+// the env file's composed repoDirs and packages are excluded, and the shape matches the
+// `kc project list` / `kc session status` projection idiom. Its json tags double as
+// `--output=json`'s render shape.
 type describeView struct {
 	EnvId string `json:"envId"`
 	Name  string `json:"name"`
@@ -104,6 +108,7 @@ type describeView struct {
 	Sections     []sectionView `json:"sections"`
 	Services     []serviceView `json:"services"`
 	Ports        []appPortView `json:"ports"`
+	Repos        []repoView    `json:"repos"`
 }
 
 // issueView is one entry of the env's error/warning channel (D165), projected verbatim.
@@ -158,6 +163,15 @@ type appPortView struct {
 	URL  string `json:"url"`
 }
 
+// repoView is one declared repo, projected one-to-one from the self-read's `repos` entry: Dir is the
+// absolute in-pod checkout directory, and Ref stays null where the manifest names none.
+type repoView struct {
+	URL    string  `json:"url"`
+	Dir    string  `json:"dir"`
+	Shared bool    `json:"shared"`
+	Ref    *string `json:"ref"`
+}
+
 // Run self-reads this env, joins it with the local instruction fields, maps the response to an exit
 // code, and prints. jsonOutput (--output=json) swaps the human rundown for a two-space-indented JSON
 // object of kc's projected describe view. It returns the process exit code and NEVER calls os.Exit:
@@ -201,9 +215,9 @@ func Run(d Deps, jsonOutput bool) int {
 
 // buildView assembles the projected view from the pod's own compose-time facts (d) joined with the
 // live self-read (env). The composed service list is d's — a service the self-read names but the pod
-// does not carry is not this pod's — and each entry's state is the self-read's, matched by name. An
-// instruction section's ports come from the composed service that shares its name (empty for a tool
-// with no service ports). All slices are non-nil (make with len 0) so an empty section/service/port
+// does not carry is not this pod's — and each entry's state is the self-read's, matched by name. The
+// declared repos are the self-read's alone. An instruction section's ports come from the composed
+// service that shares its name (empty for a tool with no service ports). All slices are non-nil (make with len 0) so an empty section/service/port
 // set renders `[]` under --output=json, the `kc project list` idiom.
 func buildView(d Deps, env controllerclient.Environment) describeView {
 	sections := make([]sectionView, 0, len(d.InstructionSections))
@@ -234,6 +248,11 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		issues = append(issues, issueView{Severity: i.Severity, Title: i.Title, Detail: i.Detail})
 	}
 
+	repos := make([]repoView, 0, len(env.Repos))
+	for _, r := range env.Repos {
+		repos = append(repos, repoView{URL: r.URL, Dir: r.Dir, Shared: r.Shared, Ref: r.Ref})
+	}
+
 	name := ""
 	if env.Name != nil {
 		name = *env.Name
@@ -259,6 +278,7 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		Sections:     sections,
 		Services:     services,
 		Ports:        ports,
+		Repos:        repos,
 	}
 }
 
@@ -306,7 +326,8 @@ func derefURL(u *string) string {
 // renderHuman writes the readable rundown: a header block (name/status/mode/memory/dns), the issues
 // channel, the capabilities, the env-level instructions, then three sections — the tool/service
 // blurbs (plus the image builder where the pod carries one), the composed services with their live
-// state, and the application ports. An empty section renders `(none)`, never an error.
+// state, and the application ports — and last the declared repos. An empty section renders `(none)`,
+// never an error.
 func renderHuman(out io.Writer, v describeView) {
 	name := v.Name
 	if name == "" {
@@ -319,7 +340,8 @@ func renderHuman(out io.Writer, v describeView) {
 	fmt.Fprintf(out, "dns name:     %s\n", orNone(v.DNSName))
 
 	// The issues channel rides directly under the header, ahead of the rundown it explains: on a
-	// recovery env every section below is empty, and this is the only thing that says why.
+	// recovery env every section below but the primary repo is empty, and this is the only thing
+	// that says why.
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "issues:")
 	if len(v.Issues) == 0 {
@@ -391,6 +413,31 @@ func renderHuman(out io.Writer, v describeView) {
 		}
 		fmt.Fprintf(out, "  %s  %d/%s%s\n", p.Name, p.Port, p.Type, suffix)
 	}
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "repos:")
+	if len(v.Repos) == 0 {
+		fmt.Fprintln(out, "  (none)")
+	}
+	for _, r := range v.Repos {
+		fmt.Fprintf(out, "  %s  %s%s\n", r.Dir, r.URL, repoNote(r))
+	}
+}
+
+// repoNote renders a declared repo's `(shared, ref <ref>)` annotation, each part only where it
+// applies, or "" for an unshared repo whose manifest names no ref.
+func repoNote(r repoView) string {
+	var parts []string
+	if r.Shared {
+		parts = append(parts, "shared")
+	}
+	if r.Ref != nil {
+		parts = append(parts, "ref "+*r.Ref)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "  (" + strings.Join(parts, ", ") + ")"
 }
 
 // imageBuilderName and imageBuilderBlurb are the `tools & services` entry kc writes for the image
