@@ -156,7 +156,7 @@ to `kubecoder-dev`, and its exit 0 with the summary reporting `kubecoder-dev` ro
 deploy. Exit 3 is also its two refusals, which wait on nothing, and its 'Result:' line names
 which: `main` at origin does not contain the commit (push it, or name the commit you pushed, and
 re-run), or no Argo CD Application follows `KubeCoderDeploy main` (the operator's). Its other
-stops are in `docs/operations/deploy-operations.md` ('Path 3'). You never promote to prd."*; for a
+stops are in `/work/KubeCoder/docs/operations/deploy-operations.md` ('Path 3'). You never promote to prd."*; for a
 **plugin marketplace repo** — one whose URL is a marketplace `source` in
 `~/.claude/settings.json`'s `extraKnownMarketplaces` (today AIWorkflow → `aiworkflow`,
 KubeCoderConfig → `kubecoder-config`) — *"Deployed means installed: after the push, with the
