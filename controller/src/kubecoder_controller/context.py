@@ -33,6 +33,7 @@ from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .pod_alive import PodAliveObserver
 from .podcomposer import PodComposer, SecretCatalog, deployment_facility_images
 from .projects import ProjectService
+from .prompt_run import PromptRunner
 from .ready_watermark import ReadyWatermarkObserver
 from .rename_service import RenameService
 from .repo_cleanup_service import RepoCleanupService
@@ -113,8 +114,11 @@ class ControllerContext:
     ssh_identity_loop: SshHostIdentityLoop
     # 227 — the per-project timers, on the share beside the minted client credentials.
     timers: TimerService
-    # 227 — runs a due timer in its project's first available environment. The loop is started
-    # behind the boot upgrade roll (app.py); run-now drives the scheduler directly.
+    # 237 — runs a prompt as one headless turn in its project's first available environment; it
+    # holds every run's environment claim.
+    prompt_runner: PromptRunner
+    # 227 — runs a due timer through the prompt runner. The loop is started behind the boot upgrade
+    # roll (app.py); run-now drives the scheduler directly.
     timer_scheduler: TimerScheduler
     timer_loop: TimerLoop
     env_service: EnvironmentService | None = None
@@ -279,10 +283,10 @@ def build_context(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
     )
 
-    # 227 — the timer scheduler drives headless sessions in-process on the session service, and
-    # starts nothing before the lifespan hands its loop the boot upgrade roll to wait on.
-    timer_scheduler = TimerScheduler(
-        timers,
+    # 227 / 237 — the prompt runner drives headless sessions in-process on the session service; the
+    # timer scheduler runs through it, and starts nothing before the lifespan hands its loop the
+    # boot upgrade roll to wait on.
+    prompt_runner = PromptRunner(
         store,
         metadata_store,
         env_service,
@@ -290,6 +294,7 @@ def build_context(
         session_service,
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
     )
+    timer_scheduler = TimerScheduler(timers, prompt_runner)
     timer_loop = TimerLoop(timer_scheduler)
 
     # 170 — the controller-owned SSH host identity: the key on the share, the step-ca certificate
@@ -432,6 +437,7 @@ def build_context(
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
         timers=timers,
+        prompt_runner=prompt_runner,
         timer_scheduler=timer_scheduler,
         timer_loop=timer_loop,
         env_service=env_service,

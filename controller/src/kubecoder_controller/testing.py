@@ -1003,6 +1003,7 @@ def make_context(
     from kubecoder_controller.pod_alive import PodAliveObserver
     from kubecoder_controller.podcomposer import PodComposer, SecretCatalog
     from kubecoder_controller.projects import ProjectService
+    from kubecoder_controller.prompt_run import PromptRunner
     from kubecoder_controller.ready_watermark import ReadyWatermarkObserver
     from kubecoder_controller.rename_service import RenameService
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
@@ -1144,10 +1145,10 @@ def make_context(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
     )
 
-    # 227 — the timer scheduler, wired as the production root (context.py) on the same clock as the
-    # timers: a test drives a pass through ``timer_scheduler.tick_once()``.
-    timer_scheduler = TimerScheduler(
-        timers,
+    # 227 / 237 — the prompt runner and the timer scheduler, wired as the production root
+    # (context.py) on the same clock as the timers: a test drives a pass through
+    # ``timer_scheduler.tick_once()``.
+    prompt_runner = PromptRunner(
         store,
         metadata_store,
         env_service,
@@ -1156,6 +1157,7 @@ def make_context(
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
         **timer_kwargs,
     )
+    timer_scheduler = TimerScheduler(timers, prompt_runner, **timer_kwargs)
     timer_loop = TimerLoop(timer_scheduler)
 
     # 170 — the SSH host-identity service + its renewal loop, wired exactly as the production
@@ -1285,6 +1287,7 @@ def make_context(
         ssh_identity=ssh_identity,
         ssh_identity_loop=ssh_identity_loop,
         timers=timers,
+        prompt_runner=prompt_runner,
         timer_scheduler=timer_scheduler,
         timer_loop=timer_loop,
         env_service=env_service,

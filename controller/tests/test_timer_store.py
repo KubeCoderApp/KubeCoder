@@ -80,6 +80,53 @@ def test_timers_survive_a_new_store_over_the_same_share(tmp_path: Path) -> None:
     assert reopened.get("ffffffff") is None
 
 
+def test_records_written_before_the_conversation_id_still_read(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Slice 237: a record on the share from before `conversationId` existed reads, with no id,
+    # and no timer is dropped.
+    record = {
+        "scheduledFor": "2026-09-18T08:00:00Z",
+        "startedAt": "2026-09-18T08:00:00Z",
+        "endedAt": "2026-09-18T08:05:00Z",
+    }
+    entry = {
+        "timerId": "0a1b2c3d",
+        "repo": "pvginkel/KubeCoder",
+        "title": "Nightly triage",
+        "prompt": "Triage the board.",
+        "cron": "0 3 * * *",
+        "createdAt": "2026-09-18T08:00:00Z",
+        "lastSuccess": {
+            **record,
+            "envId": "pvginkel-kubecoder-a3efb1",
+            "sessionName": "claude",
+            "result": "Done.",
+        },
+        "lastFailure": {
+            **record,
+            "outcome": "failed",
+            "reason": "timeout",
+            "envId": "pvginkel-kubecoder-a3efb1",
+            "sessionName": "claude",
+            "result": None,
+            "judged": [],
+        },
+    }
+    path = tmp_path / "system" / "timers.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"timers": [entry]}), encoding="utf-8")
+
+    with caplog.at_level(logging.ERROR):
+        [timer] = TimerStore(tmp_path).list()
+
+    assert caplog.records == []
+    assert timer.last_success is not None
+    assert timer.last_failure is not None
+    assert (timer.last_success.conversation_id, timer.last_failure.conversation_id) == (None, None)
+    assert timer.last_success.result == "Done."
+
+
 def test_the_file_is_camel_case_under_a_timers_list_and_written_whole(tmp_path: Path) -> None:
     store = TimerStore(tmp_path)
     store.add(_timer())

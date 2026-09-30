@@ -37,6 +37,7 @@ from kubecoder_contracts import (
     IssueSeverity,
     ProblemType,
     SessionListResponse,
+    SessionLogResponse,
     SessionMode,
     SessionView,
     StatusSnapshot,
@@ -56,14 +57,14 @@ from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp, MetadataStore
-from kubecoder_controller.sessions import SessionService
-from kubecoder_controller.timer_scheduler import (
+from kubecoder_controller.prompt_run import (
     CLAMP_MARK,
     RESULT_LIMIT_BYTES,
-    TimerLoop,
-    TimerScheduler,
+    PromptRunner,
     clamp_result,
 )
+from kubecoder_controller.sessions import SessionService
+from kubecoder_controller.timer_scheduler import TimerLoop, TimerScheduler
 from kubecoder_controller.timer_store import TimerStore
 from kubecoder_controller.timers import TimerService
 from kubecoder_controller.worker_client import WorkerUnreachable
@@ -142,6 +143,11 @@ class FakeWorker:
         self.calls: list[tuple[str, str, str | None]] = []  # (op, env id, session name)
         self.created: list[tuple[str, HeadlessCreateRequest | None]] = []
         self.sent: list[tuple[str, str, str]] = []  # (env id, session name, message)
+        # Session name → the conversation a status read answers, else `<name>-conversation`.
+        self.conversations: dict[str, str] = {}
+        # Session name → the condensed log a log read answers, else one line naming the session.
+        self.logs: dict[str, list[str]] = {}
+        self.log_reads: list[tuple[str, int | None, int | None]] = []  # (session name, head, tail)
 
     def _do(self, op: str, pod_ip: str, name: str | None) -> str:
         env_id = self.envs[pod_ip]
@@ -178,6 +184,27 @@ class FakeWorker:
 
     async def interrupt_headless(self, pod_ip: str, _token: str, name: str) -> None:
         self._do("interrupt", pod_ip, name)
+
+    async def get_session_status(
+        self, pod_ip: str, _token: str, name: str, _wait_ms: int | None
+    ) -> StatusSnapshot:
+        self._do("status", pod_ip, name)
+        return StatusSnapshot(
+            name=name,
+            title=name,
+            mode=SessionMode.headless,
+            cwd="KubeCoder",
+            last_activity_at=NOW,
+            status=HeadlessStatus.idle,
+            session_id=self.conversations.get(name, f"{name}-conversation"),
+        )
+
+    async def get_session_log(
+        self, pod_ip: str, _token: str, name: str, head: int | None, tail: int | None
+    ) -> SessionLogResponse:
+        self._do("log", pod_ip, name)
+        self.log_reads.append((name, head, tail))
+        return SessionLogResponse(lines=self.logs.get(name, [f"the log of {name}"]))
 
     async def stop_session(self, pod_ip: str, _token: str, name: str) -> None:
         self._do("stop", pod_ip, name)
@@ -263,11 +290,8 @@ class Harness:
         service.start = self._start  # type: ignore[method-assign]
         service.stop = stop  # type: ignore[method-assign]
 
-    def new_scheduler(
-        self, timers: TimerService, run_timeout: timedelta = timedelta(minutes=60)
-    ) -> TimerScheduler:
-        return TimerScheduler(
-            timers,
+    def new_runner(self, run_timeout: timedelta = timedelta(minutes=60)) -> PromptRunner:
+        return PromptRunner(
             self.context.store,
             self.context.metadata_store,
             self.context.env_service,  # type: ignore[arg-type]
@@ -277,6 +301,11 @@ class Harness:
             clock=self.clock,
             reopen_delay=0,
         )
+
+    def new_scheduler(
+        self, timers: TimerService, run_timeout: timedelta = timedelta(minutes=60)
+    ) -> TimerScheduler:
+        return TimerScheduler(timers, self.new_runner(run_timeout), clock=self.clock)
 
     def restarted(self) -> tuple[TimerService, TimerScheduler]:
         """A controller restart's timers, read back off the share, and its scheduler."""
@@ -389,7 +418,7 @@ class Harness:
         await asyncio.gather(*await self.tick_at(now))
 
 
-def _harness(
+def make_harness(
     config: ControllerConfig,
     settings: Settings,
     metadata_store: MetadataStore,
@@ -428,7 +457,7 @@ def test_a_due_timer_runs_in_the_first_available_environment_and_records_its_res
     # V05 / V10 / V13: the first environment in visible-name order — `Alpha` before `beta`, the
     # env ids' own order the other way round — takes the run; a case-different repo reference names
     # the same project, and another project's environment is never a candidate.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta")
     h.add_env(ALPHA, name="Alpha")
     h.add_env(FOREIGN, repo=OTHER_REPO, name="Aaa")
@@ -442,7 +471,7 @@ def test_a_due_timer_runs_in_the_first_available_environment_and_records_its_res
     ]
     assert h.worker.sent == [(ALPHA, "claude-1", "Triage the board.")]
     assert h.streams.opened == [("claude-1", None, None)]  # unbounded: read to the result
-    assert h.worker.ops(ALPHA) == ["list", "create", "send", "stop"]
+    assert h.worker.ops(ALPHA) == ["list", "create", "send", "status", "log", "stop"]
     assert h.worker.ops(BETA) == []
     assert h.worker.ops(FOREIGN) == []
     read = h.timer(timer.timer_id)
@@ -456,6 +485,7 @@ def test_a_due_timer_runs_in_the_first_available_environment_and_records_its_res
         "env_id": ALPHA,
         "session_name": "claude-1",
         "result": "All done.",
+        "conversation_id": "claude-1-conversation",
     }
     assert read.last_scheduled_for == AT
     assert read.next_run_at is None  # a one-off, consumed
@@ -467,7 +497,7 @@ def test_the_create_request_carries_no_agent_env_or_strict_mcp_config(
 ) -> None:
     # V13: empty model / reasoning effort leave the engine's defaults, and the run's Claude keeps
     # its loopback MCP tools.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     h.create(model="", reasoning_effort=" ")
 
@@ -484,7 +514,7 @@ def test_the_create_request_carries_no_agent_env_or_strict_mcp_config(
 def test_the_running_record_names_the_env_and_session_while_the_run_is_in_flight(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     gate = Gate()
@@ -518,7 +548,7 @@ def test_a_working_session_passes_the_run_to_the_next_environment(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V03: only `working` counts — an idle session (an attached tmux client included) does not.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
     h.add_env(BETA, name="beta", sessions=[session_view("claude", working=False)])
     timer = h.create()
@@ -537,7 +567,7 @@ def test_no_available_environment_skips_in_use_and_names_each_one_judged(
     # V03 / V05: a skip records why every candidate was passed over, in pick order, and consumes
     # the occurrence — a later pass does not run it again. The one stopped environment has a
     # recorded error, so there is none to start either.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env("pvginkel-kubecoder-00000a", name="a-stopped", running=False, errored=True)
     h.add_env("pvginkel-kubecoder-00000b", name="b-recovery", mode=EnvMode.recovery)
     h.add_env(
@@ -593,7 +623,7 @@ def test_the_live_read_decides_not_the_cached_session_set(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V03: the controller's cached set moves only on worker pokes; the run asks the worker.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA, sessions=[session_view("claude", working=True)])
     seed_worker_status(
         h.context.worker_status_cache,
@@ -617,7 +647,7 @@ def test_the_live_read_decides_not_the_cached_session_set(
 def test_a_project_with_no_environment_skips_every_run(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(FOREIGN, repo=OTHER_REPO)
     timer = h.create(cron="*/5 * * * *")
 
@@ -639,7 +669,7 @@ def test_two_runs_of_one_project_never_share_an_environment(
 ) -> None:
     # V18: the first run's headless session reads idle to the second's live read until its prompt
     # is sent — the fake worker never reports it at all — so only the claim keeps them apart.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA, name="Alpha")
     h.add_env(BETA, name="beta")
     first = h.create(title="First")
@@ -664,7 +694,7 @@ def test_two_runs_of_one_project_never_share_an_environment(
 def test_a_run_whose_environment_another_run_holds_skips_in_use(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     first = h.create(title="First")
     second = h.create(title="Second")
@@ -702,7 +732,7 @@ def test_a_stopped_environment_is_started_for_the_run_and_stopped_after_it(
 ) -> None:
     # V05 / V06: no running environment is available, so the run starts the stopped one, holds for
     # it to settle, reads it live again, runs there, and stops it once nothing else is using it.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
     h.add_env(BETA, name="beta", running=False)
     timer = h.create()
@@ -731,7 +761,7 @@ def test_a_stopped_environment_is_started_for_the_run_and_stopped_after_it(
         (BETA, EnvWait.ready, DEFAULT_WAIT_MS, True),
     ]
     # The re-check after the wait, the run, then the guarded stop's own live read.
-    assert h.worker.ops(BETA) == ["list", "create", "send", "stop", "list"]
+    assert h.worker.ops(BETA) == ["list", "create", "send", "status", "log", "stop", "list"]
     assert h.stopped == [BETA]
     assert h.context.metadata_store.read(BETA).op is EnvOp.stop
     success = h.timer(timer.timer_id).last_success
@@ -742,7 +772,7 @@ def test_a_stopped_environment_is_started_for_the_run_and_stopped_after_it(
 def test_the_start_takes_the_first_stopped_normal_unerrored_candidate_in_name_order(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env("pvginkel-kubecoder-00000a", name="a-recovery", running=False, mode=EnvMode.recovery)
     h.add_env("pvginkel-kubecoder-00000b", name="b-errored", running=False, errored=True)
     h.add_env("pvginkel-kubecoder-00000d", name="d-stopped", running=False)
@@ -782,7 +812,7 @@ def test_a_start_refused_records_no_capacity_for_admission_and_start_otherwise(
 ) -> None:
     # V05: the start's own admission check is the probe — it refuses before the start changes
     # anything. A refused start is not the run's to stop.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     h.start_refusal = refusal
     timer = h.create()
@@ -823,7 +853,7 @@ def test_a_start_that_does_not_settle_records_failed_start(
 ) -> None:
     # V05: an answer of error or stopped is `failed / start`; the guarded stop reads no running
     # environment and leaves it as it is.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     h.settles = [settle]
     timer = h.create()
@@ -847,7 +877,7 @@ def test_a_start_that_does_not_settle_in_time_is_stopped_once_it_comes_up(
 ) -> None:
     # V05 / V06: the start's wait runs out with the environment still coming up, so the run is
     # `failed / start`. The guarded stop holds for that bring-up, then stops it.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     h.settles = [None, EnvStatus.running]
     timer = h.create()
@@ -875,7 +905,7 @@ def test_a_start_that_never_comes_up_records_failed_start_and_is_stopped(
 ) -> None:
     # V05 / V06: the environment is still coming up when the guarded stop's hold runs out too. The
     # run is not held behind it: the stop supersedes the bring-up and the run records its outcome.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     h.settles = [None] * 10  # every hold runs out
     timer = h.create()
@@ -900,7 +930,7 @@ def test_an_environment_taken_during_its_start_skips_in_use_and_is_left_running(
 ) -> None:
     # V05 / V06: the live read after the wait finds a session working; the skip names the started
     # environment in its place among the judged, and the guarded stop leaves it to its user.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
     h.settle_sessions = [session_view("vim", working=True)]
@@ -940,7 +970,7 @@ def test_the_guarded_stop_counts_every_session_but_the_runs_own(
     stopped: bool,
 ) -> None:
     # V06: an environment the run started is stopped only when nothing else is using it.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     timer = h.create()
     gate = Gate()
@@ -971,7 +1001,7 @@ def test_an_environment_another_run_is_starting_is_never_started_again(
 ) -> None:
     # V18 / ruling A3: a start re-submits a bring-up for any environment not yet running, so the
     # first run's claim is all that keeps the second from starting it again.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     first = h.create(title="First")
     second = h.create(title="Second")
@@ -1001,7 +1031,7 @@ def test_a_timer_deleted_mid_run_still_stops_the_environment_it_started(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V15 / ruling D1: the run finishes normally, guarded stop included.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     timer = h.create()
     gate = Gate()
@@ -1029,7 +1059,7 @@ def test_an_occurrence_due_while_the_run_is_in_flight_is_consumed_and_records_no
 ) -> None:
     # V12 / ruling B2: the consume moves `lastScheduledFor` and publishes it, so `nextRunAt` reads
     # right on every client, and records nothing; the occurrence is never caught up later.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create(cron="*/5 * * * *")
     gate = Gate()
@@ -1066,7 +1096,7 @@ def test_after_downtime_one_missed_occurrence_runs_scheduled_for_the_latest(
 ) -> None:
     # V12: a controller down across five hourly occurrences runs the job once, and the record's
     # `scheduledFor` beside its `startedAt` shows the lateness.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create(cron="0 * * * *")
     late = NOW + timedelta(hours=5, minutes=2)
@@ -1091,7 +1121,7 @@ def test_a_turn_that_did_not_complete_records_turn_error(
     flags: dict[str, bool],
 ) -> None:
     # V13: an error result — or a turn someone else interrupted — is not a success.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     h.streams.default = [result_frame("It broke.", **flags)]
@@ -1117,7 +1147,7 @@ def test_a_turn_that_did_not_complete_records_turn_error(
     ("failing", "session_name", "ops"),
     [
         ("create", None, ["list", "create"]),
-        ("send", "claude-1", ["list", "create", "send", "stop"]),
+        ("send", "claude-1", ["list", "create", "send", "status", "log", "stop"]),
     ],
 )
 def test_an_unreachable_worker_records_worker_unreachable(
@@ -1129,7 +1159,7 @@ def test_an_unreachable_worker_records_worker_unreachable(
     ops: list[str],
 ) -> None:
     # V13: the session is ended in every outcome that created one, and only then.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     h.worker.fail_on.add(failing)
@@ -1149,7 +1179,7 @@ def test_an_unreachable_worker_records_worker_unreachable(
 def test_an_environment_stopped_under_the_run_records_worker_unreachable(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     gate = Gate()
@@ -1174,7 +1204,7 @@ def test_a_response_stream_that_ends_short_is_reopened_past_the_lines_read(
 ) -> None:
     # V13: the worker holds the turn's result until the next send or end, so a reopened stream
     # still gets it — after a clean end and after a dropped connection alike.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     h.streams.script = [
@@ -1195,7 +1225,7 @@ def test_the_run_timeout_interrupts_the_turn_and_ends_the_session(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V14: the bound runs from the send.
-    h = _harness(config, settings, metadata_store, run_timeout=timedelta(milliseconds=50))
+    h = make_harness(config, settings, metadata_store, run_timeout=timedelta(milliseconds=50))
     h.add_env(ALPHA)
     timer = h.create()
     h.streams.default = [log_frame("thinking", 10), HANG]
@@ -1209,13 +1239,13 @@ def test_the_run_timeout_interrupts_the_turn_and_ends_the_session(
         TimerFailureReason.timeout,
     )
     assert (failure.env_id, failure.session_name) == (ALPHA, "claude-1")
-    assert h.worker.ops(ALPHA) == ["list", "create", "send", "interrupt", "stop"]
+    assert h.worker.ops(ALPHA) == ["list", "create", "send", "interrupt", "status", "log", "stop"]
 
 
 def test_a_long_result_is_clamped_to_its_tail(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     text = "x" * 10_000 + "The end."
@@ -1239,6 +1269,67 @@ def test_clamp_result_keeps_short_text_and_never_splits_a_character() -> None:
     assert len(clamped.encode()) <= RESULT_LIMIT_BYTES
 
 
+# --- the conversation id ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("ending", "reason", "conversation_id"),
+    [
+        ("turn-error", TimerFailureReason.turn_error, "0f5c2a9e"),
+        ("timeout", TimerFailureReason.timeout, "0f5c2a9e"),
+        ("in-use", TimerFailureReason.in_use, None),
+        ("create refused", TimerFailureReason.worker_unreachable, None),
+    ],
+)
+def test_the_failure_record_carries_the_runs_conversation_id_when_it_created_a_session(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    ending: str,
+    reason: TimerFailureReason,
+    conversation_id: str | None,
+) -> None:
+    # Slice 237 (R5): the id is the conversation the run's session was bound to, read as the run
+    # ends the session; a run that created none carries none.
+    h = make_harness(config, settings, metadata_store, run_timeout=timedelta(milliseconds=50))
+    h.add_env(ALPHA, sessions=[session_view("claude", working=ending == "in-use")])
+    timer = h.create()
+    h.worker.conversations["claude-1"] = "0f5c2a9e"
+    h.streams.default = (
+        [HANG] if ending == "timeout" else [result_frame("It broke.", is_error=True)]
+    )
+    if ending == "create refused":
+        h.worker.fail_on.add("create")
+
+    asyncio.run(h.run_at(AT))
+
+    read = h.timer(timer.timer_id)
+    assert read.last_success is None
+    assert read.last_failure is not None
+    assert (read.last_failure.reason, read.last_failure.conversation_id) == (
+        reason,
+        conversation_id,
+    )
+
+
+def test_the_conversation_id_is_null_when_the_status_read_fails_and_the_success_stands(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 237: the read is best effort, and never turns a success into anything else.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    timer = h.create()
+    h.worker.fail_on.add("status")
+
+    asyncio.run(h.run_at(AT))
+
+    read = h.timer(timer.timer_id)
+    assert read.last_failure is None
+    assert read.last_success is not None
+    assert (read.last_success.result, read.last_success.conversation_id) == ("done", None)
+    assert h.worker.ops(ALPHA)[-1] == "stop"
+
+
 # --- a run that raises -------------------------------------------------------------------------
 
 UNPARSEABLE_RESULT = b"event: result\ndata: not json\n\n"
@@ -1253,7 +1344,7 @@ def test_a_run_that_raises_records_controller_error_and_ends_what_it_began(
     # Ruling D1 (B7): a result the controller cannot parse is no ending the run maps. The run ends
     # its session, gives the environment it started the guarded stop, records controller-error
     # with how far it got and clears `running` — so the next occurrence runs, not overlaps.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
     h.add_env(BETA, name="beta", running=False)
     timer = h.create(cron="*/5 * * * *")
@@ -1275,10 +1366,12 @@ def test_a_run_that_raises_records_controller_error_and_ends_what_it_began(
         "session_name": "claude-1",
         "result": None,
         "judged": [],
+        # Read before the settle ended the session.
+        "conversation_id": "claude-1-conversation",
     }
     assert h.published(timer.timer_id) == read
     # The run, its session ended, then the guarded stop's own live read.
-    assert h.worker.ops(BETA) == ["list", "create", "send", "stop", "list"]
+    assert h.worker.ops(BETA) == ["list", "create", "send", "status", "log", "stop", "list"]
     assert h.stopped == [BETA]
     [raised] = [r for r in caplog.records if r.exc_info and timer.timer_id in r.getMessage()]
     assert "does not handle" in raised.getMessage()
@@ -1297,7 +1390,7 @@ def test_a_run_that_raises_before_its_session_records_the_environment_it_picked(
 ) -> None:
     # Ruling D1: the record carries the environment and session as far as the run got, and an
     # environment the run only picked is not the run's to stop.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
 
@@ -1332,7 +1425,7 @@ def test_a_refused_record_write_is_logged_and_retried_as_controller_error(
     # Ruling D1: the record's write is part of the run. A refusal is recorded controller-error by
     # the next write; a share that refuses every write leaves `running` set, and neither the run's
     # task nor the pass dies of it.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     real_finish = h.context.timers.finish
@@ -1349,7 +1442,7 @@ def test_a_refused_record_write_is_logged_and_retried_as_controller_error(
     asyncio.run(h.run_at(AT))
 
     assert [type(record) for record in writes] == [TimerSuccess, TimerFailure]
-    assert h.worker.ops(ALPHA) == ["list", "create", "send", "stop"]
+    assert h.worker.ops(ALPHA) == ["list", "create", "send", "status", "log", "stop"]
     read = h.timer(timer.timer_id)
     if refusals is None:
         assert read.running is not None
@@ -1358,9 +1451,14 @@ def test_a_refused_record_write_is_logged_and_retried_as_controller_error(
     else:
         assert read.running is None
         assert read.last_failure is not None
-        assert (read.last_failure.reason, read.last_failure.session_name) == (
+        assert (
+            read.last_failure.reason,
+            read.last_failure.session_name,
+            read.last_failure.conversation_id,
+        ) == (
             TimerFailureReason.controller_error,
             "claude-1",
+            "claude-1-conversation",
         )
 
 
@@ -1369,7 +1467,7 @@ def test_a_refused_record_write_after_the_guarded_stop_does_not_run_it_again(
 ) -> None:
     # A run on an environment it started owes the guarded stop only until that stop has run: the
     # refused write's controller-error settle leaves the environment to the first stop.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     timer = h.create()
     real_finish = h.context.timers.finish
@@ -1392,7 +1490,7 @@ def test_a_refused_record_write_after_the_guarded_stop_does_not_run_it_again(
         (BETA, EnvWait.settled, DEFAULT_WAIT_MS, True),
         (BETA, EnvWait.ready, DEFAULT_WAIT_MS, True),
     ]
-    assert h.worker.ops(BETA) == ["list", "create", "send", "stop", "list"]
+    assert h.worker.ops(BETA) == ["list", "create", "send", "status", "log", "stop", "list"]
     assert h.stopped == [BETA]
     failure = h.timer(timer.timer_id).last_failure
     assert failure is not None
@@ -1411,7 +1509,7 @@ def test_a_timer_deleted_mid_run_finishes_its_run_and_does_not_come_back(
 ) -> None:
     # V15 / ruling D1: deleting stops future runs only; the run ends its session, and its outcome
     # is discarded — no read or frame brings the timer back.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     gate = Gate()
@@ -1448,7 +1546,7 @@ def test_run_now_takes_the_same_pick_and_start_and_leaves_the_schedule_alone(
 ) -> None:
     # V17: an extra run, scheduled for the moment it was asked for, through the pick and the start
     # a due occurrence takes; `lastScheduledFor` and `nextRunAt` do not move.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
     h.add_env(BETA, name="beta", running=False)
     created = h.create(cron="0 3 * * *")
@@ -1475,7 +1573,7 @@ def test_a_pending_one_off_still_fires_at_its_at_after_a_run_now(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V17: the run now is not the one-off's occurrence.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
 
@@ -1500,7 +1598,7 @@ def test_an_occurrence_due_during_a_run_now_is_consumed_and_records_nothing(
 ) -> None:
     # V17 / ruling B2: the overlap rule, as for a scheduled run — the marker moves and publishes,
     # nothing is recorded, and the occurrence never runs.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create(cron="*/5 * * * *")
     gate = Gate()
@@ -1537,7 +1635,7 @@ def test_a_run_now_waits_for_the_boot_pass_and_a_lost_run_is_in_flight_until_it(
 ) -> None:
     # V16 / V17: no run starts before the boot pass, which follows the roll; a timer whose run the
     # last controller lost still reads `running`, so its run now is a 409 until the pass records it.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     lost = h.create(cron="0 3 * * *", title="lost")
     fresh = h.create(cron="0 3 * * *", title="fresh")
@@ -1567,7 +1665,7 @@ def test_a_fired_one_off_is_deleted_a_week_after_its_last_run_and_never_mid_run(
 ) -> None:
     # V11: the pass deletes a fired one-off seven days after its last run — a run now restarts the
     # week, and one in flight when the week is up keeps it — and the deletion publishes.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     asyncio.run(h.run_at(AT))
@@ -1611,7 +1709,7 @@ def test_the_boot_pass_records_a_lost_run_ends_its_session_and_stops_the_env_it_
 ) -> None:
     # V16: a crash leaves the pod and the run's session alive. The next controller records the run
     # lost, ends the session, and gives the environment the run started its guarded stop.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     timer = h.create()
     h.streams.default = [HANG]
@@ -1640,6 +1738,8 @@ def test_the_boot_pass_records_a_lost_run_ends_its_session_and_stops_the_env_it_
         "session_name": "claude-1",
         "result": None,
         "judged": [],
+        # The id is read only as a run ends its session, and this one never got there.
+        "conversation_id": None,
     }
     assert h.published(timer.timer_id) == read
     assert h.worker.ops(BETA)[-2:] == ["stop", "list"]
@@ -1656,7 +1756,7 @@ def test_the_boot_pass_stops_the_env_it_started_once_the_roll_has_brought_it_bac
     # V16 / V06: a deploy rolls every running environment, so the one the lost run started is still
     # coming up when the boot pass reaches it, and its session went with the old pod. The guarded
     # stop holds for the roll's bring-up, then stops it.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     timer = h.create()
     h.streams.default = [HANG]
@@ -1686,7 +1786,7 @@ def test_no_run_takes_an_env_the_boot_pass_is_stopping(
 ) -> None:
     # V18: the boot pass holds the environment a lost run started until its guarded stop is done,
     # against every run the first tick starts, the lost run's own timer's next one included.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     timer = h.create(cron="*/5 * * * *")
     h.streams.default = [HANG]
@@ -1728,7 +1828,7 @@ def test_the_boot_pass_leaves_an_env_the_run_did_not_start_and_a_session_already
 ) -> None:
     # V16: a deploy rolls the environment and takes the session with it; the run is recorded all
     # the same, and an environment the run only picked is not the run's to stop.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA, name="Alpha")
     timer = h.create()
     h.streams.default = [HANG]
@@ -1760,7 +1860,7 @@ def test_the_boot_pass_cleans_up_after_a_lost_run_whose_timer_is_gone(
 ) -> None:
     # Ruling D1 holds across a restart: a timer deleted before the boot pass stays deleted, and
     # its lost run's session and environment are cleaned up all the same.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(BETA, name="beta", running=False)
     timer = h.create()
     h.streams.default = [HANG]
@@ -1792,7 +1892,7 @@ def test_a_boot_pass_step_that_raises_for_one_lost_run_strands_no_other(
     # Ruling D1 (B11): each lost run is settled on its own. The first one's record write or
     # session end raises a non-Problem error; its later steps still run, and the lost run after it
     # is recorded, its session ended and the environment it started stopped.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA, name="Alpha", running=False)
     h.add_env(BETA, name="beta", running=False)
     first = h.create(title="First")
@@ -1863,7 +1963,7 @@ def test_the_loop_runs_the_boot_pass_once_the_roll_is_done_and_before_the_first_
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V16: the boot pass runs before the first tick picks anything.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     order: list[str] = []
     ticked = asyncio.Event()
 
@@ -1897,7 +1997,7 @@ def test_the_loop_ticks_only_once_the_boot_roll_is_done(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # V16: no run starts before the boot upgrade roll has finished.
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     passes = 0
     ticked = asyncio.Event()
 
@@ -1928,7 +2028,7 @@ def test_the_loop_ticks_only_once_the_boot_roll_is_done(
 def test_stopping_the_loop_cancels_a_run_in_flight_which_records_nothing(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
     h.add_env(ALPHA)
     timer = h.create()
     h.streams.default = [HANG]
@@ -1953,7 +2053,7 @@ def test_stopping_the_loop_cancels_a_run_in_flight_which_records_nothing(
 def test_a_pass_that_raises_does_not_end_the_loop(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    h = _harness(config, settings, metadata_store)
+    h = make_harness(config, settings, metadata_store)
 
     async def boom() -> list[asyncio.Task[None]]:
         raise RuntimeError("boom")
@@ -1970,14 +2070,16 @@ def test_both_composition_roots_wire_the_scheduler(
 
     for context in (production, test_root):
         scheduler = context.timer_scheduler
+        runner = context.prompt_runner
         assert context.timer_loop._scheduler is scheduler
         assert scheduler._timers is context.timers
-        assert scheduler._sessions is context.session_service
-        assert scheduler._envs is context.store
-        assert scheduler._meta is context.metadata_store
-        assert scheduler._env_service is context.env_service
-        assert scheduler._waiter is context.env_waiter
-        assert scheduler._run_timeout == timedelta(minutes=60)
+        assert scheduler._runner is runner
+        assert runner._sessions is context.session_service
+        assert runner._envs is context.store
+        assert runner._meta is context.metadata_store
+        assert runner._env_service is context.env_service
+        assert runner._waiter is context.env_waiter
+        assert runner._run_timeout == timedelta(minutes=60)
 
 
 def test_the_lifespan_starts_the_loop_and_stops_it(

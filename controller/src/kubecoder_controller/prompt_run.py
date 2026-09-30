@@ -1,0 +1,695 @@
+"""The prompt run: one prompt sent as one headless turn in the first available environment of a
+project. Timers run through it (``timer_scheduler.py``); it holds no timer state.
+
+:meth:`PromptRunner.run` takes a :class:`RunRequest` — a repo, a prompt, a model and a reasoning
+effort — and a label naming the run in log lines and in another run's judged detail. A run then:
+
+1. **picks** an environment. Candidates are the project's environments, matched by slug, in the
+   shared visible-name order; the pick is the first one available. An environment is available
+   when it is ``running`` in normal mode, has no lifecycle job in flight and no setup running, is
+   claimed by no other run, and a live read of its worker's sessions finds none working. A project
+   with no environment gives ``skipped / no-environment``.
+2. **starts** one when none is available: the first ``stopped`` candidate, in the same order, in
+   normal mode with no recorded error and claimed by no other run. The run holds for it to settle,
+   then reads it live again. With no such candidate the run is ``skipped / in-use``, naming every
+   environment it judged and why; the start refused admission is ``skipped / no-capacity``; a start
+   that does not settle is ``failed / start``; an environment taken meanwhile is
+   ``skipped / in-use``.
+3. **drives** a headless session there: create it with the request's ``model`` /
+   ``reasoningEffort``, send the prompt, and read the response stream to its terminal result,
+   reopening the stream when it ends short of one. ``timers.runTimeoutMinutes`` bounds the turn
+   from the send; on expiry the turn is interrupted. The session is ended in every outcome that
+   created one, after its conversation id and its whole condensed log are read. Each read is best
+   effort: one that fails leaves its value ``None`` and changes neither the outcome nor its reason.
+4. **stops** an environment the run started, in every outcome after the start (the guarded stop).
+   It holds, on the wait's default budget, until no lifecycle job on the environment is pending and
+   it has come up or come to rest, then stops it unless it is ``stopped``, ``error`` or
+   ``deleting``, another run claims it, or a live read finds a session other than the run's own
+   working. One still coming up when the hold runs out is stopped.
+
+The run reports how far it has got as it goes (:class:`RunReached`): the environment it picked or
+started, then the session it created. It answers how it ended (:data:`RunEnd`).
+
+**A run that raises** outside the endings above is settled from how far it got: its session is
+ended if it created one, an environment it started gets the guarded stop, and it ends
+``failed / controller-error`` with the environment and session it reached. Each of those steps
+that raises is logged and the next still runs.
+
+**A run's claim.** From its pick until the run is done with the environment, the run holds a claim
+on it that every other pick honours, whatever the worker reports: a freshly created headless
+session reads idle until its prompt is sent, so a live read alone would let two runs take one
+environment. Picks are serialised, so runs pick in the order they were started. An environment a
+run is starting is claimed too: a start re-submits a bring-up for any environment not yet
+``running``, so the claim is what keeps a second run from starting it again.
+
+**A run lost to a controller restart** is its owner's to find; the runner gives it the cleanup:
+:meth:`PromptRunner.end_lost_session` and :meth:`PromptRunner.lost_run_stop`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+
+import anyio.to_thread
+import httpx
+
+from kubecoder_contracts import (
+    Environment,
+    EnvMode,
+    EnvStatus,
+    EnvWait,
+    EnvWaitOutcome,
+    HeadlessCreateRequest,
+    LogEvent,
+    ProblemType,
+    ResultEvent,
+    TimerFailureOutcome,
+    TimerFailureReason,
+    TimerJudgedEnvironment,
+    visible_name_key,
+)
+
+from .env_gate import JobKind
+from .env_wait import DEFAULT_WAIT_MS, EnvWaitService
+from .environment_service import EnvironmentService
+from .errors import ProblemException
+from .metadata import MetadataStore
+from .sessions import SessionService
+from .store import EnvironmentStore
+from .timers import project_slug
+
+logger = logging.getLogger(__name__)
+
+# The most of a run's result text an outcome keeps, in UTF-8 bytes. A longer text keeps its tail,
+# behind the mark.
+RESULT_LIMIT_BYTES = 4096
+CLAMP_MARK = "…"
+
+# Seconds between a response stream ending short of the turn's result and its reopening.
+REOPEN_DELAY = 1.0
+
+_SKIP_REASONS = (
+    TimerFailureReason.in_use,
+    TimerFailureReason.no_environment,
+    TimerFailureReason.no_capacity,
+)
+
+# The statuses the guarded stop leaves an environment in: nothing to stop, or, for `error`, the
+# evidence the operator reads.
+_LEFT_AS_IT_IS = frozenset({EnvStatus.stopped, EnvStatus.error, EnvStatus.deleting})
+
+_JOB_IN_FLIGHT = {
+    JobKind.bringup: "a bring-up is in flight",
+    JobKind.teardown: "a teardown is in flight",
+}
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    """What a run is asked. ``model`` / ``reasoning_effort`` ``None`` is the engine's default."""
+
+    repo: str  # owner/Name; environments match it by slug
+    prompt: str
+    model: str | None
+    reasoning_effort: str | None
+
+
+@dataclass(frozen=True)
+class RunReached:
+    """How far a run in flight has got: the environment it picked or started, and the session it
+    created there, once it has."""
+
+    env_id: str
+    started_environment: bool  # the run started env_id, which makes it the run's to stop again
+    session_name: str | None
+
+
+@dataclass(frozen=True)
+class RunSuccess:
+    """A run whose turn completed without error."""
+
+    ended_at: datetime
+    env_id: str
+    session_name: str
+    result: str  # the turn's final text, clamped
+    conversation_id: str | None = None  # None when it could not be read
+    log: list[str] | None = None  # the session's condensed log; None when it could not be read
+
+
+@dataclass(frozen=True)
+class RunFailure:
+    """A run that was skipped or failed."""
+
+    ended_at: datetime
+    reason: TimerFailureReason
+    env_id: str | None = None
+    session_name: str | None = None  # None when the run never created a session
+    result: str | None = None  # the turn's final text, clamped; None when there was none
+    judged: list[TimerJudgedEnvironment] = field(default_factory=list)
+    conversation_id: str | None = None  # None with no session, or when it could not be read
+    log: list[str] | None = None  # None with no session, or when it could not be read
+
+    @property
+    def outcome(self) -> TimerFailureOutcome:
+        if self.reason in _SKIP_REASONS:
+            return TimerFailureOutcome.skipped
+        return TimerFailureOutcome.failed
+
+
+RunEnd = RunSuccess | RunFailure
+
+Report = Callable[[RunReached], Awaitable[None]]
+
+
+class _Claim:
+    """One run's hold on the environment it picked or started. Compared by identity."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+
+
+class _Run:
+    """One run in flight: what it was asked, its claim, and how far it got — what a run that
+    raised is settled from."""
+
+    def __init__(self, request: RunRequest, label: str, report: Report) -> None:
+        self.request = request
+        self.label = label
+        self.claim = _Claim(label)
+        self._report = report
+        self.env_id: str | None = None
+        self.started_environment = False
+        self.session_name: str | None = None
+        self.session_open = False  # the session exists and has not been ended
+        self.stop_owed = False  # the run started env_id and its guarded stop has not returned
+        self.conversation_id: str | None = None
+        self.log: list[str] | None = None
+
+    async def reached(self) -> None:
+        assert self.env_id is not None
+        await self._report(RunReached(self.env_id, self.started_environment, self.session_name))
+
+
+def clamp_result(text: str) -> str:
+    """``text`` within :data:`RESULT_LIMIT_BYTES`, keeping its tail when it is longer."""
+    raw = text.encode()
+    if len(raw) <= RESULT_LIMIT_BYTES:
+        return text
+    keep = RESULT_LIMIT_BYTES - len(CLAMP_MARK.encode())
+    return CLAMP_MARK + raw[-keep:].decode("utf-8", "ignore")
+
+
+class PromptRunner:
+    """Runs one prompt per :meth:`run`, holding every run's environment claim."""
+
+    def __init__(
+        self,
+        env_store: EnvironmentStore,
+        metadata_store: MetadataStore,
+        env_service: EnvironmentService,
+        env_waiter: EnvWaitService,
+        sessions: SessionService,
+        *,
+        run_timeout: timedelta,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        reopen_delay: float = REOPEN_DELAY,
+    ) -> None:
+        self._envs = env_store
+        self._meta = metadata_store
+        self._env_service = env_service
+        self._waiter = env_waiter
+        self._sessions = sessions
+        self._run_timeout = run_timeout
+        self._clock = clock
+        self._reopen_delay = reopen_delay
+        # env id → the claim of the run that holds it. Touched on the event loop only.
+        self._claims: dict[str, _Claim] = {}
+        self._pick_lock = asyncio.Lock()
+
+    async def run(self, request: RunRequest, label: str, report: Report) -> RunEnd:
+        """Run ``request`` to its end, calling ``report`` each time the run gets further. A
+        ``report`` that raises is a run that raises. Cancellation ends nothing the run began."""
+        run = _Run(request, label, report)
+        try:
+            end = await self._execute(run)
+        except Exception:  # noqa: BLE001 — one run's fault must not reach its owner
+            logger.exception("%s: the run raised an error it does not handle", label)
+            end = await self._settle_raised(run)
+        finally:
+            self._release(run.claim)
+        end = replace(end, conversation_id=run.conversation_id, log=run.log)
+        log_end(label, end)
+        return end
+
+    async def end_lost_session(self, label: str, env_id: str, name: str) -> None:
+        """End the session of a run a controller restart lost, if it survived the restart; a pod
+        the restart rolled holds it no more."""
+        try:
+            await self._sessions.stop(env_id, name)
+        except ProblemException as exc:
+            if exc.problem.type in (ProblemType.not_found, ProblemType.conflict):
+                logger.info(
+                    "%s: the lost run's session %s/%s is gone: %s",
+                    label,
+                    env_id,
+                    name,
+                    exc.problem.title,
+                )
+                return
+            logger.warning(
+                "%s: the lost run's session %s/%s could not be ended: %s",
+                label,
+                env_id,
+                name,
+                exc.problem.title,
+            )
+            return
+        logger.info("%s: ended the lost run's session %s/%s", label, env_id, name)
+
+    def lost_run_stop(
+        self, label: str, env_id: str, own_session: str | None
+    ) -> Coroutine[None, None, None]:
+        """Claim ``env_id``, which a run a controller restart lost had started, and answer its
+        guarded stop, which releases the claim once it is done. The claim is taken on the call, not
+        when the stop is awaited."""
+        claim = _Claim(label)
+        self._claims[env_id] = claim
+        return self._stop_lost(claim, env_id, own_session)
+
+    async def _stop_lost(self, claim: _Claim, env_id: str, own_session: str | None) -> None:
+        try:
+            await self._guarded_stop(claim, env_id, own_session)
+        except Exception:  # noqa: BLE001 — one run's fault must not reach its owner
+            logger.exception("%s: the lost run's guarded stop raised", claim.label)
+        finally:
+            self._release(claim)
+
+    async def _settle_raised(self, run: _Run) -> RunFailure:
+        """End a run that raised outside the endings it maps: end its session, give an environment
+        it started the guarded stop, and end it ``failed / controller-error``."""
+        env_id, name = run.env_id, run.session_name
+        if run.session_open:
+            await logged(self._close(run), "%s: ending the run's session raised", run.label)
+        if run.stop_owed:
+            assert env_id is not None
+            await logged(
+                self._guarded_stop(run.claim, env_id, name),
+                "%s: the run's guarded stop raised",
+                run.label,
+            )
+        return self._failure(TimerFailureReason.controller_error, env_id=env_id, session_name=name)
+
+    async def _execute(self, run: _Run) -> RunEnd:
+        async with self._pick_lock:
+            candidates = await anyio.to_thread.run_sync(self._candidates, run.request.repo)
+            if not candidates:
+                return self._failure(TimerFailureReason.no_environment)
+            env_id, judged = await self._pick(run.claim, candidates)
+            to_start = (
+                None if env_id is not None else await self._pick_stopped(run.claim, candidates)
+            )
+        if env_id is not None:
+            run.env_id = env_id
+            await run.reached()
+            return await self._drive(run)
+        if to_start is None:
+            return self._failure(TimerFailureReason.in_use, judged=judged)
+        return await self._start(run, to_start, judged)
+
+    def _candidates(self, repo: str) -> list[Environment]:
+        """The project's environments in visible-name order: the display name, else the env id."""
+        slug = project_slug(repo)
+        envs = [env for env in self._envs.list().items if project_slug(env.repo) == slug]
+        return sorted(envs, key=lambda env: visible_name_key(env.name or env.env_id))
+
+    async def _pick(
+        self, claim: _Claim, candidates: Sequence[Environment]
+    ) -> tuple[str | None, list[TimerJudgedEnvironment]]:
+        """Claim the first available candidate for ``claim``'s run: its env id, else ``None``,
+        with every candidate judged before it and why."""
+        judged: list[TimerJudgedEnvironment] = []
+        for env in candidates:
+            detail = self._unavailable(env, claim) or await self._working(env.env_id)
+            if detail is None:
+                self._claims[env.env_id] = claim
+                return env.env_id, judged
+            judged.append(TimerJudgedEnvironment(env_id=env.env_id, detail=detail))
+        return None, judged
+
+    async def _pick_stopped(self, claim: _Claim, candidates: Sequence[Environment]) -> str | None:
+        """Claim the first candidate ``claim``'s run may start: ``stopped``, in normal mode, with no
+        recorded error, and claimed by no other run. Its env id, else ``None``."""
+        for env in candidates:
+            if (
+                env.env_id in self._claims
+                or env.status is not EnvStatus.stopped
+                or env.mode is not EnvMode.normal
+            ):
+                continue
+            meta = await anyio.to_thread.run_sync(self._meta.read, env.env_id)
+            if meta is None or meta.has_error:
+                continue
+            self._claims[env.env_id] = claim
+            return env.env_id
+        return None
+
+    def _unavailable(self, env: Environment, claim: _Claim) -> str | None:
+        """Why ``env`` cannot take ``claim``'s run, as far as the controller's own state tells;
+        else ``None``."""
+        claimed = self._claimed_by_another(env.env_id, claim)
+        if claimed is not None:
+            return claimed
+        # `running` is derived only for an env with no recorded error (status.derive_status).
+        if env.status is not EnvStatus.running:
+            return f"not running ({env.status})"
+        if env.mode is not EnvMode.normal:
+            return f"in {env.mode} mode"
+        job = self._env_service.job_in_flight(env.env_id)
+        if job is not None:
+            return _JOB_IN_FLIGHT[job]
+        if env.setup_running:
+            return "its setup is still running"
+        return None
+
+    def _claimed_by_another(self, env_id: str, claim: _Claim) -> str | None:
+        holder = self._claims.get(env_id)
+        if holder is None or holder is claim:
+            return None
+        return f"taken by the run of {holder.label}"
+
+    async def _working(self, env_id: str, besides: str | None = None) -> str | None:
+        """The live read: why ``env_id``'s sessions — all but ``besides`` — keep it from taking a
+        run, else ``None``."""
+        try:
+            listing = await self._sessions.list(env_id)
+        except ProblemException as exc:
+            return exc.problem.title
+        working = [
+            session.name
+            for session in listing.sessions
+            if session.working and session.name != besides
+        ]
+        if not working:
+            return None
+        if len(working) == 1:
+            return f"session {working[0]} is working"
+        return f"sessions {', '.join(working)} are working"
+
+    async def _start(self, run: _Run, env_id: str, judged: list[TimerJudgedEnvironment]) -> RunEnd:
+        """Start ``env_id`` for the run and, once it has settled, drive the run there. Whatever
+        follows the start, the run ends in :meth:`_guarded_stop`."""
+        try:
+            starting = await anyio.to_thread.run_sync(self._env_service.start, env_id)
+        except ProblemException as exc:
+            if exc.problem.type == ProblemType.admission_blocked:
+                return self._failure(TimerFailureReason.no_capacity, judged=judged)
+            return self._start_failed(env_id, exc.problem.title)
+        logger.info("%s: starting %s for its run", run.label, env_id)
+        run.env_id = env_id
+        run.started_environment = True
+        run.stop_owed = True
+        await run.reached()
+        end = await self._on_started(run, starting, judged)
+        await self._guarded_stop(run.claim, env_id, end.session_name)
+        run.stop_owed = False
+        return end
+
+    async def _on_started(
+        self, run: _Run, starting: Environment, judged: list[TimerJudgedEnvironment]
+    ) -> RunEnd:
+        env_id = starting.env_id
+        held = await self._waiter.hold(
+            env_id, starting, EnvWait.settled, DEFAULT_WAIT_MS, anchored=True
+        )
+        if held.outcome is not EnvWaitOutcome.answered:
+            minutes = DEFAULT_WAIT_MS // 60_000
+            return self._start_failed(
+                env_id, f"not settled {minutes} minutes after its start ({held.env.status})"
+            )
+        if held.env.status is not EnvStatus.running:
+            return self._start_failed(env_id, f"{held.env.status} after its start")
+        detail = self._unavailable(held.env, run.claim) or await self._working(env_id)
+        if detail is not None:
+            # The started environment keeps its place among the judged, with its new verdict.
+            after = TimerJudgedEnvironment(env_id=env_id, detail=f"after its start: {detail}")
+            rejudged = [after if j.env_id == env_id else j for j in judged]
+            return self._failure(TimerFailureReason.in_use, env_id=env_id, judged=rejudged)
+        return await self._drive(run)
+
+    def _start_failed(self, env_id: str, detail: str) -> RunFailure:
+        return self._failure(
+            TimerFailureReason.start,
+            env_id=env_id,
+            judged=[TimerJudgedEnvironment(env_id=env_id, detail=detail)],
+        )
+
+    async def _guarded_stop(self, claim: _Claim, env_id: str, own_session: str | None) -> None:
+        """Stop ``env_id``, which ``claim``'s run started, after :meth:`_at_rest`'s hold, unless it
+        is ``stopped``, ``error`` or ``deleting``, or something else is using it: another run's
+        claim, or — on a live read of a ``running`` one — a working session other than
+        ``own_session``. An environment the read cannot reach is left as it is; one still coming up
+        is stopped."""
+        label = claim.label
+        env = await self._at_rest(env_id)
+        if env is None:
+            return
+        detail = (
+            (f"it is {env.status}" if env.status in _LEFT_AS_IT_IS else None)
+            or self._claimed_by_another(env_id, claim)
+            or (
+                await self._working(env_id, besides=own_session)
+                if env.status is EnvStatus.running
+                else None
+            )
+        )
+        if detail is not None:
+            logger.info("%s: %s, which its run started, is not stopped: %s", label, env_id, detail)
+            return
+        try:
+            await anyio.to_thread.run_sync(self._env_service.stop, env_id)
+        except ProblemException as exc:
+            logger.warning(
+                "%s: %s, which its run started, could not be stopped: %s",
+                label,
+                env_id,
+                exc.problem.title,
+            )
+            return
+        logger.info("%s: stopped %s, which its run started", label, env_id)
+
+    async def _at_rest(self, env_id: str) -> Environment | None:
+        """``env_id`` once no lifecycle job on it is pending and it reads ``running``,
+        ``stopped``, ``error`` or ``deleting``, or as it stands when the wait's default budget runs
+        out first; ``None`` when it is gone. The run's end waits on this hold, and an environment
+        can read ``starting`` indefinitely (a stuck image pull)."""
+        env = await anyio.to_thread.run_sync(self._envs.get, env_id)
+        if env is None:
+            return None
+        held = await self._waiter.hold(env_id, env, EnvWait.ready, DEFAULT_WAIT_MS, anchored=True)
+        if held.outcome is not EnvWaitOutcome.answered:
+            logger.info("%s is not at rest after the hold (%s)", env_id, held.env.status)
+        return held.env
+
+    async def _drive(self, run: _Run) -> RunEnd:
+        env_id = run.env_id
+        assert env_id is not None
+        request = HeadlessCreateRequest(
+            model=run.request.model, reasoning_effort=run.request.reasoning_effort
+        )
+        try:
+            session = await self._sessions.create_headless(env_id, request)
+        except ProblemException as exc:
+            return self._failure(_problem_reason(run.label, exc), env_id=env_id)
+        name = session.name
+        run.session_name = name
+        run.session_open = True
+        await run.reached()
+        result: ResultEvent | None = None
+        reason: TimerFailureReason | None = None
+        try:
+            result = await self._turn(run.label, env_id, name, run.request.prompt)
+        except TimeoutError:
+            await self._interrupt(run.label, env_id, name)
+            reason = TimerFailureReason.timeout
+        except ProblemException as exc:
+            reason = _problem_reason(run.label, exc)
+        await self._close(run)
+        if result is None:
+            assert reason is not None
+            return self._failure(reason, env_id=env_id, session_name=name)
+        text = clamp_result(result.result or "")
+        if result.is_error or result.interrupted:
+            return self._failure(
+                TimerFailureReason.turn_error,
+                env_id=env_id,
+                session_name=name,
+                result=text or None,
+            )
+        return RunSuccess(ended_at=self._clock(), env_id=env_id, session_name=name, result=text)
+
+    async def _turn(self, label: str, env_id: str, name: str, prompt: str) -> ResultEvent:
+        """Send ``prompt`` and read the response stream to the turn's result, within the run
+        timeout."""
+        async with asyncio.timeout(self._run_timeout.total_seconds()):
+            await self._sessions.send(env_id, name, prompt)
+            offset: int | None = None
+            while True:
+                stream = await self._sessions.response(env_id, name, None, offset)
+                result, offset = await _read_result(label, stream, offset)
+                if result is not None:
+                    return result
+                logger.info(
+                    "%s: the response stream of %s/%s ended short of the turn's result; "
+                    "reopening it",
+                    label,
+                    env_id,
+                    name,
+                )
+                await asyncio.sleep(self._reopen_delay)
+
+    async def _interrupt(self, label: str, env_id: str, name: str) -> None:
+        try:
+            await self._sessions.interrupt(env_id, name)
+        except ProblemException as exc:
+            logger.warning(
+                "%s: the timed-out turn of %s/%s could not be interrupted: %s",
+                label,
+                env_id,
+                name,
+                exc.problem.title,
+            )
+
+    async def _close(self, run: _Run) -> None:
+        """Read the run's session's conversation id and whole condensed log, then end the
+        session."""
+        env_id, name = run.env_id, run.session_name
+        assert env_id is not None and name is not None
+        run.conversation_id = await _best_effort(
+            run.label, "conversation id", self._conversation_id(env_id, name)
+        )
+        run.log = await _best_effort(run.label, "condensed log", self._log(env_id, name))
+        await self._end(run.label, env_id, name)
+        run.session_open = False
+
+    async def _conversation_id(self, env_id: str, name: str) -> str | None:
+        # The worker answers an empty id until the session's first turn mints one.
+        return (await self._sessions.status(env_id, name, None)).session_id or None
+
+    async def _log(self, env_id: str, name: str) -> list[str]:
+        # With neither head nor tail, the worker answers every line.
+        return (await self._sessions.get_log(env_id, name, None, None)).lines
+
+    async def _end(self, label: str, env_id: str, name: str) -> None:
+        try:
+            await self._sessions.stop(env_id, name)
+        except ProblemException as exc:
+            logger.warning(
+                "%s: session %s/%s could not be ended: %s",
+                label,
+                env_id,
+                name,
+                exc.problem.title,
+            )
+
+    def _failure(
+        self,
+        reason: TimerFailureReason,
+        *,
+        env_id: str | None = None,
+        session_name: str | None = None,
+        result: str | None = None,
+        judged: list[TimerJudgedEnvironment] | None = None,
+    ) -> RunFailure:
+        return RunFailure(
+            ended_at=self._clock(),
+            reason=reason,
+            env_id=env_id,
+            session_name=session_name,
+            result=result,
+            judged=judged or [],
+        )
+
+    def _release(self, claim: _Claim) -> None:
+        for env_id in [env for env, holder in self._claims.items() if holder is claim]:
+            del self._claims[env_id]
+
+
+async def _read_result(
+    label: str, stream: AsyncGenerator[bytes], offset: int | None
+) -> tuple[ResultEvent | None, int | None]:
+    """Read a headless response stream (the worker's SSE, passed through) to the turn's result.
+    Answers the result, else ``None`` when the stream ended short of one, and the log offset read
+    up to, which reopens the stream past the lines already read."""
+    event: str | None = None
+    data = ""
+    pending = b""
+    async with aclosing(stream):
+        try:
+            async for chunk in stream:
+                pending += chunk
+                *lines, pending = pending.split(b"\n")
+                for raw in lines:
+                    line = raw.decode("utf-8").removesuffix("\r")
+                    if line.startswith("event:"):
+                        event = line.removeprefix("event:").strip()
+                    elif line.startswith("data:"):
+                        data = line.removeprefix("data:").removeprefix(" ")
+                    elif not line:
+                        if event == "result":
+                            return ResultEvent.model_validate_json(data), offset
+                        if event == "log":
+                            offset = LogEvent.model_validate_json(data).offset
+                        event, data = None, ""
+        except httpx.TransportError as exc:
+            logger.info("%s: the response stream dropped: %r", label, exc)
+    return None, offset
+
+
+async def _best_effort[T](label: str, what: str, read: Awaitable[T]) -> T | None:
+    """``read``'s answer, else ``None`` — logged — when it fails: a run's reads never change how it
+    ends."""
+    try:
+        return await read
+    except ProblemException as exc:
+        logger.warning("%s: the session's %s could not be read: %s", label, what, exc.problem.title)
+    except Exception:  # noqa: BLE001 — the run's outcome stands regardless
+        logger.exception("%s: reading the session's %s raised", label, what)
+    return None
+
+
+async def logged(work: Awaitable[object], message: str, *args: object) -> None:
+    """Await ``work``; an error it raises is logged with its traceback and goes no further."""
+    try:
+        await work
+    except Exception:  # noqa: BLE001 — the caller's next step runs regardless
+        logger.exception(message, *args)
+
+
+def _problem_reason(label: str, exc: ProblemException) -> TimerFailureReason:
+    """The reason a refused session call gives a run: ``worker-unreachable`` when the worker did
+    not answer or its environment stopped under the run, ``turn-error`` for any other refusal."""
+    logger.warning("%s: a session call of its run was refused: %s", label, exc.problem)
+    if exc.problem.type in (ProblemType.worker_unreachable, ProblemType.conflict):
+        return TimerFailureReason.worker_unreachable
+    return TimerFailureReason.turn_error
+
+
+def log_end(label: str, end: RunEnd) -> None:
+    """Log how a run ended: a success and a skip at Info, a failure at Warning."""
+    if isinstance(end, RunSuccess):
+        logger.info("%s: run succeeded in %s (%s)", label, end.env_id, end.session_name)
+        return
+    judged = "; ".join(f"{j.env_id}: {j.detail}" for j in end.judged)
+    log = logger.info if end.outcome is TimerFailureOutcome.skipped else logger.warning
+    log(
+        "%s: run %s / %s%s",
+        label,
+        end.outcome,
+        end.reason,
+        f" — judged {judged}" if judged else "",
+    )

@@ -552,6 +552,7 @@ export interface TimerFailure {
   sessionName?: string | null;
   result?: string | null;
   judged?: TimerJudgedEnvironment[];
+  conversationId?: string | null;
 }
 
 /**
@@ -602,6 +603,7 @@ export interface TimerSuccess {
   envId: string;
   sessionName: string;
   result: string;
+  conversationId?: string | null;
 }
 
 export type TunnelState = "inactive" | "starting" | "login_required" | "active";

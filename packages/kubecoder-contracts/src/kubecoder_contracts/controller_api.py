@@ -407,6 +407,8 @@ class TimerSuccess(CamelModel):
     env_id: str
     session_name: str
     result: str  # the turn's final text, clamped
+    # The session's conversation, read as the run ends it; null when it could not be read.
+    conversation_id: str | None = None
 
 
 class TimerFailure(CamelModel):
@@ -421,6 +423,9 @@ class TimerFailure(CamelModel):
     session_name: str | None = None  # null when the run never created a session
     result: str | None = None  # the turn's final text, clamped; null when there was none
     judged: list[TimerJudgedEnvironment] = Field(default_factory=list)
+    # The session's conversation, read as the run ends it; null when the run created no session,
+    # the id could not be read, or a controller restart lost the run.
+    conversation_id: str | None = None
 
 
 class Timer(CamelModel):
