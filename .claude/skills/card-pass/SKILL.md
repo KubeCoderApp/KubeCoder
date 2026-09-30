@@ -5,7 +5,7 @@ description: Unattended, fleet-wide pass over the tracker's open tasks — take 
 
 # Card pass
 
-One job: work through the fleet's open tasks without the operator, up to **5 cards a run**. The
+One job: work through the fleet's open tasks without the operator, up to **10 cards a run**. The
 bar is lower than a slice's — there, uncertainty and recommendations go to the operator; here you
 **follow your own recommendation**, and the price of that is the lane: **low to medium risk only**.
 Everything outside it is handed back on the card, labelled, with the reason, and not re-read by a
@@ -126,7 +126,7 @@ The first runs will label many; that is the operator's requested signal, not noi
 comments answer an earlier pass's question is in the lane: the answer is part of the ask, and the
 worker reads it with the card.
 
-Of the cards that pass, take **up to 5**, oldest first, **at most three per project** so one
+Of the cards that pass, take **up to 10**, oldest first, **at most three per project** so one
 repo's backlog does not own the night. The rest wait for the next run, untouched.
 
 ### 2. Run — dispatch runners

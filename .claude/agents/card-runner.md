@@ -166,8 +166,11 @@ Implement exactly that in the checkout you proposed from, then land and deploy i
    answering 502 for about five minutes after a push that redeploys it is not a failure: wait it
    out.
 7. A red build caused by your change: fix forward and push again, or revert and push the revert.
-   Never leave the default branch red. If you cannot make it green, move your commits to a branch
-   `card-pass/<ID>`, reset the default branch to origin, and say so.
+   Never leave the default branch red.
+   Whenever you stop without every commit pushed — a build you cannot make green, a gate, a stop on
+   scope, anything held — move your unpushed commits to a branch `card-pass/<ID>`, reset the default
+   branch to origin, and say so. A default branch left ahead of origin blocks every later card in
+   this checkout.
 8. Restart: <ALLOWED | NOT ALLOWED>. If a `.kubecoder/config.yaml` change needs the environment
    recomposed and a restart is allowed: commit it, run `kc env restart` — your turn ends there and
    you are resumed with `continue`; on resume, check the new tool answers (`cexec <tool> …`)
