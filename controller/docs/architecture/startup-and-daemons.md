@@ -44,9 +44,10 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
    getting connection-refused rather than a `503`. Nothing is awaited after the spawn, so the pass
    cannot begin until the socket is open ([upgrade-roll.md](../lifecycle/upgrade-roll.md)).
 7. **The timer loop** is started behind the roll: `timer_loop.start(after=roll)` creates its task and
-   awaits nothing. The task waits for the roll to finish, because a timer run started under it would
-   lose its pod mid-turn. It then runs its boot pass over the runs the last controller lost, and
-   only then its first tick ([schedule.md](../timers/schedule.md)).
+   awaits nothing. The task waits for the roll to finish, because a run started under it would
+   lose its pod mid-turn. It then runs the boot pass over the runs the last controller lost, timer
+   runs and prompt runs both, and only then its first tick ([schedule.md](../timers/schedule.md)).
+   No run of either kind picks an environment before that pass is done.
 
 Two correctness predecessors are what keep the roll after steps 1 and 3 rather than at the top of
 the lifespan. Run before the watch, it reads every env pod-less and rolls **nothing** — the exact
@@ -88,7 +89,7 @@ wrong one is how the event loop stalls:
   async worker client — and hops its own blocking work (the share, the `step` subprocess) off the
   loop from inside the pass. **The timer loop is a task for the same reason**: every timer run drives
   headless sessions on that client, and each run is a task of its own, so a long turn never holds the
-  tick.
+  tick. A prompt run is a task on the same loop, and so is each of its webhook deliveries.
 
 ## The bring-up executor
 
@@ -131,10 +132,12 @@ issue on.
 The background upgrade roll is joined **first**, ahead of every other step: its `stop` → `start`
 ops submit to the bring-up executor, which the lines below shut down. The watch stops next, then the
 stuck-env and tunnel-reservation loops. The timer loop is stopped after them, cancelling its tick
-and every run in flight, because a run drives the worker clients the teardown closes. The SSH
+and every run in flight, then the prompt runs, cancelling every run in flight and every webhook
+delivery still pending ([prompt-runs.md](../timers/prompt-runs.md)). Both go early because a run
+drives the worker clients the teardown closes, and a delivery the webhook client. The SSH
 host-identity loop is cancelled next, **ahead of the notification subscribers**, because an
 in-flight pass holds the worker client the teardown goes on to close. The notification subscribers are then cancelled and joined under a bounded
 wait. The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
-blocking the pod's termination grace on one is not worth it. Last, the five async `httpx` clients are closed, followed by the
+blocking the pod's termination grace on one is not worth it. Last, the six async `httpx` clients are closed, followed by the
 two synchronous ones — the tunnel-reclaim sidecar's, then the registry digest lookup's — which are
 closed rather than awaited ([wiring.md](wiring.md)).

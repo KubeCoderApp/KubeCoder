@@ -18,7 +18,7 @@ adapter — the same headless sessions `kc` drives from within the pod.
 
 **Two of those are MCP servers, and they are not the same thing.** The **adapter** is the one you
 point a client at: a service in the cluster, reached with a bearer token or an OAuth sign-in,
-thirty tools for driving *any* environment or project. The **in-pod server** is a loopback service
+thirty-two tools for driving *any* environment or project. The **in-pod server** is a loopback service
 inside each environment, wired into that environment's own Claude automatically, carrying two
 tools. You never configure the second, and neither one carries the other's tools — so keep them
 apart when reading anything about "KubeCoder's MCP tools". What separates them is which tools they carry and
@@ -98,12 +98,12 @@ puts every one of those operations one credential away from the internet.
 
 ### The tools
 
-Thirty tools, in four families. Every tool that acts on an environment names it with an explicit
+Thirty-two tools, in four families. Every tool that acts on an environment names it with an explicit
 `env` argument — the environment id — so nothing depends on a "current environment" or any other
 ambient state. Three kinds of tool take none: `list_environments`, which targets no single
 environment; `create_environment`, whose environment does not exist yet and which names a repo
-instead; and the [timer tools](#timers), which name a repo or a timer, because a timer belongs to a
-project rather than to one of its environments. When the controller refuses an operation (the node
+instead; and the [timer tools](#timers) and [`run_prompt`](#prompt-runs), which name a repo or a
+timer, because a timer or a prompt run belongs to a project rather than to one of its environments. When the controller refuses an operation (the node
 is at its environment limit, the environment is in the wrong state for the verb), the tool call
 fails with the refusal as its error text — the calling model sees it as the tool's own rejection and
 can react to it.
@@ -408,6 +408,7 @@ due.
 | --- | --- |
 | `list_timers` | every project's timers, or one `repo`'s — a headline per timer, below |
 | `get_timer` | one timer whole: its schedule and the `timezone` its `cron` is read in, the prompt, the model and reasoning effort, the next run, the run in flight, and the last success and last failure |
+| `get_timer_log` | the condensed activity log of the run behind the timer's last success or last failure: `record` is `success` or `failure`, and without it the timer's last run — answers `{record, started_at, ended_at, text}` |
 | `create_timer` | create a timer for a `repo`: a `title`, a `prompt`, exactly one of `at` and `cron`, and optionally a `model` and a `reasoning_effort` — answers `{timer_id, next_run_at}` |
 | `delete_timer` | delete a timer; unlike `delete_environment`, an id that names no timer is a `not-found` error |
 | `run_timer` | start one extra run now, leaving the schedule where it was — answers `{}`, and a `conflict` error while the timer has a run in flight |
@@ -423,8 +424,58 @@ ran and what Claude answered are `get_timer`'s.
 `at` needs its UTC offset: one without is refused before anything is sent. Every other rule on a
 timer's fields is KubeCoder's own ([what a timer is](../behavior/timers.md#what-a-timer-is)), and a
 field it refuses fails the call with the reason. Nothing reports a run's outcome to the client: read
-it back with `get_timer`. Inside an environment, [`kc timer`](../reference/cli/kc-timer.md) manages
+it back with `get_timer`, and what the run did with `get_timer_log`. Inside an environment, [`kc timer`](../reference/cli/kc-timer.md) manages
 that environment's own project's timers.
+
+`get_timer_log` reads the log after the run's session is gone. `record`, `started_at` and `ended_at`
+say which run it is, and `text` is its whole condensed log, the same lines `get_session_log` shows,
+one per line. `text` is null when the run left no log: a skip, a start that failed, a run lost to a
+KubeCoder restart, or a log that could not be read. A timer that has never run, or has no record of
+the kind you name, is a `not-found` error. The last success and the last failure each carry
+`conversationId`, the conversation the run's session was bound to. To carry that conversation on,
+start a headless session in the record's `envId` with `resume` set to it.
+
+### Prompt runs
+
+`run_prompt` runs one prompt once, now, exactly as a timer's run: in the first free environment of a
+`repo`'s project, or a stopped one started for it and stopped again after, as a fresh headless
+session under the same run timeout
+([which environment a run takes](../behavior/timers.md#which-environment-a-run-takes)). No timer is
+created, and a project with no environment is accepted: its run is skipped. It takes `repo`,
+`prompt`, and optionally `model`, `reasoning_effort` and `webhook_url`, and answers `{run_id}` at
+once while the run carries on.
+
+**The outcome arrives only by webhook.** No tool reads a prompt run back, so a run without
+`webhook_url` reports to nobody. Once the run has ended, its session gone and an environment it
+started stopped, KubeCoder `POST`s this JSON to `webhook_url`:
+
+```jsonc
+{
+  "runId": "8c1f4e2a9b7d3c60",  // the run_id run_prompt answered
+  "repo": "acme/Widgets",
+  "success": null,              // exactly one of success / failure is set
+  "failure": { "scheduledFor": "…", "startedAt": "…", "endedAt": "…",
+               "outcome": "skipped", "reason": "in-use", "envId": null, "sessionName": null,
+               "result": null, "judged": [ … ], "conversationId": null },
+  "log": null                   // the run's condensed log lines; null when it left none
+}
+```
+
+`success` and `failure` are the records a timer's last success and last failure hold, field for
+field, with `scheduledFor` and `startedAt` both the moment the run was asked for. Which of the two is
+set tells a success from a skip or a failure; the reasons are
+[the timer page's](../behavior/timers.md#what-a-timer-records).
+
+- **Delivery is best effort.** A `2xx` answer ends it. Any other answer, a redirect included, a
+  connection error or an attempt that outruns its 10-second timeout is retried: 1 second later, the wait doubling
+  after each failure up to 5 minutes, for an hour from the first attempt, about twenty attempts.
+  After that the delivery is dropped.
+- **A KubeCoder restart drops every pending delivery**, and a run in flight at the restart delivers
+  nothing. Its session is ended and an environment it started gets the guarded stop, as for a
+  timer's run.
+- **The request carries no signature, secret or authorization header.**
+- `webhook_url` must be an absolute `http` or `https` URL; anything else fails the call, as does an
+  empty prompt or a repo not in `owner/Name` form.
 
 ## Headless sessions from a script
 

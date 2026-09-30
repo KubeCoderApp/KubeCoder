@@ -29,9 +29,10 @@ than memorising the roster:
   `EnvironmentStore` projection over them, the two state-stream hubs and the notification cursor
   store;
 - **services the routes call** — environment, rename, sessions, projects, tunnel, repos, repo
-  cleanup, capacity, timers;
+  cleanup, capacity, timers, prompt runs;
 - **background subsystems and their loops** — the watch, the stuck-env pass, tunnel reservations,
-  the SSH host-identity service and its loop, the timer scheduler and its loop, the upgrade roll, the
+  the SSH host-identity service and its loop, the prompt runner every run goes through, the timer
+  scheduler and its loop, the upgrade roll, the
   pod-alive observer, the last-Ready watermark observer, the departure detector and the notification
   manager;
 - **the process's shutdown mark** — one `ShutdownMark` per context, armed from uvicorn's signal
@@ -55,13 +56,15 @@ kill / start / delete / reset / restart), `env_gate.py` (the per-env lifecycle g
 `rename_service.py`, `repo_cleanup_service.py`, `repos.py`, `capacity.py`; the credential lifecycle
 `client_credentials.py` (the minted-credential store on the share) and `client_enrollment.py` (the
 parked enrollment requests, process state); the timers `timers.py` (`TimerService`) over
-`timer_store.py` (the timer store on the share);
+`timer_store.py` (the timer store on the share); the prompt runs `standalone_runs.py`
+(`StandaloneRunService`) over `standalone_run_store.py` (their in-flight files on the share), and
+`prompt_run.py` (`PromptRunner`), the one run both they and the timers go through;
 the worker proxies `sessions.py`, `projects.py`, `tunnel.py`; the state derivations `store.py` (the
 `Environment` projection), `storage.py`, `pod_alive.py`, `ready_watermark.py`, `departure.py`,
 `dead_weight.py`; the
 periodic services `stuck_env.py`, `upgrade_roll.py`, `tunnel_reservations.py`, `ssh_identity.py`,
 `timer_scheduler.py`, beside `shutdown.py` — the one-way mark the first of them reads;
-and the outbound
+and the outbound `webhooks.py` `WebhookSender`, which delivers a prompt run's outcome, and the
 `change_reconciler.py` `ChangeReconciler` plus the `NotificationSubscriptionManager` (`notifications.py`) and the
 two hubs the reconciler feeds — `EnvStateHub` (`env_state_stream.py`) and `FleetStreamHub`
 (`fleet_stream.py`), the latter over `NotificationCursorStore` (`notification_cursors.py`).
@@ -83,7 +86,7 @@ That last group is where a reinvented helper is most likely to appear. A path un
 object name, a label selector or a memory comparison already has exactly one derivation — use it,
 because a second one drifts and the drift only shows up on a live cluster.
 
-## Five `httpx` clients, three timeout regimes
+## Six `httpx` clients, four timeout regimes
 
 The controller keeps long-lived clients on the context rather than opening one per call, and the
 split between them is **timeouts**, not tidiness. A single shared client cannot serve a 15-second
@@ -96,6 +99,7 @@ request and a ten-minute build.
 | `sessions_stream_http_client` | the headless response SSE passthrough | `STREAM_TIMEOUT` — 5 s connect, **60 s read** |
 | `notifications_http_client` | the per-env worker notification SSE subscriptions | `STREAM_TIMEOUT` |
 | `project_worker_http_client` | `kc project setup/build/test/lint` | `PROJECT_COMMAND_TIMEOUT` — 5 s connect, **600 s read** |
+| `webhook_http_client` | a prompt run's webhook delivery ([prompt-runs.md](../timers/prompt-runs.md)) | `ATTEMPT_TIMEOUT` — 10 s, passed on each attempt |
 
 The two long regimes exist for opposite reasons. **`STREAM_TIMEOUT`'s 60 s read** is roughly three
 times the worker's 20-second heartbeat, so a quiet-but-alive stream survives the gap between
@@ -104,7 +108,9 @@ there because a project command is the one buffered worker op that blocks for th
 user command — a cold-pod `setup` or a real test suite runs for minutes. The worker holds the
 connection idle and returns one buffered JSON body, so this read timeout is the *only* ceiling on a
 command's duration. Both keep a short connect timeout, so an unreachable worker still fails fast to
-a `502` instead of hanging for the read window.
+a `502` instead of hanging for the read window. The webhook client is its own, built with httpx's
+defaults: each attempt passes its own timeout, and it follows no redirects, so a `3xx` counts as a
+failed attempt.
 
 Two more clients are not on this list, and both are **synchronous**, which is why the lifespan
 closes them without awaiting: the tunnel-reclaim sidecar actuator's, and the bring-up's registry

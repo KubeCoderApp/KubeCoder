@@ -17,7 +17,9 @@ module rather than being filed under whichever surface came first.
   `/catalog` view, the generic `ListResponse[T]` envelope and the fleet's own
   `EnvironmentListResponse`, the named-client credential lifecycle (the client list, the mint pair,
   and the enrollment request / ticket / status trio), the timers (the `Timer` resource with its
-  `running`, success and failure records, and the two create requests), and the fleet stream's five
+  `running`, success and failure records, the two create requests, and the `TimerLog` read of a
+  record's run log), the prompt runs (`CreatePromptRunRequest`, the `PromptRunAccepted` answer, and
+  the `PromptRunOutcome` body a run's webhook is delivered), and the fleet stream's five
   non-`Environment` frame payloads — `EnvironmentGone` (`{envId}`), `EnvironmentSessions`
   (`{envId, sessions}`), `AgentNotification` (`{envId, message}`), `PendingClientEnrollment` and
   `TimerGone` (`{timerId}`), each carrying the fact and nothing a client already holds.

@@ -29,7 +29,7 @@ show, run and delete them.
 - **[`kc timer`](../reference/cli/kc-timer.md)**, inside an environment: create, list and delete
   the timers of that environment's own project, and no other.
 - **[The automation adapter](../using/automation.md#timers)**: list, read, create, delete and run
-  the timers of **any** project. An environment granted
+  the timers of **any** project, and read a run's log. An environment granted
   [`fleetAdmin`](../reference/config-yaml.md#capabilitiesfleetadmin) has these tools too, so its
   agent can schedule a prompt for another project.
 - **[Telegram](../using/telegram.md#timers)**: **Timers** on the Home screen lists every project's
@@ -129,7 +129,8 @@ that meets all of these:
 
 - it is `running`, in normal mode rather than [recovery mode](recovery-mode.md);
 - no start or stop of it is in progress, and its setup has finished;
-- no other timer's run holds it;
+- no other run holds it, whether a timer's or a
+  [prompt run](../using/automation.md#prompt-runs)'s;
 - none of its sessions is **working**. The run asks the environment itself at the moment it picks,
   and an environment that does not answer is not available.
 
@@ -151,7 +152,7 @@ different environments, start one, or are skipped.
 
 When no environment is available, the run starts one. It takes the first environment, in the same
 order, that is `stopped`, in normal mode, has no [error](lifecycle.md#errors-and-warnings) recorded
-against it, and is not being started by another timer's run. It is an ordinary
+against it, and is not being started by another run. It is an ordinary
 [Start](lifecycle.md#start), so a full environment cap refuses it and the run is skipped for lack of
 capacity.
 
@@ -164,7 +165,7 @@ a start or stop, the run is skipped as in use.
 
 An environment a run started is stopped when the run is done with it, whatever the outcome, and also
 when the timer was deleted during the run. The stop is **guarded**. The environment is left running
-if another timer's run holds it, or if a session other than the run's own is working in it, with
+if another run holds it, or if a session other than the run's own is working in it, with
 *working* as defined above. It is also left alone when it cannot be reached, and when it is already
 stopped, errored or being deleted. An environment still coming up is given up to 15 more minutes,
 and one still coming up after that is stopped anyway.
@@ -190,8 +191,9 @@ An environment the run did not start is never stopped by it.
   [`controller.yaml`](../reference/controller-yaml.md#timers), 60 minutes when unset, and there is no
   per-timer timeout. It counts from the moment the prompt is sent, so starting the environment does
   not count against it. A turn still going when it runs out is interrupted, and the run fails.
-- **The session is ended when the run is done**, in every outcome, and its log goes with it. The
-  timer keeps the reply.
+- **The session is ended when the run is done**, in every outcome. Just before, KubeCoder reads
+  its conversation id and its whole log, and the timer keeps both with the reply (below). The
+  session's own log goes with the session.
 
 ## What a timer records
 
@@ -200,14 +202,19 @@ An environment the run did not start is never stopped by it.
   environment once one is picked, the session once it exists, and whether the run started the
   environment.
 - **Last success**: the most recent run that completed, with the occurrence it ran for, when it
-  started and ended, its environment and session name, and Claude's final reply. A reply longer than
-  4,096 bytes keeps only its end, behind a `…`, 4,096 bytes in all.
+  started and ended, its environment and session name, Claude's final reply, and the conversation
+  id. A reply longer than 4,096 bytes keeps only its end, behind a `…`, 4,096 bytes in all.
 - **Last failure**: the most recent run that was skipped or failed, with the same facts plus its
   outcome and reason. A skip also lists each environment the run looked at and why it could not use
   it: which session was working, that its setup was still running, that it was not running, and so
   on. A failed start names the environment it started and what went wrong with it.
+- **The log of each**: the whole condensed activity log of the run behind the last success, and of
+  the one behind the last failure, the same lines a headless session's log shows while it lasts.
+  Read it with [`get_timer_log`](../using/automation.md#timers). A skip, a start that failed, a run
+  lost to a restart and a log that could not be read keep none, never an earlier run's.
 
-Only the latest of each is kept. There is no longer history.
+Only the latest of each is kept, so a failure's log is still there after later successes. There is
+no longer history.
 
 | Outcome and reason | What happened |
 | --- | --- |
@@ -223,6 +230,11 @@ Only the latest of each is kept. There is no longer history.
 
 A `controller-error` run names its environment and session only as far as it got, and is cleaned up
 like any other: its session is ended, and an environment it started gets the guarded stop.
+
+The **conversation id** is the conversation the run's session was bound to. Start a headless session
+in the record's environment with it as `resume`, and that conversation carries on where the run left
+it. It is empty when the run's turn never began, when KubeCoder restarted during the run, and when it
+could not be read.
 
 **A skip or a failure is never retried or queued.** The occurrence is used up, and the timer's next
 run is its next occurrence. A project with no environment has every run skipped until it has one,
@@ -268,9 +280,9 @@ flight.
 
 ## Deleting a timer
 
-Deleting a timer stops its later runs, and does nothing to one in flight. That run finishes, ends its
-session and stops an environment it started, under the same guard. Its outcome is dropped, because
-the timer is gone.
+Deleting a timer stops its later runs and deletes its logs, and does nothing to a run in flight.
+That run finishes, ends its session and stops an environment it started, under the same guard. Its
+outcome and log are dropped, because the timer is gone.
 
 ## When KubeCoder restarts
 
@@ -278,12 +290,13 @@ Timers and their records survive a restart of KubeCoder and every new version of
 
 A run in flight does not survive one. It is not resumed and not run again. A new KubeCoder version
 also restarts every running environment, which takes the run's session with it. When KubeCoder is
-back, it records that run as failed with `controller-restarted`. It then ends the run's session if
-the session survived, and gives an environment the run had started the same guarded stop. No run
-starts before then.
+back, it records that run as failed with `controller-restarted`, with no log and no conversation
+id. It then ends the run's session if the session survived, and gives an environment the run had
+started the same guarded stop. A [prompt run](../using/automation.md#prompt-runs) in flight is
+cleaned up the same way. No run of either kind starts before then.
 
 ## A one-off is kept for a week
 
 Once its occurrence has run or been skipped, a one-off stays, outcome and all, until seven days after
-its last run ended. KubeCoder then deletes it. A repeating timer is never deleted this way, nor is a
-one-off whose `at` is still ahead or one whose run is in flight.
+its last run ended. KubeCoder then deletes it, its logs with it. A repeating timer is never deleted
+this way, nor is a one-off whose `at` is still ahead or one whose run is in flight.

@@ -402,7 +402,7 @@ codeTunnel:
 
 # OPTIONAL. Timers, the scheduled prompts KubeCoder runs. An absent block is every default.
 timers:
-  runTimeoutMinutes: 60               # default 60; must be above 0. One value for every timer
+  runTimeoutMinutes: 60               # default 60; must be above 0. One value for every run
 
 # OPTIONAL (default empty). Plain variables EVERY environment's dev container gets, whatever its
 # profile and with no entry in its .kubecoder/config.yaml: ENV_VAR -> value, in the clear.
@@ -1169,7 +1169,8 @@ default.
 | --- | --- |
 | `runTimeoutMinutes` | how long one run's turn may take, counted from the moment its prompt is sent, before the run interrupts it and records it as failed with `timeout`. Default `60`; must be a whole number above `0` |
 
-- **One value covers every timer.** There is no per-timer timeout.
+- **One value covers every timer**, and every prompt run the automation adapter's
+  [`run_prompt`](../using/automation.md#prompt-runs) asks for. There is no per-timer timeout.
 - **Starting an environment does not count against it.** A run that has to start a stopped
   environment first sends its prompt only once the environment is up, and the timeout starts
   then.

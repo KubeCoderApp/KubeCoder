@@ -39,7 +39,8 @@ and `env` maps every env's dev container receives, catalog secrets and plain val
 `exposure` block that names and publishes an environment
 ([env-exposure.md](../kubernetes/env-exposure.md)); `maxTunnels`
 ([tunnel-reservations.md](../lifecycle/tunnel-reservations.md)); the optional `timers` block, whose
-`runTimeoutMinutes` bounds every timer run's turn ([runs.md](../timers/runs.md)); and the projected
+`runTimeoutMinutes` bounds every run's turn, a timer's or a prompt run's
+([runs.md](../timers/runs.md)); and the projected
 `timezone`, which timers also read `cron` in ([store.md](../timers/store.md)). It
 does **not** carry the secret catalog — the admissible secret names are the key set of the live
 ESO-materialised catalog Secret, read per composition

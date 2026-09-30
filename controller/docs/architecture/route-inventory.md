@@ -1,6 +1,6 @@
 # The surface-① route table
 
-Every route `create_app` declares — 53 of them — with its authorization class and its success shape.
+Every route `create_app` declares — 55 of them — with its authorization class and its success shape.
 The principle behind the surface is [api-boundary.md](api-boundary.md), which also explains why each
 operation shape carries the code it does; the guard that enforces the auth column is
 [auth.md](auth.md); the three open redirects have their own doc,
@@ -132,9 +132,16 @@ file is present and unreadable, ahead of any `404`.
 | `GET /timers/{timerId}` | one timer | operator | `200` `Timer`, `404` |
 | `DELETE /timers/{timerId}` | delete it; a run in flight finishes | operator | `204`, `404`, `409` |
 | `POST /timers/{timerId}/run` | run it now, leaving its schedule alone ([schedule.md](../timers/schedule.md)) | operator | `202` `Timer`, `404`, `409` also while its run is in flight |
+| `GET /timers/{timerId}/log` | the condensed log of the run behind its last success or last failure; `record` names which, else the later ([store.md](../timers/store.md)) | operator | `200` `TimerLog`, `404` also for a timer that never ran or a named record it lacks, `422` on another `record` |
 | `GET /environments/{envId}/timers` | the timers of the env's project | operator · env `timers` | `200`, `404` with no env record |
 | `POST /environments/{envId}/timers` | create one for the env's project; the body names no repo | operator · env `timers` | as `POST /timers`, plus `404` with no env record |
 | `DELETE /environments/{envId}/timers/{timerId}` | delete one of the env's project's timers | operator · env `timers` | as `DELETE /timers/{timerId}`, the `404` also for another project's timer or no env record |
+
+## Prompt runs
+
+| Route | What it does | Auth | Answer |
+| --- | --- | --- | --- |
+| `POST /prompt-runs` | run one prompt now, as a timer's run, with no timer; its outcome goes to the optional `webhookUrl` alone ([prompt-runs.md](../timers/prompt-runs.md)) | operator | `202` `PromptRunAccepted`, `422` on a rule of the request |
 
 ## Repos, profiles, capacity, catalog, logs
 

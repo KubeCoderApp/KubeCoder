@@ -17,7 +17,10 @@ on.
 it. It waits with `asyncio.wait`, so cancelling the loop never cancels the roll. The roll restarts
 every running environment whose pod an earlier deployment stamped
 ([upgrade-roll.md](../lifecycle/upgrade-roll.md)), and a run started under it would lose its pod
-mid-turn. The loop then runs the boot pass (below), then its first tick.
+mid-turn. The loop then runs the boot pass it was built with, then its first tick. The boot pass
+is `PromptRunner.recover` over every owner's pass in turn: this doc's, then the prompt runs'
+([prompt-runs.md](prompt-runs.md#the-standalone-boot-pass)). Both composition roots hand it to
+`TimerLoop` as `partial(prompt_runner.recover, timer_scheduler.recover, standalone_runs.recover)`.
 
 ## A pass consumes occurrences; each run is a task
 
@@ -30,6 +33,8 @@ one missed occurrence runs, and the ones before it are consumed with it.
 That one write moves `lastScheduledFor`. With no run in flight it also sets `running`:
 `scheduledFor`, `startedAt`, and `startedEnvironment: false`. `run_pass` answers the timers whose
 `running` it set, and each becomes a task of its own (`_run`), so a long turn never holds the tick.
+`_run` hands the timer's prompt to the runner ([runs.md](runs.md)), filling `running` in from each
+report, and records the end.
 The pass then retires expired one-offs (below).
 
 **Overlap.** An occurrence due while `running` is set is consumed and nothing more.
@@ -42,8 +47,8 @@ a change to one of those records. The consume is logged at Info.
 only when none is set. So the `409` "has a run in flight" is decided under the lock, against the
 before image. The run is scheduled for the moment of the request, and `lastScheduledFor` does not
 move: a pending one-off still fires at its `at`, and an occurrence falling due during the run is
-consumed by the overlap rule. The route is `async def` and spawns `_run` on the event loop, gated on
-the boot pass (below).
+consumed by the overlap rule. The route is `async def` and spawns `_run` on the event loop; the run
+waits in the runner for the boot pass (below).
 
 **Retirement.** A one-off whose occurrence is consumed is kept for `ONE_OFF_RETENTION` (seven days)
 after its last run ends, so its outcome stays readable. The last run's end is the later `endedAt` of
@@ -59,22 +64,27 @@ re-attaches to it. `TimerScheduler` captures the lost runs, every stored timer w
 at construction, before anything in this process has run. So a timer deleted during the roll still
 gets its cleanup.
 
-`recover()` runs after the roll wait and before the first tick. A tick first would read those
-`running` records as runs in flight and consume every occurrence as overlap. For each lost run it:
+`TimerScheduler.recover()` runs after the roll wait and before the first tick. A tick first would
+read those `running` records as runs in flight and consume every occurrence as overlap. For each
+lost run it:
 
-1. records `failed / controller-restarted` through `TimerService.finish`, which clears `running`;
-2. ends the run's session if one was recorded. A crash or OOM restart leaves the env pod and the
-   session alive, while a pod the roll restarted holds it no more. `not-found` or `conflict` from
-   the stop means the session is gone, and is logged at Info;
-3. claims the environment if the run had started it (`running.startedEnvironment`), and spawns the
-   [guarded stop](runs.md#the-guarded-stop) as a task that holds the claim. The roll may just have
-   restarted that environment, so it can still be coming up.
+1. records `failed / controller-restarted` through `TimerService.finish`, which clears `running`.
+   The record has no conversation id, which is read only as a run ends its session, and no log;
+2. ends the run's session if one was recorded (`PromptRunner.end_lost_session`). A crash or OOM
+   restart leaves the env pod and the session alive, while a pod the roll restarted holds it no
+   more. `not-found` or `conflict` from the stop means the session is gone, and is logged at Info;
+3. claims the environment if the run had started it (`running.startedEnvironment`), through
+   `PromptRunner.lost_run_stop`, and spawns the [guarded stop](runs.md#the-guarded-stop) that call
+   answers as a task that holds the claim. The roll may just have restarted that environment, so it
+   can still be coming up.
 
-Each of the first two steps is `_logged` for each lost run: one that raises, say a `finish` the
+Each of the first two steps is `logged` for each lost run: one that raises, say a `finish` the
 share refuses, is logged with its traceback, and that run's later steps and every other lost run
-still run. `recover` returns once every lost run is handled; the guarded stops run on as tasks. It
-sets `_recovered` in a `finally`, and a run now's task waits on that event before it runs. A lost run's
-timer reads `running` until `recover` has recorded it, so its run now answers `409` until then.
+still run. `recover` returns once every lost run is handled; the guarded stops run on as tasks.
+`PromptRunner.recover` then runs the prompt runs' pass, each pass `logged` in turn, and opens the
+runner's gate in a `finally`: no run of either kind picks before then
+([runs.md](runs.md#the-runner-knows-no-timer)). A lost run's timer reads `running` until `recover`
+has recorded it, so its run now answers `409` until then.
 
 ## Shutdown
 

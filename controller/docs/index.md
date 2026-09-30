@@ -28,8 +28,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [architecture/route-inventory.md](architecture/route-inventory.md) — the complete surface-① table:
   every route with its auth class and whether it answers synchronously or 202s, which five take the
   optional `wait`/`waitMs` pair, including the two state streams, the headless-drive and
-  project-command proxies, the client-credential and enrollment routes, the two timer families,
-  `kill`, `restart`, `rename` and `repos/cleanup`.
+  project-command proxies, the client-credential and enrollment routes, the two timer families and
+  a timer's run log, the prompt-run route, `kill`, `restart`, `rename` and `repos/cleanup`.
 - [architecture/auth.md](architecture/auth.md) — the principal model (D102): the two halves of the
   named-client set and their opaque per-client credentials (D224), how a bearer resolves and reaches
   a handler, the default-deny self-action guard, why the open surface is wider than the routes this
@@ -56,12 +56,13 @@ changing. Plan-writers assemble a slice's required reading from here.
   `detail` as operator-facing copy, and validate-synchronously-then-record-async.
 - [architecture/wiring.md](architecture/wiring.md) — the composition root: `build_context` as the
   only place collaborators are constructed, the request → service → infrastructure layering with the
-  current module inventory — the held-response `EnvWaitService` among them — the five async `httpx`
-  clients across three timeout regimes, and the two synchronous ones.
+  current module inventory — the held-response `EnvWaitService` among them — the six async `httpx`
+  clients across four timeout regimes, the webhook client among them, and the two synchronous ones.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env then the
   departure detector's arming, notifications, the SSH host-identity loop, then the upgrade roll
-  spawned behind the socket bind, and the timer loop behind the roll), the three kinds of
+  spawned behind the socket bind, and the timer loop behind the roll, its boot pass over both kinds
+  of lost run), the three kinds of
   concurrency, the bring-up executor and `BRINGUP_WORKERS`, the shutdown mark armed at the signal,
   the bounded connection drain, and the shutdown order.
 
@@ -318,19 +319,27 @@ changing. Plan-writers assemble a slice's required reading from here.
 
 - [timers/store.md](timers/store.md) — how the controller holds per-project scheduled prompts: the
   project named by `repo` and compared by slug, the env-scoped family resolving it from the env's
-  record, the one `system/timers.json` read once and written under one lock, the unreadable file
+  record, the one `system/timers.json` read once and written under one lock, the two run logs kept
+  beside it in `system/timer-logs/` and read through the timer (D281), the unreadable file
   that refuses writes, the create rule shared with repo and rename validation and held at the read,
   the deployment zone `cron` is read in and how a cron crosses a DST change as Vixie cron does
   (D272), and the commit observer that feeds the fleet stream.
 - [timers/schedule.md](timers/schedule.md) — the timer loop: the minute tick behind the boot upgrade
   roll, the pass that consumes the latest due occurrence (at most one missed), the overlap consume
   that records nothing, run now and its in-lock `409`, one-off retirement a week after the last run,
-  the boot pass over runs a restart lost, each guarded apart, and what shutdown cancels.
-- [timers/runs.md](timers/runs.md) — one timer run (D268): never wait, the pick in visible-name order
-  and the live session read rather than the cache, per-run claims, starting a stopped env with the
-  start's own admission check as the capacity probe, the in-process headless turn and its reason
-  mapping and result clamp, the guarded stop that follows every start, the record, and a run that
-  raises: settled from how far it got and recorded `controller-error`.
+  the timers' boot pass over runs a restart lost, each guarded apart, as the first of the prompt
+  runner's passes, and what shutdown cancels.
+- [timers/runs.md](timers/runs.md) — one run, the `PromptRunner` timers and prompt runs share
+  (D268): an owner's request, label and progress reports, the boot-pass gate, never wait, the pick in
+  visible-name order and the live session read rather than the cache, per-run claims, starting a
+  stopped env with the start's own admission check as the capacity probe, the in-process headless
+  turn and its reason mapping and result clamp, the conversation id and whole log read before the
+  session ends, the guarded stop that follows every start, the end as a timer's record, and a run
+  that raises: settled from how far it got, ending `controller-error`.
+- [timers/prompt-runs.md](timers/prompt-runs.md) — a timer's run on demand with no timer
+  (`POST /prompt-runs`): the shared validation and random run id, the in-flight file in
+  `system/prompt-runs/`, the standalone boot pass, the outcome as `PromptRunOutcome`, and its
+  best-effort webhook delivery held in memory only (D282) with the fixed retry schedule.
 
 ## Design owned by adjacent scopes
 

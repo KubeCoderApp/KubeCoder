@@ -1,8 +1,9 @@
 # The timer store and its route families
 
 A **timer** is a prompt the controller runs on a schedule, in one of a project's environments. This
-doc covers how the controller holds timers: how a timer names its project, the file on the share,
-the create rule, the zone `cron` is read in, and how every change reaches the fleet stream. The
+doc covers how the controller holds timers: how a timer names its project, the file on the share
+and the run logs kept beside it, the create rule, the zone `cron` is read in, and how every change
+reaches the fleet stream. The
 resource, the routes and their status codes are the contract's
 ([controller-api.md](../../../docs/api/controller-api.md#timers--per-project-scheduled-prompts)).
 Turning a stored timer into runs is [schedule.md](schedule.md), and one run is [runs.md](runs.md).
@@ -30,13 +31,14 @@ the fleet-wide list is then one read.
 
 The file is read **once**, at construction. From then on the process's copy is authoritative: the
 controller is a single replica, so every write goes through this instance. Reads are in memory, so
-the list and get routes answer on the loop. A write — `add`, `delete(timer_id, in_scope)` or
-`update(timer_id, change)` — is a whole-file read-modify-write under one lock, persisted
-tmp-then-replace, and runs off the loop.
+the list and get routes answer on the loop. A write — `add`, `delete(timer_id, in_scope)`,
+`update(timer_id, change)` or `record_run` (below) — is a whole-file read-modify-write under one
+lock, persisted tmp-then-replace, and runs off the loop.
 
-- **`update` is the scheduler's write.** It hands back `(before, after)` and commits nothing when
-  the change leaves the timer as it was. A timer deleted meanwhile answers `None` and stays deleted,
-  so a run that finishes after its timer's delete cannot bring the timer back.
+- **`update` and `record_run` are the scheduler's writes.** `update` hands back `(before, after)`
+  and commits nothing when the change leaves the timer as it was. A timer deleted meanwhile answers
+  `None` (`record_run`: `False`) and stays deleted, so a run that finishes after its timer's delete
+  cannot bring the timer back.
 - **`delete` takes its scope as a predicate evaluated under the lock.** That makes the env family's
   project check, and the one-off retirement's expiry check, one step with the delete.
 
@@ -51,6 +53,39 @@ write then raises `TimerStoreUnreadable`, which the routes answer `409 conflict`
 for the life of the process, rather than persist an empty set over timers still on disk. Startup is
 never refused. One entry that does not read is dropped with an error naming it, and the next write
 leaves it out.
+
+## Two run logs beside the file (D281)
+
+A timer keeps the condensed log of the run behind `lastSuccess` and of the one behind `lastFailure`.
+Both are read through the timer (`GET /timers/{timerId}/log`), never through the run's session. The
+operator ruled that the log stays with the timer's status, because the session is the wrong place to
+look after the run. The run ends its session, which deletes the session's log and frees its name
+for the next session ([headless-engine.md](../../../worker/docs/sessions/headless-engine.md)). A
+log per record means a failure's log survives the next success.
+
+```
+<zfs>/system/timer-logs/<timerId>-success.json   # {"startedAt", "endedAt", "lines": [...]}
+<zfs>/system/timer-logs/<timerId>-failure.json
+```
+
+The logs sit beside `timers.json`, never inside it. That file is held in memory and rewritten whole
+on every commit, and a log has no cap: it is stored as the worker answered it
+([runs.md](runs.md#ending-the-session)).
+
+- **`record_run(timer_id, kind, change, log)` is a run's end.** Under the lock, it writes the kind's
+  log tmp-then-replace, then the `timers.json` commit that lands the record. A `None` log, from a
+  run that left none, removes the kind's file instead. A timer deleted meanwhile answers `False`, and
+  no log is written.
+- **A log names its record's run** by the record's `startedAt` and `endedAt`. The two files are not
+  replaced as one, so `run_log` reads a log that names another run as none. A refused `timers.json`
+  write after the log write costs the previous record of that kind its log: a record never reads
+  another run's log.
+- **`delete` removes both files** before its commit. So every deletion takes them: both route
+  families and one-off retirement.
+- **The read is one step under the lock.** `TimerService.log(timer_id, kind)` answers the contracts
+  `TimerLog` from `run_log`, which reads the record and its log together. With no kind it reads the
+  later record by `startedAt` (`latest_record`): a timer's runs never overlap, so the later start is
+  the last run. The MCP `list_timers` row follows the same rule.
 
 ## The create rule is shared, not copied
 

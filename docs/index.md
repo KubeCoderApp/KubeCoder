@@ -42,7 +42,8 @@ the implementing phase's own branch
   families behind one gate (code-tunnel, SSH transport, sessions, project runs), the project list
   the controller answers itself, repo discovery,
   profiles and capacity, the named-client credential lifecycle, the per-project timers with their
-  record and reasons, the catalog, the logs redirect, and the status-code summary.
+  record and reasons and a run's log, prompt runs and the webhook their outcome is delivered to, the
+  catalog, the logs redirect, and the status-code summary.
 - [api/worker-api.md](api/worker-api.md) — surface ③, the worker REST API: reachability and
   auth, health and status, the code-tunnel and sshd capabilities, sessions and headless sessions,
   the unauthenticated localhost sub-path, projects, the notifications stream, the in-pod MCP
