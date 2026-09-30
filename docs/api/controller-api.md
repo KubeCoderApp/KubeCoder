@@ -71,9 +71,13 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
   "name": null,                                // optional display name (D112); null when unset → callers fall back to envId. Set/cleared via POST .../rename
   "repo": "pvginkel/DesignAssistant",          // the repo the manifest came from (the create reference)
   "ref": "develop",                            // branch from the manifest (D027) — NOT a create input
+  "repos": [                                   // every repo the env declares, the primary FIRST — see "Declared repos" below. ALWAYS PRESENT, in every status
+    { "url": "https://github.com/pvginkel/DesignAssistant.git", "dir": "/work/DesignAssistant", "shared": false, "ref": "develop" },
+    { "url": "https://github.com/netide/Thing.git", "dir": "/work/libs/thing", "shared": true, "ref": null }
+  ],
   "profile": "claude-dev",                     // the profile the env is COMPOSED on, re-derived from the on-disk manifest: its `profile` when the catalog holds that name, else the deployment default. That fallback is the projection's alone — composition never substitutes a profile, it refuses one the catalog does not hold
   "status": "running",                         // see state machine
-  "mode": "normal",                            // normal | recovery — which shape the pod was composed from (D205). `normal`: the env's own .kubecoder/config.yaml. `recovery`: the constant floor, because the controller refused that file (or could not read the secret catalog); the refusal itself rides `issues` as the one error entry, and such an env projects no `services`, no `ports`, `ref: null` and `capabilities.github: none` whatever the file on disk says. DURABLE state, written only by bring-up: it survives a stop and every op transition, and is left only by a bring-up that composes the env's own manifest. Consumers branch on THIS, never on issue prose
+  "mode": "normal",                            // normal | recovery — which shape the pod was composed from (D205). `normal`: the env's own .kubecoder/config.yaml. `recovery`: the constant floor, because the controller refused that file (or could not read the secret catalog); the refusal itself rides `issues` as the one error entry, and such an env projects no `services`, no `ports`, `ref: null`, `repos` naming the primary alone and `capabilities.github: none` whatever the file on disk says. DURABLE state, written only by bring-up: it survives a stop and every op transition, and is left only by a bring-up that composes the env's own manifest. Consumers branch on THIS, never on issue prose
   "statusReason": null,                        // human string: the newest recorded error's `detail`, else a curated lifecycle phrase while coming up ("Downloading <image>", "Image pull failed: <image>", "Starting pod") — never the raw k8s reason token; an error whose detail is null (a title-only entry) rides no reason at all, so an `error` env may carry none
 
   "pod": {                                     // null iff no live pod — a stopped env; a deleting one keeps it until the pod is gone
@@ -162,6 +166,19 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
 The env **is** its manifest repo, so there is no `project` object — the other repos come from the
 manifest ([D027](../../../KubeCoderSpecs/decisions.md#d027)) — and no `capabilities.secrets`, because secrets are env
 vars the manifest names ([D031](../../../KubeCoderSpecs/decisions.md#d031)).
+
+**Declared repos (`repos`):** one `{url, dir, shared, ref}` entry per repo the environment
+declares. The primary repo comes **first**: `url` is the one the controller clones it from, on the
+deployment's `github.cloneHost`; `shared` is `false`; `ref` is the manifest's top-level `ref`. Each
+`.kubecoder/config.yaml` `repos:` extra follows in declared order, its `url`, `shared` and `ref` as
+written. `dir` is the **absolute in-pod checkout directory** — `/work/<Name>` for the primary,
+`/work/<path>` for an extra, which for a shared repo is where the pod mounts the project's clone —
+never the manifest's relative `path`. The list is present in **every** status and is **read live**
+off the on-disk manifest on every read, so an extra added to `config.yaml` is listed before the
+restart that clones it, and after an edit the list can run ahead of the running pod. An env with no
+readable manifest — `recovery` mode, no `config.yaml`
+([D060](../../../KubeCoderSpecs/decisions.md#d060)), or an invalid one — lists its primary repo
+alone, with `ref: null`.
 
 **Environment `mode` ([D205](../../../KubeCoderSpecs/decisions.md#d205)):** every environment declares one of two
 modes, and the pair is closed — a third is a decision, not an omission. `recovery` is what a config

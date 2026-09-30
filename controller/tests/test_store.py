@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from kubecoder_contracts import (
+    DeclaredRepo,
     EnvIssue,
     EnvMode,
     EnvStatus,
@@ -524,6 +525,117 @@ def test_degraded_without_manifest(
     assert env.profile == "claude-dev"  # default profile
     assert env.services == [] and env.ports == []
     assert env.capabilities.github.level == GithubLevel.none
+
+
+# --- the declared repos (slice 238) --------------------------------------------------------
+# `Environment.repos` is the primary repo, then each `config.yaml` extra in declared order, read off
+# the file on every projection — so it is the same in every status and moves with the file.
+_DECLARING_MANIFEST: dict[str, Any] = {
+    **SAMPLE_MANIFEST,
+    "repos": [
+        {"url": "https://github.com/acme/vendor-lib.git", "path": "lib/vendor", "ref": "v2"},
+        {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True},
+        {"url": "https://github.com/pvginkel/Tools.git"},  # path derived from the url: `Tools`
+    ],
+}
+
+
+def _declared(url: str, dir: str, *, shared: bool = False, ref: str | None = None) -> DeclaredRepo:
+    return DeclaredRepo(url=url, dir=dir, shared=shared, ref=ref)
+
+
+_PRIMARY_DA = _declared("https://github.com/pvginkel/DA.git", "/work/DA")
+
+
+def test_repos_lists_the_primary_then_each_declared_extra_in_order(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The primary leads with `shared: false` and the manifest's own `ref`; the extras follow as
+    # written. Every `dir` is the absolute in-pod checkout — a multi-segment `path` stays whole
+    # and a shared repo's is its `/work/<path>` mount — never the relative `path` key.
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    write_env(
+        metadata_store,
+        "e-repos-stopped",
+        "pvginkel/DA",
+        op=EnvOp.stop,
+        manifest=_DECLARING_MANIFEST,
+    )
+    write_env(metadata_store, "e-repos-running", "pvginkel/DA", manifest=_DECLARING_MANIFEST)
+    cache.set_pod("e-repos-running", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    stopped = store.get("e-repos-stopped")
+    running = store.get("e-repos-running")
+    assert stopped.status == EnvStatus.stopped
+    assert running.status == EnvStatus.running
+    expected = [
+        _declared("https://github.com/pvginkel/DA.git", "/work/DA", ref="develop"),
+        _declared("https://github.com/acme/vendor-lib.git", "/work/lib/vendor", ref="v2"),
+        _declared("https://github.com/netide/Thing.git", "/work/libs/thing", shared=True),
+        _declared("https://github.com/pvginkel/Tools.git", "/work/Tools"),
+    ]
+    assert stopped.repos == expected
+    assert running.repos == expected
+
+
+def test_the_primary_repos_url_is_the_one_the_controller_clones(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The primary has no url in `config.yaml`: it is the controller's own clone url, on the
+    # deployment's `github.cloneHost`.
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "github": {**SAMPLE_CONFIG["github"], "cloneHost": "git.example.home"}}
+    )
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    write_env(metadata_store, "e-clone-host", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+
+    assert [repo.url for repo in store.get("e-clone-host").repos] == [
+        "https://git.example.home/pvginkel/DA.git"
+    ]
+
+
+def test_repos_follow_config_yaml_as_it_stands_now(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Read live: an extra added to `config.yaml` is listed on the next read, before any restart
+    # clones it, and one removed from it leaves the list the same way.
+    env_id = "e-repos-live"
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    assert [repo.dir for repo in store.get(env_id).repos] == ["/work/DA"]
+
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=_DECLARING_MANIFEST)
+    assert [repo.dir for repo in store.get(env_id).repos] == [
+        "/work/DA",
+        "/work/lib/vendor",
+        "/work/libs/thing",
+        "/work/Tools",
+    ]
+
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    assert [repo.dir for repo in store.get(env_id).repos] == ["/work/DA"]
+
+
+def test_a_manifest_less_env_lists_its_primary_repo_alone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Recovery mode never reads the refused file (D205), an absent `config.yaml` is D060's default
+    # with no extras, and an invalid one declares nothing readable: each lists the primary alone,
+    # with no `ref`, whatever extras the file on disk names.
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    write_env(metadata_store, "e-repos-recovery", "pvginkel/DA", manifest=_DECLARING_MANIFEST)
+    metadata_store.set_mode("e-repos-recovery", EnvMode.recovery, "refused")
+    write_env(metadata_store, "e-repos-absent", "pvginkel/DA")
+    write_env(
+        metadata_store,
+        "e-repos-invalid",
+        "pvginkel/DA",
+        op=EnvOp.stop,
+        manifest={**_DECLARING_MANIFEST, "bogus": 1},
+    )
+
+    for env_id in ("e-repos-recovery", "e-repos-absent", "e-repos-invalid"):
+        assert store.get(env_id).repos == [_PRIMARY_DA], env_id
 
 
 def test_get_unknown_returns_none(

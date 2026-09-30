@@ -21,6 +21,7 @@ from typing import Any
 from kubecoder_contracts import (
     Capabilities,
     CodeTunnelCapability,
+    DeclaredRepo,
     Endpoints,
     Environment,
     EnvMode,
@@ -61,6 +62,14 @@ def _env(
         env_id=env_id,
         name=name,
         repo="pvginkel/DesignAssistant",
+        repos=[
+            DeclaredRepo(
+                url="https://github.com/pvginkel/DesignAssistant.git",
+                dir="/work/DesignAssistant",
+                shared=False,
+                ref=None,
+            )
+        ],
         profile="claude-dev",
         status=status,
         mode=EnvMode.normal,

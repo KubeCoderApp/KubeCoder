@@ -129,6 +129,26 @@ class DeadWeightCopy(CamelModel):
     location: str
 
 
+class DeclaredRepo(CamelModel):
+    """One repository an environment declares, and where its pod checks it out (slice 238).
+
+    ``Environment.repos`` lists the primary repo first, then each ``.kubecoder/config.yaml``
+    ``repos:`` extra in declared order. It is read off that file on every projection, so an extra
+    added to it is listed before the restart that clones it. An environment the controller holds no
+    readable file for — recovery mode (D205), no ``config.yaml`` (D060), or an invalid one — lists
+    its primary repo alone.
+    """
+
+    # The clone URL: the controller's own for the primary repo, the manifest's as written for an
+    # extra.
+    url: str
+    # The absolute in-pod checkout directory (`/work/<Name>`, `/work/<path>`) — never
+    # `config.yaml`'s relative `path`. A shared repo's is where the pod mounts its clone.
+    dir: str
+    shared: bool  # mounted from the project's shared clone pool (D122); false for the primary
+    ref: str | None  # the branch `config.yaml` names for it; null when it names none
+
+
 class PodInfo(CamelModel):
     phase: str  # mirrors k8s pod phase
     ready: bool  # k8s pod Ready = AND of all containers
@@ -305,6 +325,8 @@ class Environment(CamelModel):
     name: str | None = None  # optional display name; null when unset (falls back to env_id)
     repo: str  # owner/Name — the create reference
     ref: str | None = None  # branch from the manifest (D027), not a create input
+    # Every repo the environment declares, the primary first — present in every status.
+    repos: list[DeclaredRepo]
     profile: str
     status: EnvStatus
     status_reason: str | None = None

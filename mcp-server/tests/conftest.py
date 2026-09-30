@@ -106,6 +106,14 @@ def env_json(
     return {
         "envId": env_id,
         "repo": "pvginkel/DesignAssistant",
+        "repos": [
+            {
+                "url": "https://github.com/pvginkel/DesignAssistant.git",
+                "dir": "/work/DesignAssistant",
+                "shared": False,
+                "ref": None,
+            }
+        ],
         "profile": "claude-dev",
         "status": status,
         "mode": mode,

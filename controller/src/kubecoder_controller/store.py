@@ -31,6 +31,7 @@ from kubecoder_contracts import (
     Capabilities,
     CodeTunnelCapability,
     DeadWeightCopy,
+    DeclaredRepo,
     Endpoints,
     Environment,
     EnvIssue,
@@ -67,6 +68,7 @@ from .env_shape import (
     normalized_tools,
     service_exposed_ports,
 )
+from .gitclient import github_repo_url
 from .live import (
     UNSCHEDULABLE_REASON,
     CrashLoop,
@@ -83,6 +85,7 @@ from .manifest_reader import (
     manifest_path,
     read_manifest,
     repo_checkout_dir,
+    repo_dir_name,
 )
 from .metadata import EnvMetadata, MetadataStore
 from .status import derive_status
@@ -803,6 +806,23 @@ def _restarted_tools(manifest: Manifest | None, pod: LivePod | None) -> list[str
     return [name for name, _expose, _is_selector in normalized_tools(manifest) if name in restarted]
 
 
+def _declared_repos(repo: str, manifest: Manifest | None, clone_host: str) -> list[DeclaredRepo]:
+    """The repos the env declares: the primary as the controller clones it, then the manifest's
+    extras in declared order. A manifest-less env (recovery, absent, invalid) declares its primary
+    alone. ``dir`` is the in-pod path the pod composer checks each one out or mounts it at."""
+    primary = DeclaredRepo(
+        url=github_repo_url(repo, clone_host),
+        dir=f"/work/{repo_dir_name(repo)}",
+        shared=False,
+        ref=manifest.ref if manifest else None,
+    )
+    extras = manifest.repos if manifest else []
+    return [primary] + [
+        DeclaredRepo(url=extra.url, dir=f"/work/{extra.path}", shared=extra.shared, ref=extra.ref)
+        for extra in extras
+    ]
+
+
 class EnvironmentBuilder:
     """Pure assembly of an ``Environment`` from already-gathered inputs."""
 
@@ -944,6 +964,7 @@ class EnvironmentBuilder:
             name=meta.name,
             repo=meta.repo,
             ref=manifest.ref if manifest else None,
+            repos=_declared_repos(meta.repo, manifest, self._config.github.clone_host),
             profile=profile_name,
             status=status,
             # The DECLARED mode, straight off the record — the projection reports it, never derives

@@ -77,6 +77,22 @@ export interface CreateEnvironmentRequest {
   repo: string;
 }
 
+/**
+ * One repository an environment declares, and where its pod checks it out (slice 238).
+ *
+ * ``Environment.repos`` lists the primary repo first, then each ``.kubecoder/config.yaml``
+ * ``repos:`` extra in declared order. It is read off that file on every projection, so an extra
+ * added to it is listed before the restart that clones it. An environment the controller holds no
+ * readable file for — recovery mode (D205), no ``config.yaml`` (D060), or an invalid one — lists
+ * its primary repo alone.
+ */
+export interface DeclaredRepo {
+  url: string;
+  dir: string;
+  shared: boolean;
+  ref: string | null;
+}
+
 export interface Endpoints {
   dnsName: string;
   loadBalancerIP?: string | null;
@@ -150,6 +166,7 @@ export interface Environment {
   name?: string | null;
   repo: string;
   ref?: string | null;
+  repos: DeclaredRepo[];
   profile: string;
   status: EnvStatus;
   statusReason?: string | null;

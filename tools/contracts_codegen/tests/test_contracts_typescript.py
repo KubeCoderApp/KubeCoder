@@ -39,6 +39,7 @@ EXPECTED_TS_DEFS = {
     "ClientEnrollmentTicket",
     "CodeTunnelCapability",
     "CreateEnvironmentRequest",
+    "DeclaredRepo",
     "Endpoints",
     "EnrollClientRequest",
     "EnrollmentState",

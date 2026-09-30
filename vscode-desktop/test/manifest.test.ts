@@ -732,6 +732,9 @@ function environment(overrides: Partial<Environment> = {}): Environment {
   return {
     envId: 'env-a',
     repo: 'pvginkel/KubeCoder',
+    repos: [
+      { url: 'https://github.com/pvginkel/KubeCoder.git', dir: '/work/KubeCoder', shared: false, ref: null },
+    ],
     profile: 'default',
     status: 'running',
     mode: 'normal',

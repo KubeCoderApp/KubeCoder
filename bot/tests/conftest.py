@@ -53,6 +53,7 @@ from kubecoder_contracts import (
     ClientItem,
     ClientSource,
     CodeTunnelCapability,
+    DeclaredRepo,
     Endpoints,
     Environment,
     EnvironmentGone,
@@ -524,6 +525,14 @@ def make_env(
         name=name,
         repo=repo,
         ref="develop",
+        repos=[
+            DeclaredRepo(
+                url=f"https://github.com/{repo}.git",
+                dir=f"/work/{repo.split('/')[-1]}",
+                shared=False,
+                ref="develop",
+            )
+        ],
         profile="claude-dev",
         status=status,
         mode=mode,

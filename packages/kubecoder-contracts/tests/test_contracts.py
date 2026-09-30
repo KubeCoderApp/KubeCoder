@@ -30,6 +30,7 @@ from kubecoder_contracts import (
     CreateTimerRequest,
     DeadWeightCopy,
     DeadWeightKind,
+    DeclaredRepo,
     Endpoints,
     Environment,
     EnvironmentGone,
@@ -123,6 +124,14 @@ def _sample_environment() -> Environment:
         env_id="pvginkel-designassistant-a3efb1",
         repo="pvginkel/DesignAssistant",
         ref="develop",
+        repos=[
+            DeclaredRepo(
+                url="https://github.com/pvginkel/DesignAssistant.git",
+                dir="/work/DesignAssistant",
+                shared=False,
+                ref="develop",
+            )
+        ],
         profile="claude-dev",
         status=EnvStatus.running,
         mode=EnvMode.normal,
@@ -175,6 +184,39 @@ def test_environment_mode_is_required_and_closed() -> None:
         Environment.model_validate(wire)
     with pytest.raises(ValidationError):
         Environment.model_validate({**env.model_dump(by_alias=True), "mode": "degraded"})
+
+
+def test_environment_repos_is_required_and_carries_the_four_keys() -> None:
+    # Slice 238: the declared repos ride the record in every status, so the list is REQUIRED —
+    # never optional-with-default (D170), which would let a snapshot claim an env declares nothing.
+    # Each entry is exactly `{url, dir, shared, ref}`, `ref` a present null when no branch is named.
+    env = _sample_environment()
+    env.repos.append(
+        DeclaredRepo(
+            url="https://github.com/netide/Thing.git", dir="/work/libs/thing", shared=True, ref=None
+        )
+    )
+    wire = env.model_dump(by_alias=True)
+    assert wire["repos"] == [
+        {
+            "url": "https://github.com/pvginkel/DesignAssistant.git",
+            "dir": "/work/DesignAssistant",
+            "shared": False,
+            "ref": "develop",
+        },
+        {
+            "url": "https://github.com/netide/Thing.git",
+            "dir": "/work/libs/thing",
+            "shared": True,
+            "ref": None,
+        },
+    ]
+    assert Environment.model_validate(wire) == env
+
+    del wire["repos"]
+    with pytest.raises(ValidationError) as exc:
+        Environment.model_validate(wire)
+    assert [e["loc"] for e in exc.value.errors()] == [("repos",)]
 
 
 def test_capabilities_wire_shape_carries_no_claude_code_block() -> None:
