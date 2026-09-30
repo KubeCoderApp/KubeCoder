@@ -1123,9 +1123,8 @@ that repo's `.kubecoder/project.yaml`, in `projects:` file order:
   pod's own composition, so a repo added to, removed from or broken in `.kubecoder/config.yaml`
   since the pod started leaves it unchanged until the restart that applies the file.
 - **Every other status** — the env's [declared repos](#resource-environment) (`repos` on the
-  `Environment`), which is what its next start composes. For a stopped env that is
-  `.kubecoder/config.yaml` as it stands now. When that file is invalid, and for a `recovery` env,
-  it is the primary repo alone.
+  `Environment`). For a stopped env that is `.kubecoder/config.yaml` as it stands now. When that
+  file is invalid, and for a `recovery` env, it is the primary repo alone.
 
 A shared repo is read from the project's clone of it, which is what the pod mounts at its `dir`. A
 repo whose checkout is missing, or that has no `.kubecoder/project.yaml`, contributes no rows, and
