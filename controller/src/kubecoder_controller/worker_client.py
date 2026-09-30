@@ -19,7 +19,6 @@ import httpx
 from kubecoder_contracts import (
     HeadlessCreateRequest,
     ProjectCommandResult,
-    ProjectListResponse,
     SessionCwdsResponse,
     SessionListResponse,
     SessionLogResponse,
@@ -189,12 +188,8 @@ class WorkerClient:
         )
         return StatusSnapshot.model_validate(resp.json())
 
-    # --- projects (slice 076) — the env-wide project list + `kc project <verb>` runner; the
-    # worker owns the multi-repo fan-out, so both are plain buffered calls.
-
-    async def list_projects(self, pod_ip: str, token: str) -> ProjectListResponse:
-        resp = await self._request("GET", pod_ip, "/projects", token)
-        return ProjectListResponse.model_validate(resp.json())
+    # --- projects (slice 076) — the `kc project <verb>` runner; the worker owns the multi-repo
+    # fan-out, so it is a plain buffered call.
 
     async def run_project_command(
         self, pod_ip: str, token: str, verb: str, project: str | None

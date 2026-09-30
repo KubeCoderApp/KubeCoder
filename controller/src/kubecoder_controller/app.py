@@ -694,11 +694,12 @@ def create_app(context: ControllerContext) -> FastAPI:
         # worker-side at 10 s, safely under the shared 15 s worker client — so it stays buffered.
         return await context.session_service.status(env_id, name, wait_ms)
 
-    # --- projects (per-env proxy to the worker, slice 076) -----------------------------
-    # Stateless proxy exactly like the tunnel/session proxies: list the env's projects and run
-    # `kc project <verb>` in the env pod. Same env-gating (unknown env → 404, not-running → 409,
-    # no pod-IP/worker-unreachable → 502). A worker 404 (unknown verb/component) → 404, a worker
-    # 500 (malformed manifest) → 500; a command that RUNS but FAILS is a normal 200 (ok=false).
+    # --- projects (slices 076, 238) ---------------------------------------------------
+    # The list is the controller's own, read off the share in any env status (unknown env → 404;
+    # a malformed project.yaml → 500). The run is a stateless proxy exactly like the
+    # tunnel/session proxies, with the same env-gating (unknown env → 404, not-running → 409, no
+    # pod-IP/worker-unreachable → 502): a worker 404 (unknown verb/component) → 404, a worker 500
+    # (malformed manifest) → 500; a command that RUNS but FAILS is a normal 200 (ok=false).
 
     @app.get(
         "/environments/{env_id}/projects",

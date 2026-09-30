@@ -140,8 +140,7 @@ def _record_client_routes() -> set[tuple[str, str]]:
         await client.get_session_log(_POD_IP, _TOKEN, _NAME, None, None)
         await client.interrupt_headless(_POD_IP, _TOKEN, _NAME)
         await client.get_session_status(_POD_IP, _TOKEN, _NAME, None)
-        # 076 projects — the env-wide list + the `kc project <verb>` runner.
-        await client.list_projects(_POD_IP, _TOKEN)
+        # 076 projects — the `kc project <verb>` runner.
         await client.run_project_command(_POD_IP, _TOKEN, _VERB, None)
 
     asyncio.run(drive())

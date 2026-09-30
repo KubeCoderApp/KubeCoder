@@ -41,6 +41,12 @@ DEPLOYMENT_ID_ANNOTATION = "kubecoder.local/deployment-id"
 # by digest. Here rather than in the composer for the reason given above.
 CATALOG_IMAGES_ANNOTATION = "kubecoder.local/catalog-images"
 
+# The name prefix of a pod's shared-clone hostPath volumes, ``sharedrepo-<repo-slug>`` (D122):
+# ``podcomposer`` names each shared repo's volume with it, and ``live`` reads the slug back off a
+# running pod's mounts to find where that pod's shared checkouts live. Here for the reason given
+# above.
+SHARED_REPO_VOLUME_PREFIX = "sharedrepo-"
+
 # Selector for "all objects this controller manages".
 MANAGED_SELECTOR = f"{LABEL_MANAGED_BY}={MANAGED_BY}"
 

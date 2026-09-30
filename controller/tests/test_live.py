@@ -16,13 +16,16 @@ from typing import Any
 import pytest
 
 from kubecoder_contracts import (
+    Manifest,
     SshdState,
     SshdStatus,
     TunnelState,
     TunnelStatus,
     WorkerStatus,
 )
+from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.constants import CATALOG_IMAGES_ANNOTATION, DEPLOYMENT_ID_ANNOTATION
+from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.live import (
     FAILED_PHASES,
     CrashLoop,
@@ -35,6 +38,9 @@ from kubecoder_controller.live import (
     pod_liveness_from_obj,
 )
 from kubecoder_controller.metadata import ReadyWatermark
+from kubecoder_controller.podcomposer import PodComposer
+
+from .conftest import SAMPLE_CONFIG, SAMPLE_DEPLOYMENT_ID, fake_secret_catalog
 
 
 def _status(env_id: str) -> WorkerStatus:
@@ -957,6 +963,85 @@ def test_container_names_lifted_from_the_model_object_shape() -> None:
         ),
     )
     assert live_pod_from_obj(as_model).container_names == {"dev", "postgres"}
+
+
+# --- slice 238: the shared clones the pod overmounts on /work ---------------------------
+#
+# What a running env's project listing reads each shared repo from, so a mount this extraction
+# misses is a shared repo the listing reads off the empty mountpoint instead.
+
+
+@pytest.mark.parametrize("init_key", ["initContainers", "init_containers"])
+def test_shared_repo_mounts_are_the_sharedrepo_volumes_across_every_container(
+    init_key: str,
+) -> None:
+    pod = _pod()
+    pod["spec"] = {
+        "containers": [
+            {
+                "name": "dev",
+                "volumeMounts": [
+                    {"name": "work", "mountPath": "/work"},
+                    {"name": "sharedrepo-netide-thing", "mountPath": "/work/libs/thing"},
+                ],
+            }
+        ],
+        init_key: [
+            {
+                "name": "esp-idf",
+                "volumeMounts": [
+                    {"name": "sharedrepo-netide-thing", "mountPath": "/work/libs/thing"},
+                    {"name": "sharedrepo-o-other", "mountPath": "/work/other"},
+                ],
+            }
+        ],
+    }
+    assert live_pod_from_obj(pod).shared_repo_mounts == {
+        ("/work/libs/thing", "netide-thing"),
+        ("/work/other", "o-other"),
+    }
+
+
+def test_shared_repo_mounts_lifted_from_the_model_object_shape() -> None:
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(annotations=None),
+        status=SimpleNamespace(phase="Running", conditions=[]),
+        spec=SimpleNamespace(
+            node_name="srvk8s4",
+            containers=[
+                SimpleNamespace(
+                    name="dev",
+                    volume_mounts=[
+                        SimpleNamespace(name="shared-tmp", mount_path="/tmp/shared"),
+                        SimpleNamespace(name="sharedrepo-netide-thing", mount_path="/work/x"),
+                    ],
+                )
+            ],
+            init_containers=None,
+        ),
+    )
+    assert live_pod_from_obj(as_model).shared_repo_mounts == {("/work/x", "netide-thing")}
+
+
+def test_shared_repo_mounts_read_back_what_the_composer_mounted() -> None:
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    url = "https://github.com/netide/Thing.git"
+    manifest = Manifest.model_validate(
+        {"cwd": "DA", "repos": [{"url": url, "path": "libs/thing", "shared": True}]}
+    )
+    composed = composer.compose(
+        "pvginkel-da-abc123",
+        "pvginkel/DA",
+        manifest,
+        "control-tok",
+        "self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
+    )
+    assert live_pod_from_obj(composed.pod).shared_repo_mounts == {
+        ("/work/libs/thing", repo_slug(url, config.github.clone_host))
+    }
 
 
 # --- slice 142: the counted crash-loop signal (#531) ------------------------------------

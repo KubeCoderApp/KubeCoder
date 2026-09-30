@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import logging
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
 
-from kubecoder_contracts import ProjectCommandResult, ProjectListResponse, ProjectView
+from kubecoder_contracts import Manifest, ProjectCommandResult
+from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import (
     ENV_NOT_READY_DETAIL,
@@ -18,16 +22,29 @@ from kubecoder_controller.errors import (
     ENV_UNREACHABLE_TITLE,
     ProblemException,
 )
+from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.k8s import K8sClient
-from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
-from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
+from kubecoder_controller.metadata import EnvMode, EnvOp, MetadataStore
+from kubecoder_controller.podcomposer import PodComposer
 from kubecoder_controller.projects import ProjectService
+from kubecoder_controller.storage import StorageManager
+from kubecoder_controller.testing import storage_aligned_config
 from kubecoder_controller.worker_client import WorkerUnreachable
 
-from .conftest import FakeCoreV1, UnreadableSecretCoreV1, make_store, write_env
+from .conftest import (
+    SAMPLE_DEPLOYMENT_ID,
+    FakeCoreV1,
+    UnreadableSecretCoreV1,
+    fake_secret_catalog,
+    make_store,
+    write_env,
+)
 
 ENV_ID = "pvginkel-da-abc123"
+REPO = "pvginkel/DA"
 TOKEN = "control-token-xyz"
+SHARED_URL = "https://github.com/netide/Thing.git"
 
 
 def _http_status_error(status: int) -> httpx.HTTPStatusError:
@@ -56,17 +73,6 @@ class FakeWorker:
         self.calls: list[tuple[str, str, str]] = []
         self.run_args: list[tuple[str, str | None]] = []
 
-    async def list_projects(self, pod_ip: str, token: str) -> ProjectListResponse:
-        self._do("list", pod_ip, token)
-        return ProjectListResponse(
-            projects=[
-                ProjectView(
-                    project="root", description="the monorepo", cwd="KubeCoder", repo="KubeCoder"
-                ),
-                ProjectView(project="worker", cwd="KubeCoder/worker", repo="KubeCoder"),
-            ]
-        )
-
     async def run_project_command(
         self, pod_ip: str, token: str, verb: str, project: str | None
     ) -> ProjectCommandResult:
@@ -92,31 +98,265 @@ def _service(
     with_secret: bool = True,
     pod_ip: str | None = "10.0.0.7",
     core: FakeCoreV1 | None = None,
+    manifest: dict[str, Any] | None = None,
+    composed: dict[str, Any] | None = None,
 ) -> ProjectService:
+    """``composed`` is the manifest a running env's pod was composed from: the real composer
+    builds its ConfigMap and pod, and the cache holds that pod as the watch would lift it.
+    ``manifest`` is the ``config.yaml`` on disk now."""
     cache = LiveCache()
     core = core or FakeCoreV1()
-    write_env(meta, ENV_ID, "pvginkel/DA", op=EnvOp.create)
+    write_env(meta, ENV_ID, REPO, op=EnvOp.create, manifest=manifest)
     if running:
-        cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="n", pod_ip=pod_ip))
+        pod = LivePod(phase="Running", ready=True, node_name="n", pod_ip=pod_ip)
+        if composed is not None:
+            composer = PodComposer(
+                config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
+            )
+            built = composer.compose(
+                ENV_ID,
+                REPO,
+                Manifest.model_validate({"cwd": "DA", **composed}),
+                TOKEN,
+                f"{ENV_ID}.self-tok",
+                None,
+                catalog_names=composer.catalog_names(),
+            )
+            core.config_maps[naming.env_config_map_name(ENV_ID)] = built.config_map
+            pod = dataclasses.replace(
+                live_pod_from_obj(built.pod), phase="Running", ready=True, pod_ip=pod_ip
+            )
+        cache.set_pod(ENV_ID, pod)
     if with_secret:
         core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(
             data={"controlToken": base64.b64encode(TOKEN.encode()).decode()}
         )
     store = make_store(config, settings, meta, cache, WorkerStatusCache())
-    return ProjectService(store, cache, K8sClient("kubecoder-prd", core, None), worker)
+    aligned = storage_aligned_config(config, meta.root)
+    return ProjectService(
+        store,
+        cache,
+        K8sClient("kubecoder-prd", core, None),
+        worker,
+        StorageManager(aligned),
+        aligned.github.clone_host,
+    )
 
 
-def test_list_proxies_to_worker_with_pod_ip_and_token(
+def _work(meta: MetadataStore) -> Path:
+    return meta.env_dir(ENV_ID) / "work"
+
+
+def _shared_clone(config: ControllerConfig, meta: MetadataStore, url: str) -> Path:
+    storage = StorageManager(storage_aligned_config(config, meta.root))
+    return storage.shared_repo_dir(ENV_ID, repo_slug(url, config.github.clone_host))
+
+
+def _project_yaml(checkout: Path, body: str) -> None:
+    path = checkout / ".kubecoder" / "project.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+def _rows(svc: ProjectService) -> list[tuple[str, str | None, str, str]]:
+    result = asyncio.run(svc.list(ENV_ID))
+    return [(p.project, p.description, p.cwd, p.repo) for p in result.projects]
+
+
+_EXTRAS = {
+    "repos": [
+        {"url": "https://github.com/o/vendor", "path": "lib/vendor"},
+        {"url": SHARED_URL, "path": "libs/thing", "shared": True},
+    ]
+}
+
+
+# --- the listing: the controller's own, off the share (slice 238) -----------------------
+
+
+def test_list_rows_follow_repo_order_then_file_order_without_a_worker_call(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
+    """A running env's listing walks its composed repos — the primary, a multi-segment extra and a
+    shared repo read from the project's clone — in composed order, each repo's components in file
+    order. The worker is never dialled."""
     worker = FakeWorker()
-    svc = _service(config, settings, metadata_store, worker)
+    svc = _service(config, settings, metadata_store, worker, manifest=_EXTRAS, composed=_EXTRAS)
+    _project_yaml(
+        _work(metadata_store) / "DA",
+        "projects:\n  worker:\n    build: go build\n  root:\n    description: the monorepo\n",
+    )
+    _project_yaml(_work(metadata_store) / "lib/vendor", "projects:\n  root: {}\n")
+    _project_yaml(_shared_clone(config, metadata_store, SHARED_URL), "projects:\n  core: {}\n")
 
-    result = asyncio.run(svc.list(ENV_ID))
+    assert _rows(svc) == [
+        ("worker", None, "DA/worker", "DA"),
+        ("root", "the monorepo", "DA", "DA"),
+        ("root", None, "lib/vendor", "lib/vendor"),
+        ("core", None, "libs/thing/core", "libs/thing"),
+    ]
+    assert worker.calls == []
 
-    assert [p.project for p in result.projects] == ["root", "worker"]
-    assert result.projects[0].repo == "KubeCoder"
-    assert worker.calls == [("list", "10.0.0.7", TOKEN)]
+
+@pytest.mark.parametrize(
+    ("component", "cwd"),
+    [
+        ("root:\n    build: make", "DA"),  # root = the repo root
+        ("web:\n    build: make", "DA/web"),  # the component key's folder
+        ("web:\n    cwd: src/web", "DA/src/web"),  # a relative cwd joins under the repo
+        ("web:\n    cwd: ./src/../app/", "DA/app"),  # …cleaned, as filepath.Join cleans
+        ("web:\n    cwd: /opt/web", "/opt/web"),  # an absolute cwd is used verbatim
+        ("web:\n    cwd: /work/Other", "Other"),  # …and still renders /work-relative
+        ("web:\n    cwd: ''", "DA/web"),  # an empty cwd is the default
+    ],
+)
+def test_list_resolves_cwd_as_the_worker_does(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    component: str,
+    cwd: str,
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
+    _project_yaml(_work(metadata_store) / "DA", f"projects:\n  {component}\n")
+
+    assert [row[2] for row in _rows(svc)] == [cwd]
+
+
+def test_list_answers_for_a_stopped_env_from_its_declared_repos(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    """No pod, no 409: a stopped env lists the repos its config.yaml declares now, a shared one read
+    from the project's clone of it."""
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker, running=False, manifest=_EXTRAS)
+    _project_yaml(_work(metadata_store) / "DA", "projects:\n  root: {}\n")
+    _project_yaml(_work(metadata_store) / "lib/vendor", "projects:\n  root: {}\n")
+    _project_yaml(_shared_clone(config, metadata_store, SHARED_URL), "projects:\n  core: {}\n")
+
+    assert _rows(svc) == [
+        ("root", None, "DA", "DA"),
+        ("root", None, "lib/vendor", "lib/vendor"),
+        ("core", None, "libs/thing/core", "libs/thing"),
+    ]
+    assert worker.calls == []
+
+
+@pytest.mark.parametrize(
+    "on_disk",
+    [
+        {"repos": [{"url": "https://github.com/o/added", "path": "added"}]},  # gained + lost one
+        {},  # lost them all
+        {"repos": "not-a-list"},  # broke
+    ],
+)
+def test_running_list_walks_the_composed_repos_whatever_config_yaml_says_now(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    on_disk: dict[str, Any],
+) -> None:
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), manifest=on_disk, composed=_EXTRAS
+    )
+    for checkout in ("DA", "lib/vendor", "added"):
+        _project_yaml(_work(metadata_store) / checkout, "projects:\n  root: {}\n")
+    _project_yaml(_shared_clone(config, metadata_store, SHARED_URL), "projects:\n  root: {}\n")
+
+    assert [row[3] for row in _rows(svc)] == ["DA", "lib/vendor", "libs/thing"]
+
+
+def test_running_list_reads_a_shared_repo_from_its_clone_not_the_work_mountpoint(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    """The per-env ``work/<path>`` of a shared repo is only the mountpoint the clone covers in the
+    pod; a file there is not what the pod sees."""
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), manifest=_EXTRAS, composed=_EXTRAS
+    )
+    _project_yaml(_work(metadata_store) / "libs/thing", "projects:\n  shadowed: {}\n")
+    _project_yaml(_shared_clone(config, metadata_store, SHARED_URL), "projects:\n  core: {}\n")
+
+    assert [row[0] for row in _rows(svc)] == ["core"]
+
+
+def test_stopped_list_with_an_invalid_config_yaml_lists_the_primary_alone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), running=False, manifest={"repos": 7}
+    )
+    _project_yaml(_work(metadata_store) / "DA", "projects:\n  root: {}\n")
+    _project_yaml(_work(metadata_store) / "lib/vendor", "projects:\n  root: {}\n")
+
+    assert [row[3] for row in _rows(svc)] == ["DA"]
+
+
+def test_recovery_env_lists_the_primary_alone_whatever_config_yaml_names(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False, manifest=_EXTRAS)
+    metadata_store.set_mode(ENV_ID, EnvMode.recovery, "refused")
+    _project_yaml(_work(metadata_store) / "DA", "projects:\n  root: {}\n")
+    _project_yaml(_work(metadata_store) / "lib/vendor", "projects:\n  root: {}\n")
+
+    assert [row[3] for row in _rows(svc)] == ["DA"]
+
+
+def test_repos_without_a_checkout_or_a_project_yaml_contribute_no_rows(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    """``lib/vendor`` has a checkout and no project.yaml, the shared repo has no clone at all, and
+    an empty project.yaml is a componentless one — none of them is an error."""
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False, manifest=_EXTRAS)
+    _project_yaml(_work(metadata_store) / "DA", "# nothing yet\n")
+    (_work(metadata_store) / "lib/vendor").mkdir(parents=True)
+
+    assert _rows(svc) == []
+
+
+def test_stopped_list_skips_a_shared_repo_whose_url_names_no_clone(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    manifest = {"repos": [{"url": "https://gitlab.com/o/r", "path": "r", "shared": True}]}
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False, manifest=manifest)
+    _project_yaml(_work(metadata_store) / "DA", "projects:\n  root: {}\n")
+    _project_yaml(_work(metadata_store) / "r", "projects:\n  root: {}\n")
+
+    assert [row[3] for row in _rows(svc)] == ["DA"]
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("projects: [\n", "while parsing"),  # not YAML
+        ("- a list\n", "(document root)"),  # not a mapping
+        ("projects:\n  root:\n    bogus: 1\n", "projects.root.bogus"),  # an unknown key
+    ],
+)
+def test_a_malformed_project_yaml_in_any_repo_fails_the_whole_list_500(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+    body: str,
+    reason: str,
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False, manifest=_EXTRAS)
+    _project_yaml(_work(metadata_store) / "DA", "projects:\n  root: {}\n")
+    _project_yaml(_work(metadata_store) / "lib/vendor", body)
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.projects"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.list(ENV_ID))
+
+    problem = exc.value.problem
+    assert problem.status == 500
+    assert problem.type == "internal"
+    assert problem.detail is not None
+    assert problem.detail.startswith("lib/vendor/.kubecoder/project.yaml: ")
+    assert reason in problem.detail
+    assert f"env={ENV_ID}" in caplog.text
 
 
 def test_run_forwards_verb_and_selector(
@@ -162,21 +402,23 @@ def test_failing_command_is_200_ok_false_passthrough(
     assert "FAILED" in result.output
 
 
+@pytest.mark.parametrize("op", ["list", "run"])
 def test_projects_404_when_unknown_env(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, op: str
 ) -> None:
     svc = _service(config, settings, metadata_store, FakeWorker())
+    call = svc.list if op == "list" else lambda env_id: svc.run(env_id, "build", None)
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list("does-not-exist-000000"))
+        asyncio.run(call("does-not-exist-000000"))
     assert exc.value.problem.status == 404
 
 
-def test_projects_409_when_not_running(
+def test_run_409_when_not_running(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list(ENV_ID))
+        asyncio.run(svc.run(ENV_ID, "build", None))
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "conflict"
 
@@ -193,7 +435,7 @@ def test_projects_502_when_no_pod_ip(
 
     with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.projects"):
         with pytest.raises(ProblemException) as exc:
-            asyncio.run(svc.list(ENV_ID))
+            asyncio.run(svc.run(ENV_ID, "build", None))
 
     problem = exc.value.problem
     assert problem.status == 502
@@ -230,7 +472,7 @@ def test_run_malformed_manifest_passes_through_500(
     # A worker 500 (malformed .kubecoder/project.yaml) → controller 500 internal.
     svc = _service(config, settings, metadata_store, FakeWorker(http_status=500))
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list(ENV_ID))
+        asyncio.run(svc.run(ENV_ID, "build", None))
     assert exc.value.problem.status == 500
     assert exc.value.problem.type == "internal"
 
@@ -276,7 +518,7 @@ def test_worker_unreachable_problem_carries_no_raw_exception_text(
 
     with caplog.at_level(logging.WARNING, logger="kubecoder_controller.projects"):
         with pytest.raises(ProblemException) as exc:
-            asyncio.run(svc.list(ENV_ID))
+            asyncio.run(svc.run(ENV_ID, "build", None))
 
     problem = exc.value.problem
     assert problem.status == 502
@@ -326,7 +568,7 @@ def test_projects_502_when_control_token_absent(
 
     with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.projects"):
         with pytest.raises(ProblemException) as exc:
-            asyncio.run(svc.list(ENV_ID))
+            asyncio.run(svc.run(ENV_ID, "build", None))
 
     problem = exc.value.problem
     assert problem.status == 502
@@ -349,7 +591,7 @@ def test_projects_502_when_control_secret_unreadable(
     svc = _service(config, settings, metadata_store, worker, core=core)
 
     with pytest.raises(ProblemException) as exc:
-        asyncio.run(svc.list(ENV_ID))
+        asyncio.run(svc.run(ENV_ID, "build", None))
 
     assert exc.value.problem.status == 502
     assert exc.value.problem.type == "worker-unreachable"

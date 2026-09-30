@@ -280,14 +280,12 @@ type ProjectCommandResult struct {
 	Output string `json:"output"`
 }
 
-// The env-wide project list — worker output for `GET /projects`, proxied by the
-// controller.
+// The env-wide project list — the controller's `GET
+// /environments/{envId}/projects`.
 //
-// `projects` is assembled by fanning out over the env's repos
-// (`WorkerEnvConfig.repoDirs`), one
-// `ProjectView` per component per repo. A repo with no `.kubecoder/project.yaml`
-// contributes no
-// rows (not an error).
+// One `ProjectView` per component per repo, in repo order then `projects:` file
+// order. A repo
+// with no `.kubecoder/project.yaml` contributes no rows (not an error).
 type ProjectListResponse struct {
 	// Projects corresponds to the JSON schema field "projects".
 	Projects []ProjectView `json:"projects,omitempty"`
@@ -302,12 +300,11 @@ type ProjectListResponse struct {
 // folder name). `description` is the component's human summary (absent when the
 // manifest omits
 // it). `cwd` is the effective `/work`-relative working dir the verbs run in — the
-// worker has
-// already resolved the `ProjectComponent.cwd` default (= the component key).
-// `repo` is the
-// repoDir the component came from; it disambiguates same-named components across
-// the env's
-// repos (a `root` in each cloned repo).
+// `ProjectComponent.cwd` default (= the component key) already resolved. `repo` is
+// the repo's
+// `/work`-relative dir, whole (`lib/vendor`); it disambiguates same-named
+// components across the
+// env's repos (a `root` in each cloned repo).
 type ProjectView struct {
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd string `json:"cwd"`

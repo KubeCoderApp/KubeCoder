@@ -882,9 +882,10 @@ surface ③: the pod IP and the per-env control token are re-resolved per call a
 no state of its own. Every route in them runs the same env gate, in this order — `404 not-found` if
 the env is unknown, then `409 conflict` if its status is not `running`, then `502 worker-unreachable`
 if the pod has no IP yet, the control token is unreadable, or the proxied call fails at the
-transport. Past the gate a route answers on its own terms, stated at the route or at its family. The
-one route outside the gate is `GET …/tunnel/open`, which is unauthenticated and collapses every
-non-redirect outcome to a bare `404`.
+transport. Past the gate a route answers on its own terms, stated at the route or at its family. Two
+routes are outside the gate: `GET …/tunnel/open`, which is unauthenticated and collapses every
+non-redirect outcome to a bare `404`, and `GET …/projects`, which the controller answers itself, in
+every env status, without calling the worker.
 
 ---
 
@@ -1084,29 +1085,54 @@ stateless, proxy-gated and worker-origin-mapped as above. Headless-only ops live
 
 ## Projects (per environment)
 
-The controller proxies the worker's **project-command** surface (surface ③) — list an env's projects
-and run its curated `kc project` build/test/lint/setup automation — proxy-gated as above. This is the
-surface the north **MCP adapter** (a controller ① client, the bot's twin) drives for its project
-tools. `kc project` is single-repo and cwd-bound, so the **worker owns the multi-repo fan-out**; the
-controller forwards one-for-one. Shapes are the surface-③ shapes stated identically in
+An env's projects: list them, and run its curated `kc project` build/test/lint/setup automation.
+This is the surface the north **MCP adapter** (a controller ① client, the bot's twin) drives for
+its project tools. The **list** is the controller's own, read from the files on the share. The
+**run** proxies the worker's project-command surface (surface ③), proxy-gated as above. `kc
+project` is single-repo and cwd-bound, so the **worker owns the multi-repo fan-out** and the
+controller forwards one-for-one. The run's shapes are the surface-③ shapes stated identically in
 `worker-api.md`. A worker-origin failure maps `404` → `404 not-found` and everything else →
 `500 internal`.
 
 ### `GET /environments/{envId}/projects` — list the env's projects
-Proxies the worker's `GET /projects`. `200` → the env-wide **project list**, one row per component
-per repo (in `repoDirs` order then `projects:` file order):
+Answered by the controller from the ZFS share, in **every** env status — no pod and no worker call
+is involved, and it is outside the shared proxy gate. `404 not-found` → unknown env. `200` → the
+env-wide **project list**: for each repo the listing walks, in repo order, one row per component in
+that repo's `.kubecoder/project.yaml`, in `projects:` file order:
 ```jsonc
 { "projects": [
     { "project": "root",   "description": "the KubeCoder monorepo", "cwd": "KubeCoder",        "repo": "KubeCoder" },
     { "project": "worker", "description": "in-pod Go agent",        "cwd": "KubeCoder/worker", "repo": "KubeCoder" },
-    { "project": "root",   "cwd": "shared-lib",                     "repo": "shared-lib" }
+    { "project": "root",   "cwd": "lib/vendor",                     "repo": "lib/vendor" }
   ] }
 ```
-`project` is the component name (the `projects:` map key: `root` = the repo itself, else a folder
-name); `description` is the component's summary (absent when the manifest omits it); `cwd` is the
-effective **`/work`-relative** working dir the verbs run in; `repo` is the originating repo dir,
-disambiguating same-named components across the env's repos. A repo with no
-`.kubecoder/project.yaml` contributes no rows — not an error.
+- `project` is the component name: the `projects:` map key, where `root` is the repo itself and
+  any other key a folder name.
+- `description` is the component's summary, `null` when the manifest omits it or leaves it empty.
+- `cwd` is the effective working dir the verbs run in, rendered **`/work`-relative**: a path under
+  `/work/` shows the part after it, and any other path shows absolute. An explicit `cwd` is used
+  verbatim when absolute and joined under the repo's checkout otherwise, the join cleaned
+  (`./src/../app` → `app`). Without one it is the component key's folder, and `root`'s is the
+  checkout itself.
+- `repo` is the repo's whole `/work`-relative dir (`lib/vendor`, never `vendor`). It tells
+  same-named components across the env's repos apart.
+
+**Which repos it walks** depends on the status:
+- **`running`** — the repos the env's pod was composed with, in composed order: the primary, then
+  each `repos:` extra. This is the set `POST …/projects/{verb}` runs in. It is read back from the
+  pod's own composition, so a repo added to, removed from or broken in `.kubecoder/config.yaml`
+  since the pod started leaves it unchanged until the restart that applies the file.
+- **Every other status** — the env's [declared repos](#resource-environment) (`repos` on the
+  `Environment`), which is what its next start composes. For a stopped env that is
+  `.kubecoder/config.yaml` as it stands now. When that file is invalid, and for a `recovery` env,
+  it is the primary repo alone.
+
+A shared repo is read from the project's clone of it, which is what the pod mounts at its `dir`. A
+repo whose checkout is missing, or that has no `.kubecoder/project.yaml`, contributes no rows, and
+an empty file is a manifest with no components. None of these is an error. A
+`.kubecoder/project.yaml` that is not valid YAML or does not validate as a project manifest (an
+unknown key included) fails the **whole** listing with `500 internal`. Its `detail` names the file
+and what is wrong with it (`lib/vendor/.kubecoder/project.yaml: …`).
 
 ### `POST /environments/{envId}/projects/{verb}` — run a project command
 Proxies the worker's `POST /projects/{verb}` with `{verb}` ∈ `setup | build | test | lint`.
@@ -1681,6 +1707,6 @@ startup until the chart delivered the value.
 | `401`/`403` | bad/wrong-surface token; a self-action token for another env; `namespace-not-whitelisted` |
 | `404` | unknown env (`not-found`) — the worker-proxied gate's first term, and restart's. On the env resource's two `read` routes — `GET /environments/{envId}` and its `/state` stream — that means **no record on the share** and nothing else: a record that is present and could not be read is the distinct `environment-unreadable` `503`. The session and project families also map a **worker-origin** `404` through as `not-found`: a session name the route's own worker handler does not know, an unknown project `{verb}`, a selector naming no component. **Exception — the three open redirects answer with a BARE 404, no problem+json body**, so none leaks the controller's error vocabulary: `tunnel/open` on any non-redirect outcome (unknown / stopped / unreachable / tunnel-less, the family's own mapped problems included, deliberately indistinguishable), `ssh/open` likewise on any non-redirect outcome (unknown / stopped / unreachable env, or an sshd not `running`), `/logs/{envId}` only when `headlampLogsUrl` is unconfigured. Also: a revoke naming no store record, an approve/deny of an enrollment request that is no longer pending, an unknown timer, and on the env-scoped timer routes an environment with no record or a timer of another project |
 | `409` | admission blocked, or operation conflicts with current state (incl. the proxied families' and restart's env-not-`running` gate); a rename to a name already in use is the distinct `name-conflict` slug; a headless turn sent while one is in flight is the distinct `session-busy` slug, passed through from the worker; a tunnel op on an env whose input contract leaves the code-tunnel capability off is the distinct `capability-unavailable` slug, mapped from the worker's own `409`; a mint, revoke or enrollment request naming a chart-provisioned client; a mint, revoke or enrollment approval refused because the minted client store's file is present and this process read no record set from it; an enrollment request arriving with the pending set full; a timer create, delete or run now while the timer store's file is present and this process read no timer list from it; a timer run now while its run is in flight |
-| `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, sessions incl. headless, projects): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
+| `502` | `worker-unreachable` — every route under the shared proxy gate (tunnel, sessions incl. headless, the project run): no pod IP, an unreadable control token, or a transport failure. A total GitHub enumeration outage on `/repos` is the distinct `github-unreachable` slug |
 | `503` | an upstream dependency the controller needs is not usable: on `restart`, the ESO-materialised secret catalog cannot be read (or omits a catalog key the deployment declares for itself: a `controllerConfig.kubeconfigs` entry's, or a value of the deployment-wide `controllerConfig.secrets` map) — the distinct `secret-catalog-unavailable` slug. Distinct from `422` because neither the request nor the operator's manifest is at fault; a key the *manifest* names and the catalog does not hold is the `422`, not this. `GET /environments/{envId}` and its `/state` stream answer the distinct `environment-unreadable` slug when the env's record is present on the share and this read of it faulted — retryable, and the answer that keeps `404` meaning "no such env". `GET /readyz` also answers `503` on a failing check, with the readiness document as its body, not problem+json |
-| `500` | `internal` — including any worker-origin failure the session, project and code-tunnel families do not map to a code above |
+| `500` | `internal` — including any worker-origin failure the session, project and code-tunnel families do not map to a code above, and a malformed `.kubecoder/project.yaml` in a repo the project list walks |

@@ -19,7 +19,11 @@ from typing import Any
 
 from kubecoder_contracts import WorkerStatus
 
-from .constants import CATALOG_IMAGES_ANNOTATION, DEPLOYMENT_ID_ANNOTATION
+from .constants import (
+    CATALOG_IMAGES_ANNOTATION,
+    DEPLOYMENT_ID_ANNOTATION,
+    SHARED_REPO_VOLUME_PREFIX,
+)
 from .metadata import ReadyWatermark
 
 
@@ -99,6 +103,11 @@ class LivePod:
     # mid-edit file, or a recovery env's own), and it holds no k8s client to re-derive that, so it
     # filters the projected service list against these names instead.
     container_names: frozenset[str] = frozenset()
+    # Each shared clone the pod's spec overmounts on ``/work`` (D122), as ``(mount path, repo
+    # slug)`` — ``("/work/libs/thing", "netide-thing")``. Read back off the pod for the same reason
+    # as ``container_names``: the on-disk config can name shared repos this pod was not composed
+    # with, and the project listing of a running env walks what the pod was composed with.
+    shared_repo_mounts: frozenset[tuple[str, str]] = frozenset()
     # ``metadata.uid`` — the apiserver's identity for this pod OBJECT, which a same-named
     # replacement never inherits (slice 184). It is what lets a durable fact about a pod say which
     # pod it is about: the last-Ready watermark records it, and a reader holding a different pod
@@ -517,21 +526,41 @@ def _container_restarts(obj: Any) -> frozenset[tuple[str, int]]:
     )
 
 
-def _container_names(obj: Any) -> frozenset[str]:
-    """Every container name the pod's ``spec`` declares — ``spec.containers`` plus the native
-    sidecars, which are init containers (slice 142).
+def _spec_containers(obj: Any) -> list[Any]:
+    """Every container the pod's ``spec`` declares — ``spec.containers`` plus the native sidecars,
+    which are init containers (slice 142).
 
     BOTH spellings of the init list are read, exactly as ``capacity._pod_committed_bytes`` reads
     them: :func:`_get` walks keys and attributes literally and converts no case, the composed pod
     body is a plain dict keyed ``initContainers`` and production hands this function a ``V1Pod``
     model object whose attribute is ``init_containers``. A single-spelling read would pass the whole
     suite against the dict-shaped fake and lose every sidecar in the cluster."""
-    containers = [
+    return [
         *(_get(obj, "spec", "containers") or []),
         *(_get(obj, "spec", "initContainers") or _get(obj, "spec", "init_containers") or []),
     ]
-    names = (_get(container, "name") for container in containers)
+
+
+def _container_names(obj: Any) -> frozenset[str]:
+    """Every container name the pod's ``spec`` declares."""
+    names = (_get(container, "name") for container in _spec_containers(obj))
     return frozenset(name for name in names if name)
+
+
+def _shared_repo_mounts(obj: Any) -> frozenset[tuple[str, str]]:
+    """Each ``(mount path, repo slug)`` a container of the pod mounts a ``sharedrepo-<repo-slug>``
+    volume at. Every container that mounts ``/work`` carries the same overmounts, so the union over
+    all of them is the pod's set. Both spellings of the mount keys are read, for the reason
+    :func:`_spec_containers` gives: the composed dict says ``volumeMounts``/``mountPath``, a
+    ``V1Container`` ``volume_mounts``/``mount_path``."""
+    found: set[tuple[str, str]] = set()
+    for container in _spec_containers(obj):
+        for mount in _get(container, "volumeMounts") or _get(container, "volume_mounts") or []:
+            name = _get(mount, "name") or ""
+            path = _get(mount, "mountPath") or _get(mount, "mount_path")
+            if name.startswith(SHARED_REPO_VOLUME_PREFIX) and path:
+                found.add((path, name.removeprefix(SHARED_REPO_VOLUME_PREFIX)))
+    return frozenset(found)
 
 
 def live_pod_from_obj(obj: Any) -> LivePod:
@@ -576,6 +605,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         disruption_reason=disruption_reason,
         deployment_id=annotations.get(DEPLOYMENT_ID_ANNOTATION),
         container_names=_container_names(obj),
+        shared_repo_mounts=_shared_repo_mounts(obj),
         uid=_get(obj, "metadata", "uid"),
     )
 

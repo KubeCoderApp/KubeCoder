@@ -318,7 +318,7 @@
     },
     "ProjectListResponse": {
       "additionalProperties": false,
-      "description": "The env-wide project list \u2014 worker output for `GET /projects`, proxied by the controller.\n\n`projects` is assembled by fanning out over the env's repos (`WorkerEnvConfig.repoDirs`), one\n`ProjectView` per component per repo. A repo with no `.kubecoder/project.yaml` contributes no\nrows (not an error).",
+      "description": "The env-wide project list \u2014 the controller's `GET /environments/{envId}/projects`.\n\nOne `ProjectView` per component per repo, in repo order then `projects:` file order. A repo\nwith no `.kubecoder/project.yaml` contributes no rows (not an error).",
       "properties": {
         "projects": {
           "items": {
@@ -333,7 +333,7 @@
     },
     "ProjectView": {
       "additionalProperties": false,
-      "description": "One row of the env-wide project list \u2014 a `.kubecoder/project.yaml` component projected\nfor the MCP `list_projects` tool.\n\n`project` is the component name (the `projects:` map key: `root` = the repo itself, else a\nfolder name). `description` is the component's human summary (absent when the manifest omits\nit). `cwd` is the effective `/work`-relative working dir the verbs run in \u2014 the worker has\nalready resolved the `ProjectComponent.cwd` default (= the component key). `repo` is the\nrepoDir the component came from; it disambiguates same-named components across the env's\nrepos (a `root` in each cloned repo).",
+      "description": "One row of the env-wide project list \u2014 a `.kubecoder/project.yaml` component projected\nfor the MCP `list_projects` tool.\n\n`project` is the component name (the `projects:` map key: `root` = the repo itself, else a\nfolder name). `description` is the component's human summary (absent when the manifest omits\nit). `cwd` is the effective `/work`-relative working dir the verbs run in \u2014 the\n`ProjectComponent.cwd` default (= the component key) already resolved. `repo` is the repo's\n`/work`-relative dir, whole (`lib/vendor`); it disambiguates same-named components across the\nenv's repos (a `root` in each cloned repo).",
       "properties": {
         "cwd": {
           "title": "Cwd",

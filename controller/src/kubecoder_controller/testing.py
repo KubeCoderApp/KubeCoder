@@ -1132,7 +1132,14 @@ def make_context(
     # 076 — the project proxy rides a DEDICATED long-read-timeout worker client (a build/test/setup
     # blocks for minutes, past the shared 15 s client), mirroring the production composition root.
     project_worker_http_client = httpx.AsyncClient(timeout=PROJECT_COMMAND_TIMEOUT)
-    project_service = ProjectService(store, cache, k8s, WorkerClient(project_worker_http_client))
+    project_service = ProjectService(
+        store,
+        cache,
+        k8s,
+        WorkerClient(project_worker_http_client),
+        storage,
+        config.github.clone_host,
+    )
     rename_service = RenameService(
         metadata_store, store, cache, k8s, worker_client, reconcile=reconciler.reconcile
     )

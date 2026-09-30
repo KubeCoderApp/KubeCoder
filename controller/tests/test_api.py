@@ -21,8 +21,6 @@ from kubecoder_contracts import (
     Manifest,
     ProblemType,
     ProjectCommandResult,
-    ProjectListResponse,
-    ProjectView,
     RepoItem,
     SessionOpResult,
     SessionStartRequest,
@@ -1581,20 +1579,24 @@ def test_session_routes_require_auth(
     assert client.get("/environments/pvginkel-da-abc/sessions/cwds").status_code == 401
 
 
-# --- projects (per-env proxy to the worker, slice 076) ---------------------------------
+# --- projects (slices 076, 238) --------------------------------------------------------
 
 
 def test_project_routes_are_wired(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The two project routes reach the service (env not running → 409 conflict), proving they are
-    # mounted, env-gated, and delegate to project_service. A body-less run POST must not 422.
+    # The two project routes reach the service, proving they are mounted and delegate to
+    # project_service: the list answers a not-running env, the run is env-gated (409 conflict). A
+    # body-less run POST must not 422.
     write_env(
         metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
     )
     client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
+    listed = client.get("/environments/pvginkel-da-abc/projects", headers=AUTH)
+    assert listed.status_code == 200
+    assert listed.json() == {"projects": []}
+    assert client.get("/environments/pvginkel-da-zzz/projects", headers=AUTH).status_code == 404
     for resp in (
-        client.get("/environments/pvginkel-da-abc/projects", headers=AUTH),
         client.post("/environments/pvginkel-da-abc/projects/build", headers=AUTH),
         client.post(
             "/environments/pvginkel-da-abc/projects/test", headers=AUTH, json={"project": "worker"}
@@ -1695,33 +1697,24 @@ def test_project_run_nothing_ran_is_200_with_field_intact(
     assert resp.json() == worker_body
 
 
-def test_project_list_route_returns_200_body(
+def test_project_list_route_returns_200_body_for_a_stopped_env(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # End-to-end at the route level: a running env whose worker returns a project list → the ① list
+    # End-to-end at the route level: a stopped env with a project.yaml on the share → the ① list
     # endpoint returns 200 with the response_model serialized camelCase (project/description/cwd/
     # repo), the shape the MCP adapter's list_projects tool reads.
     env_id = "pvginkel-da-abc"
-    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    write_env(
+        metadata_store, env_id, "pvginkel/DesignAssistant", op=EnvOp.stop, manifest=SAMPLE_MANIFEST
+    )
+    project_yaml = (
+        metadata_store.env_dir(env_id) / "work" / "DesignAssistant" / ".kubecoder" / "project.yaml"
+    )
+    project_yaml.write_text(
+        "projects:\n  root:\n    description: the monorepo\n  worker:\n    build: go build\n",
+        encoding="utf-8",
+    )
     built = build_controller_app(metadata_store=metadata_store, config=config, settings=settings)
-    built.context.cache.set_pod(
-        env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
-    )
-    built.core.secrets[f"{env_id}-control"] = SimpleNamespace(
-        data={"controlToken": base64.b64encode(b"tok").decode()}
-    )
-
-    async def fake_list(_pod_ip: str, _token: str) -> ProjectListResponse:
-        return ProjectListResponse(
-            projects=[
-                ProjectView(
-                    project="root", description="the monorepo", cwd="KubeCoder", repo="KubeCoder"
-                ),
-                ProjectView(project="worker", cwd="KubeCoder/worker", repo="KubeCoder"),
-            ]
-        )
-
-    built.context.project_service._worker.list_projects = fake_list  # type: ignore[method-assign]
     client = TestClient(built.app)
 
     resp = client.get(f"/environments/{env_id}/projects", headers=AUTH)
@@ -1732,14 +1725,14 @@ def test_project_list_route_returns_200_body(
             {
                 "project": "root",
                 "description": "the monorepo",
-                "cwd": "KubeCoder",
-                "repo": "KubeCoder",
+                "cwd": "DesignAssistant",
+                "repo": "DesignAssistant",
             },
             {
                 "project": "worker",
                 "description": None,
-                "cwd": "KubeCoder/worker",
-                "repo": "KubeCoder",
+                "cwd": "DesignAssistant/worker",
+                "repo": "DesignAssistant",
             },
         ]
     }

@@ -7,18 +7,21 @@ on `manifest.py` (`ManifestBase`, `extra="forbid"`, plain lowercase YAML keys) a
 
 ## Why it is a separate file from `config.yaml`
 
-The two files own crisply different concerns, and are read by different processes:
+The two files own crisply different concerns:
 
 - **`config.yaml`** (`Manifest`) owns the environment's **shape** — extra repos, apt packages,
   secrets, toolchain sidecars. It is **controller-parsed** at every (re)constitution.
 - **`project.yaml`** (`ProjectManifest`) owns **project automation** — how to set up, build, test and
-  lint the repo's build units. It is **never controller-parsed**. Every reader of it is the worker
-  Go binary: the cwd-bound `kc project` CLI, which reads exactly one manifest at the process cwd with
-  no tree-walk and makes no controller or k8s contact; the worker's env-wide fan-out, which reads
-  every repo's manifest behind the controller's `GET/POST /environments/{envId}/projects[/{verb}]`
-  proxy (D152); and the worker's pod-start setup walk, which reads each configured checkout's manifest
-  in-process and runs its `setup` verb (D263). The controller relays those results without parsing
-  the file.
+  lint the repo's build units. It has two readers:
+  - The **controller** parses it with this model to answer
+    `GET /environments/{envId}/projects`, the env's project list, in every env status. It reads
+    each listed repo's file off the ZFS share, and no pod is involved.
+  - The **worker** Go binary reads it for everything that runs a verb. The cwd-bound `kc project`
+    CLI reads exactly one manifest at the process cwd, with no tree-walk and no controller or k8s
+    contact. The env-wide fan-out behind the controller's
+    `POST /environments/{envId}/projects/{verb}` proxy (D152) reads every repo's manifest. The
+    pod-start setup walk reads each configured checkout's manifest in-process and runs its `setup`
+    verb (D263).
 
 One `project.yaml` per repo, not one per sub-project: these are holistic, cross-component entry points
 run in a defined order, which makes them inherently a repo-level concern, and one well-known path is
@@ -64,5 +67,7 @@ So the worker **hand-writes its own Go mirror** with scalar-or-sequence YAML unm
 import crosses the boundary: the two languages agree only by this pinned key set, and **this pydantic
 model is the schema of record** the Go reader mirrors. Because the model is outside the closure, no
 regeneration is needed and the drift gate is unaffected — which also means the gate will not catch a
-key you change here and forget there. See
+key you change here and forget there. The controller's project list reads the file with this model
+and `kc project` with the Go mirror, so a key changed in one and not the other makes the two accept
+different files. See
 [changing-a-model.md](changing-a-model.md#the-one-consumer-no-gate-covers).

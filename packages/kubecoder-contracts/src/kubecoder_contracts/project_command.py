@@ -1,13 +1,13 @@
-"""Remote project-command wire shapes — the surface-③ (worker) / surface-① (controller)
-endpoint pair that lists an env's projects and runs `kc project <verb>` in an env pod (D152).
+"""Remote project-command wire shapes — the endpoints that list an env's projects and run
+`kc project <verb>` in an env pod (D152).
 
 The north-facing MCP adapter's project tools (`list_projects`, plus
-`build_project` / `test_project` / `lint_project` / `setup_project`) drive a net-new
-controller→worker path: `GET /projects` returns the env-wide project list, `POST
-/projects/{verb}` runs a `kc project` verb. These are the flat wire shapes those endpoints
-exchange, defined once here and projected to Go via codegen (D067) — the worker (surface ③)
-and controller (surface ①) mirror them identically. See docs/api/worker-api.md and
-docs/api/controller-api.md.
+`build_project` / `test_project` / `lint_project` / `setup_project`) drive them: the controller's
+`GET /environments/{envId}/projects` answers the env-wide project list itself, and `POST
+/projects/{verb}` runs a `kc project` verb over the controller→worker path. These are the flat
+wire shapes those endpoints exchange, defined once here and projected to Go via codegen (D067) —
+the worker (surface ③) and controller (surface ①) mirror them identically. See
+docs/api/worker-api.md and docs/api/controller-api.md.
 
 Unlike `ProjectManifest` (D148, `project.py`) — the author-facing `.kubecoder/project.yaml`
 schema of record, deliberately kept OUTSIDE the Go-codegen closure because its `str | list[str]`
@@ -36,10 +36,10 @@ class ProjectView(CamelModel):
 
     `project` is the component name (the `projects:` map key: `root` = the repo itself, else a
     folder name). `description` is the component's human summary (absent when the manifest omits
-    it). `cwd` is the effective `/work`-relative working dir the verbs run in — the worker has
-    already resolved the `ProjectComponent.cwd` default (= the component key). `repo` is the
-    repoDir the component came from; it disambiguates same-named components across the env's
-    repos (a `root` in each cloned repo).
+    it). `cwd` is the effective `/work`-relative working dir the verbs run in — the
+    `ProjectComponent.cwd` default (= the component key) already resolved. `repo` is the repo's
+    `/work`-relative dir, whole (`lib/vendor`); it disambiguates same-named components across the
+    env's repos (a `root` in each cloned repo).
     """
 
     project: str
@@ -49,11 +49,10 @@ class ProjectView(CamelModel):
 
 
 class ProjectListResponse(CamelModel):
-    """The env-wide project list — worker output for `GET /projects`, proxied by the controller.
+    """The env-wide project list — the controller's `GET /environments/{envId}/projects`.
 
-    `projects` is assembled by fanning out over the env's repos (`WorkerEnvConfig.repoDirs`), one
-    `ProjectView` per component per repo. A repo with no `.kubecoder/project.yaml` contributes no
-    rows (not an error).
+    One `ProjectView` per component per repo, in repo order then `projects:` file order. A repo
+    with no `.kubecoder/project.yaml` contributes no rows (not an error).
     """
 
     projects: list[ProjectView] = Field(default_factory=list)

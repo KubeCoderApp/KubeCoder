@@ -113,6 +113,7 @@ from .config import (
 from .constants import (
     CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
+    SHARED_REPO_VOLUME_PREFIX,
     env_labels,
     front_service_labels,
 )
@@ -2619,7 +2620,7 @@ def _shared_repo_volume(repo_slug: str) -> str:
     NOT a ``shared-`` prefix — that would false-match ``SHARED_TMP_VOLUME`` (``shared-tmp``). The
     slug is a validated DNS-1123 label ≤50 chars, so ``sharedrepo-<slug>`` is a valid ≤63 volume
     name."""
-    return f"sharedrepo-{repo_slug}"
+    return f"{SHARED_REPO_VOLUME_PREFIX}{repo_slug}"
 
 
 def _shm_volume(name: str) -> str:

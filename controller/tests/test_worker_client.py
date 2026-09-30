@@ -334,38 +334,6 @@ def test_set_env_name_raises_on_non_2xx() -> None:
 # --- projects (slice 076) --------------------------------------------------------------
 
 
-def test_list_projects_targets_pod_ip_with_bearer() -> None:
-    seen: dict[str, str] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        seen["method"] = request.method
-        seen["auth"] = request.headers.get("authorization", "")
-        return httpx.Response(
-            200,
-            json={
-                "projects": [
-                    {
-                        "project": "root",
-                        "description": "the monorepo",
-                        "cwd": "KubeCoder",
-                        "repo": "KubeCoder",
-                    },
-                    {"project": "worker", "cwd": "KubeCoder/worker", "repo": "KubeCoder"},
-                ]
-            },
-        )
-
-    result = asyncio.run(_client(handler).list_projects("10.2.0.9", "env-token"))
-
-    assert seen["url"] == "http://10.2.0.9:44555/projects"
-    assert seen["method"] == "GET"
-    assert seen["auth"] == "Bearer env-token"
-    assert [p.project for p in result.projects] == ["root", "worker"]
-    assert [p.repo for p in result.projects] == ["KubeCoder", "KubeCoder"]
-    assert result.projects[1].description is None  # absent in the wire → None
-
-
 def test_run_project_command_posts_no_body_when_no_selector() -> None:
     seen: dict[str, object] = {}
 
@@ -442,14 +410,6 @@ def test_run_project_command_raises_on_non_2xx() -> None:
 
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(_client(handler).run_project_command("10.2.0.9", "t", "build", None))
-
-
-def test_list_projects_connect_error_maps_to_unreachable() -> None:
-    def handler(_request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("connection refused")
-
-    with pytest.raises(WorkerUnreachable):
-        asyncio.run(_client(handler).list_projects("10.2.0.9", "t"))
 
 
 def test_put_sshd_host_identity_sends_the_whole_identity() -> None:
