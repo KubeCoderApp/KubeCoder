@@ -11,6 +11,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/confighash"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
@@ -930,5 +931,37 @@ func TestReposAreTheSelfReadsDeclaredList(t *testing.T) {
 	}
 	if !reflect.DeepEqual(view.Repos, wantRepos) {
 		t.Errorf("projected repos = %+v, want %+v", view.Repos, wantRepos)
+	}
+}
+
+// A config.yaml that has changed since the pod started is warned about with the generic restart
+// line, directly above the issues channel, and in the human rundown only: --output=json carries no
+// trace of it. An unchanged file prints no warning.
+func TestConfigChangedWarnsAboveIssuesInHumanOnly(t *testing.T) {
+	d, _, out, _ := depsFor(fullEnv(), "", nil)
+	d.ConfigChanged = true
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("human exit = %d, want 0", code)
+	}
+	want := "\n" + confighash.Warning + "\n\nissues:\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("rundown missing the warning above issues:; got:\n%s", out.String())
+	}
+
+	dj, _, outj, _ := depsFor(fullEnv(), "", nil)
+	dj.ConfigChanged = true
+	if code := Run(dj, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0", code)
+	}
+	if strings.Contains(outj.String(), "config.yaml") || strings.Contains(outj.String(), "onfigChanged") {
+		t.Errorf("--output=json must not carry the config.yaml warning; got:\n%s", outj.String())
+	}
+
+	du, _, outu, _ := depsFor(fullEnv(), "", nil)
+	if code := Run(du, false); code != 0 {
+		t.Fatalf("unchanged exit = %d, want 0", code)
+	}
+	if strings.Contains(outu.String(), confighash.Warning) {
+		t.Errorf("an unchanged config.yaml must print no warning; got:\n%s", outu.String())
 	}
 }

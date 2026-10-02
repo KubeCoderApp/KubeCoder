@@ -49,6 +49,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/capability"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/confighash"
 	"github.com/pvginkel/KubeCoder/worker/internal/cwds"
 	"github.com/pvginkel/KubeCoder/worker/internal/drive"
 	"github.com/pvginkel/KubeCoder/worker/internal/envname"
@@ -233,6 +234,10 @@ func run() error {
 	// gating BuildSteps step): /run is per-pod and cleared on restart, so the file is (re)written
 	// when a name is set and removed when unset, feeding the in-pod shell prompt.
 	establishEnvName(cfg)
+
+	// Record config.yaml's hash as this pod started it (every startup, NON-fatal, not a BuildSteps
+	// step), so `kc env describe` can warn when the file has since changed.
+	establishConfigHash(cfg)
 
 	// Point the VS Code Remote server's Machine settings at the fleet-shared file (every startup,
 	// every env pod, NON-fatal and not a gating BuildSteps step, like the env-name file above).
@@ -420,6 +425,15 @@ func establishEnvName(cfg *config.Config) {
 	}
 	if err != nil {
 		slog.Warn("failed to establish env-name file", "error", err)
+	}
+}
+
+// establishConfigHash records the primary checkout's config.yaml hash at cfg.ConfigHashPath unless
+// a record already exists (confighash.Establish). A failure is NON-fatal: it is logged and swallowed,
+// and the only cost is a describe that cannot warn.
+func establishConfigHash(cfg *config.Config) {
+	if err := confighash.Establish(confighash.ConfigPath(cfg.LaunchCwd()), cfg.ConfigHashPath); err != nil {
+		slog.Warn("failed to record the config.yaml hash", "error", err)
 	}
 }
 

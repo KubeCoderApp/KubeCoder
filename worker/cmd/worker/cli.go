@@ -650,8 +650,11 @@ func newEnvDescribeCmd() *cobra.Command {
 			"the code-tunnel and sshd states, and each service's readiness — is self-read with this " +
 			"env's self-action token. The repo list is self-read too, and it is the one exception: it " +
 			"is config.yaml as it stands now, so after an edit it can run ahead of a restart and list a " +
-			"repo the pod does not check out yet. --output=json emits kc's own projected describe " +
-			"view, the repos as repos: [{url, dir, shared, ref}].",
+			"repo the pod does not check out yet. When the primary repo's .kubecoder/config.yaml no " +
+			"longer matches the hash the worker recorded as the pod started, the rundown warns above " +
+			"issues that the file has changed and kc env restart applies it. --output=json emits kc's " +
+			"own projected describe view, the repos as repos: [{url, dir, shared, ref}], and carries " +
+			"no such warning.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !checkOutputValue(cmd, output) {

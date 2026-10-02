@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/confighash"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
@@ -15,7 +16,7 @@ import (
 // error, or when any is empty, it sets Deps.LoadErr and leaves Client nil (nothing is dialed). On
 // success it extracts the whole compose-time half from the mounted env.json — the blurbs, the ports,
 // the composed services, the memory limit, the DNS name, the image-builder flag and the three
-// composed capabilities — and builds the authenticated self-read client, wiring
+// composed capabilities — compares config.yaml with its startup hash, and builds the authenticated self-read client, wiring
 // os.Stdout/os.Stderr. Mirrors statuscli.NewDeps.
 func NewDeps() Deps {
 	cfg, err := config.Load(config.Environ())
@@ -49,6 +50,7 @@ func NewDeps() Deps {
 		Github:              string(cfg.Env.Github.Level),
 		FleetAdmin:          cfg.Env.FleetAdmin,
 		Samba:               cfg.Env.Samba,
+		ConfigChanged:       confighash.Changed(confighash.ConfigPath(cfg.LaunchCwd()), cfg.ConfigHashPath),
 		Client:              controllerclient.New(cfg.ControllerURL, cfg.SelfActionToken),
 		Out:                 os.Stdout,
 		Err:                 os.Stderr,

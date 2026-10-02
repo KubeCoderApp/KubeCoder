@@ -92,6 +92,20 @@ not the pod's composed `repoDirs`, which is what the remote project commands fan
 ([api/surface-3.md](api/surface-3.md)); in that window the two may differ. An environment with no
 readable `config.yaml` — recovery mode included — lists its primary repo alone.
 
+## The config.yaml warning: changed since startup
+
+Because the rest of the rundown is a picture of the pod, an edit still waiting on a restart would
+otherwise go unremarked. So the worker daemon records the SHA-256 of the primary repo's
+`.kubecoder/config.yaml` at startup, in `/run/kubecoder/config-hash` (`internal/confighash`), and the
+command compares the file as it stands now against it. When they differ, the human render prints one
+generic line directly above `issues:` — *The config.yaml file has changed since startup. Run kc env
+restart to apply any changes.* — without saying what changed or whether the change matters.
+
+The record is written only when absent, on the per-pod `/run/kubecoder` emptyDir: a worker restart
+inside the same pod keeps the hash the pod started with, and a new pod records afresh. A
+`config.yaml` missing at startup records nothing, and with no record there is no warning; one
+recorded and since removed counts as changed. `--output=json` does not carry the warning.
+
 ## Output
 
 The human render is sectioned: a header block (name, status, `mode:`, memory limit, DNS name), then

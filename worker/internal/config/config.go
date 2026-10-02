@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/confighash"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/envname"
 )
@@ -90,6 +91,11 @@ type Config struct {
 	// surface-③ POST /env-name route, and the `kc env rename` poll all read THIS field so they
 	// agree byte-for-byte. Tests override it to a t.TempDir() path.
 	EnvNamePath string
+	// ConfigHashPath is the per-pod record of config.yaml's startup hash. Like EnvNamePath it is a
+	// plain field defaulted in Load to its package's single-literal-source const
+	// (confighash.DefaultPath); the startup establish and `kc env describe` read THIS field so tests
+	// override it to a t.TempDir() path.
+	ConfigHashPath string
 	// ManagedClaudeMdDir is the container-local directory the per-env CLAUDE.md renders into
 	// (<dir>/CLAUDE.md) and the worker's hook registrations into (<dir>/managed-settings.json),
 	// Claude Code's Linux Managed-memory and managed-settings path (D137). Like EnvNamePath it is a
@@ -230,6 +236,7 @@ func Load(environ map[string]string) (*Config, error) {
 		VscodeDataDir:      environ["VSCODE_CLI_DATA_DIR"],
 		EnvName:            environ["KUBECODER_ENVIRONMENT_NAME"],
 		EnvNamePath:        envname.DefaultPath,
+		ConfigHashPath:     confighash.DefaultPath,
 		ManagedClaudeMdDir: DefaultManagedClaudeMdDir,
 		SshdDir:            DefaultSshdDir,
 	}, nil

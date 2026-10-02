@@ -23,6 +23,9 @@
 // controller's whole capability block, so between a config edit and the restart that applies it this
 // command and an env card may disagree about a grant.
 //
+// One local fact is neither: whether the primary repo's config.yaml still matches the hash the worker
+// recorded as the pod started (internal/confighash). It only ever adds a warning to the human rundown.
+//
 // The self-read is required either way: an unreachable controller is exit 1 with no output, even
 // though most of the rundown is local.
 //
@@ -41,6 +44,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cliproblem"
 	"github.com/pvginkel/KubeCoder/worker/internal/clitext"
+	"github.com/pvginkel/KubeCoder/worker/internal/confighash"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
@@ -71,6 +75,10 @@ type Deps struct {
 	Github       string
 	FleetAdmin   bool
 	Samba        bool
+	// ConfigChanged says the primary checkout's config.yaml no longer matches the hash the worker
+	// recorded when this pod started (confighash.Changed); the human rundown then warns that a restart
+	// is needed to apply it.
+	ConfigChanged bool
 	// Client is the authenticated env self-read. It is nil when LoadErr != "".
 	Client controllerclient.EnvReadClient
 	// Out is the rendered-rundown sink; Err is every non-zero exit's sink.
@@ -109,6 +117,9 @@ type describeView struct {
 	Services     []serviceView `json:"services"`
 	Ports        []appPortView `json:"ports"`
 	Repos        []repoView    `json:"repos"`
+	// ConfigChanged is the local config.yaml-vs-startup-hash comparison; the human rundown alone
+	// carries it.
+	ConfigChanged bool `json:"-"`
 }
 
 // issueView is one entry of the env's error/warning channel (D165), projected verbatim.
@@ -279,6 +290,8 @@ func buildView(d Deps, env controllerclient.Environment) describeView {
 		Services:     services,
 		Ports:        ports,
 		Repos:        repos,
+
+		ConfigChanged: d.ConfigChanged,
 	}
 }
 
@@ -341,8 +354,12 @@ func renderHuman(out io.Writer, v describeView) {
 
 	// The issues channel rides directly under the header, ahead of the rundown it explains: on a
 	// recovery env every section below but the primary repo is empty, and this is the only thing
-	// that says why.
+	// that says why. A config.yaml edit not yet applied is warned about just above it.
 	fmt.Fprintln(out)
+	if v.ConfigChanged {
+		fmt.Fprintln(out, confighash.Warning)
+		fmt.Fprintln(out)
+	}
 	fmt.Fprintln(out, "issues:")
 	if len(v.Issues) == 0 {
 		fmt.Fprintln(out, "  (none)")
