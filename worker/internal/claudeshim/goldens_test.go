@@ -389,7 +389,7 @@ func TestCapturedTaskStreamsHoldTheirOrdering(t *testing.T) {
 		}
 	})
 
-	// KC-101: two background sub-agents, each notified and then resumed by the session's own
+	// Two background sub-agents, each notified and then resumed by the session's own
 	// SendMessage — alpha addressed by its agentId, bravo by its name — whose result names the agent it
 	// resumed. The resumed run notifies under the SendMessage's tool_use_id, after the model has ended
 	// a turn on it, and its completion is delivered in a turn of its own.

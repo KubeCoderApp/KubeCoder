@@ -131,10 +131,10 @@ unprompted behaviour on the same footing, in the environments that render it):
   — headless exactly as interactive, which the headless engine's stdin-open turn (`turn.go`'s
   tracker) exists to make true. The second paragraph is the one way that fails: a backgrounded
   command that never exits, which has no deadline left and parks the session until whoever waits
-  on it gives up — a dispatching script's cap, headless. AIWorkflow slice 192's reviewer
-  backgrounded a mutation run that hung, ended its turn on this section's word, and the run loop
-  waited out its hour; the rule was right and the command was not, so the paragraph asks for an
-  outer `timeout(1)` on anything that can hang. Unprompted again, and unprompted at the worst
+  on it gives up — a dispatching script's cap, headless. A reviewer that backgrounded a mutation
+  run that hung, then ended its turn on this section's word, left the run loop waiting out its
+  hour; the rule was right and the command was not, so the paragraph asks for an outer
+  `timeout(1)` on anything that can hang. Unprompted again, and unprompted at the worst
   moment — the choice is made the instant work is launched, with nothing to trigger a skill. The
   third paragraph names the hand-waited cases — a purpose-built waiter, and `kill -0` on a captured
   pid — and is what keeps the ban from being improvised around: a prohibition with no legitimate wait

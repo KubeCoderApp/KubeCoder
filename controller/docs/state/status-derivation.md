@@ -67,7 +67,7 @@ A pod that is `Running`, not ready, and keeps restarting a container is not comi
 takes `error` rather than the reassuring pending status and its `Starting pod` rider. The predicate
 is `crash_loop_kind` (`live.py`, beside `wedged_reason` for the same no-drift reason). It answers
 *is it looping* and *which loop* in one call — `CrashLoop.never_ready`, `CrashLoop.was_ready`, or
-`None` — so the status and its explanation can never pick different halves. Slice 110's
+`None` — so the status and its explanation can never pick different halves.
 `TERMINAL_WAITING_REASONS` is not the seam and is untouched — `wedged_reason` returns early on any
 non-`Pending` phase, and this pod reports `Running`.
 

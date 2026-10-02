@@ -54,15 +54,15 @@ image changes (§2 step 4), never a permission one.
    `kc project lint`, `build` and `test` (the full cross-component sweep including the manual's
    `mkdocs build --strict`) on the rebased tree. **A branch whose gates are red is not pushed**,
    no special cases — mechanical breakage goes to the `dev:test-fixer` sub-agent, anything else
-   routes as a finding (§4) without pushing. Slice 099 pushed three rebase-only breaks this way;
-   one reached prd and took IoTSupport down for ~25 minutes.
+   routes as a finding (§4) without pushing. Rebase-only breaks pushed this way have reached prd
+   and taken a fleet app down.
 
 4. **Push — every repo the slice touched, not just this one.** The plan's `Target:` lines name
    any sibling repos (KubeCoderDeploy, DockerImages, Ansible, …); push each repo's local commits too,
    using the inline credential helper form in
    [deploy-operations.md](deploy-operations.md). A reviewed-but-unpushed sibling commit silently
-   never reaches the deploy it was meant for — slice 125's chart commit crash-looped the dev
-   controller exactly this way.
+   never reaches the deploy it was meant for, and a chart commit left behind this way has
+   crash-looped the dev controller.
 
    **Push KubeCoder before KubeCoderDeploy** when the chart commit needs what the new image
    provides: wait for Build-Main's pin commit, rebase KubeCoderDeploy's `main` onto

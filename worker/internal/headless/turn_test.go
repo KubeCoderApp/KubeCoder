@@ -153,7 +153,7 @@ func TestTurnTracker(t *testing.T) {
 		}
 	})
 
-	// TS-215-08 (V01), KC-101 (V02): the stream repeats both bookkeeping events for an id it has
+	// The stream repeats both bookkeeping events for an id it has
 	// already accounted for, and a start alone is no resume; re-tracking one would hold the turn open
 	// for work that is over.
 	t.Run("an id no resume re-opened has its repeated start and notification accounted once", func(t *testing.T) {
@@ -262,7 +262,7 @@ func deliveredAgent(t *testing.T) *turnTracker {
 	return tr
 }
 
-// KC-101 (V01, V02, V04): a sub-agent the session resumes with SendMessage runs again, and the turn
+// A sub-agent the session resumes with SendMessage runs again, and the turn
 // holds for it exactly as for a fresh dispatch. The resume is read off the SendMessage's own result,
 // never its `to`; the resumed run ends only on the notification carrying that call's tool_use_id.
 func TestTurnTrackerHoldsResumedAgents(t *testing.T) {
@@ -471,7 +471,7 @@ func TestTurnTrackerOverTheCaptures(t *testing.T) {
 		{claudeshim.GoldenHeadlessNudgeTaskStop, onQuietWindow, true},
 		// V05: after WAITING the send is held until the kept task's delivery turn.
 		{claudeshim.GoldenHeadlessNudgeWaiting, onLastResult, true},
-		// KC-101: the model ends turns with only resumed sub-agents running; their completions are
+		// The model ends turns with only resumed sub-agents running; their completions are
 		// delivered before the send ends.
 		{claudeshim.GoldenHeadlessSubagentsResumed, onLastResult, false},
 	}
@@ -523,7 +523,7 @@ func TestTurnTrackerOverTheCaptures(t *testing.T) {
 	}
 }
 
-// TestTurnTrackerHoldsResumedAgentsOverTheCapture (KC-101: V01–V04): over the capture of two
+// TestTurnTrackerHoldsResumedAgentsOverTheCapture: over the capture of two
 // sub-agents resumed through SendMessage — one addressed by its agentId, one by its name — each
 // resumed agent is a running task from the result reporting its resume until its resumed run's
 // notification, the model ends a turn on it at least once in between, and the send does not end
@@ -715,7 +715,7 @@ func TestNudgeNamesEachRunningTaskOnce(t *testing.T) {
 	}
 }
 
-// KC-101 (V04): a resumed agent is a running task to the nudge too. A nudge named the agent's first
+// A resumed agent is a running task to the nudge too. A nudge named the agent's first
 // run; the resumed run is named again, by the description its dispatch gave it.
 func TestNudgeNamesAResumedAgent(t *testing.T) {
 	tr := newTurnTracker()
