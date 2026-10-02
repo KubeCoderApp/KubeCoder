@@ -43,5 +43,5 @@ uv run --all-packages --group manual mkdocs serve -f manual/mkdocs.yml
 ```
 
 `--all-packages` is not cosmetic: a bare `uv run --group manual` re-syncs the root environment and
-prunes the workspace members out of `.venv` (the same trap the Jenkinsfile's validate stage
+prunes the workspace members out of `.venv` (the same trap the Jenkinsfile's `Lint` stage
 documents). If you hit that, `uv sync --all-packages` puts it back.

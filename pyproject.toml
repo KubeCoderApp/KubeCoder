@@ -27,7 +27,7 @@ dev = [
 # GROUP, not a workspace member: the manual is not a Python package, and a member
 # would drag it into `uv sync --all-packages` and pytest's testpaths for no benefit.
 # Not in default-groups either, so it stays out of every app's venv and out of CI's
-# validate stage; the manual image's builder installs it alone with
+# `Lint` stage's sync; the manual image's builder installs it alone with
 # `uv sync --frozen --only-group manual`. It is still locked in uv.lock, so the image
 # build and a local `mkdocs build` install the same versions.
 manual = [

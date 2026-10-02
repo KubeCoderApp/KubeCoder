@@ -1,25 +1,28 @@
 # CI gates — what `Build-Main` checks before it builds an image
 
-`Jenkinsfile` runs six gates ahead of the eight kaniko image builds, then writes the build's pins. Every
+`Jenkinsfile` runs its gates ahead of the eight kaniko image builds, then writes the build's pins. Every
 one of them fails the build *before* anything is tagged or rolled, so a red `KubeCoder/Build-Main`
 never leaves a half-published image behind. Two more checks ride inside the image builds themselves.
 The pipeline around them is [deploy-operations.md](deploy-operations.md).
 
-## Validate — lint and the Python suite
+## Lint, then Test root — the linters and the Python suite
 
 ```
 uv sync --all-packages --frozen
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
-uv run --no-sync pytest
 ```
+
+`Lint` also runs the Go worker module's two, `gofmt -l .`, which must print nothing, and
+`go vet ./...`. `Test root` then runs the Python suite, `uv run --no-sync pytest`, in the environment
+`Lint` synced.
 
 `--all-packages` is load-bearing: the workspace root is `package = false`, so a plain `uv sync`
 installs only the root dev group (pytest/ruff) and none of the members or their dependencies.
 `--no-sync` on each `uv run` keeps that full environment — a re-sync would prune it back
 ([uv-workspace.md](../conventions/uv-workspace.md)).
 
-## Contracts drift gate — the generated projections must be committed
+## Validate contracts — the generated projections must be committed
 
 `packages/kubecoder-contracts` is the Python source of truth, and three committed trees are derived
 from it: the worker's Go contracts (`worker/internal/contracts/contracts.schema.json`, the golden
@@ -56,8 +59,8 @@ before any image is built. That container (`modern-app-toolchain`, the library's
 `kube-coder-modern-app-toolchain:node-24` image) carries Node and npm, and this stage
 runs each extension's `npm ci` itself: the two subprojects share no `node_modules`. Those installs
 are also what put `tsc` in the pod workspace for the two suite stages below, which every container
-in the pod shares — so this stage has to keep running first. Each of those stages runs its own
-packaging step afterwards, and each packaging script does an `npm ci` of its own; what this gate
+in the pod shares — so this stage has to keep running first. Each suite stage is followed by its
+extension's packaging stage, and each packaging script does an `npm ci` of its own; what this gate
 provides is what the **suites** run on.
 
 **Only what the two closures reach trips this gate, not every contract change.** The Go projection is
@@ -85,7 +88,7 @@ never reaches a field name — a changed type, an `omitempty` tag, an enum value
 and bounces here instead. **After a contracts change inside either closure, regenerate and commit
 before pushing**: reproduce the commands above locally first.
 
-## Test and package the VS Code extension
+## Test vscode-extension, then build extension.vsix
 
 `npm --prefix vscode-extension test`, then `worker/scripts/package-extension.sh 0.0.${BUILD_NUMBER}`
 followed by `test -s worker/build/extension.vsix`. The suite step compiles the subproject and runs
@@ -93,7 +96,7 @@ the compiled tests ([compile.md](../../vscode-extension/docs/compile.md)) using 
 above installed, so a compile error or a red test fails the build without first paying for the
 packaging script's own `npm ci`. The packaging step compiles too — `vsce` fires the manifest's
 `vscode:prepublish` hook — so the artifact is built here rather than copied off the working tree.
-The stage runs **before** the `kubecoder-vsix` image build, because
+`Build extension.vsix` runs **before** the `kubecoder-vsix` image build, because
 `vscode-extension/Dockerfile` `COPY`s the staged vsix to that image's root — the worker locates it at
 runtime relative to its own executable rather than embedding it, and the worker image carries no
 vsix at all. CI stamps the version from the
@@ -101,17 +104,17 @@ build number so every image carries a distinct, upgrade-triggering VSIX while re
 one image stay a no-op. The staged vsix is gitignored but rides into the kaniko context, which reads
 the working tree rather than a git archive.
 
-## Test and package the desktop VS Code extension
+## Test vscode-desktop, then build kubecoder-desktop.vsix
 
 `npm --prefix vscode-desktop test`, then `vscode-desktop/scripts/package-extension.sh
 0.0.${BUILD_NUMBER}` followed by `test -s vscode-desktop/build/kubecoder-desktop.vsix`. The shape is
-the stage above's — the suite compiles and runs out of the compiled tree on the `tsc` the drift gate
+the two stages above — the suite compiles and runs out of the compiled tree on the `tsc` the drift gate
 installed, the packaging step compiles again through `vscode:prepublish`, and the version is stamped
 from the build number so every build publishes a distinct, upgrade-triggering version for the
 extension's own self-update to find
 ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)).
 
-What differs is which image consumes the artifact. This stage must stay ahead of the
+What differs is which image consumes the artifact. `Build kubecoder-desktop.vsix` must stay ahead of the
 **`kubecoder-manual`** build, not the vsix one: that image `COPY`s `vscode-desktop/build/` into its
 nginx root, where the pod ingress routes `/desktop/`. A Jenkins workspace persists between builds,
 so packaging afterwards would publish the *previous* build's artifacts rather than failing — which
@@ -119,10 +122,10 @@ is why the ordering is stated at the stage and not left to the stage list.
 
 ## Build and test the whole Go worker module
 
-`tmux -V`, then `gofmt -l .` empty, then `go build ./... && go vet ./... && go test -race ./...`
-under `GOFLAGS=-buildvcs=false`.
+`Build worker` runs `go build ./...`, then `Test worker` runs `tmux -V` and `go test -race ./...`, both
+under `GOFLAGS=-buildvcs=false`, as are `Lint`'s `gofmt -l .` and `go vet ./...`.
 
-tmux is a **test dependency** of this stage, not a convenience: several of the worker's packages
+tmux is a **test dependency** of `Test worker`, not a convenience: several of the worker's packages
 drive a real tmux binary and carry no skip guard, so a stage whose container cannot run one fails the
 build instead of going green having skipped exactly that coverage
 ([real-implementation-testing.md](../conventions/real-implementation-testing.md)). The stage installs
@@ -164,13 +167,13 @@ The VCS stamping is disabled because the workspace is owned by a
 different uid than the build user, so git refuses it as dubious ownership and the `cmd/worker` main
 package would fail to build.
 
-## CLI reference drift gate — the manual's `kc` pages are generated
+## Validate CLI reference — the manual's `kc` pages are generated
 
 `manual/docs/reference/cli/` is one page per cobra command, each the command's own `--help` output
 captured verbatim. `go test ./cmd/worker -run TestCLIReference -update` regenerates it in place,
 then `git add -A -- manual/docs/reference/cli` and `git diff --cached --exit-code` over that path.
 **Staging before the diff is load-bearing here**: a plain `git diff` ignores untracked files, so a
-new command's page the author forgot to commit would slip it. It runs after the Go stage — the same test
+new command's page the author forgot to commit would slip it. It runs after `Test worker` — the same test
 binary regenerates the pages, so a broken tree fails there first with a better message — and before
 the image builds, because the `kubecoder-manual` image bakes these pages and a stale one must not
 reach it.
@@ -179,9 +182,9 @@ reach it.
 
 - **`mkdocs build --strict`** runs in the `kubecoder-manual` image build and is the *only* gate the
   manual's pages get: a broken internal link, a nav entry pointing at a missing page, or a page
-  missing from the nav fails there. No Validate-stage check renders a page — the MkDocs toolchain is
+  missing from the nav fails there. No `Test root` check renders a page — the MkDocs toolchain is
   the `manual` dependency group, deliberately outside `uv sync --all-packages`
-  ([operator-manual.md](../conventions/operator-manual.md)). What Validate does cover under
+  ([operator-manual.md](../conventions/operator-manual.md)). What `Test root` does cover under
   `manual/` is the image's start-time origin substitution, whose suite is a `testpaths` entry like
   any other. That image's `COPY` of `vscode-desktop/build/` is a second, cruder check on the same
   build: it fails outright where the desktop packaging stage did not run.

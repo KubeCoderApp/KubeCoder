@@ -15,7 +15,7 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | `JenkinsPipelineUtils` — a shared Groovy library defined outside every repo, so the pipeline is not readable from any checkout | Required by the Jenkins path — homelab-bound | `Jenkinsfile`'s `library identifier` directive |
 | Agent pod templates `jenkins-agent kaniko`, plus the `k8s` and `modern-app-toolchain` sidecars the library's `podYaml` supplies | Required by the Jenkins path — homelab-bound | `Jenkinsfile`'s `agent` (`inheritFrom`; `podYaml`'s `templates`) |
 | `registry:5000/kube-coder-go-toolchain:latest` — the image the Go stage runs, the one the local `go` sidecar runs; it must carry tmux, `jq`, `curl` and a C compiler, and a `DockerImages` build of it reaches CI ungated | Required by the Jenkins path — built in `/work/DockerImages` | `Jenkinsfile`'s `agent`, the `golang` entry of `podYaml`'s `images` |
-| kaniko — all eight image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile`'s `helmCharts.kaniko` calls (the `stage('Build kubecoder-*')` blocks) |
+| kaniko — all eight image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile`'s `helmCharts.kaniko2` calls (the `stage('Build kubecoder-* image')` blocks) |
 | `crane` on the promotion agent — `Promote-PRD` retags each pinned `dev-<n>` as `prd-<n>` and rebuilds nothing | Required by the promotion path | KubeCoderDeploy's `Jenkinsfile.promote`, its `crane --insecure tag` call |
 | KubeCoderDeploy (`pvginkel/KubeCoderDeploy`) — the chart, each stage's values and Terraform, and the pins Build-Main commits to its `main` | Required by the deploy path — homelab-bound | `Jenkinsfile`'s `stage('Write image pins')` (`cicd.writeVersionPins`) |
 | A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
@@ -24,7 +24,7 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | GitHub — the push to `main` is the only build trigger | Required by the Jenkins path | [deploy-operations.md](deploy-operations.md) |
 | The devlock — a cooperative `flock` lease serialising the sessions that roll `kubecoder@dev` (D179) | Required by the run loop | `../KubeCoderSpecs/scripts/devlock.sh`, `.aiworkflowrc`'s `[devlock]` `lease` key |
 | `track_build.py` — waits for a pushed build, with `$JENKINS_TOKEN`, then for Argo CD to roll the deploy commit it pushed; with `--deploy`, for Argo CD to roll a KubeCoderDeploy `main` commit no build pushed, reading no Jenkins. Argo CD is read with the default `~/.kube/config`, git with the `/work/KubeCoderDeploy` clone | Optional | `/work/DockerImages/kube-coder-dev-local-home/track_build.py`, which reaches `PATH` through that image |
-| The architecture validator (`architecture.webathome.org`) — validates the hand-authored model and archives it; builds and deploys nothing | Optional — homelab-bound | `Jenkinsfile.architecture`'s `stage('Architecture')`, which runs `arch-validate` in the `aac-tools` image |
+| The architecture validator (`architecture.webathome.org`) — validates the hand-authored model and archives it; builds and deploys nothing | Optional — homelab-bound | `Jenkinsfile.architecture`'s `stage('Validate architecture')`, whose `architectureProducer` steps run `arch-validate` in the `aac-tools` container and archive the model |
 
 ## Pinned toolchains
 

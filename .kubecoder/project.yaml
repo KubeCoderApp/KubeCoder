@@ -16,7 +16,7 @@
 # Jenkins runs the same scripts and has neither `cexec` nor `kc`.
 #
 # Not wired up on purpose: the eight container images. CI builds them with
-# `helmCharts.kaniko(...)`, there is no local docker-build chain to port, and eight
+# `helmCharts.kaniko2(...)`, there is no local docker-build chain to port, and eight
 # kaniko builds in the default `kc project build` sweep would make the sweep too
 # slow to be a per-task gate. Build one by hand when a Dockerfile changes — the
 # context is the repository root, as it is in CI, and `kaniko` streams it to the
@@ -60,7 +60,7 @@ projects:
     # worker carry assertions that are compiled but never checked without it.
     #
     # The second step is the contracts drift gate's Go half (#421) — the same check the
-    # Jenkinsfile's `Contracts drift gate` stage runs: re-run the pinned generator to a
+    # Jenkinsfile's `Validate contracts` stage runs: re-run the pinned generator to a
     # temp path and diff against the committed contracts_gen.go, so nothing in the tree
     # is mutated and the exit code is the whole signal. The Python-side mirror
     # (tools/contracts_codegen/tests/test_contracts_drift_mirror.py) cannot run that
@@ -96,7 +96,7 @@ projects:
     # The first step compiles the subproject (`pretest` → `tsc -p .`) and then runs the
     # compiled tests out of out/, so what the suite exercises is the tree the vsix carries.
     # The second is the contracts drift gate's TypeScript half (slice 186) — the same check
-    # the Jenkinsfile's `Contracts drift gate` stage runs: `tsc --noEmit` over the committed
+    # the Jenkinsfile's `Validate contracts` stage runs: `tsc --noEmit` over the committed
     # wire-contract declarations the codegen emits into contracts/. Its tsconfig has that one
     # file as its whole input and loads no @types, so it proves the emitted artifact stands
     # alone, not merely that it compiles as something the extension imports.

@@ -55,8 +55,8 @@ the local output layout are in [`manual/README.md`](../../manual/README.md).
 
 `manual/docs/reference/cli/` — the `kc` command reference — is **generated from the worker's cobra
 tree**: one page per command, each the command's own `--help` output captured verbatim, plus the
-section index. Never hand-edit a page there. A `kc` change regenerates them, and CI's *CLI reference
-drift gate* stages the directory and diffs it, so an uncommitted regeneration fails the build before
+section index. Never hand-edit a page there. A `kc` change regenerates them, and CI's `Validate CLI
+reference` stage stages the directory and diffs it, so an uncommitted regeneration fails the build before
 the manual image bakes a stale page. The generator and its one-line regeneration command:
 [binary-modes.md](../../worker/docs/binary-modes.md#the-generated-cli-reference). A new `kc` command
 still needs its **nav row** here, in the same commit, like any other page.

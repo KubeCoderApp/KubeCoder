@@ -10,7 +10,7 @@
 //
 //	go test ./cmd/worker -run TestCLIReference -update
 //
-// CI regenerates and diffs them (the Jenkinsfile's "CLI reference drift gate"), so a `kc` change
+// CI regenerates and diffs them (the Jenkinsfile's "Validate CLI reference" stage), so a `kc` change
 // that does not refresh them fails the build before the manual image bakes a stale page.
 package clidocs
 

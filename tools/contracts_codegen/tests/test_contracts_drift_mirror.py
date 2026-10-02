@@ -1,7 +1,7 @@
 """The local mirror of CI's contracts drift gate (slice 149, #398).
 
 CI re-emits the artifacts, re-runs the pinned Go generator and fails on any staged diff
-(`Jenkinsfile`, the `Contracts drift gate` stage). A controller- or bot-scoped agent editing a
+(`Jenkinsfile`, the `Validate contracts` stage). A controller- or bot-scoped agent editing a
 worker-closure model never runs that, so the drift survives until the push bounces. This mirror
 re-emits into a tmpdir and compares against the committed `worker/internal/contracts/`, in the
 root pytest run that agent already does.

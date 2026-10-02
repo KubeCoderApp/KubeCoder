@@ -101,7 +101,7 @@ test('the help button opens the prefix the pod ingress serves the manual on', ()
 
 test('CI packages the extension before the manual image is built', () => {
   const packaged = JENKINSFILE.indexOf(`${STAGE_DIR.split('/')[0]}/scripts/package-extension.sh`);
-  const manualImage = JENKINSFILE.indexOf("stage('Build kubecoder-manual')");
+  const manualImage = JENKINSFILE.indexOf("stage('Build kubecoder-manual image')");
 
   assert.ok(packaged >= 0, 'CI never runs the desktop packaging script');
   assert.ok(manualImage >= 0, 'CI no longer builds the manual image');

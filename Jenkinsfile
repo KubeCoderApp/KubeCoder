@@ -1,12 +1,18 @@
+// Lints and tests KubeCoder, validates its generated contracts and CLI reference, and builds its
+// eight images. It pins seven of them into KubeCoderDeploy's main, which Argo CD syncs to
+// kubecoder-dev. The prd pins it writes there take effect when KubeCoder/Promote-PRD advances prd.
+//
+// Controller config:
+//   - Job: KubeCoder/Build-Main
+//   - SCM: pvginkel/KubeCoder, branch main
+//   - Script Path: Jenkinsfile
+
 library identifier: 'JenkinsPipelineUtils', changelog: false
 
 pipeline {
     agent {
         kubernetes {
             inheritFrom 'jenkins-agent kaniko'
-            // The inherited `kaniko` template is YAML only, and under the default strategy the
-            // plugin keeps only the last YAML, this one, dropping the `kaniko` container, its
-            // `busybox-share-init` init container and its `busybox` volume.
             yamlMergeStrategy merge()
             yaml podYaml(templates: ['k8s', 'modern-app-toolchain'], images: [
                 // The golang container runs `go test -race ./...` over the whole worker module, four
@@ -25,18 +31,16 @@ pipeline {
                 // for each test binary's own P count.
                 [image: 'registry:5000/kube-coder-go-toolchain:latest', name: 'golang',
                     resources: [requests: [cpu: '2', memory: '2Gi'], limits: [cpu: '4', memory: '4Gi']]],
-                'node:24-bookworm',
+                [image: 'node:24-bookworm', name: 'node'],
             ])
         }
     }
 
-    // The job's properties — the lock here, the push trigger under `triggers` — are declared in
-    // this file rather than in its UI configuration. The lock is what cicd.writeVersionPins() below
-    // asks of its caller: two builds pushing pins at once lose the race on the second push.
     options {
         disableConcurrentBuilds(abortPrevious: true)
-        // Without it Declarative checks out before the first stage and `Cloning repo` again.
         skipDefaultCheckout()
+        timeout(time: 60, unit: 'MINUTES')
+        timestamps()
     }
 
     triggers {
@@ -44,13 +48,19 @@ pipeline {
     }
 
     stages {
-        stage('Cloning repo') {
+        stage('Checkout') {
             steps {
                 checkout scm
             }
         }
 
-        stage('Validate (lint + tests)') {
+        // GOFLAGS=-buildvcs=false, here and in the worker's stages below: the workspace is owned by a
+        // different uid than the build user, so git refuses it (dubious ownership) and a Go build
+        // that stamps VCS information, as `go build` of the cmd/worker main package does, fails.
+        stage('Lint') {
+            environment {
+                GOFLAGS = '-buildvcs=false'
+            }
             steps {
                 container('modern-app-toolchain') {
                     // --all-packages: the workspace root is package=false, so a plain
@@ -60,6 +70,20 @@ pipeline {
                     sh 'uv sync --all-packages --frozen'
                     sh 'uv run --no-sync ruff check .'
                     sh 'uv run --no-sync ruff format --check .'
+                }
+                container('golang') {
+                    dir('worker') {
+                        // gofmt -l lists offending files, so its output must be empty.
+                        sh 'test -z "$(gofmt -l .)"'
+                        sh 'go vet ./...'
+                    }
+                }
+            }
+        }
+
+        stage('Test root') {
+            steps {
+                container('modern-app-toolchain') {
                     sh 'uv run --no-sync pytest'
                 }
             }
@@ -77,15 +101,14 @@ pipeline {
         // a Python model change whose contracts_gen.go was not regenerated fails here.
         //
         // The Python half's own drift (schema, golden fixtures, TypeScript declarations) is caught
-        // in the Validate stage above by tools/contracts_codegen/tests/test_contracts_drift_mirror.py,
-        // which emits into a tmpdir and reports changed/missing/SURPLUS — strictly more than the
-        // `git add -A` + `git diff --cached` pair this stage used to end with, which could never see
-        // a committed-but-no-longer-emitted fixture. That local mirror is also what makes this gate
-        // reproducible outside CI: the same temp-path diff runs as the worker's second `test:` step
-        // in .kubecoder/project.yaml.
+        // in the `Test root` stage above by tools/contracts_codegen/tests/test_contracts_drift_mirror.py,
+        // which emits into a tmpdir and reports changed, missing and surplus files, a committed
+        // fixture the emitter no longer writes among them. That local mirror is also what makes this
+        // gate reproducible outside CI: the same temp-path diff runs as the worker's second `test:`
+        // step in .kubecoder/project.yaml.
         //
         // Any drift fails the build before the images are built.
-        stage('Contracts drift gate') {
+        stage('Validate contracts') {
             steps {
                 container('modern-app-toolchain') {
                     sh 'uv run --no-sync python -m tools.contracts_codegen'
@@ -93,14 +116,14 @@ pipeline {
                     // just-emitted declarations with `tsc --noEmit` in BOTH consumers, so regeneration
                     // and compile-proof go red together, before any image is built. Each subproject
                     // has its own lockfile and its own node_modules and shares neither. The two
-                    // `npm ci` runs are also what put `tsc` in the pod workspace for the `Test +
-                    // package vscode-extension` and `Test + package vscode-desktop` stages, whose
-                    // `npm test` compiles before it tests and installs nothing of its own — so this
-                    // stage has to keep running first. Each stage's PACKAGING step runs an `npm ci`
-                    // of its own (worker/scripts/package-extension.sh,
-                    // vscode-desktop/scripts/package-extension.sh), which is why the qualifier
-                    // matters: the install this gate provides is what the suite runs on, not what
-                    // the packaging does.
+                    // `npm ci` runs are also what put `tsc` in the pod workspace for the
+                    // `Test vscode-extension` and `Test vscode-desktop` stages, whose `npm test`
+                    // compiles before it tests and installs nothing of its own — so this stage has to
+                    // keep running first. The packaging stages, `Build extension.vsix` and
+                    // `Build kubecoder-desktop.vsix`, run an `npm ci` of their own
+                    // (worker/scripts/package-extension.sh, vscode-desktop/scripts/package-extension.sh):
+                    // the install this stage provides is what the suites run on, not what the
+                    // packaging does.
                     sh 'npm --prefix vscode-extension ci'
                     sh 'npm --prefix vscode-extension run typecheck'
                     sh 'npm --prefix vscode-desktop ci'
@@ -121,13 +144,28 @@ pipeline {
                         // byte-identical to what the generator emits. (gofmt -l lists offending files →
                         // must be empty.)
                         sh 'test -z "$(gofmt -l internal/contracts)"'
-                        // Scoped to the contracts package only: the dedicated worker Go stage runs the
-                        // full-module vet/test, so scoping here keeps the suite running once per build.
+                        // Scoped to the contracts package only: `Lint` and `Test worker` run the
+                        // full-module vet and test, so scoping here keeps each running once per build.
                         // This scope still covers the round-trip wire-fidelity test
                         // (internal/contracts/contracts_roundtrip_test.go).
                         sh 'go vet ./internal/contracts/...'
                         sh 'go test ./internal/contracts/...'
                     }
+                }
+            }
+        }
+
+        // The extension's own suite gates the packaging (BLD-01), and what it gates is the shipped
+        // artifact: `npm test` runs `pretest` → `tsc -p .`, then `node --test out/test/*.test.js`
+        // over the same compiled tree package.json's `main` names and the vsix carries. It runs
+        // BEFORE `Build extension.vsix`, so a compile error or a red test fails without first paying
+        // for the packaging script's own npm ci. The suite is not install-free: `tsc` comes from the
+        // npm ci `Validate contracts` ran into this pod workspace, which every container in the pod
+        // shares.
+        stage('Test vscode-extension') {
+            steps {
+                container('node') {
+                    sh 'npm --prefix vscode-extension test'
                 }
             }
         }
@@ -142,17 +180,9 @@ pipeline {
         // (WK-06). The staged vsix is gitignored but rides into the kaniko context (working tree, not
         // git archive; not excluded by .dockerignore). Hard-fail if no non-empty vsix is produced, so
         // the image COPY never ships an empty extension.
-        // The extension's own suite gates the packaging (BLD-01), and what it gates is the shipped
-        // artifact: `npm test` runs `pretest` → `tsc -p .`, then `node --test out/test/*.test.js`
-        // over the same compiled tree package.json's `main` names and the vsix carries. It runs
-        // BEFORE package-extension.sh, so a compile error or a red test fails without first paying
-        // for that script's own npm ci. The suite is not install-free: `tsc` comes from the npm ci
-        // the `Contracts drift gate` stage above ran into this pod workspace, which every container
-        // in the pod shares.
-        stage('Test + package vscode-extension') {
+        stage('Build extension.vsix') {
             steps {
                 container('node') {
-                    sh 'npm --prefix vscode-extension test'
                     sh "worker/scripts/package-extension.sh 0.0.${currentBuild.number}"
                     sh 'test -s worker/build/extension.vsix'
                 }
@@ -161,38 +191,53 @@ pipeline {
 
         // The desktop (UI-side) extension, slice 181: a second, separate Node subproject with its
         // own lockfile and its own node_modules. Its devDependencies come from the `npm ci` the
-        // `Contracts drift gate` stage above ran into this pod workspace, which every container in
-        // the pod shares. `npm test` compiles first (`pretest` → `tsc -p .`) and runs the compiled
-        // tree; the drift gate already ran this component's `typecheck`, so together the two
-        // stages are the gate `kc project test --project vscode-desktop` runs.
-        //
+        // `Validate contracts` stage above ran into this pod workspace, which every container in the
+        // pod shares. `npm test` compiles first (`pretest` → `tsc -p .`) and runs the compiled tree;
+        // `Validate contracts` already ran this component's `typecheck`, so together the two stages
+        // are the gate `kc project test --project vscode-desktop` runs. The suite gates the shipped
+        // artifact by running BEFORE `Build kubecoder-desktop.vsix`.
+        stage('Test vscode-desktop') {
+            steps {
+                container('node') {
+                    sh 'npm --prefix vscode-desktop test'
+                }
+            }
+        }
+
         // Packaging follows the in-pod extension's shape (D121): vscode-desktop/scripts/package-
-        // extension.sh is the single source, CI stamps the version from the build number so every
-        // build publishes a distinct, upgrade-triggering version, and the suite gates the shipped
-        // artifact by running BEFORE it. This stage must stay ahead of stage('Build
-        // kubecoder-manual') — that image COPYs vscode-desktop/build/ into its nginx root, where
-        // the pod ingress routes /desktop/ (R37/R41), and a Jenkins workspace persists between
+        // extension.sh is the single source, and CI stamps the version from the build number so every
+        // build publishes a distinct, upgrade-triggering version. This stage must stay ahead of
+        // `Build kubecoder-manual image` — that image COPYs vscode-desktop/build/ into its nginx root,
+        // where the pod ingress routes /desktop/ (R37/R41), and a Jenkins workspace persists between
         // builds, so packaging afterwards would publish the previous build's artifacts rather than
         // failing. The staged directory is gitignored and rides into the kaniko context (working
         // tree, not git archive; not excluded by .dockerignore). Hard-fail if no non-empty vsix is
         // produced, so the image never publishes an empty one.
-        stage('Test + package vscode-desktop') {
+        stage('Build kubecoder-desktop.vsix') {
             steps {
                 container('node') {
-                    sh 'npm --prefix vscode-desktop test'
                     sh "vscode-desktop/scripts/package-extension.sh 0.0.${currentBuild.number}"
                     sh 'test -s vscode-desktop/build/kubecoder-desktop.vsix'
                 }
             }
         }
 
-        // Build + test the whole Go worker module (not just the generated contracts package):
-        // the worker is now a native static Go binary, so CI must format-check, build, vet and
-        // test every package under worker/ before the image is built. gofmt -l lists offending
-        // files → it must be empty. GOFLAGS=-buildvcs=false disables Go's VCS stamping: the
-        // workspace is owned by a different uid than the build user, so git refuses (dubious
-        // ownership) and `go build` of the cmd/worker main package would otherwise fail.
-        //
+        // The whole worker module, not just the contracts package `Validate contracts` checks, must
+        // build before its image is built. With several packages, `go build ./...` keeps nothing it
+        // builds: the kubecoder-worker image builds the shipped binary.
+        stage('Build worker') {
+            environment {
+                GOFLAGS = '-buildvcs=false'
+            }
+            steps {
+                container('golang') {
+                    dir('worker') {
+                        sh 'go build ./...'
+                    }
+                }
+            }
+        }
+
         // The suite runs under -race (R-049): packages across the worker carry tests written to
         // be run that way — the setup state machine, the notify/opensession hubs, the session
         // manager's TestStateMachineRaceFree, the cwds cache — and without the flag their race
@@ -201,7 +246,7 @@ pipeline {
         // toolchain image supplies (build-essential + pkg-config); it applies to the TEST build
         // only and does not touch the shipped binary, which the worker image still builds
         // CGO_ENABLED=0 (D121).
-        stage('Build + test kubecoder-worker (Go)') {
+        stage('Test worker') {
             environment {
                 GOFLAGS = '-buildvcs=false'
             }
@@ -217,25 +262,22 @@ pipeline {
                     // than as a flake.
                     sh 'tmux -V'
                     dir('worker') {
-                        sh 'test -z "$(gofmt -l .)"'
-                        sh 'go build ./...'
-                        sh 'go vet ./...'
                         sh 'go test -race ./...'
                     }
                 }
             }
         }
 
-        // CLI reference drift gate (slice 084): the manual's `kc` reference
-        // (manual/docs/reference/cli/) is GENERATED — one page per cobra command, each the command's
-        // own --help output captured verbatim. Regenerate it in place, then STAGE and diff —
-        // unlike the Contracts drift gate above, which diffs a temp path and stages nothing (#421).
-        // Staging (`git add -A` + `git diff --cached`) is load-bearing here, because a plain
-        // `git diff` ignores untracked files and a NEW command's page the author forgot to commit
-        // would slip through. It runs AFTER the Go stage (the same `go test` binary regenerates the
-        // pages, so a broken tree fails there first with a better message) and BEFORE the image builds — the kubecoder-manual image bakes these pages, so a
+        // The manual's `kc` reference (manual/docs/reference/cli/, slice 084) is GENERATED — one
+        // page per cobra command, each the command's own --help output captured verbatim.
+        // Regenerate it in place, then STAGE and diff — unlike `Validate contracts`, which diffs a
+        // temp path and stages nothing (#421). Staging (`git add -A` + `git diff --cached`) is
+        // load-bearing here, because a plain `git diff` ignores untracked files and a NEW command's
+        // page the author forgot to commit would slip through. It runs AFTER `Test worker` (the same
+        // `go test` binary regenerates the pages, so a broken tree fails there first with a better
+        // message) and BEFORE the image builds — the kubecoder-manual image bakes these pages, so a
         // stale one must fail the build before it is baked.
-        stage('CLI reference drift gate') {
+        stage('Validate CLI reference') {
             environment {
                 GOFLAGS = '-buildvcs=false'
             }
@@ -250,26 +292,26 @@ pipeline {
             }
         }
 
-        stage('Build kubecoder-controller') {
+        stage('Build kubecoder-controller image') {
             steps {
                 container('kaniko') {
                     script {
-                        helmCharts.kaniko("controller/Dockerfile", ".", [
+                        helmCharts.kaniko2(dockerfile: 'controller/Dockerfile', destinations: [
                             "registry:5000/kubecoder-controller:dev-${currentBuild.number}",
-                            "registry:5000/kubecoder-controller:dev-latest",
+                            'registry:5000/kubecoder-controller:dev-latest',
                         ])
                     }
                 }
             }
         }
 
-        stage('Build kubecoder-worker') {
+        stage('Build kubecoder-worker image') {
             steps {
                 container('kaniko') {
                     script {
-                        helmCharts.kaniko("worker/Dockerfile", ".", [
+                        helmCharts.kaniko2(dockerfile: 'worker/Dockerfile', destinations: [
                             "registry:5000/kubecoder-worker:dev-${currentBuild.number}",
-                            "registry:5000/kubecoder-worker:dev-latest",
+                            'registry:5000/kubecoder-worker:dev-latest',
                         ])
                     }
                 }
@@ -278,14 +320,14 @@ pipeline {
 
         // The packaged extension ships as its OWN scratch ImageVolume, separate from the worker
         // binaries image (slice 104): one file at the image root, mounted on the dev container only.
-        // It builds from the same staged worker/build/extension.vsix the packaging stage produced.
-        stage('Build kubecoder-vsix') {
+        // It builds from the worker/build/extension.vsix `Build extension.vsix` staged.
+        stage('Build kubecoder-vsix image') {
             steps {
                 container('kaniko') {
                     script {
-                        helmCharts.kaniko("vscode-extension/Dockerfile", ".", [
+                        helmCharts.kaniko2(dockerfile: 'vscode-extension/Dockerfile', destinations: [
                             "registry:5000/kubecoder-vsix:dev-${currentBuild.number}",
-                            "registry:5000/kubecoder-vsix:dev-latest",
+                            'registry:5000/kubecoder-vsix:dev-latest',
                         ])
                     }
                 }
@@ -296,39 +338,39 @@ pipeline {
         // module and carrying one binary at /bin/claude. Its image root is a home directory's
         // `.local`, so the k3s CI gate's environments mount it as `images.localHome` and get the
         // shim where the real Claude Code install would be.
-        stage('Build kubecoder-claude-shim') {
+        stage('Build kubecoder-claude-shim image') {
             steps {
                 container('kaniko') {
                     script {
-                        helmCharts.kaniko("worker/Dockerfile.claude-shim", ".", [
+                        helmCharts.kaniko2(dockerfile: 'worker/Dockerfile.claude-shim', destinations: [
                             "registry:5000/kubecoder-claude-shim:dev-${currentBuild.number}",
-                            "registry:5000/kubecoder-claude-shim:dev-latest",
+                            'registry:5000/kubecoder-claude-shim:dev-latest',
                         ])
                     }
                 }
             }
         }
 
-        stage('Build kubecoder-bot') {
+        stage('Build kubecoder-bot image') {
             steps {
                 container('kaniko') {
                     script {
-                        helmCharts.kaniko("bot/Dockerfile", ".", [
+                        helmCharts.kaniko2(dockerfile: 'bot/Dockerfile', destinations: [
                             "registry:5000/kubecoder-bot:dev-${currentBuild.number}",
-                            "registry:5000/kubecoder-bot:dev-latest",
+                            'registry:5000/kubecoder-bot:dev-latest',
                         ])
                     }
                 }
             }
         }
 
-        stage('Build kubecoder-mcp') {
+        stage('Build kubecoder-mcp image') {
             steps {
                 container('kaniko') {
                     script {
-                        helmCharts.kaniko("mcp-server/Dockerfile", ".", [
+                        helmCharts.kaniko2(dockerfile: 'mcp-server/Dockerfile', destinations: [
                             "registry:5000/kubecoder-mcp:dev-${currentBuild.number}",
-                            "registry:5000/kubecoder-mcp:dev-latest",
+                            'registry:5000/kubecoder-mcp:dev-latest',
                         ])
                     }
                 }
@@ -338,17 +380,17 @@ pipeline {
         // The operator manual (slice 084, D158) — a sidecar of the controller pod, not an app.
         // This stage is also the ONLY gate the manual's pages get: the builder runs
         // `mkdocs build --strict`, so a broken internal link, a nav entry pointing at a missing
-        // page, or a page missing from the nav fails the build here. Nothing in Validate renders a
-        // page (the MkDocs toolchain is the `manual` dependency group, deliberately outside
-        // `uv sync --all-packages`); what it does cover under manual/ is the image's start-time
-        // origin substitution, which has a pytest suite of its own.
-        stage('Build kubecoder-manual') {
+        // page, or a page missing from the nav fails the build here. Nothing in `Test root` renders
+        // a page (the MkDocs toolchain is the `manual` dependency group, deliberately outside
+        // `uv sync --all-packages`); what that stage does cover under manual/ is the image's
+        // start-time origin substitution, which has a pytest suite of its own.
+        stage('Build kubecoder-manual image') {
             steps {
                 container('kaniko') {
                     script {
-                        helmCharts.kaniko("manual/Dockerfile", ".", [
+                        helmCharts.kaniko2(dockerfile: 'manual/Dockerfile', destinations: [
                             "registry:5000/kubecoder-manual:dev-${currentBuild.number}",
-                            "registry:5000/kubecoder-manual:dev-latest",
+                            'registry:5000/kubecoder-manual:dev-latest',
                         ])
                     }
                 }
@@ -359,15 +401,15 @@ pipeline {
         // the Service's targetPort — /help/ to the manual container, everything else to the
         // controller. The image build runs `nginx -t`, which is the only automated check either
         // nginx config gets; it is a SYNTAX check only, and cannot see the config's load-bearing
-        // 660s proxy_read_timeout (without which every long `kc project` command 504s). That one
+        // 3900s proxy_read_timeout (without which every long `kc project` command 504s). That one
         // is verified against prd on the deployment tail.
-        stage('Build kubecoder-ingress') {
+        stage('Build kubecoder-ingress image') {
             steps {
                 container('kaniko') {
                     script {
-                        helmCharts.kaniko("controller/Dockerfile.ingress", ".", [
+                        helmCharts.kaniko2(dockerfile: 'controller/Dockerfile.ingress', destinations: [
                             "registry:5000/kubecoder-ingress:dev-${currentBuild.number}",
-                            "registry:5000/kubecoder-ingress:dev-latest",
+                            'registry:5000/kubecoder-ingress:dev-latest',
                         ])
                     }
                 }
@@ -379,8 +421,7 @@ pipeline {
         // commit is what rolls dev. prd follows only when KubeCoder/Promote-PRD retags `dev-<n>`
         // as `prd-<n>` and fast-forwards `prd` to the commit, which is why the prd pins are
         // written now, as a forward reference. claude-shim is built above but not pinned: the
-        // chart carries no reference to it. The `k8s` container carries the `git` the writer
-        // needs. Nothing deploys from here.
+        // chart carries no reference to it.
         stage('Write image pins') {
             steps {
                 container('k8s') {

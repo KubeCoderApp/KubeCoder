@@ -25,8 +25,8 @@ with no publish step.
 
 Because the root is `package = false`, a bare `uv sync` installs only the root `dev` group and **none
 of the members**. Install the real environment with **`uv sync --all-packages --frozen`** — what CI's
-validate stage runs before `uv run --no-sync ruff check .`, `uv run --no-sync ruff format --check .`
-and `uv run --no-sync pytest`.
+`Lint` stage runs before `uv run --no-sync ruff check .` and `uv run --no-sync ruff format --check .`,
+and what `Test root`'s `uv run --no-sync pytest` then runs in.
 
 ## What is outside the workspace
 
@@ -82,7 +82,7 @@ There is no per-member ruff or pytest section to keep in sync:
 
 **`ruff format` owns wrapping and layout (D240).** It runs over the whole Python tree at ruff's own
 defaults under the `line-length` above, and `ruff format --check .` is a gate everywhere
-`ruff check .` is — the root project's `lint:`, CI's validate stage
+`ruff check .` is — the root project's `lint:`, CI's `Lint` stage
 ([ci-gates.md](../operations/ci-gates.md)) and the five Python `tools/run_tests.py` scripts, the
 root sweep plus one per workspace member — so layout drift reds a build instead of accumulating.
 Those scripts name the two ruff gates separately, so a red says which of them failed. Neither gate
