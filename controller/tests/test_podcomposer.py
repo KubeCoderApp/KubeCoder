@@ -1868,6 +1868,39 @@ def test_toolchain_sidecar_native_and_named() -> None:
     assert "securityContext" not in sidecar  # inherits the pod-level uid
 
 
+def test_toolchain_selector_resources_overlay_catalog_key_by_key() -> None:
+    # KC-120: a selector's `resources` is laid over the catalog container's — limits.memory is the
+    # selector's, a catalog cpu limit the selector leaves out survives, an explicit request rides
+    # through — and the catalog's own block is left untouched for every other env.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["container"]["resources"] = {
+        "limits": {"memory": "2Gi", "cpu": "4"}
+    }
+    selector = {
+        "use": "esp-idf",
+        "resources": {"limits": {"memory": "8Gi"}, "requests": {"cpu": "1"}},
+    }
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [selector]}, config_dict=config_dict)
+    assert _toolchain_inits(composed)["esp-idf"]["resources"] == {
+        "limits": {"memory": "8Gi", "cpu": "4"},
+        "requests": {"cpu": "1", "memory": "0"},
+    }
+    plain = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    assert _toolchain_inits(plain)["esp-idf"]["resources"] == {
+        "limits": {"memory": "2Gi", "cpu": "4"},
+        "requests": {"memory": "0"},
+    }
+
+
+def test_toolchain_selector_resources_may_lower_the_catalog_limit() -> None:
+    # KC-120: the override is unbounded, like an inline tool's — lowering is allowed too.
+    selector = {"use": "esp-idf", "resources": {"limits": {"memory": "512Mi"}}}
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [selector]})
+    assert _toolchain_inits(composed)["esp-idf"]["resources"]["limits"] == {"memory": "512Mi"}
+
+
 def test_toolchain_and_inline_converge_on_parity_stack() -> None:
     # TS-POD-17 (CT-03/RE-01): the inline-tool sidecar and the toolchain sidecar converge on the
     # SAME mount set (the shared parity helper) — work + the home stack + shared /tmp + /run/user.

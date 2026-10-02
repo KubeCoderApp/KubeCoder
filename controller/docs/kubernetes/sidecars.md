@@ -48,7 +48,9 @@ check, the Service ports, the activation map, the instruction sections.
   when present. Its required `resources.limits.memory` is enforced at the contract layer, so it
   passes through verbatim.
 - A **selected toolchain** composes like a service sidecar — copy the catalog's raw `container` dict,
-  overwrite `name`, set `restartPolicy: Always`.
+  overwrite `name`, set `restartPolicy: Always`. A selector that sets its own `resources` has it laid
+  over the catalog's, `limits` and `requests` merged key by key, into a new dict — the catalog's
+  block is shared by every env and is never written to.
 
 **Neither form authors the container command.** It is the controller's, in both: the exec daemon
 bound to that container's own socket, which is at once what makes the container reachable by `cexec`

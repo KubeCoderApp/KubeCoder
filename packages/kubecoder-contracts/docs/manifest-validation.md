@@ -24,7 +24,7 @@ aggregate.
 | **filesystem-landing path** shape — `ExtraRepo.path`, `Manifest.cwd` | `ExtraRepo` / `Manifest` | blank, absolute, or a `.`/`..` segment |
 | `repos[].path` uniqueness — the *effective* path, compared as a directory | `Manifest` | two repos land the same checkout dir |
 | tool / port `name` is an RFC 1123 DNS label | `ManifestTool` / `ManifestPort` | malformed, or longer than 63 chars |
-| tool `resources.limits.memory` present and non-blank | `ManifestTool` | missing or empty |
+| tool `resources.limits.memory` present and non-blank — required on an inline tool, and on a selector that sets `resources` | `ManifestTool` / `ToolchainSelector` | missing or empty |
 | tool `shmSize` is a positive Kubernetes quantity | `ManifestTool` | malformed, or zero/negative |
 | tool `activationWrapper` is a non-empty argv | `ManifestTool` | set but empty, or a blank `argv[0]` |
 | `sslOffload` only on a `type: http` port | `ManifestPort` | requested on any other type |

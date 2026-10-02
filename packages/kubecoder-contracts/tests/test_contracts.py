@@ -1320,6 +1320,33 @@ def test_manifest_toolchain_selector_dict_parses_as_selector() -> None:
     assert not isinstance(manifest.tools[0], ManifestTool)
 
 
+def test_manifest_toolchain_selector_resources_default_none_and_parse() -> None:
+    # KC-120: `resources` is optional on a selector — absent keeps None (the catalog's block), and
+    # a set block parses as a selector, not as an inline tool, and round-trips.
+    assert Manifest.model_validate({"tools": [{"use": "rust"}]}).tools[0].resources is None
+    raw = {"tools": [{"use": "rust", "resources": {"limits": {"memory": "8Gi"}}}]}
+    manifest = Manifest.model_validate(raw)
+    selector = manifest.tools[0]
+    assert isinstance(selector, ToolchainSelector)
+    assert selector.resources == {"limits": {"memory": "8Gi"}}
+    assert Manifest.model_validate(manifest.model_dump(by_alias=True)) == manifest
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [{}, {"limits": {"cpu": "2"}}, {"limits": {"memory": " "}}, {"requests": {"memory": "1Gi"}}],
+)
+def test_manifest_toolchain_selector_resources_requires_memory_limit(
+    resources: dict[str, object],
+) -> None:
+    # KC-120: a selector that sets `resources` must carry limits.memory, as an inline tool must.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"tools": [{"use": "rust", "resources": resources}]})
+    msg = str(exc.value)
+    assert "toolchain 'rust'" in msg
+    assert "limits.memory" in msg
+
+
 def test_manifest_inline_dict_parses_as_tool() -> None:
     # Task 1/Task 3: discrimination is decisive — an inline {name, image, resources} dict parses
     # as a ManifestTool, never as a ToolchainSelector.

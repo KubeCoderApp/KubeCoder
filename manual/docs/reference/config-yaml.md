@@ -117,6 +117,9 @@ services:
 tools:
   - use: <toolchain-name>   # a toolchain from the deployment's TOOLCHAIN catalog (`kc catalog`)
     expose: [9323]          # optional, like a service
+    resources:              # optional: override the catalog's limits; must carry limits.memory
+      limits:
+        memory: 8Gi
   - name: pdf-tools         # an inline, repo-private tool sidecar — your name, not a catalog one
     image: ghcr.io/acme/pdf-tools:1.4
     workingDir: /work
@@ -444,12 +447,22 @@ An entry is **either** a catalog selector **or** an inline tool.
 tools:
   - use: <toolchain-name>
     expose: [9323]     # optional: publish these of its ports on the environment's address
+    resources:         # optional: override the catalog's resources for this environment
+      limits:
+        memory: 8Gi
 ```
 
 The container is named after `use`, so that is what you pass to `kc cexec`. Toolchains are their own
 catalog — a name that exists there is **not** thereby a `profile` or a `services:` name. A `use:` the
 catalog does not have **refuses the file** ([a name the catalog does not
 have](#a-name-the-catalog-does-not-have)).
+
+`resources` is optional. Absent, the toolchain runs under the catalog's resources — `kc catalog`
+shows its memory limit. Set, it must carry `limits.memory`, and it is laid over the catalog's block
+key by key within `limits` and `requests`: what you write wins, and what you leave out (a catalog CPU
+limit, say) keeps the catalog value. It can lower a limit as well as raise one. Use it when this
+repository's work outgrows the default — a browser test suite, a large build — without changing the
+default for every other environment.
 
 **The inline form** — a tool this repository defines itself:
 
@@ -938,7 +951,8 @@ The file is rejected in two places. Start here:
   file. There is no key that is silently ignored.
 - A tool `name` and a port `name` must be DNS labels; port names must be unique among ports; tool
   names must be unique among tools and must not collide with a service name.
-- An inline tool **must** declare `resources`, carrying `limits.memory`.
+- An inline tool **must** declare `resources`, carrying `limits.memory`; a `use:` selector that
+  declares `resources` must carry `limits.memory` too.
 - An [`env`](#env) entry's `name` must be a well-formed environment-variable name (a letter or `_`,
   then letters, digits and `_`), must not be one the platform owns (anything starting `KUBECODER_`,
   or one of the exact names `HOME`, `PATH`, `TZ`, `GH_TOKEN`, `VSCODE_CLI_DATA_DIR`,

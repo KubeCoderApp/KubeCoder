@@ -147,6 +147,16 @@ def _reject_unsafe_landing_path(value: str, what: str) -> None:
         )
 
 
+def _require_memory_limit(resources: dict[str, Any], what: str) -> None:
+    limits = resources.get("limits")
+    memory = limits.get("memory") if isinstance(limits, dict) else None
+    if not memory or (isinstance(memory, str) and not memory.strip()):
+        raise ValueError(
+            f"{what} must declare resources.limits.memory "
+            "(author-supplied images run on the shared tainted node — D044/D078)"
+        )
+
+
 def _reject_port_out_of_range(port: int, what: str) -> None:
     """Raise if `port` is not a valid 1-65535 Kubernetes port number (D134).
 
@@ -222,15 +232,20 @@ class ToolchainSelector(ManifestBase):
     """Selects a curated catalog toolchain by name, mirroring `ServiceSelector` (slice 054).
 
     A `tools` entry may be this selector instead of an inline `ManifestTool`. Like the service
-    selector it carries only `use` + `expose`; the catalog (the toolchain's container/overlays)
-    is the controller's config. The effective container name is `use` (it becomes a pod container
-    name like an inline tool's `name`). `use` is a bare `str` with NO DNS-1123/format validation —
-    mirroring `ServiceSelector`, an unknown/invalid `use` is the controller's catalog-resolution
-    concern, so a DNS check here would be redundant and diverge from the selector it mirrors.
+    selector it carries `use` + `expose`, plus an optional `resources` override; the catalog (the
+    toolchain's container/overlays) is the controller's config. The effective container name is
+    `use` (it becomes a pod container name like an inline tool's `name`). `use` is a bare `str`
+    with NO DNS-1123/format validation — mirroring `ServiceSelector`, an unknown/invalid `use` is
+    the controller's catalog-resolution concern, so a DNS check here would be redundant and diverge
+    from the selector it mirrors.
     """
 
     use: str  # catalog toolchain name; effective container name
     expose: list[int] = Field(default_factory=list)  # ports opted into the LB Service
+    # A raw k8s resources block the controller lays over the catalog container's, `limits` and
+    # `requests` key by key, so one repo can raise (or lower) its sidecar's ceiling. Absent (None)
+    # keeps the catalog's block. Unbounded, like an inline tool's.
+    resources: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _validate_expose(self) -> ToolchainSelector:
@@ -238,6 +253,8 @@ class ToolchainSelector(ManifestBase):
         # admission unless it is rejected here (D134).
         for port in self.expose:
             _reject_port_out_of_range(port, f"toolchain {self.use!r} exposed port")
+        if self.resources is not None:
+            _require_memory_limit(self.resources, f"toolchain {self.use!r}")
         return self
 
 
@@ -388,13 +405,7 @@ class ManifestTool(ManifestBase):
                 f"tool name {self.name!r} is not a valid RFC 1123 DNS label "
                 "(lowercase alphanumeric and '-', must start/end alphanumeric, <=63 chars)"
             )
-        limits = self.resources.get("limits")
-        memory = limits.get("memory") if isinstance(limits, dict) else None
-        if not memory or (isinstance(memory, str) and not memory.strip()):
-            raise ValueError(
-                f"tool {self.name!r} must declare resources.limits.memory "
-                "(author-supplied images run on the shared tainted node — D044/D078)"
-            )
+        _require_memory_limit(self.resources, f"tool {self.name!r}")
         if self.shm_size is not None:
             # If present, the /dev/shm size must be a well-formed, positive Kubernetes quantity
             # so a bad value fails at parse rather than at pod admission (as with limits.memory).
@@ -431,10 +442,11 @@ class Manifest(ManifestBase):
     services: list[str | ServiceSelector] = Field(default_factory=list)
     # Each entry is either an inline tool sidecar (D078) or a `{use, expose}` selector naming a
     # catalog toolchain (slice 054). The two object forms discriminate structurally — ManifestBase
-    # is `extra="forbid"` and their required fields are mutually exclusive (a `{use, expose}` dict
-    # fails ManifestTool on missing `image`/`resources`; an inline dict fails ToolchainSelector on
-    # forbidden `name`/`image`/`resources`), so the smart union needs no tag field. No bare-string
-    # shorthand (unlike `services`): the inline form is a full object, so a string would be unclear.
+    # is `extra="forbid"` and their required fields are mutually exclusive (a selector dict fails
+    # ManifestTool on missing `name`/`image` and forbidden `use`; an inline dict fails
+    # ToolchainSelector on forbidden `name`/`image`), so the smart union needs no tag field. No
+    # bare-string shorthand (unlike `services`): the inline form is a full object, so a string would
+    # be unclear.
     tools: list[ManifestTool | ToolchainSelector] = Field(default_factory=list)
     # Opt in to the per-environment image builder: the env pod gains a builder sidecar the dev
     # container reaches with the `kaniko` client. Both halves must hold for a builder to exist —

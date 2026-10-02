@@ -1368,7 +1368,7 @@ class PodComposer:
             if isinstance(entry, ToolchainSelector):
                 init_containers.append(
                     self._toolchain_sidecar(
-                        env_id, manifest, entry.use, selected[entry.use], kubeconfigs
+                        env_id, manifest, entry, selected[entry.use], kubeconfigs
                     )
                 )
             else:
@@ -2314,7 +2314,7 @@ class PodComposer:
         self,
         env_id: str,
         manifest: Manifest,
-        name: str,
+        selector: ToolchainSelector,
         toolchain: ToolchainConfig,
         kubeconfigs: list[_KubeconfigProjection],
     ) -> dict[str, Any]:
@@ -2326,10 +2326,17 @@ class PodComposer:
         controller's authoritative env (``HOME`` + the platform block, ``_tool_sidecar_env``) onto
         the raw dict's env. The raw dict carries ``image``/``env``/``resources`` verbatim; it cannot
         carry ``command``/``args`` at all (config.assert_memory_limits refuses such a catalog at
-        startup), so the composed daemon argv is the only command in play. Inherits the pod-level
-        uid (no per-container ``runAsUser``)."""
+        startup), so the composed daemon argv is the only command in play. A selector's own
+        ``resources`` is laid over the catalog's, ``limits`` and ``requests`` key by key, so a key
+        the selector leaves out (a catalog cpu limit) keeps the catalog value. Inherits the
+        pod-level uid (no per-container ``runAsUser``)."""
+        name = selector.use
         container = dict(toolchain.container)
         container["name"] = name  # overwrite — the raw dict may omit/differ
+        if selector.resources is not None:
+            container["resources"] = _overlay_resources(
+                container.get("resources"), selector.resources
+            )
         container["restartPolicy"] = "Always"  # native sidecar
         container["command"] = _exec_daemon_command(
             EXEC_DAEMON_BINARY,
@@ -2537,6 +2544,20 @@ def _pin_image(
     if pinned.pull_policy is not None:
         spec.setdefault(policy_key, pinned.pull_policy)
     return written if pinned.reference != written else None
+
+
+def _overlay_resources(base: Any, override: dict[str, Any]) -> dict[str, Any]:
+    """``override`` laid over ``base``: ``limits`` and ``requests`` merge key by key, any other key
+    is replaced. Builds new dicts — ``base`` is the catalog's, shared by every env (see
+    :func:`_zero_memory_request`)."""
+    merged = dict(base) if isinstance(base, dict) else {}
+    for key, value in override.items():
+        current = merged.get(key)
+        if key in ("limits", "requests") and isinstance(current, dict) and isinstance(value, dict):
+            merged[key] = {**current, **value}
+        else:
+            merged[key] = value
+    return merged
 
 
 def _selected_toolchains(
