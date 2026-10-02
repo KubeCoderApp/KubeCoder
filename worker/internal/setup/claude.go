@@ -442,11 +442,25 @@ func BuildClaudeCommand(name, sessionID, cwd string, nudge session.Nudge, initia
 	// tmux's command separator; wexec runs tmux directly, no shell) so the server created for this
 	// session propagates Claude's #T pane title to the attached terminal: set-titles on enables
 	// title setting, set-titles-string #T makes the outer title exactly the pane title Claude sets
-	// via OSC. Global (-g) so it holds regardless of any operator ~/.tmux.conf (WK-02). The inner
-	// bash -lc command stays at index 7; the chain trails it.
+	// via OSC. Global (-g) so it holds regardless of any operator ~/.tmux.conf (WK-02). The third
+	// link registers attachTitleHook. The inner bash -lc command stays at index 7; the chain trails it.
 	return []string{
 		"tmux", "new-session", "-d", "-s", name, "bash", "-lc", inner,
 		";", "set-option", "-g", "set-titles", "on",
 		";", "set-option", "-g", "set-titles-string", "#T",
+		";", "set-hook", "-g", "client-attached", attachTitleHook,
 	}
 }
+
+// attachTitle is the title every attaching client is shown first. VS Code renders a terminal tab
+// as its process name (`tmux`) and ignores OSC titles, except that an OSC title matching
+// /claude\s*code/i marks the terminal as an agent CLI for good, after which every later OSC title
+// shows. A fresh Claude announces itself as "✳ Claude Code" and so unlocks its tab; a resumed one
+// only ever sends its session name, so without this its tab stays `tmux` for the panel's life.
+const attachTitle = "Claude Code"
+
+// attachTitleHook shows attachTitle to the session a client attaches to, then unsets the override
+// a second later so the session falls back to the global #T and the client receives the pane's
+// real title. Both commands act on the hook's own session, so no other session's clients see it.
+const attachTitleHook = "set-option set-titles-string '" + attachTitle + "' ; " +
+	"run-shell -b -d 1 -C 'set-option -u set-titles-string'"

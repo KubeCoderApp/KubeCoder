@@ -269,6 +269,33 @@ func assertTitleChainTookEffect(t *testing.T, srv *tmuxtest.Server) {
 	}
 }
 
+// assertAttachShowsAgentTitle attaches a real client to the named session and asserts the
+// client-attached hook the launch chain registered first shows the session attachTitle, then unsets
+// it so the session falls back to the global #T. Both are polled on a deadline: the override holds
+// for one second, far longer than a poll step.
+func assertAttachShowsAgentTitle(t *testing.T, srv *tmuxtest.Server, name string) {
+	t.Helper()
+	titleString := func() string {
+		return strings.TrimSpace(srv.Run("show-options", "-t", name, "-v", "set-titles-string"))
+	}
+	srv.Attach(name)
+	deadline := time.Now().Add(probeTimeout)
+	for titleString() != attachTitle {
+		if time.Now().After(deadline) {
+			t.Fatalf("set-titles-string on %q never became %q after an attach (the client-attached hook "+
+				"never ran)", name, attachTitle)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for titleString() != "" {
+		if time.Now().After(deadline) {
+			t.Fatalf("set-titles-string on %q still %q — the hook never unset its override, so the "+
+				"client never sees the pane's own title", name, titleString())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // TS-02-01 (WK-02): the launch chain proved against real tmux — the production create path
 // (SpawnSession -> launchTmux -> the real wexec.OSRunner -> tmux) with nothing faked. It supersedes
 // the element-by-element assertion of BuildClaudeCommand's own output: what is asserted here is what
@@ -330,6 +357,8 @@ func TestSpawnSessionLaunchChainAgainstRealTmux(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, report.LastActivityAt); err != nil {
 		t.Errorf("reported lastActivityAt = %q, want an RFC3339 stamp (%v)", report.LastActivityAt, err)
 	}
+
+	assertAttachShowsAgentTitle(t, srv, "claude-2")
 }
 
 // TS-02-02: the resume argv reaches the real claude as composed, through a real login shell — and the

@@ -137,6 +137,15 @@ Code's `#T` pane title (the task it sets via an OSC escape). Both options are **
 hold regardless of any operator `~/.tmux.conf`. Each `;` is a standalone argv element (tmux's command
 separator) and `wexec` runs tmux directly (no shell), so the `;` and `#T` pass through literally.
 
+A third link registers a global **`client-attached` hook**. It sets the attached session's
+`set-titles-string` to `Claude Code`, then unsets it a second later (`run-shell -b -d 1 -C`), so
+every client is shown that title first and the pane's real title straight after. VS Code needs that
+first title. Under its default `terminal.integrated.tabs.title` of `${process}`, a tab shows the
+process name (`tmux`) and ignores OSC titles until one matches `/claude\s*code/i`. That match marks
+the terminal as an agent CLI, and from then on its tab follows every OSC title. A fresh Claude
+sends `✳ Claude Code` itself. A resumed one sends only its session name, so without the hook its
+tab would show `tmux` for good.
+
 `tmux new-session -d` returns success the instant the detached session is created, so its exit code
 says nothing about whether Claude survived. The launcher therefore **polls** liveness across a 3s
 settle window, bailing the moment the session dies — and its two callers take that poll differently:
