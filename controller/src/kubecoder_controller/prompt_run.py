@@ -50,7 +50,7 @@ started, then the session it created; a run that waits for a slot reports that f
 (:class:`RunQueued`). It answers how it ended (:data:`RunEnd`).
 
 **A run that raises** outside the endings above is settled from how far it got: its session is
-ended if it created one, an environment it started gets the guarded stop, and it ends
+ended if it created one, the environment it reached gets its stop as in step 4, and it ends
 ``failed / controller-error`` with the environment and session it reached. Each of those steps
 that raises is logged and the next still runs.
 
