@@ -1547,6 +1547,55 @@ def test_waiting_runs_claim_a_freed_slot_first_in_first_out(
         assert success.env_id == env_id
 
 
+def test_a_run_waiting_behind_another_leaves_it_the_freed_slot_though_it_polls_first(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V21: among runs already waiting, the one that waited longer takes a freed slot. The slot
+    # frees just as the longer-waiting run's attempt is refused, so the run behind it polls first.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(FOREIGN, repo=OTHER_REPO, running=False)
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    refusing = h.context.env_service.start
+    free_after_refusing: list[str] = []
+
+    def start(env_id: str, *, overflow_timer: str | None = None) -> Environment:
+        try:
+            return refusing(env_id, overflow_timer=overflow_timer)
+        except ProblemException:
+            if env_id in free_after_refusing:
+                free_after_refusing.clear()
+                slots.free = 1
+            raise
+
+    h.context.env_service.start = start  # type: ignore[method-assign]
+    first = h.create(repo=OTHER_REPO)
+    second = h.create(at=AT + timedelta(minutes=1))
+    h.settles = [EnvStatus.running, EnvStatus.running]
+    gate = Gate()
+    h.streams.default = [gate, result_frame()]
+
+    async def scenario() -> None:
+        [ahead] = await h.tick_at(AT)
+        await _until(lambda: _queued_until(h, first.timer_id) is not None)
+        [behind] = await h.tick_at(AT + timedelta(minutes=1))
+        await _until(lambda: _queued_until(h, second.timer_id) is not None)
+        free_after_refusing.append(FOREIGN)
+        await _until(lambda: h.started != [])
+        assert h.started == [FOREIGN]
+        slots.free = 1
+        await _until(lambda: h.started == [FOREIGN, BETA])
+        gate.open()
+        await asyncio.gather(ahead, behind)
+
+    asyncio.run(scenario())
+
+    for timer, env_id in ((first, FOREIGN), (second, BETA)):
+        success = h.timer(timer.timer_id).last_success
+        assert success is not None
+        assert success.env_id == env_id
+
+
 def test_a_newly_fired_run_with_nothing_to_start_is_skipped_in_use_though_runs_wait(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
