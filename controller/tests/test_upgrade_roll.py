@@ -419,6 +419,27 @@ def test_the_startup_lease_stop_leaves_a_deleting_env_and_survives_a_failed_stop
     assert "env-a-wedged: the startup stop of its overflow-leased pod failed" in caplog.text
 
 
+def test_the_startup_lease_stop_leaves_an_env_whose_record_the_repair_reseeded(
+    settings: Settings, metadata_store: MetadataStore, caplog: Any
+) -> None:
+    # Gate 5's invariant holds on the startup pass too: a stop would clear the poison-record
+    # repair's quarantine marker and error, so the fault would go invisible.
+    core = FakeCoreV1()
+    context = make_context(ROOMY, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-poison", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-poison", overflow_lease="t-nightly")
+    write_corrupt_env(metadata_store, "env-poison")
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.stop_leased()
+
+    assert _pod_deletes(core) == []
+    after = metadata_store.read("env-poison")
+    assert after.quarantined_at is not None
+    assert after.has_error
+    assert "env env-poison: NOT stopped" in caplog.text
+
+
 def test_the_roll_stops_a_stale_leased_pod_instead_of_restarting_it(
     settings: Settings, metadata_store: MetadataStore, caplog: Any
 ) -> None:

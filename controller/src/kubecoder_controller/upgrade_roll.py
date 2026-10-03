@@ -326,7 +326,8 @@ class UpgradeRollService:
         """Stop every env whose pod carries a timer overflow lease, alive or a dead corpse (slice
         240, ruling D1): at boot each lease has lost its run. A plain ``stop`` whatever the env's
         sessions — no session read, no forced-stop record (ruling B1). A terminating pod is already
-        going, and an env under ``op=delete`` belongs to its teardown.
+        going, an env under ``op=delete`` belongs to its teardown, and a quarantined env is left as
+        gate 5 leaves it.
 
         Runs after the watch has warmed the cache (an unwarmed cache shows no pod, so it would stop
         nothing) and before :meth:`roll`. One env's failure is logged and the pass moves on; the
@@ -342,6 +343,19 @@ class UpgradeRollService:
             try:
                 meta = self._meta.read(env_id)
                 if meta is None or meta.op is EnvOp.delete:
+                    continue
+                # Gate 5's invariant: a stop clears the poison-record repair's quarantine marker
+                # and error, so the fault would go invisible.
+                if meta.quarantined_at is not None:
+                    logger.warning(
+                        "env %s: NOT stopped — its pod carries the overflow lease of timer %s, but "
+                        "its %s was corrupt and this record is the repair's stand-in; a stop would "
+                        "clear the quarantine error. Stop it yourself once you have dealt with the "
+                        "record.",
+                        env_id,
+                        pod.overflow_lease,
+                        METADATA_FILENAME,
+                    )
                     continue
                 logger.info(
                     "env %s: its pod carries the overflow lease of timer %s, whose run the "
