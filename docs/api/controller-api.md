@@ -1450,7 +1450,9 @@ how late it started. A one-off's occurrence is its `at`.
   sessions. That stop lists no sessions and records nothing, so no `lastForcedStop` lands for it;
   the lost run's own outcome is recorded below. The upgrade roll never restarts an environment
   whose pod carries a lease: one it reaches is stopped instead, and that stop records nothing
-  either. Once the restart's upgrade roll has finished, and before the first check, the controller records every
+  either. Neither stops an environment whose record was found corrupt and replaced by the
+  controller's repair, since a stop would clear the error that repair recorded: the controller
+  logs a warning and leaves it running, holding its overflow slot until the operator stops it. Once the restart's upgrade roll has finished, and before the first check, the controller records every
   timer whose `running` is set `failed` / `controller-restarted` and clears `running`. It then ends
   the run's session if that survived the restart, and gives an environment the run had started the
   same guarded stop, holding it from every run until that is done. The same pass cleans up after
