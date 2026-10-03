@@ -179,7 +179,8 @@ function environmentsRow(view: CapacityView, labelFor: (envId: string) => string
   if (atCap) {
     row.tooltip =
       'The node is at its configured cap: the admission gate refuses the next create or start' +
-      ' until a slot frees up.';
+      " until a slot frees up; only a scheduled timer run's start may still take an overflow slot" +
+      ' above it.';
     row.icon = { icon: 'warning', color: 'charts.yellow' };
   }
   return row;
