@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
@@ -30,11 +31,24 @@ const statusWaitCapMs = 10000
 // client), and errors map through the raw engine/manager sentinels: headless.IsBusy → 409
 // session-busy, headless/session.IsUnknownSession → 404 not-found, else 500.
 
-// createHeadless registers a headless session and returns its status snapshot (200).
+// createHeadless registers a headless session and returns its status snapshot (200). An env NAME
+// under session.ReservedEnvPrefix is refused with 400 validation-error before anything is created:
+// a pass-through KUBECODER_SESSION_NAME would re-key the session's registry row.
 func createHeadless(rt *runtime.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req contracts.HeadlessCreateRequest
 		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: absent/malformed body → all defaults
+		for _, kv := range req.Env {
+			if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, session.ReservedEnvPrefix) {
+				problem.Write(w, problem.New(
+					http.StatusBadRequest,
+					contracts.ProblemTypeValidationError,
+					fmt.Sprintf("invalid env %q: NAME must not begin with %s (reserved for the environment's own variables)",
+						kv, session.ReservedEnvPrefix),
+				))
+				return
+			}
+		}
 		snap, err := rt.Drive.Create(req)
 		if err != nil {
 			writeInternal(w, "failed to create headless session")

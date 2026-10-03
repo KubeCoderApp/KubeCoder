@@ -59,6 +59,12 @@ func SetStateDir(dir string) (previous string) {
 // session name (the report correlates to the registry slot by this name).
 const EnvVarSessionName = "KUBECODER_SESSION_NAME"
 
+// ReservedEnvPrefix is the environment's own env-var namespace: the worker injects
+// EnvVarSessionName at launch, and the pod carries KUBECODER_ENV_TOKEN, KUBECODER_CONTROL_TOKEN and
+// KUBECODER_CONTROLLER_URL. A headless create's pass-through env refuses the whole prefix, not the
+// four names — in `kc` and in the worker's create route alike.
+const ReservedEnvPrefix = "KUBECODER_"
+
 // TmuxTarget builds the EXACT-match tmux target token for a session name. tmux's `-t <name>`
 // PREFIX-matches when the exact name is absent (so `-t claude` would resolve to `claude-2`); a
 // target beginning with `=` disables that prefix/pattern matching and selects only the session

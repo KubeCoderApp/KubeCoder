@@ -18,6 +18,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
 	"github.com/pvginkel/KubeCoder/worker/internal/timercli"
@@ -467,22 +468,17 @@ func newCreateHeadlessCmd() *cobra.Command {
 	return cmd
 }
 
-// reservedEnvPrefix is the environment's own env-var namespace: the worker injects
-// KUBECODER_SESSION_NAME at launch, and the pod carries KUBECODER_ENV_TOKEN, KUBECODER_CONTROL_TOKEN
-// and KUBECODER_CONTROLLER_URL. The whole prefix is refused, not the four names.
-const reservedEnvPrefix = "KUBECODER_"
-
 // envTokenError reports why a -e/--env token is refused, or "" when it passes. Two rules: the token
 // is a well-formed NAME=VALUE — an `=` with a non-empty NAME before it, where the VALUE may be empty
-// (`NAME=`) and may itself contain `=` or `,` — and NAME does not begin with reservedEnvPrefix. The
-// refusal is the CLI's alone: the worker-side merge in headless.buildEnv stays unrestricted.
+// (`NAME=`) and may itself contain `=` or `,` — and NAME does not begin with
+// session.ReservedEnvPrefix, which the worker's create route refuses too.
 func envTokenError(kv string) string {
 	name, _, ok := strings.Cut(kv, "=")
 	if !ok || name == "" {
 		return "want NAME=VALUE with a non-empty NAME"
 	}
-	if strings.HasPrefix(name, reservedEnvPrefix) {
-		return "NAME must not begin with " + reservedEnvPrefix + " (reserved for the environment's own variables)"
+	if strings.HasPrefix(name, session.ReservedEnvPrefix) {
+		return "NAME must not begin with " + session.ReservedEnvPrefix + " (reserved for the environment's own variables)"
 	}
 	return ""
 }

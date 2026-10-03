@@ -377,7 +377,8 @@ never disagree about either.
 resume; `agent` / `model` / `reasoningEffort` select the driven agent's parameters. `env` is an
 **ordered** list of already-validated `NAME=VALUE` strings passed through to the spawned `claude`
 process environment — order and duplicate names are preserved (it maps 1:1 to `os.Environ()`);
-absent/empty adds no pass-through vars. `disableSlashCommands` / `strictMcpConfig` / `mcpConfig`
+absent/empty adds no pass-through vars. A NAME beginning with `KUBECODER_`, the environment's own
+namespace, is refused here too: `400 validation-error`, and no session is created. `disableSlashCommands` / `strictMcpConfig` / `mcpConfig`
 carry the same-named `claude` flags into the spawned argv. The two booleans default to `false`,
 which means "do not pass the flag"; `mcpConfig` is an **ordered** list emitted as one `--mcp-config <value>` argv pair per
 entry, each value a path or inline JSON, never comma-split and validated nowhere below `claude`
@@ -707,6 +708,7 @@ malformed/empty body reads as `""` — a clear):
 | `200` | read; tunnel state; sshd status; session list; session start op result; status snapshot; session log; project-command result (incl. `ok=false` for a failing command); the `/notifications` and headless `response` SSE streams |
 | `202` | headless turn accepted (`…/messages`) — no body |
 | `204` | tunnel stopped; session ended; turn interrupted; env-name updated/cleared; sshd host identity accepted |
+| `400` | `validation-error` — a headless create whose `env` carries a `KUBECODER_`-prefixed NAME |
 | `401` | bad/absent per-env control token (every route except the two probes) |
 | `404` | `not-found` — a session name the route cannot resolve (status, headless drive ops); unknown project `{verb}` or component |
 | `409` | capability not enabled (`capability-unavailable`); headless send to a busy session (`session-busy`) |

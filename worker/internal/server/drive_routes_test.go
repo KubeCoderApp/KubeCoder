@@ -58,6 +58,62 @@ func TestCreateHeadless(t *testing.T) {
 	}
 }
 
+// A create whose env carries a NAME under the reserved KUBECODER_ prefix is refused 400
+// validation-error on BOTH front doors — the token-wrapped ③ route and the unauthenticated localhost
+// one — and never reaches the Drive; an unreserved NAME (incl. one merely containing the prefix)
+// passes through.
+func TestCreateHeadlessReservedEnv(t *testing.T) {
+	doors := []struct {
+		name string
+		post func(fd *internaltest.FakeDrive, body string) *httptest.ResponseRecorder
+	}{
+		{"surface3", func(fd *internaltest.FakeDrive, body string) *httptest.ResponseRecorder {
+			return doBodyToken(t, server.New(readyDrive(fd)), "POST", "/sessions/headless", authToken, body)
+		}},
+		{"local", func(fd *internaltest.FakeDrive, body string) *httptest.ResponseRecorder {
+			return doBody(t, localDrive(fd), "POST", "/local/sessions/headless", body)
+		}},
+	}
+	cases := []struct {
+		name    string
+		env     string
+		refused bool
+	}{
+		{"session name", `["KUBECODER_SESSION_NAME=x"]`, true},
+		{"bare prefix", `["KUBECODER_=x"]`, true},
+		{"after an allowed one", `["TZ=UTC","KUBECODER_ENV_TOKEN=x"]`, true},
+		{"no value", `["KUBECODER_X"]`, true},
+		{"unreserved", `["TZ=UTC","MY_KUBECODER_X=1"]`, false},
+		{"lowercase", `["kubecoder_x=1"]`, false},
+	}
+	for _, door := range doors {
+		for _, tc := range cases {
+			t.Run(door.name+"/"+tc.name, func(t *testing.T) {
+				fd := &internaltest.FakeDrive{CreateSnap: contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless}}
+				rec := door.post(fd, `{"env":`+tc.env+`}`)
+				if !tc.refused {
+					if rec.Code != http.StatusOK || len(fd.CreateReqs) != 1 {
+						t.Fatalf("status = %d, Create calls = %d; want 200 and 1", rec.Code, len(fd.CreateReqs))
+					}
+					return
+				}
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d, want 400", rec.Code)
+				}
+				var p contracts.Problem
+				decode(t, rec, &p)
+				if p.Type != string(contracts.ProblemTypeValidationError) ||
+					!strings.Contains(p.Title, "NAME must not begin with KUBECODER_") {
+					t.Errorf("problem = %+v, want validation-error naming the reserved prefix", p)
+				}
+				if len(fd.CreateReqs) != 0 {
+					t.Errorf("Create calls = %d, want 0", len(fd.CreateReqs))
+				}
+			})
+		}
+	}
+}
+
 // --- send --------------------------------------------------------------------
 
 // A send returns 202 with NO body and delivers the message to the engine.

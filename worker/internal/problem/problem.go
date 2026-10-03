@@ -1,7 +1,6 @@
 // Package problem renders RFC 9457 application/problem+json errors for the worker
 // control API (surface ③). Every non-2xx response is a Problem document with a stable
-// `type` slug, matching the other KubeCoder surfaces. The worker only ever raises
-// unauthenticated (401), capability-unavailable (409) and internal (500).
+// `type` slug, matching the other KubeCoder surfaces.
 package problem
 
 import (
