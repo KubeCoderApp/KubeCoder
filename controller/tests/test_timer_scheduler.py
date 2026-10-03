@@ -1535,6 +1535,9 @@ def test_waiting_runs_claim_a_freed_slot_first_in_first_out(
         await _until(lambda: _queued_until(h, second.timer_id) is not None)
         slots.free = 1
         await _until(lambda: h.started == [FOREIGN, BETA])
+        # Both settled holds are entered before either run can end: an ending run's own hold
+        # would otherwise pop the settle scripted for BETA's start.
+        await _until(lambda: len(h.holds) == 2)
         gate.open()
         await asyncio.gather(waiting, fired)
 
@@ -1585,6 +1588,9 @@ def test_a_run_waiting_behind_another_leaves_it_the_freed_slot_though_it_polls_f
         assert h.started == [FOREIGN]
         slots.free = 1
         await _until(lambda: h.started == [FOREIGN, BETA])
+        # Both settled holds are entered before either run can end: an ending run's own hold
+        # would otherwise pop the settle scripted for BETA's start.
+        await _until(lambda: len(h.holds) == 2)
         gate.open()
         await asyncio.gather(ahead, behind)
 
