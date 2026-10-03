@@ -33,7 +33,13 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from kubecoder_contracts import EnvIssue, EnvStatus, IssueSeverity, ProblemType
+from kubecoder_contracts import (
+    CreateEnvironmentTimerRequest,
+    EnvIssue,
+    EnvStatus,
+    IssueSeverity,
+    ProblemType,
+)
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
@@ -335,6 +341,104 @@ def test_a_rolled_pod_reads_as_commanded_never_as_an_eviction(
     assert fleet.errored() == set()
     executor.run_pending()  # the queued bring-up lands: a new pod, composed by THIS deployment
     assert _stamp(core, "env-rolled") == SAMPLE_DEPLOYMENT_ID
+
+
+# --- a leased env is stopped, never rolled (slice 240, ruling D1) ---------------------------
+
+
+def test_the_lifespan_stops_every_leased_env_before_the_roll_and_records_nothing(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V10: at controller start every env whose pod carries the overflow lease — stale or current,
+    # alive or a dead corpse — is stopped, and stays down; the roll, spawned after, finds it
+    # already converging down. A terminating leased pod is already going and is not deleted again.
+    # The unleased stale env beside them is rolled as ever.
+    core = FakeCoreV1()
+    fleet = RecordingFleetHub(metadata_store.root)
+    context = make_context(ROOMY, settings, metadata_store, core_v1=core, fleet_hub=fleet)
+    lease = context.timers.create(
+        REPO, CreateEnvironmentTimerRequest(title="Nightly", prompt="Triage.", cron="0 3 * * *")
+    ).timer_id
+    leased = ("env-leased-stale", "env-leased-current", "env-leased-corpse")
+    for env_id in (*leased, "env-leased-terminating", "env-stale"):
+        write_env(metadata_store, env_id, REPO, op=EnvOp.start)
+    seed_pod(core, "env-leased-stale", deployment_id=OLD, overflow_lease=lease)
+    seed_pod(core, "env-leased-current", deployment_id=SAMPLE_DEPLOYMENT_ID, overflow_lease=lease)
+    seed_pod(
+        core,
+        "env-leased-corpse",
+        deployment_id=SAMPLE_DEPLOYMENT_ID,
+        overflow_lease=lease,
+        phase="Failed",
+        ready=False,
+    )
+    seed_pod(core, "env-leased-terminating", deployment_id=OLD, overflow_lease=lease, deleting=True)
+    seed_pod(core, "env-stale", deployment_id=OLD)
+    roll = context.upgrade_roll.roll
+    ops_at_roll: dict[str, EnvOp] = {}
+
+    def _probe_roll() -> None:
+        ops_at_roll.update({env_id: metadata_store.read(env_id).op for env_id in leased})
+        roll()
+
+    context.upgrade_roll.roll = _probe_roll  # type: ignore[method-assign]
+
+    with parked_watch(context.watch), TestClient(create_app(context)):
+        pass  # the exit joins the roll
+
+    assert ops_at_roll == dict.fromkeys(leased, EnvOp.stop)  # stopped BEFORE the roll walked
+    assert sorted(_pod_deletes(core)) == sorted((*leased, "env-stale"))
+    for env_id in leased:
+        assert _cluster_pod(core, env_id) is None  # …and never brought back
+        assert metadata_store.read(env_id).op is EnvOp.stop
+    assert _stamp(core, "env-stale") == SAMPLE_DEPLOYMENT_ID
+    # Ruling B1: the startup stop writes no forced-stop record, so the bot has nothing to announce.
+    assert context.timers.get(lease).last_forced_stop is None
+    assert fleet.notifications == []
+
+
+def test_the_startup_lease_stop_leaves_a_deleting_env_and_survives_a_failed_stop(
+    settings: Settings, metadata_store: MetadataStore, caplog: Any
+) -> None:
+    # An env under op=delete belongs to its teardown, and one env's failed stop never aborts the
+    # pass: the next leased env is still stopped.
+    core = WedgedCore(wedged={"env-a-wedged"})
+    context = make_context(ROOMY, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-a-wedged", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-a-wedged", overflow_lease="t-nightly")
+    write_env(metadata_store, "env-b-leased", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-b-leased", overflow_lease="t-nightly")
+    write_env(metadata_store, "env-c-deleting", REPO, op=EnvOp.delete)
+    _seed_running(core, context.cache, "env-c-deleting", overflow_lease="t-nightly")
+
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.stop_leased()
+
+    assert _pod_deletes(core) == ["env-b-leased"]
+    assert metadata_store.read("env-c-deleting").op is EnvOp.delete
+    assert "env-a-wedged: the startup stop of its overflow-leased pod failed" in caplog.text
+
+
+def test_the_roll_stops_a_stale_leased_pod_instead_of_restarting_it(
+    settings: Settings, metadata_store: MetadataStore, caplog: Any
+) -> None:
+    # V11: a leased pod the startup stop did not clear is torn down by the roll and left down —
+    # never stop → start.
+    core = FakeCoreV1()
+    context = make_context(ROOMY, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-leased", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-leased", deployment_id=OLD, overflow_lease="t-nightly")
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    assert _pod_deletes(core) == ["env-leased"]
+    assert _cluster_pod(core, "env-leased") is None
+    meta = metadata_store.read("env-leased")
+    assert meta.op is EnvOp.stop
+    assert meta.issues == []
+    assert "0 rolled" in caplog.text
+    assert "1 stopped instead (their pod carried a timer overflow lease)" in caplog.text
 
 
 # --- the predicate, case by case (CT-09/CT-10/CT-11/CT-12) ----------------------------------

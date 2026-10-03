@@ -65,6 +65,13 @@ down). If that env's pod is *stale*, the pass returns with it still running the 
 deployment's worker: the invariant's single, named exception. It is not silent — the skip logs at
 **warning**, per env, and is counted apart from the benign skips.
 
+**A leased env is stopped, never rolled** (slice 240, ruling D1). A pod carrying a timer overflow
+lease (``OVERFLOW_LEASE_ANNOTATION``) belongs to a run, and at boot no run is in flight: a restart
+ends each one ``failed / controller-restarted`` and nothing resumes it. ``stop_leased`` stops every
+such env before the roll walks; a leased pod the roll still reaches — that stop failed — gets the
+roll's tear-down without the ``start()``. Neither stop lists sessions or writes a forced-stop record
+on the timer (ruling B1).
+
 **Idempotent by construction.** After a roll the env's new pod carries the current id, so a second
 boot on the same deployment rolls nothing; a controller OOM / crash-loop / in-place container
 restart keeps the **same** pod and therefore the **same** id, so it too rolls nothing — which is the
@@ -128,6 +135,8 @@ class _Outcome(StrEnum):
     # Gate 5: the record is the poison-record repair's stand-in (slice 063). Like the gate-3 stale
     # skip this leaves a stale worker running, so it never shares a bucket with the benign skips.
     quarantined = "record-corrupt"
+    # The pod carries a timer overflow lease: torn down, never brought back (slice 240).
+    lease_stopped = "lease-stopped"
 
 
 def _start_refused_error(cause: str, time: datetime) -> EnvIssue:
@@ -313,6 +322,40 @@ class UpgradeRollService:
         # to "roll every env on every start" — wasteful, but never stale).
         self._deployment_id = deployment_id
 
+    def stop_leased(self) -> None:
+        """Stop every env whose pod carries a timer overflow lease, alive or a dead corpse (slice
+        240, ruling D1): at boot each lease has lost its run. A plain ``stop`` whatever the env's
+        sessions — no session read, no forced-stop record (ruling B1). A terminating pod is already
+        going, and an env under ``op=delete`` belongs to its teardown.
+
+        Runs after the watch has warmed the cache (an unwarmed cache shows no pod, so it would stop
+        nothing) and before :meth:`roll`. One env's failure is logged and the pass moves on; the
+        roll tears down a stale leased pod this pass left (:meth:`_roll_one`)."""
+        for env_id in sorted(self._cache.running_env_ids()):
+            pod = self._cache.get_pod(env_id)
+            if (
+                pod is None
+                or pod.overflow_lease is None
+                or pod_liveness(pod) is PodLiveness.terminating
+            ):
+                continue
+            try:
+                meta = self._meta.read(env_id)
+                if meta is None or meta.op is EnvOp.delete:
+                    continue
+                logger.info(
+                    "env %s: its pod carries the overflow lease of timer %s, whose run the "
+                    "controller restart ended; stopping it",
+                    env_id,
+                    pod.overflow_lease,
+                )
+                self._env_service.stop(env_id)
+            except Exception:  # noqa: BLE001 — one env's failure must never abort the pass
+                logger.exception(
+                    "env %s: the startup stop of its overflow-leased pod failed; the pass moves on",
+                    env_id,
+                )
+
     def roll(self) -> None:
         """Walk every env folder on the share; restart each one running a pod this deployment did
         not compose.
@@ -365,6 +408,12 @@ class UpgradeRollService:
             if quarantined
             else ""
         )
+        lease_stopped = outcomes[_Outcome.lease_stopped]
+        lease_term = (
+            f", {lease_stopped} stopped instead (their pod carried a timer overflow lease)"
+            if lease_stopped
+            else ""
+        )
         # The summary is emitted even when nothing rolled — a pass that rolls nothing must still be
         # visibly a pass that RAN (CT-14).
         logger.info(
@@ -380,7 +429,7 @@ class UpgradeRollService:
             outcomes[_Outcome.converging_down],
             outcomes[_Outcome.job_in_flight],
             outcomes[_Outcome.current],
-            stale_term + quarantined_term,
+            stale_term + quarantined_term + lease_term,
         )
 
     def _roll_one(self, env_id: str) -> _Outcome:
@@ -436,6 +485,8 @@ class UpgradeRollService:
         # rolled, and a repaired env is exactly that. The operator's own op clears the marker.
         if meta.quarantined_at is not None:
             return self._skip_quarantined(env_id, pod.deployment_id)
+        if pod.overflow_lease is not None:
+            return self._stop_leased_one(env_id, pod.overflow_lease)
         return self._restart(env_id, pod.deployment_id)
 
     def _skip_quarantined(self, env_id: str, stamp: str | None) -> _Outcome:
@@ -482,6 +533,17 @@ class UpgradeRollService:
             self._deployment_id,
         )
         return _Outcome.stale_job_in_flight
+
+    def _stop_leased_one(self, env_id: str, timer_id: str) -> _Outcome:
+        """The env's pod carries a timer overflow lease that :meth:`stop_leased` did not clear:
+        tear it down and leave it down — a leased env is never restarted (slice 240, ruling D1)."""
+        logger.warning(
+            "env %s: NOT rolled — its pod carries the overflow lease of timer %s, and a leased "
+            "environment is never restarted; stopping it instead",
+            env_id,
+            timer_id,
+        )
+        return _Outcome.lease_stopped if self._tear_down(env_id) else _Outcome.failed
 
     def _restart(self, env_id: str, stamp: str | None) -> _Outcome:
         """``stop()`` → ``start()``: the same pod-recreate path ``EnvironmentService.restart``

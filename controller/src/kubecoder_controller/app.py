@@ -171,6 +171,11 @@ def create_app(context: ControllerContext) -> FastAPI:
         # detector honestly (its start's ``set_op`` clears the pod-alive marker), so closing the
         # window any earlier would re-open the race for the envs the pass had not yet reached.
         context.departure.close_boot_window()
+        # 240 — stop every env whose pod carries a timer overflow lease: no run survives a restart,
+        # so each lease has lost its run (ruling D1). After the warm (it reads leases off the cache)
+        # and BEFORE the roll is spawned below, which must never restart a leased env. Awaited: it
+        # costs one pod delete per leased env.
+        await anyio.to_thread.run_sync(context.upgrade_roll.stop_leased)
         context.stuck_env_loop.start()
         # The cache is now warm, so the running set is derivable: dial every already-running env.
         if context.notifications is not None:

@@ -1392,7 +1392,7 @@ how late it started. A one-off's occurrence is its `at`.
   live read lists its sessions; a read that fails does not hold the stop back. The stop lands as
   `lastForcedStop` on the timer the lease names, whichever run made it, and on no timer when that
   timer has been deleted. A stop that fails is logged and records nothing; the lease stays on the
-  pod, so the next run that ends there stops it. A pod rebuilt by an explicit restart, or one
+  pod, so the next run that ends there, or the next controller start, stops it. A pod rebuilt by an explicit restart, or one
   replacing a pod lost to eviction, carries no lease. Nothing warns before the stop.
 - **The turn** is a standard headless session: created with the timer's `model` and
   `reasoningEffort` (no agent, no environment variables, `strictMcpConfig` false), the prompt sent,
@@ -1427,8 +1427,13 @@ how late it started. A one-off's occurrence is its `at`.
 - **Deleting a timer whose run is in flight** stops its later occurrences only. The run finishes
   and ends its session, and its outcome and log are discarded: no read or frame shows the timer
   again.
-- **A controller restart loses a run in flight**, and nothing re-attaches to it. Once the
-  restart's upgrade roll has finished, and before the first check, the controller records every
+- **A controller restart loses a run in flight**, and nothing re-attaches to it. Every overflow
+  lease has therefore lost its run: at start, before its upgrade roll of running environments, the
+  controller stops every environment whose pod carries a lease, alive or dead, whatever its
+  sessions. That stop lists no sessions and records nothing, so no `lastForcedStop` lands for it;
+  the lost run's own outcome is recorded below. The upgrade roll never restarts an environment
+  whose pod carries a lease: one it reaches is stopped instead, and that stop records nothing
+  either. Once the restart's upgrade roll has finished, and before the first check, the controller records every
   timer whose `running` is set `failed` / `controller-restarted` and clears `running`. It then ends
   the run's session if that survived the restart, and gives an environment the run had started the
   same guarded stop, holding it from every run until that is done. The same pass cleans up after

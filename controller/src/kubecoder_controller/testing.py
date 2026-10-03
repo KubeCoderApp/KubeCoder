@@ -53,6 +53,7 @@ from .constants import (
     LABEL_ENV_ID,
     LABEL_MANAGED_BY,
     MANAGED_BY,
+    OVERFLOW_LEASE_ANNOTATION,
 )
 from .context import PROJECT_COMMAND_TIMEOUT, ControllerContext
 from .dead_weight import DeadWeightDetector
@@ -282,6 +283,7 @@ def seed_pod(
     reason: str | None = None,
     disrupted_by: str | None = None,
     deployment_id: str | None = None,
+    overflow_lease: str | None = None,
     container_statuses: list[dict[str, Any]] | None = None,
     init_container_statuses: list[dict[str, Any]] | None = None,
     uid: str | None = None,
@@ -304,7 +306,8 @@ def seed_pod(
     ``deployment_id`` stamps the composer's deployment annotation (slice 083) — that is what makes a
     seeded pod look like one composed by a *previous* deployment (any other value) or by *this* one
     (``SAMPLE_DEPLOYMENT_ID``); omit it for a pre-slice, **unstamped** pod, which the boot roll
-    reads as stale. ``container_statuses`` / ``init_container_statuses`` are the status subresource
+    reads as stale. ``overflow_lease`` annotates the timer overflow lease naming that timer (slice
+    240). ``container_statuses`` / ``init_container_statuses`` are the status subresource
     lists verbatim (``name`` + ``restart_count`` are what the per-container restart position reads);
     omit them for a pod whose containers have no history worth stating.
 
@@ -337,8 +340,13 @@ def seed_pod(
         obj["status"]["conditions"].append(
             {"type": DISRUPTION_TARGET_CONDITION, "status": "True", "reason": disrupted_by}
         )
+    annotations: dict[str, str] = {}
     if deployment_id is not None:
-        obj["metadata"]["annotations"] = {DEPLOYMENT_ID_ANNOTATION: deployment_id}
+        annotations[DEPLOYMENT_ID_ANNOTATION] = deployment_id
+    if overflow_lease is not None:
+        annotations[OVERFLOW_LEASE_ANNOTATION] = overflow_lease
+    if annotations:
+        obj["metadata"]["annotations"] = annotations
     core.pods = [p for p in core.pods if pod_key(p) != naming.pod_name(env_id)] + [obj]
     return obj
 
