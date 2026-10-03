@@ -102,7 +102,8 @@ Every non-2xx a surface **raises** carries `Content-Type: application/problem+js
   "type": "admission-blocked",
   "title": "node srvk8s4 is at its environment limit",
   "status": 409,
-  "node": "srvk8s4", "runningEnvironments": 5, "maxEnvironments": 5
+  "node": "srvk8s4", "runningEnvironments": 5, "maxEnvironments": 5,
+  "overflowEnvironments": 0, "overflowSlots": 1
 }
 ```
 
