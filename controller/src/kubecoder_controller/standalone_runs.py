@@ -39,7 +39,15 @@ from kubecoder_contracts import (
 
 from .environment_service import require_repo_format
 from .errors import ProblemException
-from .prompt_run import PromptRunner, RunEnd, RunReached, RunRequest, logged, outcome_record
+from .prompt_run import (
+    PromptRunner,
+    RunEnd,
+    RunQueued,
+    RunReached,
+    RunRequest,
+    logged,
+    outcome_record,
+)
 from .standalone_run_store import StandaloneRunStore, StoredRun
 from .timers import default_when_empty, require_prompt
 from .webhooks import WebhookSender
@@ -144,8 +152,10 @@ class StandaloneRunService:
     async def _run(self, run: StoredRun, request: RunRequest, webhook_url: str | None) -> None:
         label = _label(run.run_id)
 
-        async def report(now: RunReached) -> None:
+        async def report(now: RunReached | RunQueued) -> None:
             nonlocal run
+            # A prompt run names no scheduled timer, so it never waits for a slot.
+            assert isinstance(now, RunReached)
             run = run.model_copy(
                 update={
                     "env_id": now.env_id,

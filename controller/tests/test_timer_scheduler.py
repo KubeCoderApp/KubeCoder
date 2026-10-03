@@ -65,6 +65,8 @@ from kubecoder_controller.prompt_run import (
     CLAMP_MARK,
     RESULT_LIMIT_BYTES,
     PromptRunner,
+    RunFailure,
+    RunRequest,
     clamp_result,
 )
 from kubecoder_controller.sessions import SessionService
@@ -89,6 +91,9 @@ TOKEN = "control-token"
 # 10:00 in Amsterdam (CEST, +02:00), the sample deployment's zone.
 NOW = datetime(2026, 9, 18, 8, 0, tzinfo=UTC)
 AT = NOW + timedelta(minutes=5)
+
+# Seconds between a waiting run's attempts (slice 240).
+QUEUE_POLL = 0.01
 
 ALPHA = "pvginkel-kubecoder-000002"
 BETA = "pvginkel-kubecoder-000001"
@@ -304,6 +309,7 @@ class Harness:
         self,
         run_timeout: timedelta = timedelta(minutes=60),
         *,
+        queue: timedelta = timedelta(0),
         recovered: bool = True,
         timers: TimerService | None = None,
     ) -> PromptRunner:
@@ -317,8 +323,10 @@ class Harness:
             self.sessions,
             (timers or self.context.timers).record_forced_stop,
             run_timeout=run_timeout,
+            queue=queue,
             clock=self.clock,
             reopen_delay=0,
+            queue_poll=QUEUE_POLL,
         )
         if recovered:
             asyncio.run(runner.recover())
@@ -329,9 +337,10 @@ class Harness:
         timers: TimerService,
         run_timeout: timedelta = timedelta(minutes=60),
         *,
+        queue: timedelta = timedelta(0),
         recovered: bool = True,
     ) -> TimerScheduler:
-        runner = self.new_runner(run_timeout, recovered=recovered, timers=timers)
+        runner = self.new_runner(run_timeout, queue=queue, recovered=recovered, timers=timers)
         return TimerScheduler(timers, runner, clock=self.clock)
 
     def restarted(self, *, recovered: bool = True) -> tuple[TimerService, TimerScheduler]:
@@ -465,6 +474,7 @@ def make_harness(
     metadata_store: MetadataStore,
     *,
     run_timeout: timedelta = timedelta(minutes=60),
+    queue: timedelta = timedelta(0),
 ) -> Harness:
     clock = Clock(NOW)
     core = FakeCoreV1()
@@ -479,7 +489,7 @@ def make_harness(
         streams,  # type: ignore[arg-type]
     )
     h = Harness(context, core, clock, worker, streams, sessions)
-    h.scheduler = h.new_scheduler(context.timers, run_timeout)
+    h.scheduler = h.new_scheduler(context.timers, run_timeout, queue=queue)
     return h
 
 
@@ -611,6 +621,7 @@ def test_the_running_record_names_the_env_and_session_while_the_run_is_in_flight
             "env_id": ALPHA,
             "session_name": "claude-1",
             "started_environment": False,
+            "queued_until": None,
         }
         assert h.published(timer.timer_id) == read
         gate.open()
@@ -1292,6 +1303,326 @@ def test_a_leased_environment_already_stopping_is_not_stopped_or_recorded(
 
 
 # --- overlap and missed occurrences -------------------------------------------------------
+
+
+# --- slice 240: a scheduled run that finds no slot waits for one (timers.queueMinutes) ----------
+
+QUEUE = timedelta(minutes=30)
+AT_CAPACITY = ProblemException(409, ProblemType.admission_blocked, "node n is at capacity")
+
+
+class Slots:
+    """The node's free slots, as the start's admission check counts them: a start takes one, and
+    one with none free is refused admission."""
+
+    def __init__(self, h: Harness, free: int = 0) -> None:
+        self.free = free
+        self.refused = 0
+        real = h.context.env_service.start
+
+        def start(env_id: str, *, overflow_timer: str | None = None) -> Environment:
+            if self.free == 0:
+                self.refused += 1
+                raise AT_CAPACITY
+            self.free -= 1
+            return real(env_id, overflow_timer=overflow_timer)
+
+        h.context.env_service.start = start  # type: ignore[method-assign]
+
+
+def _queued_until(h: Harness, timer_id: str) -> datetime | None:
+    running = h.timer(timer_id).running
+    return None if running is None else running.queued_until
+
+
+def test_a_scheduled_run_refused_admission_waits_and_starts_once_a_slot_frees(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V04 / V14 / V15: the run holds no claim while it waits and says until when; the occurrence
+    # due meanwhile is consumed as overlap; once a slot frees, the run starts and its queued state
+    # clears with its environment.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    timer = h.create(cron="*/5 * * * *")
+    first = NOW + timedelta(minutes=5)
+    h.streams.default = [result_frame()]
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(first)
+        await _until(lambda: slots.refused >= 2)
+        read = h.timer(timer.timer_id)
+        assert read.running is not None
+        assert (read.running.queued_until, read.running.env_id) == (first + QUEUE, None)
+        assert h.published(timer.timer_id) == read
+        assert h.scheduler._runner._claims == {}
+        assert await h.tick_at(first + timedelta(minutes=5)) == []
+        slots.free = 1
+        await run
+
+    asyncio.run(scenario())
+
+    read = h.timer(timer.timer_id)
+    assert read.running is None
+    assert read.last_success is not None
+    assert (read.last_success.scheduled_for, read.last_success.env_id) == (first, BETA)
+    assert h.started == [BETA]
+    assert h.stopped == [BETA]
+    assert len(h.worker.created) == 1
+
+
+def test_the_running_record_clears_its_queued_state_once_the_run_has_its_environment(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    timer = h.create()
+    gate = Gate()
+    h.streams.default = [gate, result_frame()]
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(AT)
+        await _until(lambda: _queued_until(h, timer.timer_id) is not None)
+        slots.free = 1
+        await _until(lambda: len(h.worker.sent) == 1)
+        read = h.timer(timer.timer_id)
+        assert read.running is not None
+        assert (read.running.env_id, read.running.queued_until) == (BETA, None)
+        assert read.running.started_environment is True
+        gate.open()
+        await run
+
+    asyncio.run(scenario())
+
+
+def test_a_waiting_run_whose_wait_runs_out_is_skipped_no_capacity(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    h = make_harness(config, settings, metadata_store, queue=timedelta(milliseconds=50))
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))
+
+    failure = h.timer(timer.timer_id).last_failure
+    assert failure is not None
+    assert (failure.outcome, failure.reason) == (
+        TimerFailureOutcome.skipped,
+        TimerFailureReason.no_capacity,
+    )
+    assert failure.judged == [TimerJudgedEnvironment(env_id=BETA, detail="not running (stopped)")]
+    assert slots.refused > 1  # it tried again while it waited
+    assert (h.started, h.stopped, h.worker.calls) == ([], [], [])
+    assert h.timer(timer.timer_id).running is None
+
+
+def test_with_no_wait_configured_a_scheduled_run_refused_admission_skips_at_once(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V18: timers.queueMinutes 0, the default, waits not at all.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))
+
+    failure = h.timer(timer.timer_id).last_failure
+    assert failure is not None
+    assert failure.reason is TimerFailureReason.no_capacity
+    assert slots.refused == 1
+
+
+def test_a_run_now_refused_admission_never_waits(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V06: a run asked for is interactive — no overflow, and no wait.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    timer = h.create(cron="0 3 * * *")
+
+    asyncio.run(_run_now(h, timer.timer_id))
+
+    failure = h.timer(timer.timer_id).last_failure
+    assert failure is not None
+    assert failure.reason is TimerFailureReason.no_capacity
+    assert slots.refused == 1
+
+
+def test_a_run_naming_no_scheduled_timer_never_waits(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V05: a prompt run's request names no scheduled timer (standalone_runs.py), so it never waits.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    runner = h.new_runner(queue=QUEUE)
+    reports: list[object] = []
+
+    async def report(now: object) -> None:
+        reports.append(now)
+
+    request = RunRequest(
+        repo=REPO, prompt="p", model=None, reasoning_effort=None, scheduled_timer=None
+    )
+    end = asyncio.run(runner.run(request, "prompt run r-1", report))
+
+    assert isinstance(end, RunFailure)
+    assert end.reason is TimerFailureReason.no_capacity
+    assert (slots.refused, reports) == (1, [])
+
+
+def test_a_project_environment_coming_available_serves_a_waiting_run_ahead_of_the_queue(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V04 / V21: the wait retries the whole pick-or-start, so the project's own environment going
+    # idle serves the run with no slot — though a run that waits longer still wants one.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(FOREIGN, repo=OTHER_REPO, running=False)
+    h.add_env(ALPHA, name="Alpha", sessions=[session_view("claude", working=True)])
+    h.add_env(BETA, name="beta", running=False)
+    slots = Slots(h)
+    ahead = h.create(repo=OTHER_REPO)
+    behind = h.create(at=AT + timedelta(minutes=1))
+    h.streams.default = [result_frame()]
+
+    async def scenario() -> None:
+        [first] = await h.tick_at(AT)
+        await _until(lambda: _queued_until(h, ahead.timer_id) is not None)
+        [second] = await h.tick_at(AT + timedelta(minutes=1))
+        await _until(lambda: _queued_until(h, behind.timer_id) is not None)
+        h.worker.sessions[ALPHA] = [session_view("claude", working=False)]
+        await second
+        assert _queued_until(h, ahead.timer_id) is not None
+        slots.free = 1
+        await first
+
+    asyncio.run(scenario())
+
+    served = h.timer(behind.timer_id).last_success
+    assert served is not None
+    assert served.env_id == ALPHA
+    started = h.timer(ahead.timer_id).last_success
+    assert started is not None
+    assert started.env_id == FOREIGN
+    assert h.started == [FOREIGN]
+
+
+def test_waiting_runs_claim_a_freed_slot_first_in_first_out(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V21: a run newly fired while another waits for a slot joins the back of the queue rather
+    # than take the slot that has just freed; the run that waited longer takes it.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(FOREIGN, repo=OTHER_REPO, running=False)
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    first = h.create(repo=OTHER_REPO)
+    second = h.create(at=AT + timedelta(minutes=1))
+    h.settles = [EnvStatus.running, EnvStatus.running]
+    gate = Gate()
+    h.streams.default = [gate, result_frame()]
+
+    async def scenario() -> None:
+        [waiting] = await h.tick_at(AT)
+        await _until(lambda: _queued_until(h, first.timer_id) is not None)
+        slots.free = 1
+        [fired] = await h.tick_at(AT + timedelta(minutes=1))
+        await _until(lambda: h.started == [FOREIGN])
+        await _until(lambda: _queued_until(h, second.timer_id) is not None)
+        slots.free = 1
+        await _until(lambda: h.started == [FOREIGN, BETA])
+        gate.open()
+        await asyncio.gather(waiting, fired)
+
+    asyncio.run(scenario())
+
+    assert h.started == [FOREIGN, BETA]
+    for timer, env_id in ((first, FOREIGN), (second, BETA)):
+        success = h.timer(timer.timer_id).last_success
+        assert success is not None
+        assert success.env_id == env_id
+
+
+def test_a_newly_fired_run_with_nothing_to_start_is_skipped_in_use_though_runs_wait(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The queue orders slots only: a run that would start nothing is skipped as it is today.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(FOREIGN, repo=OTHER_REPO, running=False)
+    h.add_env(ALPHA, sessions=[session_view("claude", working=True)])
+    slots = Slots(h)
+    waiting = h.create(repo=OTHER_REPO)
+    busy = h.create(at=AT + timedelta(minutes=1))
+
+    async def scenario() -> None:
+        [first] = await h.tick_at(AT)
+        await _until(lambda: _queued_until(h, waiting.timer_id) is not None)
+        await asyncio.gather(*await h.tick_at(AT + timedelta(minutes=1)))
+        slots.free = 1
+        await first
+
+    h.streams.default = [result_frame()]
+    asyncio.run(scenario())
+
+    failure = h.timer(busy.timer_id).last_failure
+    assert failure is not None
+    assert failure.reason is TimerFailureReason.in_use
+
+
+def test_queued_time_is_not_run_time(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V15: the run timeout counts from the send, so a wait longer than it times nothing out.
+    h = make_harness(
+        config, settings, metadata_store, run_timeout=timedelta(milliseconds=50), queue=QUEUE
+    )
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    timer = h.create()
+    h.streams.default = [result_frame()]
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(AT)
+        await asyncio.sleep(0.2)
+        slots.free = 1
+        await run
+
+    asyncio.run(scenario())
+
+    assert h.timer(timer.timer_id).last_success is not None
+
+
+def test_a_controller_restart_during_the_wait_records_the_run_controller_restarted(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V15: the wait is lost with its controller like any run in flight, and nothing resumes it.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(BETA, running=False)
+    Slots(h)
+    timer = h.create()
+
+    async def crash() -> None:
+        await h.tick_at(AT)
+        await _until(lambda: _queued_until(h, timer.timer_id) is not None)
+        await h.scheduler.stop()
+
+    asyncio.run(crash())
+    timers, scheduler = h.restarted()
+
+    asyncio.run(_recover(scheduler))
+
+    read = timers.get(timer.timer_id)
+    assert read.running is None
+    assert read.last_failure is not None
+    assert (read.last_failure.reason, read.last_failure.env_id) == (
+        TimerFailureReason.controller_restarted,
+        None,
+    )
+    assert h.started == []
 
 
 def test_an_occurrence_due_while_the_run_is_in_flight_is_consumed_and_records_nothing(
@@ -2345,6 +2676,7 @@ def test_both_composition_roots_wire_the_scheduler(
         assert runner._env_service is context.env_service
         assert runner._waiter is context.env_waiter
         assert runner._run_timeout == timedelta(minutes=60)
+        assert runner._queue == timedelta(0)
 
 
 def test_the_lifespan_starts_the_loop_and_stops_it(

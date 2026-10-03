@@ -4582,6 +4582,8 @@ def test_a_timer_serialises_camel_case_with_its_nulls_present() -> None:
         "envId": None,
         "sessionName": None,
         "startedEnvironment": True,
+        # Slice 240: null unless the run waits for an environment slot.
+        "queuedUntil": None,
     }
     assert wire["lastFailure"]["outcome"] == "skipped"
     assert wire["lastFailure"]["reason"] == "no-capacity"

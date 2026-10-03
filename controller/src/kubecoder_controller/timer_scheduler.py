@@ -8,7 +8,8 @@ run the operator asks for (:meth:`TimerScheduler.run_now`) is the same run, star
 scheduled for the moment it was asked for.
 
 What belongs to the timer wraps the run: ``running`` is filled in as the run reports how far it
-got — the environment it picked or started, then its session — and the run's end is recorded in
+got — until when it waits for an environment slot, the environment it picked or started, which
+clears the wait, then its session — and the run's end is recorded in
 ``lastSuccess`` or ``lastFailure``, its condensed log beside it, clearing ``running``, which
 publishes. A timer deleted mid-run stays deleted, and the outcome and log are discarded. A record
 write that raises is retried once as ``failed / controller-error``, so only a share refusing both
@@ -42,6 +43,7 @@ from kubecoder_contracts import TimerFailureReason
 from .prompt_run import (
     PromptRunner,
     RunFailure,
+    RunQueued,
     RunReached,
     RunRequest,
     log_end,
@@ -164,8 +166,13 @@ class TimerScheduler:
         )
         reached: RunReached | None = None
 
-        async def report(now: RunReached) -> None:
+        async def report(now: RunReached | RunQueued) -> None:
             nonlocal reached
+            if isinstance(now, RunQueued):
+                await anyio.to_thread.run_sync(
+                    partial(self._timers.update_running, timer_id, queued_until=now.until)
+                )
+                return
             reached = now
             await anyio.to_thread.run_sync(
                 partial(
@@ -174,6 +181,7 @@ class TimerScheduler:
                     env_id=now.env_id,
                     started_environment=now.started_environment,
                     session_name=now.session_name,
+                    queued_until=None,
                 )
             )
 

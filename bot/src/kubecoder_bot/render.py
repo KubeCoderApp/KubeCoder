@@ -1633,7 +1633,12 @@ def timer_detail(
         f"Next run: {_timer_next(timer, zone, now)}",
     ]
     running = timer.running
-    if running is not None:
+    if running is not None and running.queued_until is not None:
+        until = _timer_time(running.queued_until, zone, now)
+        lines.append(
+            f"{_TIMER_RUNNING_ICON} Queued until {until} — waiting for an environment slot"
+        )
+    elif running is not None:
         since = _timer_time(running.started_at, zone, now)
         lines.append(f"{_TIMER_RUNNING_ICON} Running since {since}{where(running.env_id)}")
     success = timer.last_success

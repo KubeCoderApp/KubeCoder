@@ -402,6 +402,9 @@ class TimerRunning(CamelModel):
     session_name: str | None = None  # null until the run's session exists
     # Whether this run started its environment, which is what makes it the run's to stop again.
     started_environment: bool
+    # While a scheduled run waits for an environment slot: when its wait runs out. Null otherwise,
+    # and once the run has its environment.
+    queued_until: datetime | None = None
 
 
 class TimerSuccess(CamelModel):

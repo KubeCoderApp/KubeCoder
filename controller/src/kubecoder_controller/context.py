@@ -303,6 +303,7 @@ def build_context(
         session_service,
         timers.record_forced_stop,
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
+        queue=timedelta(minutes=config.timers.queue_minutes),
     )
     timer_scheduler = TimerScheduler(timers, prompt_runner)
     # 237 — a standalone run's outcome goes to its caller's webhook, on a client of its own: each

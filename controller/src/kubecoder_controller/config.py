@@ -689,6 +689,9 @@ class TimersConfig(ConfigModel):
     # How many environments a scheduled run may start above a node's ``maxEnvironments`` (one value
     # for every node). 0 admits none.
     overflow_slots: int = Field(default=0, ge=0)
+    # How long a scheduled run that finds no slot, normal or overflow, waits for one before it is
+    # skipped ``no-capacity``. 0 waits not at all.
+    queue_minutes: int = Field(default=0, ge=0)
 
 
 # The grant names ``kubeconfigs`` may not use: the fields ``ManifestCapabilities`` declares itself,

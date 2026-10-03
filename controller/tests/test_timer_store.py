@@ -135,6 +135,34 @@ def test_records_written_before_the_conversation_id_still_read(
     assert timer.last_success.result == "Done."
 
 
+def test_a_run_in_flight_written_before_its_queued_state_still_reads(tmp_path: Path) -> None:
+    # Slice 240: a controller rolled mid-run left `running` without `queuedUntil`; it reads as a
+    # run not waiting, for the boot pass to record lost.
+    entry = {
+        "timerId": "0a1b2c3d",
+        "repo": "pvginkel/KubeCoder",
+        "title": "Nightly triage",
+        "prompt": "Triage the board.",
+        "cron": "0 3 * * *",
+        "createdAt": "2026-09-18T08:00:00Z",
+        "running": {
+            "scheduledFor": "2026-09-18T08:00:00Z",
+            "startedAt": "2026-09-18T08:00:00Z",
+            "envId": None,
+            "sessionName": None,
+            "startedEnvironment": False,
+        },
+    }
+    path = tmp_path / "system" / "timers.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"timers": [entry]}), encoding="utf-8")
+
+    [timer] = TimerStore(tmp_path).list()
+
+    assert timer.running is not None
+    assert timer.running.queued_until is None
+
+
 def test_the_file_is_camel_case_under_a_timers_list_and_written_whole(tmp_path: Path) -> None:
     store = TimerStore(tmp_path)
     store.add(_timer())

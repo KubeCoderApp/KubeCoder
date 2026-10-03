@@ -1299,7 +1299,7 @@ Every change to a timer is pushed on the fleet stream's [timer channel](#the-tim
   "createdAt": "2026-09-18T08:00:00Z",
   "nextRunAt": "2026-09-19T01:00:00Z",    // computed on every read, never stored
   "lastScheduledFor": null,               // the last occurrence consumed
-  "running": null,                        // { scheduledFor, startedAt, envId, sessionName, startedEnvironment }
+  "running": null,                        // { scheduledFor, startedAt, envId, sessionName, startedEnvironment, queuedUntil }
   "lastSuccess": null,                    // { scheduledFor, startedAt, endedAt, envId, sessionName, result, conversationId }
   "lastFailure": null,                    // { scheduledFor, startedAt, endedAt, outcome, reason, envId, sessionName, result, judged, conversationId }
   "lastForcedStop": null                  // { stoppedAt, envId, sessionsEnded }
@@ -1334,6 +1334,11 @@ bound to, the id a session resumes it by. A session is bound to one only once it
 is `null` when the run created no session or its turn never began, when a controller restart lost
 the run, when it could not be read, and on a record written before the field existed.
 
+In `running`, `queuedUntil` is set while a scheduled run waits for an environment slot
+([Starting one](#how-a-timer-runs)): the moment its wait runs out. It is `null` otherwise, cleared
+in the write that fills `envId`, and absent from a record written before the field existed, which
+reads as `null`.
+
 `lastForcedStop` is the last stop of an environment whose pod carried this timer's overflow lease,
 made as a run there ended ([Stopping it afterwards](#how-a-timer-runs)). `envId` is the environment
 stopped and `stoppedAt` when. `sessionsEnded` names every session other than the stopping run's own
@@ -1354,7 +1359,8 @@ how late it started. A one-off's occurrence is its `at`.
   `startedEnvironment: false` — in the same write that consumes the occurrence, or in the write that
   accepts a [run now](#post-timerstimeridrun--run-now). It fills `envId` once it has picked an
   environment (setting `startedEnvironment` when the run starts it) and `sessionName` once the run's
-  session exists. Nothing else sets `running`, and the write recording the run's outcome clears it.
+  session exists. A run that waits for a slot sets `queuedUntil` as its wait begins, and the write
+  that fills `envId` clears it. Nothing else sets `running`, and the write recording the run's outcome clears it.
 - **An occurrence due while `running` is set is not scheduled.** It is consumed — `lastScheduledFor`
   moves and the timer's frame is pushed, so `nextRunAt` stays right — and nothing is written to
   `lastSuccess` or `lastFailure`.
@@ -1376,6 +1382,16 @@ how late it started. A one-off's occurrence is its `at`.
   waits for the environment to settle (`wait=settled` on the wait's default budget, 15 minutes)
   and reads it live again, as above; an environment taken meanwhile is not used. With no
   environment to start, the run is skipped `in-use`.
+- **Waiting for a slot.** A run started for a due occurrence whose start is refused admission —
+  no normal slot and no overflow slot — waits up to `controllerConfig.timers.queueMinutes`
+  (default 0: no wait) before it is skipped `no-capacity`. While it waits it holds no environment,
+  and about every 30 seconds it takes the pick and the start above afresh: an environment of its
+  project that has come available serves it at once, with no slot. Waiting runs claim a freed slot
+  first in, first out — a run does not start an environment while a run that has waited longer has
+  one to start too — and a run started for a due occurrence that would start one while such a run
+  waits joins the back of the queue instead. The wait counts as the run in flight: an occurrence
+  due during it is consumed as above, and a controller restart during it loses the run like any
+  other. A run asked for with run now and a prompt run never wait.
 - **Stopping it afterwards.** An environment the run started is stopped once the run is done with
   it, whatever the run's outcome and even when its timer was deleted mid-run. The stop first waits,
   up to 15 minutes, until no lifecycle job on it is pending and it has come up or come to rest, then
@@ -1397,7 +1413,7 @@ how late it started. A one-off's occurrence is its `at`.
 - **The turn** is a standard headless session: created with the timer's `model` and
   `reasoningEffort` (no agent, no environment variables, `strictMcpConfig` false), the prompt sent,
   and read to the turn's result. `controllerConfig.timers.runTimeoutMinutes` (default 60) bounds the
-  turn from the send. The run ends its session in every outcome that created one, first reading
+  turn from the send, so a run's wait for a slot is never counted against it. The run ends its session in every outcome that created one, first reading
   the session's conversation id and its whole condensed log. Each read is best effort: one that
   fails leaves `conversationId` `null` or the run with no log, and changes neither the outcome nor
   its reason.
@@ -1409,7 +1425,7 @@ how late it started. A one-off's occurrence is its `at`.
   | --- | --- | --- |
   | `skipped` / `no-environment` | the project has no environment | null / null / `[]` / null |
   | `skipped` / `in-use` | none of its environments is available and none can be started, or the environment it started was taken meanwhile | null, or the started environment / null / each environment and why / null |
-  | `skipped` / `no-capacity` | none of its environments is available, and admission refused starting a stopped one | null / null / each environment and why / null |
+  | `skipped` / `no-capacity` | none of its environments is available, and admission refused starting a stopped one — for a run that waits, through its whole wait | null / null / each environment and why / null |
   | `failed` / `start` | the start was refused otherwise, or the started environment did not settle: it came up `error` or `stopped`, or was not settled within 15 minutes | the environment / null / that environment and why / null |
   | `failed` / `worker-unreachable` | the worker did not answer, or the environment stopped under the run | the environment / the session, if created / `[]` / the conversation, if the turn began |
   | `failed` / `timeout` | the turn outran the run timeout; the run interrupted it | the environment / the session / `[]` / the conversation, if the turn began |
@@ -1417,7 +1433,8 @@ how late it started. A one-off's occurrence is its `at`.
   | `failed` / `controller-restarted` | the controller restarted while the run was in flight | the environment / the session, as `running` had them / `[]` / null: the id is read only as a run ends its session |
   | `failed` / `controller-error` | the controller hit an error it does not handle; the traceback is in its log | the environment, if the run reached one / the session, if created / `[]` / the conversation, if the turn began |
 
-  A skip consumes its occurrence like any run: it is not retried or queued.
+  A skip consumes its occurrence like any run: it is not retried, and a run's wait for a slot
+  comes before its skip, never after it.
 - **The run's log** lands beside its record as the record is written: the timer keeps the
   condensed log of the run behind `lastSuccess` and of the one behind `lastFailure`, each replaced
   when the next record of its kind lands, so a failure's log survives the next success. A record

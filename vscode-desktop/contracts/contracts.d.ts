@@ -604,6 +604,7 @@ export interface TimerRunning {
   envId?: string | null;
   sessionName?: string | null;
   startedEnvironment: boolean;
+  queuedUntil?: string | null;
 }
 
 /**

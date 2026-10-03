@@ -4193,6 +4193,13 @@ def test_a_timer_never_run_and_one_running_read_as_such() -> None:  # 228 V08
     assert "⏳ Running since 03:00\n" in _detail(make_timer(running=timer_running())).text
 
 
+def test_a_run_waiting_for_a_slot_reads_queued_until_in_the_timers_zone() -> None:  # 240 V14
+    run = timer_running()
+    waiting = run.model_copy(update={"queued_until": run.started_at + timedelta(minutes=30)})
+    lines = _detail(make_timer(running=waiting)).text.splitlines()
+    assert lines[3] == "⏳ Queued until 03:30 — waiting for an environment slot"
+
+
 def test_a_failed_run_names_where_it_failed_and_what_it_answered() -> None:  # 228 V12
     failure = timer_failure(TimerFailureReason.turn_error, env_id="e-1").model_copy(
         update={"result": "Tool\n  call   failed."}

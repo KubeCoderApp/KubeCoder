@@ -1144,6 +1144,25 @@ def test_timers_overflow_slots_may_not_be_negative() -> None:
         ControllerConfig.model_validate(data)
 
 
+def test_timers_queue_minutes_default_to_no_wait() -> None:
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.timers.queue_minutes == 0
+
+
+def test_timers_queue_minutes_honored_when_set() -> None:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["timers"] = {"queueMinutes": 30}
+    config = ControllerConfig.model_validate(data)
+    assert config.timers.queue_minutes == 30
+
+
+def test_timers_queue_minutes_may_not_be_negative() -> None:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["timers"] = {"queueMinutes": -1}
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+
+
 # --- slice 085: headlampLogsUrl + the logs-redirect link builder (D171) -----------------
 
 

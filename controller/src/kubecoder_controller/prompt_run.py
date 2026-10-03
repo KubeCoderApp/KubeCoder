@@ -15,6 +15,15 @@ effort — and a label naming the run in log lines and in another run's judged d
    environment it judged and why; the start refused admission is ``skipped / no-capacity``; a start
    that does not settle is ``failed / start``; an environment taken meanwhile is
    ``skipped / in-use``.
+
+   **A scheduled run waits for a slot** (slice 240) when ``timers.queueMinutes`` is above 0 and its
+   start is refused admission: it holds no claim and not the pick lock, and every
+   :data:`QUEUE_POLL` seconds until the wait runs out it picks or starts afresh. A project
+   environment that has come available serves it at once. Waiting runs claim a freed slot first in,
+   first out: a run with a stopped candidate to start does not start it while a run waiting longer
+   has one too, and a scheduled run that would start one while such a run waits joins the back of
+   the queue instead. A run whose wait runs out is ``skipped / no-capacity``. A run now and a prompt
+   run never wait.
 3. **drives** a headless session there: create it with the request's ``model`` /
    ``reasoningEffort``, send the prompt, and read the response stream to its terminal result,
    reopening the stream when it ends short of one. ``timers.runTimeoutMinutes`` bounds the turn
@@ -37,7 +46,8 @@ effort — and a label naming the run in log lines and in another run's judged d
    nothing, and the lease stays on the pod for the next run's end there.
 
 The run reports how far it has got as it goes (:class:`RunReached`): the environment it picked or
-started, then the session it created. It answers how it ended (:data:`RunEnd`).
+started, then the session it created; a run that waits for a slot reports that first
+(:class:`RunQueued`). It answers how it ended (:data:`RunEnd`).
 
 **A run that raises** outside the endings above is settled from how far it got: its session is
 ended if it created one, an environment it started gets the guarded stop, and it ends
@@ -109,6 +119,9 @@ CLAMP_MARK = "…"
 # Seconds between a response stream ending short of the turn's result and its reopening.
 REOPEN_DELAY = 1.0
 
+# Seconds between the attempts of a run waiting for an environment slot.
+QUEUE_POLL = 30.0
+
 _SKIP_REASONS = (
     TimerFailureReason.in_use,
     TimerFailureReason.no_environment,
@@ -149,6 +162,13 @@ class RunReached:
     env_id: str
     started_environment: bool  # the run started env_id, which makes it the run's to stop again
     session_name: str | None
+
+
+@dataclass(frozen=True)
+class RunQueued:
+    """A scheduled run found no environment slot and waits for one until ``until``."""
+
+    until: datetime
 
 
 @dataclass(frozen=True)
@@ -215,7 +235,7 @@ def outcome_record(
     )
 
 
-Report = Callable[[RunReached], Awaitable[None]]
+Report = Callable[[RunReached | RunQueued], Awaitable[None]]
 
 
 class _Claim:
@@ -241,10 +261,16 @@ class _Run:
         self.stop_owed = False  # the run reached env_id and its stop (_end_stop) has not returned
         self.conversation_id: str | None = None
         self.log: list[str] | None = None
+        # Its last attempt found a stopped candidate to start: a waiting run that does holds every
+        # run behind it in the queue back from starting one.
+        self.wants_slot = False
 
     async def reached(self) -> None:
         assert self.env_id is not None
         await self._report(RunReached(self.env_id, self.started_environment, self.session_name))
+
+    async def queued(self, until: datetime) -> None:
+        await self._report(RunQueued(until))
 
 
 def clamp_result(text: str) -> str:
@@ -269,8 +295,10 @@ class PromptRunner:
         record_forced_stop: Callable[[str, TimerForcedStop], None],
         *,
         run_timeout: timedelta,
+        queue: timedelta,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         reopen_delay: float = REOPEN_DELAY,
+        queue_poll: float = QUEUE_POLL,
     ) -> None:
         self._envs = env_store
         self._meta = metadata_store
@@ -279,10 +307,14 @@ class PromptRunner:
         self._sessions = sessions
         self._record_forced_stop = record_forced_stop  # (timer id, record); blocking
         self._run_timeout = run_timeout
+        self._queue = queue  # how long a scheduled run waits for a slot
         self._clock = clock
         self._reopen_delay = reopen_delay
+        self._queue_poll = queue_poll
         # env id → the claim of the run that holds it. Touched on the event loop only.
         self._claims: dict[str, _Claim] = {}
+        # The runs waiting for a slot, longest-waiting first. Touched on the event loop only.
+        self._waiting: list[_Run] = []
         self._pick_lock = asyncio.Lock()
         self._recovered = asyncio.Event()
 
@@ -308,6 +340,7 @@ class PromptRunner:
             end = await self._settle_raised(run)
         finally:
             self._release(run.claim)
+            self._dequeue(run)
         end = replace(end, conversation_id=run.conversation_id, log=run.log)
         log_end(label, end)
         return end
@@ -366,24 +399,80 @@ class PromptRunner:
         return self._failure(TimerFailureReason.controller_error, env_id=env_id, session_name=name)
 
     async def _execute(self, run: _Run) -> RunEnd:
-        async with self._pick_lock:
-            candidates = await anyio.to_thread.run_sync(self._candidates, run.request.repo)
-            if not candidates:
-                return self._failure(TimerFailureReason.no_environment)
-            env_id, judged = await self._pick(run.claim, candidates)
-            to_start = (
-                None if env_id is not None else await self._pick_stopped(run.claim, candidates)
-            )
-        if env_id is not None:
-            run.env_id = env_id
-            run.stop_owed = True
-            await run.reached()
-            end = await self._drive(run)
-            await self._end_stop(run, end.session_name)
-            return end
-        if to_start is None:
-            return self._failure(TimerFailureReason.in_use, judged=judged)
-        return await self._start(run, to_start, judged)
+        deadline: float | None = None  # the loop time the run's wait runs out, once it waits
+        while True:
+            async with self._pick_lock:
+                candidates = await anyio.to_thread.run_sync(self._candidates, run.request.repo)
+                if not candidates:
+                    return self._failure(TimerFailureReason.no_environment)
+                env_id, judged = await self._pick(run.claim, candidates)
+                to_start = None
+                if env_id is None:
+                    to_start = await self._pick_stopped(run.claim, candidates)
+                    run.wants_slot = to_start is not None
+                    if to_start is not None and self._behind(run):
+                        self._release(run.claim)
+                        to_start = None
+            if env_id is not None:
+                self._dequeue(run)
+                return await self._picked(run, env_id)
+            if to_start is not None:
+                end = await self._start(run, to_start, judged)
+                if end is not None:
+                    return end
+                self._release(run.claim)
+                if not self._waits(run):
+                    return self._failure(TimerFailureReason.no_capacity, judged=judged)
+            elif not run.wants_slot and deadline is None:
+                return self._failure(TimerFailureReason.in_use, judged=judged)
+            if deadline is None:
+                deadline = await self._enqueue(run)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return self._failure(TimerFailureReason.no_capacity, judged=judged)
+            await asyncio.sleep(min(self._queue_poll, remaining))
+
+    def _waits(self, run: _Run) -> bool:
+        """Whether ``run`` waits for a slot its start is refused: a scheduled run, with a wait
+        configured."""
+        return run.request.scheduled_timer is not None and self._queue > timedelta(0)
+
+    def _behind(self, run: _Run) -> bool:
+        """Whether ``run``, one that waits, must leave a slot to a run waiting longer that has a
+        stopped candidate to start too."""
+        if not self._waits(run):
+            return False
+        for other in self._waiting:
+            if other is run:
+                return False
+            if other.wants_slot:
+                return True
+        return False
+
+    async def _enqueue(self, run: _Run) -> float:
+        """Put ``run`` at the back of the queue and report it waiting; the loop time its wait runs
+        out."""
+        self._waiting.append(run)
+        until = self._clock() + self._queue
+        logger.info(
+            "%s: no environment slot is free; the run waits for one until %s",
+            run.label,
+            until.isoformat(),
+        )
+        await run.queued(until)
+        return asyncio.get_running_loop().time() + self._queue.total_seconds()
+
+    def _dequeue(self, run: _Run) -> None:
+        if run in self._waiting:
+            self._waiting.remove(run)
+
+    async def _picked(self, run: _Run, env_id: str) -> RunEnd:
+        run.env_id = env_id
+        run.stop_owed = True
+        await run.reached()
+        end = await self._drive(run)
+        await self._end_stop(run, end.session_name)
+        return end
 
     def _candidates(self, repo: str) -> list[Environment]:
         """The project's environments in visible-name order: the display name, else the env id."""
@@ -464,9 +553,12 @@ class PromptRunner:
             return f"session {working[0]} is working"
         return f"sessions {', '.join(working)} are working"
 
-    async def _start(self, run: _Run, env_id: str, judged: list[TimerJudgedEnvironment]) -> RunEnd:
-        """Start ``env_id`` for the run and, once it has settled, drive the run there. Whatever
-        follows the start, the run ends in :meth:`_end_stop`."""
+    async def _start(
+        self, run: _Run, env_id: str, judged: list[TimerJudgedEnvironment]
+    ) -> RunEnd | None:
+        """Start ``env_id`` for the run and, once it has settled, drive the run there; ``None``
+        when admission refused the start. Whatever follows the start, the run ends in
+        :meth:`_end_stop`."""
         try:
             starting = await anyio.to_thread.run_sync(
                 partial(
@@ -477,8 +569,9 @@ class PromptRunner:
             )
         except ProblemException as exc:
             if exc.problem.type == ProblemType.admission_blocked:
-                return self._failure(TimerFailureReason.no_capacity, judged=judged)
+                return None
             return self._start_failed(env_id, exc.problem.title)
+        self._dequeue(run)
         logger.info("%s: starting %s for its run", run.label, env_id)
         run.env_id = env_id
         run.started_environment = True

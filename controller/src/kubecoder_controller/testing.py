@@ -1169,6 +1169,7 @@ def make_context(
         session_service,
         timers.record_forced_stop,
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
+        queue=timedelta(minutes=config.timers.queue_minutes),
         **timer_kwargs,
     )
     timer_scheduler = TimerScheduler(timers, prompt_runner, **timer_kwargs)
