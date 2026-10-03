@@ -30,6 +30,11 @@ Each step below runs inside `create_app`'s `lifespan`, in this order.
    before or during it: the bring-back is what disarms the detector honestly, since the start it
    issues clears the [pod-alive marker](../state/pod-alive-marker.md) the detector's second gate
    rests on — so arming any earlier re-opens the race for every env the pass has not yet reached.
+   Between the arming and the loop, **every env whose pod carries a timer overflow lease is
+   stopped** (`upgrade_roll.stop_leased`, awaited): a restart has ended every run, so each lease has
+   lost its run. It reads the leases off the warm cache, and it must land before step 6, which must
+   never restart a leased env
+   ([upgrade-roll.md](../lifecycle/upgrade-roll.md#a-leased-env-is-stopped-not-rolled)).
 4. **The notification subscribers** start last of the awaited steps. The cache is warm, so the
    running set is derivable, and this call actively dials every already-running env's worker SSE
    stream ([notifications.md](../surfaces/notifications.md)).

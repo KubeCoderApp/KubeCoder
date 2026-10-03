@@ -134,13 +134,17 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   returned **verbatim** rather than raising — the same degrade posture as the two status maps.
 - **The admission pair.** The capacity view's third header line is the one line on that screen that
   states a limit: `Running environments: <b>1</b> / <b>5</b>`, from `running_environments` and
-  `max_environments` verbatim. Neither is computed here — the numerator is the wire's own slot count,
-  never `len(cap.environments)`, since a stopped env is a row below that holds no slot. An **uncapped
-  node** carries no `max_environments`, and the line renders the count alone: no trailing slash, no
-  `None`, no invented cap. The label is `Running environments:` rather than `Environments:` because
-  the env-row section header below already reads the latter, and the collision would invite reading
-  the numerator as the row count. It is a **header** line, not part of the env section, so a node with
-  no envs still states its pair where that section is omitted.
+  `max_environments` verbatim. Neither is computed here — the numerator is the wire's own slot
+  count, never `len(cap.environments)`, since a stopped env is a row below that holds no slot. An
+  **uncapped node** carries no `max_environments`, and the line renders the count alone: no trailing
+  slash, no `None`, no invented cap. The label is `Running environments:` rather than
+  `Environments:` because the env-row section header below already reads the latter, and the
+  collision would invite reading the numerator as the row count. It is a **header** line, not part
+  of the env section, so a node with no envs still states its pair where that section is omitted.
+  While `overflow_environments` is above 0 — environments a scheduled timer run started on an
+  overflow slot above the cap — the line adds `(1 on a timer overflow slot)` or `(N on timer
+  overflow slots)` (`_on_overflow`), so a count above the cap reads as intended: `Running
+  environments: 9 / 8 (1 on a timer overflow slot)`. At 0 it reads as before.
 - **The capacity percentage.** The usage line's share of the node is not a wire field:
   `_percent_tail` computes it from the two parsed quantities, at one decimal. It returns an empty
   tail — leaving the line its figures alone — when either quantity is unparseable or the allocatable

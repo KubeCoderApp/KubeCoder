@@ -60,7 +60,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   clients across four timeout regimes, the webhook client among them, and the two synchronous ones.
 - [architecture/startup-and-daemons.md](architecture/startup-and-daemons.md) — the lifespan: the
   startup sequence and why each step sits where it does (watch, tunnel reaper, stuck-env then the
-  departure detector's arming, notifications, the SSH host-identity loop, then the upgrade roll
+  departure detector's arming and the stop of every env on a timer overflow lease, notifications,
+  the SSH host-identity loop, then the upgrade roll
   spawned behind the socket bind, and the timer loop behind the roll, its boot pass over both kinds
   of lost run), the three kinds of
   concurrency, the bring-up executor and `BRINGUP_WORKERS`, the shutdown mark armed at the signal,
@@ -98,9 +99,10 @@ changing. Plan-writers assemble a slice's required reading from here.
   goes with it, and the lock-ordering rule that makes the gate's short lock a leaf.
 - [lifecycle/admission.md](lifecycle/admission.md) — the per-node environment **count** cap (D066,
   the successor to summed memory D013), the one predicate for which envs occupy a slot — a counting
-  status **or** a pod (D209) — the fail-closed refusal on a node with no cap entry (D140),
-  refusals as a synchronous 409 (D023), `/capacity` as a measured-usage + committed-limits view
-  carrying the gate's own count-against-cap pair (D190) — and why its node needs no resolution of its
+  status **or** a pod (D209) — a scheduled timer run's overflow allowance above the cap (D283), the
+  fail-closed refusal on a node with no cap entry (D140), refusals as a synchronous 409 (D023),
+  `/capacity` as a measured-usage + committed-limits view carrying the gate's own count-against-cap
+  and overflow figures (D190) — and why its node needs no resolution of its
   own — and the placement failure that surfaces as a 500.
 - [lifecycle/manifest-guards.md](lifecycle/manifest-guards.md) — what the controller enforces about
   a repo's `.kubecoder/config.yaml`: the two seams that must agree, which faults take a bring-up
@@ -122,7 +124,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [lifecycle/restart.md](lifecycle/restart.md) — the one verb that applies a running env's on-disk
   config (D206): the body-less route and its always-`202`, why a caller that wants the new pod
   passes a `wait`, the step order that puts every refusal ahead of the stop, the hoisted admission
-  pre-check, and the start refusal that is recorded rather than left as a silent `stopped`.
+  pre-check that ignores a timer overflow lease, and the start refusal that is recorded rather than
+  left as a silent `stopped`.
 - [lifecycle/stuck-env.md](lifecycle/stuck-env.md) — an env with no pod long past grace: the pod-alive
   marker splits it into the env that was up, which is **started again, once** (D215) — whether its
   pod vanished unseen or was read as a planned eviction — and the one nothing ever saw, which is
@@ -139,7 +142,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [lifecycle/upgrade-roll.md](lifecycle/upgrade-roll.md) — a new KubeCoder version restarts every
   running env (D156): the deployment-id stamp and the boot compare (missing = stale) run as a
   background pass behind the socket bind, the five-gate predicate that picks exactly which envs roll
-  (including the repaired record it declines), why the roll goes through `stop` → `start`, the
+  (including the repaired record it declines), the env on a timer overflow lease that is stopped at
+  startup and never rolled, why the roll goes through `stop` → `start`, the
   missing-id fail-soft, and why `Recreate` leaves exactly one controller running the pass.
 - [lifecycle/upgrade-roll-failures.md](lifecycle/upgrade-roll-failures.md) — the invariant-first
   posture when an env cannot be rolled: the force-Kill escalation, what "record the failure" has to
@@ -224,7 +228,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [kubernetes/pod-composition.md](kubernetes/pod-composition.md) — the env Pod: the dev container as
   the profile's raw spec (D030), every container running as the configured home uid (D056) and the
   three root carve-outs, stamped placement, the pod-level fields (`shareProcessNamespace`,
-  `enableServiceLinks: false` D105, D136), its two annotations, the memory-request zeroing that
+  `enableServiceLinks: false` D105, D136), its controller-internal annotations, the timer overflow
+  lease among them, the memory-request zeroing that
   makes the count cap the only scheduling gate (D124), and the two image classes: facility images
   composed by digest with a recorded-digest fallback, and no pull policy forced (D274).
 - [kubernetes/env-configmap.md](kubernetes/env-configmap.md) — the per-env ConfigMap as the worker
@@ -323,21 +328,25 @@ changing. Plan-writers assemble a slice's required reading from here.
   beside it in `system/timer-logs/` and read through the timer (D281), the unreadable file
   that refuses writes, the create rule shared with repo and rename validation and held at the read,
   the deployment zone `cron` is read in and how a cron crosses a DST change as Vixie cron does
-  (D272), and the commit observer that feeds the fleet stream.
+  (D272), the fields an older file reads without, and the commit observer that feeds the fleet
+  stream.
 - [timers/schedule.md](timers/schedule.md) — the timer loop: the minute tick behind the boot upgrade
   roll, the pass that consumes the latest due occurrence (at most one missed), the overlap consume
   that records nothing, run now and its in-lock `409`, one-off retirement a week after the last run,
   the timers' boot pass over runs a restart lost, each guarded apart, as the first of the prompt
   runner's passes, and what shutdown cancels.
-- [timers/runs.md](timers/runs.md) — one run, the `PromptRunner` timers and prompt runs share
-  (D268): an owner's request, label and progress reports, the boot-pass gate, never wait, the pick in
-  visible-name order and the live session read rather than the cache, per-run claims, starting a
-  stopped env with the start's own admission check as the capacity probe, the in-process headless
-  turn and its reason mapping and result clamp, the conversation id and whole log read before the
-  session ends, the guarded stop that follows every start, the end as a timer's record, and a run
-  that raises: settled from how far it got, ending `controller-error`.
+- [timers/runs.md](timers/runs.md) — one run, the `PromptRunner` timers and prompt runs share: an
+  owner's request, label and progress reports, the boot-pass gate, an environment or a skip (D268),
+  a scheduled run's start above the cap on an overflow lease (D283) and its first-in, first-out wait
+  for a slot (D284), the pick in visible-name order and the live session read rather than the cache,
+  per-run claims, starting a stopped env with the start's own admission check as the capacity probe,
+  the in-process headless turn and its reason mapping and result clamp, the conversation id and
+  whole log read before the session ends, the stop at the run's end — guarded for an env the run
+  started, forced and recorded for one on a lease — the end as a timer's record, and a run that
+  raises: settled from how far it got, ending `controller-error`.
 - [timers/prompt-runs.md](timers/prompt-runs.md) — a timer's run on demand with no timer
-  (`POST /prompt-runs`): the shared validation and random run id, the in-flight file in
+  (`POST /prompt-runs`), which never takes an overflow slot or waits: the shared validation and
+  random run id, the in-flight file in
   `system/prompt-runs/`, the standalone boot pass, the outcome as `PromptRunOutcome`, and its
   best-effort webhook delivery held in memory only (D282) with the fixed retry schedule.
 

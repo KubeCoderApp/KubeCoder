@@ -441,7 +441,10 @@ start a headless session in the record's `envId` with `resume` set to it.
 `repo`'s project, or a stopped one started for it and stopped again after, as a fresh headless
 session under the same run timeout
 ([which environment a run takes](../behavior/timers.md#which-environment-a-run-takes)). No timer is
-created, and a project with no environment is accepted: its run is skipped. It takes `repo`,
+created, and a project with no environment is accepted: its run is skipped. Like a timer's
+**Run now**, it never takes an
+[overflow slot](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait) and never waits
+for one: at a full node its run is skipped for lack of capacity. It takes `repo`,
 `prompt`, and optionally `model`, `reasoning_effort` and `webhook_url`, and answers `{run_id}` at
 once while the run carries on.
 

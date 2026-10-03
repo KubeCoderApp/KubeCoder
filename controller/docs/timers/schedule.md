@@ -17,8 +17,10 @@ on.
 it. It waits with `asyncio.wait`, so cancelling the loop never cancels the roll. The roll restarts
 every running environment whose pod an earlier deployment stamped
 ([upgrade-roll.md](../lifecycle/upgrade-roll.md)), and a run started under it would lose its pod
-mid-turn. The loop then runs the boot pass it was built with, then its first tick. The boot pass
-is `PromptRunner.recover` over every owner's pass in turn: this doc's, then the prompt runs'
+mid-turn. An environment on a timer overflow lease was already stopped before the roll was spawned
+([runs.md](runs.md#a-scheduled-run-may-start-above-the-cap-on-a-lease-d283)). The loop then runs the
+boot pass it was built with, then its first tick. The boot pass is `PromptRunner.recover` over every
+owner's pass in turn: this doc's, then the prompt runs'
 ([prompt-runs.md](prompt-runs.md#the-standalone-boot-pass)). Both composition roots hand it to
 `TimerLoop` as `partial(prompt_runner.recover, timer_scheduler.recover, standalone_runs.recover)`.
 
@@ -32,23 +34,26 @@ one missed occurrence runs, and the ones before it are consumed with it.
 
 That one write moves `lastScheduledFor`. With no run in flight it also sets `running`:
 `scheduledFor`, `startedAt`, and `startedEnvironment: false`. `run_pass` answers the timers whose
-`running` it set, and each becomes a task of its own (`_run`), so a long turn never holds the tick.
-`_run` hands the timer's prompt to the runner ([runs.md](runs.md)), filling `running` in from each
-report, and records the end.
+`running` it set, and each becomes a task of its own (`_run(timer, scheduled=True)`), so a long turn
+never holds the tick. `_run` hands the timer's prompt to the runner ([runs.md](runs.md)), naming the
+timer as the scheduled firing, which alone may take an overflow slot and wait for a slot. It fills
+`running` in from each report: `queuedUntil` while the run waits for a slot, then the environment,
+whose report clears `queuedUntil`, then the session. It records the end.
 The pass then retires expired one-offs (below).
 
 **Overlap.** An occurrence due while `running` is set is consumed and nothing more.
 `lastScheduledFor` moves, so the commit publishes and a client's `nextRunAt` stays right. But
-nothing lands in `lastSuccess` or `lastFailure`, so nothing is announced: a client announces only on
-a change to one of those records. The consume is logged at Info.
+nothing lands in `lastSuccess` or `lastFailure`, so nothing is announced. The consume is logged at
+Info.
 
 **Run now.** `POST /timers/{timerId}/run` calls `TimerScheduler.run_now`, which calls
 `TimerService.run_now`. That is one `TimerStore.update` whose change (`_start_run`) sets `running`
 only when none is set. So the `409` "has a run in flight" is decided under the lock, against the
 before image. The run is scheduled for the moment of the request, and `lastScheduledFor` does not
 move: a pending one-off still fires at its `at`, and an occurrence falling due during the run is
-consumed by the overlap rule. The route is `async def` and spawns `_run` on the event loop; the run
-waits in the runner for the boot pass (below).
+consumed by the overlap rule. The route is `async def` and spawns `_run(timer, scheduled=False)` on
+the event loop, so a run now never takes an overflow slot and never waits for one; the run waits in
+the runner for the boot pass (below).
 
 **Retirement.** A one-off whose occurrence is consumed is kept for `ONE_OFF_RETENTION` (seven days)
 after its last run ends, so its outcome stays readable. The last run's end is the later `endedAt` of
@@ -76,7 +81,8 @@ lost run it:
 3. claims the environment if the run had started it (`running.startedEnvironment`), through
    `PromptRunner.lost_run_stop`, and spawns the [guarded stop](runs.md#the-guarded-stop) that call
    answers as a task that holds the claim. The roll may just have restarted that environment, so it
-   can still be coming up.
+   can still be coming up. One on an overflow lease the startup pass has already stopped, and the
+   guarded stop leaves a stopped one as it is.
 
 Each of the first two steps is `logged` for each lost run: one that raises, say a `finish` the
 share refuses, is logged with its traceback, and that run's later steps and every other lost run

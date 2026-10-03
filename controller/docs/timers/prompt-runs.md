@@ -3,7 +3,9 @@
 A **prompt run** is one prompt `POST /prompt-runs` asks the controller to run once, at once, with no
 timer around it. `StandaloneRunService` (`standalone_runs.py`) owns it. The run itself goes through
 the same `PromptRunner` a timer's run does ([runs.md](runs.md)): the pick, the claims, the start,
-the turn, the session end and the guarded stop. This doc covers what wraps it: the in-flight file,
+the turn, the session end and the stop. Its `RunRequest` names no scheduled timer, so it never
+starts an environment on an overflow slot and never waits for a slot: a start refused admission is
+`skipped / no-capacity` at once. This doc covers what wraps it: the in-flight file,
 the boot pass over runs a restart lost, and the webhook the outcome is delivered to. The route, the
 payload and the delivery schedule as a caller sees them are the contract's
 ([Prompt runs](../../../docs/api/controller-api.md#prompt-runs--a-timers-run-on-demand)).
@@ -32,8 +34,8 @@ environment's self-action token cannot start a run.
 ```
 
 It is written at acceptance and rewritten from each of the runner's reports, whole and
-tmp-then-replace. It is removed once `run` has answered, which is after the guarded stop of an
-environment the run started. A removal that raises is `logged`. The file is how far the run got:
+tmp-then-replace. It is removed once `run` has answered, which is after the stop of the environment
+the run reached. A removal that raises is `logged`. The file is how far the run got:
 the process's memory is lost to a restart, and the boot pass needs it. It carries no webhook URL.
 
 ## The standalone boot pass

@@ -25,8 +25,10 @@ curated operator-facing text, so it renders verbatim — with three exceptions.
 ## The three special cases
 
 - **`admission-blocked`** appends a concrete `Node X is at capacity (running/cap).` line when the
-  problem carries all three extension fields, and always appends `Stop or delete an env, then try
-  again.` The gate's other refusal — a target node with no cap entry at all — carries `node` alone
+  problem carries `node`, `runningEnvironments` and `maxEnvironments` — `(9/8, 1 on a timer overflow
+  slot)` while its `overflowEnvironments` is above 0, the capacity view's clause — and always
+  appends `Stop or delete an env, then try again.` The gate's other refusal — a target node with no
+  cap entry at all — carries `node` alone
   ([admission.md](../../../controller/docs/lifecycle/admission.md)), so it degrades to title plus
   detail, and the detail is what has to carry the meaning.
 - **`name-conflict`** appends `That name is already used by another environment — try a different

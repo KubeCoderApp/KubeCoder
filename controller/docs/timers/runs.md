@@ -9,7 +9,8 @@ mechanism, and why it has this shape.
 
 ## The runner knows no timer
 
-The owner of a run hands `run` a `RunRequest` (repo, prompt, model, reasoning effort), a label and
+The owner of a run hands `run` a `RunRequest` (repo, prompt, model, reasoning effort, and the timer
+whose scheduled firing it is, if any), a label and
 a `report` callback. The label names the run in log lines and in another run's judged detail:
 `timer <id>` or `prompt run <id>`. `run` answers how the run ended, a `RunEnd` (`RunSuccess` or
 `RunFailure`). What that end becomes is the owner's: a timer's `lastSuccess` or `lastFailure`, or a
@@ -17,7 +18,8 @@ prompt run's webhook body. The timer's `running` marker, its overlap guard and i
 run; the runner holds none of them.
 
 `report` is awaited with a `RunReached(env_id, started_environment, session_name)` at the pick or
-the accepted start, and again once the session exists. The owner keeps it on the share, in the
+the accepted start, and again once the session exists; a scheduled run that waits for a slot
+reports `RunQueued(until)` first (D284). The owner keeps it on the share, in the
 timer's `running` or the prompt run's in-flight file. A restart loses the runner's memory, and the
 boot pass needs to know how far a lost run got. A `report` that raises is a run that raises (below).
 
@@ -30,15 +32,68 @@ take one environment.
 `_recovered` in a `finally` ([schedule.md](schedule.md#the-boot-pass)). A pass claims each
 environment a lost run started, and a pick made before that could take it.
 
-## D268 — a run never waits for an environment
+## D268 — a run takes an environment or is skipped
 
 A run takes its project's first **available** environment, else starts a stopped one, else is
-skipped. It never queues for an environment to come free and is never retried, because the operator
-prefers a skip to a wait. A timer's skip consumes its occurrence and says why in `lastFailure`, and
-the timer's next occurrence is its next chance. An environment the run started is stopped again
-afterwards, under a guard. The run works in the environment's own checkout, the working tree its
-sessions share, which is why "available" means nothing is using it, as the environment's own worker
-judges use ([D269](../../../worker/docs/sessions/working.md)).
+skipped. It is never retried: the operator prefers a skip to a retry. A timer's skip consumes its
+occurrence and says why in `lastFailure`, and the timer's next occurrence is its next chance. Only a
+scheduled run may wait, and only for a slot, bounded by `timers.queueMinutes` (D284, below); a run
+now and a prompt run never wait. An environment the run started is stopped again afterwards, under
+a guard. The run works in the environment's own checkout, the working tree its sessions share,
+which is why "available" means nothing is using it, as the environment's own worker judges use
+([D269](../../../worker/docs/sessions/working.md)).
+
+## A scheduled run may start above the cap, on a lease (D283)
+
+`RunRequest.scheduled_timer` names the timer whose scheduled firing the run is, and is `None` for a
+run now and a prompt run: `TimerScheduler._run(timer, scheduled=…)` sets it on the tick's path only.
+`_start` passes it to `EnvironmentService.start(env_id, overflow_timer=…)`, and the gate admits such
+a start up to the node's `maxEnvironments` plus `timers.overflowSlots`
+([admission.md](../lifecycle/admission.md#the-timer-overflow-allowance-d283)). A start the count
+already puts at or above the node's own cap is an **overflow start**, and its pod carries the lease:
+the annotation `kubecoder.local/overflow-lease`, whose value is the timer's id
+([pod-composition.md](../kubernetes/pod-composition.md#the-pods-controller-internal-annotations)).
+The slots are overflow, not a budget of their own: below the cap a scheduled run's start takes an
+ordinary slot and its pod carries no lease.
+
+**The lease keeps the slots free for timers.** An environment whose pod carries it is always stopped
+when a run on it ends — the forced stop, below — whoever has moved into it meanwhile. Nothing warns
+or protects a user who does; the stop and the message after it are the whole reaction. The lease
+belongs to the pod, never carried to a new one: every recompose builds the pod from scratch and only
+an overflow start's composition writes the annotation. So no automatic path ever restarts a leased
+environment. A controller restart ends every run in flight, so at boot every lease has lost its run
+and the controller stops each leased environment before the upgrade roll walks; the roll stops one
+it still reaches instead of restarting it
+([upgrade-roll.md](../lifecycle/upgrade-roll.md#a-leased-env-is-stopped-not-rolled)). The stuck-env
+re-drive acts only on an environment with no pod object, so it never meets a lease. An explicit
+restart (`kc env restart`, the fleet `restart_environment`) ignores the lease: the new pod goes
+through the ordinary gate, without the allowance and without a lease, and a full node refuses it
+([restart.md](../lifecycle/restart.md)).
+
+## A scheduled run waits for a slot, first in, first out (D284)
+
+With `timers.queueMinutes` above 0, a scheduled run whose start is refused admission waits for a
+slot instead of ending `skipped / no-capacity` (`_waits`). It holds no claim and not the pick lock
+while it waits: every `QUEUE_POLL` (30 s) until the wait runs out, `_execute` picks or starts
+afresh, so an environment of its project that has come available meanwhile serves it at once,
+without a slot. A run reports `RunQueued(until)` when it starts waiting, and the owner keeps it as
+the timer's `running.queuedUntil` (the wall clock plus `queueMinutes`); the report of the
+environment reached clears it. The wait's own deadline is event-loop time. A run whose wait runs out
+is `skipped / no-capacity`, carrying its last attempt's judged environments. A waiting run that
+finds no stopped candidate to start keeps waiting, since an environment may still go idle.
+
+**First in, first out orders the claim on a freed slot, and nothing else.** `_waiting` lists the
+waiting runs, longest-waiting first, and each run's `wants_slot` records whether its last attempt
+found a stopped candidate. A run that waits does not start a candidate while a run ahead of it in
+`_waiting` wants a slot (`_behind`); a newly fired scheduled run in that case joins the back of the
+queue instead of taking the free slot. A waiting run whose own project's environment comes
+available takes it at once, behind nobody. A newly fired run with nothing to pick and nothing to
+start is still `skipped / in-use` at once.
+
+The wait does not count toward `timers.runTimeoutMinutes`, which starts at the send. The run counts
+as running while it waits, so an occurrence due meanwhile is consumed as an overlap; a controller
+restart during the wait ends it `failed / controller-restarted`, like any run in flight. Deleting
+the timer does not end a waiting run.
 
 ## The pick
 
@@ -65,7 +120,8 @@ first candidate that both checks below clear. Every candidate passed over lands 
 leaves the cached `working` behind the worker's own verdict
 ([working.md](../../../worker/docs/sessions/working.md#the-verdict-north-of-the-worker)). Putting a
 prompt into someone's checkout is decided on the verdict as the worker computes it now. The same
-read serves the re-check after a start and the guarded stop.
+read serves the re-check after a start and the guarded stop; the forced stop reads the same listing
+for the names of the sessions it ends.
 
 ## Claims
 
@@ -93,7 +149,8 @@ candidate to start, the run is `skipped / in-use`, carrying every judged environ
 
 `_start` releases the lock before it calls `EnvironmentService.start` off the loop. That call's own
 `check_admission` runs before any side effect, so its `admission-blocked` refusal is the capacity
-probe, giving `skipped / no-capacity`; any other refusal is `failed / start`.
+probe: `skipped / no-capacity`, or the wait of a scheduled run that waits (D284). Any other refusal
+is `failed / start`.
 
 An accepted start is reported at once, `started_environment` true, so the owner has it on the share
 and the boot pass can find an environment a lost run started. The run then holds on
@@ -145,24 +202,49 @@ error with its traceback. The value is then `None`, and the ending is unchanged.
 session stopped; a refused stop is logged at Warning. Because the id is read only here, a run lost
 to a controller restart is recorded with none.
 
-## The guarded stop
+## The stop at the run's end
 
-Every run that started its environment gets `_guarded_stop` before `run` answers, whatever the
-outcome, `failed / start` included. The stop does three things:
+Every run that reached an environment ends in `_end_stop` before `run` answers, whatever the
+outcome, `failed / start` included. It keys on the environment's live pod when the run ends:
 
-1. **It holds once.** `_at_rest` waits (`ready`, `anchored=True`, on the wait's default budget)
-   until no lifecycle job is pending and the environment reads `running`, `stopped`, `error` or
-   `deleting`, so the stop judges an environment that has come up or come to rest rather than one
-   mid-transition.
-2. **It leaves the environment when something else is using it or nothing is left to do.** That
+- **The pod carries the overflow lease** (D283): the forced stop, whether the run picked the
+  environment or started it, and whatever kind of run it was — the lease is the pod's, not the
+  run's.
+- **No lease, and the run started the environment**: the guarded stop.
+- **No lease, and the run picked it**: nothing; the environment was running before the run.
+
+Both stops first **hold once**. `_at_rest` waits (`ready`, `anchored=True`, on the wait's default
+budget) until no lifecycle job is pending and the environment reads `running`, `stopped`, `error` or
+`deleting`, so the stop judges an environment that has come up or come to rest rather than one
+mid-transition. The lease is read again after the hold, so a pod an explicit restart rebuilt
+meanwhile gets the guarded stop.
+
+### The guarded stop
+
+1. **It leaves the environment when something else is using it or nothing is left to do.** That
    means `stopped` or `deleting`; `error`, which keeps its evidence for the operator; claimed by
    another run; or `running` with a live read finding a working session other than the run's own. An
    environment that is gone, or whose live read fails, is left as it is.
-3. **Otherwise it stops it.** That includes an environment still in transition when the hold ran
+2. **Otherwise it stops it.** That includes an environment still in transition when the hold ran
    out: an unbounded hold would keep a stuck start from ever ending the run.
 
 An attached terminal is not use (D269), so an operator's idle session does not keep a run-started
 environment up.
+
+### The forced stop
+
+`_forced_stop` stops the environment whatever its sessions, in `error` too. It leaves only one that
+is already `stopped`, `stopping` or `deleting`, which records nothing, and one another run's claim
+holds: that run's end stops it, so a leased environment is never stopped under a run still using
+it. Just before the stop, a live read names every session but the run's own; a read that fails holds
+nothing back and names none. The stop lands on the timer the lease names, through
+`TimerService.record_forced_stop`, as its `lastForcedStop`: `stoppedAt`, `envId` and
+`sessionsEnded`, that list empty when no other session was present and `null` when the read failed.
+That is a write of its own, ahead of the run's outcome write. The controller records every forced
+stop, and a client decides which to announce
+([bot timers](../../../bot/docs/runtime/timers.md)). A timer deleted since its run took the lease
+records nothing. A stop that fails records nothing either, and the lease stays on the pod for the
+next run's end there, or the next controller start.
 
 ## The end
 
@@ -175,7 +257,7 @@ For a timer, `TimerScheduler._run` hands the record and `end.log` to `TimerServi
 update, that writes `lastSuccess` or `lastFailure` and the log of its kind
 ([store.md](store.md#two-run-logs-beside-the-file-d281)), and clears `running`. A timer deleted
 mid-run stays deleted, and its outcome and log are discarded. Deleting a timer does not cancel its
-run in flight: that run finishes, ends its session and gets its guarded stop. What a prompt run does
+run in flight: that run finishes, ends its session and gets its stop. What a prompt run does
 with its end is [prompt-runs.md](prompt-runs.md#the-end-delivered).
 
 ## A run that raises
@@ -183,15 +265,16 @@ with its end is [prompt-runs.md](prompt-runs.md#the-end-delivered).
 `run` catches `Exception` around the whole run, since one run's fault must not reach its owner. An
 error outside the endings above does not strand the run. It may come from the pick, a `report`, the
 start, the settle, the turn (a result frame that does not parse, say), the session end or the
-guarded stop. `_settle_raised` settles the run from its `_Run`, which the steps fill in as they go:
-the environment picked or started, the session created and not yet ended, and a guarded stop still
-owed. It ends a session still open, reading its conversation id and log first as above. It gives the
-guarded stop if that is still owed. The run ends `failed / controller-error` with the environment
+stop. `_settle_raised` settles the run from its `_Run`, which the steps fill in as they go: the
+environment picked or started, the session created and not yet ended, and a stop still owed. It ends
+a session still open, reading its conversation id and log first as above. It gives the environment
+its `_end_stop` if that is still owed. The run ends `failed / controller-error` with the environment
 and session it reached, either of which can be null.
 
 Each of those two steps is `logged`: an error is logged with its traceback, and the next step still
-runs. The stop is owed only once `EnvironmentService.start` has returned, as the started
-environment is reported only then, so a start that raises is not stopped.
+runs. The stop is owed once the run has reached its environment: at the pick, or once
+`EnvironmentService.start` has returned, as the started environment is reported only then, so a
+start that raises is not stopped.
 
 **A timer's record write that raises** is the scheduler's to handle. `TimerScheduler._run` retries
 it once as `failed / controller-error`, carrying the run's conversation id and log, and that retry

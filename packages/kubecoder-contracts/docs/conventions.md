@@ -27,8 +27,9 @@ decides what belongs on the wire at all. The base classes themselves are
   `CapacityView.max_environments` on the same view is the other flavour, where the mistakable value
   is not zero but *unlimited*: null means the node carries no `maxEnvironments` entry, which is the
   state the admission gate refuses everything on (D140), so a consumer reading it as "no cap" would
-  render the opposite of what it says. Its neighbour `running_environments` is left **required** —
-  the count is always knowable, and a defaulted zero would read as an idle node.
+  render the opposite of what it says. Its neighbours `running_environments`,
+  `overflow_environments` and `overflow_slots` are left **required** — the counts are always
+  knowable, and a defaulted zero would read as an idle node or no overflow.
 - A **tri-state** boolean — true, false, or unstated — is declared where the third state is
   load-bearing, and its carrier need not be a `bool | None` field. The manifest's kubeconfig grants
   (D085) are the worked example, and they are free-form `ManifestCapabilities` extras rather than

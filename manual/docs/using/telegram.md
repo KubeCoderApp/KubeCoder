@@ -77,7 +77,9 @@ The message then becomes the new environment's card, and updates itself as the b
 until the environment comes up, or fails with the reason.
 
 If the node is full, the create is refused with a message telling you so — *Node X is at capacity
-(running/cap). Stop or delete an env, then try again.* You stay in the flow, with the confirm still
+(running/cap). Stop or delete an env, then try again.* While scheduled timer runs hold [overflow
+slots](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait) above the limit, the
+figures name them: *(9/8, 1 on a timer overflow slot)*. You stay in the flow, with the confirm still
 above it: free a slot and tap **Yes, create** again, or **« Back** to pick a different repository.
 
 A create is refused the same way when the node has no environment limit configured at all. Freeing a
@@ -319,7 +321,8 @@ Tap a row for that timer's screen:
 
 - the title and repository, the schedule — the `cron` expression, or the one-off's time — and the
   next run;
-- *⏳ Running since*, and where, while a run is in flight;
+- *⏳ Running since*, and where, while a run is in flight — or *⏳ Queued until 03:30 — waiting for
+  an environment slot* while a scheduled run waits for a slot at a full node;
 - **Last success** and **Last failure**, kept apart, each with when it started, where it ran, and the
   start of Claude's reply where the run got one. The failure also says skipped or failed and why,
   and lists the environments the run looked at and could not use, in the words of the
@@ -352,10 +355,13 @@ That usage is the **whole node's**: everything running on it, not only your envi
 therefore sits above what the environment lines further down add up to, and the difference is
 everything else the node is doing rather than anything unaccounted for.
 
-The memory figures are not a limit; the **Running environments** line is. It reads
-`Running environments: 4 / 5` — the environments holding a slot on the node against the limit set for
-that node, the same pair a [refused create](#creating-an-environment) quotes. Memory does not enter
-into that decision, so a full node and a busy one are different things.
+The memory figures are not a limit; the **Running environments** line is. It reads `Running
+environments: 4 / 5` — the environments holding a slot on the node against the limit set for that
+node, the same pair a [refused create](#creating-an-environment) quotes. Memory does not enter into
+that decision, so a full node and a busy one are different things. While scheduled timer runs have
+started environments on [overflow
+slots](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait) above the limit, the line
+says how many: `Running environments: 9 / 8 (1 on a timer overflow slot)`.
 
 That count is not the number of lines below it. An environment holds a slot while it is
 provisioning, starting or running, and for as long as it has a pod at all — so a **stopped**
@@ -474,7 +480,7 @@ own *Searching for …* / *Renaming…* line, which stays put.
 
 ## Messages the bot sends on its own
 
-Six kinds of message arrive without you asking:
+Seven kinds of message arrive without you asking:
 
 - **Lifecycle updates** — the in-place card edits described above, or a fresh message when there
   is no card to edit.
@@ -497,10 +503,16 @@ Six kinds of message arrive without you asking:
   goes on the card as a warning naming the container, with no reason recorded
   ([errors and warnings](../behavior/lifecycle.md#errors-and-warnings)).
 - **A timer run that was skipped or failed** — the timer's title and repository, skipped or failed
-  and why, and each environment the run looked at and could not use
-  ([what it reads like](../behavior/timers.md#how-you-hear-about-a-skip-or-a-failure)). It carries
-  no button: the timer's own screen is under [**Timers**](#timers) on **Home**. A run that succeeded
+  and why, and each environment the run looked at and could not use ([what it reads
+  like](../behavior/timers.md#how-you-hear-about-a-skip-a-failure-or-a-forced-stop)). It carries no
+  button: the timer's own screen is under [**Timers**](#timers) on **Home**. A run that succeeded
   sends nothing.
+- **An environment a timer run stopped under you** — an environment a scheduled run started on an
+  [overflow slot](../behavior/timers.md#an-environment-on-an-overflow-slot-is-always-stopped) is
+  always stopped when its run ends, and when that ended sessions besides the run's own, the bot
+  names the timer, the environment and those sessions: *⏰ Nightly triage: stopped dev 3 after its
+  run. It was started on an overflow slot, which is always freed when the run ends. Sessions ended:
+  claude-1.* It carries no button.
 - **A machine asking to be enrolled** — the approve/deny prompt above, the only message here that
   waits on an answer from you.
 
@@ -520,18 +532,19 @@ deleted while it was away gets its closing line — so what the gap costs you is
 picture. An environment the controller could not read at that moment is left exactly as it stands
 rather than closed: a storage hiccup never turns a live environment's card into a deleted one.
 Tapping **Envs** shows an environment as it is now, either way. Timers work the same way: a run
-that was skipped or failed while the bot was away is not announced, and its timer's screen shows it.
+that was skipped or failed while the bot was away is not announced, and its timer's screen shows it;
+nor is an environment a timer run stopped meanwhile.
 An **agent notification** is the one exception: while the bot alone is away, one is held for it and
 delivered when it comes back.
 
-**What buzzes your phone.** Lifecycle messages are sent *silently* — an environment coming up,
-going down, or restarting all arrive without a notification — with one exception: an environment the
-bot watches go to **error** is sent loud. Card *edits* never notify at all. The other five kinds
-each arrive **loud**, because each is something to look at when it happens: an agent pinging you, an
+**What buzzes your phone.** Lifecycle messages are sent *silently* — an environment coming up, going
+down, or restarting all arrive without a notification — with one exception: an environment the bot
+watches go to **error** is sent loud. Card *edits* never notify at all. The other six kinds each
+arrive **loud**, because each is something to look at when it happens: an agent pinging you, an
 environment coming up with problems, an environment restarting on its own, a timer run skipped or
-failed, a machine waiting to be enrolled. So a phone that stays quiet is not a phone that missed
-something — it is one that has seen nothing but environments moving through their normal
-states.
+failed, a timer run stopping an environment you were in, a machine waiting to be enrolled. So a
+phone that stays quiet is not a phone that missed something — it is one that has seen nothing but
+environments moving through their normal states.
 
 Nothing is ever deleted from the chat. A prompt you have finished with is rewritten into a plain
 line with its buttons removed, so the history stays readable and only the live screen has controls

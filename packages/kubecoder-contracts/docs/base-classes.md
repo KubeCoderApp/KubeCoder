@@ -28,11 +28,11 @@ refuses a name no deployment declares, is [manifest-validation.md](manifest-vali
 
 ## `Problem` is neither
 
-`problem.py` subclasses `BaseModel` directly. It too needs `extra="allow"`, because RFC 9457 extension
-members — the admission gate's `node` / `runningEnvironments` / `maxEnvironments` counts, for
-instance — ride along on the error body, and a closed model would drop them. Its four fields are
-single words, so it gains nothing from an alias generator either. It is the only model outside the
-two bases.
+`problem.py` subclasses `BaseModel` directly. It too needs `extra="allow"`, because RFC 9457
+extension members — the admission gate's `node` / `runningEnvironments` / `maxEnvironments` /
+`overflowEnvironments` / `overflowSlots` figures, for instance — ride along on the error body, and a
+closed model would drop them. Its four fields are single words, so it gains nothing from an alias
+generator either. It is the only model outside the two bases.
 
 ## When a field carries an explicit `alias=`
 

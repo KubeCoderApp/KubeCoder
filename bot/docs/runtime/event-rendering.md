@@ -1,16 +1,16 @@
 # Rendering the controller's pushed state
 
-`EventRenderer` (`events.py`) turns one frame off the [fleet subscription](fleet-subscription.md) into
-a Telegram message. It is **not** a PTB handler — it has seven entry points, one per frame kind:
-`handle_state`, `handle_gone`, `handle_sessions`, `handle_notification`, `handle_enrollment`,
+`EventRenderer` (`events.py`) turns one frame off the [fleet subscription](fleet-subscription.md)
+into a Telegram message. It is **not** a PTB handler — it has seven entry points, one per frame
+kind: `handle_state`, `handle_gone`, `handle_sessions`, `handle_notification`, `handle_enrollment`,
 `handle_timer` and `handle_timer_gone` — plus `seed`, the one entry point no frame drives (below).
-`handle_state`, `handle_gone` and `handle_notification` are the card path, and everything below about
-tracking and the list refresh is theirs. `handle_sessions` is env-keyed too but reaches none of it —
-it edits the messages holding one of that env's session screens and touches neither the fleet nor the
-env list. `handle_enrollment` names no env at all and only ever broadcasts. The two timer entry
-points name no env either: they fold the timer channel into the held timers, re-render the Timers
-screens and broadcast an observed skip or failure ([timers.md](timers.md)). What a frame
-*means* is decided upstream of the rendering, by the fleet the renderer holds
+`handle_state`, `handle_gone` and `handle_notification` are the card path, and everything below
+about tracking and the list refresh is theirs. `handle_sessions` is env-keyed too but reaches none
+of it — it edits the messages holding one of that env's session screens and touches neither the
+fleet nor the env list. `handle_enrollment` names no env at all and only ever broadcasts. The two
+timer entry points name no env either: they fold the timer channel into the held timers, re-render
+the Timers screens and broadcast an observed skip, failure or forced stop ([timers.md](timers.md)).
+What a frame *means* is decided upstream of the rendering, by the fleet the renderer holds
 ([fleet-view.md](fleet-view.md)); this doc is what happens to the message.
 
 ## Edit the tracked message, or broadcast fresh
@@ -39,7 +39,7 @@ Failures are isolated per chat throughout — one chat that the bot can no longe
 block delivery to the others.
 
 The same distinction decides whether a live create or rename survives the frame. **Every fresh send
-this module makes raises the flag the interleaving rule reads** — the card broadcast, the five
+this module makes raises the flag the interleaving rule reads** — the card broadcast, the six
 standalone broadcasts below, and the notification's degraded re-send among them — and **no edit
 does**. A card edited in place leaves the flow's prompt exactly where it was, while a fresh message
 moves it off the bottom of the chat; every env state transition edits its tracked card, so counting
@@ -168,18 +168,18 @@ lands on a dead session screen like on any of the env's other messages, and drop
 broadcast is silent for every change except one the bot watched arrive at `error` — the observation
 that earns the `Failed` word ([fleet-view.md](fleet-view.md)) is the same one that earns the buzz, so
 an env already failed when the bot seeded, or one re-rendering while still failed, posts silently.
-Edits inherently never notify, so the flag is irrelevant there. The five standalone broadcasts below
+Edits inherently never notify, so the flag is irrelevant there. The six standalone broadcasts below
 are all **loud**: a standalone message exists because the operator should see the thing now, and none
 of them opts out of `send_or_edit`'s default.
 
 The decision is made in `handle_state` and passed down as an opaque bool, keeping `_render_frame`
 ignorant of what was observed.
 
-## The five standalone broadcasts
+## The six standalone broadcasts
 
-All five are **fresh and untracked** on purpose — tracking one would re-point the env's later edits
-at it and orphan the real detail card, and neither the enrollment prompt nor the timer message is an
-env card at all. The last four share one send path (`_broadcast_fresh`), which is `send_or_edit`'s
+All six are **fresh and untracked** on purpose — tracking one would re-point the env's later edits
+at it and orphan the real detail card, and neither the enrollment prompt nor a timer message is an
+env card at all. The last five share one send path (`_broadcast_fresh`), which is `send_or_edit`'s
 fresh send with the same per-chat error isolation as the card broadcast and no degrade branch: a
 bot-rendered message is already escaped and budgeted.
 
@@ -213,6 +213,11 @@ bot-rendered message is already escaped and budgeted.
   not hold, and never for a timer first seen — a reconnect's seed included, the opposite of the
   enrollment prompt. It carries no control. The decision and the words are
   [timers.md](timers.md)'s.
+- **The timer forced-stop message** fires when a pushed timer carries a `lastForcedStop` the bot
+  did not hold whose stop ended a session besides the run's own, or could not list them — an
+  environment on the timer's overflow lease, stopped at a run's end. It names the environment but
+  is no env card, and carries no control. It follows the skip / failure message's first-sighting
+  rule; the decision and the words are [timers.md](timers.md)'s.
 
 ## The header word
 

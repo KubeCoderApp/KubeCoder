@@ -33,7 +33,10 @@ Two other refusals land in the same place, before anything is stopped:
   so a node that is full *because of* the environments running on it does not refuse their restarts.
   It can still refuse one where the node is over its cap — more environments holding pods there than
   the cap allows — and the refusal names the node and how many environments it is holding against
-  that cap.
+  that cap. That is the case for an environment a scheduled timer run started on an [overflow
+  slot](timers.md#at-a-full-node-overflow-slots-and-the-wait) above the cap: a restart brings it
+  back as an ordinary environment, which needs an ordinary slot, so while the node is still full the
+  restart is refused and the environment keeps running as it was.
 
 Past that point the pod is gone, and a build that then fails leaves the environment in `error`
 carrying the reason, like any other failed build — **Retry** on the card starts it again.

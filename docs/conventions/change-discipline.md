@@ -1,10 +1,11 @@
 # Change discipline
 
 KubeCoder has **no external consumers**. Controller, worker, bot, MCP adapter, contracts and the two
-VS Code extensions are developed and deployed as one set, and every deploy restarts every running
-environment in the stage it rolls ([deploy-operations.md](../operations/deploy-operations.md)) — so
-a pair whose halves were built at different times is a state the system **closes**, never one it
-accommodates. That fact licenses the discipline below, which the whole codebase leans on.
+VS Code extensions are developed and deployed as one set, and every deploy restarts or stops every
+running environment in the stage it rolls
+([deploy-operations.md](../operations/deploy-operations.md)) — so a pair whose halves were built at
+different times is a state the system **closes**, never one it accommodates. That fact licenses the
+discipline below, which the whole codebase leans on.
 
 Three windows exist while it closes, and none of them buys a shim.
 

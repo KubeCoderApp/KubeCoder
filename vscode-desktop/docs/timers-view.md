@@ -46,11 +46,14 @@ id, which keeps the row a frame replaced where it was.
 ## A row
 
 The label is the title; the description is `repo · next run`, the repository because two projects
-can hold a timer titled alike. Every time reads in the timer's own zone and names none, exactly as the
-bot's Timers screens do ([the bot's rule](../../bot/docs/runtime/timers.md#times-icons-and-order)):
-`03:00`, `20 Sep 03:00`, `20 Sep 2027 03:00`, or `no next run` when `nextRunAt` is null. The
-month's name is this module's own, since a locale's abbreviations differ across ICU
-versions. A zone the host's time-zone data does not carry reads as UTC, as `kc timer list` does.
+can hold a timer titled alike. While the timer's run waits for an environment slot
+(`running.queuedUntil` set), the next run gives way to `Queued until 03:30 — waiting for an
+environment slot`; the icon stays the in-flight one. Every time reads in the timer's own zone and
+names none, exactly as the bot's Timers screens do ([the bot's
+rule](../../bot/docs/runtime/timers.md#times-icons-and-order)): `03:00`, `20 Sep 03:00`, `20 Sep
+2027 03:00`, or `no next run` when `nextRunAt` is null. The month's name is this module's own, since
+a locale's abbreviations differ across ICU versions. A zone the host's time-zone data does not carry
+reads as UTC, as `kc timer list` does.
 
 | Icon | When |
 | --- | --- |
@@ -62,7 +65,8 @@ versions. A zone the host's time-zone data does not carry reads as UTC, as `kc t
 The two records are compared as instants, since their offsets need not agree.
 
 The hover says what the row does not, in the bot detail's order: the title and repository, the
-schedule, the next run, the run in flight and where, then the last success and the last failure kept
+schedule, the next run, the run in flight and where — or, while it waits for a slot, the same
+`Queued until …` line in its place — then the last success and the last failure kept
 apart, the failure in the bot's words for its reason and with **every** environment the run judged,
 uncapped — a hover has no length ceiling. An environment is named by the label this window holds for
 it, else its env-id. The extension updates itself on its own clock, so it can meet a controller
@@ -90,4 +94,5 @@ in every other window.
 it is opaque rather than drawn from a safe alphabet, unlike an env-id or a session name.
 
 A skip or a failure is not announced here (D231): its row's icon and hover show it, and the bot is
-where it is announced ([D271](../../bot/docs/runtime/timers.md)).
+where it is announced ([D271](../../bot/docs/runtime/timers.md)). Nor is the forced stop of an
+environment on a timer overflow slot: nothing on the row shows it, and the bot alone announces it.

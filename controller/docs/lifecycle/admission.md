@@ -16,8 +16,12 @@ the environments occupying a slot there, and refuses once that count has reached
 - **reset** applies the gate, because it ends in a running pod. A `stopped` env holds no slot —
   neither term below is true of it, its pod being gone is what `stopped` derives from — so this
   gates a genuine new slot rather than opening a backdoor around `maxEnvironments`.
+- **A scheduled timer run's start** is held to a higher cap, `maxEnvironments` plus
+  `timers.overflowSlots` (D283, below). Every other start, create and reset is held to
+  `maxEnvironments`.
 
-**The count is the only capacity governor there is.** Every composed env container books a memory
+**The count is the only capacity governor there is**, the overflow allowance a term of the same
+count. Every composed env container books a memory
 request of `0` (D124, [pod-composition.md](../kubernetes/pod-composition.md)), so the
 kube-scheduler's request-based fit never bounds an env pod and cannot disagree with the cap. That
 makes the cap a deliberate overcommit: it admits environments whose *summed limits* exceed what the
@@ -25,6 +29,26 @@ node could satisfy if all of them ran flat out, so a node-level OOM tail exists.
 each container; the count is what bounds the node. srvk8s4 is a plain fixed-size node whose reported
 allocatable is entirely reliable — the count cap is a policy choice, not a workaround for a node that
 lies about its memory.
+
+## The timer overflow allowance (D283)
+
+`check_admission(exclude_env_id=…, overflow=…)` takes `overflow=True` for a scheduled timer run's
+start only — `EnvironmentService.start(env_id, overflow_timer=<timer id>)`, which the prompt runner
+passes for a run naming its scheduled timer
+([runs.md](../timers/runs.md#a-scheduled-run-may-start-above-the-cap-on-a-lease-d283)). The cap that
+start is compared against is the node's `maxEnvironments` plus `timers.overflowSlots`, one global
+value added to every node's own cap (default 0, which admits nothing above it). The gate answers
+whether the admission is an **overflow start** — the count already at or above the node's own cap —
+and only such a start composes a pod carrying the `kubecoder.local/overflow-lease` annotation. Below
+the cap a scheduled run takes an ordinary slot, and its pod carries no lease: the slots are overflow
+above the cap, not a budget of their own, so a timer run below the cap still uses up a slot the
+operator's next start would have had.
+
+Which environments occupy a slot is unchanged: the allowance is on the cap comparison, never in
+`_occupies_a_slot`. A leased env is counted like any other, and the lease only says how many of the
+counted envs sit above the cap: an env occupying a slot whose live pod carries the lease is one
+`overflowEnvironments` counts (`_slot_counts_on`, below). The overflow is judged per node, against
+that node's own cap.
 
 ## A slot is held by a counting status *or* a pod (D209)
 
@@ -76,10 +100,12 @@ map against the live nodes. A node that *is* in the map is unaffected.
 ## A refusal is a synchronous 409 (D023)
 
 The gate runs on the API thread, ahead of any metadata write and any scheduled work, so a refusal is
-a `409 admission-blocked` on the request itself and never an env left asynchronously in `error`. An **at-cap**
-refusal carries `node` / `runningEnvironments` / `maxEnvironments` extensions, which is what lets the
-bot's card and `kc`'s refusal line render a capacity refusal naming the numbers rather than a bare
-conflict. The slug catalog is [architecture/errors.md](../architecture/errors.md).
+a `409 admission-blocked` on the request itself and never an env left asynchronously in `error`. An
+**at-cap** refusal carries `node` / `runningEnvironments` / `maxEnvironments` /
+`overflowEnvironments` / `overflowSlots` extensions — `maxEnvironments` the node's own cap, whatever
+cap the refused start was held to — which is what lets the bot's card and `kc`'s refusal line render
+a capacity refusal naming the numbers, and the overflow in use, rather than a bare conflict. The
+slug catalog is [architecture/errors.md](../architecture/errors.md).
 
 Resolving the target node is a live node list, and it has one hard failure: when **no** node matches
 the configured placement affinity, `target_node` raises `500 internal` — "no node matches the
@@ -92,12 +118,13 @@ request, and it fails create, start and reset alike, ahead of the cap comparison
 does — and the view carries that count and the node's cap beside them, so the screen and a refusal
 name the same numbers. Four kinds of figure:
 
-- **The admission pair is the gate's own.** `runningEnvironments` is `_running_count_on` over the
-  view's node — the same call and the same predicate the gate refuses on, never `len(environments)`,
-  which counts pod-less rows too — and `maxEnvironments` is that node's `nodes` entry, **null** when
-  it carries none. Null is *no entry*, the state the gate refuses closed on (D140), never an
-  unlimited node; the count still answers. The two wire names are the ones the at-cap refusal's
-  extensions already carry, so nothing was coined for the view.
+- **The admission figures are the gate's own.** `runningEnvironments` and `overflowEnvironments` are
+  `_slot_counts_on` over the view's node — the same call and the same predicate the gate refuses on,
+  never `len(environments)`, which counts pod-less rows too — and `maxEnvironments` is that node's
+  `nodes` entry, **null** when it carries none. Null is *no entry*, the state the gate refuses
+  closed on (D140), never an unlimited node; the count still answers. `overflowSlots` is
+  `timers.overflowSlots`. The wire names are the ones the at-cap refusal's extensions carry, so
+  nothing was coined for the view.
 - **Usage is measured**, from the aggregated `metrics.k8s.io` API. The header `usedMemory` is the
   **whole node's** usage (`NodeMetrics`) — everything on the node, system pods and the controller
   included — so it is *expected* to exceed the sum of the env rows. Each env row's `usedMemory` is
@@ -109,12 +136,12 @@ name the same numbers. Four kinds of figure:
   — nothing clamps, floors or warns.
 - **`allocatableMemory`** still comes off the node object, unchanged.
 
-**The pair is counted on the controller's own node** — `settings.node_name`, off the Downward API —
-while the gate resolves *its* node from live node metadata. They are the same node by configuration
-rather than by a shared lookup: the controller's storage anchor and the env-placement labels both
-name the node holding `zpool5`
-([node-placement.md](../../../docs/platform/node-placement.md)). So the view states the pair the gate
-would compute, and `CapacityView.node` needs no second resolution of its own.
+**The figures are counted on the controller's own node** — `settings.node_name`, off the Downward
+API — while the gate resolves *its* node from live node metadata. They are the same node by
+configuration rather than by a shared lookup: the controller's storage anchor and the env-placement
+labels both name the node holding `zpool5`
+([node-placement.md](../../../docs/platform/node-placement.md)). So the view states the figures the
+gate would compute, and `CapacityView.node` needs no second resolution of its own.
 
 Committed is read per env row and totalled separately, and the **header total** applies the same
 `_occupies_a_slot` predicate the gate does — one predicate for the slot and for the memory. A

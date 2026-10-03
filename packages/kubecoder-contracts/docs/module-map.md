@@ -13,16 +13,17 @@ module rather than being filed under whichever surface came first.
 - **`controller_api.py`** — everything on ① that is not the `Environment`: the create and rename
   requests, `EnvWait` — the `none|ready|settled` levels a lifecycle call may be held to — and
   `EnvWaitOutcome`, the `KubeCoder-Wait` header's answer on a held one, the repo cleanup's
-  `RepoCleanupResult`, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles, node capacity, the
-  `/catalog` view, the generic `ListResponse[T]` envelope and the fleet's own
+  `RepoCleanupResult`, repo discovery (`RepoItem` and its fuzzy-scored `ScoredRepoItem`), profiles,
+  node capacity, the `/catalog` view, the generic `ListResponse[T]` envelope and the fleet's own
   `EnvironmentListResponse`, the named-client credential lifecycle (the client list, the mint pair,
   and the enrollment request / ticket / status trio), the timers (the `Timer` resource with its
-  `running`, success and failure records, the two create requests, and the `TimerLog` read of a
-  record's run log), the prompt runs (`CreatePromptRunRequest`, the `PromptRunAccepted` answer, and
-  the `PromptRunOutcome` body a run's webhook is delivered), and the fleet stream's five
-  non-`Environment` frame payloads — `EnvironmentGone` (`{envId}`), `EnvironmentSessions`
-  (`{envId, sessions}`), `AgentNotification` (`{envId, message}`), `PendingClientEnrollment` and
-  `TimerGone` (`{timerId}`), each carrying the fact and nothing a client already holds.
+  `running` (a wait for a slot included), success, failure and forced-stop records, the two create
+  requests, and the `TimerLog` read of a record's run log), the prompt runs
+  (`CreatePromptRunRequest`, the `PromptRunAccepted` answer, and the `PromptRunOutcome` body a run's
+  webhook is delivered), and the fleet stream's five non-`Environment` frame payloads —
+  `EnvironmentGone` (`{envId}`), `EnvironmentSessions` (`{envId, sessions}`), `AgentNotification`
+  (`{envId, message}`), `PendingClientEnrollment` and `TimerGone` (`{timerId}`), each carrying the
+  fact and nothing a client already holds.
 
 ## Surface ③ — worker REST
 

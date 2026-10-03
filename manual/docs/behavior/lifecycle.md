@@ -52,7 +52,9 @@ through, minus the parts that are already done:
   keeps working.
 
 There has to be room on the node for it: a Start is refused if the environment cap is full, exactly
-as a create is. Starting an environment that is already running does nothing.
+as a create is. Only a scheduled [timer](timers.md#at-a-full-node-overflow-slots-and-the-wait) run
+may start one past a full cap, on an overflow slot the deployment sets aside for that. Starting an
+environment that is already running does nothing.
 
 ## Reset
 
@@ -383,7 +385,7 @@ and where nothing could be, there is no repository to build from — the card sh
 repository as `unknown/unknown`. The two fixes that always work are **repairing the record on the
 storage** and then Starting the environment, or **Delete** and create it again. Until you do one of
 them KubeCoder deliberately leaves that environment's pod alone, including during a KubeCoder
-upgrade, where every other running environment is restarted: it will not tear a pod down to rebuild
+upgrade, where running environments are restarted: it will not tear a pod down to rebuild
 an environment from a record that does not describe it.
 
 **An `error`ed environment keeps its slot for as long as its pod is there.** The environment cap

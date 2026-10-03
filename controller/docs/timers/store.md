@@ -38,13 +38,18 @@ lock, persisted tmp-then-replace, and runs off the loop.
 - **`update` and `record_run` are the scheduler's writes.** `update` hands back `(before, after)`
   and commits nothing when the change leaves the timer as it was. A timer deleted meanwhile answers
   `None` (`record_run`: `False`) and stays deleted, so a run that finishes after its timer's delete
-  cannot bring the timer back.
+  cannot bring the timer back. A forced stop's `lastForcedStop` lands through `update`
+  (`TimerService.record_forced_stop`), in a commit of its own ahead of the run's outcome, so a timer
+  deleted since its run took the overflow lease records nothing
+  ([runs.md](runs.md#the-forced-stop)).
 - **`delete` takes its scope as a predicate evaluated under the lock.** That makes the env family's
   project check, and the one-off retirement's expiry check, one step with the delete.
 
 `StoredTimer` is the wire `Timer` without two fields: `nextRunAt`, computed on every read by
 `next_occurrence`, and `timezone`, echoed from the deployment. `TimerService.project` builds the
-wire shape.
+wire shape. A field a later version added defaults to `null` so an older file still reads:
+`lastForcedStop`, and `running.queuedUntil`, since `running` is the wire `TimerRunning` itself. The
+next write of the timer adds it.
 
 **An unreadable file refuses every write, on the minted-credential store's rule**
 ([client-credentials.md](../architecture/client-credentials.md)). An absent file is no timers. A

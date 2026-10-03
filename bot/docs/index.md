@@ -51,15 +51,17 @@ controller.
   vs. broadcast-fresh, why ordering is the subscription's and not this module's (D142), the four
   tracking dimensions, the session screen a `state` frame leaves alone and the Home hub that drops
   every claim, the pushed session set that re-renders those screens and re-stashes in the same act,
-  notification loudness (D107) splitting by path, the five untracked standalone broadcasts —
-  including the enrollment prompt and the timer message, the two that name no env — the env-list
-  refresh off the held fleet, each list message as the list it shows, with the one lock that orders
-  every writer of it, the card's origin riding its claim, and the connect-time seed that converges
-  the screen silently and by edit alone.
+  notification loudness (D107) splitting by path, the six untracked standalone broadcasts —
+  including the enrollment prompt and the two timer messages, none of them an env card — the
+  env-list refresh off the held fleet, each list message as the list it shows, with the one lock
+  that orders every writer of it, the card's origin riding its claim, and the connect-time seed that
+  converges the screen silently and by edit alone.
 - [runtime/timers.md](runtime/timers.md) — the timers held off the timer channel (the bot lists
-  none), the loud message for a skip or failure it watched happen and the silence for everything else
-  (D271), the seed that clears them, each reason's words and the judged lines, the Timers screens that
-  follow the channel, and times read in the timer's own zone with no zone named.
+  none), the loud message for a skip, a failure or a forced stop that ended someone's sessions it
+  watched happen and the silence for everything else (D271), the seed that clears them, each
+  reason's words and the judged lines, the forced-stop message's words, the Timers screens that
+  follow the channel and a run waiting for a slot, and times read in the timer's own zone with no
+  zone named.
 - [runtime/typing-indicator.md](runtime/typing-indicator.md) — the `sendChatAction` indicator (D174):
   why it waits 0.75 s before its first send, why the seam is the handler entry point, and why
   `_ACTIVE` is a process-lifetime flag whose release has to be structural.
@@ -85,13 +87,12 @@ How messages and buttons read to the operator.
   visible-name ordering the env list and `/capacity`'s rows share, the line that names what a fetch
   withheld (D248), the two session screens and the collision suffix they share, the Home hub's three
   rows and the Timers list and detail — and the minimal-emoji rule.
-- [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single header
-  line, the warning triangle that displaces a running env's ✅ on its card and its list row alike,
-  the bot-derived word overrides, the display-label fallback and where it is resolved, and the value
-  formatters (the session title and its
-  no-fallback rule, relative age, `/work`-relative cwd D087, capacity `Gi`, the capacity view's
-  admission pair and its uncapped case, and the render-side capacity percentage with the cases that
-  drop it entirely).
+- [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps and the single
+  header line, the warning triangle that displaces a running env's ✅ on its card and its list row
+  alike, the bot-derived word overrides, the display-label fallback and where it is resolved, and
+  the value formatters (the session title and its no-fallback rule, relative age, `/work`-relative
+  cwd D087, capacity `Gi`, the capacity view's admission pair, its overflow clause and its uncapped
+  case, and the render-side capacity percentage with the cases that drop it entirely).
 - [ux/env-card.md](ux/env-card.md) — what `env_detail` composes: the generic issues channel, the
   three-form setup section with its Headlamp link (D108), the port links, the samba UNC line and its
   three gates — plus the bodies of the two bot-rendered standalone broadcasts, the issues

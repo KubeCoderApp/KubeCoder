@@ -22,6 +22,7 @@ own `config/<stage>/` directory there plus an entry in Argo's application regist
 | Vsix ImageVolume tag | `kubecoder-vsix:dev-<n>` | `kubecoder-vsix:prd-<n>` |
 | Desktop VSIX + version manifest | `https://kubecoder-dev.home/desktop/` | `https://kubecoder.home/desktop/` |
 | `maxEnvironments` on srvk8s4 | 2 | 8, the chart default |
+| `timers.overflowSlots` / `timers.queueMinutes` | 2 / 30 | 2 / 30 |
 | OpenBao ESO leaves | `eso/prd/kubecoder/dev/*` | `eso/prd/kubecoder/prd/*` |
 | Telegram bot identity | the `dev/bot-token` leaf | the `prd/bot-token` leaf |
 
@@ -65,7 +66,8 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
 ## What the two stages share
 
 - **The node.** Both run on srvk8s4 against the one `zpool5`; the per-stage `maxEnvironments` caps
-  are what split its capacity between them (D066). Each stage's entry is required, not advisory: a
+  are what split its capacity between them (D066), each stage's scheduled timer runs free to go
+  `timers.overflowSlots` past its own cap (D283). Each stage's entry is required, not advisory: a
   stage whose values left the node uncapped would refuse every create and start
   ([admission.md](../../controller/docs/lifecycle/admission.md)).
 - **The environment facility's images** — the dev image, the toolchains, the local-home

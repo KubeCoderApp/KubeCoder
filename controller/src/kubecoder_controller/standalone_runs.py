@@ -1,12 +1,12 @@
 """Standalone prompt runs (slice 237): one prompt asked for through ``POST /prompt-runs`` and run as
 a timer's run is — through the same :class:`PromptRunner`, its pick, claims, start, turn, session
-end and guarded stop — with no timer around it.
+end and stop — with no timer around it.
 
 :meth:`StandaloneRunService.start` validates the request as a timer's prompt is validated, gives
 the run a random id, keeps the run's in-flight record on the share (``standalone_run_store.py``)
 and starts the run as a task of its own, answering the id at once. The record follows the run as
 it reports how far it got — the environment it picked or started, then its session — and is removed
-once the run has fully ended, after its guarded stop. The run's outcome is logged; a run asked for
+once the run has fully ended, after its stop. The run's outcome is logged; a run asked for
 with a webhook URL then has its outcome and condensed log delivered there (``webhooks.py``).
 
 **The standalone boot pass** (:meth:`StandaloneRunService.recover`) handles the runs a previous

@@ -1,4 +1,4 @@
-# Timers: the held set, the skip / failure message and the Timers screens
+# Timers: the held set, the skip / failure and forced-stop messages and the Timers screens
 
 `TimerSet` (`timers.py`) holds every timer the fleet stream's timer channel has pushed since the
 connect. The channel carries every timer of every project, whole and latest-wins, seeded on connect
@@ -10,23 +10,32 @@ timers: its client carries `delete_timer` and `run_timer` and nothing else of th
 (`handle_timer` / `handle_timer_gone`), and the handler layer renders the Timers screens from it
 (`bot_data["timers"]`).
 
-## D271 — the bot announces a skip or a failure it watched happen, loud, and nothing else
+## D271 — the bot announces a skip, a failure or a forced stop it watched happen, loud
 
 The operator asked for a message whenever a run is skipped because the project's environments were
-in use, and ruled that a failure is announced the same way and a successful run is not. Both are
+in use, and ruled that a failure is announced the same way and a successful run is not. An
+environment started on a timer overflow slot is stopped when its run ends whoever was in it
+([runs.md](../../../controller/docs/timers/runs.md#the-forced-stop)), and the operator ruled that
+the bot says so when that stop ended someone's sessions: the controller records every forced stop on
+the timer as `lastForcedStop`, and the bot alone decides which to announce. All three messages are
 fresh, untracked, loud and buttonless, sent through `_broadcast_fresh` to every allow-listed chat
 ([event-rendering.md](event-rendering.md)).
 
-`TimerSet.observe` adopts a pushed timer, replacing what was held, and answers the new
-`lastFailure` when it differs from the held one as a whole record. That answer is what the renderer
-broadcasts, so:
+`TimerSet.observe` adopts a pushed timer, replacing what was held, and answers a `TimerNews`: the
+new `lastFailure` when it differs from the held one as a whole record, and the new
+`lastForcedStop` when it differs from the held one and its `sessionsEnded` is not empty — a list
+naming sessions besides the run's own, or `null` when they could not be listed. That answer is what
+the renderer broadcasts, both from one frame when a slow drain coalesced the forced stop's commit
+with the run's outcome, so:
 
-- only a new `lastFailure` announces. A success, a run starting and an occurrence consumed as
-  overlap write no failure record, and say nothing;
+- only a new `lastFailure` or such a `lastForcedStop` announces. A success, a run starting, an
+  occurrence consumed as overlap, and a forced stop of an environment nobody else was in say
+  nothing;
 - a timer seen for the first time announces nothing: every timer on a connect's seed and every
-  timer created. Its record may carry runs that ended before the bot was reading, so a skip or a
-  failure that landed while the bot was down is never announced. That is D225's accepted cost,
-  the one `FleetView` takes for an environment ([fleet-view.md](fleet-view.md)).
+  timer created. Its records may carry runs and stops that happened before the bot was reading, so a
+  skip, a failure or a forced stop that landed while the bot was down is never announced. That is
+  D225's accepted cost, the one `FleetView` takes for an environment
+  ([fleet-view.md](fleet-view.md)).
 
 ## The seed replaces the held timers
 
@@ -67,6 +76,13 @@ controller's own detail clamped at 200 rendered characters, five lines at most a
 `⏭ Timer skipped` or `❌ Timer failed`, then `: <title> · <repo> — <reason>`. An environment is
 named by the display label of the env the bot holds, else by its env id.
 
+`render.timer_forced_stop_notification` is the forced-stop message, in the operator's words: `⏰
+<title>: stopped <env> after its run. It was started on an overflow slot, which is always freed
+when the run ends. Sessions ended: <s1>, <s2>.` — the joined names clamped at 1000 rendered
+characters, keeping the start. When the sessions could not be listed, the last sentence reads `Its
+sessions could not be listed; any you had open there have ended.` The environment is named as
+above.
+
 ## The Timers screens follow the channel
 
 The Timers list, a timer's detail and its delete confirm are claims in `BotState`, its fourth
@@ -94,10 +110,13 @@ So a `0 3 * * *` timer reads 03:00 wherever the operator is. The desktop's Timer
 same instants the same way
 ([timers-view.md](../../../vscode-desktop/docs/timers-view.md)).
 
-A row reads `{icon} {title} · {repo} · {next}`, the repo because two projects can hold a timer titled
-alike. The icon is ⏳ while a run is in flight; otherwise the more recent record by `startedAt` — a
-timer's runs never overlap — decides: ⏭ for a skip, ❌ for a failure, 🕒 for a success or a timer
-never run. The list sorts by next run, soonest first, a timer with none last, then by title and id,
-so an unchanged set keeps its row order and with it its generation token. The keyboards are in
+A row reads `{icon} {title} · {repo} · {next}`, the repo because two projects can hold a timer
+titled alike. The icon is ⏳ while a run is in flight; otherwise the more recent record by
+`startedAt` — a timer's runs never overlap — decides: ⏭ for a skip, ❌ for a failure, 🕒 for a success
+or a timer never run. A timer's detail shows its run in flight as `⏳ Running since <time>`, or,
+while the run waits for an environment slot (`running.queuedUntil`), `⏳ Queued until <time> —
+waiting for an environment slot`; the row keeps the in-flight icon either way. The list sorts by
+next run, soonest first, a timer with none last, then by title and id, so an unchanged set keeps its
+row order and with it its generation token. The keyboards are in
 [../ux/button-rows.md](../ux/button-rows.md), the detail's caps in
 [../ux/length-budgets.md](../ux/length-budgets.md).

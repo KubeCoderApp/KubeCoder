@@ -231,11 +231,13 @@ no old pod left behind it ([deploy-hazards.md](deploy-hazards.md)).
 Because the rendered controller config changes. The controller's deployment id is the checksum of
 `controllerConfig` (KubeCoderDeploy's `chart/templates/controller-deployment.yaml`), and the worker
 and vsix pins live inside `controllerConfig`, so each new build changes it: the controller comes up
-with the new id and restarts every running env pod stamped with a different one. Any other commit
-that changes `controllerConfig` does the same on the stage it reaches, so a config-only change does
-not leave the envs alone. A commit that leaves `controllerConfig` untouched leaves the id and every
-env pod as they were, and so does a facility-image build, which lands at each environment's next
-start (D274).
+with the new id and restarts every running env pod stamped with a different one, stopping instead
+one a scheduled timer run started on an overflow slot
+([upgrade-roll.md](../../controller/docs/lifecycle/upgrade-roll.md#a-leased-env-is-stopped-not-rolled)).
+Any other commit that changes `controllerConfig` does the same on the stage it reaches, so a
+config-only change does not leave the envs alone. A commit that leaves `controllerConfig` untouched
+leaves the id and every env pod as they were, and so does a facility-image build, which lands at
+each environment's next start (D274).
 
 In-flight Claude sessions die; `work/` on ZFS survives. That cost is deliberate — the
 controller↔worker surface carries no backwards compatibility by policy

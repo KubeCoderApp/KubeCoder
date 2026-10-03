@@ -30,7 +30,10 @@ manifest errors it maps are [manifest-guards.md](manifest-guards.md).
 3. **Node admission** — `check_admission(exclude_env_id=…)`, the same check `start` runs, hoisted
    **ahead of** the stop. A refusal is `409 admission-blocked` ([admission.md](admission.md)). The
    exclusion skips the restarting env's own slot, so a node at its cap does not refuse the restarts
-   of the very envs filling it.
+   of the very envs filling it. The check is the ordinary one even for an env whose pod carries a
+   timer overflow lease: the restart ignores the lease and the new pod carries none
+   ([runs.md](../timers/runs.md#a-scheduled-run-may-start-above-the-cap-on-a-lease-d283)), so where
+   the others alone fill the node's cap, it is refused here, before its pod is touched.
 4. **`stop()` then `start()`.** Never a raw pod delete (D154, [departure.md](departure.md)): `stop`
    records `op=stop` before it removes the pod, so the departure detector reads the removal as
    commanded.

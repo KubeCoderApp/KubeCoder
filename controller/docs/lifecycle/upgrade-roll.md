@@ -10,7 +10,8 @@ the triple fault where the metadata store itself cannot record the failure
 worker ships propagates by that one pod recreate
 ([worker-delivery.md](../kubernetes/worker-delivery.md)), so nothing else needs a propagation
 mechanism of its own. What the pass does when an env *cannot* be rolled is
-[upgrade-roll-failures.md](upgrade-roll-failures.md).
+[upgrade-roll-failures.md](upgrade-roll-failures.md). An env whose pod carries a timer overflow
+lease is stopped rather than restarted, and leaves no stale worker running either (below).
 
 The whole feature is one boot pass — **compare and roll** (`upgrade_roll.py`) — run once at startup
 after the watch has warmed the live cache, and run **behind uvicorn's socket bind**: the lifespan
@@ -87,6 +88,32 @@ What falls out of them:
   place, so that env keeps the old worker until it is **stopped and then started** — the remedy the
   warning itself carries — or until the next controller boot's roll reaches it.
 
+## A leased env is stopped, not rolled
+
+A pod carrying the timer overflow lease (`kubecoder.local/overflow-lease`,
+[runs.md](../timers/runs.md#a-scheduled-run-may-start-above-the-cap-on-a-lease-d283)) belongs to a
+run, and at boot no run is in flight: a controller restart ends each one
+`failed / controller-restarted` and nothing resumes it. So no boot path ever restarts a leased env,
+and two steps stop it instead:
+
+- **The startup pass**, `UpgradeRollService.stop_leased`, awaited in the lifespan after the cache
+  has warmed and `departure.close_boot_window()`, before the stuck-env loop starts and the roll is
+  spawned ([startup-and-daemons.md](../architecture/startup-and-daemons.md)). It walks every pod
+  object in the cache, corpses included, and gives each env whose pod carries the lease a plain
+  `EnvironmentService.stop`, whatever its stamp and its sessions. It skips a terminating pod
+  (already going), an env under `op=delete` (its teardown's) and a quarantined env, which it logs
+  at warning instead: a stop would clear the poison-record repair's error. One env's failure is
+  logged and the pass moves on. Awaited rather than spawned, it closes the window in which a prompt
+  run admitted through the opened socket could pick a leased env the pass then stops.
+- **The roll**, for a stale leased pod it still reaches — that startup stop failed. The lease check
+  sits after gate 5, where the roll would restart: the env gets the roll's tear-down (stop, then the
+  force-Kill escalation, an error recorded if both fail) without the `start()`, logged at warning
+  and counted as `lease-stopped`. A pod the startup pass already stopped reads `op=stop` to the roll
+  and is a gate-2 skip.
+
+Neither stop lists sessions or records anything on the lease's timer, and no message goes out: an
+announcement would be a first sighting at the bot's reconnect, which never announces.
+
 ## The roll goes through `stop` → `start` — and that is load-bearing
 
 **Restart = `EnvironmentService.stop()` then `EnvironmentService.start()`** — the same composite
@@ -124,7 +151,8 @@ roll rides the normal `stop` / `start` ops, whose per-env state changes already 
 subscriber, and the failure path rides the same `error` status; both go through the reconciler
 chokepoint ([change-reconciler.md](../surfaces/change-reconciler.md)). The log carries the rest: a line per rolled env
 (the env-id, the old stamp or `unstamped`, and the new one), one per failed env, a warning per env
-left stale, and one **summary** naming the deployment id and the counts by reason class — emitted
+left stale, and one **summary** naming the deployment id and the counts by reason class — with
+", N stopped instead (their pod carried a timer overflow lease)" when the roll stopped any — emitted
 even when nothing rolled, because "the pass rolled nothing" must be distinguishable from "the pass
 never ran".
 

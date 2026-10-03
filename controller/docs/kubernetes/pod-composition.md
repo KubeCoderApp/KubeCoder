@@ -110,8 +110,8 @@ hostPath subdirectories rather than a PVC, so the stamp is the *only* thing that
 
 ## The pod's controller-internal annotations
 
-The composer writes two annotations onto the **Pod**, and neither is a wire contract. (The Services
-it composes carry annotations of their own, from the deployment's exposure config —
+The composer writes up to three annotations onto the **Pod**, and none is a wire contract. (The
+Services it composes carry annotations of their own, from the deployment's exposure config —
 [env-exposure.md](env-exposure.md).)
 
 - **`kubecoder.local/deployment-id`** (D156) is **unconditional** — every env pod, always. The
@@ -122,16 +122,24 @@ it composes carry annotations of their own, from the deployment's exposure confi
   [upgrade-roll.md](../lifecycle/upgrade-roll.md).
 - **`kubecoder.local/catalog-images`** (D274) is a JSON object from container name to the image its
   catalog entry wrote, present only when some container was composed at a digest (below).
+- **`kubecoder.local/overflow-lease`** (D283) is the id of the timer whose scheduled run started the
+  env on an overflow slot above the node's cap, present only on the pod such a start composes —
+  recovery mode's floor pod included, since it holds the same slot. No pod inherits it from the one
+  it replaces: an explicit restart, any later start, composes without it. `live` reads it back as
+  `LivePod.overflow_lease`, and the prompt runner, the gate's overflow count and the boot's lease
+  stop key on it
+  ([runs.md](../timers/runs.md#a-scheduled-run-may-start-above-the-cap-on-a-lease-d283)).
 
 ## Every composed container books a memory request of 0 (D124)
 
-Per-node capacity is governed **solely** by the environment count cap
-([admission.md](../lifecycle/admission.md)), so a composed pod must not let memory *requests* gate
-scheduling. `_zero_memory_request` runs as a single post-pass over the assembled `initContainers` +
-`containers` — the one seam all six container builders converge on, so no builder can ship a
-request-booking container by omission. The rule: a container that declares `resources.limits.memory`
-and no explicit `resources.requests.memory` gets `requests.memory: "0"`. Limits are retained, so
-per-container usage stays capped; only the scheduler-facing request is zeroed.
+Per-node capacity is governed **solely** by the environment count cap, its timer overflow allowance
+included ([admission.md](../lifecycle/admission.md)), so a composed pod must not let memory
+*requests* gate scheduling. `_zero_memory_request` runs as a single post-pass over the assembled
+`initContainers` + `containers` — the one seam all six container builders converge on, so no builder
+can ship a request-booking container by omission. The rule: a container that declares
+`resources.limits.memory` and no explicit `resources.requests.memory` gets `requests.memory: "0"`.
+Limits are retained, so per-container usage stays capped; only the scheduler-facing request is
+zeroed.
 
 **Composition is the only place this can be done.** The API server's defaulting pass mirrors `limits`
 → `requests` *before* admission plugins run, so a namespace `LimitRange` carrying

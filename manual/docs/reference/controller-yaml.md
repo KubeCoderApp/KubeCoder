@@ -155,7 +155,8 @@ start — logging the problem and exiting — when:
 - [`github`](#github)'s `cloneHost` is not a bare host name: a scheme, a path or a space in the
   value refuses startup rather than leaving every clone token-less and every shared repository URL
   refused;
-- the [`timers`](#timers) block's `runTimeoutMinutes` is not a whole number above zero;
+- the [`timers`](#timers) block's `runTimeoutMinutes` is not a whole number above zero, or its
+  `overflowSlots` or `queueMinutes` is not a whole number of zero or more;
 - [`sshd`](#sshd) carries a `stepCa` block without both halves of the signing call in the
   controller's environment — the provisioner password, and a `KUBECODER_STEP_CA_ROOT` naming a CA
   root certificate the controller can read. Missing either one would leave every environment
@@ -178,9 +179,11 @@ the new file.
 
 And because the controller restarted, its **boot upgrade roll** then restarts every running
 environment whose pod carries a different deployment stamp — which, after a deploy, is all of them.
-Each one is recreated from the config that has just been read. So a catalog edit does not sit
-waiting for someone to rebuild an environment: the deploy that delivers it also recreates the pods
-that consume it.
+Each one is recreated from the config that has just been read. The exception is an environment a
+scheduled timer run started on an [overflow
+slot](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait): the controller stops it as
+it comes back instead, since that run is lost. So a catalog edit does not sit waiting for someone to
+rebuild an environment: the deploy that delivers it also recreates the pods that consume it.
 
 That roll runs **in the background**. The new controller answers requests within seconds of starting
 and works through the environments after that, so for a short window it is serving environments it
@@ -202,9 +205,10 @@ Two things around this are easy to get wrong:
   [`secrets`](#secrets) every environment gets, and the [`sshd`](#sshd) keys that may log in to it.
 
     You will not normally have to do that, because the deploy that delivered the change already
-    recreated every running environment. It shows up when one was left behind — the roll skips an
-    environment that already has an operation in flight, logging a warning when it does — and that
-    environment then keeps its old pod, and everything in it, until you rebuild it yourself.
+    recreated every running environment, or stopped it. It shows up when one was left behind — the
+    roll skips an environment that already has an operation in flight, logging a warning when it
+    does — and that environment then keeps its old pod, and everything in it, until you rebuild it
+    yourself.
 - **Editing this file is a deployment-wide act.** There is no per-environment scope. Changing a
   service's memory limit changes it for every environment that selects that service, on the next
   deploy.
@@ -403,6 +407,9 @@ codeTunnel:
 # OPTIONAL. Timers, the scheduled prompts KubeCoder runs. An absent block is every default.
 timers:
   runTimeoutMinutes: 60               # default 60; must be above 0. One value for every run
+  overflowSlots: 2                    # default 0; environments scheduled runs may start above a
+                                      # node's maxEnvironments
+  queueMinutes: 30                    # default 0; how long a scheduled run waits for a slot
 
 # OPTIONAL (default empty). Plain variables EVERY environment's dev container gets, whatever its
 # profile and with no entry in its .kubecoder/config.yaml: ENV_VAR -> value, in the clear.
@@ -981,18 +988,22 @@ nodes:
 - Creating or starting an environment on a node already at its cap is refused, reporting the node,
   the number running and the limit. The same pair — the count against this cap — is the one line on
   Telegram's [capacity view](../using/telegram.md#the-capacity-view) that states a limit.
+- **A scheduled timer run may go above it**, by up to [`timers.overflowSlots`](#timers): one value
+  added to every node's own cap. Nothing else can, and an environment started that way is stopped
+  when its run ends. While any is running, the refusal and the capacity views name them beside the
+  count: *9/8, 1 on a timer overflow slot*.
 - **What counts against it**: every environment that is coming up or running, and every environment
   that still has a pod on the node, whatever state it reads. What holds the node's memory is the
   pod, so that is what the cap follows — an environment in `error`, or one on its way down, keeps
   its slot until its pod is gone.
 - **A deploy's restarts are admitted the same way.** The roll a deploy fires
   ([when an edit takes effect](#when-an-edit-takes-effect)) works through the node's environments one
-  after another, and each restart passes the gate exactly as a Start does. On a node with no room to
-  spare a restart can therefore be refused — because the cap here was lowered below the number of
-  environments on the node, or because an environment nobody is using is still holding a pod there.
-  A refused environment is left down and in `error`, saying so on its card; and because the pod it
-  just gave up takes a moment to go away, the environments behind it in the same pass are normally
-  refused with it. Free up room, then Start them again.
+  after another, and each restart passes the gate exactly as a Start does, with no overflow slot. On
+  a node with no room to spare a restart can therefore be refused — because the cap here was lowered
+  below the number of environments on the node, or because an environment nobody is using is still
+  holding a pod there. A refused environment is left down and in `error`, saying so on its card; and
+  because the pod it just gave up takes a moment to go away, the environments behind it in the same
+  pass are normally refused with it. Free up room, then Start them again.
 - A node with **no entry here refuses everything** — creating, starting or resetting an environment
   there is turned away with a message naming the node and the `nodes.<node>.maxEnvironments` entry
   to add. The gate fails closed on purpose: it is the only capacity governor, so admitting on a
@@ -1168,12 +1179,23 @@ default.
 | Key | Meaning |
 | --- | --- |
 | `runTimeoutMinutes` | how long one run's turn may take, counted from the moment its prompt is sent, before the run interrupts it and records it as failed with `timeout`. Default `60`; must be a whole number above `0` |
+| `overflowSlots` | how many environments scheduled timer runs may start above a node's [`maxEnvironments`](#nodes), on **overflow slots**. Default `0`, which allows none; must be a whole number, `0` or more |
+| `queueMinutes` | how long a scheduled timer run that finds no slot, ordinary or overflow, waits for one before it is skipped with `no-capacity`. Default `0`, which skips at once; must be a whole number, `0` or more |
 
-- **One value covers every timer**, and every prompt run the automation adapter's
-  [`run_prompt`](../using/automation.md#prompt-runs) asks for. There is no per-timer timeout.
-- **Starting an environment does not count against it.** A run that has to start a stopped
-  environment first sends its prompt only once the environment is up, and the timeout starts
-  then.
+- **One value covers every timer**, and `runTimeoutMinutes` every prompt run the automation
+  adapter's [`run_prompt`](../using/automation.md#prompt-runs) asks for too. There is no per-timer
+  setting.
+- **Starting an environment does not count against the run timeout**, and neither does a wait for a
+  slot. A run that has to start a stopped environment first sends its prompt only once the
+  environment is up, and the timeout starts then.
+- **`overflowSlots` and `queueMinutes` are for scheduled runs only.** A run now and a prompt run
+  are held to `maxEnvironments` and skipped at once at a full node.
+- **An overflow slot is not a budget for timers.** Below the cap a scheduled run takes an ordinary
+  slot like any other start; the overflow slots are used only once the node is full. An environment
+  started on one is always stopped when its run ends, whoever is using it. The whole behavior, the
+  wait and the message the bot sends included, is in
+  [timers](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait).
+- **A change takes effect when the controller restarts** — the deploy that carries it.
 
 ### `env`
 

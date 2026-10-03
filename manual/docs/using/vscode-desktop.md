@@ -194,7 +194,9 @@ on a schedule — by title and then repository, so a row stays where it is as it
 the timer's title, with its repository and next run beside it: `03:00` for today, `20 Sep 03:00` for
 another day, `20 Sep 2027 03:00` for another year, or *no next run* for a one-off that has already
 run. Times show in the deployment's timezone, the one a timer's `cron` is read in, without naming
-it; a zone this machine's VS Code does not know reads as UTC.
+it; a zone this machine's VS Code does not know reads as UTC. While a scheduled run waits for an
+environment slot at a full node, the next run gives way to *Queued until 03:30 — waiting for an
+environment slot*, under the spinning icon.
 
 | Icon | Means |
 | --- | --- |
@@ -203,10 +205,10 @@ it; a zone this machine's VS Code does not know reads as UTC.
 | error, red | its latest run failed |
 | clock | otherwise: its latest run succeeded, or it has not run yet |
 
-Hovering a row shows the rest: the schedule, the next run, the run in flight and where it is
-running, then the last success and the last failure, kept apart, each with when it started and where
-it ran. The failure also says skipped or failed and why, and names every environment the run looked
-at and could not use, with the reason.
+Hovering a row shows the rest: the schedule, the next run, the run in flight and where it is running
+— or the *Queued until* line while it waits — then the last success and the last failure, kept
+apart, each with when it started and where it ran. The failure also says skipped or failed and why,
+and names every environment the run looked at and could not use, with the reason.
 
 - **Run Now** (the play button) starts one extra run of the timer straight away. It is absent while
   a run is in flight.
@@ -219,7 +221,10 @@ it does in every other window.
 There is no way to create a timer here: use [`kc timer create`](../reference/cli/kc-timer-create.md)
 in one of the project's environments, or the automation adapter's
 [`create_timer`](automation.md#timers). Nothing pops up when a run is skipped or fails: the row's icon
-changes, and [Telegram](telegram.md#messages-the-bot-sends-on-its-own) is where it is announced.
+changes, and [Telegram](telegram.md#messages-the-bot-sends-on-its-own) is where it is announced. The
+same goes for an environment on a timer
+[overflow slot](../behavior/timers.md#an-environment-on-an-overflow-slot-is-always-stopped) stopped
+at a run's end: only Telegram tells you, and nothing here shows it.
 
 ### Capacity
 
@@ -228,9 +233,14 @@ total, the memory committed to environments that hold a pod, the running-environ
 the configured cap, and the node's name. Expand the count to see the share of each environment
 that is running, starting or stopping; stopped environments are not listed.
 
-The count turns yellow at the cap — the next create or start will be refused until a slot frees up
-— and also where the node has no configured limit at all, which is not the same as no limit: a node
-KubeCoder cannot size refuses every create and start on it.
+While scheduled timer runs have started environments on
+[overflow slots](../behavior/timers.md#at-a-full-node-overflow-slots-and-the-wait) above the cap,
+the count names them: *9 / 8 (1 on a timer overflow slot)*.
+
+The count turns yellow at the cap — the next create or start will be refused until a slot frees up,
+though a scheduled timer run may still take an overflow slot — and also where the node has no
+configured limit at all, which is not the same as no limit: a node KubeCoder cannot size refuses
+every create and start on it.
 
 Capacity is read only while the section is open, so collapsing it costs nothing. While it is open
 the figures keep themselves current: they are re-read every five minutes, and again whenever an
