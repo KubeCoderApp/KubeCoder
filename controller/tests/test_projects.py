@@ -343,6 +343,15 @@ def test_stopped_list_skips_a_shared_repo_whose_url_names_no_clone(
         ("projects:\n  web:\n    build: [make, 42, true]\n", [("web", None, "DA/web")]),
         ("projects:\n  web:\n    build:\n      - make\n      -\n", [("web", None, "DA/web")]),
         ("projects:\n  web:\n    build: 42\n", [("web", None, "DA/web")]),
+        ("projects:\n  root:\n    description: !!float 1.50\n", [("root", "1.50", "DA")]),
+        ("projects:\n  root:\n    description: !!int 0x10\n", [("root", "0x10", "DA")]),
+        ("projects:\n  root:\n    description: !!bool true\n", [("root", "true", "DA")]),
+        (
+            "projects:\n  root:\n    description: !!timestamp 2024-01-01\n",
+            [("root", "2024-01-01", "DA")],
+        ),
+        ("projects:\n  root:\n    cwd: !!int 7\n", [("root", None, "DA/7")]),
+        ("projects:\n  !!int 1: {}\n", [("1", None, "DA/1")]),
         (
             "projects:\n  a: &a\n    cwd: x\n  b:\n    <<: *a\n",
             [("a", None, "DA/x"), ("b", None, "DA/x")],
@@ -366,11 +375,32 @@ def test_list_accepts_every_project_yaml_the_worker_reader_accepts(
 
 
 @pytest.mark.parametrize(
+    ("body", "rows"),
+    [
+        ("projects:\n  root:\n    bogus: 1\n", [("root", None, "DA")]),
+        ("projects:\n  web:\n    build: {make: 1}\n    jenkins: [x]\n", [("web", None, "DA/web")]),
+        ("autopatch:\n  cycle: [2w]\nextra: 1\n", []),
+    ],
+)
+def test_list_ignores_what_a_row_does_not_read(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    body: str,
+    rows: list[tuple[str, str | None, str]],
+) -> None:
+    """Keys and fields no row reads are the worker reader's to refuse, not the listing's."""
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
+    _project_yaml(_work(metadata_store) / "DA", body)
+
+    assert _rows(svc) == [(*row, "DA") for row in rows]
+
+
+@pytest.mark.parametrize(
     ("body", "reason"),
     [
         ("projects: [\n", "while parsing"),  # not YAML
         ("- a list\n", "(document root)"),  # not a mapping
-        ("projects:\n  root:\n    bogus: 1\n", "projects.root.bogus"),  # an unknown key
         ("projects:\n  a: {}\n  'a': {}\n", "already defined"),  # a duplicate key, at any level
         ("projects:\n  a:\n    build: x\n    build: y\n", "already defined"),
         ("projects: {}\nprojects: {}\n", "already defined"),

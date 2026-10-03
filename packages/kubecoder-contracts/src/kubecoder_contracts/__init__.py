@@ -106,7 +106,7 @@ from .mcp import (
 )
 from .notifications import AgentNotificationForward, NotificationKind
 from .problem import Problem, ProblemType
-from .project import Autopatch, ProjectComponent, ProjectManifest
+from .project import ProjectComponent, ProjectManifest
 from .project_command import (
     ProjectCommandRequest,
     ProjectCommandResult,
@@ -256,7 +256,6 @@ __all__ = [
     "Problem",
     "ProblemType",
     # project
-    "Autopatch",
     "ProjectComponent",
     "ProjectManifest",
     # project_command

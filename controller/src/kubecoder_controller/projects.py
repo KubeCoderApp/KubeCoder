@@ -83,9 +83,9 @@ _MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 class _ProjectYamlLoader(yaml.SafeLoader):
-    """YAML read the way the worker's Go reader (yaml.v3) reads ``project.yaml``, so both accept
-    the same files: a plain scalar is its literal text (``on`` and ``2024`` are strings) unless it
-    is a null, and a mapping key given twice is an error."""
+    """YAML read the way the worker's Go reader (yaml.v3) reads ``project.yaml``: a scalar is its
+    literal text (``on``, ``2024`` and ``!!float 1.50`` are strings) unless it is a null, and a
+    mapping key given twice is an error."""
 
     yaml_implicit_resolvers = {}
 
@@ -109,6 +109,10 @@ _ProjectYamlLoader.add_implicit_resolver(
     "tag:yaml.org,2002:null", re.compile(r"^(?:~|null|Null|NULL|)$"), ["~", "n", "N", ""]
 )
 _ProjectYamlLoader.add_implicit_resolver(_MERGE_TAG, re.compile(r"^<<$"), ["<"])
+for _tag in ("bool", "int", "float", "timestamp"):
+    _ProjectYamlLoader.add_constructor(
+        f"tag:yaml.org,2002:{_tag}", yaml.SafeLoader.construct_scalar
+    )
 
 
 def _load_project_yaml(data: bytes) -> ProjectManifest:

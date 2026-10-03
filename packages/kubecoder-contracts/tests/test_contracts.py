@@ -17,7 +17,6 @@ from kubecoder_contracts import (
     PLATFORM_ENV_PREFIX,
     AgentNotification,
     AgentNotificationForward,
-    Autopatch,
     Capabilities,
     CapacityEnvironment,
     CapacityView,
@@ -4328,8 +4327,8 @@ def test_the_retired_models_are_gone_from_the_package(name: str) -> None:
 
 
 def _sample_project_manifest_raw() -> dict[str, object]:
-    # The slice.md §`.kubecoder/project.yaml` illustrative example (root carries repo-level
-    # description + jenkins; a scalar verb on frontend, a multi-statement list on backend).
+    # A representative project.yaml: root carries the repo's description, the others only the
+    # verbs a listing does not read.
     return {
         "projects": {
             "root": {
@@ -4357,122 +4356,38 @@ def _sample_project_manifest_raw() -> dict[str, object]:
     }
 
 
-def test_project_manifest_full_example_parses_and_round_trips() -> None:
-    # PM-01..PM-04: the representative slice.md example parses; scalar + list verbs normalize; the
-    # model round-trips through model_dump (no aliases, so keys are stable snake_case).
-    raw = _sample_project_manifest_raw()
-    pm = ProjectManifest.model_validate(raw)
-    assert set(pm.projects) == {"root", "frontend", "backend"}
-    assert pm.projects["root"].description == "The KubeCoder monorepo"
-    assert pm.projects["root"].jenkins == "KubeCoder/KubeCoder"
-    assert pm.projects["root"].setup == ["poetry install --no-interaction"]
-    assert pm.projects["frontend"].build == ["pnpm build-fast"]
-    assert pm.projects["backend"].setup == [
-        "poetry install --no-interaction",
-        "poetry run pytest --co -q",
-        "poetry run cli prepare",
-    ]
-    assert pm.autopatch is not None
-    assert pm.autopatch.cycle == "2w"
+def test_project_manifest_reads_each_components_description_and_cwd() -> None:
+    # A full file parses: a listing row reads each component's key, description and cwd, and the
+    # model round-trips through model_dump.
+    pm = ProjectManifest.model_validate(_sample_project_manifest_raw())
+    assert list(pm.projects) == ["root", "frontend", "backend"]
+    assert pm.projects["root"] == ProjectComponent(description="The KubeCoder monorepo")
+    assert pm.projects["frontend"] == ProjectComponent()
     assert ProjectManifest.model_validate(pm.model_dump()) == pm
 
 
-def test_project_component_scalar_and_list_normalize_identically() -> None:
-    # PM-02: a verb given as a scalar string and as a single-element list normalize to the same
-    # ordered list — the crux string-or-sequence field shape.
-    scalar = ProjectComponent.model_validate({"build": "pnpm build-fast"})
-    listed = ProjectComponent.model_validate({"build": ["pnpm build-fast"]})
-    assert scalar.build == ["pnpm build-fast"] == listed.build
-
-
-def test_project_component_list_order_preserved() -> None:
-    # PM-02: multi-statement ordering is preserved verbatim (statements run in file order).
-    comp = ProjectComponent.model_validate({"setup": ["a", "b", "c"]})
-    assert comp.setup == ["a", "b", "c"]
-
-
-def test_project_component_absent_and_null_verbs_are_empty() -> None:
-    # PM-02: an absent verb defaults to []; a YAML-null verb (`test:`) coerces to [] too — a
-    # component with no statements for a verb is the worker's skip case, not an error.
-    comp = ProjectComponent.model_validate({"setup": "x", "test": None})
-    assert comp.setup == ["x"]
-    assert comp.build == []
-    assert comp.test == []
-    assert comp.lint == []
-
-
 def test_project_component_description_and_cwd_default_to_none() -> None:
-    # PM-02: description/cwd are optional and default to None — the reader resolves cwd's default
-    # to the component key (root = repo root); the contract stores it verbatim, does not resolve it.
-    bare = ProjectComponent.model_validate({"build": "x"})
-    assert bare.description is None
-    assert bare.cwd is None
-    with_cwd = ProjectComponent.model_validate({"cwd": "services/api", "build": "x"})
-    assert with_cwd.cwd == "services/api"
+    # The reader resolves cwd's default (the component key; root = repo root); the contract
+    # stores it verbatim.
+    assert ProjectComponent.model_validate({}) == ProjectComponent(description=None, cwd=None)
+    assert ProjectComponent.model_validate({"cwd": "services/api"}).cwd == "services/api"
 
 
-def test_project_component_rejects_path_synonym() -> None:
-    # PM-02: `cwd` is the single canonical key — `path` is NOT accepted (extra="forbid"), matching
-    # `Manifest.cwd` and keeping a single forbid-clean key for task 02's Go reader to mirror.
-    with pytest.raises(ValidationError):
-        ProjectComponent.model_validate({"path": "frontend", "build": "x"})
-
-
-def test_project_jenkins_repo_level_and_per_component_override() -> None:
-    # PM-03: `jenkins` on root is the repo pipeline; a per-component override is permitted; a
-    # component without it is None.
+def test_project_manifest_ignores_every_key_a_listing_does_not_read() -> None:
+    # Only the worker's Go reader validates the rest of the file: the listing neither checks nor
+    # keeps the verbs, jenkins, autopatch, or a key nothing knows.
     pm = ProjectManifest.model_validate(
         {
-            "projects": {
-                "root": {"jenkins": "KubeCoder/KubeCoder"},
-                "frontend": {"jenkins": "KubeCoder/frontend-e2e", "build": "x"},
-                "backend": {"build": "x"},
-            }
+            "projects": {"root": {"build": 42, "jenkins": ["x"], "deploy": "x", "path": "y"}},
+            "autopatch": {"cycle": "soon", "bogus": 1},
+            "autopatchz": None,
         }
     )
-    assert pm.projects["root"].jenkins == "KubeCoder/KubeCoder"
-    assert pm.projects["frontend"].jenkins == "KubeCoder/frontend-e2e"
-    assert pm.projects["backend"].jenkins is None
-
-
-def test_project_manifest_rejects_unknown_top_level_key() -> None:
-    # PM-01: extra="forbid" rejects an unknown top-level key (no silent drop).
-    with pytest.raises(ValidationError):
-        ProjectManifest.model_validate({"projects": {}, "autopatchz": {"cycle": "2w"}})
-
-
-def test_project_component_rejects_unknown_key() -> None:
-    # PM-01: extra="forbid" rejects an unknown per-component key.
-    with pytest.raises(ValidationError):
-        ProjectManifest.model_validate({"projects": {"root": {"deploy": "x"}}})
+    assert pm.model_dump() == {"projects": {"root": {"description": None, "cwd": None}}}
 
 
 def test_project_manifest_is_lenient_when_empty() -> None:
-    # PM-01: an empty file is lenient — no projects required, autopatch absent.
-    pm = ProjectManifest.model_validate({})
-    assert pm.projects == {}
-    assert pm.autopatch is None
-
-
-def test_project_autopatch_cycle_round_trips() -> None:
-    # PM-04: a cadence round-trips (reserved for the out-of-scope Ansible scheduler).
-    pm = ProjectManifest.model_validate({"autopatch": {"cycle": "3d"}})
-    assert pm.autopatch is not None
-    assert pm.autopatch.cycle == "3d"
-    assert pm.model_dump()["autopatch"] == {"cycle": "3d"}
-    assert Autopatch.model_validate({"cycle": "12w"}).cycle == "12w"
-
-
-@pytest.mark.parametrize("cycle", ["weekly", "0w", ""])
-def test_project_autopatch_cycle_form_is_not_checked(cycle: str) -> None:
-    # `kc` accepts any cadence, so the schema of record does too.
-    pm = ProjectManifest.model_validate({"autopatch": {"cycle": cycle}})
-    assert pm.autopatch is not None
-    assert pm.autopatch.cycle == cycle
-
-
-def test_project_autopatch_cycle_is_optional() -> None:
-    assert ProjectManifest.model_validate({"autopatch": {}}).autopatch == Autopatch(cycle=None)
+    assert ProjectManifest.model_validate({}).projects == {}
 
 
 def test_project_manifest_null_projects_and_components_are_empty() -> None:
@@ -4480,10 +4395,6 @@ def test_project_manifest_null_projects_and_components_are_empty() -> None:
     assert ProjectManifest.model_validate({"projects": None}).projects == {}
     pm = ProjectManifest.model_validate({"projects": {"docs": None}})
     assert pm.projects == {"docs": ProjectComponent()}
-
-
-def test_project_component_null_list_item_is_no_statement() -> None:
-    assert ProjectComponent.model_validate({"build": ["make", None]}).build == ["make"]
 
 
 # --- Remote project-command wire shapes (slice 076, D152) -------------------------------
