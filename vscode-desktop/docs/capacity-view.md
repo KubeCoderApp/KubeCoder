@@ -44,7 +44,7 @@ state is the host's alone, and it survives a restart because VS Code remembers i
 | --- | --- |
 | **Memory** | measured usage across the whole node against its allocatable total, with a percentage tail. A metrics read that failed reports no usage rather than a zero |
 | **Committed** | summed container limits — dev container and sidecars — of every environment holding a live pod |
-| **Running environments** | the admission gate's slot count, expanding to a per-environment breakdown |
+| **Running environments** | the admission gate's slot count, expanding to a per-environment breakdown of the running environments and those starting or stopping |
 | **Node** | the node the fleet is on |
 
 Two figures deliberately may exceed what looks like their ceiling, and both say so in their hovers:
@@ -53,15 +53,16 @@ under the count; and admission is a count cap that deliberately overcommits, so 
 figure may exceed the allocatable total.
 
 The **count row is the one row that states a limit**, and its numerator is the wire's own slot
-count, never the length of the list under it — a stopped, pod-less environment is a row that holds
-no slot. It turns yellow and rewrites its hover in two cases:
+count, never the length of the list under it. It turns yellow and rewrites its hover in two cases:
 
 - **at the cap** — the admission gate refuses the next create or start until a slot frees up;
 - **with no configured cap at all** — which is *not* an absent limit. A node carrying no entry in
   the controller's node configuration has every create and start on it refused, so an uncapped
   reading is a warning rather than a licence.
 
-The per-environment children are labelled from the fleet **this window holds**, and each carries
+The per-environment children are the running environments and those starting or stopping — a
+first start (`provisioning`) counts as starting; stopped, errored and deleting environments are not
+listed. They are labelled from the fleet **this window holds**, and each carries
 its measured-against-committed figures, or its committed figure alone where the environment holds
 no pod and nothing was measured. They take the status-only icon the fleet tree draws, so one
 environment never appears with two different icons across the environment and capacity views.

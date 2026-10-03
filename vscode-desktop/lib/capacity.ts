@@ -13,7 +13,7 @@
 //
 // `vscode`-free like the rest of lib/.
 
-import type { CapacityEnvironment, CapacityView } from '../contracts/contracts';
+import type { CapacityEnvironment, CapacityView, EnvStatus } from '../contracts/contracts';
 import type { ControllerOutcome } from './controller';
 import { failureCause } from './controller';
 import { statusRowIcon } from './env-row';
@@ -142,7 +142,7 @@ function committedRow(view: CapacityView): CapacityRow {
 }
 
 // The one row that states a limit. The numerator is the wire's own slot count and never the
-// length of the list below it — a stopped, pod-less env is a row that holds no slot.
+// length of the list below it.
 function environmentsRow(view: CapacityView, labelFor: (envId: string) => string): CapacityRow {
   const cap = view.maxEnvironments;
   const uncapped = cap === undefined || cap === null;
@@ -173,6 +173,15 @@ function environmentsRow(view: CapacityView, labelFor: (envId: string) => string
   return row;
 }
 
+// The statuses the breakdown lists: running environments and those starting or stopping, a first
+// start (`provisioning`) counting as starting. Everything else is left out.
+const LISTED_STATUSES: ReadonlySet<EnvStatus> = new Set<EnvStatus>([
+  'running',
+  'starting',
+  'stopping',
+  'provisioning',
+]);
+
 // The per-env breakdown, ordered the way the fleet tree orders its rows so one env sits in the
 // same place in both. A `CapacityEnvironment` carries no name, so the label is resolved through
 // the fleet the window holds and falls back to the env-id.
@@ -181,6 +190,7 @@ function environmentRows(
   labelFor: (envId: string) => string
 ): CapacityRow[] {
   return environments
+    .filter((environment) => LISTED_STATUSES.has(environment.status))
     .map((environment) => ({ label: labelFor(environment.envId), environment }))
     .sort((left, right) => {
       const byLabel = left.label.localeCompare(right.label);

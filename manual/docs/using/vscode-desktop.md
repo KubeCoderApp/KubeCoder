@@ -225,7 +225,8 @@ changes, and [Telegram](telegram.md#messages-the-bot-sends-on-its-own) is where 
 
 The bottom section is what the node has room for: measured memory against the node's allocatable
 total, the memory committed to environments that hold a pod, the running-environment count against
-the configured cap, and the node's name. Expand the count to see each environment's share.
+the configured cap, and the node's name. Expand the count to see the share of each environment
+that is running, starting or stopping; stopped environments are not listed.
 
 The count turns yellow at the cap — the next create or start will be refused until a slot frees up
 — and also where the node has no configured limit at all, which is not the same as no limit: a node

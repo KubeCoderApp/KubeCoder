@@ -86,20 +86,53 @@ test('an unreadable quantity drops the percentage and keeps the figures', () => 
 });
 
 // The one row that states a limit. The numerator is the wire's own slot count and never the
-// length of the breakdown below it — a stopped, pod-less env is a row that holds no slot.
+// length of the breakdown below it.
 test('the count is the slot count, not the number of rows below it', () => {
   const rows = rowsOf(
     view({
-      runningEnvironments: 1,
+      runningEnvironments: 3,
       environments: [
         { envId: 'env-a', status: 'running', committedMemory: '9Gi', usedMemory: '1200Mi' },
-        { envId: 'env-b', status: 'stopped', committedMemory: '8Gi', usedMemory: null },
+        { envId: 'env-b', status: 'starting', committedMemory: '8Gi', usedMemory: null },
       ],
     })
   );
 
-  assert.strictEqual(row(rows, 'environments').description, '1 / 5');
+  assert.strictEqual(row(rows, 'environments').description, '3 / 5');
   assert.strictEqual((row(rows, 'environments').children || []).length, 2);
+});
+
+// The breakdown lists running environments and those starting or stopping — a first start
+// (`provisioning`) is a start. Stopped, errored and deleting environments are left out.
+test('the breakdown lists running environments and those starting or stopping', () => {
+  const statuses = [
+    'running',
+    'starting',
+    'stopping',
+    'provisioning',
+    'stopped',
+    'error',
+    'deleting',
+  ] as const;
+  const rows = rowsOf(
+    view({
+      environments: statuses.map((status) => ({
+        envId: 'env-' + status,
+        status,
+        committedMemory: '8Gi',
+      })),
+    })
+  );
+
+  assert.deepStrictEqual(
+    (row(rows, 'environments').children || []).map((entry) => entry.id),
+    [
+      'environment:env-provisioning',
+      'environment:env-running',
+      'environment:env-starting',
+      'environment:env-stopping',
+    ]
+  );
 });
 
 // A node at its cap refuses the next create or start (D023/D066), so the row that states the
@@ -131,7 +164,7 @@ test('the per-environment breakdown hangs off the count row', () => {
     view({
       environments: [
         { envId: 'env-b', status: 'running', committedMemory: '9Gi', usedMemory: '1200Mi' },
-        { envId: 'env-a', status: 'stopped', committedMemory: '8Gi', usedMemory: null },
+        { envId: 'env-a', status: 'starting', committedMemory: '8Gi', usedMemory: null },
       ],
     }),
     (envId) => (envId === 'env-b' ? 'alpha' : 'bravo')
@@ -152,7 +185,7 @@ test('the per-environment breakdown hangs off the count row', () => {
   assert.strictEqual(children[1].description, '8.0Gi committed');
   // The same status icons the fleet tree draws, so the two views never disagree about one env.
   assert.strictEqual(children[0].icon.icon, 'vm-running');
-  assert.strictEqual(children[1].icon.icon, 'vm-outline');
+  assert.strictEqual(children[1].icon.icon, 'play-circle');
   // Every one of the four rows carries an icon; only this one carries children.
   assert.deepStrictEqual(
     rows.map((entry) => (entry.children || []).length),
