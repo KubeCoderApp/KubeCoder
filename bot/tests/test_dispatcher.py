@@ -4427,6 +4427,8 @@ def test_cleanup_tap_calls_the_bulk_action_and_rerenders(controller) -> None:  #
         assert "Leftover repository copies" not in edit["text"]  # …and so is the warning
         assert "My Env" in edit["text"]
 
+    drive(controller, body)
+
 
 def test_cleanup_tap_on_an_env_with_nothing_left_is_success(controller) -> None:  # CT-15
     # The action is idempotent: a stale tap on an env whose copies are already gone is a 200 with
@@ -4444,6 +4446,8 @@ def test_cleanup_tap_on_an_env_with_nothing_left_is_success(controller) -> None:
         assert "No outstanding issues." in d.rec.last_text()
         assert "<blockquote>" not in d.rec.last_text()  # rendered as success, not a refusal
 
+    drive(controller, body)
+
 
 def test_cleanup_notification_is_never_tracked(controller) -> None:  # CT-16
     # The alert is a fresh untracked send, and neither it nor the Clean up re-render may track it —
@@ -4455,6 +4459,8 @@ def test_cleanup_notification_is_never_tracked(controller) -> None:  # CT-16
         await _open_issues(d)
         await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"))
         assert d.state.messages_for("e-1") == [(CHAT_ID, 77)]  # still the detail card, not 90
+
+    drive(controller, body)
 
 
 def test_a_cleanup_refusal_is_bannered_onto_the_alert_and_keeps_its_button(controller) -> None:
@@ -4487,6 +4493,8 @@ def test_a_cleanup_refusal_is_bannered_onto_the_alert_and_keeps_its_button(contr
         assert d.rec.last_text() == render.issues_notification(_cleaned_env()).text
         assert d.rec.last_callback_data() == []
 
+    drive(controller, body)
+
 
 def test_cleanup_tap_after_a_bot_restart_still_acts_on_the_right_env(controller) -> None:  # D146
     # What the D146 narrowing rests on. The retired per-copy Delete carried only <envtok>:<index>,
@@ -4501,6 +4509,8 @@ def test_cleanup_tap_after_a_bot_restart_still_acts_on_the_right_env(controller)
         assert ("cleanup_repo", "env-a") in controller.calls
         assert "env-a" in d.rec.last_text()  # the terminal, no recovery screen
 
+    drive(controller, body)
+
 
 def test_cleanup_never_acts_on_another_env(controller) -> None:  # D146 cross-env
     # Two envs' alerts in one chat: a stale env-A Clean up tapped after env B's alert rendered
@@ -4514,6 +4524,8 @@ def test_cleanup_never_acts_on_another_env(controller) -> None:  # D146 cross-en
         await _tap_alert(d, cb(render.CB_CLEANUP, "env-a"))
         assert ("cleanup_repo", "env-a") in controller.calls
         assert not any(c == ("cleanup_repo", "env-b") for c in controller.calls)
+
+    drive(controller, body)
 
 
 @pytest.mark.parametrize("verb", ["dw", "dwok", "dwbk"])
@@ -5379,6 +5391,8 @@ def test_enrollment_approve_calls_the_route_and_terminates_the_prompt(controller
         assert "Enrollment approved" in d.rec.last_text()
         assert d.rec.last_callback_data() == []
 
+    drive(controller, body)
+
 
 def test_enrollment_deny_calls_the_deny_route_and_mints_nothing(controller) -> None:  # V11
     async def body(d) -> None:
@@ -5386,6 +5400,8 @@ def test_enrollment_deny_calls_the_deny_route_and_mints_nothing(controller) -> N
         assert controller.calls == [("deny_enrollment", _REQUEST_ID)]
         assert "Enrollment denied" in d.rec.last_text()
         assert d.rec.last_callback_data() == []
+
+    drive(controller, body)
 
 
 def test_answering_a_request_the_controller_no_longer_holds_says_so(controller) -> None:  # V11
@@ -5402,6 +5418,8 @@ def test_answering_a_request_the_controller_no_longer_holds_says_so(controller) 
         assert "already answered" in d.rec.last_text()
         assert d.rec.last_callback_data() == []
 
+    drive(controller, body)
+
 
 def test_a_second_answer_of_the_same_request_never_mints_again(controller) -> None:  # V11/V18
     # Two copies of the prompt, answered in turn: the first resolves, the second is told the
@@ -5414,6 +5432,8 @@ def test_a_second_answer_of_the_same_request_never_mints_again(controller) -> No
         assert controller.calls == [("approve_enrollment", _REQUEST_ID)] * 2
         assert "Enrollment closed" in d.rec.last_text()
         assert d.rec.of("editMessageText")[-1]["message_id"] == 81
+
+    drive(controller, body)
 
 
 def test_an_enrollment_refusal_is_bannered_onto_the_alert_and_keeps_its_buttons(controller) -> None:
@@ -5439,6 +5459,8 @@ def test_an_enrollment_refusal_is_bannered_onto_the_alert_and_keeps_its_buttons(
         await _tap_alert(d, cb(render.CB_ENROLL_OK, _REQUEST_ID), on=edit)
         assert d.rec.last_text() == render.enrollment_approved().text
 
+    drive(controller, body)
+
 
 def test_an_internal_refusal_on_an_alert_hides_its_detail_in_the_banner(controller) -> None:
     # The `internal` type keeps its detail behind the generic retry line, banner or not.
@@ -5453,6 +5475,8 @@ def test_an_internal_refusal_on_an_alert_hides_its_detail_in_the_banner(controll
         assert "Internal error" in text
         assert "KeyError" not in text
         assert "try again" in text
+
+    drive(controller, body)
 
 
 def test_a_refused_alert_telegram_sends_without_content_is_left_as_it_is(controller) -> None:
@@ -5475,6 +5499,8 @@ def test_a_refused_alert_telegram_sends_without_content_is_left_as_it_is(control
         assert ("cleanup_repo", "e-1") in controller.calls
         assert len(d.rec.answers) == 1
         assert d.rec.sends == []
+
+    drive(controller, body)
 
 
 def test_an_enrollment_frame_alerts_the_prompt_to_every_alerts_chat(controller) -> None:  # V21
