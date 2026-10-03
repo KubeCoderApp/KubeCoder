@@ -380,8 +380,10 @@ const problemMediaType = "application/problem+json"
 // refusal passes NO detail and carries its whole substance there (it is the wire contract's
 // canonical problem document, api/README.md), so reading Title/Detail alone renders it as a bare
 // title. The counts are pointers because a node capped at 0 refuses at 0 running — an absent member
-// and a zero one are different facts. Errors is `validation-error`'s extension member: a request
-// model's refusal carries a generic title and no detail, so the failing fields are its only reason.
+// and a zero one are different facts. OverflowEnvironments is the at-cap refusal's count of the
+// node's environments on a timer overflow slot; zero and absent read the same. Errors is
+// `validation-error`'s extension member: a request model's refusal carries a generic title and no
+// detail, so the failing fields are its only reason.
 type Problem struct {
 	// Document is true only for an answer whose media type was problem+json AND whose body decoded.
 	// It is the "did this answer carry a problem document?" signal a caller classifies on: a
@@ -392,9 +394,10 @@ type Problem struct {
 	Title  string `json:"title"`
 	Detail string `json:"detail"`
 
-	Node                string `json:"node"`
-	RunningEnvironments *int   `json:"runningEnvironments"`
-	MaxEnvironments     *int   `json:"maxEnvironments"`
+	Node                 string `json:"node"`
+	RunningEnvironments  *int   `json:"runningEnvironments"`
+	MaxEnvironments      *int   `json:"maxEnvironments"`
+	OverflowEnvironments int    `json:"overflowEnvironments"`
 
 	Errors []FieldError `json:"errors"`
 }

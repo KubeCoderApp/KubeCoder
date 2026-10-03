@@ -84,7 +84,7 @@ func fieldErrorLine(e controllerclient.FieldError) string {
 	return fmt.Sprintf("%s: %s", strings.Join(parts, "."), e.Msg)
 }
 
-// capacityLine renders the at-cap refusal's substance, which lives entirely in its three extension
+// capacityLine renders the at-cap refusal's substance, which lives entirely in its extension
 // members: the controller passes NO detail for it, so a caller reading only title and detail shows
 // a bare "node X is at its environment limit" and never says how many. The wording is the one
 // already in service on the bot. The OTHER `admission-blocked` refusal — a node with no configured
@@ -93,5 +93,12 @@ func capacityLine(p controllerclient.Problem) string {
 	if p.Type != string(contracts.ProblemTypeAdmissionBlocked) || p.Node == "" || p.RunningEnvironments == nil || p.MaxEnvironments == nil {
 		return ""
 	}
-	return fmt.Sprintf("Node %s is at capacity (%d/%d).", p.Node, *p.RunningEnvironments, *p.MaxEnvironments)
+	figures := fmt.Sprintf("%d/%d", *p.RunningEnvironments, *p.MaxEnvironments)
+	switch {
+	case p.OverflowEnvironments == 1:
+		figures += ", 1 on a timer overflow slot"
+	case p.OverflowEnvironments > 1:
+		figures += fmt.Sprintf(", %d on timer overflow slots", p.OverflowEnvironments)
+	}
+	return fmt.Sprintf("Node %s is at capacity (%s).", p.Node, figures)
 }

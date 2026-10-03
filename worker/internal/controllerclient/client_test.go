@@ -136,8 +136,28 @@ func TestAtCapRefusalCarriesItsExtensionMembers(t *testing.T) {
 		p.MaxEnvironments == nil || *p.MaxEnvironments != 5 {
 		t.Errorf("counts = %v/%v, want 5/5", p.RunningEnvironments, p.MaxEnvironments)
 	}
+	if p.OverflowEnvironments != 0 {
+		t.Errorf("overflow = %d, want 0 — the answer carries none", p.OverflowEnvironments)
+	}
 	if p.Detail != "" {
 		t.Errorf("detail = %q, want none — the controller sends none for this refusal", p.Detail)
+	}
+}
+
+// While timer overflow slots are in use (slice 240) the at-cap refusal says how many of the node's
+// environments sit on one, beside the slot count that already includes them.
+func TestAtCapRefusalCarriesTheOverflowInUse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"type":"admission-blocked","title":"node srvk8s4 is at its environment limit","status":409,` +
+			`"node":"srvk8s4","runningEnvironments":9,"maxEnvironments":8,"overflowEnvironments":1,"overflowSlots":2}`))
+	}))
+	defer srv.Close()
+
+	p := controllerclient.New(srv.URL, testToken).Restart(testEnvID).Problem
+	if p.OverflowEnvironments != 1 {
+		t.Errorf("overflow = %d, want 1", p.OverflowEnvironments)
 	}
 }
 

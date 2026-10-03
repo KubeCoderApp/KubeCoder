@@ -121,6 +121,37 @@ func TestReportRendersTheAtCapCounts(t *testing.T) {
 	}
 }
 
+// While environments sit on timer overflow slots (slice 240) the line names how many, in the bot's
+// wording — singular for one, plural beyond.
+func TestReportNamesTheOverflowInUse(t *testing.T) {
+	cases := []struct {
+		running, overflow int
+		want              string
+	}{
+		{9, 1, "Node srvk8s4 is at capacity (9/8, 1 on a timer overflow slot).\n"},
+		{10, 2, "Node srvk8s4 is at capacity (10/8, 2 on timer overflow slots).\n"},
+	}
+	for _, c := range cases {
+		running, cap_ := c.running, 8
+		var buf bytes.Buffer
+
+		cliproblem.Report(&buf, "restart refused", controllerclient.Problem{
+			Document:             true,
+			Type:                 "admission-blocked",
+			Title:                "node srvk8s4 is at its environment limit",
+			Node:                 "srvk8s4",
+			RunningEnvironments:  &running,
+			MaxEnvironments:      &cap_,
+			OverflowEnvironments: c.overflow,
+		}, 409, nil)
+
+		want := "restart refused: node srvk8s4 is at its environment limit\n" + c.want
+		if buf.String() != want {
+			t.Errorf("rendered:\n%s\nwant:\n%s", buf.String(), want)
+		}
+	}
+}
+
 // The OTHER admission-blocked refusal — a node with no configured cap — carries a detail and only
 // the `node` member. There are no counts to state, so it renders through its detail alone.
 func TestReportOmitsTheCapacityLineWithoutTheCounts(t *testing.T) {
