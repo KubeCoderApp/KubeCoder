@@ -2237,11 +2237,14 @@ def test_an_env_arriving_at_error_alerts_every_alerts_chat(controller) -> None: 
     drive(controller, body, settings=settings)
 
 
-def test_one_alerts_chat_failing_does_not_block_the_others(controller) -> None:  # 241 §4
+# Each chat fails in turn, so the failing chat is the first one sent to in one of the two runs,
+# whatever order the frozenset iterates in.
+@pytest.mark.parametrize("failing", [ALERT_CHAT_ID, OTHER_CHAT_ID])
+def test_one_alerts_chat_failing_does_not_block_the_others(controller, failing) -> None:  # 241 §4
     settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
 
     def reject_one(endpoint: str, payload: dict) -> bool:
-        return endpoint == "sendMessage" and payload["chat_id"] == OTHER_CHAT_ID
+        return endpoint == "sendMessage" and payload["chat_id"] == failing
 
     rec = RecordingRequest(bad_request=reject_one)
 
@@ -5312,21 +5315,23 @@ def test_an_enrollment_request_is_announced_once_per_request_id(controller) -> N
     drive(controller, body)
 
 
+@pytest.mark.parametrize("failing", [ALERT_CHAT_ID, OTHER_CHAT_ID])
 def test_an_enrollment_prompt_counts_as_announced_once_it_reached_any_alerts_chat(
-    controller,
+    controller, failing
 ) -> None:  # 241 §4.1
     # One alerts chat failing does not make the prompt unannounced: one copy reached the operator.
     settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
 
     def reject_one(endpoint: str, payload: dict) -> bool:
-        return endpoint == "sendMessage" and payload["chat_id"] == OTHER_CHAT_ID
+        return endpoint == "sendMessage" and payload["chat_id"] == failing
 
     rec = RecordingRequest(bad_request=reject_one)
 
     async def body(d) -> None:
         await d.events.handle_enrollment(make_enrollment("vscode-laptop"))
         await d.events.handle_enrollment(make_enrollment("vscode-laptop"))
-        assert len(d.rec.of("sendMessage")) == 2  # one attempt per chat, once
+        sent_to = [p["chat_id"] for p in d.rec.of("sendMessage")]
+        assert sorted(sent_to) == sorted([ALERT_CHAT_ID, OTHER_CHAT_ID])  # each chat once
 
     drive(controller, body, settings=settings, rec=rec)
 
