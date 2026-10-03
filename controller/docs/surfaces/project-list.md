@@ -3,8 +3,9 @@
 `GET /environments/{envId}/projects` is the controller's own answer, not a proxy:
 `ProjectService.list` (`projects.py`) reads each listed repo's `.kubecoder/project.yaml` off the ZFS
 share and builds the rows itself, in every env status and with no call to the worker. The file is
-parsed with the contracts package's `ProjectManifest`, which makes the controller the second reader
-of that schema beside `kc`
+parsed with the contracts package's `ProjectManifest`, which holds only what a row reads — each
+component's key, `description` and `cwd` — and makes the controller the second reader of the file
+beside `kc`
 ([project-manifest.md](../../../packages/kubecoder-contracts/docs/project-manifest.md), D148). The
 wire shape, the row rules and the status mapping are the contract's
 ([controller-api.md](../../../docs/api/controller-api.md#get-environmentsenvidprojects--list-the-envs-projects)).
@@ -34,11 +35,13 @@ repo contributes no rows rather than failing the list.
 
 ## The reader follows `kc`'s
 
-`_ProjectYamlLoader` reads the file the way the worker's `yaml.v3` reader does: a plain scalar is
-its literal text unless it is a null, a key given twice is an error, and only the first YAML
-document is read. `ProjectManifest` follows the Go reader's leniencies too — a null `projects:`,
-component or statement item is empty, and `autopatch.cycle` is optional and unchecked. An empty file
-is a manifest with no components. A file that fails to load or to validate fails the whole list,
-with the repo-relative path and the reason in the problem's `detail`.
+`_ProjectYamlLoader` reads the file the way the worker's `yaml.v3` reader does: a scalar is its
+literal text unless it is a null, an explicitly tagged one (`!!int 2024`) included, a key given twice
+is an error, and only the first YAML document is read. `ProjectManifest` follows the Go reader's
+leniencies too — a null `projects:` or component is empty. An empty file is a manifest with no
+components. Every key a row does not read is ignored: the verbs, `jenkins`, `autopatch` and an
+unknown key are `kc`'s to refuse, when a verb runs. A file that fails to load, or whose `projects:`,
+`description` or `cwd` does not validate, fails the whole list, with the repo-relative path and the
+reason in the problem's `detail`.
 
 The whole read touches disk and k8s, so it runs off the event loop.

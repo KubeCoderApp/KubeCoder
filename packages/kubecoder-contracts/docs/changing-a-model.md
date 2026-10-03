@@ -94,9 +94,9 @@ narrower than either half above, and not sufficient on its own for a change that
 
 ## The one consumer no gate covers
 
-`ProjectManifest` is outside the Go codegen closure, and the worker **hand-writes** its own Go mirror
-of the schema (`worker/internal/projectcli/manifest.go`). The two languages agree only by a pinned
-key set: no import crosses the boundary, and the drift gate never looks at it. A key added, renamed,
-or removed on `ProjectManifest` must be mirrored into that Go struct by hand in the same change —
-nothing will tell you if you forget. See [project-manifest.md](project-manifest.md) for why the model
-is kept out of the closure.
+`ProjectManifest` is outside the Go codegen closure, and the worker reads `project.yaml` with its own
+hand-written reader (`worker/internal/projectcli/manifest.go`). No import crosses the boundary, and
+the drift gate never looks at it. The model holds only what the controller's project list reads —
+each component's key, `description` and `cwd` — and ignores the rest, so a rename or a type change
+to one of those three in the Go reader must be made here by hand in the same change; nothing will
+tell you if you forget. See [project-manifest.md](project-manifest.md).

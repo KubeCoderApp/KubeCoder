@@ -30,8 +30,8 @@ const PROJECT_MANIFEST_FILE = 'project.yaml';
 // A starter manifest, and honest about it: every line is a comment, so `kc project`
 // reads a valid manifest with no components ("An empty (or all-comments) file is a valid,
 // componentless manifest" — worker/internal/projectcli/manifest.go parse) and this file
-// configures nothing it was not told about. The key set mirrors the schema of record,
-// `ProjectManifest` in packages/kubecoder-contracts, which rejects unknown keys.
+// configures nothing it was not told about. The key set is the one kc's reader accepts, which
+// rejects unknown keys.
 export const EXAMPLE_MANIFEST = `# .kubecoder/project.yaml — this repo's curated build/test/lint entry points, run by
 # \`kc project setup|build|test|lint\` and reported by \`kc project list|info\`.
 #

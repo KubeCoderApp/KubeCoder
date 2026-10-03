@@ -13,8 +13,9 @@ their executable counterpart.
 - Two consumers do **not** import this package and read a generated projection of it instead, both
   written by one `tools.contracts_codegen` run. The Go `worker/` is not a workspace member: it
   consumes a generated Go projection of the worker subset ([`docs/go-codegen.md`](docs/go-codegen.md)),
-  plus one hand-written mirror of `ProjectManifest`. The `Environment.capabilities` block it decodes
-  and renders by hand is held to this package's model by a shared fixture
+  and reads `.kubecoder/project.yaml` with its own hand-written reader. The
+  `Environment.capabilities` block it decodes and renders by hand is held to this package's model
+  by a shared fixture
   ([`docs/capabilities-inventory.md`](docs/capabilities-inventory.md)). The two VS Code extensions
   consume a TypeScript projection — `contracts/contracts.d.ts` under each of `vscode-extension/` and
   `vscode-desktop/`, one artifact emitted byte-identically into both, reaching most of surface ①

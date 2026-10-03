@@ -54,9 +54,10 @@ Two consequences:
 
 - A component you can only reach by `cd`-ing to its repository from a shell is reachable **by name**
   from the remote surface, across every repository at once.
-- A **malformed** `project.yaml` in *any* repository of the environment fails the whole env-wide
-  listing — not just that repository's. A broken file in a repo you are not working in will still
-  break the remote list.
+- A `project.yaml` the listing cannot read in *any* repository of the environment fails the whole
+  env-wide listing — not just that repository's: a file that is not valid YAML, or a `projects:`,
+  `description` or `cwd` of the wrong shape. The listing does not check the rest of the file — a
+  misspelled verb or an unknown key lists fine and fails when you run a verb.
 
 The listing answers whether or not the environment is running; running the verbs needs it running.
 Which repositories it reads depends on that:

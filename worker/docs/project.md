@@ -37,13 +37,12 @@ no upward tree-walk** — `kc project` runs in-pod with the cwd at the repo root
 `<repo>/.kubecoder/project.yaml`, beside `config.yaml`. `KUBECODER_PROJECT_YAML` overrides the path
 for dev/test (mirroring cexec's `KUBECODER_TOOL_ACTIVATION_JSON` and config's `KUBECODER_ENV_JSON`).
 
-Its shape is the schema of record in `packages/kubecoder-contracts` (`ProjectManifest`, see
-`docs/project-manifest.md` there). `kc` **hand-writes its own Go mirror** of that schema
-(`internal/projectcli/manifest.go`) rather than consuming generated contracts: the `str | list[str]`
-verb union has no faithful Go-codegen projection, so the model is deliberately kept outside the
-worker Go-codegen closure and there is no code import across the language boundary — the two agree
-only by a pinned key set (crucially `cwd`, **not** `path`). The Go reader strict-decodes the file
-(`gopkg.in/yaml.v3` with `KnownFields(true)`): unknown keys are rejected at every level, and each
+`kc`'s hand-written reader (`internal/projectcli/manifest.go`) is the file's full schema. The
+controller reads the file too, to list an env's projects, with the contracts' `ProjectManifest`
+(`packages/kubecoder-contracts/docs/project-manifest.md`), which holds only each component's key,
+`description` and `cwd` and ignores every other key. There is no code import across the language
+boundary and no generated Go for it: the two agree on those three by hand. The Go reader
+strict-decodes the file (`gopkg.in/yaml.v3` with `KnownFields(true)`): unknown keys are rejected at every level, and each
 verb field accepts a bare string (one statement) or a list of strings (many, in file order).
 
 ```yaml
@@ -125,7 +124,7 @@ justification for two files:
 
 - **`config.yaml`** (`Manifest`) owns the environment's **shape** — extra repos, apt `packages`,
   secrets, toolchain sidecars. It is **controller-parsed** at (re)constitution.
-- **`project.yaml`** (`ProjectManifest`) owns **project automation** — how to set up, build, test,
+- **`project.yaml`** owns **project automation** — how to set up, build, test,
   and lint the repo's build units. It is **`kc`-parsed**, pure-local, for everything that runs a
   verb; the controller parses it too, only to list an env's projects.
 

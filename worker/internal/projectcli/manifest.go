@@ -10,11 +10,11 @@ import (
 )
 
 // Manifest is the parsed `.kubecoder/project.yaml` (D148): the repo's build units in file order
-// plus the reserved (unused) autopatch block. It is the hand-written Go mirror of the schema of
-// record — the `ProjectManifest` pydantic model in `packages/kubecoder-contracts` (see
-// docs/project-manifest.md). There is no code import across the language boundary; the two agree
-// only by this pinned key set, so the field keys below (crucially `cwd`, NOT `path`) must match the
-// pydantic model exactly. It is deliberately OUTSIDE the worker Go-codegen closure
+// plus the reserved (unused) autopatch block. This reader is the file's full schema. The controller
+// reads the same file to list projects with the `ProjectManifest` pydantic model in
+// `packages/kubecoder-contracts` (see docs/project-manifest.md), which holds only each component's
+// key, `description` and `cwd`; there is no code import across the language boundary, so those
+// three keys must match it by hand. It is deliberately OUTSIDE the worker Go-codegen closure
 // (`internal/contracts/`) — the `str | list[str]` verb union has no faithful generated projection.
 type Manifest struct {
 	// Components are the build units keyed by `projects:` in FILE ORDER (`root` first if declared,
@@ -110,9 +110,8 @@ func (s *statements) UnmarshalYAML(value *yaml.Node) error {
 	}
 }
 
-// rawComponent is the strict-decode target for one component. Every key the pydantic
-// `ProjectComponent` names is present; `KnownFields(true)` rejects any other (there is deliberately
-// no `path` synonym for `cwd`).
+// rawComponent is the strict-decode target for one component. `KnownFields(true)` rejects any key
+// it does not name (there is deliberately no `path` synonym for `cwd`).
 type rawComponent struct {
 	Setup       statements `yaml:"setup"`
 	Build       statements `yaml:"build"`

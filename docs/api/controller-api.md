@@ -1128,9 +1128,11 @@ that repo's `.kubecoder/project.yaml`, in `projects:` file order:
 
 A shared repo is read from the project's clone of it, which is what the pod mounts at its `dir`. A
 repo whose checkout is missing, or that has no `.kubecoder/project.yaml`, contributes no rows, and
-an empty file is a manifest with no components. None of these is an error. A
-`.kubecoder/project.yaml` that is not valid YAML or does not validate as a project manifest (an
-unknown key included) fails the **whole** listing with `500 internal`. Its `detail` names the file
+an empty file is a manifest with no components. None of these is an error. The listing reads each
+component's key, `description` and `cwd`, and ignores every other key — the verbs, `jenkins`,
+`autopatch` and an unknown key are checked by the worker when a verb runs, not here. A
+`.kubecoder/project.yaml` that is not valid YAML, or whose `projects:` map, `description` or `cwd`
+is not the shape the worker reads, fails the **whole** listing with `500 internal`. Its `detail` names the file
 and what is wrong with it (`lib/vendor/.kubecoder/project.yaml: …`).
 
 ### `POST /environments/{envId}/projects/{verb}` — run a project command

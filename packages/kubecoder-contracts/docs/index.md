@@ -37,7 +37,7 @@ per doc — read the entry for the area you are changing.
   `homeOverlays` rule deliberately differ, and what needs sources outside the manifest and therefore
   stays in the controller.
 - [project-manifest.md](project-manifest.md) — `.kubecoder/project.yaml` (`project.py`, D148): the
-  `projects`/`autopatch` schema, its two readers, and why it is kept outside the Go closure.
+  slice of it the project list reads, its two readers, and why it is kept outside the Go closure.
 
 ## The generated projections
 

@@ -10,9 +10,9 @@ the run pair (`ProjectCommandRequest` / `ProjectCommandResult`) is projected to 
 (D067), so the worker (surface ③) and controller (surface ①) mirror it identically. See
 docs/api/worker-api.md and docs/api/controller-api.md.
 
-Unlike `ProjectManifest` (D148, `project.py`) — the author-facing `.kubecoder/project.yaml`
-schema of record, deliberately kept OUTSIDE the Go-codegen closure because its `str | list[str]`
-verb union has no faithful Go projection — these views are **flat** (plain `str`/`int`/`bool`
+Unlike `ProjectManifest` (D148, `project.py`) — the slice of the author-facing
+`.kubecoder/project.yaml` the listing reads, kept OUTSIDE the Go-codegen closure because the worker
+reads that file as YAML with its own reader — these views are **flat** (plain `str`/`int`/`bool`
 fields plus a list of flat objects), so the run pair projects cleanly and JOINS the worker Go
 closure, its golden fixtures, and the CN-07 route inventory (see docs/go-codegen.md).
 
