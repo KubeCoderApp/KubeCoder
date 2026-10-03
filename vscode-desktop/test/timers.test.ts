@@ -398,6 +398,42 @@ test('the hover carries the schedule, the run in flight and both records apart',
   assert.doesNotMatch(hover, /Amsterdam|Europe|UTC/);
 });
 
+// Slice 240 (ruling D2): a run waiting for an environment slot reads "Queued until …" in the
+// timer's zone, on the row in place of the next run and in the hover in place of "Running since".
+test('a run waiting for a slot reads queued until when, on the row and in the hover', () => {
+  const queued = timer({
+    running: {
+      scheduledFor: '2026-09-19T01:00:00Z',
+      startedAt: '2026-09-19T01:00:05Z',
+      startedEnvironment: false,
+      queuedUntil: '2026-09-19T01:30:05Z',
+    },
+  });
+  const line = 'Queued until 03:30 — waiting for an environment slot';
+
+  assert.strictEqual(timerDescription(queued, NOW), 'pvginkel/KubeCoder · ' + line);
+  assert.strictEqual(
+    timerTooltip(queued, labelFor, NOW),
+    [
+      '**Nightly triage** · pvginkel/KubeCoder',
+      'Schedule: cron `0 3 * * *`',
+      'Next run: 20 Sep 03:00',
+      line,
+      'Last success: never',
+      'Last failure: never',
+    ].join(HARD_BREAK)
+  );
+  assert.strictEqual(timerIcon(queued).icon, 'sync~spin');
+  assert.ok(!timerContextValue(queued).includes(TIMER_RUN_TOKEN));
+
+  // Once the run has its environment the field is cleared and the run reads as running.
+  const started = timer({
+    running: { ...(queued.running as NonNullable<Timer['running']>), queuedUntil: null },
+  });
+  assert.strictEqual(timerDescription(started, NOW), 'pvginkel/KubeCoder · 20 Sep 03:00');
+  assert.match(timerTooltip(started, labelFor, NOW), /Running since 03:00/);
+});
+
 // A timer never run says so of both records, and a one-off states its instant — in the zone, dated
 // by the same rule as every other time.
 test('a one-off never run says so of both records', () => {

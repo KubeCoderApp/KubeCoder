@@ -136,10 +136,22 @@ export function timerNext(timer: Timer, now: number): string {
     : 'no next run';
 }
 
+// A run waiting for an environment slot, in the timer's zone; `queuedUntil` is set only while it
+// waits.
+function queuedLine(timer: Timer, now: number): string | undefined {
+  const running = timer.running;
+  if (running === null || running === undefined || typeof running.queuedUntil !== 'string') {
+    return undefined;
+  }
+  const until = timerTime(running.queuedUntil, timer.timezone, now);
+  return 'Queued until ' + until + ' — waiting for an environment slot';
+}
+
 // The row's description, beside the title: the project, because two projects can hold a timer
-// titled alike, and when it next runs.
+// titled alike, and when it next runs — or, while its run waits for a slot, until when it waits.
 export function timerDescription(timer: Timer, now: number): string {
-  return timer.repo + ' · ' + timerNext(timer, now);
+  const queued = queuedLine(timer, now);
+  return timer.repo + ' · ' + (queued === undefined ? timerNext(timer, now) : queued);
 }
 
 // The failure record, where it is the more recent of the timer's two — by when each run started,
@@ -266,7 +278,10 @@ export function timerTooltip(
     'Next run: ' + timerNext(timer, now),
   ];
   const running = timer.running;
-  if (running !== null && running !== undefined) {
+  const queued = queuedLine(timer, now);
+  if (queued !== undefined) {
+    lines.push(queued);
+  } else if (running !== null && running !== undefined) {
     lines.push(
       'Running since ' + timerTime(running.startedAt, zone, now) + where(running.envId, labelFor)
     );

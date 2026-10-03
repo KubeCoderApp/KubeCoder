@@ -141,6 +141,18 @@ function committedRow(view: CapacityView): CapacityRow {
   };
 }
 
+// The environments started on a timer overflow slot, as the bot words them, or nothing while none
+// is.
+function onOverflow(view: CapacityView): string {
+  const count = view.overflowEnvironments;
+  if (!(count > 0)) {
+    return '';
+  }
+  return count === 1
+    ? ' (1 on a timer overflow slot)'
+    : ' (' + count + ' on timer overflow slots)';
+}
+
 // The one row that states a limit. The numerator is the wire's own slot count and never the
 // length of the list below it.
 function environmentsRow(view: CapacityView, labelFor: (envId: string) => string): CapacityRow {
@@ -152,7 +164,7 @@ function environmentsRow(view: CapacityView, labelFor: (envId: string) => string
     label: 'Running environments',
     description: uncapped
       ? view.runningEnvironments + ' · no configured cap'
-      : view.runningEnvironments + ' / ' + cap,
+      : view.runningEnvironments + ' / ' + cap + onOverflow(view),
     tooltip: "The admission gate's slot count on this node.",
     icon: { icon: 'vm', color: 'charts.blue' },
     children: environmentRows(view.environments || [], labelFor),

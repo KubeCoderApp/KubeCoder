@@ -149,6 +149,23 @@ test('a node at its cap carries a warning', () => {
   assert.ok((at.tooltip || '').includes('refuses'), at.tooltip);
 });
 
+// Slice 240 (ruling D2): while environments run on timer overflow slots the count says how many,
+// in the bot's words; with none in use it reads as before.
+test('the count names the environments on a timer overflow slot', () => {
+  const describe = (running: number, overflow: number): string | undefined => {
+    const body = view({
+      runningEnvironments: running,
+      overflowEnvironments: overflow,
+      overflowSlots: 2,
+    });
+    return row(rowsOf(body), 'environments').description;
+  };
+
+  assert.strictEqual(describe(5, 0), '5 / 5');
+  assert.strictEqual(describe(6, 1), '6 / 5 (1 on a timer overflow slot)');
+  assert.strictEqual(describe(7, 2), '7 / 5 (2 on timer overflow slots)');
+});
+
 // D140: a node carrying no entry in the controller's configuration is not an uncapped node — the
 // admission gate refuses everything on it. The count still renders, and no cap is invented.
 test('a node with no configured cap is a warning, not an unlimited one', () => {
