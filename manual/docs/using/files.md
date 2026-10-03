@@ -34,6 +34,25 @@ You will be asked for a username and password. Those are **your own KubeCoder fi
 credentials**, set up when this KubeCoder was deployed — they are not your GitHub login and not
 anything the environment generates. If you do not have them, they are the operator's to hand out.
 
+## Skipping the password prompt on Windows
+
+Each environment has its own hostname, so ticking **Remember my credentials** in the Windows prompt
+saves them for that one environment only, and the next environment asks again. Save them once for
+every environment with a wildcard entry in Windows Credential Manager, from a normal command prompt:
+
+```
+cmdkey /add:*.home /user:<username> /pass
+```
+
+`cmdkey` asks for the password and stores it. From then on Explorer opens any environment's share
+without a prompt. The entry covers every SMB server whose name ends in `.home`, not only KubeCoder's,
+so Windows offers these credentials to any other share there too. `cmdkey /list` shows the entry and
+`cmdkey /delete:*.home` removes it.
+
+Without a saved entry, Windows offers your own Windows sign-in first, which gets in only when it
+carries the share's password. A Microsoft account set to sign in with Windows Hello alone carries no
+password Windows can offer, so it is always prompted.
+
 ## What you get, and what you do not
 
 - **`/work` only, read-write.** Your checkouts, exactly as the environment sees them — the same files
