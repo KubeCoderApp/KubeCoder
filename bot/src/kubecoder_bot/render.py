@@ -2144,11 +2144,22 @@ def _environment_count_line(cap: CapacityView) -> str:
 
     A node with no configured cap has no denominator to render (D140 — the gate refuses everything
     there, so the missing entry is a misconfiguration the refusal names, not a limit this screen can
-    state); the count still renders."""
+    state); the count still renders. While any environment sits on a timer overflow slot, the line
+    says how many (slice 240)."""
     count = f"Running environments: <b>{cap.running_environments}</b>"
-    if cap.max_environments is None:
-        return count
-    return f"{count} / <b>{cap.max_environments}</b>"
+    if cap.max_environments is not None:
+        count = f"{count} / <b>{cap.max_environments}</b>"
+    if cap.overflow_environments:
+        count = f"{count} ({_on_overflow(cap.overflow_environments)})"
+    return count
+
+
+def _on_overflow(count: int) -> str:
+    """How many of the node's environments sit on a timer overflow slot (slice 240) — the clause
+    the capacity line and the at-capacity refusal both carry while any overflow is in use."""
+    if count == 1:
+        return "1 on a timer overflow slot"
+    return f"{count} on timer overflow slots"
 
 
 def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
@@ -2236,7 +2247,11 @@ def refusal(problem: Problem) -> str:
         running = extra.get("runningEnvironments")
         cap = extra.get("maxEnvironments")
         if node is not None and running is not None and cap is not None:
-            lines.append(f"Node <b>{esc(node)}</b> is at capacity ({esc(running)}/{esc(cap)}).")
+            figures = f"{esc(running)}/{esc(cap)}"
+            overflow = extra.get("overflowEnvironments")
+            if overflow:
+                figures = f"{figures}, {_on_overflow(overflow)}"
+            lines.append(f"Node <b>{esc(node)}</b> is at capacity ({figures}).")
         lines.append("Stop or delete an env, then try again.")
     elif problem.type == "name-conflict":
         # A duplicate display name (BT-09): a bot-authored line alongside the controller's problem

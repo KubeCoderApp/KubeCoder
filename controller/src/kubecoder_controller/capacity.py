@@ -20,9 +20,10 @@ figures — the sum of every container's memory limit in each env's live pod spe
 native init/sidecar containers, falling back to the profile's limit for an env with no pod. Those
 figures gate nothing — the count does, and the view carries that count and the node's cap beside
 them (``runningEnvironments`` / ``maxEnvironments``), from the gate's own predicate rather than from
-the row list. The two metrics reads are tolerant: unavailable, the usage fields degrade to ``null``
-and the rest of the view still answers; the core-apiserver reads (the node read, the pod list) keep
-their failing posture.
+the row list, with how many of those environments sit on a timer overflow slot and the overflow
+budget (``overflowEnvironments`` / ``overflowSlots``, slice 240). The two metrics reads are
+tolerant: unavailable, the usage fields degrade to ``null`` and the rest of the view still answers;
+the core-apiserver reads (the node read, the pod list) keep their failing posture.
 """
 
 from __future__ import annotations
@@ -110,18 +111,26 @@ class CapacityService:
             )
         return names[0]
 
-    def _running_count_on(self, node_name: str, *, exclude_env_id: str | None = None) -> int:
-        """How many slot-occupying envs (:func:`_occupies_a_slot`) are on ``node_name``. An env with
-        a pod is attributed by that pod's nodeName; one without (still provisioning) is attributed
-        to the placement target node it is heading for."""
-        count = 0
+    def _slot_counts_on(
+        self, node_name: str, *, exclude_env_id: str | None = None
+    ) -> tuple[int, int]:
+        """How many slot-occupying envs (:func:`_occupies_a_slot`) are on ``node_name``, and how
+        many of those sit on a timer overflow slot — their live pod carries the overflow lease. An
+        env with a pod is attributed by that pod's nodeName; one without (still provisioning) is
+        attributed to the placement target node it is heading for."""
+        running = 0
+        overflow = 0
         for env in self._store.list().items:
             if env.env_id == exclude_env_id or not _occupies_a_slot(env):
                 continue
             effective = env.pod.node_name if env.pod and env.pod.node_name else node_name
-            if effective == node_name:
-                count += 1
-        return count
+            if effective != node_name:
+                continue
+            running += 1
+            live = self._store.live_pod(env.env_id)
+            if live is not None and live.overflow_lease is not None:
+                overflow += 1
+        return running, overflow
 
     # --- admission gate (count cap) ----------------------------------------------------
 
@@ -153,10 +162,11 @@ class CapacityService:
                 # bot's "Node X is at capacity (n/m)" line needs all three keys to render.
                 extensions={"node": node},
             )
-        running = self._running_count_on(node, exclude_env_id=exclude_env_id)
+        running, in_overflow = self._slot_counts_on(node, exclude_env_id=exclude_env_id)
+        overflow_slots = self._config.timers.overflow_slots
         cap = limit.max_environments
         if overflow:
-            cap += self._config.timers.overflow_slots
+            cap += overflow_slots
         if running >= cap:
             raise ProblemException(
                 409,
@@ -166,6 +176,8 @@ class CapacityService:
                     "node": node,
                     "runningEnvironments": running,
                     "maxEnvironments": limit.max_environments,
+                    "overflowEnvironments": in_overflow,
+                    "overflowSlots": overflow_slots,
                 },
             )
         return running >= limit.max_environments
@@ -228,12 +240,15 @@ class CapacityService:
         # which counts pod-less rows too) and the cap it is measured against, absent when the node
         # carries no entry (D140).
         limit = self._config.nodes.get(node)
+        running, in_overflow = self._slot_counts_on(node)
         return CapacityView(
             node=node,
             allocatable_memory=format_quantity(allocatable),
             used_memory=None if node_used is None else format_quantity(node_used),
             committed_memory=format_quantity(committed_total),
-            running_environments=self._running_count_on(node),
+            running_environments=running,
             max_environments=None if limit is None else limit.max_environments,
+            overflow_environments=in_overflow,
+            overflow_slots=self._config.timers.overflow_slots,
             environments=environments,
         )

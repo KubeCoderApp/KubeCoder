@@ -13,6 +13,8 @@ function view(overrides?: Partial<CapacityView>): CapacityView {
     committedMemory: '9Gi',
     runningEnvironments: 1,
     maxEnvironments: 5,
+    overflowEnvironments: 0,
+    overflowSlots: 0,
     ...overrides,
   };
 }

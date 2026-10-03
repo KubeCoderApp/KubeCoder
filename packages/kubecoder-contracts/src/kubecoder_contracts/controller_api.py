@@ -275,6 +275,12 @@ class CapacityView(CamelModel):
     # The node's configured maxEnvironments. Null is "this node carries no entry", which the gate
     # refuses closed on (D140) — an absent cap, never an unlimited one.
     max_environments: int | None = None
+    # How many of `running_environments` sit on a timer overflow slot: the slot-occupying envs on
+    # `node` whose pod carries the overflow lease (slice 240).
+    overflow_environments: int
+    # The deployment's timers.overflowSlots — the slots above `max_environments` that only a
+    # scheduled timer run may take.
+    overflow_slots: int
     environments: list[CapacityEnvironment] = Field(default_factory=list)
 
 

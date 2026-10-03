@@ -467,6 +467,8 @@ test('the capacity read is a GET carrying the credential as a bearer', async () 
     allocatableMemory: '60Gi',
     committedMemory: '9Gi',
     runningEnvironments: 1,
+    overflowEnvironments: 0,
+    overflowSlots: 0,
   };
   const server = await scriptedServer(200, capacity, seen);
   try {

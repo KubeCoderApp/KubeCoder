@@ -764,6 +764,8 @@ def admission_error() -> ControllerError:
         status=409,
         node="srvk8s4",
         runningEnvironments=5,
+        overflowEnvironments=0,
+        overflowSlots=0,
         maxEnvironments=5,
     )
     return ControllerError(409, problem)

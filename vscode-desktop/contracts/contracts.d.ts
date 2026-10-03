@@ -31,6 +31,8 @@ export interface CapacityView {
   committedMemory: string;
   runningEnvironments: number;
   maxEnvironments?: number | null;
+  overflowEnvironments: number;
+  overflowSlots: number;
   environments?: CapacityEnvironment[];
 }
 

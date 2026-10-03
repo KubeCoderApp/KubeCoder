@@ -78,6 +78,8 @@ def test_problem_json_maps_to_controller_error() -> None:
                 "status": 409,
                 "node": "srvk8s4",
                 "runningEnvironments": 5,
+                "overflowEnvironments": 0,
+                "overflowSlots": 0,
                 "maxEnvironments": 5,
             },
             headers={"content-type": "application/problem+json"},

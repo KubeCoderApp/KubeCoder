@@ -116,6 +116,45 @@ def test_overflow_slots_never_admit_a_start_without_the_allowance(
         service.check_admission()
 
 
+def _add_leased(
+    metadata_store: MetadataStore, cache: LiveCache, env_id: str, *, node: str = "srvk8s4"
+) -> None:
+    write_env(metadata_store, env_id, "pvginkel/C", manifest=SAMPLE_MANIFEST)
+    cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, node_name=node, overflow_lease="t-nightly")
+    )
+
+
+@pytest.mark.parametrize(("exclude", "running"), [(None, 3), ("e-run0", 2)])
+def test_the_at_cap_refusal_reports_the_overflow_in_use_and_the_budget(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    exclude: str | None,
+    running: int,
+) -> None:
+    # Slice 240 (V16): beside the slot count and the node's own cap, the overflow in use — the
+    # slot-occupying envs on the node whose pod carries the lease — and the overflow budget. A
+    # leased pod on another node is not this node's overflow.
+    service, _store, cache = _gate_service(_with_overflow(config, 2), settings, metadata_store)
+    for i in range(2):
+        write_env(metadata_store, f"e-run{i}", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+        cache.set_pod(f"e-run{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    _add_leased(metadata_store, cache, "e-leased")
+    _add_leased(metadata_store, cache, "e-leased-elsewhere", node="srvk8s9")
+
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission(exclude_env_id=exclude)
+
+    extra = exc.value.problem.model_dump(by_alias=True)
+    assert (
+        extra["runningEnvironments"],
+        extra["maxEnvironments"],
+        extra["overflowEnvironments"],
+        extra["overflowSlots"],
+    ) == (running, 2, 1, 2)
+
+
 def test_the_overflow_allowance_still_refuses_an_uncapped_node(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -611,3 +650,25 @@ def test_an_empty_node_reports_zero_against_its_cap(
     view = service.capacity()
 
     assert (view.running_environments, view.max_environments) == (0, 2)
+    assert (view.overflow_environments, view.overflow_slots) == (0, 0)
+
+
+def test_the_view_reports_the_overflow_in_use_and_the_budget(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 240 (V16): the same figures the at-cap refusal carries, from the same count — a leased
+    # env is one of the running slots, and the budget is the deployment's timers.overflowSlots.
+    service, _core, cache = _capacity_service(_with_overflow(config, 2), settings, metadata_store)
+    for i in range(2):
+        write_env(metadata_store, f"e-run{i}", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+        cache.set_pod(f"e-run{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    _add_leased(metadata_store, cache, "e-leased")
+
+    view = service.capacity()
+
+    assert (
+        view.running_environments,
+        view.max_environments,
+        view.overflow_environments,
+        view.overflow_slots,
+    ) == (3, 2, 1, 2)

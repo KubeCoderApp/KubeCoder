@@ -962,6 +962,8 @@ const CAPACITY = {
   committedMemory: '9Gi',
   runningEnvironments: 1,
   maxEnvironments: 5,
+  overflowEnvironments: 0,
+  overflowSlots: 0,
   environments: [
     { envId: 'env-a', status: 'running', committedMemory: '9Gi', usedMemory: '1200Mi' },
   ],

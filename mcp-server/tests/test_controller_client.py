@@ -317,7 +317,10 @@ def test_problem_json_maps_to_controller_error() -> None:
                 "type": "admission-blocked",
                 "title": "Node at capacity",
                 "status": 409,
+                "runningEnvironments": 6,
                 "maxEnvironments": 5,
+                "overflowEnvironments": 1,
+                "overflowSlots": 2,
             },
             headers={"content-type": "application/problem+json"},
         )
@@ -328,7 +331,14 @@ def test_problem_json_maps_to_controller_error() -> None:
     except ControllerError as exc:
         assert exc.status == 409
         assert exc.problem.type == "admission-blocked"
-        assert (exc.problem.model_extra or {})["maxEnvironments"] == 5
+        extra = exc.problem.model_extra or {}
+        assert {
+            k: extra[k] for k in ("maxEnvironments", "overflowEnvironments", "overflowSlots")
+        } == {
+            "maxEnvironments": 5,
+            "overflowEnvironments": 1,
+            "overflowSlots": 2,
+        }
 
 
 def test_non_problem_error_body_synthesises_problem() -> None:

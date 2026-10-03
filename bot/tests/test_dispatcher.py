@@ -498,6 +498,8 @@ def _capacity_view():
         used_memory="21Gi",
         committed_memory="8Gi",
         running_environments=0,
+        overflow_environments=0,
+        overflow_slots=0,
         max_environments=5,
         environments=[],
     )
@@ -4081,6 +4083,8 @@ def test_capacity_labels_named_env_and_falls_back_for_missing(controller) -> Non
         used_memory="21Gi",
         committed_memory="56Gi",
         running_environments=2,
+        overflow_environments=0,
+        overflow_slots=0,
         max_environments=5,
         environments=[
             CapacityEnvironment(
@@ -4112,6 +4116,8 @@ def test_capacity_usage_unavailable_still_reaches_the_operator(controller) -> No
         allocatable_memory="60Gi",
         committed_memory="56Gi",
         running_environments=1,
+        overflow_environments=0,
+        overflow_slots=0,
         max_environments=5,
         environments=[
             CapacityEnvironment(env_id="e-1", status=EnvStatus.running, committed_memory="8Gi"),
