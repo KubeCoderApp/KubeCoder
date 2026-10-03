@@ -35,9 +35,14 @@ class SessionSets:
         self._sets[env_id] = list(sessions)
 
     def sessions(self, env_id: str) -> list[SessionView]:
-        """The env's set as the bot holds it. The controller publishes an empty set explicitly, so
-        the empty answer here covers only an env seen before its first session frame."""
+        """The env's set as the bot holds it — empty for an env no frame has reached yet, which
+        :meth:`holds` tells apart from a pushed empty set."""
         return list(self._sets.get(env_id, ()))
+
+    def holds(self, env_id: str) -> bool:
+        """Whether a frame has brought the env's set. The controller publishes an empty set
+        explicitly, so before one arrives the bot does not know the env has none."""
+        return env_id in self._sets
 
     def forget(self, env_id: str) -> None:
         """Drop a departed env's set."""

@@ -119,7 +119,8 @@ class FleetSubscriber:
         self._task = asyncio.create_task(self.run())
 
     async def stop(self) -> None:
-        """Cancel + join the task under a bounded wait (lifespan shutdown)."""
+        """Cancel + join the task under a bounded wait, then cancel the repaints it left deferred
+        (lifespan shutdown)."""
         task, self._task = self._task, None
         if task is None:
             return
@@ -130,6 +131,7 @@ class FleetSubscriber:
             )
         except TimeoutError:
             logger.warning("the fleet subscription did not stop within the join timeout")
+        await self._events.aclose()
 
     async def run(self) -> None:
         """Consume the stream forever, reconnecting at the backoff cadence, until cancelled."""

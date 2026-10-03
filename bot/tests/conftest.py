@@ -46,7 +46,7 @@ from kubecoder_bot.context import BotContext, build_application
 from kubecoder_bot.controller_client import ControllerError
 from kubecoder_bot.events import EventRenderer
 from kubecoder_bot.sessions import SessionSets
-from kubecoder_bot.state import BotState
+from kubecoder_bot.state import BotState, Live
 from kubecoder_bot.stream import FleetSubscriber
 from kubecoder_bot.timers import TimerSet
 from kubecoder_contracts import (
@@ -107,7 +107,7 @@ ALERT_CHAT_ID = -5151
 # consume sequential ids starting here (the k-th *recorded* send answers SENT_MESSAGE_ID + k - 1),
 # and an editMessageText echoes the id it targeted. Sequential ids are what let a test tell a
 # flow's fresh-sent messages apart — a typed-input placeholder and the result fresh-sent below it
-# (D173) — and prove which one the tracking landed on.
+# (D173) — and prove which one became the live message.
 SENT_MESSAGE_ID = 1
 TOKEN = "123456:TEST-TOKEN"  # dummy; RecordingRequest intercepts the transport
 # What the chart renders from the controller's externalBaseUrl onto the bot's Deployment.
@@ -132,13 +132,33 @@ def make_settings(**overrides: Any) -> Settings:
 # --- the recording transport (the only thing stubbed) -----------------------------------
 
 
+@dataclass
+class HeldMessage:
+    """One message a chat holds: the ``sendMessage`` / ``editMessageText`` payload that last wrote
+    it, and whether it was sent carrying a reply keyboard — Telegram refuses every edit of such a
+    message (#301)."""
+
+    payload: dict
+    reply_keyboard: bool
+
+    @property
+    def text(self) -> str:
+        return self.payload.get("text", "")
+
+
 class RecordingRequest(BaseRequest):
     """A :class:`~telegram.request.BaseRequest` that records every outbound Bot API call and
     answers with the minimal canned envelope the real ``Bot`` needs to parse a result. Each
     call is ``(endpoint, payload)`` where payload is the decoded request parameters — so
     ``reply_markup`` is already a nested dict of ``{text, callback_data}``. A ``sendMessage``
     answers with the next sequential message id (see ``SENT_MESSAGE_ID``); an
-    ``editMessageText`` echoes the id it targeted, as Telegram does."""
+    ``editMessageText`` echoes the id it targeted, as Telegram does.
+
+    It also models what each chat holds (:meth:`held`), applying sends, edits and deletes the way
+    Telegram does: an edit of a message sent carrying a reply keyboard is refused with
+    ``Message can't be edited``, and an edit or delete of a deleted message with ``... not
+    found``. A message the bot never sent here — one a test taps, standing for a message from
+    before the test — is taken to exist when it is first edited or deleted."""
 
     def __init__(
         self,
@@ -167,6 +187,8 @@ class RecordingRequest(BaseRequest):
         # bookkeeping is only correct between awaits (a consume racing the tracking, D173) is a bug
         # the non-interleaved harness cannot see.
         self.on_request: Callable[[str, dict], Any] | None = None
+        self._held: dict[int, dict[int, HeldMessage]] = {}
+        self._deleted: set[tuple[int, int]] = set()
 
     @property
     def read_timeout(self) -> float | None:
@@ -189,10 +211,41 @@ class RecordingRequest(BaseRequest):
             raise RuntimeError(f"simulated {endpoint} failure")
         if self.bad_request is not None and self.bad_request(endpoint, payload):
             raise BadRequest(f"simulated {endpoint} bad request")
+        self._apply(endpoint, payload, message_id)
         if self.on_request is not None:
             await self.on_request(endpoint, payload)
         body = {"ok": True, "result": self._canned(endpoint, payload, message_id)}
         return 200, json.dumps(body).encode()
+
+    def _apply(self, endpoint: str, payload: dict, message_id: int | None) -> None:
+        """What the call does to the chat it targets, as Telegram applies it — on arrival, so a
+        call a hook interleaves lands after this one."""
+        if endpoint not in ("sendMessage", "editMessageText", "deleteMessage"):
+            return
+        chat_id = payload["chat_id"]
+        held = self._held.setdefault(chat_id, {})
+        if endpoint == "sendMessage":
+            held[message_id] = HeldMessage(
+                payload, reply_keyboard=self.reply_keyboard(payload) is not None
+            )
+            return
+        target = payload["message_id"]
+        if (chat_id, target) in self._deleted:
+            verb = "edit" if endpoint == "editMessageText" else "delete"
+            raise BadRequest(f"Message to {verb} not found")
+        if endpoint == "deleteMessage":
+            held.pop(target, None)
+            self._deleted.add((chat_id, target))
+            return
+        before = held.get(target)
+        if before is not None and before.reply_keyboard:
+            raise BadRequest("Message can't be edited")
+        held[target] = HeldMessage(payload, reply_keyboard=False)
+
+    def held(self, chat_id: int = CHAT_ID) -> dict[int, HeldMessage]:
+        """The bot's messages ``chat_id`` holds, by id in the order the harness first saw each, as
+        last written."""
+        return dict(self._held.get(chat_id, {}))
 
     @staticmethod
     def _canned(endpoint: str, payload: dict, message_id: int | None) -> Any:
@@ -271,9 +324,49 @@ class RecordingRequest(BaseRequest):
 # --- in-process driver ------------------------------------------------------------------
 
 
+class FakeClock:
+    """The clock and sleep the stream's repaints are paced by: a sleep advances the clock by what it
+    was asked for at once, and records it. A test that sets ``gate`` holds every sleep until it sets
+    the event, so a deferred repaint stays deferred while the test acts."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.gate: asyncio.Event | None = None
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        if self.gate is not None:
+            await self.gate.wait()
+        self.now += seconds
+        await asyncio.sleep(0)
+
+
+def make_renderer(
+    app: Application,
+    state: BotState,
+    settings: Settings,
+    controller: FakeController,
+    session_sets: SessionSets,
+    timers: TimerSet,
+    clock: FakeClock,
+) -> EventRenderer:
+    return EventRenderer(  # type: ignore[arg-type]
+        app, state, settings, controller, session_sets, timers, clock=clock, sleep=clock.sleep
+    )
+
+
 @dataclass
 class Driver:
-    """Drives real updates through the application and exposes the captured transport."""
+    """Drives real updates through the application and exposes the captured transport.
+
+    Every frame helper settles: it returns once the repaints the frame scheduled have landed. A
+    test that delivers frames back to back without that — the coalescing — calls the renderer's
+    entry points itself and then :meth:`settle`. A frame delivered from inside a handler's
+    Telegram call must not settle: the repaint waits for the lock that handler holds."""
 
     app: Application
     rec: RecordingRequest
@@ -283,6 +376,16 @@ class Driver:
     events: EventRenderer
     session_sets: SessionSets
     timers: TimerSet
+    clock: FakeClock
+
+    async def settle(self) -> None:
+        """Wait until no repaint is pending in any chat."""
+        while tasks := [chat.repaint for _, chat in self.state.chats() if chat.repaint]:
+            await asyncio.gather(*tasks)
+
+    def live(self, chat_id: int = CHAT_ID) -> Live | None:
+        """The chat's live message and the view it shows."""
+        return self.state.live(chat_id)
 
     async def message(
         self,
@@ -348,31 +451,37 @@ class Driver:
         """Deliver one ``state`` frame to the renderer — what the fleet subscription does with the
         whole ``Environment`` the controller pushes when that env changes."""
         await self.events.handle_state(env)
+        await self.settle()
 
     async def gone_frame(self, env_id: str) -> None:
         """Deliver one ``gone`` frame — the env departed; the frame carries its id and nothing
-        else, so what the line says comes from the fleet the bot holds."""
+        else."""
         await self.events.handle_gone(env_id)
+        await self.settle()
 
     async def sessions_frame(self, env_id: str, sessions: list[SessionView]) -> None:
         """Deliver one ``sessions`` frame — the env's whole Claude Code session set, which is the
-        ONLY way the bot learns it. A Sessions list open on that env re-renders from it."""
+        ONLY way the bot learns it. A Sessions list live on that env repaints from it."""
         await self.events.handle_sessions(
             EnvironmentSessions(env_id=env_id, sessions=list(sessions))
         )
+        await self.settle()
 
     async def notification_frame(self, env_id: str, message: str) -> None:
         """Deliver one ``notification`` frame — an agent's message to a human."""
         await self.events.handle_notification(AgentNotification(env_id=env_id, message=message))
+        await self.settle()
 
     async def timer_frame(self, timer: Timer) -> None:
         """Deliver one ``timer`` frame — the whole timer, pushed on its creation and every later
         write, and once per timer on connect."""
         await self.events.handle_timer(timer)
+        await self.settle()
 
     async def timer_gone_frame(self, timer_id: str) -> None:
         """Deliver one ``timer-gone`` frame — the timer was deleted."""
         await self.events.handle_timer_gone(timer_id)
+        await self.settle()
 
     async def seed(self, *envs: Environment, unprojectable: list[str] | None = None) -> None:
         """Seed the fleet the bot holds through its production entry point — the startup fetch.
@@ -385,6 +494,7 @@ class Driver:
         self.controller.list_result = list(envs)
         self.controller.unprojectable = list(unprojectable or [])
         await self.events.seed()
+        await self.settle()
 
 
 def drive(
@@ -417,12 +527,11 @@ async def bot_app(
     rec = rec or RecordingRequest()
     session_sets = SessionSets()
     timers = TimerSet()
+    clock = FakeClock()
     app = build_application(  # type: ignore[arg-type]
         settings, controller, state, session_sets, timers, request=rec
     )
-    events = EventRenderer(  # type: ignore[arg-type]
-        app, state, settings, controller, session_sets, timers
-    )
+    events = make_renderer(app, state, settings, controller, session_sets, timers, clock)
     await app.initialize()
     try:
         yield Driver(
@@ -434,8 +543,10 @@ async def bot_app(
             events=events,
             session_sets=session_sets,
             timers=timers,
+            clock=clock,
         )
     finally:
+        await events.aclose()
         await app.shutdown()
 
 
@@ -1275,9 +1386,7 @@ def make_app_context(
     app = build_application(  # type: ignore[arg-type]
         settings, controller, state, session_sets, timers, request=rec
     )
-    events = EventRenderer(  # type: ignore[arg-type]
-        app, state, settings, controller, session_sets, timers
-    )
+    events = make_renderer(app, state, settings, controller, session_sets, timers, FakeClock())
     stream = stream or FakeStream(park=True)
     context = BotContext(
         settings=settings,

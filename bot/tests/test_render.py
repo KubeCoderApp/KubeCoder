@@ -1419,11 +1419,6 @@ def test_confirms_name_the_resolved_label() -> None:  # TS-02-04
         assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
 
 
-def test_deleted_shows_label_when_set_else_env_id() -> None:  # TS-02-05
-    assert "My Env" in render.deleted("e-1", "My Env").text
-    assert "e-1" in render.deleted("e-1", "e-1").text
-
-
 def test_agent_notification_scoping_label_is_resolved() -> None:  # TS-02-06
     named = render.agent_notification("My Env", "build done")
     assert named.text == "<b>My Env</b>\nbuild done"  # message body verbatim

@@ -1,22 +1,13 @@
-"""The bot-global message tracking (D040). All of it lives in memory and is disposable — the bot
-reconciles real env state from the controller (D024), so losing this on restart is harmless:
+"""The live message each UI chat holds (spec §3.4): which message is live, and which view it shows.
 
-- **Env→message tracking** — which Telegram message renders a given env, per chat, so a
-  state frame can edit that message in place instead of posting a new one, and which env list
-  that card's « Back returns to.
-- **List→message tracking** — which message renders an env list, per chat, and which of the two
-  lists it shows, so a state frame re-renders it in place as that list. A list message has no
-  single env id, so it is keyed by chat rather than living in the env map; the two are mutually
-  exclusive on one message, because one message renders one view.
-- **Session-screen tracking** — which messages currently show one of an env's session screens
-  rather than its card. An env's session screens are edited into the env's own tracked message, so
-  without this a state frame would replace the screen the operator is on with the env card; with
-  it, that frame leaves the message alone and a pushed session set re-renders the Sessions list
-  there instead.
-- **Timers-screen tracking** — which messages show one of the Timers screens, so a pushed timer
-  change re-renders them in place. A Timers screen belongs to no env, so it is keyed by the message
-  like a session screen, but it is a view of its own: claiming a message for one releases every
-  other claim on it.
+One fact per UI chat, in memory and disposable like everything else the bot holds (D024): a
+restart starts every chat with none, and the next thing the operator taps or sends makes one. Every
+handler render records it, and the stream asks it one question per frame — does the live view
+depend on this? — and repaints the live message when it does (:mod:`kubecoder_bot.events`).
+
+The fact also carries the per-chat bookkeeping both writers of the live message share: the lock
+around "resolve the view, then write it", and the changes a deferred stream repaint has yet to
+render.
 
 The per-chat ``/create`` workflow state (whether a chat is awaiting a repo, and its repo
 candidate list) lives in the PTB :class:`~telegram.ext.ConversationHandler` and
@@ -26,29 +17,33 @@ candidate list) lives in the PTB :class:`~telegram.ext.ConversationHandler` and
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from .render import EnvList
 
 
-class SessionScreen(StrEnum):
-    """Which of an env's session screens a message shows.
+class EnvScreen(StrEnum):
+    """Which of an env's screens a view shows, and so what moves it.
 
-    ``listing`` is the Sessions list and ``headless`` the Headless screen behind it — the two
-    screens a pushed session set re-renders, each from its own half of the set. ``frozen`` is the
-    session detail, its stop confirm and the launch-folder picker: each renders from what one of
-    those lists stashed, so a pushed set must leave them exactly as they are or a row tap would
-    resolve against a list the operator never saw."""
+    ``card`` follows the env's ``state`` frames. ``dialog`` — a lifecycle confirm, the rename
+    prompt, the launch-folder picker — is never repainted. ``sessions`` and ``headless`` follow the
+    env's ``sessions`` frames, each its own half of the set. ``session`` is one session's detail or
+    stop confirm: frozen, since each renders from what a list stashed. Every one of them backs out
+    to the env list its card came from once the env is gone, and a ``session`` view also backs out
+    to the list it came from once its session leaves the set."""
 
-    listing = "listing"
+    card = "card"
+    dialog = "dialog"
+    sessions = "sessions"
     headless = "headless"
-    frozen = "frozen"
+    session = "session"
 
 
 class TimerScreen(StrEnum):
-    """Which of the Timers screens a message shows: the list of every project's timers, one
-    timer's detail, or that detail's delete confirm."""
+    """Which of the Timers screens a view shows: the list of every project's timers, one timer's
+    detail, or that detail's delete confirm."""
 
     listing = "listing"
     detail = "detail"
@@ -56,10 +51,30 @@ class TimerScreen(StrEnum):
 
 
 @dataclass(frozen=True)
-class TimerClaim:
-    """A message's Timers screen. A detail or confirm names its timer and the
-    ``<gentoken>:<index>`` row address its controls carry — what a re-render of it carries on
-    (D146); the listing names neither."""
+class EnvListView:
+    """One of the two env lists."""
+
+    which: EnvList
+
+
+@dataclass(frozen=True)
+class EnvView:
+    """A screen of one env. ``origin`` is the env list its card's « Back returns to, which is where
+    every screen of the env backs out to when the env is gone. A ``session`` screen names its
+    session and the row ref it was reached by, which says the list it came from."""
+
+    env_id: str
+    origin: EnvList
+    screen: EnvScreen
+    ref: str = ""
+    session: str = ""
+
+
+@dataclass(frozen=True)
+class TimersView:
+    """A Timers screen. A detail or confirm names its timer and the ``<gentoken>:<index>`` row
+    address its controls carry — what a repaint of it carries on (D146); the listing names
+    neither."""
 
     screen: TimerScreen
     timer_id: str = ""
@@ -67,144 +82,120 @@ class TimerClaim:
     index: str = ""
 
 
+@dataclass(frozen=True)
+class StaticView:
+    """A screen no frame moves: Home, Capacity, the Clients screens, the create flow, and the
+    terminals the handlers land on."""
+
+    screen: str
+
+
+View = EnvListView | EnvView | TimersView | StaticView
+
+HOME = StaticView("home")
+CAPACITY = StaticView("capacity")
+CLIENTS = StaticView("clients")
+CREATE = StaticView("create")
+EXPIRED = StaticView("expired")
+INTRO = StaticView("intro")
+
+
+@dataclass(frozen=True)
+class Live:
+    """A chat's live message and the view it shows."""
+
+    message_id: int
+    view: View
+
+
+class Feed(StrEnum):
+    """The held state a stream frame moves: the fleet, an env's session set, or the timers."""
+
+    env = "env"
+    sessions = "sessions"
+    timer = "timer"
+
+
+@dataclass(frozen=True)
+class Change:
+    """What one frame changed, as a deferred repaint reads it: a feed and the env or timer it
+    moved, or ``None`` for every subject on that feed."""
+
+    feed: Feed
+    subject: str | None = None
+
+
+@dataclass(eq=False)
+class ChatLive:
+    """One UI chat's live message, and what its two writers share.
+
+    ``lock`` is held across "resolve the view, then write the live message" by the handler path —
+    the whole of a handler, so the controller read it renders from is inside it — and by the
+    stream's repaint. Whichever writer goes second resolved later, so its write is the one that
+    lands last.
+
+    ``pending`` holds the changes the stream has marked and no repaint has rendered yet, and
+    ``marks`` counts every change marked, so a handler can tell whether one landed while it held
+    the lock. ``repaint`` is the chat's deferred repaint task while one is scheduled, and
+    ``repainted_at`` when the stream last wrote the live message."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    live: Live | None = None
+    pending: set[Change] = field(default_factory=set)
+    marks: int = 0
+    repaint: asyncio.Task[None] | None = None
+    repainted_at: float = -math.inf
+    _marks_seen: int = 0
+    _written: bool = False
+
+    def begin_handler(self) -> None:
+        """A handler took the lock: note the changes marked so far."""
+        self._marks_seen = self.marks
+        self._written = False
+
+    def handler_wrote(self) -> None:
+        """The handler holding the lock wrote the live message."""
+        self._written = True
+
+    def end_handler(self) -> None:
+        """The handler is releasing the lock. When it wrote the live message and no change was
+        marked while it ran, every pending change was folded into the held state before the handler
+        resolved its view, so its write already shows them: they are dropped, and no repaint lands
+        a view older than the one it just wrote. A change marked meanwhile stays, for the repaint
+        to test against the view the handler left live."""
+        if self._written and self.marks == self._marks_seen:
+            self.pending.clear()
+
+
 class BotState:
+    """The live message of every UI chat the bot has written to since it started."""
+
     def __init__(self) -> None:
-        # env_id -> {chat_id: (message_id, origin)}: the message rendering this env in each chat,
-        # and the env list that card's « Back returns to.
-        self._env_messages: dict[str, dict[int, tuple[int, EnvList]]] = {}
-        # chat_id -> (message_id, view): the message rendering an env list in that chat, and which.
-        self._list_messages: dict[int, tuple[int, EnvList]] = {}
-        # (chat_id, message_id) -> (env_id, screen): the messages showing one of an env's session
-        # screens instead of its card, and which screen each shows.
-        self._session_screens: dict[tuple[int, int], tuple[str, SessionScreen]] = {}
-        # (chat_id, message_id) -> the Timers screen that message shows.
-        self._timer_screens: dict[tuple[int, int], TimerClaim] = {}
-        # Every writer of a list message holds this across BOTH resolving the fleet and writing
-        # it — the stream's refresh and the handler's own render alike. The stream renders one env
-        # at a time while the list is fleet-wide and a handler resolves its own fleet by fetching:
-        # two writers that each resolved their own fleet can land in either order, and the older
-        # one landing last leaves the list behind the fleet. Holding the lock across the pair
-        # makes the last write the one that read the fleet last.
-        self.list_lock = asyncio.Lock()
+        self._chats: dict[int, ChatLive] = {}
 
-    # --- env → message tracking --------------------------------------------------------
+    def chat(self, chat_id: int) -> ChatLive:
+        return self._chats.setdefault(chat_id, ChatLive())
 
-    def track_message(
-        self, env_id: str, chat_id: int, message_id: int, origin: EnvList | None = None
-    ) -> None:
-        """Remember that ``message_id`` in ``chat_id`` renders ``env_id`` (latest wins), its
-        « Back returning to the ``origin`` list. ``None`` keeps the origin the message already
-        holds as this env's card — a screen reached from the card backing out onto it, or an
-        action re-rendering it — and :meth:`card_origin`'s active list for any other message. The
-        message stops being the chat's env list if it was one: a card the operator tapped into
-        must not be re-rendered as the list it came from."""
-        if origin is None:
-            origin = self.card_origin(env_id, chat_id, message_id)
-        self._env_messages.setdefault(env_id, {})[chat_id] = (message_id, origin)
-        self.untrack_list_message(chat_id, message_id)
-        self.untrack_session_screen(chat_id, message_id)
-        self.untrack_timer_screen(chat_id, message_id)
+    def chats(self) -> list[tuple[int, ChatLive]]:
+        return list(self._chats.items())
 
-    def messages_for(self, env_id: str) -> list[tuple[int, int]]:
-        return [(chat_id, held[0]) for chat_id, held in self._env_messages.get(env_id, {}).items()]
+    def live(self, chat_id: int) -> Live | None:
+        chat = self._chats.get(chat_id)
+        return chat.live if chat is not None else None
 
-    def card_origin(self, env_id: str, chat_id: int, message_id: int) -> EnvList:
-        """The env list ``env_id``'s card on ``message_id`` returns to — the active list when that
-        message is not the env's tracked card in ``chat_id``."""
-        held = self._env_messages.get(env_id, {}).get(chat_id)
-        return held[1] if held is not None and held[0] == message_id else EnvList.active
+    def show(self, chat_id: int, message_id: int, view: View) -> None:
+        """Make ``message_id`` the chat's live message, showing ``view``."""
+        self.chat(chat_id).live = Live(message_id, view)
 
-    def untrack_env(self, env_id: str) -> None:
-        self._env_messages.pop(env_id, None)
-        self.untrack_session_screens(env_id)
-
-    # --- env list → message tracking ---------------------------------------------------
-
-    def track_list_message(self, chat_id: int, message_id: int, view: EnvList) -> None:
-        """Remember that ``message_id`` in ``chat_id`` renders the ``view`` env list (latest wins
-        per chat), and drop every env's claim on that same message — a message that has become the
-        list must not be re-rendered as the env card it used to be."""
-        self._list_messages[chat_id] = (message_id, view)
-        self._untrack_env_claims(chat_id, message_id)
-        self.untrack_session_screen(chat_id, message_id)
-        self.untrack_timer_screen(chat_id, message_id)
-
-    def _untrack_env_claims(self, chat_id: int, message_id: int) -> None:
-        for chats in self._env_messages.values():
-            held = chats.get(chat_id)
-            if held is not None and held[0] == message_id:
-                del chats[chat_id]
-
-    def list_messages(self) -> list[tuple[int, int, EnvList]]:
-        """Every message rendering an env list, with the list it shows."""
-        return [(chat_id, *held) for chat_id, held in self._list_messages.items()]
-
-    def untrack_list_message(self, chat_id: int, message_id: int) -> None:
-        """Drop the chat's list claim when ``message_id`` is the message holding it — that message
-        has been rewritten into another view. Keyed on the message, so a route acting on an older
-        message never retires a newer list."""
-        held = self._list_messages.get(chat_id)
-        if held is not None and held[0] == message_id:
-            del self._list_messages[chat_id]
-
-    # --- session-screen tracking -------------------------------------------------------
-
-    def track_session_screen(
-        self, env_id: str, chat_id: int, message_id: int, screen: SessionScreen
-    ) -> None:
-        """Remember that ``message_id`` shows one of ``env_id``'s session screens. The claim is
-        held until that message renders something else, which is what the env-card and list claims
-        release on their way in — one message renders one view."""
-        self._session_screens[(chat_id, message_id)] = (env_id, screen)
-
-    def untrack_session_screen(self, chat_id: int, message_id: int) -> None:
-        """Release the claim on a message that has been rendered into something else."""
-        self._session_screens.pop((chat_id, message_id), None)
-
-    def untrack_session_screens(self, env_id: str) -> None:
-        """Release every claim held for ``env_id``: the env is gone, and so are its screens — the
-        departure line belongs on them like on any of its other messages."""
-        for key in [k for k, (held, _) in self._session_screens.items() if held == env_id]:
-            del self._session_screens[key]
-
-    def holds_session_screen(self, chat_id: int, message_id: int) -> bool:
-        """Whether the message is showing a session screen — the test a state frame takes before
-        editing an env's card into it."""
-        return (chat_id, message_id) in self._session_screens
-
-    def session_screens(self, env_id: str) -> list[tuple[int, int, SessionScreen]]:
-        """Every message showing one of this env's session screens, with the screen it shows."""
-        return [
-            (chat_id, message_id, screen)
-            for (chat_id, message_id), (held, screen) in self._session_screens.items()
-            if held == env_id
-        ]
-
-    # --- Timers-screen tracking --------------------------------------------------------
-
-    def track_timer_screen(self, chat_id: int, message_id: int, claim: TimerClaim) -> None:
-        """Remember that ``message_id`` shows the Timers screen ``claim`` names, releasing every
-        other claim on that message — one message renders one view."""
-        self.release_message(chat_id, message_id)
-        self._timer_screens[(chat_id, message_id)] = claim
-
-    def untrack_timer_screen(self, chat_id: int, message_id: int) -> None:
-        """Release the claim on a message that has been rendered into something else."""
-        self._timer_screens.pop((chat_id, message_id), None)
-
-    def timer_screens(self) -> list[tuple[int, int, TimerClaim]]:
-        """Every message showing a Timers screen, with the screen it shows."""
-        return [
-            (chat_id, message_id, claim)
-            for (chat_id, message_id), claim in self._timer_screens.items()
-        ]
-
-    # --- a message nothing re-renders --------------------------------------------------
-
-    def release_message(self, chat_id: int, message_id: int) -> None:
-        """Drop every claim on the message: it now shows a view no frame re-renders — the Home hub.
-        A claim left standing would edit its own view back over it on the next frame."""
-        self.untrack_list_message(chat_id, message_id)
-        self._untrack_env_claims(chat_id, message_id)
-        self.untrack_session_screen(chat_id, message_id)
-        self.untrack_timer_screen(chat_id, message_id)
+    def origin(self, chat_id: int, message_id: int, env_id: str) -> EnvList:
+        """The env list a screen of ``env_id`` rendered onto ``message_id`` returns to: the one the
+        live view there names when it is a screen of that env, else the active list."""
+        live = self.live(chat_id)
+        if (
+            live is not None
+            and live.message_id == message_id
+            and isinstance(live.view, EnvView)
+            and live.view.env_id == env_id
+        ):
+            return live.view.origin
+        return EnvList.active

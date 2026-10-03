@@ -101,8 +101,7 @@ CB_RENAME_CLEAR = "renclr"  # renclr:<envId> — clear the display name (rename 
 # and no per-chat stash addresses it. That is what lets the notification stay a fresh, untracked
 # broadcast while remaining cross-env safe — a stale tap carries its own env id, so it acts on the
 # env the operator saw or, the endpoint being idempotent, on an env with nothing left to remove.
-# Deliberately NOT CB_ENV: env-detail nav on this message would re-track the detail card onto the
-# notification and orphan the real one.
+# Deliberately NOT CB_ENV: no alert navigates (spec §4).
 CB_CLEANUP = "cln"  # cln:<envId> — remove all of the env's dead-weight repo copies
 # The clients screen (187). A named client is not scoped by an env — there is none to derive a
 # token from — and its name is proposed by the enrolling machine, so it is neither bounded enough
@@ -480,8 +479,8 @@ def env_list(
     the share whose projection faulted, which the fetch carries no state to build a row from. One
     line under the header names them on either list and says the next listing retries, so a read
     fault costs the operator a word rather than an env — and an empty set adds nothing at all. The
-    stream-driven refresh (:meth:`~kubecoder_bot.events.EventRenderer._refresh_env_list`) renders
-    the fleet the bot holds, which retains a withheld env's last projection, and passes none."""
+    stream's repaint (:mod:`kubecoder_bot.events`) renders the fleet the bot holds, which retains a
+    withheld env's last projection, and passes none."""
     withheld = ""
     if unprojectable:
         ids = ", ".join(f"<code>{esc(env_id)}</code>" for env_id in sorted(unprojectable))
@@ -1233,15 +1232,13 @@ def rename_prompt(env_id: str, label: str) -> RenderedMessage:
 # - :func:`renamed_line` — a typed rename SUCCEEDED, so the live env card is now the edited
 #   placeholder BELOW the operator's typed message and this prompt is stranded above it. Here
 #   ``« Back`` (``e:<env_id>``) is not merely spare but harmful: it routes to the env detail,
-#   which re-tracks the message it was tapped on, and tracking is latest-wins per chat — one tap
-#   would re-point every later lifecycle edit at this stale message above the live card. So the
-#   superseded message is **consumed**: button-less, no dead control and nothing that can
-#   re-capture the tracking, by construction.
+#   which makes the message it was tapped on live — one tap would re-point every later repaint at
+#   this stale message above the live card. So the superseded message is **consumed**:
+#   button-less, no dead control and nothing that can make it live again, by construction.
 # - :func:`rename_not_applied` — a terminal refusal created NO card, so this message is still the
-#   env's only and still-tracked one. Its ``« Back`` re-tracks the id it already holds (a no-op)
-#   and re-renders the detail: a working recovery control, not a hazard. Dropping it too would
-#   leave the operator on a button-less dead end with no route back to the env, so only the dead
-#   ``Clear`` is retired and the navigation is kept.
+#   live one. Its ``« Back`` re-renders the detail onto it: a working recovery control, not a
+#   hazard. Dropping it too would leave the operator on a button-less dead end with no route back
+#   to the env, so only the dead ``Clear`` is retired and the navigation is kept.
 #
 # Nothing is deleted — the bot has no delete path.
 
@@ -1258,19 +1255,9 @@ def rename_not_applied(env_id: str) -> RenderedMessage:
     """The rename prompt after a **terminal** rename refusal (anything but the ``name-conflict``
     retry, which leaves the prompt live). The refusal itself is rendered separately; this retires
     the prompt's now-dead ``Clear`` while **keeping** its ``« Back`` → that env's detail. Nothing
-    superseded this message — no card was created — so it is still the env's tracked view, and
-    stripping its navigation would strand the operator (see the note above)."""
+    superseded this message — no card was created — so it is still the live one, and stripping its
+    navigation would strand the operator (see the note above)."""
     return RenderedMessage("Rename not applied.", [[button("« Back", cb(CB_ENV, env_id))]])
-
-
-def deleted(env_id: str, label: str, repo: str = "") -> RenderedMessage:
-    """The terminal 'deleted' line. The ``label`` (the display name when set, else the env_id) is
-    the scoping word; ``repo`` is shown when known; no buttons, so editing a
-    tracked message clears its keyboard. ``env_id`` is kept as the tracking/callback key."""
-    text = f"🗑️ <b>Deleted</b> {esc(label)}"
-    if repo:
-        text += f"\n{esc(repo)}"
-    return RenderedMessage(text)
 
 
 def agent_notification(label: str, message: str) -> RenderedMessage:

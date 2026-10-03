@@ -14,7 +14,8 @@ import httpx
 import pytest
 
 from kubecoder_bot import render
-from kubecoder_bot.render import cb
+from kubecoder_bot.render import EnvList, cb
+from kubecoder_bot.state import EnvListView, EnvScreen, EnvView, Live
 from kubecoder_bot.stream import BACKOFF_BASE_SECONDS, FleetSubscriber
 from kubecoder_contracts import EnvStatus, TimerFailureReason
 
@@ -59,11 +60,13 @@ class Sleeper:
 
 async def _consume(d, stream: FakeStream, *, stop_after: int = 1) -> Sleeper:
     """Run the subscriber against ``stream`` until the injected sleep has fired ``stop_after``
-    times — one per connect attempt, since every attempt ends in a backoff."""
+    times — one per connect attempt, since every attempt ends in a backoff — and the repaints its
+    frames scheduled have landed."""
     sleeper = Sleeper(stop_after)
     subscriber = FleetSubscriber(d.events, open_stream=stream.open, sleep=sleeper)
     with pytest.raises(_Stop):
         await subscriber.run()
+    await d.settle()
     return sleeper
 
 
@@ -77,7 +80,7 @@ def _failed_env(env_id: str = "e-1"):
 
 def test_a_state_frame_edits_the_envs_card_and_sends_nothing(controller) -> None:  # V02
     async def body(d) -> None:
-        d.state.track_message("e-1", CHAT_ID, 55)
+        d.state.show(CHAT_ID, 55, EnvView("e-1", EnvList.active, EnvScreen.card))
         await _consume(d, FakeStream(state_frame_lines(ready_env("e-1"))))
         assert d.rec.of("sendMessage") == []
         edits = d.rec.of("editMessageText")
@@ -97,20 +100,19 @@ def test_a_state_frame_for_an_env_arriving_at_error_alerts(controller) -> None:
     drive(controller, body)
 
 
-def test_a_gone_frame_renders_the_deleted_line_from_the_seed(controller) -> None:  # V07
-    # The frame carries the env id alone, so what the line says comes from the fleet the seed
-    # established — here, the display name the controller answered the fetch with.
+def test_a_gone_frame_backs_the_card_out_to_its_list(controller) -> None:  # V07 / 241 §3.5
+    # The connect's own seed adopts the env; the frame read after it departs it, and the card on
+    # screen backs out onto the list it came from — one repaint, the latest state winning.
     controller.list_result = [make_env("e-1", name="My Env")]
 
     async def body(d) -> None:
-        d.state.track_message("e-1", CHAT_ID, 55)
+        d.state.show(CHAT_ID, 55, EnvView("e-1", EnvList.stopped, EnvScreen.card))
         await _consume(d, FakeStream(gone_frame_lines("e-1")))
         edits = d.rec.of("editMessageText")
-        # The connect's own seed re-renders the tracked card first (190/R4); the frame's deleted
-        # line is what lands on it last.
         assert {p["message_id"] for p in edits} == {55}
-        assert "Deleted" in edits[-1]["text"]
-        assert "My Env" in edits[-1]["text"]
+        assert edits[-1]["text"] == render.env_list([], view=EnvList.stopped).text
+        assert d.state.live(CHAT_ID) == Live(55, EnvListView(EnvList.stopped))
+        assert d.rec.of("sendMessage") == []
 
     drive(controller, body)
 

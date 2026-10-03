@@ -6,42 +6,47 @@ below: ``state`` to :meth:`EventRenderer.handle_state`, ``gone`` to
 :meth:`EventRenderer.handle_gone`, ``sessions`` to :meth:`EventRenderer.handle_sessions`,
 ``notification`` to :meth:`EventRenderer.handle_notification`, ``enrollment`` to
 :meth:`EventRenderer.handle_enrollment`, and ``timer`` / ``timer-gone`` to
-:meth:`EventRenderer.handle_timer` / :meth:`EventRenderer.handle_timer_gone` — the three kinds
-that name no env. The env-keyed kinds edit that env's tracked message(s) in place; an env the bot
-has no message for renders nowhere. A state frame carries the whole environment and is
-idempotent, so a redelivered one renders the same card and there is nothing to de-duplicate.
+:meth:`EventRenderer.handle_timer` / :meth:`EventRenderer.handle_timer_gone`. A state frame carries
+the whole environment and is idempotent, so a redelivered one renders the same card and there is
+nothing to de-duplicate.
 
 What needs the operator's attention is an **alert**: sent fresh and loud to every alerts chat
 (``Settings.alert_chat_ids``), untracked, and never to a chat that is only a UI chat. The frames
 alert on an env arriving at ``error``, an involuntary restart, a repo cleanup pending on arrival
 at running, an agent notification, an enrollment request, a timer run that failed or was skipped,
-and a timer's forced stop that ended sessions. Nothing else a frame does sends a message.
+and a timer's forced stop that ended sessions.
 
-An env's **session screens** are edited into that same tracked message, so a ``state`` frame
-skips a message showing one rather than replacing the operator's screen with the env card; the
-``sessions`` frame is what moves those screens, re-rendering every open Sessions list and Headless
-screen from the set it carries.
+Everything else a frame does is a **repaint** (spec §3.5): each frame folds into the state the bot
+holds — the fleet, the session sets, the timers — and marks what it changed on every UI chat. The
+chat's repaint then edits its live message (:mod:`kubecoder_bot.state`) when the live view depends
+on a marked change, rendered from what the bot holds at that moment. A repaint never sends, and it
+changes the view only to back out of one whose subject is gone: a screen of a departed env to the
+env list its card came from, a session's detail or stop confirm to the list it came from once the
+session left the set, and a timer's detail or delete confirm to the Timers list. Home, Capacity,
+the Clients screens and the create flow follow no frames, and a lifecycle confirm is never
+repainted.
+
+Repaints are **deferred per chat**: a chat's live message is written by the stream at most once per
+:data:`REPAINT_INTERVAL_SECONDS`, the changes marked meanwhile collapsing into one write of the
+latest state. The frame's own dispatch never waits on that write, so a slow chat holds up neither
+the frames after it, nor another chat's repaint, nor an alert.
 
 What a frame *means* is decided here, not upstream: the controller pushes an environment's
 projection, and :class:`~kubecoder_bot.fleet.FleetView` — seeded by :meth:`EventRenderer.seed` on
 every connect and advanced by every change the bot observes — says which alerts fire. Nothing on
-the wire carries a name for a departed env or a name for a notification's env: the fleet the bot
-holds is where both come from.
+the wire carries a name for a notification's env: the fleet the bot holds is where it comes from.
 
-The seed is the one entry point no frame drives, and on a reconnect it renders too: the changes it
-adopts happened while no subscriber was reading, so it converges the screen onto them — silently
-and by edit alone — rather than leaving the fleet before the drop on display.
-
-Every rendered change also re-renders the env list a chat is showing, as the list it shows and
-from the fleet the bot holds, which is what makes that list live rather than a snapshot of the
-moment it was asked for. The Timers screens follow the timer channel the same way, off the timers
-the bot holds.
+The seed is the one entry point no frame drives, and on a reconnect it repaints too: the changes it
+adopts happened while no subscriber was reading, so it converges the live messages onto them —
+silently and by edit alone — rather than leaving the fleet before the drop on display.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from telegram.ext import Application
@@ -51,6 +56,8 @@ from kubecoder_contracts import (
     Environment,
     EnvironmentSessions,
     PendingClientEnrollment,
+    SessionMode,
+    SessionView,
     Timer,
 )
 
@@ -61,17 +68,36 @@ from .fleet import FleetView
 from .messaging import send_alert, send_or_edit
 from .render import EnvList, RenderedMessage
 from .sessions import SessionSets, render_headless, render_sessions
-from .state import BotState, SessionScreen, TimerClaim, TimerScreen
+from .state import (
+    BotState,
+    Change,
+    ChatLive,
+    EnvListView,
+    EnvScreen,
+    EnvView,
+    Feed,
+    Live,
+    TimerScreen,
+    TimersView,
+    View,
+)
 from .timers import TimerSet, render_timer_list
 
 logger = logging.getLogger(__name__)
 
-# One message's render of an env, given the env list that message's card returns to.
-CardRender = Callable[[EnvList], RenderedMessage]
+# The least time between two stream writes of one chat's live message.
+REPAINT_INTERVAL_SECONDS = 1.0
+
+# A repaint's outcome: what to write to the live message, and the view it then shows.
+Paint = tuple[RenderedMessage, View]
 
 
-def _card(env: Environment) -> CardRender:
-    return lambda origin: render.env_detail(env, origin=origin)
+def _changed(changes: set[Change], feed: Feed, subject: str | None = None) -> bool:
+    """Whether ``changes`` moved ``subject`` on ``feed`` — or, for ``None``, anything on it."""
+    return any(
+        change.feed is feed and (subject is None or change.subject in (None, subject))
+        for change in changes
+    )
 
 
 class EventRenderer:
@@ -81,9 +107,9 @@ class EventRenderer:
     all of them.
 
     The seven entry points are driven from the subscription's single task, one frame at a time and
-    in arrival order: that is why nothing here serializes per env. The concurrency that remains is
-    a Telegram handler rendering beside them — a separate task — which is what
-    ``BotState.list_lock`` covers."""
+    in arrival order (D142). The repaints they schedule run on tasks of their own, one per chat,
+    each taking that chat's lock (``ChatLive.lock``) — the lock a handler holds across its own
+    render. ``clock`` and ``sleep`` pace them, injected so a test needs no wall clock."""
 
     def __init__(
         self,
@@ -93,17 +119,21 @@ class EventRenderer:
         controller: ControllerClient,
         sessions: SessionSets,
         timers: TimerSet,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.bot = application.bot
-        # The Application itself, for the per-chat ``chat_data`` a re-rendered Sessions list
-        # re-stashes its rows into (D146) — the same dict a handler reaches as
-        # ``context.chat_data``.
+        # The Application itself, for the per-chat ``chat_data`` a repainted list re-stashes its
+        # rows into (D146) — the same dict a handler reaches as ``context.chat_data``.
         self._application = application
         self.state = state
         self.settings = settings
         self.controller = controller
         self._sessions = sessions
         self._timers = timers
+        self._clock = clock
+        self._sleep = sleep
         self._fleet = FleetView()
         # The enrollment request ids whose prompt reached at least one alerts chat, for the life of
         # the process: the controller re-announces every pending request on each connect.
@@ -111,7 +141,7 @@ class EventRenderer:
 
     async def seed(self) -> None:
         """Adopt the fleet as it stands, before any frame on this connection is read, and converge
-        what the bot is showing onto what was adopted.
+        the live messages onto what was adopted.
 
         This is the baseline every later decision is taken against, and it is a *fetch*: the bot
         keeps no durable last-rendered store, so a restart — and every reconnect — re-reads the
@@ -119,36 +149,28 @@ class EventRenderer:
         already open, and renders nothing until it has returned: announcing against an empty
         baseline would call the whole fleet new.
 
-        The changes a reconnect adopts rode frames no subscriber was there to read, so adopting
-        them is not enough — every one of them has a screen owed to it. An env that vanished while
-        the bot was away takes the departure the stream would have delivered, through
-        :meth:`handle_gone` itself; every env the fetch projected re-renders its tracked card,
-        while a degraded env the seed retained stands untouched (the fetch carries no newer state
-        to render it from); and every chat's env list re-renders from the adopted fleet. Without
-        that, a chat keeps a departed env's row, a status that moved while the bot was away, and a
-        tracked card for an env the fleet no longer holds, until an unrelated env produces a frame.
+        The changes a reconnect adopts rode frames no subscriber was there to read, so each is
+        marked like the frame it replaces. An env that vanished while the bot was away takes the
+        departure the stream would have delivered, through :meth:`handle_gone` itself; every env
+        the fetch projected is marked, while a degraded env the seed retained is not (the fetch
+        carries no newer state to render it from).
 
-        All of it is EDIT-ONLY, which is what keeps the seed's own silence
-        (:meth:`~kubecoder_bot.fleet.FleetView.seed`) intact: nothing here is observed, so nothing
-        alerts and nothing is sent. The process's first connect therefore renders
-        nothing at all — nothing is tracked and no chat is showing a list. The re-render is
-        unconditional rather than change-aware: Telegram answers an identical edit "message is not
-        modified", which :func:`~kubecoder_bot.messaging.send_or_edit` swallows.
+        Nothing here is observed, so nothing alerts and nothing is sent: the seed's own silence
+        (:meth:`~kubecoder_bot.fleet.FleetView.seed`) holds, and a repaint only ever edits. The
+        process's first connect therefore renders nothing at all — no chat has a live message yet.
 
         The held timers are dropped here rather than fetched: the stream seeds them itself, as one
         ``timer`` frame each after this returns, and :meth:`handle_timer` adopts each of those as a
         first sighting — silently (:meth:`~kubecoder_bot.timers.TimerSet.clear`). The Timers
-        screens follow the drop at once — every list empties, every detail becomes the list — and
-        each seed frame refills them: the seed carries no end marker, so nothing tells a timer
-        deleted while the stream was down from one whose frame has yet to arrive."""
+        screens follow the drop like a departure of every timer, and the seed frames refill them:
+        the seed carries no end marker, so nothing tells a timer deleted while the stream was down
+        from one whose frame has yet to arrive."""
         self._timers.clear()
-        await self._refresh_timer_screens(None)
+        self._mark(Change(Feed.timer))
         fleet = await self.controller.list_environments()
         envs, degraded = fleet.items, set(fleet.unprojectable)
-        # Departures BEFORE the fleet is replaced: the deleted line's label and repo are read from
-        # the env the bot still holds. A degraded env — present on the share, projection faulted —
-        # is subtracted: it is absent from ``items`` without having departed, and a departure it
-        # takes here is terminal, since nothing later corrects a deleted line.
+        # A degraded env — present on the share, projection faulted — is subtracted: it is absent
+        # from ``items`` without having departed, and a departure taken here is terminal.
         departed = (
             {held.env_id for held in self._fleet.environments()}
             - {env.env_id for env in envs}
@@ -156,20 +178,15 @@ class EventRenderer:
         )
         for env_id in departed:
             await self.handle_gone(env_id)
-        # A degraded env the bot holds survives the adopt untouched and re-renders nothing: its
-        # card, its screens and its row stay exactly as they stand, because the fetch carries no
-        # newer state to render them from.
         self._fleet.seed(envs, retain=degraded)
         for env in envs:
-            await self._render_frame(env.env_id, _card(env))
-        await self._refresh_env_list()
+            self._mark(Change(Feed.env, env.env_id))
 
     async def handle_state(self, env: Environment) -> None:
-        """Render one ``state`` frame: fold the projection into the fleet the bot holds, edit the
-        env's card, send the alerts the observation fires, and refresh the env list a chat is
-        showing."""
+        """Render one ``state`` frame: fold the projection into the fleet the bot holds, mark it,
+        and send the alerts the observation fires."""
         observed = self._fleet.observe(env)
-        await self._render_frame(env.env_id, _card(env))
+        self._mark(Change(Feed.env, env.env_id))
         if observed.failed:
             await self._alert(render.env_failed_notification(env))
         # A pending repo cleanup surfaces when the bot watches an env ARRIVE at running (slice 058,
@@ -180,63 +197,27 @@ class EventRenderer:
         # Every restart the bot alerts on reports a reason — that is the alert's gate.
         if observed.restarted:
             await self._alert(render.restart_notification(env))
-        await self._refresh_env_list()
 
     async def handle_gone(self, env_id: str) -> None:
-        """Render one ``gone`` frame: the terminal deleted line on whatever the env's card was, then
-        drop the env from the tracking and from the fleet.
-
-        The frame carries the env id and nothing else, so the label and the repo come from the env
-        the bot holds — read here, BEFORE :meth:`~kubecoder_bot.fleet.FleetView.forget` drops it. A
-        departure for an env the bot never held renders nothing anyway: there is no card to edit."""
-        env = self._fleet.environment(env_id)
-        label = render.display_label_or(env.name if env else None, env_id)
-        repo = env.repo if env else ""
-        # Released BEFORE the render: a departed env's session screens are dead, so the departure
-        # line belongs on them like on any of its other messages.
-        self.state.untrack_session_screens(env_id)
-        departed = render.deleted(env_id, label, repo)
-        await self._render_frame(env_id, lambda _origin: departed)
-        self.state.untrack_env(env_id)
+        """Render one ``gone`` frame: drop the env from the fleet and its session set, and mark it.
+        A repaint finding an env change for an env the fleet no longer holds is a departure, which
+        backs its screens out to the env list."""
         self._fleet.forget(env_id)
         self._sessions.forget(env_id)
-        await self._refresh_env_list()
+        self._mark(Change(Feed.env, env_id))
 
     async def handle_sessions(self, frame: EnvironmentSessions) -> None:
-        """Render one ``sessions`` frame: adopt the env's whole session set, then re-render every
-        Sessions list and Headless screen open on it, so a session that appeared, ended or was
-        retitled reaches the operator with no press — and so does the ``Headless (n)`` count, which
-        the list carries.
-
-        Each screen renders its own half of the set through its own render-and-stash function, so
-        the arm taken here is what decides which half a message shows and which stash its rows
-        index. The re-render re-stashes the list it just rendered, in the same act — a row
-        addresses its session by index into the list on screen, so a re-render that left the old
-        stash standing would let a tap resolve a row the operator never saw (D146). That re-stash
-        reaches only the message it re-rendered, because the slot is scoped to the message
-        (:func:`kubecoder_bot.stash.screen_token`).
-
-        The env's other session screens — the detail, its stop confirm, the launch-folder picker —
-        are deliberately left alone: each renders from what a list stashed, and moving one under
-        the operator is exactly the hazard the stash exists to close. Nothing on the env card
-        carries the set, so no other message moves and the env list is untouched."""
+        """Render one ``sessions`` frame: adopt the env's whole session set and mark it, so an open
+        Sessions list or Headless screen follows a session that appeared, ended or was retitled —
+        and the ``Headless (n)`` count, which the list carries — and a session's detail or stop
+        confirm backs out once its session left the set."""
         self._sessions.observe(frame.env_id, frame.sessions)
-        renderers = {
-            SessionScreen.listing: render_sessions,
-            SessionScreen.headless: render_headless,
-        }
-        for chat_id, message_id, screen in self.state.session_screens(frame.env_id):
-            render_screen = renderers.get(screen)
-            if render_screen is None:
-                continue
-            chat_data = self._application.chat_data[chat_id]
-            rendered = render_screen(chat_data, message_id, frame.env_id, frame.sessions)
-            await self._edit_safe(chat_id, message_id, rendered)
+        self._mark(Change(Feed.sessions, frame.env_id))
 
     async def handle_notification(self, note: AgentNotification) -> None:
         """Render one ``notification`` frame — an agent's message to a human — as an alert. It
-        changes no env state, so it leaves the env list alone; its display label comes from the env
-        the bot holds, since the frame carries only the fact.
+        changes no env state; its display label comes from the env the bot holds, since the frame
+        carries only the fact.
 
         The agent's text is sent **verbatim** first so valid Telegram HTML from the agent renders
         (the contract's pass-through); a chat whose Telegram refuses it with a ``BadRequest`` —
@@ -252,7 +233,7 @@ class EventRenderer:
     async def handle_enrollment(self, request: PendingClientEnrollment) -> None:
         """Render one ``enrollment`` frame — a machine holding no credential asking to be enrolled
         — as the operator's approve/deny prompt, an alert (187, R4 step 3). It touches neither the
-        fleet nor the env list.
+        fleet nor any live message.
 
         A request id is announced once for the life of the process: the controller re-announces
         every still-pending request on each connect, and a re-announcement of one already announced
@@ -267,16 +248,15 @@ class EventRenderer:
             self._announced.add(request.request_id)
 
     async def handle_timer(self, timer: Timer) -> None:
-        """Render one ``timer`` frame: adopt the timer, re-render the Timers screens it moves, and
-        alert on a run the bot watched end in ``lastFailure`` — skipped or failed — and on a forced
-        stop of an environment on the timer's overflow lease that ended someone's sessions. A
-        success, a run starting and a timer first seen here alert nothing
-        (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
+        """Render one ``timer`` frame: adopt the timer, mark it, and alert on a run the bot watched
+        end in ``lastFailure`` — skipped or failed — and on a forced stop of an environment on the
+        timer's overflow lease that ended someone's sessions. A success, a run starting and a timer
+        first seen here alert nothing (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
 
         The alerts name each environment by its visible name, read from the fleet the bot holds;
         one it does not hold is named by its env id."""
         news = self._timers.observe(timer)
-        await self._refresh_timer_screens(timer.timer_id)
+        self._mark(Change(Feed.timer, timer.timer_id))
         if news.failure is not None:
             await self._alert(
                 render.timer_failure_notification(timer, news.failure, self._fleet_labels())
@@ -287,84 +267,152 @@ class EventRenderer:
             )
 
     async def handle_timer_gone(self, timer_id: str) -> None:
-        """Render one ``timer-gone`` frame: the timer is dropped from those the bot holds and from
-        every Timers screen a chat is showing. It announces nothing, and one the bot does not hold
-        is nothing to do."""
+        """Render one ``timer-gone`` frame: the timer is dropped from those the bot holds and
+        marked. It announces nothing, and one the bot does not hold is nothing to do."""
         if self._timers.timer(timer_id) is None:
             return
         self._timers.forget(timer_id)
-        await self._refresh_timer_screens(timer_id)
+        self._mark(Change(Feed.timer, timer_id))
 
-    async def _refresh_timer_screens(self, timer_id: str | None) -> None:
-        """Re-render every Timers screen a chat is showing that a change to ``timer_id`` moves —
-        every list, and that timer's detail — or, for ``None``, every one. A list re-render
-        re-stashes its rows in the same act (D146); a confirm names nothing a frame changes and is
-        left alone. A detail or confirm whose timer the bot no longer holds becomes the list,
-        claimed as one: the timer is gone from both."""
+    async def aclose(self) -> None:
+        """Cancel every repaint still deferred — the subscription's shutdown."""
+        tasks = [chat.repaint for _, chat in self.state.chats() if chat.repaint is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    # --- the deferred repaint ----------------------------------------------------------
+
+    def _mark(self, change: Change) -> None:
+        """Hand ``change`` to every UI chat's repaint, scheduling one where none is pending. Every
+        chat is marked, whatever it shows: a handler mid-render has yet to record the view it is
+        writing, and only the repaint — under the chat's lock, after that handler — can test the
+        change against it."""
+        for chat_id, chat in self.state.chats():
+            chat.pending.add(change)
+            chat.marks += 1
+            if chat.repaint is None:
+                chat.repaint = asyncio.create_task(self._repaint(chat_id, chat))
+
+    async def _repaint(self, chat_id: int, chat: ChatLive) -> None:
+        """Write the chat's live message until no change is pending, at most once per
+        :data:`REPAINT_INTERVAL_SECONDS`. Each write renders what the bot holds when it is made, so
+        the latest frame wins and the changes marked while it waited collapse into it."""
+        try:
+            while chat.pending:
+                wait = chat.repainted_at + REPAINT_INTERVAL_SECONDS - self._clock()
+                if wait > 0:
+                    await self._sleep(wait)
+                async with chat.lock:
+                    changes, chat.pending = chat.pending, set()
+                    if chat.live is None:
+                        continue
+                    live = chat.live
+                    try:
+                        paint = self._paint(chat_id, live, changes)
+                    except Exception:  # noqa: BLE001 — a bad render must not end the chat's repaints
+                        logger.exception("repainting the live message of chat %s failed", chat_id)
+                        continue
+                    if paint is None:
+                        continue
+                    rendered, view = paint
+                    if await self._edit_safe(chat_id, live.message_id, rendered):
+                        self.state.show(chat_id, live.message_id, view)
+                    chat.repainted_at = self._clock()
+        finally:
+            chat.repaint = None
+
+    def _paint(self, chat_id: int, live: Live, changes: set[Change]) -> Paint | None:
+        """What ``changes`` make of the live view: the render and the view it then shows, or
+        ``None`` when the view does not depend on them."""
+        view = live.view
+        if isinstance(view, EnvListView):
+            return self._env_list(view.which) if _changed(changes, Feed.env) else None
+        if isinstance(view, EnvView):
+            return self._paint_env(chat_id, live.message_id, view, changes)
+        if isinstance(view, TimersView):
+            return self._paint_timers(chat_id, live.message_id, view, changes)
+        return None
+
+    def _env_list(self, which: EnvList) -> Paint:
+        return render.env_list(self._fleet.environments(), view=which), EnvListView(which)
+
+    def _paint_env(
+        self, chat_id: int, message_id: int, view: EnvView, changes: set[Change]
+    ) -> Paint | None:
+        env_changed = _changed(changes, Feed.env, view.env_id)
+        env = self._fleet.environment(view.env_id)
+        if env_changed and env is None:
+            # Every way an env leaves the fleet is ``handle_gone``, which marks it: an env change
+            # for an env the fleet does not hold is its departure.
+            return self._env_list(view.origin)
+        if view.screen is EnvScreen.card:
+            if env is None or not env_changed:
+                return None
+            return render.env_detail(env, origin=view.origin), view
+        if view.screen is EnvScreen.dialog or not _changed(changes, Feed.sessions, view.env_id):
+            return None
+        headless = view.screen is EnvScreen.headless or (
+            view.screen is EnvScreen.session and render.parse_session_row_ref(view.ref)[0]
+        )
+        if view.screen is EnvScreen.session and not self._session_left(view, headless=headless):
+            return None
+        chat_data = self._application.chat_data[chat_id]
+        held = self._sessions.sessions(view.env_id)
+        screen = EnvScreen.headless if headless else EnvScreen.sessions
+        render_screen = render_headless if headless else render_sessions
+        rendered = render_screen(chat_data, message_id, view.env_id, held)
+        return rendered, EnvView(view.env_id, view.origin, screen)
+
+    def _session_left(self, view: EnvView, *, headless: bool) -> bool:
+        """Whether the session ``view`` shows has left its env's set. Absence counts only once a
+        frame has brought the env's set, and a headless session only on a set that is the env's
+        live one: with no worker status for the env the controller sends the set its next boot
+        restores, which holds no headless row whether or not the session ended. Where the bot
+        cannot tell the two apart, the session has not left — a repaint that backs out wrongly is
+        one nothing corrects, while the next tap corrects one that stays."""
+        if not self._sessions.holds(view.env_id):
+            return False
+        held = self._sessions.sessions(view.env_id)
+        if any(session.name == view.session for session in held):
+            return False
+        return not headless or self._live_set(view.env_id, held)
+
+    def _live_set(self, env_id: str, held: list[SessionView]) -> bool:
+        """Whether ``held`` is certainly the env's live session set. A restore set carries no
+        headless row; and the env's worker-derived fields are presence-gated on the same worker
+        status the live set comes from (``setup`` is null, ``setupRunning`` false, without it)."""
+        if any(session.mode is SessionMode.headless for session in held):
+            return True
+        env = self._fleet.environment(env_id)
+        return env is not None and (env.setup is not None or env.setup_running)
+
+    def _paint_timers(
+        self, chat_id: int, message_id: int, view: TimersView, changes: set[Change]
+    ) -> Paint | None:
         now = datetime.now(UTC)
-        for chat_id, message_id, claim in self.state.timer_screens():
-            if claim.screen is not TimerScreen.listing:
-                if timer_id is not None and claim.timer_id != timer_id:
-                    continue
-                timer = self._timers.timer(claim.timer_id)
-                if timer is not None:
-                    if claim.screen is TimerScreen.detail:
-                        detail = render.timer_detail(
-                            timer,
-                            token=claim.token,
-                            index=claim.index,
-                            labels=self._fleet_labels(),
-                            now=now,
-                        )
-                        await self._edit_safe(chat_id, message_id, detail)
-                    continue
-                self.state.track_timer_screen(chat_id, message_id, TimerClaim(TimerScreen.listing))
-            chat_data = self._application.chat_data[chat_id]
-            listing = render_timer_list(chat_data, message_id, self._timers.timers(), now=now)
-            await self._edit_safe(chat_id, message_id, listing)
+        listing = TimersView(TimerScreen.listing)
+        chat_data = self._application.chat_data[chat_id]
+        if view.screen is TimerScreen.listing:
+            if not _changed(changes, Feed.timer):
+                return None
+            return render_timer_list(chat_data, message_id, self._timers.timers(), now=now), listing
+        if not _changed(changes, Feed.timer, view.timer_id):
+            return None
+        timer = self._timers.timer(view.timer_id)
+        if timer is None:
+            return render_timer_list(chat_data, message_id, self._timers.timers(), now=now), listing
+        if view.screen is TimerScreen.confirm:
+            return None
+        detail = render.timer_detail(
+            timer, token=view.token, index=view.index, labels=self._fleet_labels(), now=now
+        )
+        return detail, view
 
     def _fleet_labels(self) -> dict[str, str]:
         """Every held env's display label by env id — what a timer screen names an environment by.
         An env the bot does not hold is absent, and the render names it by its env id."""
         return {env.env_id: render.display_label(env) for env in self._fleet.environments()}
-
-    async def _refresh_env_list(self) -> None:
-        """Re-render every chat's tracked env-list message from the fleet the bot holds, each as the
-        list it is showing, so that list follows both statuses and membership without the operator
-        asking again — and without a controller round-trip per change. An env that stops or starts
-        moves between the two lists by itself.
-
-        The "is a list on screen?" test, the read and the edits all share ``BotState.list_lock``
-        with every other writer of that message, which is what keeps a handler's own render — a
-        separate task, resolving its own fleet by fetching — from leaving the list behind the fleet
-        the stream holds. The test belongs INSIDE the lock, with the read and the edits: every
-        writer resolves the fleet under the lock, so whichever goes second resolved later and its
-        write lands last. A render tracks its message only after both of its awaits, so a chat can
-        be unclaimed while a render is in flight; a frame that tested for a claim outside the lock
-        would find none there, take no refresh, and let that render's older fleet land last with
-        nothing scheduled to correct it. Waiting for the lock instead puts this refresh after it,
-        on a fleet resolved later. Per-chat edit failures are isolated like the card path."""
-        async with self.state.list_lock:
-            held = self.state.list_messages()
-            if not held:
-                return
-            envs = self._fleet.environments()
-            lists = {view: render.env_list(envs, view=view) for _, _, view in held}
-            for chat_id, message_id, view in held:
-                await self._edit_safe(chat_id, message_id, lists[view])
-
-    async def _render_frame(self, env_id: str, card: CardRender) -> None:
-        """Edit the env's tracked message(s) in place, skipping any that is showing one of the
-        env's session screens. Each tracked message renders ``card`` with the env list its own card
-        returns to. An env tracked nowhere renders nowhere."""
-        for chat_id, message_id in self.state.messages_for(env_id):
-            # A message showing one of this env's session screens is the view the operator is on:
-            # the card would replace it under them. It stays TRACKED, so the card lands there again
-            # the moment the screen backs out.
-            if self.state.holds_session_screen(chat_id, message_id):
-                continue
-            origin = self.state.card_origin(env_id, chat_id, message_id)
-            await self._edit_safe(chat_id, message_id, card(origin))
 
     async def _alert(
         self, rendered: RenderedMessage, *, degraded: RenderedMessage | None = None
@@ -373,10 +421,13 @@ class EventRenderer:
         say how many it reached."""
         return await send_alert(self.bot, self.settings.alert_chat_ids, rendered, degraded=degraded)
 
-    async def _edit_safe(self, chat_id: int, message_id: int, rendered: RenderedMessage) -> None:
+    async def _edit_safe(self, chat_id: int, message_id: int, rendered: RenderedMessage) -> bool:
+        """Edit the live message, and say whether the edit landed."""
         try:
             await send_or_edit(self.bot, chat_id, rendered, message_id)
-        except Exception:  # noqa: BLE001 — message may be gone/old; reconcile handles drift
+        except Exception:  # noqa: BLE001 — message may be gone/old; the next write corrects it
             logger.warning(
                 "failed to edit message %s in chat %s", message_id, chat_id, exc_info=True
             )
+            return False
+        return True

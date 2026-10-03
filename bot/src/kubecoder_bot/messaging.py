@@ -2,8 +2,8 @@
 renderer.
 
 A :class:`~kubecoder_bot.render.RenderedMessage` carries text + button rows; here we wrap
-the rows in an :class:`~telegram.InlineKeyboardMarkup` and post or edit. Editing a tracked
-message in place (button-driven navigation, stream frames) keeps the chat tidy; a fresh
+the rows in an :class:`~telegram.InlineKeyboardMarkup` and post or edit. Editing the live
+message in place (button-driven navigation, stream repaints) keeps the chat tidy; a fresh
 send is used when there is no message to edit (typed commands, alerts). :func:`send_alert` is
 the one path an alert takes to the alerts chats, built on the same send.
 
@@ -18,8 +18,8 @@ that was *sent* carrying a reply keyboard cannot be edited at all — Telegram r
 bar-carrying message must never be passed back here as ``message_id``; the typed-input flows
 fresh-send their result below the placeholder instead (D173).
 
-The returned message id is what lets a flow track a fresh-sent result card (the typed rename's
-env card) so later stream frames edit it in place.
+The returned message id is what makes a fresh-sent result the chat's live message, so later
+stream frames repaint it in place.
 """
 
 from __future__ import annotations

@@ -112,8 +112,7 @@ class FleetView:
 
     def environment(self, env_id: str) -> Environment | None:
         """The env as the bot last held it, or ``None`` for one it never held. It is where the
-        display name a frame does not carry comes from — the departure line's label and repo, and a
-        notification's label."""
+        display name a frame does not carry comes from — a notification's label."""
         return self._envs.get(env_id)
 
     def environments(self) -> list[Environment]:

@@ -28,6 +28,12 @@ Topology (registered by :func:`register_handlers`):
 
 Synchronous controller refusals (admission/namespace/validation) render inline (R6).
 
+Every view a handler renders is written through :func:`_show`, which makes the message it lands on
+the chat's live message (:mod:`kubecoder_bot.state`): a tap edits the tapped message, and a fresh
+send is the new live one. Every UI handler runs holding its chat's lock (:func:`_holding_chat`),
+so a stream repaint of the live message never interleaves with a handler resolving and writing
+it. An alert's own buttons record nothing: they edit the alert and stop there.
+
 Every entry point that can reach the controller — typed or tapped — carries
 :func:`~kubecoder_bot.typing_indicator.with_typing`, which raises Telegram's typing action once the
 action has been running long enough to be worth signalling and holds it up for the rest of it
@@ -39,10 +45,12 @@ deliberately left out.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import secrets
 import warnings
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from telegram import MaybeInaccessibleMessage, Message, Update
@@ -72,7 +80,21 @@ from .stash import (
     stash_get,
     stash_put,
 )
-from .state import BotState, SessionScreen, TimerClaim, TimerScreen
+from .state import (
+    CAPACITY,
+    CLIENTS,
+    CREATE,
+    EXPIRED,
+    HOME,
+    INTRO,
+    BotState,
+    EnvListView,
+    EnvScreen,
+    EnvView,
+    TimerScreen,
+    TimersView,
+    View,
+)
 from .timers import TimerSet, render_timer_list, timer_row
 from .typing_indicator import with_typing
 
@@ -172,6 +194,43 @@ def _session_sets(context: ContextTypes.DEFAULT_TYPE) -> SessionSets:
 
 def _timers(context: ContextTypes.DEFAULT_TYPE) -> TimerSet:
     return context.bot_data[_TIMERS]
+
+
+async def _show(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int | None,
+    view: View,
+    rendered: render.RenderedMessage,
+) -> int:
+    """Write ``rendered`` — ``view`` — to ``message_id``, or fresh without one, and make the message
+    written the chat's live message. Returns its id."""
+    sent = await send_or_edit(context.bot, chat_id, rendered, message_id)
+    state = _state(context)
+    state.show(chat_id, sent, view)
+    state.chat(chat_id).handler_wrote()
+    return sent
+
+
+def _holding_chat(
+    callback: Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[object]],
+) -> Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[object]]:
+    """Run a UI handler holding its chat's lock (``ChatLive.lock``), the one a stream repaint of the
+    chat's live message takes: everything the handler resolves and writes lands as one step against
+    a repaint. Wrapped at registration only, so a handler delegating to another never takes the
+    lock twice."""
+
+    @functools.wraps(callback)
+    async def holding(update: Update, context: ContextTypes.DEFAULT_TYPE) -> object:
+        chat = _state(context).chat(update.effective_chat.id)
+        async with chat.lock:
+            chat.begin_handler()
+            try:
+                return await callback(update, context)
+            finally:
+                chat.end_handler()
+
+    return holding
 
 
 def _manual_url(context: ContextTypes.DEFAULT_TYPE) -> str | None:
@@ -286,17 +345,13 @@ async def _consume(
     """Consume a **superseded** prompt/dialog — one the live view has moved off — by editing it
     into ``rendered``, which must be **button-less** (D173). Every control left on such a message
     is either dead (``renclr:`` outside AWAITING_NAME acks and does nothing) or harmful (``e:``
-    routes to ``_show_env``, whose ``track_message`` re-points the env's tracking at the stale
-    message — latest-wins per chat — so one tap would send every later stream-driven edit to the
-    wrong message). A missing ``message_id`` (a lost stash after a restart mid-capture) degrades
-    to doing nothing: there is no message to retire.
+    routes to ``_show_env``, which makes the stale message live again, so one tap would send every
+    later repaint to the wrong message). A missing ``message_id`` (a lost stash after a restart
+    mid-capture) degrades to doing nothing: there is no message to retire.
 
-    **Call this only after the tracking has moved off ``message_id``.** This edit is a full
-    Telegram round-trip, and a frame landing inside it renders to whatever
-    ``messages_for`` returns — so while this message is still the tracked one, the frame would edit
-    it back into a live env card *after* the consume, resurrecting exactly the stale-live-card the
-    consume exists to remove. Moving the tracking first makes this edit the guaranteed last write
-    to the message. The sibling :func:`_retire_prompt` is for a message nothing superseded."""
+    **Call this only once the live message has moved off ``message_id``**: a repaint writes the
+    live message, and one landing after the consume would edit the prompt back into a live env
+    card. The sibling :func:`_retire_prompt` is for a message nothing superseded."""
     if message_id is None:
         return
     await send_or_edit(context.bot, chat_id, rendered, message_id)
@@ -305,18 +360,20 @@ async def _consume(
 async def _retire_prompt(
     context: ContextTypes.DEFAULT_TYPE,
     chat_id: int,
+    env_id: str,
     message_id: int | None,
     rendered: render.RenderedMessage,
 ) -> None:
     """Replace a spent prompt that **nothing superseded** — the terminal-rename-refusal path, where
-    no env card was created and this message therefore stays the env's only, tracked view (D173).
-    Deliberately NOT :func:`_consume`: the tracking never moved, so there is no stale-card hazard to
-    close and no reason to demand a button-less replacement. Only the prompt's dead ``Clear`` has to
-    go; its ``« Back`` re-tracks the id it already holds (a no-op) and re-renders the detail, so
-    ``rendered`` keeps it rather than leaving the operator on a dead end. Same ``None`` degrade."""
+    no env card was created and this message therefore stays the live one, a screen of ``env_id``
+    (D173). Deliberately NOT :func:`_consume`: the live message never moved, so there is no
+    stale-card hazard to close and no reason to demand a button-less replacement. Only the prompt's
+    dead ``Clear`` has to go; its ``« Back`` re-renders the detail, so ``rendered`` keeps it rather
+    than leaving the operator on a dead end. Same ``None`` degrade."""
     if message_id is None:
         return
-    await send_or_edit(context.bot, chat_id, rendered, message_id)
+    origin = _state(context).origin(chat_id, message_id, env_id)
+    await _show(context, chat_id, message_id, EnvView(env_id, origin, EnvScreen.dialog), rendered)
 
 
 def _drop_workflow_stashes(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -385,10 +442,6 @@ async def create_entry(
         if not already_answered:
             await _ack(update.callback_query)
         message_id = update.callback_query.message.message_id
-        # The Create control sits on the env list, so this tap turns that message into the repo
-        # picker. Release the chat's list claim BEFORE the edit lands, or a state frame
-        # arriving after it would re-render the picker back into the list.
-        _state(context).untrack_list_message(chat_id, message_id)
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     try:
@@ -397,12 +450,8 @@ async def create_entry(
         await _refuse(context, chat_id, exc)
         return ConversationHandler.END
     token = _stash_candidates(context, recents, _RECENTS_TITLE)
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.repo_picker(recents, title=_RECENTS_TITLE, token=token),
-        message_id,
-    )
+    picker = render.repo_picker(recents, title=_RECENTS_TITLE, token=token)
+    await _show(context, chat_id, message_id, CREATE, picker)
     return AWAITING_REPO
 
 
@@ -427,7 +476,8 @@ async def search_repos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         return AWAITING_REPO
     title = f"<b>Matches</b> for “{render.esc(text)}”"
     token = _stash_candidates(context, matches, title)
-    await send_or_edit(context.bot, chat_id, render.repo_picker(matches, title=title, token=token))
+    picker = render.repo_picker(matches, title=title, token=token)
+    await _show(context, chat_id, None, CREATE, picker)
     return AWAITING_REPO
 
 
@@ -475,14 +525,14 @@ async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if repo is None:  # superseded generation / lost list (e.g. bot restart) → restart the workflow
         return await create_entry(update, context, already_answered=True)
     confirm = render.repo_create_confirm(repo.repo, token, idx_str)
-    await send_or_edit(context.bot, chat_id, confirm, message_id)
+    await _show(context, chat_id, message_id, CREATE, confirm)
     return AWAITING_REPO
 
 
 @with_typing
 async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Confirm-create of the picked repo (the ``rok:`` tap), whichever picker it came from: POST
-    /environments for the confirmed repo, then track → the card → end (R4). Runs inside /create
+    /environments for the confirmed repo, then the card → end (R4). Runs inside /create
     so the token-keyed candidate stash still resolves the index — which is why ``pick_repo`` stays
     in AWAITING_REPO when it raises the confirm. A confirm left on screen after a new picker render
     carries a superseded generation token, so it misses and restarts rather than creating the repo
@@ -515,16 +565,16 @@ async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         return await create_entry(update, context, already_answered=True)
     candidates, title = gen
     picker = render.repo_picker(candidates, title=title, token=token)
-    await send_or_edit(context.bot, chat_id, picker, message_id)
+    await _show(context, chat_id, message_id, CREATE, picker)
     return AWAITING_REPO
 
 
 async def _do_create(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, repo: str
 ) -> int:
-    """POST /environments → render the new env's card in place, track the message so later state
-    frames edit it, and end the conversation. A blocked create renders the
-    refusal inline and stays in the workflow so the operator can retry (R6)."""
+    """POST /environments → render the new env's card in place, live so later state frames repaint
+    it, and end the conversation. A blocked create renders the refusal inline and stays in the
+    workflow so the operator can retry (R6)."""
     try:
         env = await _controller(context).create_environment(repo)
     except ControllerError as exc:
@@ -672,7 +722,7 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     """Enter the rename capture (the ``ren:`` tap): GET the env to label the prompt, edit the
     detail message in place into the rename prompt (a Clear control + « Back), and stash the
     target env_id + this message_id — which is what the ``Clear`` tap edits the new env card into,
-    and what the typed path consumes once the fresh-sent card below is tracked (D173). Only the
+    and what the typed path consumes once the fresh-sent card below is live (D173). Only the
     bounded env_id is stashed — never the name (BT-05). A GET failure renders the refusal inline
     and ENDs (no prompt).
 
@@ -693,9 +743,9 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         return ConversationHandler.END
     context.chat_data[_RENAME_ENV] = env_id
     context.chat_data[_RENAME_MSG] = message_id
-    await send_or_edit(
-        context.bot, chat_id, render.rename_prompt(env_id, render.display_label(env)), message_id
-    )
+    origin = _state(context).origin(chat_id, message_id, env_id)
+    prompt = render.rename_prompt(env_id, render.display_label(env))
+    await _show(context, chat_id, message_id, EnvView(env_id, origin, EnvScreen.dialog), prompt)
     return AWAITING_NAME
 
 
@@ -760,7 +810,7 @@ async def _do_rename(
       and the card lands below the operator's typed message. The placeholder is left in place — a
       bar-carrying message cannot be edited (Telegram rejects ``editMessageText`` on it, #301).
       The prompt above is then **consumed** into a button-less line, retiring its dead ``Clear``
-      and its tracking-recapturing ``« Back``.
+      and its ``« Back``, which would make the prompt live again.
     - **tapped** (``rename_clear``): no placeholder — a tap has a card on screen to edit in place,
       which is exactly what the prompt message becomes. Nothing is superseded, so nothing is
       consumed.
@@ -768,7 +818,7 @@ async def _do_rename(
     A ``name-conflict`` refusal stays in AWAITING_NAME so the next typed text is a retry: the
     prompt is still live, so it is left alone entirely, and the next attempt sends its own
     placeholder. Any OTHER refusal ENDs, which kills the prompt's ``Clear`` — but creates no card,
-    so the prompt remains the env's tracked view and keeps its ``« Back`` (:func:`_retire_prompt`,
+    so the prompt remains the live message and keeps its ``« Back`` (:func:`_retire_prompt`,
     not :func:`_consume`). Retiring it in place rather than re-rendering the env detail into it
     needs no controller call, and the terminal refusals reaching here include
     ``controller-unreachable`` and 5xx — precisely the cases where a second GET would also fail
@@ -783,35 +833,26 @@ async def _do_rename(
         await _refuse(context, chat_id, exc)
         if exc.problem.type == "name-conflict":
             return AWAITING_NAME
-        # No card was created, so the prompt stays the env's tracked view: retire its dead Clear
-        # but keep its « Back (see _retire_prompt). The tracking is deliberately left alone.
-        await _retire_prompt(context, chat_id, prompt_id, render.rename_not_applied(env_id))
+        # No card was created, so the prompt stays live: retire its dead Clear but keep its « Back
+        # (see _retire_prompt).
+        await _retire_prompt(context, chat_id, env_id, prompt_id, render.rename_not_applied(env_id))
         context.chat_data.pop(_RENAME_ENV, None)
         context.chat_data.pop(_RENAME_MSG, None)
         return ConversationHandler.END
     if typed:
-        # Send → track → consume, in that order: the consume is a
-        # Telegram round-trip, and while the prompt is still the tracked message a state
-        # frame landing inside it would edit the prompt back into a live env card on top of the
-        # consumed line — leaving two live cards, the stale one carrying the « Back that
-        # re-captures the tracking. Tracking the fresh-sent card first makes the consume the
-        # last write to the prompt. The new card returns to the list the prompt's card came from.
-        state = _state(context)
+        # Send, then consume: the fresh-sent card is live before the prompt is consumed (see
+        # _consume). The new card returns to the list the prompt's card came from.
         origin = (
             render.EnvList.active
             if prompt_id is None
-            else state.card_origin(env_id, chat_id, prompt_id)
+            else _state(context).origin(chat_id, prompt_id, env_id)
         )
-        card_id = await send_or_edit(context.bot, chat_id, render.env_detail(env, origin=origin))
-        state.track_message(env_id, chat_id, card_id, origin)
+        await _render_card(context, chat_id, None, env, origin=origin)
         await _consume(context, chat_id, prompt_id, render.renamed_line(render.display_label(env)))
-    elif prompt_id is not None:
-        # The tapped prompt becomes the env card in place.
-        await _render_card(context, chat_id, prompt_id, env)
     else:
-        # A lost stash (a bot restart mid-capture) leaves no prompt to edit: the card is sent
-        # fresh and left untracked.
-        await send_or_edit(context.bot, chat_id, render.env_detail(env))
+        # The tapped prompt becomes the env card in place; a lost stash (a bot restart
+        # mid-capture) leaves no prompt to edit, and the card is sent fresh.
+        await _render_card(context, chat_id, prompt_id, env)
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     return ConversationHandler.END
@@ -930,18 +971,15 @@ async def _menu(
     elif arg == "home":
         await _show_home(context, chat_id, message_id)
     else:  # "help" (and any stray menu arg) → the intro
-        await send_or_edit(context.bot, chat_id, render.intro(_manual_url(context)), message_id)
+        await _show(context, chat_id, message_id, INTRO, render.intro(_manual_url(context)))
 
 
 async def _show_home(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None = None
 ) -> None:
     """The Home hub — what the action bar's third slot and the four top-level screens' ``« Back``
-    (``m:home``) both land on. Nothing re-renders the hub, so the message it lands on gives up every
-    claim it held: a list left claimed would be re-rendered over the hub by the next frame."""
-    if message_id is not None:
-        _state(context).release_message(chat_id, message_id)
-    await send_or_edit(context.bot, chat_id, render.home(), message_id)
+    (``m:home``) both land on. No frame repaints it."""
+    await _show(context, chat_id, message_id, HOME, render.home())
 
 
 # --- env list / detail / lifecycle ------------------------------------------------------
@@ -953,34 +991,31 @@ async def _show_env_list(
     message_id: int | None = None,
     view: render.EnvList = render.EnvList.active,
 ) -> None:
-    """Render the ``view`` env list and track the message it lands on as that list, so every later
-    frame re-renders it in place. Resolve and write are held under the state's list lock — the
-    same lock the stream's refresh takes — so a render that resolved an older fleet can never land
-    on top of one that resolved a newer one."""
-    state = _state(context)
-    async with state.list_lock:
-        fleet = await _controller(context).list_environments()
-        rendered = render.env_list(fleet.items, fleet.unprojectable, view=view)
-        sent = await send_or_edit(context.bot, chat_id, rendered, message_id)
-        state.track_list_message(chat_id, sent, view)
+    """Render the ``view`` env list, live so every later frame repaints it in place."""
+    fleet = await _controller(context).list_environments()
+    rendered = render.env_list(fleet.items, fleet.unprojectable, view=view)
+    await _show(context, chat_id, message_id, EnvListView(view), rendered)
 
 
 async def _render_card(
     context: ContextTypes.DEFAULT_TYPE,
     chat_id: int,
-    message_id: int,
+    message_id: int | None,
     env: Environment,
     *,
     origin: render.EnvList | None = None,
 ) -> None:
-    """Track ``message_id`` as ``env``'s card — ``origin`` as
-    :meth:`~kubecoder_bot.state.BotState.track_message` takes it — then render the card there with
-    the « Back that tracking holds."""
-    state = _state(context)
-    state.track_message(env.env_id, chat_id, message_id, origin)
-    back_to = state.card_origin(env.env_id, chat_id, message_id)
-    card = render.env_detail(env, origin=back_to)
-    await send_or_edit(context.bot, chat_id, card, message_id)
+    """Render ``env``'s card onto ``message_id`` (fresh without one), its « Back returning to
+    ``origin`` — or, for ``None``, to the list the screen of the env already there came from
+    (:meth:`~kubecoder_bot.state.BotState.origin`)."""
+    if origin is None:
+        origin = (
+            render.EnvList.active
+            if message_id is None
+            else _state(context).origin(chat_id, message_id, env.env_id)
+        )
+    card = render.env_detail(env, origin=origin)
+    await _show(context, chat_id, message_id, EnvView(env.env_id, origin, EnvScreen.card), card)
 
 
 async def _show_env(
@@ -1003,7 +1038,8 @@ async def _confirm(
     the outer ``on_callback`` renders inline via ``_refuse`` — no confirm is shown."""
     env = await _controller(context).get_environment(env_id)
     confirm = render_fn(env_id, render.display_label(env))
-    await send_or_edit(context.bot, chat_id, confirm, message_id)
+    origin = _state(context).origin(chat_id, message_id, env_id)
+    await _show(context, chat_id, message_id, EnvView(env_id, origin, EnvScreen.dialog), confirm)
 
 
 async def _lifecycle(
@@ -1018,17 +1054,10 @@ async def _delete(
 ) -> None:
     env = await _controller(context).delete_environment(env_id)
     if env is None:  # already gone — the controller treats 404-on-delete as success
-        origin = _state(context).card_origin(env_id, chat_id, message_id)
-        _state(context).untrack_env(env_id)
-        # The env is gone, so there is no name to resolve — the label is the env_id (via the
-        # single fallback). The display name only ever appears on the deleted line when the
-        # departure is rendered from the stream (events.py), off the fleet the bot holds.
-        deleted = render.deleted(env_id, render.display_label_or(None, env_id))
-        rendered = render.RenderedMessage(
-            deleted.text,
-            [[render.button("« Back", render.cb(render.CB_MENU, origin.value))]],
-        )
-        await send_or_edit(context.bot, chat_id, rendered, message_id)
+        # Backed out as the ``gone`` frame backs a departed env's screens out: onto the env list
+        # its card came from.
+        origin = _state(context).origin(chat_id, message_id, env_id)
+        await _show_env_list(context, chat_id, message_id, origin)
         return
     await _render_card(context, chat_id, message_id, env)
 
@@ -1060,35 +1089,49 @@ async def _tunnel(
 async def _sessions(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
-    """Open the Sessions list — one row per session, each opening that session's detail. A
-    transient edit-in-place sub-view off the (already tracked) env-detail message, claimed as the
-    env's ``listing`` screen so a ``state`` frame leaves it alone and a pushed session set
-    re-renders it under the operator (:mod:`kubecoder_bot.events`).
+    """Open the Sessions list — one row per session, each opening that session's detail — edited
+    into the env card's message; a pushed session set repaints it under the operator
+    (:mod:`kubecoder_bot.events`).
 
     The rows come from the set the stream pushed, not from a call: an op that just started or
     stopped a session lands the operator on this list, and the session it moved appears when its
     frame does. They are its **interactive** rows alone — the headless ones sit behind the
     ``Headless (n)`` control on :func:`_sessions_headless` (#724)."""
     sessions = _session_sets(context).sessions(env_id)
-    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.listing)
     rendered = render_sessions(context.chat_data, message_id, env_id, sessions)
-    await send_or_edit(context.bot, chat_id, rendered, message_id)
+    await _show_env_screen(context, chat_id, message_id, env_id, EnvScreen.sessions, rendered)
 
 
 async def _sessions_headless(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
     """Open the Headless screen — the sessions the Sessions list leaves out (#724), one tappable
-    row each. The same shape as :func:`_sessions` one screen across: an edit-in-place sub-view on
-    the env's tracked message, claimed as its own session screen so a ``state`` frame leaves it
-    alone and a pushed set re-renders it here, with rows indexing the list THIS render stashed.
+    row each. The same shape as :func:`_sessions` one screen across: a pushed set repaints it here,
+    with rows indexing the list THIS render stashed.
 
     Reached by an env-id-inline verb like the list itself, so it needs no stash of its own to
     recover the env — it is an entry point, not a row tap."""
     sessions = _session_sets(context).sessions(env_id)
-    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.headless)
     rendered = render_headless(context.chat_data, message_id, env_id, sessions)
-    await send_or_edit(context.bot, chat_id, rendered, message_id)
+    await _show_env_screen(context, chat_id, message_id, env_id, EnvScreen.headless, rendered)
+
+
+async def _show_env_screen(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    env_id: str,
+    screen: EnvScreen,
+    rendered: render.RenderedMessage,
+    *,
+    ref: str = "",
+    session: str = "",
+) -> None:
+    """Write a screen of ``env_id`` reached from its card, carrying on the list that card came
+    from."""
+    origin = _state(context).origin(chat_id, message_id, env_id)
+    view = EnvView(env_id, origin, screen, ref=ref, session=session)
+    await _show(context, chat_id, message_id, view, rendered)
 
 
 async def _session_screen(
@@ -1108,10 +1151,8 @@ async def _session_expired(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int
 ) -> None:
     """A session verb whose stash token missed: retire the screen to the non-env-specific recovery
-    terminal and release its session-screen claim, so the env's next state frame renders its card
-    there again."""
-    _state(context).untrack_session_screen(chat_id, message_id)
-    await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+    terminal."""
+    await _show(context, chat_id, message_id, EXPIRED, render.view_expired())
 
 
 async def _session_start(
@@ -1134,8 +1175,8 @@ async def _session_start(
         screen_token(message_id, render.envtok(env_id)),
         (env_id, cwds),
     )
-    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.frozen)
-    await send_or_edit(context.bot, chat_id, render.launch_cwd_picker(env_id, cwds), message_id)
+    picker = render.launch_cwd_picker(env_id, cwds)
+    await _show_env_screen(context, chat_id, message_id, env_id, EnvScreen.dialog, picker)
 
 
 async def _session_start_cwd(
@@ -1175,6 +1216,20 @@ async def _session_start_cwd(
     if isinstance(stash, dict):
         stash.pop(screen_token(message_id, token), None)
     await _sessions(context, chat_id, message_id, env_id)
+
+
+def _shows_session(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, name: str
+) -> bool:
+    """Whether the tapped message can still be showing session ``name``'s detail or stop confirm.
+    Only the live message is known: once its session left the set a repaint backs it out onto the
+    list, re-stashing the slot the screen's controls index, so a tap in flight across that repaint
+    would otherwise resolve its row into the list put in its place."""
+    live = _state(context).live(chat_id)
+    if live is None or live.message_id != message_id:
+        return True
+    view = live.view
+    return isinstance(view, EnvView) and view.screen is EnvScreen.session and view.session == name
 
 
 def _session_ref(
@@ -1229,8 +1284,16 @@ async def _session_detail(
         await _session_screen(context, chat_id, message_id, env_id, ref)
         return
     detail = render.session_detail(env_id, ref, session, now=datetime.now(UTC))
-    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.frozen)
-    await send_or_edit(context.bot, chat_id, detail, message_id)
+    await _show_env_screen(
+        context,
+        chat_id,
+        message_id,
+        env_id,
+        EnvScreen.session,
+        detail,
+        ref=ref,
+        session=session.name,
+    )
 
 
 async def _session_confirm(
@@ -1251,12 +1314,21 @@ async def _session_confirm(
         await _session_expired(context, chat_id, message_id)
         return
     env_id, session = resolved
-    if session is None:  # env known but the session is gone (list shrank) → re-render its screen
+    # Env known but the session is gone (list shrank, or its screen backed out) → its list again.
+    if session is None or not _shows_session(context, chat_id, message_id, session.name):
         await _session_screen(context, chat_id, message_id, env_id, ref)
         return
     confirm = render_fn(env_id, ref, session.name)
-    _state(context).track_session_screen(env_id, chat_id, message_id, SessionScreen.frozen)
-    await send_or_edit(context.bot, chat_id, confirm, message_id)
+    await _show_env_screen(
+        context,
+        chat_id,
+        message_id,
+        env_id,
+        EnvScreen.session,
+        confirm,
+        ref=ref,
+        session=session.name,
+    )
 
 
 async def _session_op(
@@ -1277,7 +1349,7 @@ async def _session_op(
         await _session_expired(context, chat_id, message_id)
         return
     env_id, session = resolved
-    if session is None:
+    if session is None or not _shows_session(context, chat_id, message_id, session.name):
         await _session_screen(context, chat_id, message_id, env_id, ref)
         return
     await action(env_id, session.name)
@@ -1297,26 +1369,25 @@ async def _show_capacity(
     cap = await controller.capacity()
     fleet = await controller.list_environments()
     labels = {e.env_id: render.display_label(e) for e in fleet.items}
-    await send_or_edit(context.bot, chat_id, render.capacity_view(cap, labels), message_id)
+    await _show(context, chat_id, message_id, CAPACITY, render.capacity_view(cap, labels))
 
 
 # --- timers (per-project scheduled prompts, 228) ----------------------------------------
 #
 # Every Timers screen renders what the bot holds off the fleet stream's timer channel — the bot
-# never lists timers — and claims its message, so a pushed change re-renders it in place
-# (:mod:`kubecoder_bot.events`). A row addresses its timer by index into the list that message
-# rendered (D146 form 3); every control past the row carries that address on. A tap that no longer
+# never lists timers — and a pushed change repaints it in place (:mod:`kubecoder_bot.events`). A
+# row addresses its timer by index into the list that message rendered (D146 form 3); every
+# control past the row carries that address on. A tap that no longer
 # resolves — its list re-rendered or lost with a restart, or its timer gone — lands on the list as
 # it now stands and acts on nothing.
 
 
 async def _show_timers(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int) -> None:
-    """Open the Timers list — every project's timers, as the bot holds them — in place, claimed as
-    the list so each pushed timer change re-renders it; the render stashes the rows it lists."""
-    _state(context).track_timer_screen(chat_id, message_id, TimerClaim(TimerScreen.listing))
+    """Open the Timers list — every project's timers, as the bot holds them — in place; each pushed
+    timer change repaints it, and the render stashes the rows it lists."""
     now = datetime.now(UTC)
     rendered = render_timer_list(context.chat_data, message_id, _timers(context).timers(), now=now)
-    await send_or_edit(context.bot, chat_id, rendered, message_id)
+    await _show(context, chat_id, message_id, TimersView(TimerScreen.listing), rendered)
 
 
 def _timer_ref(
@@ -1331,37 +1402,35 @@ def _timer_ref(
 async def _timer_detail(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
 ) -> None:
-    """Tap a Timers row → that timer's detail in place, claimed as its detail so the timer's own
-    frames re-render it. The one controller call is the fleet, for the display labels of the
-    environments the timer's records name (``_show_capacity``'s lookup); the timer is resolved
-    after it, so a frame landing during the call is not rendered over."""
+    """Tap a Timers row → that timer's detail in place; the timer's own frames repaint it. The one
+    controller call is the fleet, for the display labels of the environments the timer's records
+    name (``_show_capacity``'s lookup); the timer is resolved after it, so a frame landing during
+    the call is not rendered over."""
     fleet = await _controller(context).list_environments()
     labels = {env.env_id: render.display_label(env) for env in fleet.items}
     timer = _timer_ref(context, message_id, token, idx_str)
     if timer is None:
         await _show_timers(context, chat_id, message_id)
         return
-    claim = TimerClaim(TimerScreen.detail, timer.timer_id, token, idx_str)
-    _state(context).track_timer_screen(chat_id, message_id, claim)
+    view = TimersView(TimerScreen.detail, timer.timer_id, token, idx_str)
     detail = render.timer_detail(
         timer, token=token, index=idx_str, labels=labels, now=datetime.now(UTC)
     )
-    await send_or_edit(context.bot, chat_id, detail, message_id)
+    await _show(context, chat_id, message_id, view, detail)
 
 
 async def _timer_delete_confirm(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
 ) -> None:
     """Render the delete confirm in place (no controller call), naming the exact timer and carrying
-    its row address on. It stays claimed for that timer, so the timer departing retires it."""
+    its row address on. No frame repaints it; the timer departing backs it out to the list."""
     timer = _timer_ref(context, message_id, token, idx_str)
     if timer is None:
         await _show_timers(context, chat_id, message_id)
         return
-    claim = TimerClaim(TimerScreen.confirm, timer.timer_id, token, idx_str)
-    _state(context).track_timer_screen(chat_id, message_id, claim)
+    view = TimersView(TimerScreen.confirm, timer.timer_id, token, idx_str)
     confirm = render.timer_delete_confirm(timer, token=token, index=idx_str)
-    await send_or_edit(context.bot, chat_id, confirm, message_id)
+    await _show(context, chat_id, message_id, view, confirm)
 
 
 async def _timer_delete(
@@ -1379,13 +1448,16 @@ async def _timer_delete(
 async def _timer_run(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
 ) -> None:
-    """Run now: start an extra run of the exact timer and leave the detail where it is — the run's
-    frames re-render it. A run already in flight is the controller's ``409``, which the
-    dispatcher's ``_refuse`` renders as the refusal."""
+    """Run now: start an extra run of the exact timer and leave the detail where it is — the tapped
+    message is made live as that detail without a write, and the run's frames repaint it. A run
+    already in flight is the controller's ``409``, which the dispatcher's ``_refuse`` renders as the
+    refusal."""
     timer = _timer_ref(context, message_id, token, idx_str)
     if timer is None:
         await _show_timers(context, chat_id, message_id)
         return
+    view = TimersView(TimerScreen.detail, timer.timer_id, token, idx_str)
+    _state(context).show(chat_id, message_id, view)
     await _controller(context).run_timer(timer.timer_id)
 
 
@@ -1412,7 +1484,7 @@ async def _show_clients(
     revoke elsewhere shifted under the index between render and tap."""
     clients = await _controller(context).list_clients()
     token = _stash_clients(context, clients)
-    await send_or_edit(context.bot, chat_id, render.clients_view(clients, token=token), message_id)
+    await _show(context, chat_id, message_id, CLIENTS, render.clients_view(clients, token=token))
 
 
 def _client_ref(context: ContextTypes.DEFAULT_TYPE, token: str, idx_str: str) -> ClientItem | None:
@@ -1441,11 +1513,9 @@ async def _client_detail(
     the stashed row itself, name and source both, and surface ① has no per-client GET."""
     client = _client_ref(context, token, idx_str)
     if client is None:
-        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        await _show(context, chat_id, message_id, EXPIRED, render.view_expired())
         return
-    await send_or_edit(
-        context.bot, chat_id, render.client_detail(token, idx_str, client), message_id
-    )
+    await _show(context, chat_id, message_id, CLIENTS, render.client_detail(token, idx_str, client))
 
 
 async def _client_revoke_confirm(
@@ -1456,10 +1526,10 @@ async def _client_revoke_confirm(
     saw. Only a minted client's detail offers the control that reaches here."""
     client = _client_ref(context, token, idx_str)
     if client is None:
-        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        await _show(context, chat_id, message_id, EXPIRED, render.view_expired())
         return
     confirm = render.client_revoke_confirm(token, idx_str, client.name)
-    await send_or_edit(context.bot, chat_id, confirm, message_id)
+    await _show(context, chat_id, message_id, CLIENTS, confirm)
 
 
 async def _client_revoke(
@@ -1471,7 +1541,7 @@ async def _client_revoke(
     dispatcher's ``_refuse`` and renders inline, leaving the screen put."""
     client = _client_ref(context, token, idx_str)
     if client is None:
-        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        await _show(context, chat_id, message_id, EXPIRED, render.view_expired())
         return
     await _controller(context).revoke_client(client.name)
     await _show_clients(context, chat_id, message_id)
@@ -1506,7 +1576,9 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def register_handlers(application) -> None:
-    """Wire the handler topology onto ``application`` (see the module docstring)."""
+    """Wire the handler topology onto ``application`` (see the module docstring). Every UI handler
+    is registered holding its chat's lock (:func:`_holding_chat`); the gate and the alert buttons
+    are not, since neither writes a live message."""
     application.add_handler(TypeHandler(Update, auth_gate), group=-2)
     application.add_handler(CallbackQueryHandler(alert_button, pattern=_ALERT_BUTTON), group=-1)
 
@@ -1525,13 +1597,13 @@ def register_handlers(application) -> None:
         # an entry_point claimed hits the class fallbacks below (R5's navigation rule).
         conversation = ConversationHandler(
             entry_points=[
-                CommandHandler("create", create_entry),
-                CallbackQueryHandler(create_entry, pattern="^m:create$"),
+                CommandHandler("create", _holding_chat(create_entry)),
+                CallbackQueryHandler(_holding_chat(create_entry), pattern="^m:create$"),
                 # The action-bar Create tap enters /create from idle and, under allow_reentry,
                 # re-enters it mid-create AND ends-and-enters it mid-rename (BT-02/BT-05).
-                MessageHandler(filters.Regex(f"^{ACTION_CREATE}$"), create_entry),
+                MessageHandler(filters.Regex(f"^{ACTION_CREATE}$"), _holding_chat(create_entry)),
                 # The Rename tap opens the free-text capture (→ AWAITING_NAME).
-                CallbackQueryHandler(rename_entry, pattern="^ren:"),
+                CallbackQueryHandler(_holding_chat(rename_entry), pattern="^ren:"),
             ],
             states={
                 AWAITING_REPO: [
@@ -1543,11 +1615,11 @@ def register_handlers(application) -> None:
                         & filters.TEXT
                         & ~filters.COMMAND
                         & ~filters.Regex(_ACTION_LABELS_RE),
-                        search_repos,
+                        _holding_chat(search_repos),
                     ),
-                    CallbackQueryHandler(confirm_create, pattern="^rok:"),
-                    CallbackQueryHandler(confirm_back, pattern="^rbk:"),
-                    CallbackQueryHandler(pick_repo, pattern="^r:"),
+                    CallbackQueryHandler(_holding_chat(confirm_create), pattern="^rok:"),
+                    CallbackQueryHandler(_holding_chat(confirm_back), pattern="^rbk:"),
+                    CallbackQueryHandler(_holding_chat(pick_repo), pattern="^r:"),
                 ],
                 AWAITING_NAME: [
                     # The typed new name. Exclude the action-bar labels (identical guard to
@@ -1559,28 +1631,31 @@ def register_handlers(application) -> None:
                         & filters.TEXT
                         & ~filters.COMMAND
                         & ~filters.Regex(_ACTION_LABELS_RE),
-                        rename_capture,
+                        _holding_chat(rename_capture),
                     ),
-                    CallbackQueryHandler(rename_clear, pattern="^renclr:"),
+                    CallbackQueryHandler(_holding_chat(rename_clear), pattern="^renclr:"),
                     # The prompt's « Back carries cb(CB_ENV, env_id); the conversation catches it so
                     # it ENDs cleanly (drops the stash) instead of leaking past into on_callback.
-                    CallbackQueryHandler(rename_cancel, pattern="^e:"),
+                    CallbackQueryHandler(_holding_chat(rename_cancel), pattern="^e:"),
                 ],
             },
             fallbacks=[
                 # Envs/Home mid-workflow abandon the create/rename and run the hub action. Only
                 # the hub labels here — a Create tap is an entry_point (reentry), never a fallback.
-                MessageHandler(_OPERATOR_TYPED & filters.Regex(_HUB_LABELS_RE), action_hub_abandon),
+                MessageHandler(
+                    _OPERATOR_TYPED & filters.Regex(_HUB_LABELS_RE),
+                    _holding_chat(action_hub_abandon),
+                ),
                 # R5's navigation rule as a class: leaving a live flow by any other door ends it
                 # and still does what the door says. These three match everything of their kind, so
                 # they are LAST — PTB takes the first matching fallback, and the hub labels above
                 # keep their own behaviour. /start,/help land on the intro through _COMMANDS.
-                MessageHandler(filters.COMMAND, workflow_abandon_command),
-                CallbackQueryHandler(workflow_abandon_callback),
+                MessageHandler(filters.COMMAND, _holding_chat(workflow_abandon_command)),
+                CallbackQueryHandler(_holding_chat(workflow_abandon_callback)),
                 # The message class: every shape the routes above declined — a non-text message,
                 # an edit, a forward. filters.ALL only ever sees a message-ish update, so this
                 # claims no callback query.
-                MessageHandler(filters.ALL, workflow_abandon_message),
+                MessageHandler(filters.ALL, _holding_chat(workflow_abandon_message)),
             ],
             allow_reentry=True,
             per_message=False,
@@ -1590,16 +1665,20 @@ def register_handlers(application) -> None:
     # The idle route for each top-level command, off the same table workflow_abandon_command runs
     # mid-flow. /create is not here: it is a conversation entry_point.
     for name, command in _COMMANDS.items():
-        application.add_handler(CommandHandler(name, command))
+        application.add_handler(CommandHandler(name, _holding_chat(command)))
     # The idle action-bar hub taps (Envs/Home) — registered before the idle-text catch-all so
     # the labels route to their hub action rather than re-dumping the intro. Create from idle is
     # handled by the conversation entry_point above.
-    application.add_handler(MessageHandler(filters.Regex(_HUB_LABELS_RE), action_hub))
-    application.add_handler(CallbackQueryHandler(on_callback))
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, idle_text))
+    application.add_handler(
+        MessageHandler(filters.Regex(_HUB_LABELS_RE), _holding_chat(action_hub))
+    )
+    application.add_handler(CallbackQueryHandler(_holding_chat(on_callback)))
+    application.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, _holding_chat(idle_text))
+    )
     # Any unmatched command (incl. a bare "/") re-shows the intro (R1) — the specific
     # command + conversation handlers above run first, so only unknowns reach here.
-    application.add_handler(MessageHandler(filters.COMMAND, show_intro))
+    application.add_handler(MessageHandler(filters.COMMAND, _holding_chat(show_intro)))
     # Last-resort net (R1): anything a handler let escape (a transport slip on a non-guarded path,
     # a bug) posts an operator-visible "something went wrong" instead of dying silently.
     application.add_error_handler(on_error)
