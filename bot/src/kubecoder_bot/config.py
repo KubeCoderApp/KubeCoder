@@ -9,11 +9,18 @@ needs is operational and secret-backed:
 - ``KUBECODER_CLIENT_TOKEN`` — the surface ① bearer the bot calls the controller with
   (ESO leaf ``kubecoder-client-token-bot``): the bot's **own** credential, which the controller
   resolves to the named ``bot`` client. It is opaque — the bot presents it and never reads it.
-- ``KUBECODER_ALLOWED_CHAT_IDS`` — CSV of authorised Telegram chat ids (R5/Q013;
-  multiple ids supported). Empty ⇒ the bot answers nobody (safe default).
+- ``KUBECODER_ALLOWED_CHAT_IDS`` — CSV of the UI chats' ids (R5/Q013; multiple ids supported).
+  Empty ⇒ the bot answers nobody (safe default).
+- ``KUBECODER_ALERT_CHAT_IDS`` — CSV of the alerts chats' ids, where every push that needs the
+  operator's attention goes. Empty refuses startup: an alert with nowhere to go is lost. One id may
+  sit in both lists, and that chat holds both roles.
 - ``KUBECODER_TELEGRAM_API_BASE`` — Telegram Bot API base (override for tests).
 - ``KUBECODER_MANUAL_URL`` — the operator manual's public address, which the chart renders
   from the controller's ``externalBaseUrl``. Unset ⇒ the intro carries no manual pointer.
+
+Both chat-id lists parse strictly: an entry that is not an integer refuses startup and is named,
+since a list that skipped it would read as shorter — or empty — than the one configured. Group ids
+are negative.
 
 Tokens never live in code or config files — only as ESO-materialised env vars (R5).
 """
@@ -34,14 +41,20 @@ class Settings:
     bot_token: str | None  # Telegram bot token
     controller_url: str  # surface ① base URL
     client_token: str | None  # surface ① bearer
-    allowed_chat_ids: frozenset[int] = field(default_factory=frozenset)
+    allowed_chat_ids: frozenset[int] = field(default_factory=frozenset)  # the UI chats
+    alert_chat_ids: frozenset[int] = field(default_factory=frozenset)  # the alerts chats
     telegram_api_base: str = DEFAULT_TELEGRAM_API_BASE
     # The manual's public address, delivered by the chart; None ⇒ no pointer is rendered.
     manual_url: str | None = None
 
 
-def _parse_chat_ids(value: str | None) -> frozenset[int]:
-    """Parse the allow-list CSV into ints, skipping blanks and non-numeric junk."""
+class SettingsError(ValueError):
+    """The pod environment holds a setting the bot refuses to start with."""
+
+
+def _parse_chat_ids(name: str, value: str | None) -> frozenset[int]:
+    """Parse the ``name`` CSV of chat ids. Blanks between commas are skipped; any other entry that
+    is not an integer raises, naming the variable and the entry."""
     ids: set[int] = set()
     for item in (value or "").split(","):
         item = item.strip()
@@ -50,17 +63,27 @@ def _parse_chat_ids(value: str | None) -> frozenset[int]:
         try:
             ids.add(int(item))
         except ValueError:
-            continue
+            raise SettingsError(f"{name}: {item!r} is not a chat id") from None
     return frozenset(ids)
 
 
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
+    """Read the settings, raising :class:`SettingsError` for a chat-id entry that is not an integer
+    and for an empty alerts list."""
     environ = os.environ if environ is None else environ
+    alert_chat_ids = _parse_chat_ids(
+        "KUBECODER_ALERT_CHAT_IDS", environ.get("KUBECODER_ALERT_CHAT_IDS")
+    )
+    if not alert_chat_ids:
+        raise SettingsError("KUBECODER_ALERT_CHAT_IDS is empty: alerts would reach no chat")
     return Settings(
         bot_token=environ.get("KUBECODER_BOT_TOKEN"),
         controller_url=environ.get("KUBECODER_CONTROLLER_URL", "http://kubecoder-controller:8080"),
         client_token=environ.get("KUBECODER_CLIENT_TOKEN"),
-        allowed_chat_ids=_parse_chat_ids(environ.get("KUBECODER_ALLOWED_CHAT_IDS")),
+        allowed_chat_ids=_parse_chat_ids(
+            "KUBECODER_ALLOWED_CHAT_IDS", environ.get("KUBECODER_ALLOWED_CHAT_IDS")
+        ),
+        alert_chat_ids=alert_chat_ids,
         telegram_api_base=environ.get("KUBECODER_TELEGRAM_API_BASE", DEFAULT_TELEGRAM_API_BASE),
         manual_url=environ.get("KUBECODER_MANUAL_URL"),
     )

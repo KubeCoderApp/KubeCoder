@@ -1,15 +1,16 @@
 """``FleetView`` — the state the bot holds and what it decides a change to it means.
 
 The decision the controller used to make for the bot, taken here against the fleet the bot holds:
-which word heads the card, whether an involuntary restart is worth a standalone message, and
-whether an arrival at running owes the operator the pending-cleanup notice.
+which alerts an observed change fires — an arrival at error, an involuntary restart worth telling,
+and an arrival at running that owes the operator the pending-cleanup notice. Nothing else is
+worth an alert: an env being created, coming up, starting, stopping or stopped fires none.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from kubecoder_bot.fleet import FleetView
+from kubecoder_bot.fleet import FleetView, Observation
 from kubecoder_contracts import EnvStatus, PodInfo
 
 from .conftest import make_env
@@ -43,52 +44,57 @@ def _env(
     )
 
 
-# --- the header word ---------------------------------------------------------------------
+# --- the env-failed alert, and the lifecycle that alerts nothing ------------------------
 
-_ARRIVALS = [
-    (EnvStatus.stopped, EnvStatus.provisioning, "Creating…"),
-    (EnvStatus.starting, EnvStatus.running, "Ready"),
-    (EnvStatus.stopping, EnvStatus.stopped, "Stopped"),
-    (EnvStatus.running, EnvStatus.error, "Failed"),
-    # The transient statuses are no lifecycle moment of their own: no word, so the card heads
-    # with the env's own synthesized status word.
-    (EnvStatus.running, EnvStatus.stopping, None),
-    (EnvStatus.stopped, EnvStatus.starting, None),
-    (EnvStatus.running, EnvStatus.deleting, None),
+_NOTHING = Observation(failed=False, restarted=False, cleanup_notice=False)
+
+_LIFECYCLE = [
+    (EnvStatus.stopped, EnvStatus.provisioning),  # creating
+    (EnvStatus.starting, EnvStatus.running),  # ready
+    (EnvStatus.stopped, EnvStatus.starting),  # started
+    (EnvStatus.running, EnvStatus.stopping),  # stopping
+    (EnvStatus.stopping, EnvStatus.stopped),  # stopped
+    (EnvStatus.running, EnvStatus.deleting),
 ]
 
 
-@pytest.mark.parametrize(("held", "arrived_at", "word"), _ARRIVALS)
-def test_the_word_comes_from_the_status_the_env_arrived_at(held, arrived_at, word) -> None:
+@pytest.mark.parametrize(("held", "arrived_at"), _LIFECYCLE)
+def test_a_lifecycle_change_alerts_nothing(held, arrived_at) -> None:
     fleet = FleetView()
     fleet.seed([_env(status=held)])
-    assert fleet.observe(_env(status=arrived_at)).header_word == word
+    assert fleet.observe(_env(status=arrived_at)) == _NOTHING
 
 
-def test_a_change_with_no_status_delta_carries_no_word() -> None:
+@pytest.mark.parametrize("held", [EnvStatus.running, EnvStatus.provisioning, EnvStatus.starting])
+def test_an_observed_arrival_at_error_alerts_the_failure(held) -> None:
     fleet = FleetView()
-    fleet.seed([_env(status=EnvStatus.running)])
-    observed = fleet.observe(_env(status=EnvStatus.running, cleanup_pending=True))
-    assert observed.header_word is None
-    assert observed.restarted is False
+    fleet.seed([_env(status=held)])
+    assert fleet.observe(_env(status=EnvStatus.error)) == Observation(
+        failed=True, restarted=False, cleanup_notice=False
+    )
 
 
-def test_an_env_that_shows_up_after_the_seed_announces_its_arrival() -> None:
+def test_a_change_with_no_status_delta_alerts_no_failure() -> None:
+    fleet = FleetView()
+    fleet.seed([_env(status=EnvStatus.error)])
+    assert fleet.observe(_env(status=EnvStatus.error, cleanup_pending=True)) == _NOTHING
+
+
+def test_an_env_that_shows_up_after_the_seed_at_error_alerts_the_failure() -> None:
     fleet = FleetView()
     fleet.seed([])
-    assert fleet.observe(_env(status=EnvStatus.provisioning)).header_word == "Creating…"
+    assert fleet.observe(_env("e-1", status=EnvStatus.provisioning)) == _NOTHING
+    assert fleet.observe(_env("e-2", status=EnvStatus.error)).failed is True
 
 
 def test_seeding_announces_nothing_and_is_the_baseline() -> None:
     # An env already failed, and already restarted, at seed time is adopted silently: the first
-    # thing the bot can announce about it is a change it observed AGAINST that baseline.
+    # thing the bot can alert on about it is a change it observed AGAINST that baseline.
     fleet = FleetView()
     fleet.seed([_env("e-1", status=EnvStatus.error), _env("e-2", count=2, reason="OOMKilled")])
     assert {e.env_id for e in fleet.environments()} == {"e-1", "e-2"}
-    assert fleet.observe(_env("e-1", status=EnvStatus.error)).header_word is None
-    unchanged = fleet.observe(_env("e-2", count=2, reason="OOMKilled"))
-    assert unchanged.restarted is False
-    assert unchanged.header_word is None
+    assert fleet.observe(_env("e-1", status=EnvStatus.error)) == _NOTHING
+    assert fleet.observe(_env("e-2", count=2, reason="OOMKilled")) == _NOTHING
 
 
 # --- the involuntary-restart gate (V20) --------------------------------------------------
@@ -98,8 +104,7 @@ def test_a_restart_reporting_a_reason_is_announced_once() -> None:
     fleet = FleetView()
     fleet.seed([_env()])
     observed = fleet.observe(_env(count=1, reason="OOMKilled", exit_code=137))
-    assert observed.restarted is True
-    assert observed.header_word == "Restarted"  # running→running: no arrival to read a word off
+    assert observed == Observation(failed=False, restarted=True, cleanup_notice=False)
     # the same facts again are the state the bot already announced
     assert fleet.observe(_env(count=1, reason="OOMKilled", exit_code=137)).restarted is False
 
@@ -126,7 +131,6 @@ def test_a_first_sighting_carrying_restart_facts_is_a_baseline() -> None:
     fleet = FleetView()
     observed = fleet.observe(_env(count=4, reason="OOMKilled", exit_code=137))
     assert observed.restarted is False
-    assert observed.header_word == "Ready"  # its arrival still announces
     assert fleet.observe(_env(count=5, reason="OOMKilled", exit_code=137)).restarted is True
 
 
@@ -143,14 +147,13 @@ def test_a_stopped_env_carrying_no_pod_is_not_a_restart() -> None:
     assert fleet.observe(_env(status=EnvStatus.stopped, pod=False)).restarted is False
 
 
-def test_the_restart_word_beats_the_arrival_word() -> None:
-    # One observed change, one card: a change carrying both a status flip and a restart says what
-    # happened to the pod rather than that the env is up. The standalone message fires beside it.
+def test_a_failed_env_back_up_with_a_restart_alerts_the_restart_alone() -> None:
+    # The one status flip that can coincide with a restart is an arrival at running, which is no
+    # failure: the restart is the one alert it fires.
     fleet = FleetView()
     fleet.seed([_env(status=EnvStatus.error)])
     observed = fleet.observe(_env(count=1, reason="OOMKilled", exit_code=137))
-    assert observed.restarted is True
-    assert observed.header_word == "Restarted"
+    assert observed == Observation(failed=False, restarted=True, cleanup_notice=False)
 
 
 # --- the pending-cleanup notice (D165) ---------------------------------------------------
@@ -217,8 +220,8 @@ def test_a_seed_retains_an_env_the_fetch_could_not_project() -> None:
     fleet.seed([_env("e-1")], retain={"e-2"})
     assert fleet.environment("e-2").status == EnvStatus.error
     assert {e.env_id for e in fleet.environments()} == {"e-1", "e-2"}
-    # held, not first-sighted: the next frame at that status carries no arrival word
-    assert fleet.observe(_env("e-2", status=EnvStatus.error)).header_word is None
+    # held, not first-sighted: the next frame at that status alerts nothing
+    assert fleet.observe(_env("e-2", status=EnvStatus.error)) == _NOTHING
 
 
 def test_a_retained_env_keeps_the_restart_it_already_announced() -> None:

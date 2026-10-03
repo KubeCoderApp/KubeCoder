@@ -98,6 +98,9 @@ from kubecoder_contracts import (
 
 CHAT_ID = 4242
 OTHER_CHAT_ID = 9999
+# The alerts chat the default settings name: a chat of its own, in no UI list, so a test proves an
+# alert lands there and nowhere else. A test that wants one chat in both roles says so.
+ALERT_CHAT_ID = -5151
 # The message_id the transport's canned answer reports for the FIRST sendMessage: fresh sends
 # consume sequential ids starting here (the k-th *recorded* send answers SENT_MESSAGE_ID + k - 1),
 # and an editMessageText echoes the id it targeted. Sequential ids are what let a test tell a
@@ -117,6 +120,7 @@ def make_settings(**overrides: Any) -> Settings:
         "controller_url": "http://controller:8080",
         "client_token": "api-token",
         "allowed_chat_ids": frozenset({CHAT_ID}),
+        "alert_chat_ids": frozenset({ALERT_CHAT_ID}),
         "manual_url": MANUAL_URL,
     }
     base.update(overrides)

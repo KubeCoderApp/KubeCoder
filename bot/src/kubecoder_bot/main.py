@@ -8,7 +8,7 @@ import logging
 import uvicorn
 
 from .app import create_app
-from .config import load_settings
+from .config import SettingsError, load_settings
 from .context import build_context
 
 logger = logging.getLogger(__name__)
@@ -24,13 +24,17 @@ def main() -> None:
     # httpx logs every request URL at INFO; PTB's Telegram URLs embed the bot token
     # (…/bot<TOKEN>/getUpdates), so keep httpx at WARNING to avoid leaking it into pod logs.
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    settings = load_settings()
+    try:
+        settings = load_settings()
+    except SettingsError as exc:
+        raise SystemExit(f"refusing to start: {exc}") from exc
     context = build_context(settings)
     app = create_app(context)
     logger.info(
-        "bot config loaded: controller=%s, %d allow-listed chat(s), bot-token=%s",
+        "bot config loaded: controller=%s, %d UI chat(s), %d alerts chat(s), bot-token=%s",
         settings.controller_url,
         len(settings.allowed_chat_ids),
+        len(settings.alert_chat_ids),
         "set" if settings.bot_token else "MISSING",
     )
     uvicorn.run(app, host="0.0.0.0", port=8080, timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT)

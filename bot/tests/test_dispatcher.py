@@ -35,6 +35,7 @@ from kubecoder_contracts import (
 )
 
 from .conftest import (
+    ALERT_CHAT_ID,
     CHAT_ID,
     MANUAL_URL,
     OTHER_CHAT_ID,
@@ -379,13 +380,16 @@ def test_pick_repo_creates_env_and_ready_event_updates_message(controller) -> No
         await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
         await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)  # every create confirms (085)
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
-        assert "Creating" in d.rec.last_text()
+        # the card heads with the env's own status word, never a create-flow word
+        assert "Provisioning" in d.rec.last_text()
+        assert "Creating" not in d.rec.last_text()
 
         env = ready_env()
         await d.state_frame(env)
         # the SAME message (id 70) is edited in place, now with links + a Tunnel button
         assert d.rec.of("editMessageText")[-1]["message_id"] == 70
-        assert "Ready" in d.rec.last_text()
+        assert "Running" in d.rec.last_text()
+        assert "Ready" not in d.rec.last_text()
         assert f"{env.env_id}.home:5000" in d.rec.last_text()
         assert cb(render.CB_TUNNEL, env.env_id) in d.rec.last_callback_data()
 
@@ -739,7 +743,7 @@ def test_fuzzy_confirm_yes_creates_named_repo(controller) -> None:  # R4
         await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
         await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
-        assert "Creating" in d.rec.last_text()
+        assert "Provisioning" in d.rec.last_text()
         # the create edited the same message in place
         assert d.rec.of("editMessageText")[-1]["message_id"] == 70
 
@@ -799,7 +803,7 @@ def test_recents_confirm_yes_creates_named_repo(controller) -> None:  # CT-14
         await d.tap(cb2(render.CB_REPO, tok, "1"), message_id=70)
         await d.tap(cb2(render.CB_REPO_OK, tok, "1"), message_id=70)
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
-        assert "Creating" in d.rec.last_text()
+        assert "Provisioning" in d.rec.last_text()
         assert d.rec.of("editMessageText")[-1]["message_id"] == 70
 
     drive(controller, body)
@@ -1177,7 +1181,7 @@ def test_tunnel_start_active_re_render_shows_open_url_button(controller) -> None
     drive(controller, body)
 
 
-def test_tunnel_login_required_posts_one_off_message(controller) -> None:  # BT-04
+def test_tunnel_login_required_alerts_the_device_login(controller) -> None:  # BT-04
     controller.tunnel = TunnelStatus(
         state=TunnelState.login_required,
         verification_uri="https://github.com/login/device",
@@ -1196,12 +1200,14 @@ def test_tunnel_login_required_posts_one_off_message(controller) -> None:  # BT-
             b["callback_data"] for row in detail_rows for b in row if "callback_data" in b
         ]
         assert cb(render.CB_TUNNEL, "e-1") in detail_data
-        # the device-login info arrives as a fresh, button-less one-off message
+        # the device-login info is an alert of its own: fresh, loud, button-less, and in the
+        # alerts chat alone — never in the chat the tap came from
         login = d.rec.of("sendMessage")
-        assert len(login) == 1
+        assert [p["chat_id"] for p in login] == [ALERT_CHAT_ID]
         assert "ABCD-1234" in login[-1]["text"]
         assert "github.com/login/device" in login[-1]["text"]
         assert "reply_markup" not in login[-1]  # one-off, no buttons
+        assert not login[-1].get("disable_notification")
 
     drive(controller, body)
 
@@ -2073,7 +2079,7 @@ def test_restart_lifecycle_event_lands_the_card_in_place(controller) -> None:  #
 
         assert len(d.rec.of("sendMessage")) == sends_before  # edited in place, no second card
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80
-        assert "Ready" in d.rec.last_text()
+        assert "Running" in d.rec.last_text()
         # it landed on a running env — the running-only Restart button is back
         assert cb(render.CB_RESTART, "e-1") in d.rec.last_callback_data()
         assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]
@@ -2150,17 +2156,102 @@ def test_rename_typed_event_during_the_consume_leaves_one_card(controller) -> No
 # --- state-frame rendering (R4/R7) ------------------------------------------------------
 
 
-def test_event_for_untracked_env_broadcasts_to_allowed_chats(controller) -> None:
-    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, 7000}))
+# The lifecycle an env goes through on its own: being created, coming up, starting, stopping,
+# stopped, being deleted. None of it is worth a message in either chat — the card a chat is
+# showing follows it by edit, and an env tracked nowhere renders nowhere.
+_QUIET_STATUSES = [
+    EnvStatus.provisioning,
+    EnvStatus.running,
+    EnvStatus.starting,
+    EnvStatus.stopping,
+    EnvStatus.stopped,
+    EnvStatus.deleting,
+]
+
+
+@pytest.mark.parametrize("status", _QUIET_STATUSES)
+def test_a_lifecycle_frame_for_an_env_tracked_nowhere_sends_nothing(controller, status) -> None:
+    settings = make_settings(
+        allowed_chat_ids=frozenset({CHAT_ID, 7000}), alert_chat_ids=frozenset({ALERT_CHAT_ID})
+    )
 
     async def body(d) -> None:
-        await d.state_frame(make_env("e-1", status=EnvStatus.stopped))
-        posted_to = {p["chat_id"] for p in d.rec.of("sendMessage")}
-        assert posted_to == {CHAT_ID, 7000}
-        # both messages are now tracked for future in-place edits
-        assert len(d.state.messages_for("e-1")) == 2
+        await d.seed()
+        await d.state_frame(make_env("e-1", status=status))  # a first sighting: an arrival
+        assert d.rec.sends == []
+        assert d.state.messages_for("e-1") == []
 
     drive(controller, body, settings=settings)
+
+
+@pytest.mark.parametrize(
+    ("held", "arrived_at"),
+    [
+        (EnvStatus.stopped, EnvStatus.starting),
+        (EnvStatus.starting, EnvStatus.running),
+        (EnvStatus.running, EnvStatus.stopping),
+        (EnvStatus.stopping, EnvStatus.stopped),
+    ],
+)
+def test_a_lifecycle_change_to_a_tracked_card_only_edits_it(controller, held, arrived_at) -> None:
+    async def body(d) -> None:
+        await d.seed(make_env("e-1", status=held))
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.state_frame(make_env("e-1", status=arrived_at))
+        assert d.rec.of("sendMessage") == []
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 55
+        assert render._STATUS_WORD[arrived_at] in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_an_env_arriving_at_error_alerts_every_alerts_chat(controller) -> None:  # 241 §4.1 P2
+    from kubecoder_contracts import IssueSeverity
+
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
+    failed = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        name="My Env",
+        issues=[
+            env_issue(IssueSeverity.error, "Bring-up failed", "clone failed"),
+            env_issue(IssueSeverity.error, "Second error"),
+        ],
+    ).model_copy(update={"status_reason": "the clone of pvginkel/Shared failed"})
+
+    async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.provisioning, name="My Env"))
+        await d.state_frame(failed)
+        sends = d.rec.of("sendMessage")
+        assert {p["chat_id"] for p in sends} == {ALERT_CHAT_ID, OTHER_CHAT_ID}  # never CHAT_ID
+        for p in sends:
+            # the one-line shape, then the first error-severity issue line
+            assert p["text"] == (
+                "❌ My Env failed: the clone of pvginkel/Shared failed\n"
+                "❌ <b>Error:</b> Bring-up failed — clone failed"
+            )
+            assert "reply_markup" not in p
+            assert not p.get("disable_notification")  # LOUD
+        assert d.state.messages_for("e-1") == []  # an alert is never tracked
+
+    drive(controller, body, settings=settings)
+
+
+def test_one_alerts_chat_failing_does_not_block_the_others(controller) -> None:  # 241 §4
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
+
+    def reject_one(endpoint: str, payload: dict) -> bool:
+        return endpoint == "sendMessage" and payload["chat_id"] == OTHER_CHAT_ID
+
+    rec = RecordingRequest(bad_request=reject_one)
+
+    async def body(d) -> None:
+        await d.seed()
+        await d.state_frame(make_env("e-1", status=EnvStatus.error))
+        sent_to = [p["chat_id"] for p in d.rec.of("sendMessage")]
+        assert sorted(sent_to) == sorted([ALERT_CHAT_ID, OTHER_CHAT_ID])  # both were tried
+
+    drive(controller, body, settings=settings, rec=rec)
 
 
 def test_event_edits_tracked_message_in_place(controller) -> None:
@@ -2186,13 +2277,16 @@ def test_error_event_edits_tracked_message_in_place(controller) -> None:  # BT-0
             issues=[env_issue(IssueSeverity.error, "Bring-up failed", "clone failed")],
         )
         await d.state_frame(env)
-        assert d.rec.of("sendMessage") == []  # edited in place, not broadcast
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 70
-        assert "Failed" in d.rec.last_text()  # the error event word
-        assert "clone failed" in d.rec.last_text()  # error detail surfaced
+        # the card is edited in place; the one fresh send is the failure alert, in the alerts chat
+        assert [p["chat_id"] for p in d.rec.of("sendMessage")] == [ALERT_CHAT_ID]
+        card = _edits_on(d, 70)[-1]["text"]
+        assert "Error" in card  # the env's own status word…
+        assert "Failed" not in card  # …never a pushed arrival word
+        assert "clone failed" in card  # error detail surfaced
         # error → Retry/Delete buttons replace the transient keyboard, no manual Refresh
-        assert cb(render.CB_START, "e-1") in d.rec.last_callback_data()
-        assert cb(render.CB_ENV, "e-1") not in d.rec.last_callback_data()
+        card_data = [b["callback_data"] for b in RecordingRequest.buttons_of(_edits_on(d, 70)[-1])]
+        assert cb(render.CB_START, "e-1") in card_data
+        assert cb(render.CB_ENV, "e-1") not in card_data
 
     drive(controller, body)
 
@@ -2209,12 +2303,10 @@ def test_stopped_event_shows_status_icon_exactly_once(controller) -> None:  # BT
     drive(controller, body)
 
 
-# --- slice 101 / CT-22: a change carrying no delta the bot has a word for ----------------
+# --- slice 101 / CT-22: the card heads with the env's own status word ---------------------
 
-# The bot heads the card with a word only for a change it HAS one for — an arrival at a status, or
-# a restart. A change to an env it already holds at that status carries neither, so the card
-# re-heads with the env's OWN status word: heading it with the arrival word would revert the card
-# to a lifecycle moment that has already passed.
+# Whatever change the bot observed, the card heads with the env's OWN status word: none of the words
+# a lifecycle moment once pushed onto it (Ready, Creating…) heads it.
 _DETAIL_RERENDER = [
     (EnvStatus.running, "Running", "Ready"),
     (EnvStatus.provisioning, "Provisioning", "Creating…"),
@@ -2240,18 +2332,29 @@ def test_change_with_no_delta_heads_the_card_with_the_status_word(
 
 def test_the_wire_decides_no_word(controller) -> None:  # V08/V09
     # Nothing on the wire tells the bot what to display — a state frame is the Environment and
-    # nothing else. The same arrival reached from two different statuses heads the card with the
-    # same word: the one the bot derived from the status it watched the env arrive at.
+    # nothing else. The same arrival reached from two different statuses renders the same card.
     async def body(d) -> None:
-        await d.seed(make_env("e-1", status=EnvStatus.starting))
+        await d.seed(
+            make_env("e-1", status=EnvStatus.starting), make_env("e-2", status=EnvStatus.stopped)
+        )
+        d.state.track_message("e-1", CHAT_ID, 55)
+        d.state.track_message("e-2", CHAT_ID, 56)
         await d.state_frame(ready_env("e-1"))
         first = d.rec.last_text()
-        await d.seed(make_env("e-2", status=EnvStatus.stopped))
         await d.state_frame(ready_env("e-2"))
-        assert "Ready" in first
+        assert "Running" in first
         assert first.replace("e-1", "e-x") == d.rec.last_text().replace("e-2", "e-x")
 
     drive(controller, body)
+
+
+def test_the_arrival_words_are_gone_from_the_vocabulary() -> None:  # 241 §3.9
+    # The words a lifecycle moment pushed onto the card are gone with the push: the card heads with
+    # the env's own status word, and nothing may reintroduce one.
+    for module in (events, fleet, handlers):
+        source = inspect.getsource(module)
+        for word in ('"Creating…"', '"Ready"', '"Restarted"', '"Failed"'):
+            assert word not in source
 
 
 def test_resumed_is_gone_from_the_vocabulary() -> None:  # V08
@@ -2285,21 +2388,6 @@ def test_transient_frame_edits_tracked_message_in_place(controller, status, word
         assert render._STATUS_EMOJI[status] in text  # the transient status icon
 
     drive(controller, body)
-
-
-@pytest.mark.parametrize(("status", "word"), _TRANSIENT_STATES)
-def test_transient_frame_for_untracked_env_broadcasts(controller, status, word) -> None:  # BT-01
-    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, 7000}))
-
-    async def body(d) -> None:
-        await d.state_frame(make_env("e-1", status=status))
-        posted_to = {p["chat_id"] for p in d.rec.of("sendMessage")}
-        assert posted_to == {CHAT_ID, 7000}  # broadcast to every allow-listed chat
-        assert word in d.rec.last_text()
-        # both messages are now tracked for future in-place edits
-        assert len(d.state.messages_for("e-1")) == 2
-
-    drive(controller, body, settings=settings)
 
 
 def test_stopping_tap_and_event_render_same_word(controller) -> None:  # BT-01 (no-flicker)
@@ -2386,19 +2474,18 @@ def test_gone_frame_for_an_env_the_bot_never_held_is_silent(controller) -> None:
     drive(controller, body)
 
 
-def test_agent_notification_broadcasts_fresh_untracked_html(controller) -> None:
-    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+def test_agent_notification_alerts_fresh_untracked_html(controller) -> None:
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
 
     async def body(d) -> None:
         await d.notification_frame("e-1", "Build <b>done</b>")
         sends = d.rec.of("sendMessage")
-        # one fresh broadcast per allow-listed chat, scoped to the frame's env
-        assert {p["chat_id"] for p in sends} == {CHAT_ID, OTHER_CHAT_ID}
+        # one fresh alert per alerts chat, scoped to the frame's env — and none in the UI chat
+        assert {p["chat_id"] for p in sends} == {ALERT_CHAT_ID, OTHER_CHAT_ID}
         for p in sends:
             assert p["parse_mode"] == "HTML"
-            assert "<b>e-1</b>" in p["text"]  # null name → env_id scoping label
-            assert "Build <b>done</b>" in p["text"]  # agent markup passed through verbatim
-            assert "&lt;b&gt;done&lt;/b&gt;" not in p["text"]  # not escaped
+            assert p["text"] == "<b>e-1</b>\nBuild <b>done</b>"  # verbatim, not escaped
+            assert "reply_markup" not in p  # no Open: no alert navigates
         # never edits a tracked detail message and never tracks the notification
         assert d.rec.of("editMessageText") == []
         assert d.state.messages_for("e-1") == []
@@ -2413,30 +2500,8 @@ def test_agent_notification_uses_the_held_envs_label(controller) -> None:  # TS-
     async def body(d) -> None:
         await d.seed(make_env("e-1", name="My Env"))
         await d.notification_frame("e-1", "Build done")
-        for p in d.rec.of("sendMessage"):
-            assert "<b>My Env</b>" in p["text"]  # payload name is the scoping label
-            assert "Build done" in p["text"]
-
-    drive(controller, body)
-
-
-# --- BT-06: Open button on agent.notification navigates to the env detail ----------------
-
-
-def test_agent_notification_open_button_navigates_to_detail(controller) -> None:  # TS-04-02
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-
-    async def body(d) -> None:
-        await d.notification_frame("e-1", "Build <b>done</b>")
-        # each broadcast carries the single Open inline button routing to the env detail
-        for p in d.rec.of("sendMessage"):
-            rows = (p.get("reply_markup") or {}).get("inline_keyboard", [])
-            data = [b["callback_data"] for row in rows for b in row if "callback_data" in b]
-            assert data == [cb(render.CB_ENV, "e-1")]
-        # tapping the Open button navigates to that env's detail (= CB_ENV → _show_env)
-        await d.tap(cb(render.CB_ENV, "e-1"), message_id=60)
-        assert ("get_environment", "e-1") in controller.calls
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 60
+        (sent,) = d.rec.of("sendMessage")
+        assert sent["text"] == "<b>My Env</b>\nBuild done"  # the held name is the scoping label
 
     drive(controller, body)
 
@@ -2604,7 +2669,7 @@ def test_env_card_that_becomes_the_list_is_no_longer_the_card(controller) -> Non
         assert d.state.messages_for("e-1") == []
         await d.state_frame(make_env("e-1", status=EnvStatus.stopping))
         assert all(_LIST_HEADER in p["text"] for p in _edits_on(d, 55))  # 55 stays the list
-        assert d.rec.of("sendMessage")  # the card broadcast fresh instead of taking the list over
+        assert d.rec.of("sendMessage") == []  # and no card is sent for the env anywhere
 
     drive(controller, body)
 
@@ -2894,16 +2959,43 @@ def test_agent_notification_bad_request_degrades_to_escaped(controller) -> None:
         sends = d.rec.of("sendMessage")
         assert len(sends) == 2  # the rejected verbatim attempt, then the degraded fallback
         assert "<broken>" in sends[0]["text"]  # first attempt kept the agent markup verbatim
-        # the fallback neutralised the broken markup and still carries the Open button + label
+        # the fallback neutralised the broken markup, keeps the label, and carries no control
         fallback = sends[1]
+        assert fallback["chat_id"] == ALERT_CHAT_ID
         assert "&lt;broken&gt;" in fallback["text"]
         assert "<broken>" not in fallback["text"]
         assert "<b>e-1</b>" in fallback["text"]  # scoping header preserved
-        rows = (fallback.get("reply_markup") or {}).get("inline_keyboard", [])
-        data = [b["callback_data"] for row in rows for b in row if "callback_data" in b]
-        assert data == [cb(render.CB_ENV, "e-1")]
+        assert "reply_markup" not in fallback  # no Open: no alert navigates
 
     drive(controller, body, rec=rec)
+
+
+def test_the_degrade_is_per_alerts_chat(controller) -> None:  # R2
+    # One alerts chat's Telegram rejects the verbatim markup; the other took it. Only the chat that
+    # rejected it is sent the degraded copy.
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
+
+    def reject_in_one(endpoint: str, payload: dict) -> bool:
+        return (
+            endpoint == "sendMessage"
+            and payload["chat_id"] == OTHER_CHAT_ID
+            and "<b>done</b>" in payload["text"]
+        )
+
+    rec = RecordingRequest(bad_request=reject_in_one)
+
+    async def body(d) -> None:
+        await d.notification_frame("e-1", "Build <b>done</b>")
+        texts = {}
+        for p in d.rec.of("sendMessage"):
+            texts.setdefault(p["chat_id"], []).append(p["text"])
+        assert texts[ALERT_CHAT_ID] == ["<b>e-1</b>\nBuild <b>done</b>"]
+        assert texts[OTHER_CHAT_ID] == [
+            "<b>e-1</b>\nBuild <b>done</b>",
+            "<b>e-1</b>\nBuild &lt;b&gt;done&lt;/b&gt;",
+        ]
+
+    drive(controller, body, settings=settings, rec=rec)
 
 
 def test_well_formed_notification_not_degraded(controller) -> None:  # R2 (no false degrade)
@@ -2926,32 +3018,11 @@ def test_well_formed_notification_not_degraded(controller) -> None:  # R2 (no fa
 
 # --- BT-07/BT-08: silent/loud fresh-send hygiene ----------------------------------------
 
-# Every status the env card can carry. The card broadcast is silent for all of them — only an
-# observed arrival at `error` is loud (below), and only the standalone messages page.
-_SILENT_BROADCASTS = [
-    EnvStatus.provisioning,
-    EnvStatus.stopping,
-    EnvStatus.starting,
-    EnvStatus.deleting,
-    EnvStatus.running,
-    EnvStatus.stopped,
-]
+# Every alert is loud; a lifecycle change sends nothing to be loud or silent about
+# (test_a_lifecycle_frame_for_an_env_tracked_nowhere_sends_nothing).
 
 
-@pytest.mark.parametrize("status", _SILENT_BROADCASTS)
-def test_card_broadcast_is_silent(controller, status) -> None:  # TS-05-01
-    async def body(d) -> None:
-        await d.state_frame(make_env("e-1", status=status))
-        sends = d.rec.of("sendMessage")
-        assert sends  # it broadcast (untracked env) — never vacuously silent
-        # The card is the FIRST send: an announced restart posts its standalone broadcast after
-        # it, and that message is loud by ruling (see below) — it is not the card.
-        assert sends[0]["disable_notification"] is True  # exact True — the card disables it
-
-    drive(controller, body)
-
-
-def test_error_lifecycle_broadcast_is_loud(controller) -> None:  # TS-05-02
+def test_env_failed_alert_is_loud(controller) -> None:  # TS-05-02
     from kubecoder_contracts import IssueSeverity
 
     async def body(d) -> None:
@@ -2962,7 +3033,7 @@ def test_error_lifecycle_broadcast_is_loud(controller) -> None:  # TS-05-02
         )
         await d.state_frame(env)
         sends = d.rec.of("sendMessage")
-        assert sends  # it broadcast (untracked env)
+        assert sends  # it alerted
         for p in sends:
             # LOUD: falsy-or-absent (PTB omits the key when unset, emits False when passed False)
             assert not p.get("disable_notification")
@@ -2970,7 +3041,7 @@ def test_error_lifecycle_broadcast_is_loud(controller) -> None:  # TS-05-02
     drive(controller, body)
 
 
-def test_agent_notification_broadcast_is_loud(controller) -> None:  # TS-05-03
+def test_agent_notification_alert_is_loud(controller) -> None:  # TS-05-03
     async def body(d) -> None:
         await d.notification_frame("e-1", "Build done")
         sends = d.rec.of("sendMessage")
@@ -2981,17 +3052,15 @@ def test_agent_notification_broadcast_is_loud(controller) -> None:  # TS-05-03
     drive(controller, body)
 
 
-def test_restart_broadcast_is_loud(controller) -> None:  # #349 (R3) — loud by ruling
-    # The transient restart message pages: it exists so the operator learns of the restart when it
-    # happens, which a silent send (or the card's in-place edit) would not do. Select on the text
-    # rather than the position so the card can never satisfy it.
+def test_restart_alert_is_loud(controller) -> None:  # #349 (R3) — loud by ruling
+    # The restart alert pages: it exists so the operator learns of the restart when it happens,
+    # which a silent send (or the card's in-place edit) would not do.
     async def body(d) -> None:
         await d.seed(make_env("e-1", status=EnvStatus.running))
         await d.state_frame(restarted_env("e-1"))
-        wanted = "<b>e-1</b>\nRestarted: OOMKilled (exit 137)"
-        broadcast = [s for s in d.rec.of("sendMessage") if s["text"] == wanted]
-        assert len(broadcast) == 1
-        assert not broadcast[0].get("disable_notification")  # LOUD: falsy-or-absent
+        (alert,) = d.rec.of("sendMessage")
+        assert alert["text"] == "🔁 e-1 restarted: OOMKilled (exit 137)"
+        assert not alert.get("disable_notification")  # LOUD: falsy-or-absent
 
     drive(controller, body)
 
@@ -3006,25 +3075,6 @@ def test_lifecycle_edit_path_stays_silent_no_flag(controller) -> None:  # TS-05-
         for p in edits:
             assert "disable_notification" not in p
         assert d.rec.of("sendMessage") == []
-
-    drive(controller, body)
-
-
-def test_handler_driven_fresh_sends_stay_loud(controller) -> None:  # TS-05-05
-    # The tunnel-login one-off and a refusal are handler-driven fresh sends — they must stay loud
-    # (the default-loud send_or_edit path), unaffected by the broadcast silent flag.
-    controller.tunnel = TunnelStatus(
-        state=TunnelState.login_required,
-        verification_uri="https://github.com/login/device",
-        user_code="ABCD-1234",
-    )
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_TUNNEL, "e-1"), message_id=80)
-        login = d.rec.of("sendMessage")
-        assert len(login) == 1  # the device-login one-off
-        assert not login[-1].get("disable_notification")  # LOUD: falsy-or-absent
 
     drive(controller, body)
 
@@ -3047,8 +3097,8 @@ def test_refusal_fresh_send_stays_loud(controller) -> None:  # TS-05-05 (refusal
 
 def test_send_or_edit_reply_markup_selection(controller) -> None:  # TS-05-06
     # (a) the intro fresh send carries a ReplyKeyboardMarkup and NO inline keyboard; (b) an
-    # inline-keyboard fresh send (an untracked event broadcast) is an InlineKeyboardMarkup,
-    # not a reply keyboard; (c) the edit path never carries a reply keyboard.
+    # inline-keyboard fresh send (the enrollment alert) is an InlineKeyboardMarkup, not a reply
+    # keyboard; (c) the edit path never carries a reply keyboard.
     async def body(d) -> None:
         # (a) intro fresh send
         await d.message("hello")
@@ -3057,8 +3107,8 @@ def test_send_or_edit_reply_markup_selection(controller) -> None:  # TS-05-06
         assert "keyboard" in markup  # a ReplyKeyboardMarkup
         assert "inline_keyboard" not in markup  # never both at once
 
-        # (b) inline-keyboard fresh send: an untracked-env event broadcast
-        await d.state_frame(make_env("e-2", status=EnvStatus.stopped))
+        # (b) inline-keyboard fresh send: an alert carrying its buttons
+        await d.events.handle_enrollment(make_enrollment("vscode-laptop"))
         bcast = d.rec.of("sendMessage")[-1]
         bcast_markup = bcast.get("reply_markup") or {}
         assert "inline_keyboard" in bcast_markup  # an InlineKeyboardMarkup
@@ -3505,66 +3555,55 @@ def test_the_pickers_own_controls_survive_the_class_rule(controller) -> None:  #
     drive(controller, body)
 
 
-# --- slice 220 (R5): a message that lands while the flow waits ends it -------------------
+# --- 241 §3.8/§4.3: an alert landing while the flow waits ends nothing --------------------
 #
-# The interleaving rule. A create or rename waiting on typed input is answered by whatever the
-# operator sends next, so a message APPEARING in the chat meanwhile moves its prompt off the
-# bottom and the next line is no longer an answer to it. From that moment the flow is over for
-# everything it might do next — the typed line and its own controls alike, the mutating ones
-# (``Clear`` is a rename, ``rok:`` creates an environment) load-bearing so. Only a FRESH send
-# counts: an in-place edit of a card already on screen leaves the prompt where it was.
+# In a chat that is both a UI chat and an alerts chat, an alert can land below a create or rename
+# waiting on typed input. It is no answer to the flow and no door out of it: the prompt stays live,
+# the typed line is still its answer, and the flow's own controls still act.
+
+# CHAT_ID in both roles: the alerts land in the chat the flow is waiting in.
+_BOTH_ROLES = {"alert_chat_ids": frozenset({CHAT_ID})}
 
 
-def test_a_message_landing_mid_rename_refuses_the_typed_name(controller) -> None:  # 220 V13/V14
-    # The stake: the capture posts immediately, with no confirmation between the line and the call.
+def test_an_alert_landing_mid_rename_leaves_the_typed_name_live(controller) -> None:
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
         await d.notification_frame("e-1", "the agent needs you")
+        assert [p["chat_id"] for p in d.rec.of("sendMessage")] == [CHAT_ID]  # it landed here
         await d.message("My Env")
-        assert not any(c[0] == "rename_environment" for c in controller.calls)
-        # told, not swallowed — and given a route on rather than a dead prompt
-        assert "the rename was cancelled" in d.rec.last_text()
-        assert cb(render.CB_MENU, "ls") in d.rec.last_callback_data()
-        assert "rename_env" not in d.app.chat_data[CHAT_ID]
-        await d.message("still not a name")  # the conversation ended, it did not merely refuse once
-        assert "KubeCoder" in d.rec.last_text()
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
 
-    drive(controller, body)
+    drive(controller, body, settings=make_settings(**_BOTH_ROLES))
 
 
-def test_a_message_landing_mid_rename_refuses_the_clear_tap(controller) -> None:  # 220 V13/V14
-    # Clear is a rename too — it POSTs an empty name, which resets the title to the env id — so a
-    # rule that killed only the typed line would let the mutation through the flow's own button.
+def test_an_alert_landing_mid_rename_leaves_the_clear_tap_live(controller) -> None:
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
         await d.notification_frame("e-1", "the agent needs you")
         await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)
-        assert not any(c[0] == "rename_environment" for c in controller.calls)
-        assert "the rename was cancelled" in d.rec.last_text()
+        assert ("rename_environment", "e-1", "") in controller.calls
 
-    drive(controller, body)
+    drive(controller, body, settings=make_settings(**_BOTH_ROLES))
 
 
-def test_a_message_landing_mid_create_refuses_the_typed_search(controller) -> None:  # 220 V13
+def test_an_alert_landing_mid_create_leaves_the_typed_search_live(controller) -> None:
     controller.recents = [repo_item("a/b")]
+    controller.matches = [scored("pvginkel/DesignAssistant", 2)]
 
     async def body(d) -> None:
         await d.message("/create")
         await d.notification_frame("e-1", "the agent needs you")
         await d.message("desinassist")
-        assert not any(c[0] == "search_repos" for c in controller.calls)
-        assert "the create was cancelled" in d.rec.last_text()
-        assert "candidates" not in d.app.chat_data[CHAT_ID]
+        assert ("search_repos", "desinassist") in controller.calls
 
-    drive(controller, body)
+    drive(controller, body, settings=make_settings(**_BOTH_ROLES))
 
 
-def test_a_message_landing_mid_create_refuses_the_confirm(controller) -> None:  # 220 V13/V14
-    # The create's mutating tap, one press from POST /environments when the frame lands.
+def test_an_alert_landing_mid_create_leaves_the_confirm_live(controller) -> None:
     controller.recents = [repo_item("pvginkel/DesignAssistant")]
 
     async def body(d) -> None:
@@ -3573,34 +3612,14 @@ def test_a_message_landing_mid_create_refuses_the_confirm(controller) -> None:  
         await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)  # the confirm is up
         await d.notification_frame("e-1", "the agent needs you")
         await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)
-        assert not any(c[0] == "create_environment" for c in controller.calls)
-        assert "the create was cancelled" in d.rec.last_text()
+        assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
 
-    drive(controller, body)
-
-
-def test_a_fresh_env_card_broadcast_ends_the_waiting_rename(controller) -> None:  # 220 V13
-    # The card broadcast is the arrival with the widest trigger, not an edge path: message tracking
-    # is in-memory, so after every bot restart the first frame for every env broadcasts fresh — as
-    # does any env created outside the bot (the MCP adapter, `kc`, the extension).
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
-        await d.state_frame(make_env("e-2", status=EnvStatus.running))  # never rendered here
-        sends = d.rec.of("sendMessage")
-        assert len(sends) == 1  # the card itself appeared — no standalone notice rode along
-        assert "<b>e-2</b>" in sends[0]["text"]
-        await d.message("My Env")
-        assert not any(c[0] == "rename_environment" for c in controller.calls)
-        assert "the rename was cancelled" in d.rec.last_text()
-
-    drive(controller, body)
+    drive(controller, body, settings=make_settings(**_BOTH_ROLES))
 
 
-def test_a_degraded_notification_ends_the_waiting_rename(controller) -> None:  # 220 V13
-    # The verbatim send is rejected and the ping arrives ESCAPED instead. A message still appeared,
-    # so the rule binds on the fallback send — which the verbatim send's own raise skipped past.
+def test_a_degraded_alert_landing_mid_rename_leaves_it_live(controller) -> None:
+    # The verbatim send is rejected and the ping arrives ESCAPED instead: still an alert, still no
+    # end to the flow.
     def reject_broken(endpoint: str, payload: dict) -> bool:
         return endpoint == "sendMessage" and "<broken>" in payload.get("text", "")
 
@@ -3614,15 +3633,28 @@ def test_a_degraded_notification_ends_the_waiting_rename(controller) -> None:  #
         assert len(sends) == 2  # the rejected verbatim attempt, then the degraded fallback
         assert "&lt;broken&gt;" in sends[1]["text"]  # what actually landed in the chat
         await d.message("My Env")
-        assert not any(c[0] == "rename_environment" for c in controller.calls)
-        assert "the rename was cancelled" in d.rec.last_text()
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
 
-    drive(controller, body, rec=rec)
+    drive(controller, body, settings=make_settings(**_BOTH_ROLES), rec=rec)
+
+
+def test_a_frame_for_an_env_never_rendered_here_sends_nothing_mid_rename(controller) -> None:
+    # The env-card broadcast to chats tracking nothing is gone: after a bot restart, or for an env
+    # created outside the bot, a frame sends nothing into the chat the rename is waiting in.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.state_frame(make_env("e-2", status=EnvStatus.running))  # never rendered here
+        assert d.rec.of("sendMessage") == []
+        await d.message("My Env")
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
+
+    drive(controller, body, settings=make_settings(**_BOTH_ROLES))
 
 
 def test_an_in_place_card_edit_does_not_end_the_rename(controller) -> None:  # 220 V13
-    # Every env state transition edits its tracked card. Counting those would cancel a rename on
-    # routine background churn rather than on the interruption the rule is about.
+    # Every env state transition edits its tracked card, which leaves the prompt where it was.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
@@ -3634,59 +3666,6 @@ def test_an_in_place_card_edit_does_not_end_the_rename(controller) -> None:  # 2
         assert not d.rec.of("sendMessage")
         await d.message("My Env")
         assert ("rename_environment", "e-1", "My Env") in controller.calls
-
-    drive(controller, body)
-
-
-def test_a_message_that_landed_before_the_rename_does_not_end_it(controller) -> None:  # 220 V13
-    # The window opens when the flow starts waiting: what was already in the chat is what the
-    # operator opened the prompt on top of.
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-
-    async def body(d) -> None:
-        await d.notification_frame("e-1", "the agent needs you")
-        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
-        await d.message("My Env")
-        assert ("rename_environment", "e-1", "My Env") in controller.calls
-
-    drive(controller, body)
-
-
-def test_a_message_landing_mid_search_leaves_the_new_picker_live(controller) -> None:  # 220 V13
-    # The window is measured from the flow's LAST render, not from its start: a frame delivered
-    # while the search is in flight is behind the picker that goes out after it, so the flow lives.
-    controller.recents = [repo_item("a/b")]
-    controller.matches = [scored("pvginkel/DesignAssistant", 2)]
-
-    async def body(d) -> None:
-        await d.message("/create")
-        fired = _interleave_frame(
-            d,
-            lambda: d.notification_frame("e-1", "the agent needs you"),
-            when=lambda endpoint, payload: "Searching" in payload.get("text", ""),
-        )
-        await d.message("desinassist")
-        assert fired  # the frame really did land mid-search
-        await d.message("design")  # still a search, not a refusal
-        assert len([c for c in controller.calls if c[0] == "search_repos"]) == 2
-
-    drive(controller, body)
-
-
-def test_the_rename_prompts_back_still_leaves_after_a_message_lands(controller) -> None:  # 220 V12
-    # « Back is the one of the flow's controls the interleaving rule does not guard: it neither
-    # mutates nor keeps the flow alive, so it renders the env detail exactly as R5's navigation
-    # rule leaves every other button — a refusal here would be the one tap answered with a notice.
-    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
-
-    async def body(d) -> None:
-        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
-        await d.notification_frame("e-1", "the agent needs you")
-        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
-        assert "<b>My Env</b>" in _edits_on(d, 80)[-1]["text"]
-        assert not any(c[0] == "rename_environment" for c in controller.calls)
-        await d.message("late name")  # and the rename is over
-        assert not any(c[0] == "rename_environment" for c in controller.calls)
 
     drive(controller, body)
 
@@ -4145,11 +4124,11 @@ def _cleaned_env(env_id: str = "e-1", *, name: str | None = None) -> RepoCleanup
     return RepoCleanupResult(**dict(env), removed_copies=[])
 
 
-def test_arrival_at_running_with_cleanup_pending_broadcasts_notification(controller) -> None:
+def test_arrival_at_running_with_cleanup_pending_alerts(controller) -> None:
     # CT-15 — the proactive trigger SURVIVES D165 and moves to what the bot observes: an env the
     # bot watches ARRIVE at running with a cleanup pending still posts unsolicited. The detail-card
-    # render is unchanged (edits the tracked message), and a SECOND, separate fresh message carries
-    # the issues + the one Clean up control.
+    # render is unchanged (edits the tracked message), and a separate alert carries the issues +
+    # the one Clean up control, in the alerts chat.
     async def body(d) -> None:
         await d.seed(make_env("e-1", status=EnvStatus.starting))
         d.state.track_message("e-1", CHAT_ID, 77)
@@ -4163,30 +4142,31 @@ def test_arrival_at_running_with_cleanup_pending_broadcasts_notification(control
         # the arrival's detail-card render is unchanged (edited in place on the tracked msg)
         edits = d.rec.of("editMessageText")
         assert edits[-1]["message_id"] == 77
-        assert "Ready" in edits[-1]["text"]
-        # a SECOND, standalone fresh message: the issues, rendered generically, plus ONE control
+        assert "Running" in edits[-1]["text"]
+        # the alert: the issues, rendered generically, plus ONE control — never in the UI chat
         sends = d.rec.of("sendMessage")
-        assert len(sends) == 1
+        assert [p["chat_id"] for p in sends] == [ALERT_CHAT_ID]
+        assert not sends[0].get("disable_notification")  # LOUD
         rows = (sends[0]["reply_markup"] or {}).get("inline_keyboard", [])
         data = [b["callback_data"] for row in rows for b in row if "callback_data" in b]
         assert data == [cb(render.CB_CLEANUP, "e-1")]
         assert [b["text"] for row in rows for b in row] == ["Clean up"]
         assert "Leftover repository copies" in sends[0]["text"]  # the issue's own prose
         assert "pvginkel/Shared" in sends[0]["text"]  # …which names the copies
-        # the notification is untracked (a fresh broadcast) — only the detail card stays tracked
+        # the alert is untracked — only the detail card stays tracked
         assert d.state.messages_for("e-1") == [(CHAT_ID, 77)]
         # and nothing is stashed per chat: the Clean up carries the env id inline, so there is
-        # nothing for a tap to resolve (the retired per-copy tree is what needed a stash). The
-        # broadcast's own interruption flag (R5) is all a fresh send leaves behind.
-        assert set(d.app.chat_data[CHAT_ID]) == {stash.WORKFLOW_INTERRUPTED}
+        # nothing for a tap to resolve (the retired per-copy tree is what needed a stash)
+        assert not d.app.chat_data[CHAT_ID]
+        assert not d.app.chat_data[ALERT_CHAT_ID]
 
     drive(controller, body)
 
 
-def test_cleanup_notification_broadcasts_to_every_allow_listed_chat(controller) -> None:  # CT-15
-    # "Unsolicited to EVERY allow-listed chat" — the fan-out is part of the surviving trigger, and
-    # a single-chat harness would let a regression to "the tracked chat only" pass unnoticed.
-    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+def test_cleanup_alert_goes_to_every_alerts_chat(controller) -> None:  # CT-15
+    # "Unsolicited to EVERY alerts chat" — the fan-out is part of the surviving trigger, and a
+    # single-chat harness would let a regression to "one chat only" pass unnoticed.
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
 
     async def body(d) -> None:
         env = make_env(
@@ -4203,7 +4183,7 @@ def test_cleanup_notification_broadcasts_to_every_allow_listed_chat(controller) 
             for s in d.rec.of("sendMessage")
             if cb(render.CB_CLEANUP, "e-1") in str(s.get("reply_markup", ""))
         ]
-        assert sorted(s["chat_id"] for s in notifications) == sorted([CHAT_ID, OTHER_CHAT_ID])
+        assert sorted(s["chat_id"] for s in notifications) == sorted([ALERT_CHAT_ID, OTHER_CHAT_ID])
 
     drive(controller, body, settings=settings)
 
@@ -4266,9 +4246,9 @@ def test_first_build_reaching_ready_gets_the_cleanup_notice(controller) -> None:
 
 
 async def _open_issues(d, *, env_id="e-1", name=None):
-    """Broadcast the issues notification via its production entry point — a ``started`` event with
-    a cleanup pending (events.py). Nothing is pre-tracked, so the broadcast is fresh sends only (no
-    edits), keeping later in-place re-render / refusal assertions clean."""
+    """Send the cleanup alert via its production entry point — a ``started`` event with a cleanup
+    pending (events.py). Nothing is pre-tracked, so the alert is a fresh send only (no edits),
+    keeping later in-place re-render / refusal assertions clean."""
     env = make_env(
         env_id,
         name=name,
@@ -4428,34 +4408,26 @@ def test_the_shared_stash_machinery_survives_the_retirement() -> None:  # CT-16
     assert stash.STASH_MAX > 0
 
 
-# --- #349 (R3): the standalone restart broadcast ----------------------------------------
+# --- #349 (R3): the restart alert --------------------------------------------------------
 
 
-def test_restart_broadcasts_naming_env_and_reason(controller) -> None:  # BT-01
-    # An env the bot holds as a clean running pod restarts under it → the card broadcasts to the
-    # allow-listed chat with the distinct "Restarted" header word, and the standalone restart
-    # message follows it in the same chat.
+def test_restart_alerts_naming_env_and_reason(controller) -> None:  # BT-01
+    # An env the bot holds as a clean running pod restarts under it → one alert, in the alerts
+    # chat, in the one-line shape, with no control; the UI chat gets nothing.
     async def body(d) -> None:
-        await d.seed(make_env("e-1", status=EnvStatus.running))
+        await d.seed(make_env("e-1", status=EnvStatus.running, name="My Env"))
         await d.state_frame(restarted_env("e-1", reason="OOMKilled", exit_code=137))
-        sends = d.rec.of("sendMessage")
-        assert [p["chat_id"] for p in sends] == [CHAT_ID, CHAT_ID]
-        text = sends[0]["text"]
-        assert "Restarted" in text  # distinct header word
-        assert "e-1" in text  # names the env
-        assert "OOMKilled" not in text  # the reason is the broadcast's, never the card's (#349)
-        # slice-013 invariant: header emoji stays the running status emoji (keyed on env.status),
-        # and no per-frame ♻️ glyph is introduced.
-        assert render._STATUS_EMOJI[EnvStatus.running] in text
-        assert "♻️" not in text
-        assert sends[1]["text"] == "<b>e-1</b>\nRestarted: OOMKilled (exit 137)"
+        (alert,) = d.rec.of("sendMessage")
+        assert alert["chat_id"] == ALERT_CHAT_ID
+        assert alert["text"] == "🔁 e-1 restarted: OOMKilled (exit 137)"
+        assert "reply_markup" not in alert  # no Open: no alert navigates
 
     drive(controller, body)
 
 
-def test_restart_edits_the_card_and_still_broadcasts_the_reason(controller) -> None:  # BT-01 / #349
-    # Tracked env → the card is edited in place, and the restart still reaches the operator as its
-    # own fresh message: the transient fact is the point of the second send (R3).
+def test_restart_edits_the_card_and_still_alerts_the_reason(controller) -> None:  # BT-01 / #349
+    # Tracked env → the card is edited in place, with the env's own status word, and the restart
+    # still reaches the operator as an alert: the transient fact is the point of it (R3).
     async def body(d) -> None:
         await d.seed(make_env("e-1", status=EnvStatus.running))
         d.state.track_message("e-1", CHAT_ID, 88)
@@ -4463,12 +4435,16 @@ def test_restart_edits_the_card_and_still_broadcasts_the_reason(controller) -> N
         edits = d.rec.of("editMessageText")
         assert edits[-1]["message_id"] == 88
         text = edits[-1]["text"]
-        assert "Restarted" in text  # distinct header word
-        assert "e-1" in text  # names the env
+        assert "Running" in text  # the env's own status word…
+        assert "Restarted" not in text  # …never a pushed restart word
+        assert "Evicted" not in text  # the reason is the alert's, never the card's (#349)
+        # slice-013 invariant: header emoji stays the running status emoji (keyed on env.status),
+        # and no per-frame ♻️ glyph is introduced.
+        assert render._STATUS_EMOJI[EnvStatus.running] in text
+        assert "♻️" not in text
         sends = d.rec.of("sendMessage")
-        assert [p["text"] for p in sends] == ["<b>e-1</b>\nRestarted: Evicted"]
-        assert "(exit" not in sends[0]["text"]  # exit code omitted cleanly when absent
-        # the broadcast is UNTRACKED — the env's card is still the only message lifecycle edits
+        assert [p["text"] for p in sends] == ["🔁 e-1 restarted: Evicted"]  # no exit code
+        # the alert is UNTRACKED — the env's card is still the only message lifecycle edits
         # follow, so the next frame does not overwrite this one
         assert d.state.messages_for("e-1") == [(CHAT_ID, 88)]
 
@@ -4476,20 +4452,18 @@ def test_restart_edits_the_card_and_still_broadcasts_the_reason(controller) -> N
 
 
 def test_clean_restart_reporting_no_reason_announces_nothing(controller) -> None:  # #349 / V20
-    # The gate is the bot's now, and it reads the pod facts on the snapshot it renders: a restart
-    # that reports no reason is a clean one and says nothing to the operator. The card still
-    # re-renders — it is a change like any other — but no standalone message goes out, and the
-    # card takes the env's own status word rather than "Restarted".
+    # The gate is the bot's, and it reads the pod facts on the snapshot it renders: a restart that
+    # reports no reason is a clean one and says nothing to the operator. The card still re-renders
+    # — it is a change like any other — but nothing is sent.
     async def body(d) -> None:
         await d.seed(make_env("e-1", status=EnvStatus.running))
+        d.state.track_message("e-1", CHAT_ID, 88)
         clean = make_env("e-1", status=EnvStatus.running).model_copy(
             update={"pod": PodInfo(phase="Running", ready=True, restart_count=1)}
         )
         await d.state_frame(clean)
-        texts = [p["text"] for p in d.rec.of("sendMessage")]
-        assert len(texts) == 1  # the card alone — nothing standalone
-        assert "Restarted" not in texts[0]
-        assert "Running" in texts[0]
+        assert d.rec.of("sendMessage") == []
+        assert "Running" in _edits_on(d, 88)[-1]["text"]
 
     drive(controller, body)
 
@@ -5308,20 +5282,53 @@ def test_enrollment_answer_refusal_renders_inline_and_leaves_the_prompt(controll
     drive(controller, body)
 
 
-def test_an_enrollment_frame_broadcasts_the_prompt_to_every_allowed_chat(controller) -> None:  # V21
-    # The prompt is an unsolicited, UNTRACKED broadcast on the issues-notification path: every
-    # allow-listed chat gets its own copy, and none of them is adopted as an env card — the frame
-    # names no env, so there is nothing for a later state frame to edit into this message.
-    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+def test_an_enrollment_frame_alerts_the_prompt_to_every_alerts_chat(controller) -> None:  # V21
+    # The prompt is an unsolicited, UNTRACKED alert: every alerts chat gets its own copy, loud, and
+    # none of them is adopted as an env card — the frame names no env, so there is nothing for a
+    # later state frame to edit into this message.
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
 
     async def body(d) -> None:
         await d.events.handle_enrollment(make_enrollment("vscode-laptop"))
         sends = d.rec.of("sendMessage")
-        assert sorted(p["chat_id"] for p in sends) == sorted([CHAT_ID, OTHER_CHAT_ID])
+        assert sorted(p["chat_id"] for p in sends) == sorted([ALERT_CHAT_ID, OTHER_CHAT_ID])
         assert all("Approve" in str(p["reply_markup"]) for p in sends)
+        assert not any(p.get("disable_notification") for p in sends)
         assert d.state.messages_for("vscode-laptop") == []
 
     drive(controller, body, settings=settings)
+
+
+def test_an_enrollment_request_is_announced_once_per_request_id(controller) -> None:  # 241 §4.1
+    # The controller re-announces every still-pending request on each connect; the bot posts a
+    # request id's prompt once for the life of the process. Another request is its own prompt.
+    async def body(d) -> None:
+        await d.events.handle_enrollment(make_enrollment("vscode-laptop"))
+        await d.events.handle_enrollment(make_enrollment("vscode-laptop"))
+        assert len(d.rec.of("sendMessage")) == 1
+        await d.events.handle_enrollment(make_enrollment("vscode-desk", request_id="other-request"))
+        assert len(d.rec.of("sendMessage")) == 2
+
+    drive(controller, body)
+
+
+def test_an_enrollment_prompt_counts_as_announced_once_it_reached_any_alerts_chat(
+    controller,
+) -> None:  # 241 §4.1
+    # One alerts chat failing does not make the prompt unannounced: one copy reached the operator.
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
+
+    def reject_one(endpoint: str, payload: dict) -> bool:
+        return endpoint == "sendMessage" and payload["chat_id"] == OTHER_CHAT_ID
+
+    rec = RecordingRequest(bad_request=reject_one)
+
+    async def body(d) -> None:
+        await d.events.handle_enrollment(make_enrollment("vscode-laptop"))
+        await d.events.handle_enrollment(make_enrollment("vscode-laptop"))
+        assert len(d.rec.of("sendMessage")) == 2  # one attempt per chat, once
+
+    drive(controller, body, settings=settings, rec=rec)
 
 
 # --- 228: the timer channel's skip / failure broadcast -----------------------------------------
@@ -5334,8 +5341,8 @@ def _named_fleet() -> list[Environment]:
 def test_an_observed_in_use_skip_broadcasts_loud_with_its_judged_lines(controller) -> None:  # V03
     # The D2 ruling's shape, off a timer the bot holds: title · repo, the reason in words, and each
     # judged environment by the name the operator sees, with the controller's own detail. Every
-    # allow-listed chat gets a fresh copy, loud, and none is adopted as an env card.
-    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+    # alerts chat gets a fresh copy, loud, and none is adopted as an env card.
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
 
     async def body(d) -> None:
         await d.seed(*_named_fleet())
@@ -5345,7 +5352,7 @@ def test_an_observed_in_use_skip_broadcasts_loud_with_its_judged_lines(controlle
         )
         await d.timer_frame(make_timer(last_failure=failure))
         sends = d.rec.of("sendMessage")
-        assert sorted(p["chat_id"] for p in sends) == sorted([CHAT_ID, OTHER_CHAT_ID])
+        assert sorted(p["chat_id"] for p in sends) == sorted([ALERT_CHAT_ID, OTHER_CHAT_ID])
         for p in sends:
             assert p["text"] == (
                 "⏭ Timer skipped: Nightly triage · pvginkel/KubeCoder — every environment was in"
@@ -5412,16 +5419,16 @@ def test_a_success_a_run_starting_and_a_redelivery_broadcast_nothing(controller)
 
 
 def test_an_observed_forced_stop_broadcasts_the_sessions_it_ended(controller) -> None:  # 240 V07
-    # Ruling D2's message, loud, to every allow-listed chat, naming the environment as the operator
-    # sees it; untracked like the failure broadcast.
-    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+    # Ruling D2's message, loud, to every alerts chat, naming the environment as the operator sees
+    # it; untracked like the failure alert.
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
 
     async def body(d) -> None:
         await d.seed(*_named_fleet())
         await d.timer_frame(make_timer())
         await d.timer_frame(make_timer(last_forced_stop=timer_forced_stop(["claude", "claude-2"])))
         sends = d.rec.of("sendMessage")
-        assert sorted(p["chat_id"] for p in sends) == sorted([CHAT_ID, OTHER_CHAT_ID])
+        assert sorted(p["chat_id"] for p in sends) == sorted([ALERT_CHAT_ID, OTHER_CHAT_ID])
         for p in sends:
             assert p["text"] == (
                 "⏰ Nightly triage: stopped KubeCoder-1 after its run. It was started on an"
@@ -5850,7 +5857,7 @@ def test_a_card_opened_from_the_stopped_list_backs_out_to_it(controller) -> None
         assert "Starting" in _edits_on(d, card)[-1]["text"]
         assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED
         await d.state_frame(make_env("e-parked", status=EnvStatus.running))  # a live refresh
-        assert "Ready" in _edits_on(d, card)[-1]["text"]
+        assert "Running" in _edits_on(d, card)[-1]["text"]
         assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED
 
         await d.tap(_TO_STOPPED, message_id=card)
@@ -5900,11 +5907,10 @@ def test_a_card_opened_from_no_list_backs_out_to_the_active_list(controller) -> 
     controller.by_id = {"e-parked": _PARKED}
 
     async def body(d) -> None:
-        await d.state_frame(_PARKED)  # an env the bot never rendered: broadcast fresh
-        assert _back(d.rec.of("sendMessage")[-1]) == _TO_ACTIVE
-        await d.notification_frame("e-parked", "Done.")
-        await d.tap(cb(render.CB_ENV, "e-parked"), message_id=SENT_MESSAGE_ID + 1)  # its Open
-        assert _back(_edits_on(d, SENT_MESSAGE_ID + 1)[-1]) == _TO_ACTIVE
+        await d.tap(cb(render.CB_ENV, "e-parked"), message_id=60)  # a card no list opened
+        assert _back(_edits_on(d, 60)[-1]) == _TO_ACTIVE
+        await d.state_frame(_PARKED)  # and a live refresh keeps it
+        assert _back(_edits_on(d, 60)[-1]) == _TO_ACTIVE
 
     drive(controller, body)
 

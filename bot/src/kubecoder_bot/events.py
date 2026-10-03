@@ -7,10 +7,15 @@ below: ``state`` to :meth:`EventRenderer.handle_state`, ``gone`` to
 ``notification`` to :meth:`EventRenderer.handle_notification`, ``enrollment`` to
 :meth:`EventRenderer.handle_enrollment`, and ``timer`` / ``timer-gone`` to
 :meth:`EventRenderer.handle_timer` / :meth:`EventRenderer.handle_timer_gone` — the three kinds
-that name no env. The env-keyed kinds edit that env's tracked message(s) in place, or broadcast a
-fresh message to the allow-listed chats for an env the bot hasn't rendered yet (created
-out-of-band, or seen post-restart) — R4/R7. A state frame carries the whole environment and is
+that name no env. The env-keyed kinds edit that env's tracked message(s) in place; an env the bot
+has no message for renders nowhere. A state frame carries the whole environment and is
 idempotent, so a redelivered one renders the same card and there is nothing to de-duplicate.
+
+What needs the operator's attention is an **alert**: sent fresh and loud to every alerts chat
+(``Settings.alert_chat_ids``), untracked, and never to a chat that is only a UI chat. The frames
+alert on an env arriving at ``error``, an involuntary restart, a repo cleanup pending on arrival
+at running, an agent notification, an enrollment request, a timer run that failed or was skipped,
+and a timer's forced stop that ended sessions. Nothing else a frame does sends a message.
 
 An env's **session screens** are edited into that same tracked message, so a ``state`` frame
 skips a message showing one rather than replacing the operator's screen with the env card; the
@@ -19,9 +24,9 @@ screen from the set it carries.
 
 What a frame *means* is decided here, not upstream: the controller pushes an environment's
 projection, and :class:`~kubecoder_bot.fleet.FleetView` — seeded by :meth:`EventRenderer.seed` on
-every connect and advanced by every change the bot observes — says which word heads the card and
-which standalone messages fire. Nothing on the wire carries a display word, a name for a departed
-env or a name for a notification's env: the fleet the bot holds is where all three come from.
+every connect and advanced by every change the bot observes — says which alerts fire. Nothing on
+the wire carries a name for a departed env or a name for a notification's env: the fleet the bot
+holds is where both come from.
 
 The seed is the one entry point no frame drives, and on a reconnect it renders too: the changes it
 adopts happened while no subscriber was reading, so it converges the screen onto them — silently
@@ -39,7 +44,6 @@ import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from telegram.error import BadRequest
 from telegram.ext import Application
 
 from kubecoder_contracts import (
@@ -53,11 +57,10 @@ from kubecoder_contracts import (
 from . import render
 from .config import Settings
 from .controller_client import ControllerClient
-from .fleet import FAILED_WORD, FleetView
-from .messaging import send_or_edit
+from .fleet import FleetView
+from .messaging import send_alert, send_or_edit
 from .render import EnvList, RenderedMessage
 from .sessions import SessionSets, render_headless, render_sessions
-from .stash import WORKFLOW_INTERRUPTED
 from .state import BotState, SessionScreen, TimerClaim, TimerScreen
 from .timers import TimerSet, render_timer_list
 
@@ -67,8 +70,8 @@ logger = logging.getLogger(__name__)
 CardRender = Callable[[EnvList], RenderedMessage]
 
 
-def _card(env: Environment, header_word: str | None = None) -> CardRender:
-    return lambda origin: render.env_detail(env, header_word=header_word, origin=origin)
+def _card(env: Environment) -> CardRender:
+    return lambda origin: render.env_detail(env, origin=origin)
 
 
 class EventRenderer:
@@ -102,6 +105,9 @@ class EventRenderer:
         self._sessions = sessions
         self._timers = timers
         self._fleet = FleetView()
+        # The enrollment request ids whose prompt reached at least one alerts chat, for the life of
+        # the process: the controller re-announces every pending request on each connect.
+        self._announced: set[str] = set()
 
     async def seed(self) -> None:
         """Adopt the fleet as it stands, before any frame on this connection is read, and converge
@@ -122,9 +128,9 @@ class EventRenderer:
         that, a chat keeps a departed env's row, a status that moved while the bot was away, and a
         tracked card for an env the fleet no longer holds, until an unrelated env produces a frame.
 
-        All of it is silent and EDIT-ONLY, which is what keeps the seed's own silence
-        (:meth:`~kubecoder_bot.fleet.FleetView.seed`) intact: nothing here is observed, so no card
-        takes an arrival word and no path broadcasts. The process's first connect therefore renders
+        All of it is EDIT-ONLY, which is what keeps the seed's own silence
+        (:meth:`~kubecoder_bot.fleet.FleetView.seed`) intact: nothing here is observed, so nothing
+        alerts and nothing is sent. The process's first connect therefore renders
         nothing at all — nothing is tracked and no chat is showing a list. The re-render is
         unconditional rather than change-aware: Telegram answers an identical edit "message is not
         modified", which :func:`~kubecoder_bot.messaging.send_or_edit` swallows.
@@ -155,35 +161,25 @@ class EventRenderer:
         # newer state to render them from.
         self._fleet.seed(envs, retain=degraded)
         for env in envs:
-            await self._render_frame(env.env_id, _card(env), broadcast=False)
+            await self._render_frame(env.env_id, _card(env))
         await self._refresh_env_list()
 
     async def handle_state(self, env: Environment) -> None:
-        """Render one ``state`` frame: fold the projection into the fleet the bot holds, render the
-        env's card with the word the observation earned, fire the standalone messages it fires, and
-        refresh the env list a chat is showing."""
-        # One observed change, one card: a change carrying both a status flip and a restart heads
-        # the single card with one word rather than racing two renders against each other.
+        """Render one ``state`` frame: fold the projection into the fleet the bot holds, edit the
+        env's card, send the alerts the observation fires, and refresh the env list a chat is
+        showing."""
         observed = self._fleet.observe(env)
-        await self._render_frame(
-            env.env_id,
-            _card(env, observed.header_word),
-            broadcast=True,
-            silent=observed.header_word != FAILED_WORD,
-        )
+        await self._render_frame(env.env_id, _card(env))
+        if observed.failed:
+            await self._alert(render.env_failed_notification(env))
         # A pending repo cleanup surfaces when the bot watches an env ARRIVE at running (slice 058,
-        # C1; trigger preserved by D165's A2a) — one notification per arrival, so the handler
-        # /start response cannot double-fire it. It is a SECOND, standalone fresh broadcast —
-        # distinct from the detail card edited above — carrying the env's issues and the one Clean
-        # up control. Nothing pending → no notification.
+        # C1; trigger preserved by D165's A2a) — one alert per arrival, carrying the env's issues
+        # and the one Clean up control. Nothing pending → no alert.
         if observed.cleanup_notice:
-            await self._broadcast_fresh(render.issues_notification(env))
-        # An involuntary restart is a TRANSIENT fact: the card above says only that it happened and
-        # keeps saying it until the next re-render, so the reason goes out as its own message, which
-        # is gone from the operator's attention once read. Every restart the bot announces
-        # broadcasts, and every one of them reports a reason — that is the announcement gate.
+            await self._alert(render.issues_notification(env))
+        # Every restart the bot alerts on reports a reason — that is the alert's gate.
         if observed.restarted:
-            await self._broadcast_fresh(render.restart_notification(env))
+            await self._alert(render.restart_notification(env))
         await self._refresh_env_list()
 
     async def handle_gone(self, env_id: str) -> None:
@@ -192,8 +188,7 @@ class EventRenderer:
 
         The frame carries the env id and nothing else, so the label and the repo come from the env
         the bot holds — read here, BEFORE :meth:`~kubecoder_bot.fleet.FleetView.forget` drops it. A
-        departure for an env the bot never held renders nothing anyway: there is no card to edit and
-        this line never broadcasts."""
+        departure for an env the bot never held renders nothing anyway: there is no card to edit."""
         env = self._fleet.environment(env_id)
         label = render.display_label_or(env.name if env else None, env_id)
         repo = env.repo if env else ""
@@ -201,7 +196,7 @@ class EventRenderer:
         # line belongs on them like on any of its other messages.
         self.state.untrack_session_screens(env_id)
         departed = render.deleted(env_id, label, repo)
-        await self._render_frame(env_id, lambda _origin: departed, broadcast=False)
+        await self._render_frame(env_id, lambda _origin: departed)
         self.state.untrack_env(env_id)
         self._fleet.forget(env_id)
         self._sessions.forget(env_id)
@@ -239,46 +234,55 @@ class EventRenderer:
             await self._edit_safe(chat_id, message_id, rendered)
 
     async def handle_notification(self, note: AgentNotification) -> None:
-        """Render one ``notification`` frame — an agent's message to a human, broadcast standalone
-        to every allow-listed chat. It changes no env state, so it leaves the env list alone; its
-        display label comes from the env the bot holds, since the frame carries only the fact."""
+        """Render one ``notification`` frame — an agent's message to a human — as an alert. It
+        changes no env state, so it leaves the env list alone; its display label comes from the env
+        the bot holds, since the frame carries only the fact.
+
+        The agent's text is sent **verbatim** first so valid Telegram HTML from the agent renders
+        (the contract's pass-through); a chat whose Telegram refuses it with a ``BadRequest`` —
+        malformed markup or an over-length body — is sent it HTML-escaped and clamped, so a broken
+        ping arrives *degraded* rather than being lost (R2)."""
         env = self._fleet.environment(note.env_id)
         label = render.display_label_or(env.name if env else None, note.env_id)
-        await self._broadcast_notification(note.env_id, label, note.message)
+        await self._alert(
+            render.agent_notification(label, note.message),
+            degraded=render.agent_notification_degraded(label, note.message),
+        )
 
     async def handle_enrollment(self, request: PendingClientEnrollment) -> None:
         """Render one ``enrollment`` frame — a machine holding no credential asking to be enrolled
-        — as the operator's approve/deny prompt, broadcast standalone to every allow-listed chat
-        (187, R4 step 3).
+        — as the operator's approve/deny prompt, an alert (187, R4 step 3). It touches neither the
+        fleet nor the env list.
 
-        The one frame kind that names no env: it touches neither the fleet nor the env list, and
-        the prompt is deliberately UNTRACKED, like the issues and restart broadcasts — an
-        enrollment prompt is not an env card and must never be adopted as one.
-
-        The controller re-announces every still-pending request on each connect, so a reconnect
-        posts a **fresh** prompt for a request already on screen and a request answered between
-        the publish and a slow drain is announced too. Both are by design: every copy of the prompt
+        A request id is announced once for the life of the process: the controller re-announces
+        every still-pending request on each connect, and a re-announcement of one already announced
+        posts nothing. An id counts as announced only once its prompt reached at least one alerts
+        chat, so a prompt that reached none is posted on the next re-announcement. A request
+        answered between the publish and a slow drain is announced too: every copy of the prompt
         addresses the same request id, and whichever is answered second is told the request is
         closed."""
-        await self._broadcast_fresh(render.enrollment_prompt(request))
+        if request.request_id in self._announced:
+            return
+        if await self._alert(render.enrollment_prompt(request)):
+            self._announced.add(request.request_id)
 
     async def handle_timer(self, timer: Timer) -> None:
         """Render one ``timer`` frame: adopt the timer, re-render the Timers screens it moves, and
-        broadcast standalone to every allow-listed chat a run the bot watched end in
-        ``lastFailure`` — skipped or failed — and a forced stop of an environment on the timer's
-        overflow lease that ended someone's sessions. A success, a run starting and a timer first
-        seen here announce nothing (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
+        alert on a run the bot watched end in ``lastFailure`` — skipped or failed — and on a forced
+        stop of an environment on the timer's overflow lease that ended someone's sessions. A
+        success, a run starting and a timer first seen here alert nothing
+        (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
 
-        The messages name each environment by its visible name, read from the fleet the bot holds;
+        The alerts name each environment by its visible name, read from the fleet the bot holds;
         one it does not hold is named by its env id."""
         news = self._timers.observe(timer)
         await self._refresh_timer_screens(timer.timer_id)
         if news.failure is not None:
-            await self._broadcast_fresh(
+            await self._alert(
                 render.timer_failure_notification(timer, news.failure, self._fleet_labels())
             )
         if news.forced_stop is not None:
-            await self._broadcast_fresh(
+            await self._alert(
                 render.timer_forced_stop_notification(timer, news.forced_stop, self._fleet_labels())
             )
 
@@ -349,105 +353,25 @@ class EventRenderer:
             for chat_id, message_id, view in held:
                 await self._edit_safe(chat_id, message_id, lists[view])
 
-    async def _render_frame(
-        self, env_id: str, card: CardRender, *, broadcast: bool, silent: bool = False
-    ) -> None:
-        """Edit the env's tracked message(s) in place — skipping any that is showing one of the
-        env's session screens — or, when ``broadcast`` and nothing is tracked, post a fresh
-        broadcast to every allow-listed chat. Each tracked message renders ``card`` with the env
-        list its own card returns to; a broadcast card came from no list and returns to the
-        active one. ``silent`` applies only to
-        the fresh broadcast (BT-07): a routine broadcast is silent, an env the bot watched arrive
-        at ``error`` is loud. Edits inherently never notify, so ``silent`` is ignored on the edit
-        path. ``silent`` stays an opaque bool here — the observation→loudness decision is made in
-        :meth:`handle_state`, keeping this method ignorant of what was observed."""
-        targets = self.state.messages_for(env_id)
-        if targets:
-            for chat_id, message_id in targets:
-                # A message showing one of this env's session screens is the view the operator is
-                # on: the card would replace it under them. It stays TRACKED, so the card lands
-                # there again the moment the screen backs out — and so nothing here broadcasts a
-                # second card just because the one tracked message is busy.
-                if self.state.holds_session_screen(chat_id, message_id):
-                    continue
-                origin = self.state.card_origin(env_id, chat_id, message_id)
-                await self._edit_safe(chat_id, message_id, card(origin))
-        elif broadcast:
-            # Env we've never rendered: announce it to every allow-listed chat and remember
-            # the message for future edits.
-            rendered = card(EnvList.active)
-            for chat_id in self.settings.allowed_chat_ids:
-                try:
-                    message_id = await send_or_edit(
-                        self.bot, chat_id, rendered, disable_notification=silent
-                    )
-                    self.state.track_message(env_id, chat_id, message_id, EnvList.active)
-                    self._note_arrival(chat_id)
-                except Exception:  # noqa: BLE001 — one chat failing must not block the rest
-                    logger.warning("failed to post event to chat %s", chat_id, exc_info=True)
+    async def _render_frame(self, env_id: str, card: CardRender) -> None:
+        """Edit the env's tracked message(s) in place, skipping any that is showing one of the
+        env's session screens. Each tracked message renders ``card`` with the env list its own card
+        returns to. An env tracked nowhere renders nowhere."""
+        for chat_id, message_id in self.state.messages_for(env_id):
+            # A message showing one of this env's session screens is the view the operator is on:
+            # the card would replace it under them. It stays TRACKED, so the card lands there again
+            # the moment the screen backs out.
+            if self.state.holds_session_screen(chat_id, message_id):
+                continue
+            origin = self.state.card_origin(env_id, chat_id, message_id)
+            await self._edit_safe(chat_id, message_id, card(origin))
 
-    async def _broadcast_notification(self, env_id: str, label: str, message: str) -> None:
-        """Broadcast one notification frame fresh to every allow-listed chat (R2). The agent's
-        text is sent **verbatim** first so valid Telegram HTML from the agent renders (the
-        contract's pass-through); on a Telegram ``BadRequest`` — malformed markup or an
-        over-length body — the message is re-sent HTML-escaped as plain text, clamped to the
-        notification budget, so a broken ping arrives *degraded* rather than being lost. Per-chat
-        error isolation matches the lifecycle broadcast — one chat failing never blocks the rest —
-        and the degrade is per chat: a chat that took the verbatim send never sees the fallback."""
-        verbatim = render.agent_notification(env_id, label, message)
-        for chat_id in self.settings.allowed_chat_ids:
-            try:
-                await send_or_edit(self.bot, chat_id, verbatim)
-                self._note_arrival(chat_id)
-            except BadRequest:
-                # Malformed or over-length markup — re-send the escaped, clamped fallback so the
-                # notification still arrives.
-                try:
-                    await send_or_edit(
-                        self.bot,
-                        chat_id,
-                        render.agent_notification_degraded(env_id, label, message),
-                    )
-                    self._note_arrival(chat_id)
-                except Exception:  # noqa: BLE001 — one chat failing must not block the rest
-                    logger.warning(
-                        "failed to post degraded notification to chat %s", chat_id, exc_info=True
-                    )
-            except Exception:  # noqa: BLE001 — one chat failing must not block the rest
-                logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
-
-    async def _broadcast_fresh(self, rendered: RenderedMessage) -> None:
-        """Post a standalone message *fresh + untracked* to every allow-listed chat — the path the
-        issues notification (D165), the restart broadcast, the enrollment prompt (187) and the timer
-        skip / failure message take.
-
-        Untracked on purpose: the tracked card is ``BotState._env_messages``, and tracking one of
-        these would re-point the env's later lifecycle edits at it and orphan the real detail card.
-
-        Reuses ``send_or_edit``'s fresh send with the same per-chat error isolation as the
-        lifecycle broadcast, never consulting or updating the env's tracked detail snapshot, and
-        **loud** — a standalone message exists because the operator should see it now, where the
-        card path is silent for everything but an env observed arriving at ``error``. A
-        bot-rendered message is already escaped + budgeted, so there is no degrade path here — an
-        agent notification takes its own degrade-aware :meth:`_broadcast_notification`."""
-        for chat_id in self.settings.allowed_chat_ids:
-            try:
-                await send_or_edit(self.bot, chat_id, rendered)
-                self._note_arrival(chat_id)
-            except Exception:  # noqa: BLE001 — one chat failing must not block the rest
-                logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
-
-    def _note_arrival(self, chat_id: int) -> None:
-        """Raise the flag that says a message has APPEARED in ``chat_id`` — every fresh send this
-        class makes, and only those. A create or rename waiting on typed input there is over from
-        that moment (R5's interleaving rule): its prompt is no longer the bottom of the chat, so
-        the next line the operator types is not an answer to it. The conversation reads and clears
-        the flag (:mod:`kubecoder_bot.handlers`).
-
-        :meth:`_edit_safe` deliberately does not call this: an in-place edit of a card already on
-        screen leaves the flow's prompt exactly where it was, and every env state transition edits
-        its tracked card — counting those would cancel a rename on background churn."""
-        self._application.chat_data[chat_id][WORKFLOW_INTERRUPTED] = True
+    async def _alert(
+        self, rendered: RenderedMessage, *, degraded: RenderedMessage | None = None
+    ) -> int:
+        """Send an alert to every alerts chat (:func:`~kubecoder_bot.messaging.send_alert`), and
+        say how many it reached."""
+        return await send_alert(self.bot, self.settings.alert_chat_ids, rendered, degraded=degraded)
 
     async def _edit_safe(self, chat_id: int, message_id: int, rendered: RenderedMessage) -> None:
         try:

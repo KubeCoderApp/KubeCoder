@@ -15,10 +15,9 @@ Topology (registered by :func:`register_handlers`):
   ``AWAITING_REPO`` create flow (R3: recents → type-to-search → tap-to-create) and the
   ``AWAITING_NAME`` rename free-text capture. Anything that is not the live state's own next
   step ends the flow and then does what it says — or says only that it ended, when it names no
-  screen (a non-text message, an edit, a forward) — which is R5's navigation rule; and a message
-  appearing in the chat while it waits on typed input ends it for its own next step too (R5's
-  interleaving rule); a mid-rename ``Create`` tap is a reentry of the same conversation's Create
-  entry_point (no cross-conversation handoff).
+  screen (a non-text message, an edit, a forward) — which is R5's navigation rule; an alert landing
+  in the chat while it waits on typed input ends nothing; a mid-rename ``Create`` tap is a reentry
+  of the same conversation's Create entry_point (no cross-conversation handoff).
 - **Commands** — ``/start`` ``/help`` (intro), ``/ls``, ``/capacity``, ``/clients``.
 - **Env actions** — one :class:`~telegram.ext.CallbackQueryHandler` for the per-env detail
   buttons and the remaining menu taps.
@@ -37,13 +36,10 @@ deliberately left out.
 
 from __future__ import annotations
 
-import functools
 import logging
 import secrets
 import warnings
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any
 
 from telegram import Update
 from telegram.constants import ChatType, ParseMode
@@ -62,13 +58,12 @@ from kubecoder_contracts import ClientItem, Environment, SessionView, Timer, Tun
 
 from . import render
 from .controller_client import ControllerClient, ControllerError
-from .messaging import _NO_PREVIEW, send_or_edit
+from .messaging import _NO_PREVIEW, send_alert, send_or_edit
 from .sessions import SessionSets, render_headless, render_sessions
 from .stash import (
     CWD_CANDIDATES,
     HEADLESS_STASH,
     SESSION_STASH,
-    WORKFLOW_INTERRUPTED,
     screen_token,
     stash_get,
     stash_put,
@@ -251,15 +246,13 @@ async def _retire_prompt(
 
 def _drop_workflow_stashes(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Forget everything the merged create/rename conversation holds — the create picker's
-    candidate generation, the rename's target env_id + prompt message_id, and the flag R5's
-    interleaving rule reads. Dropping all four is what leaves nothing behind that could resolve a
-    later tap, capture a later line, or refuse the next flow. ``rename_cancel`` is the one abandon
-    path that does not come through here: it pops the rename pair inline and leaves the flag to the
-    next flow's window, which clears it on the way into waiting."""
+    candidate generation and the rename's target env_id + prompt message_id. Dropping all three is
+    what leaves nothing behind that could resolve a later tap or capture a later line.
+    ``rename_cancel`` is the one abandon path that does not come through here: it pops the rename
+    pair inline."""
     context.chat_data.pop(_CANDIDATES, None)
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
-    context.chat_data.pop(WORKFLOW_INTERRUPTED, None)
 
 
 async def _ack(query) -> None:
@@ -272,88 +265,6 @@ async def _ack(query) -> None:
         await query.answer()
     except Exception:  # noqa: BLE001 — the ack is cosmetic; a failure must never abort the flow
         logger.debug("answering callback query failed", exc_info=True)
-
-
-# --- a message that landed while the flow waited (R5's interleaving rule) ----------------
-#
-# A create or rename waiting on typed input is answered by whatever the operator sends next — so a
-# message APPEARING in the chat in the meantime moves the prompt off the bottom and the next line
-# is no longer an answer to it. The flow is over from that moment, for the typed line and for every
-# one of its own controls alike: ``Clear`` is a rename (an empty name resets the title to the env
-# id) and ``rok:`` creates an environment, so a control surviving here would land the very mutation
-# the cancellation exists to stop.
-#
-# The two halves are a flag on ``chat_data`` (:data:`~kubecoder_bot.stash.WORKFLOW_INTERRUPTED`):
-# :meth:`~kubecoder_bot.events.EventRenderer._note_arrival` raises it on the frame paths' fresh
-# sends, and the wrappers below read it where the flow next acts and clear it whenever the flow
-# renders and goes back to waiting. Checking at the flow's own handlers rather than at every
-# outbound send is what keeps the rule inside the conversation.
-#
-# The prompt's ``« Back`` (:func:`rename_cancel`) is deliberately NOT guarded: it neither mutates
-# nor keeps the flow alive — it drops the stashes and renders the env detail, which is the same
-# outcome R5's navigation rule gives every other button. Guarding it would make the one tap that
-# already ends the flow the one tap that answers with a refusal instead of its screen.
-
-
-async def _cancel_interrupted(update: Update, context: ContextTypes.DEFAULT_TYPE, flow: str) -> int:
-    """End the flow a message interrupted and say so, instead of acting. A FRESH send, never an
-    edit of the prompt or picker the operator acted on: the interruption is a message having
-    appeared, so that message — not the flow's screen — is what the chat now ends with, and the
-    answer belongs where the operator is looking."""
-    _drop_workflow_stashes(context)
-    if update.callback_query is not None:
-        await _ack(update.callback_query)
-    await send_or_edit(context.bot, update.effective_chat.id, render.workflow_interrupted(flow))
-    return ConversationHandler.END
-
-
-def _opens_flow_window(
-    handler: Callable[..., Awaitable[Any]],
-) -> Callable[..., Awaitable[Any]]:
-    """Wrap a handler of the merged conversation so that returning into a waiting state opens a
-    FRESH window: the flow has just rendered, so whatever landed before that is behind the
-    operator's eyes and interrupts nothing.
-
-    Every path into ``AWAITING_REPO``/``AWAITING_NAME`` runs through one of these wrappers, which is
-    what makes a flag left standing by a flow that ENDed harmless — the next flow clears it on its
-    way into waiting, before anything can read it."""
-
-    @functools.wraps(handler)
-    async def wrapper(
-        update: Update, context: ContextTypes.DEFAULT_TYPE, *args: Any, **kwargs: Any
-    ) -> Any:
-        state = await handler(update, context, *args, **kwargs)
-        if state in (AWAITING_REPO, AWAITING_NAME):
-            context.chat_data.pop(WORKFLOW_INTERRUPTED, None)
-        return state
-
-    return wrapper
-
-
-def _flow_step(
-    flow: str,
-) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
-    """Wrap one of the live conversation's own steps with the interleaving rule: if a message has
-    appeared since the flow last rendered, the step does not act — the flow is cancelled and
-    answered, whichever step it was. ``flow`` is the word the answer names it by.
-
-    The conversation's ENTRY points take :func:`_opens_flow_window` alone: they start a flow rather
-    than act inside one, so nothing that landed before them is an interruption of anything."""
-
-    def decorate(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-        stepped = _opens_flow_window(handler)
-
-        @functools.wraps(handler)
-        async def wrapper(
-            update: Update, context: ContextTypes.DEFAULT_TYPE, *args: Any, **kwargs: Any
-        ) -> Any:
-            if context.chat_data.get(WORKFLOW_INTERRUPTED):
-                return await _cancel_interrupted(update, context, flow)
-            return await stepped(update, context, *args, **kwargs)
-
-        return wrapper
-
-    return decorate
 
 
 # --- intro / menu -----------------------------------------------------------------------
@@ -374,7 +285,6 @@ async def idle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # --- /create conversation (R3) ----------------------------------------------------------
 
 
-@_opens_flow_window
 @with_typing
 async def create_entry(
     update: Update, context: ContextTypes.DEFAULT_TYPE, *, already_answered: bool = False
@@ -421,7 +331,6 @@ async def create_entry(
     return AWAITING_REPO
 
 
-@_flow_step("create")
 @with_typing
 async def search_repos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Typed text during /create → controller fuzzy match (R3.2), rendered by the
@@ -473,7 +382,6 @@ def _candidate(context: ContextTypes.DEFAULT_TYPE, token: str, idx_str: str):
     return candidates[i] if 0 <= i < len(candidates) else None
 
 
-@_flow_step("create")
 @with_typing
 async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Tap a repo — from the **recents** list or from a **fuzzy search**, alike: confirm the exact
@@ -496,11 +404,10 @@ async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return AWAITING_REPO
 
 
-@_flow_step("create")
 @with_typing
 async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Confirm-create of the picked repo (the ``rok:`` tap), whichever picker it came from: POST
-    /environments for the confirmed repo, then track → "Creating…" → end (R4). Runs inside /create
+    /environments for the confirmed repo, then track → the card → end (R4). Runs inside /create
     so the token-keyed candidate stash still resolves the index — which is why ``pick_repo`` stays
     in AWAITING_REPO when it raises the confirm. A confirm left on screen after a new picker render
     carries a superseded generation token, so it misses and restarts rather than creating the repo
@@ -516,7 +423,6 @@ async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     return await _do_create(context, chat_id, message_id, repo.repo)
 
 
-@_flow_step("create")
 @with_typing
 async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Back out of the confirm (the ``rbk:<token>`` tap): re-render the picker the operator came
@@ -541,15 +447,15 @@ async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
 async def _do_create(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, repo: str
 ) -> int:
-    """POST /environments → render "Creating…" in place, track the message so the eventual
-    ready/error event edits it, and end the conversation. A blocked create renders the
+    """POST /environments → render the new env's card in place, track the message so later state
+    frames edit it, and end the conversation. A blocked create renders the
     refusal inline and stays in the workflow so the operator can retry (R6)."""
     try:
         env = await _controller(context).create_environment(repo)
     except ControllerError as exc:
         await _refuse(context, chat_id, exc)
         return AWAITING_REPO
-    await _render_card(context, chat_id, message_id, env, header_word="Creating…")
+    await _render_card(context, chat_id, message_id, env)
     context.chat_data.pop(_CANDIDATES, None)
     return ConversationHandler.END
 
@@ -676,14 +582,16 @@ async def workflow_abandon_message(update: Update, context: ContextTypes.DEFAULT
     typed-line routes, the hub labels and the command fallback all declined.
 
     There is nothing to do afterwards — none of these shapes names a screen the way a command or a
-    button does — so the answer IS the screen, the same terminal the interleaving rule renders."""
-    return await _cancel_interrupted(update, context, _live_flow(context))
+    button does — so the answer IS the screen."""
+    flow = _live_flow(context)
+    _drop_workflow_stashes(context)
+    await send_or_edit(context.bot, update.effective_chat.id, render.workflow_interrupted(flow))
+    return ConversationHandler.END
 
 
 # --- rename capture (BT-01/02/03/05) ----------------------------------------------------
 
 
-@_opens_flow_window
 @with_typing
 async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Enter the rename capture (the ``ren:`` tap): GET the env to label the prompt, edit the
@@ -716,7 +624,6 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     return AWAITING_NAME
 
 
-@_flow_step("rename")
 @with_typing
 async def rename_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The typed new name (free text in AWAITING_NAME). Sent verbatim — the controller trims,
@@ -729,7 +636,6 @@ async def rename_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     return await _do_rename(update, context, env_id, update.message.text or "", typed=True)
 
 
-@_flow_step("rename")
 @with_typing
 async def rename_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The Clear control (the ``renclr:`` tap): rename with an empty name (a clear → the title
@@ -753,11 +659,7 @@ async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     back. (Every other way out of AWAITING_NAME routes elsewhere: a ``Create`` / ``Rename`` tap to
     an entry_point, ``Envs`` / ``Home`` to :func:`action_hub_abandon`, a command to
     :func:`workflow_abandon_command`, any other button to :func:`workflow_abandon_callback` — so
-    this handler only ever sees an ``e:`` tap, the prompt's own « Back or an older env card.)
-
-    The one step of the flow that takes no interleaving guard, for the reason given where that rule
-    is implemented: this is already the cancellation, so guarding it would answer a refusal where
-    every other button gets its screen."""
+    this handler only ever sees an ``e:`` tap, the prompt's own « Back or an older env card.)"""
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     query = update.callback_query
@@ -833,9 +735,7 @@ async def _do_rename(
         await _render_card(context, chat_id, prompt_id, env)
     else:
         # A lost stash (a bot restart mid-capture) leaves no prompt to edit: the card is sent
-        # fresh and left untracked — tracking None would wrongly route the next state frame to
-        # the fresh-broadcast path (M-1) — and the next frame broadcasts fresh, the existing
-        # harmless behaviour for an untracked env.
+        # fresh and left untracked.
         await send_or_edit(context.bot, chat_id, render.env_detail(env))
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
@@ -1017,7 +917,6 @@ async def _render_card(
     env: Environment,
     *,
     origin: render.EnvList | None = None,
-    header_word: str | None = None,
 ) -> None:
     """Track ``message_id`` as ``env``'s card — ``origin`` as
     :meth:`~kubecoder_bot.state.BotState.track_message` takes it — then render the card there with
@@ -1025,7 +924,7 @@ async def _render_card(
     state = _state(context)
     state.track_message(env.env_id, chat_id, message_id, origin)
     back_to = state.card_origin(env.env_id, chat_id, message_id)
-    card = render.env_detail(env, header_word=header_word, origin=back_to)
+    card = render.env_detail(env, origin=back_to)
     await send_or_edit(context.bot, chat_id, card, message_id)
 
 
@@ -1088,14 +987,16 @@ async def _tunnel(
     """Tap "Start tunnel" → start the tunnel, then GET the env and re-render the detail in
     place (mirroring the lifecycle op → GET → render flow, since ``start_tunnel`` returns a
     ``TunnelStatus``, not an ``Environment``). On ``login_required`` the detail still shows
-    "Start tunnel" (the tunnel isn't active yet), so additionally post the live device-login
-    info as a fresh, button-less one-off message (BT-04)."""
+    "Start tunnel" (the tunnel isn't active yet), and the live device-login info goes to the
+    alerts chats as an alert of its own (BT-04): the login is one-time and shared across all
+    envs, so it is no part of the card."""
     controller = _controller(context)
     status = await controller.start_tunnel(env_id)
     env = await controller.get_environment(env_id)
     await _render_card(context, chat_id, message_id, env)
     if status.state == TunnelState.login_required:
-        await send_or_edit(context.bot, chat_id, render.tunnel_login_message(status))
+        alert_chat_ids = context.bot_data[_SETTINGS].alert_chat_ids
+        await send_alert(context.bot, alert_chat_ids, render.tunnel_login_message(status))
 
 
 # --- sessions ---------------------------------------------------------------------------

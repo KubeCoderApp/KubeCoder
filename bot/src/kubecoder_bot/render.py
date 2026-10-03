@@ -1087,12 +1087,9 @@ def _env_icon(env: Environment) -> str:
     return _status_emoji(env.status)
 
 
-def env_detail(
-    env: Environment, *, header_word: str | None = None, origin: EnvList = EnvList.active
-) -> RenderedMessage:
+def env_detail(env: Environment, *, origin: EnvList = EnvList.active) -> RenderedMessage:
     """Render the env-detail block (Option A): a single status header line ``{icon} {Word}``
-    (the icon from :func:`_env_icon`, the word from ``header_word`` when the caller observed a
-    change it has a word for, else synthesized from the env's status), the de-iconed bold env id,
+    (the icon from :func:`_env_icon`, the word the env's own status), the de-iconed bold env id,
     the ``repo · ref · profile`` meta line, the env's error/warning channel, and the port links (on
     ready). The status is the header line only — there is no separate status line, so the
     icon and word each appear once.
@@ -1111,8 +1108,7 @@ def env_detail(
     URL argument and every call site is identical. The bot configures nothing here.
 
     Every card state's « Back returns to ``origin``, the env list the card was opened from."""
-    word = header_word if header_word is not None else _status_word(env.status)
-    header = f"{_env_icon(env)} <b>{esc(word)}</b>"
+    header = f"{_env_icon(env)} <b>{esc(_status_word(env.status))}</b>"
     if env.mode is EnvMode.recovery:
         header += f" · <b>{_RECOVERY_WORD}</b>"
     if env.status_reason:
@@ -1277,32 +1273,24 @@ def deleted(env_id: str, label: str, repo: str = "") -> RenderedMessage:
     return RenderedMessage(text)
 
 
-def agent_notification(env_id: str, label: str, message: str) -> RenderedMessage:
-    """An agent-notification broadcast: a minimal ``<b>{label}</b>`` scoping label (the display
-    name when set, else the env_id, escaped) followed by the agent's ``message`` passed through
+def agent_notification(label: str, message: str) -> RenderedMessage:
+    """An agent-notification alert: a minimal ``<b>{label}</b>`` scoping label (the display name
+    when set, else the env_id, escaped) followed by the agent's ``message`` passed through
     **verbatim** so its own Telegram HTML markup renders. The message body is deliberately *not*
-    escaped — malformed HTML from the agent is the agent's problem. One inline ``Open`` button
-    (BT-06) routes to that env's detail (``CB_ENV``, keyed on the env_id, reusing the existing
-    env-detail callback), no decorative emoji."""
-    return RenderedMessage(
-        f"<b>{esc(label)}</b>\n{message}",
-        [[button("Open", cb(CB_ENV, env_id))]],
-    )
+    escaped — malformed HTML from the agent is the agent's problem. No control, no decorative
+    emoji."""
+    return RenderedMessage(f"<b>{esc(label)}</b>\n{message}")
 
 
-def agent_notification_degraded(env_id: str, label: str, message: str) -> RenderedMessage:
+def agent_notification_degraded(label: str, message: str) -> RenderedMessage:
     """The **degraded** agent-notification fallback (R2), used only when the verbatim send
     raises a Telegram ``BadRequest`` (malformed markup, or an over-length body): the agent's
     ``message`` is HTML-escaped — so broken markup can no longer raise — and clamped to
-    :data:`_NOTIFICATION_BUDGET`, under the same ``<b>{label}</b>`` scoping header and single
-    ``Open`` button (:data:`CB_ENV`) as :func:`agent_notification`. A degraded ping still
-    arrives; a well-formed, in-budget notification never reaches here (it took the verbatim
-    path)."""
+    :data:`_NOTIFICATION_BUDGET`, under the same ``<b>{label}</b>`` scoping header as
+    :func:`agent_notification`. A degraded ping still arrives; a well-formed, in-budget
+    notification never reaches here (it took the verbatim path)."""
     body = _clamp_escaped(message, _NOTIFICATION_BUDGET, keep="start")
-    return RenderedMessage(
-        f"<b>{esc(label)}</b>\n{body}",
-        [[button("Open", cb(CB_ENV, env_id))]],
-    )
+    return RenderedMessage(f"<b>{esc(label)}</b>\n{body}")
 
 
 # --- the proactive issues notification (D165) -------------------------------------------
@@ -1313,8 +1301,8 @@ _NO_ISSUES_LINE = "No outstanding issues."
 
 
 def issues_notification(env: Environment) -> RenderedMessage:
-    """The standalone issues notification — broadcast fresh when an env starts with a repo cleanup
-    pending (``events.py``), and re-rendered in place after a Clean up tap.
+    """The repo-cleanup alert — sent fresh to the alerts chats when an env starts with a repo
+    cleanup pending (``events.py``), and re-rendered in place after a Clean up tap.
 
     It is the SAME generic renderer the env card uses (:func:`_issues_section`, D165) under the
     env's display label, in the ``<b>{label}</b>`` + body shape :func:`agent_notification` uses —
@@ -1328,10 +1316,8 @@ def issues_notification(env: Environment) -> RenderedMessage:
     while ``cleanup_pending`` — so the post-cleanup re-render is a terminal, button-less line. The
     env id rides inline in that control's callback data, so — unlike the per-copy tree it replaces
     — nothing is stashed per chat for a tap to resolve, and a stale tap is safe by construction
-    rather than by a token lookup. There is deliberately **no env-nav button**: this message is a
-    fresh, UNTRACKED broadcast, and a :data:`CB_ENV` control on it would re-track the env-detail
-    card onto the notification and orphan the real one. That hazard is the reason the retired
-    dead-weight tree carried its own verbs, and it outlives the tree that implemented it."""
+    rather than by a token lookup. There is deliberately **no env-nav button**: no alert
+    navigates."""
     lines = [f"<b>{esc(display_label(env))}</b>"]
     if env.mode is EnvMode.recovery:
         lines.append(f"<b>{_RECOVERY_WORD}</b>")
@@ -1342,39 +1328,48 @@ def issues_notification(env: Environment) -> RenderedMessage:
     return RenderedMessage("\n".join(lines), rows)
 
 
-# --- the involuntary-restart broadcast --------------------------------------------------
+# --- the env-failed and involuntary-restart alerts -------------------------------------
 
-# The one free string on the restart broadcast. `PodInfo.restart_reason` is a raw Kubernetes token
-# in practice (OOMKilled/Evicted/Error), but the contract bounds neither its length nor its
-# content, so it is clamped like every other producer-authored string off the wire.
+
+def env_failed_notification(env: Environment) -> RenderedMessage:
+    """The alert for an env the bot watched arrive at ``error``: ``❌ {label} failed: {reason}``,
+    the reason the env's ``status_reason`` (clamped as on the card header, and absent with it),
+    then the first error-severity issue line when the env carries one. No control."""
+    line = f"❌ {esc(display_label(env))} failed"
+    if env.status_reason:
+        line += f": {_clamp_escaped(env.status_reason, _STATUS_REASON_BUDGET, keep='both')}"
+    lines = [line]
+    first_error = next(
+        (issue for issue in env.issues if issue.severity is IssueSeverity.error), None
+    )
+    if first_error is not None:
+        lines.append(_issue_line(first_error))
+    return RenderedMessage("\n".join(lines))
+
+
+# The one free string on the restart alert. `PodInfo.restart_reason` is a raw Kubernetes token in
+# practice (OOMKilled/Evicted/Error), but the contract bounds neither its length nor its content,
+# so it is clamped like every other producer-authored string off the wire.
 _RESTART_BROADCAST_BUDGET = 200
 
 
 def restart_notification(env: Environment) -> RenderedMessage:
-    """The standalone involuntary-restart broadcast (``events.py``): a pod restart is a
-    **transient** fact, so it arrives as its own message and clears itself by being one, rather
-    than sitting on the card until something restarts the env.
-
-    The shape is :func:`agent_notification`'s — the env's display label, one line, one ``Open``
-    control (:data:`CB_ENV`, BT-06) routing to that env's detail. The line states the reason as the
-    controller reports it (``Restarted: {reason} (exit {code})``, the exit code appended only when
-    the pod reported one — an involuntary termination need not carry one); the Kubernetes tokens
-    get no curation here.
+    """The involuntary-restart alert (``events.py``), one line:
+    ``🔁 {label} restarted: {reason} (exit {code})`` — the reason as the controller reports it, the
+    exit code appended only when the pod reported one (an involuntary termination need not carry
+    one); the Kubernetes tokens get no curation here. No control.
 
     Total over the wire model like every renderer here — ``pod`` is optional on ``Environment``
     and neither field is bounded by the contract — so a snapshot carrying no reason renders the
-    bare ``Restarted`` line. The bot announces a restart only for a pod that reports one
-    (``fleet.FleetView.observe``), which is the gate this message rides."""
+    bare ``restarted`` line. The bot alerts a restart only for a pod that reports one
+    (``fleet.FleetView.observe``)."""
+    line = f"🔁 {esc(display_label(env))} restarted"
     pod = env.pod
-    line = "Restarted"
     if pod is not None and pod.restart_reason:
         line += f": {_clamp_escaped(pod.restart_reason, _RESTART_BROADCAST_BUDGET, keep='start')}"
         if pod.restart_exit_code is not None:
             line += f" (exit {pod.restart_exit_code})"
-    return RenderedMessage(
-        f"<b>{esc(display_label(env))}</b>\n{line}",
-        [[button("Open", cb(CB_ENV, env.env_id))]],
-    )
+    return RenderedMessage(line)
 
 
 # --- the timer skip / failure broadcast -------------------------------------------------
@@ -1692,8 +1687,8 @@ def timer_delete_confirm(timer: Timer, *, token: str, index: str) -> RenderedMes
 
 
 def tunnel_login_message(status: TunnelStatus) -> RenderedMessage:
-    """The one-off device-login message (BT-04) posted when a Start-tunnel tap reports
-    ``login_required`` — the live :class:`TunnelStatus` carries the device-login
+    """The one-off device-login alert (BT-04), sent to the alerts chats when a Start-tunnel tap
+    reports ``login_required`` — the live :class:`TunnelStatus` carries the device-login
     ``verification_uri`` + ``user_code`` (and an optional ``expires_at``), which the env
     snapshot does not. Button-less (no Refresh): after logging in the operator taps "Start
     tunnel" again. Operator-facing data is HTML-escaped."""
@@ -2320,10 +2315,10 @@ def view_expired() -> RenderedMessage:
 
 
 def workflow_interrupted(flow: str) -> RenderedMessage:
-    """The terminal line for a ``/create`` or ``/rename`` cancelled because a message landed in the
-    chat while it was waiting for typed input (R5's interleaving rule) — ``flow`` is the word for
-    which, "create" or "rename". Said rather than swallowed: the operator's next line or tap does
-    not act, so without this they would watch a name they typed do nothing.
+    """The terminal line for a ``/create`` or ``/rename`` ended by a message that is not its typed
+    answer — one carrying no text, an edit, a forward (R5's navigation rule) — ``flow`` is the word
+    for which, "create" or "rename". Said rather than swallowed: without it the operator would watch
+    what they sent do nothing.
 
     Carries the same Envs control :func:`view_expired` does, and for the same reason — the flow is
     over and the screen it left behind is spent, so the recovery is a route on rather than a

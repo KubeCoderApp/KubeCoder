@@ -4,7 +4,8 @@ renderer.
 A :class:`~kubecoder_bot.render.RenderedMessage` carries text + button rows; here we wrap
 the rows in an :class:`~telegram.InlineKeyboardMarkup` and post or edit. Editing a tracked
 message in place (button-driven navigation, stream frames) keeps the chat tidy; a fresh
-send is used when there is no message to edit (typed commands, broadcasts).
+send is used when there is no message to edit (typed commands, alerts). :func:`send_alert` is
+the one path an alert takes to the alerts chats, built on the same send.
 
 A fresh send carries **exactly one** of {a persistent reply keyboard, an inline keyboard,
 nothing}: a ``RenderedMessage`` that sets ``reply_keyboard`` (the intro and the two typed-input
@@ -23,11 +24,16 @@ env card) so later stream frames edit it in place.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterable
+
 from telegram import Bot, InlineKeyboardMarkup, LinkPreviewOptions
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
 from .render import RenderedMessage
+
+logger = logging.getLogger(__name__)
 
 # Port links and device-login URLs shouldn't sprout link previews.
 _NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
@@ -46,12 +52,10 @@ async def send_or_edit(
     an empty keyboard clears stale buttons (e.g. on delete); re-rendering identical content
     makes Telegram answer "message is not modified", a benign no-op we swallow.
 
-    ``disable_notification`` is **default-loud** and applied **only on the fresh send** (BT-07):
-    the frame-driven broadcast path passes silent for every change but an env observed arriving at
-    ``error``; every handler-driven send keeps the default and stays loud. The edit path ignores it
-    (edits never notify). A fresh send attaches a reply keyboard when the rendered message carries
-    one (the intro, the typed-input placeholders), else its inline keyboard, else nothing — never
-    both; the edit path never attaches a reply keyboard."""
+    ``disable_notification`` is **default-loud** and applied **only on the fresh send** (BT-07);
+    the edit path ignores it (edits never notify). A fresh send attaches a reply keyboard when the
+    rendered message carries one (the intro, the typed-input placeholders), else its inline
+    keyboard, else nothing — never both; the edit path never attaches a reply keyboard."""
     if message_id is not None:
         try:
             await bot.edit_message_text(
@@ -82,3 +86,32 @@ async def send_or_edit(
         disable_notification=disable_notification,
     )
     return message.message_id
+
+
+async def send_alert(
+    bot: Bot,
+    chat_ids: Iterable[int],
+    rendered: RenderedMessage,
+    *,
+    degraded: RenderedMessage | None = None,
+) -> int:
+    """Send an alert fresh and loud to every chat in ``chat_ids``, untracked, and return how many
+    chats it reached. One chat's failure is logged and never blocks the rest.
+
+    ``degraded`` is what a chat is sent instead when Telegram refuses ``rendered`` with a
+    ``BadRequest`` — the agent notification's escaped, clamped fallback, whose verbatim HTML is the
+    agent's and may not parse. The retry is per chat: a chat that took ``rendered`` never sees it.
+    Without one, a refused send is that chat's failure like any other."""
+    reached = 0
+    for chat_id in chat_ids:
+        try:
+            try:
+                await send_or_edit(bot, chat_id, rendered)
+            except BadRequest:
+                if degraded is None:
+                    raise
+                await send_or_edit(bot, chat_id, degraded)
+            reached += 1
+        except Exception:  # noqa: BLE001 — one chat failing must not block the rest
+            logger.warning("failed to post alert to chat %s", chat_id, exc_info=True)
+    return reached

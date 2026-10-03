@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -1424,29 +1425,26 @@ def test_deleted_shows_label_when_set_else_env_id() -> None:  # TS-02-05
 
 
 def test_agent_notification_scoping_label_is_resolved() -> None:  # TS-02-06
-    named = render.agent_notification("e-1", "My Env", "build done")
-    assert "<b>My Env</b>" in named.text
-    assert "build done" in named.text  # message body verbatim
-    assert _flat_data(named) == [cb(render.CB_ENV, "e-1")]  # Open still keyed on env_id
-    unnamed = render.agent_notification("e-1", "e-1", "build done")
+    named = render.agent_notification("My Env", "build done")
+    assert named.text == "<b>My Env</b>\nbuild done"  # message body verbatim
+    unnamed = render.agent_notification("e-1", "build done")
     assert "<b>e-1</b>" in unnamed.text
 
 
 def test_agent_notification_degraded_escapes_markup_and_keeps_chrome() -> None:  # R2
     # The degrade fallback HTML-escapes the agent body (so broken markup can't raise) while
-    # keeping the same scoping header + Open button as the verbatim view.
-    msg = render.agent_notification_degraded("e-1", "My Env", "oops <b>unterminated")
+    # keeping the same scoping header as the verbatim view, and no control either.
+    msg = render.agent_notification_degraded("My Env", "oops <b>unterminated")
     assert "<b>My Env</b>" in msg.text  # scoping header still uses real markup
     assert "&lt;b&gt;unterminated" in msg.text  # agent markup neutralised
     assert "<b>unterminated" not in msg.text  # raw agent tag is gone
-    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]  # Open still keyed on env_id
-    assert _flat_text(msg) == ["Open"]
+    assert msg.buttons == []  # no Open: no alert navigates
 
 
 def test_agent_notification_degraded_clamps_over_length_body() -> None:  # R2
     # An over-length agent body is clamped to the notification budget so the whole message fits
     # Telegram's ~4096-char limit; the clamp marks the cut with a literal "…".
-    msg = render.agent_notification_degraded("e-1", "e-1", "x" * 8000)
+    msg = render.agent_notification_degraded("e-1", "x" * 8000)
     assert len(msg.text) < 4096
     assert msg.text.endswith("…")
 
@@ -1850,13 +1848,13 @@ def test_env_detail_mode_fact_keys_off_the_field_not_the_issue_prose() -> None: 
     assert "<b>Recovery mode</b>" not in render.env_detail(impostor).text
 
 
-def test_env_detail_mode_fact_rides_the_event_header_word() -> None:  # V12
-    # An `environment.ready` edit heads the card with `Ready` — true of a floor pod, and exactly the
-    # pretence the mode ends. The rider sits after whatever word the caller passed.
+def test_env_detail_mode_fact_rides_the_status_word() -> None:  # V12
+    # A running recovery env heads `Running` — true of a floor pod, and exactly the pretence the
+    # mode ends. The rider sits after the status word.
     env = make_env("e-1", status=EnvStatus.running, mode=EnvMode.recovery)
-    header = render.env_detail(env, header_word="Ready").text.splitlines()[0]
+    header = render.env_detail(env).text.splitlines()[0]
     icon = render._STATUS_EMOJI[EnvStatus.running]
-    assert header == f"{icon} <b>Ready</b> · <b>Recovery mode</b>"
+    assert header == f"{icon} <b>Running</b> · <b>Recovery mode</b>"
 
 
 def test_env_detail_mode_fact_survives_a_stopped_env_and_precedes_the_reason() -> None:  # V07
@@ -1909,40 +1907,79 @@ def test_issues_notification_normal_env_carries_no_mode_line() -> None:  # V12
     assert msg.text == "<b>My Env</b>\nNo outstanding issues."
 
 
-# --- the involuntary-restart broadcast --------------------------------------------------
+# --- the env-failed and involuntary-restart alerts ---------------------------------------
 
 
-def test_restart_notification_states_the_reason_with_one_open_button() -> None:  # #349 / BT-06
+def test_env_failed_notification_is_one_line_with_the_reason() -> None:  # 241 §4.1 P2
+    env = make_env("e-1", status=EnvStatus.error, name="My Env").model_copy(
+        update={"status_reason": "image pull failed"}
+    )
+    msg = render.env_failed_notification(env)
+    assert msg.text == "❌ My Env failed: image pull failed"
+    assert msg.buttons == []
+
+
+def test_env_failed_notification_adds_the_first_error_issue_line() -> None:  # 241 §4.1 P2
+    # Only the first ERROR-severity entry, whatever warnings precede or follow it.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        issues=[
+            env_issue(IssueSeverity.warning, "Pod restarted"),
+            env_issue(IssueSeverity.error, "Bring-up failed", "clone failed"),
+            env_issue(IssueSeverity.error, "Second error"),
+        ],
+    ).model_copy(update={"status_reason": "bring-up failed"})
+    msg = render.env_failed_notification(env)
+    assert msg.text.splitlines() == [
+        "❌ e-1 failed: bring-up failed",
+        f"{_ERROR_LEAD} Bring-up failed — clone failed",
+    ]
+
+
+def test_env_failed_notification_without_a_reason_or_an_error_is_the_bare_line() -> None:
+    env = make_env("e-1", status=EnvStatus.error, issues=[env_issue(IssueSeverity.warning)])
+    assert render.env_failed_notification(env).text == "❌ e-1 failed"
+
+
+def test_env_failed_notification_escapes_and_clamps_the_reason() -> None:
+    env = make_env("e-1", status=EnvStatus.error, name="<i>x</i>").model_copy(
+        update={"status_reason": "<b>" + "R" * 5000}
+    )
+    text = render.env_failed_notification(env).text
+    assert text.startswith("❌ &lt;i&gt;x&lt;/i&gt; failed: &lt;b&gt;")
+    assert len(text) < 4096
+
+
+def test_restart_notification_states_the_reason_on_one_line() -> None:  # #349 / 241 §4.1 P4
     msg = render.restart_notification(restarted_env("e-1", reason="OOMKilled", exit_code=137))
     # the label + the controller's own reason wording, no curation of the k8s token
-    assert msg.text == "<b>e-1</b>\nRestarted: OOMKilled (exit 137)"
-    # exactly ONE control: the env-detail nav agent_notification already ships (BT-06)
-    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]
-    assert _flat_text(msg) == ["Open"]
+    assert msg.text == "🔁 e-1 restarted: OOMKilled (exit 137)"
+    assert msg.buttons == []  # no Open: no alert navigates
 
 
 def test_restart_notification_omits_an_absent_exit_code() -> None:  # #349
     # An involuntary termination need not report an exit code — the reason renders alone rather
     # than with an empty "(exit )".
     msg = render.restart_notification(restarted_env("e-1", reason="Evicted", exit_code=None))
-    assert msg.text == "<b>e-1</b>\nRestarted: Evicted"
+    assert msg.text == "🔁 e-1 restarted: Evicted"
 
 
 def test_restart_notification_without_a_reason_still_renders() -> None:  # #349
-    # The controller emits `restarted` only for a pod reporting a reason, but the bot renders what
-    # arrives: a snapshot with no pod at all (a stopped env) must not raise — it states the event.
+    # The bot alerts a restart only for a pod reporting a reason, but it renders what arrives: a
+    # snapshot with no pod at all (a stopped env) must not raise — it states the event.
     env = make_env("e-1", status=EnvStatus.running, name="My Env")
     assert env.pod is None
     msg = render.restart_notification(env)
-    assert msg.text == "<b>My Env</b>\nRestarted"
-    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]
+    assert msg.text == "🔁 My Env restarted"
+    assert msg.buttons == []
 
 
 def test_restart_notification_escapes_and_clamps_the_reason() -> None:  # #349
     # The reason is producer-authored prose off the wire like any other: escaped, and bounded so a
     # pathological value cannot produce an unsendable message.
     assert (
-        "Restarted: &lt;b&gt;boom"
+        "restarted: &lt;b&gt;boom"
         in render.restart_notification(restarted_env("e-1", reason="<b>boom", exit_code=None)).text
     )
     long = render.restart_notification(restarted_env("e-1", reason="R" * 5000, exit_code=137))
@@ -2025,17 +2062,15 @@ def test_env_detail_header_carries_single_status_icon_and_word() -> None:  # BT-
     assert "status:" not in msg.text  # the old separate status line is gone
 
 
-def test_env_detail_header_word_override_keeps_single_icon() -> None:  # BT-04
-    # Event-edit path: the event word overrides the synthesized one (ready vs resumed), while
-    # the icon still comes from the status-icon map — so it is shown once, never doubled.
+def test_env_detail_header_is_the_status_word_alone() -> None:  # BT-04 / 241 §3.2
+    # The card heads with the env's own status word — no caller can push another onto it — and the
+    # icon from the status-icon map, shown once.
     env = ready_env("e-1")
     icon = render._STATUS_EMOJI[EnvStatus.running]
-    resumed = render.env_detail(env, header_word="Resumed")
-    assert resumed.text.startswith(f"{icon} <b>Resumed</b>")
-    assert resumed.text.count(icon) == 1
-    ready = render.env_detail(env, header_word="Ready")
-    assert ready.text.startswith(f"{icon} <b>Ready</b>")
-    assert ready.text.count(icon) == 1
+    card = render.env_detail(env)
+    assert card.text.startswith(f"{icon} <b>Running</b>")
+    assert card.text.count(icon) == 1
+    assert "header_word" not in inspect.signature(render.env_detail).parameters
 
 
 def test_env_detail_keeps_essential_lines() -> None:  # BT-06
@@ -2604,16 +2639,13 @@ def test_headlamp_link_url_escaped() -> None:  # TS-06 — HTML safety, mirrors 
     assert "&amp;" in msg.text  # the & in the query string is HTML-escaped
 
 
-# --- Open button on agent.notification (BT-06) ------------------------------------------
+# --- the agent notification alert --------------------------------------------------------
 
 
-def test_agent_notification_carries_open_button_and_verbatim_body() -> None:  # TS-04-01 / BT-06
-    msg = render.agent_notification("e-1", "e-1", "Build <b>done</b>")
-    assert msg.buttons == [[render.button("Open", cb(render.CB_ENV, "e-1"))]]
-    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]
-    assert _flat_text(msg) == ["Open"]
-    assert "<b>e-1</b>" in msg.text  # env-scoping label
-    assert "Build <b>done</b>" in msg.text  # agent markup passed through verbatim
+def test_agent_notification_carries_no_control_and_a_verbatim_body() -> None:  # TS-04-01
+    msg = render.agent_notification("e-1", "Build <b>done</b>")
+    assert msg.buttons == []  # no Open: no alert navigates
+    assert msg.text == "<b>e-1</b>\nBuild <b>done</b>"  # agent markup passed through verbatim
 
 
 def test_status_icon_map_covers_all_seven_statuses() -> None:  # BT-04

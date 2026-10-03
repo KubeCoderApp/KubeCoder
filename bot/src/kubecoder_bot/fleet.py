@@ -1,9 +1,9 @@
 """The fleet the bot holds, and what it decides an observed change means.
 
 The controller pushes *state*, never words: it says what an environment is, and working out
-whether that is a lifecycle moment the operator should hear about — and which word heads the
-card — is the client's job, because only the client knows how many seats it is speaking to
-(the ruling behind slice 182: user-facing decisions belong to the user-facing part of the system).
+whether a change is one the operator should be alerted to is the client's job, because only the
+client knows how many seats it is speaking to (the ruling behind slice 182: user-facing decisions
+belong to the user-facing part of the system).
 This module is that decision, kept apart from the rendering that acts on it.
 
 One entry per env, seeded from ``GET /environments`` on every connect to the fleet stream and
@@ -20,25 +20,6 @@ from dataclasses import dataclass
 
 from kubecoder_contracts import Environment, EnvStatus
 
-# The word that heads the card when the bot watches an env ARRIVE at a status. The transient
-# statuses (stopping/starting/deleting) are deliberately absent: an env passing through one is no
-# lifecycle moment of its own, so the card heads with the env's own synthesized status word
-# (``render._STATUS_WORD``) — as does any change carrying no delta the bot has a word for.
-_ARRIVAL_WORD = {
-    EnvStatus.provisioning: "Creating…",
-    EnvStatus.running: "Ready",
-    EnvStatus.stopped: "Stopped",
-    EnvStatus.error: "Failed",
-}
-
-# The word an observed involuntary restart heads the card with. It takes precedence over the
-# arrival word, so the one status flip that can coincide with a restart — running arrived at with
-# the restart facts moving — still says what happened to the pod rather than that it is up.
-RESTARTED_WORD = "Restarted"
-
-# The arrival that broadcasts LOUD (BT-07): every other card render is silent.
-FAILED_WORD = _ARRIVAL_WORD[EnvStatus.error]
-
 # ``restart_count``, ``restart_reason``, ``restart_exit_code`` — the pod facts an involuntary
 # restart moves, projected onto every ``Environment`` the controller pushes.
 _RestartFacts = tuple[int, str | None, int | None]
@@ -53,10 +34,9 @@ def _restart_facts(env: Environment) -> _RestartFacts:
 
 @dataclass(frozen=True)
 class Observation:
-    """What one observed change means to the operator: the header word the card takes (``None``
-    ⇒ the env's own synthesized status word), and the two standalone messages it fires."""
+    """What one observed change means to the operator: the alerts it fires."""
 
-    header_word: str | None
+    failed: bool  # arrived at error
     restarted: bool  # an involuntary restart the operator has not been told about yet
     cleanup_notice: bool  # arrived at running with a repo cleanup pending (D165)
 
@@ -83,7 +63,7 @@ class FleetView:
         ``retain`` is the fetch's ``unprojectable`` set — envs that are present but did not
         project, so the fetch carries no state for them. Each one the bot already holds survives the
         replacement exactly as it stands, restart facts included, so the read fault costs it neither
-        its row nor an arrival word on its next frame; one the bot does not hold is nothing to
+        its row nor a spurious alert on its next frame; one the bot does not hold is nothing to
         retain, and is skipped rather than adopted."""
         held = {env_id: self._envs[env_id] for env_id in retain if env_id in self._envs}
         self._envs = {env.env_id: env for env in envs} | held
@@ -118,9 +98,8 @@ class FleetView:
             if restarted:
                 self._restarts[env_id] = facts
         arrived = previous is None or previous.status != env.status
-        word = _ARRIVAL_WORD.get(env.status) if arrived else None
         return Observation(
-            header_word=RESTARTED_WORD if restarted else word,
+            failed=arrived and env.status == EnvStatus.error,
             restarted=restarted,
             cleanup_notice=arrived and env.status == EnvStatus.running and env.cleanup_pending,
         )
