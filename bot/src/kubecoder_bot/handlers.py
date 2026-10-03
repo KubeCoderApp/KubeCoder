@@ -8,9 +8,12 @@ on ``application.bot_data`` at build time and reached through ``context.bot_data
 
 Topology (registered by :func:`register_handlers`):
 
-- **Auth gate** (group ``-1``) — a :class:`~telegram.ext.TypeHandler` that drops any update
-  not from an allow-listed private chat by raising :class:`ApplicationHandlerStop`, so an
-  unauthorised update produces no outbound calls (R5/AC6).
+- **Input gate** (group ``-2``) — a :class:`~telegram.ext.TypeHandler` that passes a UI chat (an
+  allow-listed private chat) whole and, from an alerts chat, only a tap on an alert's button by an
+  allow-listed user; it drops everything else by raising :class:`ApplicationHandlerStop`, so an
+  update from a chat in neither list produces no outbound call (R5/AC6).
+- **Alert buttons** (group ``-1``) — Clean up, Approve and Deny, answered in whichever chat the
+  alert sits; they edit that alert and stop there, so they never reach the handlers below.
 - **rename + create** — one :class:`~telegram.ext.ConversationHandler` carrying both the
   ``AWAITING_REPO`` create flow (R3: recents → type-to-search → tap-to-create) and the
   ``AWAITING_NAME`` rename free-text capture. Anything that is not the live state's own next
@@ -37,11 +40,12 @@ deliberately left out.
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import warnings
 from datetime import UTC, datetime
 
-from telegram import Update
+from telegram import MaybeInaccessibleMessage, Message, Update
 from telegram.constants import ChatType, ParseMode
 from telegram.ext import (
     ApplicationHandlerStop,
@@ -176,16 +180,87 @@ def _manual_url(context: ContextTypes.DEFAULT_TYPE) -> str | None:
     return context.bot_data[_SETTINGS].manual_url
 
 
-# --- auth gate (group -1) ---------------------------------------------------------------
+# --- input gate (group -2) and alert buttons (group -1) ----------------------------------
+
+# The alert controls (spec §4.2): the only taps an alerts chat answers.
+_ALERT_BUTTON = re.compile(f"^({render.CB_CLEANUP}|{render.CB_ENROLL_OK}|{render.CB_ENROLL_NO}):")
 
 
 async def auth_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """DM-only (R5): allow only a private chat whose id is allow-listed; drop everyone else
-    before any handler runs (so unauthorised updates produce no outbound calls — AC6)."""
+    """The input gate (spec §4). A UI chat — a private chat on the allow-list — passes whole. An
+    alerts chat, private or a group, passes only a tap on an alert's button by a user on the
+    allow-list (a private chat's id is its user's id); any other tap there is acked and does
+    nothing, and anything else is dropped. An update from a chat in neither list is dropped unacked,
+    before any handler runs, so it produces no outbound call (AC6)."""
     settings = context.bot_data[_SETTINGS]
     chat = update.effective_chat
-    if chat is None or chat.type != ChatType.PRIVATE or chat.id not in settings.allowed_chat_ids:
+    if chat is None:
         raise ApplicationHandlerStop
+    if chat.type == ChatType.PRIVATE and chat.id in settings.allowed_chat_ids:
+        return
+    query = update.callback_query
+    if query is None or chat.id not in settings.alert_chat_ids:
+        raise ApplicationHandlerStop
+    if query.from_user.id in settings.allowed_chat_ids and _ALERT_BUTTON.match(query.data or ""):
+        return
+    await _ack(query)
+    raise ApplicationHandlerStop
+
+
+@with_typing
+async def alert_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A tap on an alert's own control (spec §4.2), in any chat the gate let it through: ``[Clean
+    up]`` runs the env's bulk repo cleanup with no confirm, ``[Approve]`` / ``[Deny]`` answer the
+    enrollment request. Either way the tapped alert is edited with the outcome — the cleanup alert
+    re-rendered from the returned env (its button gone once nothing is pending), the enrollment
+    alert into its button-less terminal, ``closed`` when the controller no longer holds the request
+    pending. Each control carries its env id or request id inline (D146 form 1), so an alert
+    answers after a bot restart too.
+
+    It edits that alert and nothing else, then stops the update: in a chat that is also a UI chat
+    it ends no flow and leaves the live message as it is (§4.3)."""
+    query = update.callback_query
+    await _ack(query)
+    message = query.message
+    verb, _, arg = (query.data or "").partition(":")
+    controller = _controller(context)
+    try:
+        if verb == render.CB_CLEANUP:
+            outcome = render.issues_notification(await controller.cleanup_repo(arg))
+        elif verb == render.CB_ENROLL_OK:
+            approved = await controller.approve_enrollment(arg)
+            outcome = render.enrollment_approved() if approved else render.enrollment_closed()
+        else:
+            denied = await controller.deny_enrollment(arg)
+            outcome = render.enrollment_denied() if denied else render.enrollment_closed()
+    except ControllerError as exc:
+        await _banner_alert(context, message, render.refusal(exc.problem))
+    else:
+        await send_or_edit(context.bot, message.chat.id, outcome, message.message_id)
+    raise ApplicationHandlerStop
+
+
+async def _banner_alert(
+    context: ContextTypes.DEFAULT_TYPE, message: MaybeInaccessibleMessage, banner: str
+) -> None:
+    """Edit ``banner`` into the alert ``message`` above its content, its buttons kept so a retry
+    works (spec §4.2). The content and the buttons come off the tapped message itself: an
+    enrollment alert's content exists nowhere else the bot can reach, and the message survives a
+    bot restart and a controller outage. A banner an earlier refusal left there is replaced.
+
+    Telegram withholds the content of a message it deems too old; such an alert is left as it
+    is."""
+    if not isinstance(message, Message) or message.text is None:
+        logger.warning("cannot banner alert %s: Telegram sent no content", message.message_id)
+        return
+    markup = message.reply_markup
+    content = render.RenderedMessage(
+        render.without_banner(message.text_html),
+        [list(row) for row in markup.inline_keyboard] if markup else [],
+    )
+    await send_or_edit(
+        context.bot, message.chat.id, render.with_banner(content, banner), message.message_id
+    )
 
 
 # --- refusal helper (R6) ----------------------------------------------------------------
@@ -817,8 +892,6 @@ async def _dispatch_callback(
         await _confirm(context, chat_id, message_id, arg, render.restart_confirm)
     elif verb == render.CB_RESTART_OK:
         await _lifecycle(context, chat_id, message_id, arg, controller.restart_environment)
-    elif verb == render.CB_CLEANUP:  # arg is the env_id (inline, single-arg verb)
-        await _cleanup_repos(context, chat_id, message_id, arg)
     elif verb == render.CB_CLIENTS:  # bodyless — the whole named set, nothing to address
         await _show_clients(context, chat_id, message_id)
     elif verb == render.CB_CLIENT:  # render only — the client comes off the stash, no call
@@ -842,24 +915,6 @@ async def _dispatch_callback(
     elif verb == render.CB_TIMER_DELETE_OK:
         token, _, idx_str = arg.partition(":")
         await _timer_delete(context, chat_id, message_id, token, idx_str)
-    elif verb == render.CB_ENROLL_OK:  # arg is the request id (inline, no stash — D146 form 1)
-        await _enrollment_answer(
-            context,
-            chat_id,
-            message_id,
-            arg,
-            answer=controller.approve_enrollment,
-            resolved=render.enrollment_approved(),
-        )
-    elif verb == render.CB_ENROLL_NO:
-        await _enrollment_answer(
-            context,
-            chat_id,
-            message_id,
-            arg,
-            answer=controller.deny_enrollment,
-            resolved=render.enrollment_denied(),
-        )
     # render.CB_NOP / render.CB_REPO / unknown verbs: nothing to do (already acked).
 
 
@@ -1229,29 +1284,6 @@ async def _session_op(
     await _session_screen(context, chat_id, message_id, env_id, ref)
 
 
-# --- the issues notification's one control (D165) ---------------------------------------
-
-
-async def _cleanup_repos(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
-) -> None:
-    """The Clean up tap on the issues notification: remove **all** of the env's dead-weight repo
-    copies, then re-render the notification in place from the returned env — which drops the Clean
-    up control, since the returned snapshot no longer has a cleanup pending.
-
-    The action is env-level and bodyless, so there is nothing to resolve and nothing to stash: the
-    env id rides the ``callback_data`` inline, which is what makes a stale tap from an old broadcast
-    safe. It acts on the env the operator saw, and the endpoint is idempotent — an env with nothing
-    left to remove is a ``200`` with the env unchanged, which re-renders as the button-less terminal
-    rather than an error. A ``409`` (a copy whose on-disk location the controller will not delete)
-    propagates to the outer ``_refuse`` and renders inline.
-
-    The notification is a fresh, UNTRACKED broadcast, so this edits it in place and deliberately
-    does not ``track_message`` — tracking it would orphan the env's real detail card."""
-    updated = await _controller(context).cleanup_repo(env_id)
-    await send_or_edit(context.bot, chat_id, render.issues_notification(updated), message_id)
-
-
 # --- capacity ---------------------------------------------------------------------------
 
 
@@ -1445,33 +1477,6 @@ async def _client_revoke(
     await _show_clients(context, chat_id, message_id)
 
 
-# --- client enrollment: answering the prompt (187) ---------------------------------------
-
-
-async def _enrollment_answer(
-    context: ContextTypes.DEFAULT_TYPE,
-    chat_id: int,
-    message_id: int,
-    request_id: str,
-    *,
-    answer,
-    resolved: render.RenderedMessage,
-) -> None:
-    """Answer one enrollment prompt — Approve or Deny — and edit that prompt into a **button-less**
-    terminal, so the message the operator tapped states what happened and cannot be tapped again.
-
-    The request id rides the ``callback_data`` inline (D146 form 1), so nothing is resolved from
-    ``chat_data`` here: the prompt is an unsolicited broadcast that outlives a bot restart, which
-    drops the in-memory stash while the request is still inside its TTL and still answerable. A
-    request the controller no longer holds pending — the second chat's copy of the same broadcast,
-    or one that expired — is a terminal outcome rather than a refusal, so ``answer`` reports it as
-    ``False`` and the prompt says so. Anything else (the controller down) propagates to the
-    dispatcher's ``_refuse``, which leaves this prompt's controls in place to retry from."""
-    answered = await answer(request_id)
-    terminal = resolved if answered else render.enrollment_closed()
-    await send_or_edit(context.bot, chat_id, terminal, message_id)
-
-
 # --- last-resort error handler (R1) -----------------------------------------------------
 
 
@@ -1502,7 +1507,8 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 def register_handlers(application) -> None:
     """Wire the handler topology onto ``application`` (see the module docstring)."""
-    application.add_handler(TypeHandler(Update, auth_gate), group=-1)
+    application.add_handler(TypeHandler(Update, auth_gate), group=-2)
+    application.add_handler(CallbackQueryHandler(alert_button, pattern=_ALERT_BUTTON), group=-1)
 
     with warnings.catch_warnings():
         # Mixed callback/message handlers in the conversation → per_message=False is correct

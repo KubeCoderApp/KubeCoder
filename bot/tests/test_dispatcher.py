@@ -15,8 +15,10 @@ import itertools
 from datetime import UTC, datetime
 
 import pytest
+from telegram import CallbackQuery, Chat, InaccessibleMessage, Update, User
 
 from kubecoder_bot import events, fleet, handlers, render, stash, typing_indicator
+from kubecoder_bot.controller_client import ControllerError
 from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     ClientSource,
@@ -24,6 +26,7 @@ from kubecoder_contracts import (
     EnvironmentListResponse,
     EnvStatus,
     PodInfo,
+    Problem,
     RepoCleanupResult,
     SessionMode,
     SessionOpResult,
@@ -245,6 +248,151 @@ def test_action_bar_label_from_unauthorised_chat_ignored(controller) -> None:
         assert controller.calls == []
 
     drive(controller, body)
+
+
+# --- 241 §4: the input gate in an alerts chat ---------------------------------------------
+
+
+async def _tap_alert(d, data: str, *, on: dict | None = None, user_id: int = CHAT_ID) -> None:
+    """A tap on an alert's button in the default alerts chat, a group, by ``user_id`` — on the
+    allow-list unless given — on the alert at message 90, whose content ``on`` carries."""
+    await d.tap(
+        data, message_id=90, chat_id=ALERT_CHAT_ID, chat_type="group", user_id=user_id, on=on
+    )
+
+
+def test_an_alerts_group_answers_an_allow_listed_users_alert_tap(controller) -> None:  # V29
+    # The tapping user, not the chat, is what the allow-list is checked against: the group is in no
+    # UI list, and the operator's own id is.
+    controller.cleanup_returns = _cleaned_env()
+
+    async def body(d) -> None:
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"))
+        assert controller.calls == [("cleanup_repo", "e-1")]
+        assert len(d.rec.answers) == 1
+        [edit] = d.rec.of("editMessageText")
+        assert (edit["chat_id"], edit["message_id"]) == (ALERT_CHAT_ID, 90)
+        assert d.rec.of("sendMessage") == []
+
+    drive(controller, body)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [cb(render.CB_CLEANUP, "e-1"), cb(render.CB_ENROLL_OK, "r-1"), cb(render.CB_ENROLL_NO, "r-1")],
+)
+def test_an_alert_tap_by_a_user_off_the_allow_list_is_acked_and_does_nothing(
+    controller, data: str
+) -> None:  # V29
+    async def body(d) -> None:
+        await _tap_alert(d, data, user_id=OTHER_CHAT_ID)
+        assert len(d.rec.answers) == 1
+        assert controller.calls == []
+        assert d.rec.sends == []
+
+    drive(controller, body)
+
+
+@pytest.mark.parametrize("data", ["m:ls", cb(render.CB_ENV, "e-1"), "ren:e-1", "m:create", "junk"])
+def test_any_other_tap_in_an_alerts_chat_is_acked_and_does_nothing(controller, data: str) -> None:
+    # V29 — only an alert's own buttons are answered there, even by the operator.
+    async def body(d) -> None:
+        await _tap_alert(d, data)
+        assert len(d.rec.answers) == 1
+        assert controller.calls == []
+        assert d.rec.sends == []
+
+    drive(controller, body)
+
+
+@pytest.mark.parametrize("text", ["/start", "/create", "Create", "Envs", "Home", "hello"])
+def test_typed_input_in_an_alerts_chat_is_dropped_before_any_handler(controller, text: str) -> None:
+    # V29 — from the operator in the group, and from a private chat that is only an alerts chat.
+    settings = make_settings(alert_chat_ids=frozenset({ALERT_CHAT_ID, OTHER_CHAT_ID}))
+
+    async def body(d) -> None:
+        before = list(d.rec.calls)
+        await d.message(text, chat_id=ALERT_CHAT_ID, chat_type="group", user_id=CHAT_ID)
+        await d.message(text, chat_id=OTHER_CHAT_ID)
+        assert d.rec.calls == before  # not a single Bot API call
+        assert controller.calls == []
+
+    drive(controller, body, settings=settings)
+
+
+def test_a_private_chat_only_in_the_alerts_list_answers_no_alert_tap(controller) -> None:  # V29
+    # A private chat's id is its user's id, so a chat off the allow-list taps as a user off it.
+    settings = make_settings(alert_chat_ids=frozenset({OTHER_CHAT_ID}))
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90, chat_id=OTHER_CHAT_ID)
+        assert len(d.rec.answers) == 1
+        assert controller.calls == []
+        assert d.rec.sends == []
+
+    drive(controller, body, settings=settings)
+
+
+def test_an_alert_tap_from_a_chat_in_neither_list_is_not_even_acked(controller) -> None:  # AC6
+    async def body(d) -> None:
+        before = list(d.rec.calls)
+        await d.tap(cb(render.CB_CLEANUP, "e-1"), chat_id=OTHER_CHAT_ID, chat_type="group")
+        await d.tap(cb(render.CB_CLEANUP, "e-1"), chat_id=OTHER_CHAT_ID)
+        assert d.rec.calls == before  # not even acked
+        assert controller.calls == []
+
+    drive(controller, body)
+
+
+def test_a_group_in_both_lists_works_as_an_alerts_chat(controller) -> None:  # 241 P3
+    # The UI gate admits private chats only, so a group on the allow-list gains no UI: its typed
+    # input is dropped and its other taps do nothing, while its alert taps are still answered.
+    settings = make_settings(
+        allowed_chat_ids=frozenset({CHAT_ID, ALERT_CHAT_ID}),
+        alert_chat_ids=frozenset({ALERT_CHAT_ID}),
+    )
+    controller.cleanup_returns = _cleaned_env()
+
+    async def body(d) -> None:
+        await d.message("/start", chat_id=ALERT_CHAT_ID, chat_type="group", user_id=CHAT_ID)
+        await _tap_alert(d, "m:ls")
+        assert controller.calls == []
+        assert d.rec.sends == []
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"))
+        assert controller.calls == [("cleanup_repo", "e-1")]
+        assert [p["message_id"] for p in d.rec.of("editMessageText")] == [90]
+
+    drive(controller, body, settings=settings)
+
+
+def test_a_private_chat_in_both_lists_keeps_its_ui(controller) -> None:  # V10 / V31
+    settings = make_settings(alert_chat_ids=frozenset({CHAT_ID}))
+
+    async def body(d) -> None:
+        await d.message("/start")
+        assert "KubeCoder" in d.rec.last_text()
+        await d.tap("m:ls")
+        assert ("list_environments",) in controller.calls
+
+    drive(controller, body, settings=settings)
+
+
+def test_an_alert_tap_mid_rename_edits_the_alert_and_leaves_the_flow_waiting(controller) -> None:
+    # 241 §4.3 — in a chat in both roles, an alert's button edits that alert only: it never reaches
+    # the conversation, so the rename prompt still takes the typed name.
+    settings = make_settings(alert_chat_ids=frozenset({CHAT_ID}))
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.cleanup_returns = _cleaned_env()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=70)
+        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)
+        assert ("cleanup_repo", "e-1") in controller.calls
+        assert {p["message_id"] for p in d.rec.of("editMessageText")} == {70, 90}
+        await d.message("newname")
+        assert ("rename_environment", "e-1", "newname") in controller.calls
+
+    drive(controller, body, settings=settings)
 
 
 # --- AC1: menu UX -----------------------------------------------------------------------
@@ -4262,24 +4410,22 @@ async def _open_issues(d, *, env_id="e-1", name=None):
     await d.state_frame(env)
 
 
-def test_cleanup_tap_calls_the_bulk_action_and_rerenders(controller) -> None:  # CT-15/CT-16
+def test_cleanup_tap_calls_the_bulk_action_and_rerenders(controller) -> None:  # CT-15/CT-16 / V30
     # One tap, no confirm step: Clean up calls the env-level bulk action (env id only — there is no
-    # copy to select any more) and re-renders the notification in place from the returned env,
-    # which no longer carries the warning or the control.
+    # copy to select any more) and re-renders the alert in place from the returned env, which no
+    # longer carries the warning or the control.
     controller.cleanup_returns = _cleaned_env(name="My Env")
 
     async def body(d) -> None:
         await _open_issues(d, name="My Env")
-        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"), on=d.rec.of("sendMessage")[-1])
         assert ("cleanup_repo", "e-1") in controller.calls
         assert not any(c[0] == "get_environment" for c in controller.calls)  # no fresh GET
         edit = d.rec.of("editMessageText")[-1]
-        assert edit["message_id"] == 90  # re-rendered in place
+        assert (edit["chat_id"], edit["message_id"]) == (ALERT_CHAT_ID, 90)  # in place
         assert d.rec.last_callback_data() == []  # terminal — the control is gone
         assert "Leftover repository copies" not in edit["text"]  # …and so is the warning
         assert "My Env" in edit["text"]
-
-    drive(controller, body)
 
 
 def test_cleanup_tap_on_an_env_with_nothing_left_is_success(controller) -> None:  # CT-15
@@ -4289,47 +4435,57 @@ def test_cleanup_tap_on_an_env_with_nothing_left_is_success(controller) -> None:
 
     async def body(d) -> None:
         await _open_issues(d)
-        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)
-        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)  # tapped again, nothing left
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"))
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"))  # tapped again, nothing left
         assert [c for c in controller.calls if c[0] == "cleanup_repo"] == [
             ("cleanup_repo", "e-1"),
             ("cleanup_repo", "e-1"),
         ]
         assert "No outstanding issues." in d.rec.last_text()
-        assert "went wrong" not in d.rec.last_text().lower()  # rendered as success, not a failure
-
-    drive(controller, body)
+        assert "<blockquote>" not in d.rec.last_text()  # rendered as success, not a refusal
 
 
 def test_cleanup_notification_is_never_tracked(controller) -> None:  # CT-16
-    # The reason the retired tree carried its own verbs, preserved without them: this message is a
-    # fresh untracked broadcast, and neither the broadcast nor the Clean up re-render may track it
-    # — doing so would re-point the env's stream-driven edits here and orphan the real detail card.
+    # The alert is a fresh untracked send, and neither it nor the Clean up re-render may track it —
+    # doing so would re-point the env's stream-driven edits there and orphan the real detail card.
     controller.cleanup_returns = _cleaned_env()
 
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 77)
         await _open_issues(d)
-        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"))
         assert d.state.messages_for("e-1") == [(CHAT_ID, 77)]  # still the detail card, not 90
 
-    drive(controller, body)
 
-
-def test_cleanup_409_renders_refusal_inline(controller) -> None:  # refusal path
-    # A 409 (a copy whose on-disk location the controller refuses to delete) propagates to the
-    # outer _refuse and renders inline as a fresh message; the tap does NOT re-render in place.
-    controller.raise_on["cleanup_repo"] = repo_cleanup_conflict_error()
+def test_a_cleanup_refusal_is_bannered_onto_the_alert_and_keeps_its_button(controller) -> None:
+    # V30 — a 409 (a copy whose on-disk location the controller refuses to delete) is edited into
+    # the alert as a banner above its content, with Clean up kept so a retry works; no fresh
+    # message. Tapped again and refused again, the banner is replaced, not stacked; a retry that
+    # succeeds clears it with the terminal.
+    error = repo_cleanup_conflict_error()
+    controller.raise_on["cleanup_repo"] = error
 
     async def body(d) -> None:
         await _open_issues(d)
-        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)
+        alert = d.rec.of("sendMessage")[-1]
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"), on=alert)
         assert ("cleanup_repo", "e-1") in controller.calls
-        refusal = d.rec.of("sendMessage")[-1]  # inline refusal is a FRESH send
-        assert "Some copies were left in place" in refusal["text"]
-        assert d.rec.of("editMessageText") == []  # no in-place re-render on the failure
+        assert d.rec.of("sendMessage") == [alert]  # the refusal is no message of its own
+        [edit] = d.rec.of("editMessageText")
+        assert (edit["chat_id"], edit["message_id"]) == (ALERT_CHAT_ID, 90)
+        banner = f"<blockquote>{render.refusal(error.problem)}</blockquote>\n"
+        assert edit["text"].startswith(banner)
+        assert render.without_banner(edit["text"]) == alert["text"]  # its content, untouched
+        assert edit["reply_markup"] == alert["reply_markup"]  # Clean up stays
 
-    drive(controller, body)
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"), on=edit)
+        assert d.rec.of("editMessageText")[-1]["text"] == edit["text"]  # one banner, not two
+
+        del controller.raise_on["cleanup_repo"]
+        controller.cleanup_returns = _cleaned_env()
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"), on=d.rec.of("editMessageText")[-1])
+        assert d.rec.last_text() == render.issues_notification(_cleaned_env()).text
+        assert d.rec.last_callback_data() == []
 
 
 def test_cleanup_tap_after_a_bot_restart_still_acts_on_the_right_env(controller) -> None:  # D146
@@ -4340,28 +4496,24 @@ def test_cleanup_tap_after_a_bot_restart_still_acts_on_the_right_env(controller)
     controller.cleanup_returns = _cleaned_env("env-a")
 
     async def body(d) -> None:
-        assert d.app.chat_data[CHAT_ID] == {}  # no stash at all — the post-restart state
-        await d.tap(cb(render.CB_CLEANUP, "env-a"), message_id=90)
+        assert d.app.chat_data[ALERT_CHAT_ID] == {}  # no stash at all — the post-restart state
+        await _tap_alert(d, cb(render.CB_CLEANUP, "env-a"))
         assert ("cleanup_repo", "env-a") in controller.calls
-        assert "expired" not in d.rec.last_text().lower()  # no recovery terminal needed
-
-    drive(controller, body)
+        assert "env-a" in d.rec.last_text()  # the terminal, no recovery screen
 
 
 def test_cleanup_never_acts_on_another_env(controller) -> None:  # D146 cross-env
-    # Two envs' notifications in one chat: a stale env-A Clean up tapped after env B's notification
-    # rendered still targets env A. There is no shared slot to mis-resolve through — the env id is
-    # in the callback_data — so the wrong-env hazard the token stash existed to close cannot arise.
+    # Two envs' alerts in one chat: a stale env-A Clean up tapped after env B's alert rendered
+    # still targets env A. There is no shared slot to mis-resolve through — the env id is in the
+    # callback_data — so the wrong-env hazard the token stash existed to close cannot arise.
     controller.cleanup_returns = _cleaned_env("env-a")
 
     async def body(d) -> None:
         await _open_issues(d, env_id="env-a")
         await _open_issues(d, env_id="env-b")
-        await d.tap(cb(render.CB_CLEANUP, "env-a"), message_id=90)
+        await _tap_alert(d, cb(render.CB_CLEANUP, "env-a"))
         assert ("cleanup_repo", "env-a") in controller.calls
         assert not any(c == ("cleanup_repo", "env-b") for c in controller.calls)
-
-    drive(controller, body)
 
 
 @pytest.mark.parametrize("verb", ["dw", "dwok", "dwbk"])
@@ -5217,72 +5369,112 @@ _REQUEST_ID = "Jx7q2fL0aQ9vBn3wRt8sYz"
 
 def test_enrollment_approve_calls_the_route_and_terminates_the_prompt(controller) -> None:  # V11
     # The prompt is answered with NOTHING in chat_data: the request id rides the callback_data
-    # inline (form 1), which is what lets a prompt broadcast before a bot restart still be answered
-    # after one. The tapped message becomes a button-less terminal, so it cannot be answered twice.
+    # inline (form 1), which is what lets a prompt sent before a bot restart still be answered
+    # after one. The tapped alert becomes a button-less terminal, so it cannot be answered twice.
     async def body(d) -> None:
-        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=80)
+        await _tap_alert(d, cb(render.CB_ENROLL_OK, _REQUEST_ID))
         assert controller.calls == [("approve_enrollment", _REQUEST_ID)]
         edits = d.rec.of("editMessageText")
-        assert [p["message_id"] for p in edits] == [80]
+        assert [(p["chat_id"], p["message_id"]) for p in edits] == [(ALERT_CHAT_ID, 90)]
         assert "Enrollment approved" in d.rec.last_text()
         assert d.rec.last_callback_data() == []
-
-    drive(controller, body)
 
 
 def test_enrollment_deny_calls_the_deny_route_and_mints_nothing(controller) -> None:  # V11
     async def body(d) -> None:
-        await d.tap(cb(render.CB_ENROLL_NO, _REQUEST_ID), message_id=80)
+        await _tap_alert(d, cb(render.CB_ENROLL_NO, _REQUEST_ID))
         assert controller.calls == [("deny_enrollment", _REQUEST_ID)]
         assert "Enrollment denied" in d.rec.last_text()
         assert d.rec.last_callback_data() == []
 
-    drive(controller, body)
-
 
 def test_answering_a_request_the_controller_no_longer_holds_says_so(controller) -> None:  # V11
-    # The prompt is broadcast to every allow-listed chat and re-announced on every reconnect, so a
-    # request answered once leaves live copies of its prompt on screen. Tapping one of those — like
-    # tapping a request that expired — is a 404 the client reports as unresolved: a terminal state
-    # the operator is TOLD about, never a silent no-op and never a second credential.
+    # The prompt goes to every alerts chat, so a request answered once leaves live copies of its
+    # prompt on screen. Tapping one of those — like tapping a request that expired — is a 404 the
+    # client reports as unresolved: a terminal state the operator is TOLD about, never a silent
+    # no-op and never a second credential.
     controller.resolved_enrollments = {_REQUEST_ID}
 
     async def body(d) -> None:
-        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=80)
+        await _tap_alert(d, cb(render.CB_ENROLL_OK, _REQUEST_ID))
         assert controller.calls == [("approve_enrollment", _REQUEST_ID)]
         assert "Enrollment closed" in d.rec.last_text()
         assert "already answered" in d.rec.last_text()
         assert d.rec.last_callback_data() == []
 
-    drive(controller, body)
-
 
 def test_a_second_answer_of_the_same_request_never_mints_again(controller) -> None:  # V11/V18
-    # The two prompts a reconnect leaves on screen, answered in turn: the first resolves, the
-    # second is told the request is closed. The route is called both times — the controller is the
-    # one arbiter of what is still pending — but only the first one resolves it.
+    # Two copies of the prompt, answered in turn: the first resolves, the second is told the
+    # request is closed. The route is called both times — the controller is the one arbiter of
+    # what is still pending — but only the first one resolves it.
     async def body(d) -> None:
-        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=80)
+        await _tap_alert(d, cb(render.CB_ENROLL_OK, _REQUEST_ID))
         assert "Enrollment approved" in d.rec.last_text()
-        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=81)
+        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=81)  # the UI chat's old copy
         assert controller.calls == [("approve_enrollment", _REQUEST_ID)] * 2
         assert "Enrollment closed" in d.rec.last_text()
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 81
 
-    drive(controller, body)
 
-
-def test_enrollment_answer_refusal_renders_inline_and_leaves_the_prompt(controller) -> None:  # V11
-    # A refusal that is NOT "no longer pending" — here the controller unreachable — renders inline
-    # through the shared path and leaves the prompt's controls in place, so the operator retries
-    # the answer from the message they are already looking at rather than losing the request.
-    controller.raise_on["approve_enrollment"] = controller_down_error()
+def test_an_enrollment_refusal_is_bannered_onto_the_alert_and_keeps_its_buttons(controller) -> None:
+    # V30 — any answer error but the 404, here the controller unreachable, is edited into the alert
+    # as a banner above its content: the code to compare stays on screen, and so do Approve and
+    # Deny, so the operator retries from the alert itself.
+    error = controller_down_error()
+    controller.raise_on["approve_enrollment"] = error
 
     async def body(d) -> None:
-        await d.tap(cb(render.CB_ENROLL_OK, _REQUEST_ID), message_id=80)
-        assert "Controller unreachable" in d.rec.last_text()
-        assert d.rec.of("editMessageText") == []
+        await d.events.handle_enrollment(make_enrollment(request_id=_REQUEST_ID))
+        alert = d.rec.of("sendMessage")[-1]
+        await _tap_alert(d, cb(render.CB_ENROLL_OK, _REQUEST_ID), on=alert)
+        assert d.rec.of("sendMessage") == [alert]
+        [edit] = d.rec.of("editMessageText")
+        assert (edit["chat_id"], edit["message_id"]) == (ALERT_CHAT_ID, 90)
+        assert edit["text"].startswith(f"<blockquote>{render.refusal(error.problem)}</blockquote>")
+        assert "Controller unreachable" in edit["text"]
+        assert render.without_banner(edit["text"]) == alert["text"]
+        assert edit["reply_markup"] == alert["reply_markup"]  # Approve and Deny stay
 
-    drive(controller, body)
+        del controller.raise_on["approve_enrollment"]
+        await _tap_alert(d, cb(render.CB_ENROLL_OK, _REQUEST_ID), on=edit)
+        assert d.rec.last_text() == render.enrollment_approved().text
+
+
+def test_an_internal_refusal_on_an_alert_hides_its_detail_in_the_banner(controller) -> None:
+    # The `internal` type keeps its detail behind the generic retry line, banner or not.
+    problem = Problem(type="internal", title="Internal error", status=500, detail="KeyError: 'x'")
+    controller.raise_on["deny_enrollment"] = ControllerError(500, problem)
+
+    async def body(d) -> None:
+        await d.events.handle_enrollment(make_enrollment(request_id=_REQUEST_ID))
+        alert = d.rec.of("sendMessage")[-1]
+        await _tap_alert(d, cb(render.CB_ENROLL_NO, _REQUEST_ID), on=alert)
+        text = d.rec.last_text()
+        assert "Internal error" in text
+        assert "KeyError" not in text
+        assert "try again" in text
+
+
+def test_a_refused_alert_telegram_sends_without_content_is_left_as_it_is(controller) -> None:
+    # A callback on a message Telegram deems too old carries no content, so there is nothing to set
+    # the banner above: the alert is left as it is, its buttons still there to retry, and nothing
+    # is sent in its place.
+    controller.raise_on["cleanup_repo"] = repo_cleanup_conflict_error()
+
+    async def body(d) -> None:
+        chat = Chat(id=ALERT_CHAT_ID, type="group")
+        query = CallbackQuery(
+            id="q-old",
+            from_user=User(id=CHAT_ID, is_bot=False, first_name="op"),
+            chat_instance="ci",
+            data=cb(render.CB_CLEANUP, "e-1"),
+            message=InaccessibleMessage(chat=chat, message_id=90),
+        )
+        query.set_bot(d.app.bot)
+        await d.app.process_update(Update(update_id=777001, callback_query=query))
+        assert ("cleanup_repo", "e-1") in controller.calls
+        assert len(d.rec.answers) == 1
+        assert d.rec.sends == []
 
 
 def test_an_enrollment_frame_alerts_the_prompt_to_every_alerts_chat(controller) -> None:  # V21

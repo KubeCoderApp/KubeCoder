@@ -22,7 +22,7 @@ import hashlib
 import html
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
@@ -2035,7 +2035,7 @@ def client_revoke_confirm(token: str, index: str, name: str) -> RenderedMessage:
 
 def enrollment_prompt(request: PendingClientEnrollment) -> RenderedMessage:
     """The approve/deny prompt for one parked enrollment request (R4 step 3), broadcast fresh and
-    untracked to every allow-listed chat by the stream's ``enrollment`` frame.
+    untracked to every alerts chat by the stream's ``enrollment`` frame.
 
     Everything it renders rides the frame, so answering needs no follow-up fetch. The
     **verification code** is the point of the message: the machine asking displays the same code, so
@@ -2286,6 +2286,26 @@ def refusal(problem: Problem) -> str:
         # the next typed name is a retry (handled in the dispatcher).
         lines.append("That name is already used by another environment — try a different one.")
     return "\n".join(lines)
+
+
+# The banner's frame. No message this bot renders opens with a blockquote and Telegram nests none,
+# so a message that opens with this tag carries a banner, and the first close tag ends it.
+_BANNER_OPEN = "<blockquote>"
+_BANNER_CLOSE = "</blockquote>"
+
+
+def with_banner(rendered: RenderedMessage, banner: str) -> RenderedMessage:
+    """``rendered`` with ``banner`` — a refusal or an error — set above its content in a quote
+    block, its buttons kept so a retry works."""
+    return replace(rendered, text=f"{_BANNER_OPEN}{banner}{_BANNER_CLOSE}\n{rendered.text}")
+
+
+def without_banner(text: str) -> str:
+    """``text`` — a message's HTML as Telegram hands it back — with the banner :func:`with_banner`
+    set on it taken off, or unchanged when it carries none."""
+    if not text.startswith(_BANNER_OPEN):
+        return text
+    return text.partition(_BANNER_CLOSE)[2].removeprefix("\n")
 
 
 def something_went_wrong() -> str:

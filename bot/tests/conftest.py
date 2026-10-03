@@ -22,12 +22,14 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 from typing import Any
 
 import pytest
 from telegram import (
     CallbackQuery,
     Chat,
+    InlineKeyboardMarkup,
     Message,
     MessageEntity,
     MessageOriginUser,
@@ -283,10 +285,19 @@ class Driver:
     timers: TimerSet
 
     async def message(
-        self, text: str, *, chat_id: int = CHAT_ID, chat_type: str = "private"
+        self,
+        text: str,
+        *,
+        chat_id: int = CHAT_ID,
+        chat_type: str = "private",
+        user_id: int | None = None,
     ) -> None:
+        """A message typed into ``chat_id`` by ``user_id`` — the chat's own id unless given, which
+        is who sends in a private chat; a group needs the member named."""
         await self.app.process_update(
-            _message_update(self.app.bot, text, chat_id=chat_id, chat_type=chat_type)
+            _message_update(
+                self.app.bot, text, chat_id=chat_id, chat_type=chat_type, user_id=user_id
+            )
         )
 
     async def photo(self, *, chat_id: int = CHAT_ID) -> None:
@@ -314,10 +325,22 @@ class Driver:
         message_id: int = 50,
         chat_id: int = CHAT_ID,
         chat_type: str = "private",
+        user_id: int | None = None,
+        on: dict | None = None,
     ) -> None:
+        """A tap on a button carrying ``data``, by ``user_id`` — the chat's own id unless given, as
+        in a private chat. ``on`` is the recorded ``sendMessage`` / ``editMessageText`` payload of
+        the message the button sits on: the callback then carries that message's text, entities
+        and keyboard, as Telegram delivers them. Without it the message carries no content."""
         await self.app.process_update(
             _callback_update(
-                self.app.bot, data, message_id=message_id, chat_id=chat_id, chat_type=chat_type
+                self.app.bot,
+                data,
+                message_id=message_id,
+                chat_id=chat_id,
+                chat_type=chat_type,
+                user_id=user_id,
+                on=on,
             )
         )
 
@@ -425,13 +448,14 @@ def _message(
     *,
     chat_id: int = CHAT_ID,
     chat_type: str = "private",
+    user_id: int | None = None,
     forwarded: bool = False,
     photo: bool = False,
 ) -> Message:
     """One inbound message. ``forwarded`` sets the ``forward_origin`` that ``filters.FORWARDED``
     reads; ``photo`` builds the text-less shape every ``filters.TEXT`` route declines."""
     chat = Chat(id=chat_id, type=chat_type)
-    user = User(id=chat_id, is_bot=False, first_name="op")
+    user = User(id=chat_id if user_id is None else user_id, is_bot=False, first_name="op")
     entities = None
     if text is not None and text.startswith("/"):
         entities = [
@@ -470,12 +494,74 @@ def _edited_message_update(bot, text: str, **shape) -> Update:
     return Update(update_id=next(_UPDATE_IDS), edited_message=_message(bot, text, **shape))
 
 
+class _TelegramHtml(HTMLParser):
+    """What Telegram makes of a ``parse_mode=HTML`` text: the plain text and its entities, offsets
+    and lengths in UTF-16 code units. A tag it does not know fails the test."""
+
+    _KINDS = {
+        "b": MessageEntity.BOLD,
+        "i": MessageEntity.ITALIC,
+        "u": MessageEntity.UNDERLINE,
+        "s": MessageEntity.STRIKETHROUGH,
+        "code": MessageEntity.CODE,
+        "pre": MessageEntity.PRE,
+        "a": MessageEntity.TEXT_LINK,
+        "blockquote": MessageEntity.BLOCKQUOTE,
+    }
+
+    def __init__(self, source: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.text = ""
+        self.entities: list[MessageEntity] = []
+        self._open: list[tuple[str, int, str | None]] = []
+        self.feed(source)
+        self.close()
+        assert not self._open, f"unclosed tags: {self._open}"
+        self.entities.sort(key=lambda e: (e.offset, -e.length))
+
+    def _offset(self) -> int:
+        return len(self.text.encode("utf-16-le")) // 2
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._open.append((tag, self._offset(), dict(attrs).get("href")))
+
+    def handle_endtag(self, tag: str) -> None:
+        name, start, href = self._open.pop()
+        assert name == tag, f"<{name}> closed by </{tag}>"
+        if self._offset() > start:
+            self.entities.append(
+                MessageEntity(self._KINDS[tag], start, self._offset() - start, url=href)
+            )
+
+    def handle_data(self, data: str) -> None:
+        self.text += data
+
+
 def _callback_update(
-    bot, data: str, *, message_id: int = 50, chat_id: int = CHAT_ID, chat_type: str = "private"
+    bot,
+    data: str,
+    *,
+    message_id: int = 50,
+    chat_id: int = CHAT_ID,
+    chat_type: str = "private",
+    user_id: int | None = None,
+    on: dict | None = None,
 ) -> Update:
     chat = Chat(id=chat_id, type=chat_type)
-    user = User(id=chat_id, is_bot=False, first_name="op")
-    message = Message(message_id=message_id, date=_DATE, chat=chat)
+    user = User(id=chat_id if user_id is None else user_id, is_bot=False, first_name="op")
+    content: dict[str, Any] = {}
+    if on is not None:
+        parsed = _TelegramHtml(on["text"])
+        content = {
+            "text": parsed.text,
+            "entities": parsed.entities,
+            "reply_markup": (
+                InlineKeyboardMarkup.de_json(on["reply_markup"], bot)
+                if on.get("reply_markup")
+                else None
+            ),
+        }
+    message = Message(message_id=message_id, date=_DATE, chat=chat, **content)
     message.set_bot(bot)
     query = CallbackQuery(id="q-1", from_user=user, chat_instance="ci", data=data, message=message)
     query.set_bot(bot)

@@ -3815,6 +3815,39 @@ def test_refusal_suppression_is_internal_only_not_type_blind() -> None:  # slice
     assert "the code tunnel is not enabled for this environment" in text
 
 
+def test_a_banner_sits_above_the_content_in_a_quote_block_and_keeps_the_buttons() -> None:
+    # 241 §4.2 — the refusal above the alert's content, the buttons kept so a retry works.
+    content = render.issues_notification(
+        make_env("e-1", issues=[dead_weight_issue()], cleanup_pending=True)
+    )
+    banner = render.refusal(Problem(type="conflict", title="Refused", status=409, detail="why"))
+    bannered = render.with_banner(content, banner)
+    assert bannered.text == f"<blockquote>{banner}</blockquote>\n{content.text}"
+    assert bannered.buttons == content.buttons
+
+
+def test_without_banner_takes_off_exactly_the_banner() -> None:  # 241 §4.2
+    # What makes a second refusal replace the banner rather than stack a second one: the content
+    # comes back whole, including a quote block of its own further down.
+    content = "<b>Timer</b>\nPrompt:\n<blockquote>do it</blockquote>"
+    rendered = render.RenderedMessage(content)
+    banner = render.refusal(Problem(type="conflict", title="Refused", status=409, detail="why"))
+    assert render.without_banner(render.with_banner(rendered, banner).text) == content
+    assert render.without_banner(content) == content  # no banner: unchanged
+
+
+def test_no_alert_with_buttons_opens_with_a_quote_block() -> None:  # 241 §4.2
+    # The invariant without_banner rests on: a message that opens with a quote block carries a
+    # banner. Both alerts that can take one open with their bold header.
+    alerts = [
+        render.issues_notification(make_env(issues=[dead_weight_issue()], cleanup_pending=True)),
+        render.enrollment_prompt(make_enrollment()),
+    ]
+    for alert in alerts:
+        assert alert.buttons
+        assert not alert.text.startswith("<blockquote>")
+
+
 def test_esc_escapes_html() -> None:
     assert render.esc("<b>&") == "&lt;b&gt;&amp;"
 
