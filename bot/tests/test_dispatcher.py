@@ -62,6 +62,7 @@ from .conftest import (
     restarted_env,
     scored,
     timer_failure,
+    timer_forced_stop,
     timer_in_flight_error,
     timer_running,
     timer_success,
@@ -5405,6 +5406,42 @@ def test_a_success_a_run_starting_and_a_redelivery_broadcast_nothing(controller)
         await d.timer_frame(started)
         await d.timer_frame(make_timer(last_failure=failure, last_success=timer_success()))
         await d.timer_frame(make_timer(last_failure=failure, last_success=timer_success()))
+        assert d.rec.of("sendMessage") == []
+
+    drive(controller, body)
+
+
+def test_an_observed_forced_stop_broadcasts_the_sessions_it_ended(controller) -> None:  # 240 V07
+    # Ruling D2's message, loud, to every allow-listed chat, naming the environment as the operator
+    # sees it; untracked like the failure broadcast.
+    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+
+    async def body(d) -> None:
+        await d.seed(*_named_fleet())
+        await d.timer_frame(make_timer())
+        await d.timer_frame(make_timer(last_forced_stop=timer_forced_stop(["claude", "claude-2"])))
+        sends = d.rec.of("sendMessage")
+        assert sorted(p["chat_id"] for p in sends) == sorted([CHAT_ID, OTHER_CHAT_ID])
+        for p in sends:
+            assert p["text"] == (
+                "⏰ Nightly triage: stopped KubeCoder-1 after its run. It was started on an"
+                " overflow slot, which is always freed when the run ends. Sessions ended: claude,"
+                " claude-2."
+            )
+            assert not p.get("disable_notification")
+            assert "reply_markup" not in p
+        assert d.state.messages_for("e-1") == []
+
+    drive(controller, body, settings=settings)
+
+
+def test_a_forced_stop_ending_no_other_session_or_first_seen_broadcasts_nothing(
+    controller,
+) -> None:  # 240 V07 / V09
+    async def body(d) -> None:
+        await d.seed(*_named_fleet())
+        await d.timer_frame(make_timer(last_forced_stop=timer_forced_stop(["claude"])))
+        await d.timer_frame(make_timer(last_forced_stop=timer_forced_stop([], env_id="e-2")))
         assert d.rec.of("sendMessage") == []
 
     drive(controller, body)

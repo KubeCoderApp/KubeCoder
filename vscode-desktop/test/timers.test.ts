@@ -42,6 +42,7 @@ function timer(overrides: Partial<Timer> = {}): Timer {
     cron: '0 3 * * *',
     timezone: ZONE,
     createdAt: '2026-09-18T08:00:00Z',
+    lastForcedStop: null,
     nextRunAt: '2026-09-20T01:00:00Z',
     ...overrides,
   };

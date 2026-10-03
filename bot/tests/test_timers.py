@@ -1,8 +1,9 @@
 """``TimerSet`` — the timers the bot holds, and which pushed change is a run ending it announces.
 
 A run's end is a change of ``lastSuccess`` / ``lastFailure`` against what the bot holds
-(``api/controller-api.md``, §"The timer channel"); only a ``lastFailure`` change announces, and a
-timer the bot first learns of is adopted silently (D225).
+(``api/controller-api.md``, §"The timer channel"); only a ``lastFailure`` change announces it, and
+a timer the bot first learns of is adopted silently (D225). A ``lastForcedStop`` change announces
+the stop when it ended a session besides the run's own or could not list them (slice 240).
 """
 
 from __future__ import annotations
@@ -15,14 +16,14 @@ from kubecoder_bot.stash import TIMER_STASH
 from kubecoder_bot.timers import TimerSet, render_timer_list, timer_row
 from kubecoder_contracts import TimerFailureReason, TimerRunning
 
-from .conftest import make_timer, timer_failure, timer_success
+from .conftest import make_timer, timer_failure, timer_forced_stop, timer_success
 
 _LATER = datetime(2026, 9, 20, 1, 0, tzinfo=UTC)
 
 
 def test_a_first_sighting_is_adopted_silently_whatever_its_record() -> None:  # V13
     timers = TimerSet()
-    assert timers.observe(make_timer(last_failure=timer_failure())) is None
+    assert timers.observe(make_timer(last_failure=timer_failure())).failure is None
     assert timers.timer("3f9a1c2e") is not None
 
 
@@ -30,14 +31,14 @@ def test_a_held_timers_new_failure_is_the_run_end_to_announce() -> None:  # V03
     timers = TimerSet()
     timers.observe(make_timer())
     failure = timer_failure(TimerFailureReason.no_capacity)
-    assert timers.observe(make_timer(last_failure=failure)) == failure
+    assert timers.observe(make_timer(last_failure=failure)).failure == failure
 
 
 def test_a_later_failure_replacing_an_earlier_one_announces() -> None:  # V03
     timers = TimerSet()
     timers.observe(make_timer(last_failure=timer_failure()))
     later = timer_failure(TimerFailureReason.timeout, env_id="e-1", ended_at=_LATER)
-    assert timers.observe(make_timer(last_failure=later)) == later
+    assert timers.observe(make_timer(last_failure=later)).failure == later
 
 
 def test_a_frame_leaving_the_failure_as_held_announces_nothing() -> None:  # V13
@@ -46,17 +47,20 @@ def test_a_frame_leaving_the_failure_as_held_announces_nothing() -> None:  # V13
     timers = TimerSet()
     failure = timer_failure()
     timers.observe(make_timer(last_failure=failure))
-    assert timers.observe(make_timer(last_failure=failure)) is None
+    assert timers.observe(make_timer(last_failure=failure)).failure is None
     run = TimerRunning(scheduled_for=_LATER, started_at=_LATER, started_environment=False)
     running = make_timer(last_failure=failure).model_copy(update={"running": run})
-    assert timers.observe(running) is None
+    assert timers.observe(running).failure is None
 
 
 def test_a_success_announces_nothing() -> None:  # V13 — open question 3's ruling
     timers = TimerSet()
     failure = timer_failure()
     timers.observe(make_timer(last_failure=failure))
-    assert timers.observe(make_timer(last_failure=failure, last_success=timer_success())) is None
+    assert (
+        timers.observe(make_timer(last_failure=failure, last_success=timer_success())).failure
+        is None
+    )
 
 
 def test_a_frame_carrying_a_success_and_a_new_failure_announces_the_failure() -> None:  # V03
@@ -65,7 +69,46 @@ def test_a_frame_carrying_a_success_and_a_new_failure_announces_the_failure() ->
     timers.observe(make_timer())
     failure = timer_failure(TimerFailureReason.turn_error, env_id="e-1", ended_at=_LATER)
     frame = make_timer(last_success=timer_success(), last_failure=failure)
-    assert timers.observe(frame) == failure
+    assert timers.observe(frame).failure == failure
+
+
+def test_a_forced_stop_that_ended_another_session_announces() -> None:  # 240 V07 / V09
+    timers = TimerSet()
+    timers.observe(make_timer())
+    stop = timer_forced_stop(["claude"])
+    news = timers.observe(make_timer(last_forced_stop=stop))
+    assert (news.failure, news.forced_stop) == (None, stop)
+
+
+def test_a_forced_stop_whose_sessions_could_not_be_listed_announces() -> None:  # 240 V07
+    timers = TimerSet()
+    timers.observe(make_timer())
+    stop = timer_forced_stop(None)
+    assert timers.observe(make_timer(last_forced_stop=stop)).forced_stop == stop
+
+
+def test_a_forced_stop_that_ended_no_other_session_announces_nothing() -> None:  # 240 V07
+    timers = TimerSet()
+    timers.observe(make_timer())
+    assert timers.observe(make_timer(last_forced_stop=timer_forced_stop([]))).forced_stop is None
+
+
+def test_a_forced_stop_announces_once_and_never_on_a_first_sighting() -> None:  # 240 V09
+    timers = TimerSet()
+    stop = timer_forced_stop(["claude"])
+    assert timers.observe(make_timer(last_forced_stop=stop)).forced_stop is None
+    later = timer_forced_stop(["claude-2"], stopped_at=_LATER)
+    assert timers.observe(make_timer(last_forced_stop=later)).forced_stop == later
+    assert timers.observe(make_timer(last_forced_stop=later)).forced_stop is None
+
+
+def test_a_frame_carrying_a_failure_and_a_forced_stop_announces_both() -> None:  # 240 V07
+    # The stop lands before the run's own outcome; a slow drain coalesces the two into one frame.
+    timers = TimerSet()
+    timers.observe(make_timer())
+    failure, stop = timer_failure(TimerFailureReason.turn_error), timer_forced_stop(None)
+    news = timers.observe(make_timer(last_failure=failure, last_forced_stop=stop))
+    assert (news.failure, news.forced_stop) == (failure, stop)
 
 
 def test_clear_drops_every_timer_and_makes_the_next_sighting_a_first_one() -> None:  # V21
@@ -74,7 +117,7 @@ def test_clear_drops_every_timer_and_makes_the_next_sighting_a_first_one() -> No
     timers.observe(make_timer("b"))
     timers.clear()
     assert timers.timers() == []
-    assert timers.observe(make_timer("a", last_failure=timer_failure())) is None
+    assert timers.observe(make_timer("a", last_failure=timer_failure())).failure is None
 
 
 def test_forget_drops_the_timer_and_an_unknown_id_is_nothing() -> None:  # V13

@@ -40,6 +40,7 @@ from kubecoder_contracts import (
     ProblemType,
     Timer,
     TimerFailure,
+    TimerForcedStop,
     TimerLog,
     TimerLogRecord,
     TimerRunning,
@@ -369,6 +370,12 @@ class TimerService:
             log,
         )
 
+    def record_forced_stop(self, timer_id: str, record: TimerForcedStop) -> None:
+        """Land ``record`` as the timer's ``lastForcedStop``. A deleted timer records nothing."""
+        self._store.update(
+            timer_id, lambda timer: timer.model_copy(update={"last_forced_stop": record})
+        )
+
     def _consume(self, timer: StoredTimer, now: datetime) -> StoredTimer:
         occurrence = due_occurrence(timer, self._zone, now)
         if occurrence is None:
@@ -404,6 +411,7 @@ class TimerService:
             running=timer.running,
             last_success=timer.last_success,
             last_failure=timer.last_failure,
+            last_forced_stop=timer.last_forced_stop,
         )
 
     def _publish(self, timers: tuple[StoredTimer, ...]) -> None:

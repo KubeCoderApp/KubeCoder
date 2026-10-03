@@ -27,6 +27,15 @@ effort — and a label naming the run in log lines and in another run's judged d
    ``deleting``, another run claims it, or a live read finds a session other than the run's own
    working. One still coming up when the hold runs out is stopped.
 
+   **An environment whose live pod carries the overflow lease** (slice 240) gets the forced stop
+   instead, at the end of every run that reached it — picked or started, by any kind of run: the
+   lease is the pod's, not the run's. After the same hold it is stopped whatever its sessions, in
+   ``error`` too, unless it is ``stopped``, ``stopping`` or ``deleting`` or another run claims it —
+   that run's end stops it. A live read just before the stop names every session but the run's
+   own, which the stop ends; a read that fails holds nothing back. The stop lands on the timer the
+   lease names as its ``lastForcedStop`` (``record_forced_stop``); a stop that fails records
+   nothing, and the lease stays on the pod for the next run's end there.
+
 The run reports how far it has got as it goes (:class:`RunReached`): the environment it picked or
 started, then the session it created. It answers how it ended (:data:`RunEnd`).
 
@@ -75,6 +84,7 @@ from kubecoder_contracts import (
     TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
+    TimerForcedStop,
     TimerJudgedEnvironment,
     TimerSuccess,
     visible_name_key,
@@ -108,6 +118,9 @@ _SKIP_REASONS = (
 # The statuses the guarded stop leaves an environment in: nothing to stop, or, for `error`, the
 # evidence the operator reads.
 _LEFT_AS_IT_IS = frozenset({EnvStatus.stopped, EnvStatus.error, EnvStatus.deleting})
+
+# The statuses the forced stop leaves an environment in: something else has already stopped it.
+_ALREADY_STOPPING = frozenset({EnvStatus.stopped, EnvStatus.stopping, EnvStatus.deleting})
 
 _JOB_IN_FLIGHT = {
     JobKind.bringup: "a bring-up is in flight",
@@ -225,7 +238,7 @@ class _Run:
         self.started_environment = False
         self.session_name: str | None = None
         self.session_open = False  # the session exists and has not been ended
-        self.stop_owed = False  # the run started env_id and its guarded stop has not returned
+        self.stop_owed = False  # the run reached env_id and its stop (_end_stop) has not returned
         self.conversation_id: str | None = None
         self.log: list[str] | None = None
 
@@ -253,6 +266,7 @@ class PromptRunner:
         env_service: EnvironmentService,
         env_waiter: EnvWaitService,
         sessions: SessionService,
+        record_forced_stop: Callable[[str, TimerForcedStop], None],
         *,
         run_timeout: timedelta,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -263,6 +277,7 @@ class PromptRunner:
         self._env_service = env_service
         self._waiter = env_waiter
         self._sessions = sessions
+        self._record_forced_stop = record_forced_stop  # (timer id, record); blocking
         self._run_timeout = run_timeout
         self._clock = clock
         self._reopen_delay = reopen_delay
@@ -341,18 +356,13 @@ class PromptRunner:
             self._release(claim)
 
     async def _settle_raised(self, run: _Run) -> RunFailure:
-        """End a run that raised outside the endings it maps: end its session, give an environment
-        it started the guarded stop, and end it ``failed / controller-error``."""
+        """End a run that raised outside the endings it maps: end its session, give the environment
+        it reached its stop, and end it ``failed / controller-error``."""
         env_id, name = run.env_id, run.session_name
         if run.session_open:
             await logged(self._close(run), "%s: ending the run's session raised", run.label)
         if run.stop_owed:
-            assert env_id is not None
-            await logged(
-                self._guarded_stop(run.claim, env_id, name),
-                "%s: the run's guarded stop raised",
-                run.label,
-            )
+            await logged(self._end_stop(run, name), "%s: the run's stop raised", run.label)
         return self._failure(TimerFailureReason.controller_error, env_id=env_id, session_name=name)
 
     async def _execute(self, run: _Run) -> RunEnd:
@@ -366,8 +376,11 @@ class PromptRunner:
             )
         if env_id is not None:
             run.env_id = env_id
+            run.stop_owed = True
             await run.reached()
-            return await self._drive(run)
+            end = await self._drive(run)
+            await self._end_stop(run, end.session_name)
+            return end
         if to_start is None:
             return self._failure(TimerFailureReason.in_use, judged=judged)
         return await self._start(run, to_start, judged)
@@ -453,7 +466,7 @@ class PromptRunner:
 
     async def _start(self, run: _Run, env_id: str, judged: list[TimerJudgedEnvironment]) -> RunEnd:
         """Start ``env_id`` for the run and, once it has settled, drive the run there. Whatever
-        follows the start, the run ends in :meth:`_guarded_stop`."""
+        follows the start, the run ends in :meth:`_end_stop`."""
         try:
             starting = await anyio.to_thread.run_sync(
                 partial(
@@ -472,8 +485,7 @@ class PromptRunner:
         run.stop_owed = True
         await run.reached()
         end = await self._on_started(run, starting, judged)
-        await self._guarded_stop(run.claim, env_id, end.session_name)
-        run.stop_owed = False
+        await self._end_stop(run, end.session_name)
         return end
 
     async def _on_started(
@@ -505,16 +517,96 @@ class PromptRunner:
             judged=[TimerJudgedEnvironment(env_id=env_id, detail=detail)],
         )
 
-    async def _guarded_stop(self, claim: _Claim, env_id: str, own_session: str | None) -> None:
-        """Stop ``env_id``, which ``claim``'s run started, after :meth:`_at_rest`'s hold, unless it
-        is ``stopped``, ``error`` or ``deleting``, or something else is using it: another run's
-        claim, or — on a live read of a ``running`` one — a working session other than
-        ``own_session``. An environment the read cannot reach is left as it is; one still coming up
-        is stopped."""
-        label = claim.label
-        env = await self._at_rest(env_id)
-        if env is None:
+    async def _end_stop(self, run: _Run, own_session: str | None) -> None:
+        """The run's end on the environment it reached: the forced stop when its live pod carries
+        the overflow lease, else the guarded stop of one the run started; nothing for an unleased
+        one it picked."""
+        env_id = run.env_id
+        assert env_id is not None
+        if run.started_environment or self._lease(env_id) is not None:
+            env = await self._at_rest(env_id)
+            if env is not None:
+                lease = self._lease(env_id)
+                if lease is not None:
+                    await self._forced_stop(run.claim, env, lease, own_session)
+                elif run.started_environment:
+                    await self._guard(run.claim, env, own_session)
+        run.stop_owed = False
+
+    def _lease(self, env_id: str) -> str | None:
+        """The timer whose overflow lease ``env_id``'s pod carries, alive or a corpse; else
+        ``None``."""
+        pod = self._envs.live_pod(env_id)
+        return None if pod is None else pod.overflow_lease
+
+    async def _forced_stop(
+        self, claim: _Claim, env: Environment, timer_id: str, own_session: str | None
+    ) -> None:
+        """Stop ``env``, on timer ``timer_id``'s overflow lease, whatever its sessions, and record
+        the stop on that timer — unless it is already stopping or another run's claim holds it."""
+        env_id, label = env.env_id, claim.label
+        detail = (
+            f"it is {env.status}" if env.status in _ALREADY_STOPPING else None
+        ) or self._claimed_by_another(env_id, claim)
+        if detail is not None:
+            logger.info(
+                "%s: %s, on the overflow lease of timer %s, is not stopped: %s",
+                label,
+                env_id,
+                timer_id,
+                detail,
+            )
             return
+        ended = await self._others(env_id, own_session)
+        try:
+            await anyio.to_thread.run_sync(self._env_service.stop, env_id)
+        except ProblemException as exc:
+            logger.warning(
+                "%s: %s, on the overflow lease of timer %s, could not be stopped: %s",
+                label,
+                env_id,
+                timer_id,
+                exc.problem.title,
+            )
+            return
+        logger.info(
+            "%s: stopped %s, on the overflow lease of timer %s; sessions ended: %s",
+            label,
+            env_id,
+            timer_id,
+            "could not be listed" if ended is None else ", ".join(ended) or "none",
+        )
+        record = TimerForcedStop(stopped_at=self._clock(), env_id=env_id, sessions_ended=ended)
+        await logged(
+            anyio.to_thread.run_sync(self._record_forced_stop, timer_id, record),
+            "%s: the forced stop of %s could not be recorded on timer %s",
+            label,
+            env_id,
+            timer_id,
+        )
+
+    async def _others(self, env_id: str, own_session: str | None) -> list[str] | None:
+        """The live read: every session of ``env_id`` but ``own_session``, else ``None`` when it
+        could not be listed."""
+        try:
+            listing = await self._sessions.list(env_id)
+        except ProblemException as exc:
+            logger.info("the sessions of %s could not be listed: %s", env_id, exc.problem.title)
+            return None
+        return [session.name for session in listing.sessions if session.name != own_session]
+
+    async def _guarded_stop(self, claim: _Claim, env_id: str, own_session: str | None) -> None:
+        """:meth:`_guard` of ``env_id`` after :meth:`_at_rest`'s hold."""
+        env = await self._at_rest(env_id)
+        if env is not None:
+            await self._guard(claim, env, own_session)
+
+    async def _guard(self, claim: _Claim, env: Environment, own_session: str | None) -> None:
+        """Stop ``env``, which ``claim``'s run started, unless it is ``stopped``, ``error`` or
+        ``deleting``, or something else is using it: another run's claim, or — on a live read of a
+        ``running`` one — a working session other than ``own_session``. An environment the read
+        cannot reach is left as it is; one still coming up is stopped."""
+        env_id, label = env.env_id, claim.label
         detail = (
             (f"it is {env.status}" if env.status in _LEFT_AS_IT_IS else None)
             or self._claimed_by_another(env_id, claim)

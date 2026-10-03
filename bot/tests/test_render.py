@@ -46,6 +46,7 @@ from .conftest import (
     restarted_env,
     scored,
     timer_failure,
+    timer_forced_stop,
     timer_running,
     timer_success,
 )
@@ -4026,6 +4027,40 @@ def test_the_worst_case_timer_notification_fits_telegram() -> None:  # 228 V03
     failure = timer_failure(TimerFailureReason.in_use, env_id="e-0", judged=judged)
     timer = make_timer(title=wide, repo=f"{'o' * 39}/{'n' * 100}")
     assert len(render.timer_failure_notification(timer, failure, labels).text) < 4096
+
+
+# --- 240: the forced-stop notification -----------------------------------------------------------
+
+
+def test_the_forced_stop_notification_names_the_sessions_ended() -> None:  # 240 V07 / ruling D2
+    msg = render.timer_forced_stop_notification(
+        make_timer(), timer_forced_stop(["claude", "claude-2"]), _LABELS
+    )
+    assert msg.text == (
+        "⏰ Nightly triage: stopped KubeCoder-1 after its run. It was started on an overflow slot,"
+        " which is always freed when the run ends. Sessions ended: claude, claude-2."
+    )
+    assert msg.buttons == []
+
+
+def test_the_forced_stop_notification_says_when_the_sessions_could_not_be_listed() -> None:
+    # 240 V07 / ruling D2's variant; an environment the bot does not hold is named by its env id.
+    msg = render.timer_forced_stop_notification(
+        make_timer(), timer_forced_stop(None, env_id="e-9"), _LABELS
+    )
+    assert msg.text == (
+        "⏰ Nightly triage: stopped e-9 after its run. It was started on an overflow slot, which is"
+        " always freed when the run ends. Its sessions could not be listed; any you had open there"
+        " have ended."
+    )
+
+
+def test_the_worst_case_forced_stop_notification_escapes_and_fits_telegram() -> None:  # 240 V07
+    wide = "'" * 64
+    stop = timer_forced_stop(["<s>" * 100 for _ in range(100)], env_id="e-1")
+    msg = render.timer_forced_stop_notification(make_timer(title=wide), stop, {"e-1": wide})
+    assert "&lt;s&gt;" in msg.text and "<s>" not in msg.text
+    assert len(msg.text) < 4096
 
 
 # --- 228: the Timers screens --------------------------------------------------------------------

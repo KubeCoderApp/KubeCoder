@@ -103,6 +103,7 @@ from kubecoder_contracts import (
     TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
+    TimerForcedStop,
     TimerJudgedEnvironment,
     TimerLog,
     TimerLogRecord,
@@ -4570,6 +4571,7 @@ def test_a_timer_serialises_camel_case_with_its_nulls_present() -> None:
             reason=TimerFailureReason.no_capacity,
             judged=[TimerJudgedEnvironment(env_id="e-1", detail="stopped")],
         ),
+        last_forced_stop=TimerForcedStop(stopped_at=at, env_id="e-1", sessions_ended=None),
     )
     wire = timer.model_dump(mode="json", by_alias=True)
     assert wire["timerId"] == "3f9a1c2e"
@@ -4584,6 +4586,12 @@ def test_a_timer_serialises_camel_case_with_its_nulls_present() -> None:
     assert wire["lastFailure"]["outcome"] == "skipped"
     assert wire["lastFailure"]["reason"] == "no-capacity"
     assert wire["lastFailure"]["judged"] == [{"envId": "e-1", "detail": "stopped"}]
+    # Slice 240: a forced stop whose sessions could not be listed keeps its null present.
+    assert wire["lastForcedStop"] == {
+        "stoppedAt": "2026-09-18T08:00:00Z",
+        "envId": "e-1",
+        "sessionsEnded": None,
+    }
     assert Timer.model_validate(wire) == timer
 
 

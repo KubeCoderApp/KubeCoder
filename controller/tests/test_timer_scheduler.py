@@ -15,7 +15,7 @@ import asyncio
 import base64
 import json
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -47,6 +47,7 @@ from kubecoder_contracts import (
     TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
+    TimerForcedStop,
     TimerJudgedEnvironment,
     TimerLogRecord,
     TimerSuccess,
@@ -274,6 +275,10 @@ class Harness:
     # The overflow allowance each start asked for: the timer a scheduled firing names, else None.
     overflow_timers: list[str | None] = field(default_factory=list)
     start_refusal: ProblemException | None = None
+    # Slice 240: whether a start naming a timer is an overflow start, whose pod comes up carrying
+    # that timer's lease; the leases the next bring-ups carry, by env id.
+    overflow_start: bool = False
+    leases: dict[str, str] = field(default_factory=dict)
     # The ① waits: each hold, the gate it holds on, and what the holds answer in turn — `running`
     # brings the env up with ``settle_sessions``; `error` / `stopped` answer the env so; `None`
     # answers the budget run out. Past the script a hold answers the env as it stands, and one the
@@ -296,15 +301,21 @@ class Harness:
         service.stop = stop  # type: ignore[method-assign]
 
     def new_runner(
-        self, run_timeout: timedelta = timedelta(minutes=60), *, recovered: bool = True
+        self,
+        run_timeout: timedelta = timedelta(minutes=60),
+        *,
+        recovered: bool = True,
+        timers: TimerService | None = None,
     ) -> PromptRunner:
-        """A runner; ``recovered``: its boot pass, with no lost run to handle, is done."""
+        """A runner recording forced stops on ``timers``, else on the context's; ``recovered``: its
+        boot pass, with no lost run to handle, is done."""
         runner = PromptRunner(
             self.context.store,
             self.context.metadata_store,
             self.context.env_service,  # type: ignore[arg-type]
             self,  # type: ignore[arg-type]
             self.sessions,
+            (timers or self.context.timers).record_forced_stop,
             run_timeout=run_timeout,
             clock=self.clock,
             reopen_delay=0,
@@ -320,7 +331,7 @@ class Harness:
         *,
         recovered: bool = True,
     ) -> TimerScheduler:
-        runner = self.new_runner(run_timeout, recovered=recovered)
+        runner = self.new_runner(run_timeout, recovered=recovered, timers=timers)
         return TimerScheduler(timers, runner, clock=self.clock)
 
     def restarted(self, *, recovered: bool = True) -> tuple[TimerService, TimerScheduler]:
@@ -340,6 +351,8 @@ class Harness:
             raise self.start_refusal
         self.started.append(env_id)
         self.overflow_timers.append(overflow_timer)
+        if overflow_timer is not None and self.overflow_start:
+            self.leases[env_id] = overflow_timer
         meta = self.context.metadata_store
         meta.write(meta.read(env_id).model_copy(update={"op": EnvOp.start}))
         env = self.context.store.get(env_id)
@@ -383,6 +396,7 @@ class Harness:
         mode: EnvMode = EnvMode.normal,
         errored: bool = False,
         sessions: Sequence[SessionView] = (),
+        lease: str | None = None,
     ) -> None:
         meta = self.context.metadata_store
         write_env(meta, env_id, repo, op=EnvOp.start if running else EnvOp.stop)
@@ -396,6 +410,8 @@ class Harness:
             meta.append_issue(
                 env_id, EnvIssue(severity=IssueSeverity.error, title="the bring-up failed")
             )
+        if lease is not None:
+            self.leases[env_id] = lease
         if running:
             self._bring_up(env_id, sessions)
 
@@ -405,7 +421,14 @@ class Harness:
         pod_ip = f"10.0.0.{len(self.ips) + 1}"
         self.ips.append(pod_ip)
         self.context.cache.set_pod(
-            env_id, LivePod(phase="Running", ready=True, node_name="n", pod_ip=pod_ip)
+            env_id,
+            LivePod(
+                phase="Running",
+                ready=True,
+                node_name="n",
+                pod_ip=pod_ip,
+                overflow_lease=self.leases.pop(env_id, None),
+            ),
         )
         self.core.secrets[f"{env_id}-control"] = SimpleNamespace(
             data={"controlToken": base64.b64encode(TOKEN.encode()).decode()}
@@ -1109,6 +1132,163 @@ def test_a_timer_deleted_mid_run_still_stops_the_environment_it_started(
     assert h.stopped == [BETA]
     assert h.context.timers.list() == []
     assert h.published(timer.timer_id) is None
+
+
+# --- 240: the forced stop of an environment on an overflow lease -------------------------------
+
+
+def _leased_run(h: Harness, during: Callable[[], None]) -> Timer:
+    """A scheduled run that starts BETA on an overflow slot, with ``during`` applied once its prompt
+    is sent; answers the timer as it reads after the run."""
+    h.overflow_start = True
+    h.add_env(BETA, name="beta", running=False)
+    timer = h.create()
+    gate = Gate()
+    h.streams.default = [gate, result_frame()]
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(AT)
+        await _until(lambda: len(h.worker.sent) == 1)
+        during()
+        gate.open()
+        await run
+
+    asyncio.run(scenario())
+    return h.timer(timer.timer_id)
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        [],
+        [("claude", True)],
+        [("claude", False), ("claude-9", True)],
+    ],
+)
+def test_an_environment_started_on_an_overflow_slot_is_stopped_whatever_its_sessions(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    others: list[tuple[str, bool]],
+) -> None:
+    # V07 / V09: the lease, not the sessions, decides; the stop lands on the timer as
+    # `lastForcedStop`, naming every session but the run's own — idle or working.
+    h = make_harness(config, settings, metadata_store)
+
+    def users_move_in() -> None:
+        h.worker.sessions[BETA] = [
+            session_view("claude-1", mode=SessionMode.headless, working=True),
+            *(session_view(name, working=working) for name, working in others),
+        ]
+
+    timer = _leased_run(h, users_move_in)
+
+    assert h.stopped == [BETA]
+    assert timer.last_success is not None
+    assert timer.last_forced_stop == TimerForcedStop(
+        stopped_at=AT, env_id=BETA, sessions_ended=[name for name, _working in others]
+    )
+    assert h.published(timer.timer_id) == timer
+
+
+def test_a_forced_stop_whose_session_read_fails_still_stops_and_says_so(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V07: a failed listing holds nothing back; the record carries null for the sessions.
+    h = make_harness(config, settings, metadata_store)
+    timer = _leased_run(h, lambda: h.worker.fail_on.add("list"))
+
+    assert h.stopped == [BETA]
+    assert timer.last_forced_stop == TimerForcedStop(
+        stopped_at=AT, env_id=BETA, sessions_ended=None
+    )
+
+
+def test_a_leased_environment_in_error_at_the_runs_end_is_stopped(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V17: the guarded stop leaves `error` as evidence; the lease does not — its dead pod counts.
+    h = make_harness(config, settings, metadata_store)
+
+    def the_pod_dies() -> None:
+        pod = h.context.store.live_pod(BETA)
+        assert pod is not None and pod.overflow_lease is not None
+        h.context.cache.set_pod(BETA, replace(pod, phase="Failed", ready=False))
+
+    timer = _leased_run(h, the_pod_dies)
+
+    assert h.stopped == [BETA]
+    assert timer.last_forced_stop is not None
+    assert timer.last_forced_stop.env_id == BETA
+
+
+def test_a_stale_lease_met_by_a_run_now_records_on_the_leases_timer(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V20 / ruling A1: the lease is the pod's — any run that ends there stops it, and the record
+    # goes on the timer whose scheduled run took the lease, not on the run's own.
+    h = make_harness(config, settings, metadata_store)
+    owner = h.create(title="Owner", cron="0 3 * * *")
+    h.add_env(ALPHA, name="Alpha", lease=owner.timer_id)
+    h.settles = []  # nothing starts: the stop's hold answers the env as it stands
+    manual = h.create(title="Manual", cron="0 4 * * *")
+
+    asyncio.run(_run_now(h, manual.timer_id))
+
+    assert h.started == []
+    assert h.stopped == [ALPHA]
+    assert h.timer(manual.timer_id).last_success is not None
+    assert h.timer(manual.timer_id).last_forced_stop is None
+    assert h.timer(owner.timer_id).last_forced_stop == TimerForcedStop(
+        stopped_at=NOW, env_id=ALPHA, sessions_ended=[]
+    )
+
+
+def test_a_lease_whose_timer_is_gone_is_still_stopped_and_recorded_nowhere(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V20: a deleted lease timer leaves the stop with no record and no message.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(ALPHA, lease="0badcafe")
+    h.settles = []  # nothing starts: the stop's hold answers the env as it stands
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))
+
+    assert h.stopped == [ALPHA]
+    assert h.timer(timer.timer_id).last_forced_stop is None
+    assert [t.timer_id for t in h.context.timers.list()] == [timer.timer_id]
+
+
+def test_an_unleased_environment_a_run_picked_is_left_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # V17 / V18: no lease, nothing changes — a picked environment is the run's to use, not stop.
+    h = make_harness(config, settings, metadata_store)
+    h.add_env(ALPHA)
+    timer = h.create()
+
+    asyncio.run(h.run_at(AT))
+
+    assert h.stopped == []
+    assert h.timer(timer.timer_id).last_forced_stop is None
+    assert h.holds == []
+
+
+def test_a_leased_environment_already_stopping_is_not_stopped_or_recorded(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Something else stopped it first: the stop is not the run's, so no record.
+    h = make_harness(config, settings, metadata_store)
+
+    def stopped_under_the_run() -> None:
+        meta = h.context.metadata_store
+        meta.write(meta.read(BETA).model_copy(update={"op": EnvOp.stop}))
+
+    timer = _leased_run(h, stopped_under_the_run)
+
+    assert h.stopped == []
+    assert timer.last_forced_stop is None
 
 
 # --- overlap and missed occurrences -------------------------------------------------------

@@ -4277,6 +4277,7 @@ const NIGHTLY: Timer = {
   cron: '0 3 * * *',
   timezone: 'Europe/Amsterdam',
   createdAt: '2026-09-18T08:00:00Z',
+  lastForcedStop: null,
   nextRunAt: '2030-01-05T02:00:00Z',
 };
 
@@ -4288,6 +4289,7 @@ const WEEKLY: Timer = {
   cron: '0 9 * * 1',
   timezone: 'Europe/Amsterdam',
   createdAt: '2026-09-18T08:00:00Z',
+  lastForcedStop: null,
   nextRunAt: '2030-01-07T08:00:00Z',
 };
 

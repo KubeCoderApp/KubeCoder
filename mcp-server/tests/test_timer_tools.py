@@ -39,6 +39,7 @@ def timer_json(timer_id: str = "t-1", **extra: Any) -> dict[str, Any]:
         "timezone": "Europe/Amsterdam",
         "createdAt": "2026-09-18T10:00:00+02:00",
         "nextRunAt": "2026-09-19T03:00:00+02:00",
+        "lastForcedStop": None,
         **extra,
     }
 

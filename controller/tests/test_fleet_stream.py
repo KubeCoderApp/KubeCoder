@@ -803,6 +803,7 @@ def _timer(timer_id: str = TIMER_A, *, title: str = "Nightly triage") -> Timer:
         timezone="Europe/Amsterdam",
         created_at=datetime(2026, 9, 18, 8, 0, tzinfo=UTC),
         next_run_at=datetime(2026, 9, 19, 1, 0, tzinfo=UTC),
+        last_forced_stop=None,
     )
 
 

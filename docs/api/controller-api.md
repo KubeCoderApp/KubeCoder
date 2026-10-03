@@ -876,6 +876,8 @@ and pushes nothing.
   filling in, or an occurrence consumed while a run is in flight
   ([How a timer runs](#how-a-timer-runs)). A client that announces outcomes announces on that change
   alone.
+- **A forced stop is a change of `lastForcedStop`**, pushed in a frame of its own ahead of the frame
+  recording the run's end, which a slow drain can coalesce it into.
 
 ---
 
@@ -1299,7 +1301,8 @@ Every change to a timer is pushed on the fleet stream's [timer channel](#the-tim
   "lastScheduledFor": null,               // the last occurrence consumed
   "running": null,                        // { scheduledFor, startedAt, envId, sessionName, startedEnvironment }
   "lastSuccess": null,                    // { scheduledFor, startedAt, endedAt, envId, sessionName, result, conversationId }
-  "lastFailure": null                     // { scheduledFor, startedAt, endedAt, outcome, reason, envId, sessionName, result, judged, conversationId }
+  "lastFailure": null,                    // { scheduledFor, startedAt, endedAt, outcome, reason, envId, sessionName, result, judged, conversationId }
+  "lastForcedStop": null                  // { stoppedAt, envId, sessionsEnded }
 }
 ```
 
@@ -1330,6 +1333,13 @@ controller-error }`, and `judged` lists the environments a run considered and co
 bound to, the id a session resumes it by. A session is bound to one only once its turn begins. It
 is `null` when the run created no session or its turn never began, when a controller restart lost
 the run, when it could not be read, and on a record written before the field existed.
+
+`lastForcedStop` is the last stop of an environment whose pod carried this timer's overflow lease,
+made as a run there ended ([Stopping it afterwards](#how-a-timer-runs)). `envId` is the environment
+stopped and `stoppedAt` when. `sessionsEnded` names every session other than the stopping run's own
+that a live read found just before the stop, working or idle — the sessions the stop ended — and is
+`[]` when there were none and `null` when they could not be listed. It is `null` until such a stop
+lands, and is always present.
 
 ### How a timer runs
 
@@ -1372,7 +1382,18 @@ how late it started. A one-off's occurrence is its `at`.
   leaves it if it is `stopped`, `error` or `deleting` or something else is using it: another run
   holds it, or a live read of its sessions finds one `working` other than the run's own. An
   environment that read cannot reach is left as it is, one still in transition when the wait runs
-  out is stopped, and one the run did not start is never stopped.
+  out is stopped, and one the run did not start is never stopped — unless its pod carries a lease.
+
+  **An environment whose pod carries an overflow lease** when a run there ends — alive or dead —
+  is stopped instead whatever its sessions, after the same wait, in `error` too. This holds for
+  every run that reaches it, picked or started, and for a run asked for with run now and a prompt
+  run as well: the lease belongs to the pod. It is left only when it is already `stopped`,
+  `stopping` or `deleting`, or another run holds it, whose own end stops it. Just before the stop a
+  live read lists its sessions; a read that fails does not hold the stop back. The stop lands as
+  `lastForcedStop` on the timer the lease names, whichever run made it, and on no timer when that
+  timer has been deleted. A stop that fails is logged and records nothing; the lease stays on the
+  pod, so the next run that ends there stops it. A pod rebuilt by an explicit restart, or one
+  replacing a pod lost to eviction, carries no lease. Nothing warns before the stop.
 - **The turn** is a standard headless session: created with the timer's `model` and
   `reasoningEffort` (no agent, no environment variables, `strictMcpConfig` false), the prompt sent,
   and read to the turn's result. `controllerConfig.timers.runTimeoutMinutes` (default 60) bounds the
@@ -1522,7 +1543,8 @@ and the controller logs it. A run asked for without `webhookUrl` delivers nothin
   by slug; the claims every run honours, whatever its kind, so a prompt run and a timer run never
   share an environment; the start when none is available; the turn under
   `controllerConfig.timers.runTimeoutMinutes`; the session ended in every outcome, its conversation
-  id and condensed log read first; the guarded stop of an environment the run started; and the
+  id and condensed log read first; the guarded stop of an environment the run started, or the
+  forced stop of one whose pod carries an overflow lease, recorded on the lease's timer; and the
   outcomes of the reason table. The one step a timer's run has and a prompt run lacks is the write
   of the timer's record.
 - **A project with no environment** is accepted. Its run is skipped `no-environment` at once and is
@@ -1539,7 +1561,7 @@ and the controller logs it. A run asked for without `webhookUrl` delivers nothin
 
 ### The webhook — a prompt run's outcome
 A run asked for with a `webhookUrl` has its outcome delivered there once it has fully ended: after
-the guarded stop of an environment it started, the point where a timer's run writes its record.
+the stop of the environment it reached, the point where a timer's run writes its record.
 
 ```jsonc
 // POST <webhookUrl>, Content-Type: application/json — no signature, secret or authorization header

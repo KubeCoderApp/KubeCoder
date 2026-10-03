@@ -650,6 +650,7 @@ _TIMER_JSON = {
         "startedAt": "2026-09-18T09:00:00Z",
         "startedEnvironment": False,
     },
+    "lastForcedStop": None,
 }
 
 

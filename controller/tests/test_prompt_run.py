@@ -18,6 +18,7 @@ from kubecoder_contracts import (
     HeadlessCreateRequest,
     TimerFailureOutcome,
     TimerFailureReason,
+    TimerForcedStop,
     TimerJudgedEnvironment,
 )
 from kubecoder_controller.config import ControllerConfig, Settings
@@ -241,6 +242,30 @@ def test_a_report_that_raises_is_a_run_that_raises_and_the_run_ends_what_it_bega
         log=["the log of claude-1"],
     )
     assert h.worker.ops(ALPHA) == ["list", "create", "status", "log", "stop"]
+
+
+def test_a_prompt_run_that_raises_on_a_stale_lease_still_stops_it_on_the_leases_timer(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 240 (V07 / V20): a run with no timer of its own that meets a lease an earlier stop
+    # failed to free stops it — on the raised-run path too — and records on the lease's timer.
+    h = make_harness(config, settings, metadata_store)
+    owner = h.create(cron="0 3 * * *")
+    h.add_env(ALPHA, lease=owner.timer_id)
+    h.settles = []
+
+    async def report(now: RunReached) -> None:
+        if now.session_name is not None:
+            raise OSError("the share refused the write")
+
+    end = asyncio.run(h.new_runner().run(REQUEST, "probe", report))
+
+    assert isinstance(end, RunFailure)
+    assert end.reason is TimerFailureReason.controller_error
+    assert h.stopped == [ALPHA]
+    assert h.timer(owner.timer_id).last_forced_stop == TimerForcedStop(
+        stopped_at=NOW, env_id=ALPHA, sessions_ended=[]
+    )
 
 
 def test_no_run_picks_before_the_boot_pass_which_runs_every_owners_pass_in_turn(

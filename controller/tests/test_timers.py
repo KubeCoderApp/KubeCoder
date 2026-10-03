@@ -112,6 +112,7 @@ def test_a_cron_timer_reads_its_next_run_in_the_deployment_zone(
         "running": None,
         "lastSuccess": None,
         "lastFailure": None,
+        "lastForcedStop": None,
     }
 
 

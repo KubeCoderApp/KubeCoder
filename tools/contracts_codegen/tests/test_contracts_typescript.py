@@ -84,6 +84,7 @@ EXPECTED_TS_DEFS = {
     "TimerFailure",
     "TimerFailureOutcome",
     "TimerFailureReason",
+    "TimerForcedStop",
     "TimerGone",
     "TimerJudgedEnvironment",
     "TimerRunning",

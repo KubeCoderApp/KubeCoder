@@ -434,6 +434,17 @@ class TimerFailure(CamelModel):
     conversation_id: str | None = None
 
 
+class TimerForcedStop(CamelModel):
+    """The last stop of an environment whose pod carried this timer's overflow lease, made when a
+    run there ended, whatever that run's outcome and whichever run it was (slice 240)."""
+
+    stopped_at: datetime
+    env_id: str
+    # Every session other than the stopping run's own, listed live just before the stop, which
+    # ended it; null when they could not be listed.
+    sessions_ended: list[str] | None
+
+
 class TimerLogRecord(StrEnum):
     """Which of a timer's two records a log read names."""
 
@@ -479,6 +490,8 @@ class Timer(CamelModel):
     running: TimerRunning | None = None
     last_success: TimerSuccess | None = None
     last_failure: TimerFailure | None = None
+    # null until an environment on this timer's overflow lease is stopped at a run's end.
+    last_forced_stop: TimerForcedStop | None
 
 
 class CreatePromptRunRequest(CamelModel):

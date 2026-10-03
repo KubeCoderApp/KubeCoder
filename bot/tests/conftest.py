@@ -88,6 +88,7 @@ from kubecoder_contracts import (
     TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
+    TimerForcedStop,
     TimerGone,
     TimerJudgedEnvironment,
     TimerRunning,
@@ -696,6 +697,7 @@ def make_timer(
     running: TimerRunning | None = None,
     last_success: TimerSuccess | None = None,
     last_failure: TimerFailure | None = None,
+    last_forced_stop: TimerForcedStop | None = None,
 ) -> Timer:
     """A cron timer as the controller pushes it — ``0 3 * * *`` read in Amsterdam, next due at
     03:00 there — never run unless a record is passed."""
@@ -711,7 +713,18 @@ def make_timer(
         running=running,
         last_success=last_success,
         last_failure=last_failure,
+        last_forced_stop=last_forced_stop,
     )
+
+
+def timer_forced_stop(
+    sessions_ended: list[str] | None = None,
+    *,
+    env_id: str = "e-1",
+    stopped_at: datetime = _TIMER_AT,
+) -> TimerForcedStop:
+    """A ``lastForcedStop`` record; ``sessions_ended`` ``None``: they could not be listed."""
+    return TimerForcedStop(stopped_at=stopped_at, env_id=env_id, sessions_ended=sessions_ended)
 
 
 def timer_running(env_id: str | None = None) -> TimerRunning:

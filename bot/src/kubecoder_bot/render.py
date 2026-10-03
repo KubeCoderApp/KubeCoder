@@ -50,6 +50,7 @@ from kubecoder_contracts import (
     TimerFailure,
     TimerFailureOutcome,
     TimerFailureReason,
+    TimerForcedStop,
     TimerSuccess,
     TunnelState,
     TunnelStatus,
@@ -1467,6 +1468,32 @@ def timer_failure_notification(
     if judged:
         head += ":"
     return RenderedMessage("\n".join([head, *judged]))
+
+
+# The forced-stop message's session names, joined, in rendered chars: each name is the worker's,
+# and an environment can hold any number of sessions.
+_TIMER_SESSIONS_BUDGET = 1000
+
+
+def timer_forced_stop_notification(
+    timer: Timer, stop: TimerForcedStop, labels: Mapping[str, str]
+) -> RenderedMessage:
+    """The standalone message for an environment on the timer's overflow lease that a run's end
+    stopped (ruling D2): the timer's title, the environment by its display label (``labels``, else
+    its env_id), and the sessions the stop ended — or, when they could not be listed, that any
+    there have ended.
+
+    No control: the message is a fresh, UNTRACKED broadcast and names no environment's card."""
+    env = esc(labels.get(stop.env_id, stop.env_id))
+    if stop.sessions_ended is None:
+        ended = "Its sessions could not be listed; any you had open there have ended."
+    else:
+        names = _clamp_escaped(", ".join(stop.sessions_ended), _TIMER_SESSIONS_BUDGET, keep="start")
+        ended = f"Sessions ended: {names}."
+    return RenderedMessage(
+        f"⏰ {esc(timer.title)}: stopped {env} after its run. It was started on an overflow slot, "
+        f"which is always freed when the run ends. {ended}"
+    )
 
 
 # --- the Timers screens -----------------------------------------------------------------

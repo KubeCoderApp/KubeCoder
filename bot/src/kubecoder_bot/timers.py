@@ -7,9 +7,11 @@ is what the stream pushed since the connect.
 
 A run's end is a change of ``lastSuccess`` or ``lastFailure`` against what the bot holds, and only
 the ``lastFailure`` half announces — a success, a run starting and an occurrence consumed as overlap
-say nothing. A timer the bot first learns of is adopted **silently**: its record carries runs that
-ended before the bot was reading. That is D225's accepted cost, the one :mod:`kubecoder_bot.fleet`
-takes for an environment.
+say nothing. A change of ``lastForcedStop`` — an environment on the timer's overflow lease stopped
+at a run's end (slice 240) — announces when the stop ended a session besides the run's own, or its
+sessions could not be listed. A timer the bot first learns of is adopted **silently**: its records
+carry runs and stops that happened before the bot was reading. That is D225's accepted cost, the one
+:mod:`kubecoder_bot.fleet` takes for an environment.
 
 The Timers screens render what this holds, and :func:`render_timer_list` is the one place the list
 is rendered and its row order stashed — the handler layer's opening render and the stream's
@@ -19,9 +21,10 @@ re-render alike (:mod:`kubecoder_bot.events`).
 from __future__ import annotations
 
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from kubecoder_contracts import Timer, TimerFailure
+from kubecoder_contracts import Timer, TimerFailure, TimerForcedStop
 
 from . import render
 from .stash import TIMER_STASH, stash_get, stash_put
@@ -30,6 +33,17 @@ from .stash import TIMER_STASH, stash_get, stash_put
 _GENTOKEN_BYTES = 4
 
 _NO_NEXT_RUN = datetime.min.replace(tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class TimerNews:
+    """What one pushed timer frame gives the operator to hear about."""
+
+    failure: TimerFailure | None  # the record a run ending in `lastFailure` wrote
+    forced_stop: TimerForcedStop | None  # a forced stop that ended someone's sessions, or may have
+
+
+_NO_NEWS = TimerNews(failure=None, forced_stop=None)
 
 
 class TimerSet:
@@ -45,15 +59,20 @@ class TimerSet:
         sighting, so a (re)connect announces nothing."""
         self._timers.clear()
 
-    def observe(self, timer: Timer) -> TimerFailure | None:
-        """Adopt one pushed timer, REPLACING what was held for it, and answer the failure record a
-        run ending in ``lastFailure`` wrote — ``None`` when the frame ended no failed or skipped run
-        the bot saw, which includes every first sighting."""
+    def observe(self, timer: Timer) -> TimerNews:
+        """Adopt one pushed timer, REPLACING what was held for it, and answer what it announces:
+        the failure record a run ending in ``lastFailure`` wrote, and the ``lastForcedStop`` a
+        stop wrote that ended a session besides the run's own or could not list them. Neither on a
+        first sighting."""
         previous = self._timers.get(timer.timer_id)
         self._timers[timer.timer_id] = timer
-        if previous is None or timer.last_failure == previous.last_failure:
-            return None
-        return timer.last_failure
+        if previous is None:
+            return _NO_NEWS
+        failure = timer.last_failure if timer.last_failure != previous.last_failure else None
+        stop = timer.last_forced_stop
+        if stop == previous.last_forced_stop or stop is None or stop.sessions_ended == []:
+            stop = None
+        return TimerNews(failure=failure, forced_stop=stop)
 
     def forget(self, timer_id: str) -> None:
         """Drop a deleted timer. One the bot does not hold is nothing to drop."""

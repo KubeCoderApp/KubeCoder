@@ -50,7 +50,13 @@ from croniter import CroniterBadDateError, croniter
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
-from kubecoder_contracts import TimerFailure, TimerLogRecord, TimerRunning, TimerSuccess
+from kubecoder_contracts import (
+    TimerFailure,
+    TimerForcedStop,
+    TimerLogRecord,
+    TimerRunning,
+    TimerSuccess,
+)
 
 from .config import SYSTEM_SUBDIR
 
@@ -114,6 +120,8 @@ class StoredTimer(BaseModel):
     running: TimerRunning | None = None
     last_success: TimerSuccess | None = None
     last_failure: TimerFailure | None = None
+    # Absent from a file written before slice 240; the next write of the timer adds it.
+    last_forced_stop: TimerForcedStop | None = None
 
     @model_validator(mode="after")
     def _one_schedule(self) -> StoredTimer:

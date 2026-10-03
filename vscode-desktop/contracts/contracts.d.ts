@@ -539,6 +539,7 @@ export interface Timer {
   running?: TimerRunning | null;
   lastSuccess?: TimerSuccess | null;
   lastFailure?: TimerFailure | null;
+  lastForcedStop: TimerForcedStop | null;
 }
 
 /**
@@ -567,6 +568,16 @@ export type TimerFailureOutcome = "skipped" | "failed";
  * ones.
  */
 export type TimerFailureReason = "in-use" | "no-environment" | "no-capacity" | "start" | "worker-unreachable" | "timeout" | "controller-restarted" | "turn-error" | "controller-error";
+
+/**
+ * The last stop of an environment whose pod carried this timer's overflow lease, made when a
+ * run there ended, whatever that run's outcome and whichever run it was (slice 240).
+ */
+export interface TimerForcedStop {
+  stoppedAt: string;
+  envId: string;
+  sessionsEnded: string[] | null;
+}
 
 /**
  * The fleet stream's timer departure frame (`event: timer-gone`): the timer behind `timerId`

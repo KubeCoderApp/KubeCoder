@@ -1159,6 +1159,7 @@ def make_context(
         env_service,
         env_waiter,
         session_service,
+        timers.record_forced_stop,
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
         **timer_kwargs,
     )

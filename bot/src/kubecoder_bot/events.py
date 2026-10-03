@@ -263,18 +263,23 @@ class EventRenderer:
         await self._broadcast_fresh(render.enrollment_prompt(request))
 
     async def handle_timer(self, timer: Timer) -> None:
-        """Render one ``timer`` frame: adopt the timer, re-render the Timers screens it moves, and,
-        when the frame is a run the bot watched end in ``lastFailure`` — skipped or failed —
-        broadcast it standalone to every allow-listed chat. A success, a run starting and a timer
-        first seen here announce nothing (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
+        """Render one ``timer`` frame: adopt the timer, re-render the Timers screens it moves, and
+        broadcast standalone to every allow-listed chat a run the bot watched end in
+        ``lastFailure`` — skipped or failed — and a forced stop of an environment on the timer's
+        overflow lease that ended someone's sessions. A success, a run starting and a timer first
+        seen here announce nothing (:meth:`~kubecoder_bot.timers.TimerSet.observe`).
 
-        The message names each environment by its visible name, read from the fleet the bot holds;
+        The messages name each environment by its visible name, read from the fleet the bot holds;
         one it does not hold is named by its env id."""
-        failure = self._timers.observe(timer)
+        news = self._timers.observe(timer)
         await self._refresh_timer_screens(timer.timer_id)
-        if failure is not None:
+        if news.failure is not None:
             await self._broadcast_fresh(
-                render.timer_failure_notification(timer, failure, self._fleet_labels())
+                render.timer_failure_notification(timer, news.failure, self._fleet_labels())
+            )
+        if news.forced_stop is not None:
+            await self._broadcast_fresh(
+                render.timer_forced_stop_notification(timer, news.forced_stop, self._fleet_labels())
             )
 
     async def handle_timer_gone(self, timer_id: str) -> None:
