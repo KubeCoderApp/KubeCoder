@@ -22,6 +22,7 @@ from kubecoder_contracts import WorkerStatus
 from .constants import (
     CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
+    OVERFLOW_LEASE_ANNOTATION,
     SHARED_REPO_VOLUME_PREFIX,
 )
 from .metadata import ReadyWatermark
@@ -97,6 +98,9 @@ class LivePod:
     # boot roll must be able to tell apart from "some *other* deployment's id" (both are stale, but
     # only one has an id to name), so it is never defaulted to the empty string.
     deployment_id: str | None = None
+    # The overflow lease the pod carries (slice 240): the OVERFLOW_LEASE_ANNOTATION value — the id
+    # of the timer whose scheduled run started it above the node's cap — else ``None``.
+    overflow_lease: str | None = None
     # Every container name the pod's SPEC declares — main containers plus the native sidecars
     # (slice 142, #447). What composition actually built, read back off the pod: the projection
     # reads the ON-DISK config, which can name a service the running pod was not composed with (a
@@ -604,6 +608,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         unschedulable=unschedulable,
         disruption_reason=disruption_reason,
         deployment_id=annotations.get(DEPLOYMENT_ID_ANNOTATION),
+        overflow_lease=annotations.get(OVERFLOW_LEASE_ANNOTATION),
         container_names=_container_names(obj),
         shared_repo_mounts=_shared_repo_mounts(obj),
         uid=_get(obj, "metadata", "uid"),

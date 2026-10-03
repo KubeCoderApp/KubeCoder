@@ -686,6 +686,9 @@ class TimersConfig(ConfigModel):
     # How long one run's turn may take, from its prompt being sent to its result, before the run
     # interrupts it and records ``failed / timeout``. One value for every timer.
     run_timeout_minutes: int = Field(default=60, gt=0)
+    # How many environments a scheduled run may start above a node's ``maxEnvironments`` (one value
+    # for every node). 0 admits none.
+    overflow_slots: int = Field(default=0, ge=0)
 
 
 # The grant names ``kubeconfigs`` may not use: the fields ``ManifestCapabilities`` declares itself,

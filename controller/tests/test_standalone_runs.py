@@ -177,6 +177,8 @@ def test_an_env_the_run_started_is_its_to_stop_and_the_share_says_so_mid_run(
     # An empty engine parameter is the engine's default, as a timer's is.
     assert h.worker.created == [(BETA, HeadlessCreateRequest(model=None, reasoning_effort=None))]
     assert (h.started, h.stopped) == ([BETA], [BETA])
+    # Slice 240 (V05): a prompt-API run's start never takes the overflow allowance.
+    assert h.overflow_timers == [None]
     assert _in_flight(h) == []
 
 

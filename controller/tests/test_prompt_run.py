@@ -44,7 +44,13 @@ from .test_timer_scheduler import (
     result_frame,
 )
 
-REQUEST = RunRequest(repo=REPO, prompt="Triage the board.", model="opus", reasoning_effort="high")
+REQUEST = RunRequest(
+    repo=REPO,
+    prompt="Triage the board.",
+    model="opus",
+    reasoning_effort="high",
+    scheduled_timer=None,
+)
 
 
 async def _nothing(_reached: RunReached) -> None:

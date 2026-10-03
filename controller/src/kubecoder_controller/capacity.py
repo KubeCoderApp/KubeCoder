@@ -125,11 +125,16 @@ class CapacityService:
 
     # --- admission gate (count cap) ----------------------------------------------------
 
-    def check_admission(self, *, exclude_env_id: str | None = None) -> None:
+    def check_admission(self, *, exclude_env_id: str | None = None, overflow: bool = False) -> bool:
         """Raise ``409 admission-blocked`` if the target node is already at its configured
         environment cap, or carries no cap at all (D140 — the gate fails closed).
         ``exclude_env_id`` excludes an env's own slot (so ``/start`` of an already-counted env
-        doesn't double-count)."""
+        doesn't double-count).
+
+        ``overflow`` is a scheduled timer run's allowance (slice 240): the cap it is held to is the
+        node's ``maxEnvironments`` plus the deployment's ``timers.overflowSlots``. Answers whether
+        the admission is an overflow start — the count already at or above the node's own cap —
+        which only an allowance can admit."""
         node = self.target_node()
         limit = self._config.nodes.get(node)
         if limit is None:
@@ -149,7 +154,10 @@ class CapacityService:
                 extensions={"node": node},
             )
         running = self._running_count_on(node, exclude_env_id=exclude_env_id)
-        if running >= limit.max_environments:
+        cap = limit.max_environments
+        if overflow:
+            cap += self._config.timers.overflow_slots
+        if running >= cap:
             raise ProblemException(
                 409,
                 ProblemType.admission_blocked,
@@ -160,6 +168,7 @@ class CapacityService:
                     "maxEnvironments": limit.max_environments,
                 },
             )
+        return running >= limit.max_environments
 
     # --- /capacity (measured memory view — gates nothing, D190) ------------------------
 

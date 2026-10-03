@@ -41,6 +41,12 @@ DEPLOYMENT_ID_ANNOTATION = "kubecoder.local/deployment-id"
 # by digest. Here rather than in the composer for the reason given above.
 CATALOG_IMAGES_ANNOTATION = "kubecoder.local/catalog-images"
 
+# The lease a scheduled timer run's start took on an overflow slot above the node's cap (slice 240):
+# a controller-internal pod annotation whose value is the id of the timer whose run took it. Only
+# the composer of an overflow start writes it, and no pod inherits it from the one it replaces.
+# Here for the reason given above.
+OVERFLOW_LEASE_ANNOTATION = "kubecoder.local/overflow-lease"
+
 # The name prefix of a pod's shared-clone hostPath volumes, ``sharedrepo-<repo-slug>`` (D122):
 # ``podcomposer`` names each shared repo's volume with it, and ``live`` reads the slug back off a
 # running pod's mounts to find where that pod's shared checkouts live. Here for the reason given

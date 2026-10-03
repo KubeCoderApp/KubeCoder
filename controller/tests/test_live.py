@@ -24,7 +24,11 @@ from kubecoder_contracts import (
     WorkerStatus,
 )
 from kubecoder_controller.config import ControllerConfig
-from kubecoder_controller.constants import CATALOG_IMAGES_ANNOTATION, DEPLOYMENT_ID_ANNOTATION
+from kubecoder_controller.constants import (
+    CATALOG_IMAGES_ANNOTATION,
+    DEPLOYMENT_ID_ANNOTATION,
+    OVERFLOW_LEASE_ANNOTATION,
+)
 from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.live import (
     FAILED_PHASES,
@@ -928,6 +932,14 @@ def test_pod_without_the_stamp_extracts_as_no_stamp() -> None:
     other["metadata"] = {"annotations": {"homelab.local/unrelated": "x"}}
     assert live_pod_from_obj(other).deployment_id is None
     assert live_pod_from_obj(SimpleNamespace(metadata=None)).deployment_id is None
+
+
+def test_the_overflow_lease_is_read_off_the_pod() -> None:
+    # Slice 240 (V08): the lease is the pod annotation and nothing else; its value names the timer.
+    leased = _pod()
+    leased["metadata"] = {"annotations": {OVERFLOW_LEASE_ANNOTATION: "t-nightly"}}
+    assert live_pod_from_obj(leased).overflow_lease == "t-nightly"
+    assert live_pod_from_obj(_pod()).overflow_lease is None
 
 
 # --- slice 142: the container names the pod's spec declares (#447) ----------------------

@@ -113,6 +113,7 @@ from .config import (
 from .constants import (
     CATALOG_IMAGES_ANNOTATION,
     DEPLOYMENT_ID_ANNOTATION,
+    OVERFLOW_LEASE_ANNOTATION,
     SHARED_REPO_VOLUME_PREFIX,
     env_labels,
     front_service_labels,
@@ -947,7 +948,11 @@ class PodComposer:
         *,
         catalog_names: frozenset[str],
         images: Mapping[str, PinnedImage] | None = None,
+        overflow_lease: str | None = None,
     ) -> ComposedEnv:
+        # ``overflow_lease`` is the timer id an overflow start's pod is annotated with
+        # (:data:`OVERFLOW_LEASE_ANNOTATION`); ``None`` composes a pod with no lease.
+        #
         # ``name`` is the env's optional display name (slice 052), threaded down to the dev
         # container's ``KUBECODER_ENVIRONMENT_NAME`` env var (omitted when None — never on the
         # manifest/WorkerEnvConfig, so it stays off the worker Go-codegen closure — A2a/CN-01).
@@ -992,6 +997,7 @@ class PodComposer:
                 kubeconfigs=kubeconfigs,
                 deployment_secrets=deployment_secrets,
                 images=images or {},
+                overflow_lease=overflow_lease,
             ),
         )
 
@@ -1004,6 +1010,7 @@ class PodComposer:
         name: str | None,
         *,
         images: Mapping[str, PinnedImage] | None = None,
+        overflow_lease: str | None = None,
     ) -> ComposedEnv:
         """Compose the env's objects from the constant floor (:func:`recovery_manifest`) — the pod a
         bring-up applies when it refuses the env's own configuration (slice 151, R3).
@@ -1025,6 +1032,7 @@ class PodComposer:
             name,
             catalog_names=frozenset(),
             images=images,
+            overflow_lease=overflow_lease,
         )
 
     # --- env.json ConfigMap (the worker input contract) -------------------------------
@@ -1344,6 +1352,7 @@ class PodComposer:
         kubeconfigs: list[_KubeconfigProjection],
         deployment_secrets: dict[str, str],
         images: Mapping[str, PinnedImage],
+        overflow_lease: str | None,
     ) -> dict[str, Any]:
         # ``kubeconfigs`` is compose()'s one resolution of the catalog-backed kubeconfig files
         # (:meth:`_kubeconfig_projections`), threaded to the volume builder and to every mount
@@ -1388,6 +1397,8 @@ class PodComposer:
         # it, so the boot roll can tell a stale worker from a current one. It goes on the POD only —
         # _meta() is shared by every per-env object, and nothing reads the stamp off any other one.
         meta["annotations"] = {DEPLOYMENT_ID_ANNOTATION: self._deployment_id}
+        if overflow_lease is not None:
+            meta["annotations"][OVERFLOW_LEASE_ANNOTATION] = overflow_lease
         containers = [
             self._dev_container(env_id, manifest, profile, name, kubeconfigs, deployment_secrets)
         ]

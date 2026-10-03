@@ -124,7 +124,10 @@ class TimerScheduler:
         delete the one-offs past their retention. Answers the runs started."""
         now = self._clock()
         started = await anyio.to_thread.run_sync(self._timers.run_pass, now)
-        runs = [self._spawn(self._run(timer), f"timer-run-{timer.timer_id}") for timer in started]
+        runs = [
+            self._spawn(self._run(timer, scheduled=True), f"timer-run-{timer.timer_id}")
+            for timer in started
+        ]
         await anyio.to_thread.run_sync(self._timers.retire, now)
         return runs
 
@@ -133,7 +136,7 @@ class TimerScheduler:
         timer with ``running`` set. The run itself waits for the boot pass."""
         timer = await anyio.to_thread.run_sync(self._timers.run_now, timer_id)
         logger.info("timer %s: a run now was asked for", timer_id)
-        self._spawn(self._run(timer), f"timer-run-{timer_id}")
+        self._spawn(self._run(timer, scheduled=False), f"timer-run-{timer_id}")
         return timer
 
     def _spawn(self, work: Coroutine[None, None, None], name: str) -> asyncio.Task[None]:
@@ -151,7 +154,8 @@ class TimerScheduler:
             with suppress(asyncio.CancelledError):
                 await task
 
-    async def _run(self, timer: StoredTimer) -> None:
+    async def _run(self, timer: StoredTimer, *, scheduled: bool) -> None:
+        """One run of ``timer``; ``scheduled``: the scheduler's own firing, not a run asked for."""
         run = timer.running
         assert run is not None  # run_pass answers only the timers whose run it started
         timer_id = timer.timer_id
@@ -178,6 +182,7 @@ class TimerScheduler:
             prompt=timer.prompt,
             model=timer.model,
             reasoning_effort=timer.reasoning_effort,
+            scheduled_timer=timer_id if scheduled else None,
         )
         label = _label(timer_id)
         end = await self._runner.run(request, label, report)

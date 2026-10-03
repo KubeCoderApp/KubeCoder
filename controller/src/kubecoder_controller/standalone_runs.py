@@ -82,6 +82,7 @@ class StandaloneRunService:
             prompt=body.prompt,
             model=default_when_empty(body.model),
             reasoning_effort=default_when_empty(body.reasoning_effort),
+            scheduled_timer=None,
         )
         run = StoredRun(
             run_id=secrets.token_hex(RUN_ID_BYTES), repo=body.repo, asked_at=self._clock()

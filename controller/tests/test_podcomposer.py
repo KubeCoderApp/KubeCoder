@@ -23,6 +23,7 @@ from kubecoder_controller.constants import (
     LABEL_ENV_ID,
     LABEL_FRONT_SERVICE,
     LABEL_MANAGED_BY,
+    OVERFLOW_LEASE_ANNOTATION,
     env_labels,
 )
 from kubecoder_controller.gitclient import repo_slug
@@ -3860,6 +3861,38 @@ def test_deployment_stamp_is_on_the_pod_only() -> None:
     assert composed.front_services  # the offloaded port really composed a front Service
     for obj in others:
         assert DEPLOYMENT_ID_ANNOTATION not in (obj["metadata"].get("annotations") or {})
+
+
+# --- slice 240: the overflow lease on an overflow start's pod --------------------------
+
+
+def test_an_overflow_lease_is_annotated_on_the_pod_and_the_recovery_pod_alike() -> None:
+    # V08: the lease is a pod annotation naming the timer, on whichever pod the bring-up applies —
+    # the env's own composition or the recovery floor — and on no other per-env object.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    composed = composer.compose(
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(SAMPLE_MANIFEST),
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
+        overflow_lease="t-nightly",
+    )
+    recovery = composer.compose_recovery(
+        ENV_ID,
+        "pvginkel/DesignAssistant",
+        "control-tok",
+        f"{ENV_ID}.self-tok",
+        None,
+        overflow_lease="t-nightly",
+    )
+    for pod in (composed.pod, recovery.pod):
+        assert pod["metadata"]["annotations"][OVERFLOW_LEASE_ANNOTATION] == "t-nightly"
+    for obj in (composed.config_map, composed.secret):
+        assert OVERFLOW_LEASE_ANNOTATION not in (obj["metadata"].get("annotations") or {})
 
 
 # --- slice 095: the memory request is booked at 0 at composition (D124) -----------------

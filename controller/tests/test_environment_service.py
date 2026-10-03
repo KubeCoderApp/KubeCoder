@@ -25,6 +25,7 @@ from kubecoder_controller.auth import ClientRegistry, read_control_token, read_s
 from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.change_reconciler import ChangeReconciler
 from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.constants import OVERFLOW_LEASE_ANNOTATION
 from kubecoder_controller.env_gate import JobKind, SafePoint
 from kubecoder_controller.env_state_stream import EnvStateHub
 from kubecoder_controller.environment_service import (
@@ -1986,6 +1987,104 @@ def test_reset_blocked_when_node_at_cap(tmp_path: Path) -> None:
     assert exc.value.problem.type == "admission-blocked"
     assert env_id not in h.core.pods_named  # no bring-up scheduled (no pod re-applied)
     assert h.meta.read(env_id).op == EnvOp.stop  # op never advanced past the gate
+
+
+# --- slice 240: a scheduled timer run's start on an overflow slot --------------------------
+
+_ONE_OVERFLOW_SLOT = {"timers": {"overflowSlots": 1}}
+
+
+def _fill(h: Harness, count: int) -> list[str]:
+    """``count`` other running envs on srvk8s4 (SAMPLE_CONFIG caps it at 2)."""
+    others = [f"pvginkel-o{i}-dddddd" for i in range(count)]
+    for other in others:
+        h.meta.write(new_metadata(other, REPO, EnvOp.create))
+        h.cache.set_pod(other, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    return others
+
+
+def _lease(h: Harness, env_id: str) -> str | None:
+    return h.core.pods_named[env_id]["metadata"]["annotations"].get(OVERFLOW_LEASE_ANNOTATION)
+
+
+def _leased_start(tmp_path: Path) -> tuple[Harness, str, list[str]]:
+    """A stopped env started by a scheduled run at the full node: on the one overflow slot."""
+    h, env_id = _stopped_env(tmp_path, overrides=_ONE_OVERFLOW_SLOT)
+    h.core.pods_named.pop(env_id, None)
+    others = _fill(h, 2)
+    h.service.start(env_id, overflow_timer="t-nightly")
+    return h, env_id, others
+
+
+def test_a_scheduled_start_at_the_cap_takes_an_overflow_slot_and_its_pod_carries_the_lease(
+    tmp_path: Path,
+) -> None:
+    # V03 / V08: at the node's cap the allowance admits the start, and the pod names the timer.
+    h, env_id, _ = _leased_start(tmp_path)
+    assert _lease(h, env_id) == "t-nightly"
+    assert "overflow" not in h.meta.env_dir(env_id).joinpath("metadata.json").read_text()
+
+
+def test_a_scheduled_start_below_the_cap_is_an_ordinary_start(tmp_path: Path) -> None:
+    # V02: below the cap the start takes a normal slot, and its pod carries no lease.
+    h, env_id = _stopped_env(tmp_path, overrides=_ONE_OVERFLOW_SLOT)
+    h.core.pods_named.pop(env_id, None)
+    _fill(h, 1)
+    h.service.start(env_id, overflow_timer="t-nightly")
+    assert _lease(h, env_id) is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "others"),
+    [
+        (_ONE_OVERFLOW_SLOT, 3),  # the overflow slot is taken too
+        ({}, 2),  # the default overflowSlots 0 admits nothing above the cap (V18)
+    ],
+)
+def test_a_scheduled_start_with_no_overflow_slot_left_is_refused(
+    tmp_path: Path, overrides: dict[str, Any], others: int
+) -> None:
+    h, env_id = _stopped_env(tmp_path, overrides=overrides)
+    h.core.pods_named.pop(env_id, None)
+    _fill(h, others)
+    with pytest.raises(ProblemException) as exc:
+        h.service.start(env_id, overflow_timer="t-nightly")
+    assert exc.value.problem.type == ProblemType.admission_blocked
+    assert env_id not in h.core.pods_named
+
+
+def test_an_ordinary_start_at_the_cap_takes_no_overflow_slot(tmp_path: Path) -> None:
+    # V06: every start not asked by a scheduled run keeps the ordinary gate.
+    h, env_id = _stopped_env(tmp_path, overrides=_ONE_OVERFLOW_SLOT)
+    h.core.pods_named.pop(env_id, None)
+    _fill(h, 2)
+    with pytest.raises(ProblemException) as exc:
+        h.service.start(env_id)
+    assert exc.value.problem.type == ProblemType.admission_blocked
+
+
+def test_restart_of_a_leased_env_at_the_full_node_is_refused_before_the_pod_is_touched(
+    tmp_path: Path,
+) -> None:
+    # V12 / ruling D1: the explicit restart ignores the lease — the ordinary gate, no allowance.
+    h, env_id, _ = _leased_start(tmp_path)
+    _running(h, env_id)
+    with pytest.raises(ProblemException) as exc:
+        h.service.restart(env_id)
+    assert exc.value.problem.type == ProblemType.admission_blocked
+    assert ("pod", env_id) not in h.core.deleted
+    assert _lease(h, env_id) == "t-nightly"
+
+
+def test_restart_of_a_leased_env_composes_a_pod_with_no_lease(tmp_path: Path) -> None:
+    # V08 / V12: the composer builds every pod from scratch, so the replacement inherits nothing.
+    h, env_id, others = _leased_start(tmp_path)
+    _running(h, env_id)
+    h.meta.set_op(others[0], EnvOp.stop)
+    h.cache.set_pod(others[0], None)  # a slot frees: the restart is admitted on a normal one
+    h.service.restart(env_id)
+    assert ("pod", env_id) in h.core.deleted
+    assert _lease(h, env_id) is None
 
 
 def test_reset_wipe_failure_records_error(tmp_path: Path) -> None:

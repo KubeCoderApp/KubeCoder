@@ -78,6 +78,55 @@ def test_admission_excludes_own_slot(
     service.check_admission(exclude_env_id="e-run0")
 
 
+def _with_overflow(config: ControllerConfig, slots: int) -> ControllerConfig:
+    return config.model_copy(
+        update={"timers": config.timers.model_copy(update={"overflow_slots": slots})}
+    )
+
+
+@pytest.mark.parametrize(("running", "overflowing"), [(1, False), (2, True), (3, True)])
+def test_the_overflow_allowance_admits_up_to_the_cap_plus_the_overflow_slots(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    running: int,
+    overflowing: bool,
+) -> None:
+    # Slice 240 (V02 / V03): cap 2 plus 2 overflow slots. Below the cap the admission is an
+    # ordinary one; at or above it, an overflow start.
+    service = _service(_with_overflow(config, 2), settings, metadata_store, running=running)
+    assert service.check_admission(overflow=True) is overflowing
+
+
+def test_the_overflow_allowance_refuses_once_the_overflow_slots_are_taken(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    service = _service(_with_overflow(config, 2), settings, metadata_store, running=4)
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission(overflow=True)
+    extra = exc.value.problem.model_dump(by_alias=True)
+    assert (extra["runningEnvironments"], extra["maxEnvironments"]) == (4, 2)
+
+
+def test_overflow_slots_never_admit_a_start_without_the_allowance(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    service = _service(_with_overflow(config, 2), settings, metadata_store, running=2)
+    with pytest.raises(ProblemException):
+        service.check_admission()
+
+
+def test_the_overflow_allowance_still_refuses_an_uncapped_node(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # D140 stands with the allowance: no cap, nothing to overflow.
+    config = _with_overflow(config, 2).model_copy(update={"nodes": {}})
+    service = _service(config, settings, metadata_store, running=0)
+    with pytest.raises(ProblemException) as exc:
+        service.check_admission(overflow=True)
+    assert "runningEnvironments" not in exc.value.problem.model_dump(by_alias=True)
+
+
 def test_admission_refuses_an_uncapped_node(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

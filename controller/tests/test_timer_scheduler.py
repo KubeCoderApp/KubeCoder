@@ -271,6 +271,8 @@ class Harness:
     ips: list[str] = field(default_factory=list)
     # A start: the env ids started, and the refusal a start answers with instead.
     started: list[str] = field(default_factory=list)
+    # The overflow allowance each start asked for: the timer a scheduled firing names, else None.
+    overflow_timers: list[str | None] = field(default_factory=list)
     start_refusal: ProblemException | None = None
     # The ① waits: each hold, the gate it holds on, and what the holds answer in turn — `running`
     # brings the env up with ``settle_sessions``; `error` / `stopped` answer the env so; `None`
@@ -333,10 +335,11 @@ class Harness:
         )
         return timers, self.new_scheduler(timers, recovered=recovered)
 
-    def _start(self, env_id: str) -> Environment:
+    def _start(self, env_id: str, *, overflow_timer: str | None = None) -> Environment:
         if self.start_refusal is not None:
             raise self.start_refusal
         self.started.append(env_id)
+        self.overflow_timers.append(overflow_timer)
         meta = self.context.metadata_store
         meta.write(meta.read(env_id).model_copy(update={"op": EnvOp.start}))
         env = self.context.store.get(env_id)
@@ -809,6 +812,9 @@ def test_a_stopped_environment_is_started_for_the_run_and_stopped_after_it(
     asyncio.run(scenario())
 
     assert h.started == [BETA]
+    # Slice 240 (V03 / V06): the scheduler's own firing starts with the overflow allowance, naming
+    # its timer for the lease.
+    assert h.overflow_timers == [timer.timer_id]
     # The start's wait, then the guarded stop's.
     assert h.holds == [
         (BETA, EnvWait.settled, DEFAULT_WAIT_MS, True),
@@ -1627,6 +1633,8 @@ def test_run_now_takes_the_same_pick_and_start_and_leaves_the_schedule_alone(
     assert (read.last_success.scheduled_for, read.last_success.env_id) == (asked, BETA)
     assert (read.last_scheduled_for, read.next_run_at) == (None, created.next_run_at)
     assert h.published(created.timer_id) == read
+    # Slice 240 (V06): a run asked for is an interactive start — no overflow allowance.
+    assert h.overflow_timers == [None]
 
 
 def test_a_pending_one_off_still_fires_at_its_at_after_a_run_now(

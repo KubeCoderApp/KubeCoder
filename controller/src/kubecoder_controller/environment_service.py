@@ -272,9 +272,13 @@ class EnvironmentService:
 
     # --- start -------------------------------------------------------------------------
 
-    def start(self, env_id: str) -> Environment:
+    def start(self, env_id: str, *, overflow_timer: str | None = None) -> Environment:
         """Re-check admission, then schedule a recompose + recreate reusing the env's existing
-        control + self-action tokens (D128). Idempotent (``running`` → ``200``)."""
+        control + self-action tokens (D128). Idempotent (``running`` → ``200``).
+
+        ``overflow_timer`` is a scheduled timer run's start, naming its timer (slice 240): the gate
+        admits it on an overflow slot above the node's cap, and the pod an overflow start composes
+        carries the lease naming that timer. Every other caller starts with the ordinary gate."""
         env = self._store.get(env_id)
         if env is None:
             raise self._not_found(env_id)
@@ -282,7 +286,9 @@ class EnvironmentService:
             raise self._conflict(env_id, "environment is being deleted")
         if env.status == EnvStatus.running:
             return env  # idempotent no-op
-        self._capacity.check_admission(exclude_env_id=env_id)
+        overflowing = self._capacity.check_admission(
+            exclude_env_id=env_id, overflow=overflow_timer is not None
+        )
         # Clear rule 1 — synchronously, at the entry point, so the operator sees the previous
         # attempt's entries drop the MOMENT they Start it, not when the build works
         # (manual/docs/behavior/lifecycle.md). Deliberately AFTER check_admission: a refused
@@ -298,7 +304,14 @@ class EnvironmentService:
         self._reconciler.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async recompose
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
-        self._submit(self._bring_up, env_id, env.repo, gen, tunnel_warning=tunnel_warning)
+        self._submit(
+            self._bring_up,
+            env_id,
+            env.repo,
+            gen,
+            tunnel_warning=tunnel_warning,
+            overflow_lease=overflow_timer if overflowing else None,
+        )
         return starting
 
     # --- restart -----------------------------------------------------------------------
@@ -523,6 +536,7 @@ class EnvironmentService:
         generation: int,
         reset: bool = False,
         tunnel_warning: EnvIssue | None = None,
+        overflow_lease: str | None = None,
     ) -> None:
         """Clone → read/ensure manifest → compose → apply (create + start + reset share this).
 
@@ -736,6 +750,7 @@ class EnvironmentService:
                             name,
                             catalog_names=catalog_names,
                             images=images,
+                            overflow_lease=overflow_lease,
                         )
                     except ManifestInvalid as exc:
                         # compose()'s OWN refusals — a container name colliding with a reserved one,
@@ -758,7 +773,13 @@ class EnvironmentService:
                         )
                 if composed is None:
                     composed = self._composer.compose_recovery(
-                        env_id, repo, control_token, self_action_token, name, images=images
+                        env_id,
+                        repo,
+                        control_token,
+                        self_action_token,
+                        name,
+                        images=images,
+                        overflow_lease=overflow_lease,
                     )
                 self._k8s.apply_config_map(composed.config_map)
                 self._k8s.apply_secret(composed.secret)

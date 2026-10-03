@@ -1347,10 +1347,15 @@ how late it started. A one-off's occurrence is its `at`.
 - **Starting one.** When none is available, the run starts the first environment, in the same
   order, that is `stopped`, in `normal` mode, with no recorded error and held by no other run — an
   environment another run is starting is held by that run. The start is
-  `POST /environments/{envId}/start`'s own, admission check included. The run then waits for the
-  environment to settle (`wait=settled` on the wait's default budget, 15 minutes) and reads it
-  live again, as above; an environment taken meanwhile is not used. With no environment to start,
-  the run is skipped `in-use`.
+  `POST /environments/{envId}/start`'s own, admission check included, with one allowance: a run
+  started for a due occurrence may take one of the deployment's `timers.overflowSlots` above the
+  node's `maxEnvironments`, and is admitted while the node's environment count is below the two
+  summed. A start admitted with the count already at or above `maxEnvironments` is an **overflow
+  start**: its environment's pod carries a lease naming the timer, and no pod that later replaces it
+  does. A run asked for with run now and a prompt run never take an overflow slot. The run then
+  waits for the environment to settle (`wait=settled` on the wait's default budget, 15 minutes)
+  and reads it live again, as above; an environment taken meanwhile is not used. With no
+  environment to start, the run is skipped `in-use`.
 - **Stopping it afterwards.** An environment the run started is stopped once the run is done with
   it, whatever the run's outcome and even when its timer was deleted mid-run. The stop first waits,
   up to 15 minutes, until no lifecycle job on it is pending and it has come up or come to rest, then
@@ -1436,7 +1441,8 @@ No body. `204`: the timer is gone, its run logs with it, and none of its later o
 
 ### `POST /timers/{timerId}/run` — run now
 No body. An extra run of the timer, started at once through the same pick, start and turn as a due
-occurrence ([How a timer runs](#how-a-timer-runs)); there is no environment-scoped twin. `202` → the
+occurrence ([How a timer runs](#how-a-timer-runs)), except that its start takes no overflow slot;
+there is no environment-scoped twin. `202` → the
 `Timer`, its `running` set and scheduled for the moment the run was asked for.
 
 - It leaves the schedule alone: `lastScheduledFor` and `nextRunAt` do not move, and a one-off whose

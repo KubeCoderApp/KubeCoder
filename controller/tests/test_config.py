@@ -1122,6 +1122,28 @@ def test_timers_run_timeout_must_be_positive(value: int) -> None:
         ControllerConfig.model_validate(data)
 
 
+# --- slice 240: timers.overflowSlots (the scheduled runs' allowance above the cap) ------------
+
+
+def test_timers_overflow_slots_default_to_none() -> None:
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.timers.overflow_slots == 0
+
+
+def test_timers_overflow_slots_honored_when_set() -> None:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["timers"] = {"overflowSlots": 2}
+    config = ControllerConfig.model_validate(data)
+    assert config.timers.overflow_slots == 2
+
+
+def test_timers_overflow_slots_may_not_be_negative() -> None:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["timers"] = {"overflowSlots": -1}
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+
+
 # --- slice 085: headlampLogsUrl + the logs-redirect link builder (D171) -----------------
 
 

@@ -57,6 +57,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequ
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import anyio.to_thread
 import httpx
@@ -122,6 +123,9 @@ class RunRequest:
     prompt: str
     model: str | None
     reasoning_effort: str | None
+    # The timer whose scheduled firing this run is, else ``None``: only such a run may start its
+    # environment on an overflow slot above the node's cap (slice 240).
+    scheduled_timer: str | None
 
 
 @dataclass(frozen=True)
@@ -451,7 +455,13 @@ class PromptRunner:
         """Start ``env_id`` for the run and, once it has settled, drive the run there. Whatever
         follows the start, the run ends in :meth:`_guarded_stop`."""
         try:
-            starting = await anyio.to_thread.run_sync(self._env_service.start, env_id)
+            starting = await anyio.to_thread.run_sync(
+                partial(
+                    self._env_service.start,
+                    env_id,
+                    overflow_timer=run.request.scheduled_timer,
+                )
+            )
         except ProblemException as exc:
             if exc.problem.type == ProblemType.admission_blocked:
                 return self._failure(TimerFailureReason.no_capacity, judged=judged)
