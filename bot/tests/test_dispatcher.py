@@ -7343,3 +7343,29 @@ def test_an_unhandled_error_on_an_alert_tap_banners_that_alert(controller) -> No
         assert d.rec.of("sendMessage") == [alert]
 
     drive(controller, body)
+
+
+def test_an_unhandled_error_on_an_alert_telegram_sends_without_content_leaves_it(
+    controller,
+) -> None:
+    # V25 / V30 — where on_error's alert branch parts from the generic banner: an alert whose
+    # content Telegram withholds is left as it is, never edited into Home nor recorded live in the
+    # alerts chat, and nothing is sent in its place.
+    controller.raise_on["cleanup_repo"] = RuntimeError("a bug")
+
+    async def body(d) -> None:
+        chat = Chat(id=ALERT_CHAT_ID, type="group")
+        query = CallbackQuery(
+            id="q-old",
+            from_user=User(id=CHAT_ID, is_bot=False, first_name="op"),
+            chat_instance="ci",
+            data=cb(render.CB_CLEANUP, "e-1"),
+            message=InaccessibleMessage(chat=chat, message_id=90),
+        )
+        query.set_bot(d.app.bot)
+        await d.app.process_update(Update(update_id=777002, callback_query=query))
+        assert ("cleanup_repo", "e-1") in controller.calls
+        assert d.rec.sends == []
+        assert d.live(ALERT_CHAT_ID) is None
+
+    drive(controller, body)
