@@ -10,7 +10,7 @@ from telegram.error import BadRequest
 from kubecoder_bot import render
 from kubecoder_bot.messaging import send_or_edit
 
-from .conftest import CHAT_ID, OTHER_CHAT_ID, drive
+from .conftest import CHAT_ID, MANUAL_URL, OTHER_CHAT_ID, drive
 
 
 def test_a_chat_holds_what_was_sent_there_as_last_written(controller) -> None:
@@ -45,12 +45,12 @@ def test_a_deleted_message_is_gone_and_can_be_neither_edited_nor_deleted(control
 
 def test_a_message_sent_with_a_reply_keyboard_cannot_be_edited(controller) -> None:  # #301
     async def body(d) -> None:
-        bar = await send_or_edit(d.app.bot, CHAT_ID, render.keyboard_carrier())
+        bar = await send_or_edit(d.app.bot, CHAT_ID, render.keyboard_carrier(MANUAL_URL))
         assert d.rec.held()[bar].reply_keyboard
 
         with pytest.raises(BadRequest, match="Message can't be edited"):
             await send_or_edit(d.app.bot, CHAT_ID, render.RenderedMessage("over it"), bar)
-        assert d.rec.held()[bar].text == render.keyboard_carrier().text
+        assert d.rec.held()[bar].text == render.keyboard_carrier(MANUAL_URL).text
 
     drive(controller, body)
 

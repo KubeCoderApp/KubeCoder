@@ -1,13 +1,15 @@
-# The live message: one bot message per UI chat (D286)
+# The live message: one per UI chat, below the carriers `/start` keeps (D286)
 
-A UI chat holds **one** bot message at a time — the **live message**, showing the screen the operator
-is on. The operator ruled the shape: the UI chat shows the UI reachable from Home and nothing else,
-kept to a single message by rewriting the last one or deleting the one before, best effort; the bot
-never deletes a message of the operator's, and the action bar is how the UI comes back into view
-when the operator has written below it. So nothing else lands in a UI chat for long: alerts go to the
-alerts chats ([../conventions.md](../conventions.md), D285), a refusal or an error is a banner on the
-view ([../ux/refusals.md](../ux/refusals.md)), and the keyboard carrier is deleted as soon as the view
-it precedes is sent ([../ux/navigation.md](../ux/navigation.md), D093).
+A UI chat holds **one live message** at a time — the bot message showing the screen the operator is
+on — and, above it, the **keyboard carriers** `/start` left. The operator ruled the shape: the UI
+chat shows the UI reachable from Home and nothing else, its view kept to a single message by
+rewriting the last one or deleting the one before, best effort; the bot never deletes a message of
+the operator's, and the action bar is how the UI comes back into view when the operator has written
+below it. The carrier is the one bot message kept beside the live one: the welcome each `/start`
+leaves above the app's message, linking the manual and carrying the action bar, never deleted, so
+the bar it installed stays ([../ux/navigation.md](../ux/navigation.md), D093). Nothing else lands in
+a UI chat for long: alerts go to the alerts chats ([../conventions.md](../conventions.md), D285),
+and a refusal or an error is a banner on the view ([../ux/refusals.md](../ux/refusals.md)).
 
 ## The record
 
@@ -32,7 +34,7 @@ every chat's live message ([http-service.md](http-service.md)).
 ## One writer: `_show`
 
 Every view a handler renders is written through `handlers._show(context, chat_id, message_id, view,
-rendered, *, keyboard=False, banner=None)` — a banner through the `_write` beneath it — which writes
+rendered, *, banner=None)` — a banner through the `_write` beneath it — which writes
 it and makes the message written the chat's live message:
 
 - **A tap** passes the tapped message's id, and the view is edited into it in place.
@@ -41,12 +43,13 @@ it and makes the message written the chat's live message:
   what the operator sent ([message-path.md](message-path.md)).
 - **An edit Telegram refuses because the message is gone** (`messaging.is_gone`) falls back to that
   fresh send. Any other refusal raises.
-- **A fresh send asked for `keyboard`** (`/start`), or made while no live message is known, is
-  preceded by the keyboard carrier, deleted once the view is sent.
+- **A fresh send carries no action bar**, whether or not a live message is known. `start` sends the
+  keyboard carrier itself and then writes Home through `_show`; the carrier is never recorded, so it
+  never becomes the live message and nothing edits it.
 
 `_make_live` then records the message and deletes the live message it replaces
-(`messaging.delete_message`). That delete and the carrier's are the only ones the bot makes, so it
-deletes nothing it did not send: the operator's own lines, the typed answer to a prompt included,
+(`messaging.delete_message`). That delete is the only one the bot makes, so it deletes nothing it did
+not send, and no carrier either: the operator's own lines, the typed answer to a prompt included,
 stay where they are.
 
 **What addresses the old message moves to the new one.** A view rendered for one message and written
@@ -57,8 +60,9 @@ resolve.
 
 **Best effort, by Telegram's limits.** A bot may delete its own message for 48 hours; a delete
 refused — too old, already gone — is logged and the message stays. A restart forgets the live
-message: the next tap makes the tapped message live, the next send a fresh one, and a message left
-from before the restart stays in the chat.
+message: the next tap makes the tapped message live, the next send a fresh one with no carrier above
+it, and a message left from before the restart stays in the chat. The carriers stay with the rest and
+still hold the bar; a chat that has lost it gets it back with `/start`.
 
 **A tap on a message that is not live** edits that message, which becomes the live message, and the
 one live before it is deleted. Run now makes the tapped timer detail live without writing it, as it

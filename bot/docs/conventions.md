@@ -83,7 +83,7 @@ configured API base. A `request=` argument replaces the transport for tests
 
 ## Settings — all of it from the pod environment
 
-`load_settings` (`config.py`) reads six variables and nothing else. The secret-backed ones are
+`load_settings` (`config.py`) reads seven variables and nothing else. The secret-backed ones are
 ESO-materialised env vars; they never appear in code or a config file.
 
 | Variable                       | Purpose                                                        |
@@ -94,6 +94,7 @@ ESO-materialised env vars; they never appear in code or a config file.
 | `KUBECODER_ALLOWED_CHAT_IDS`   | CSV of the UI chats' ids.                                      |
 | `KUBECODER_ALERT_CHAT_IDS`     | CSV of the alerts chats' ids. Empty ⇒ the bot refuses to start. |
 | `KUBECODER_TELEGRAM_API_BASE`  | Telegram Bot API base; defaults to `https://api.telegram.org`.  |
+| `KUBECODER_MANUAL_URL`         | The operator manual's public address, which the chart renders from the controller's `externalBaseUrl`; the `/start` welcome links it ([ux/navigation.md](ux/navigation.md)). Unset or blank ⇒ the bot refuses to start. |
 
 `Settings` is a frozen dataclass, so a value read at boot is the value for the process lifetime.
 
@@ -125,5 +126,8 @@ answers nobody.** That is the intended safe default for a misconfigured deploy, 
 **Empty ⇒ the bot refuses to start** (`load_settings` raises, and `main.py` exits
 `refusing to start: …`): an alert with nowhere to go would be lost.
 
-Note what is *absent*: there is no Headlamp URL, no manual address and no per-env configuration. The
-setup-failed logs link rides the env snapshot ([ux/env-card.md](ux/env-card.md)).
+**The manual address is required.** Unset or blank, the bot refuses to start the same way: the
+`/start` welcome's signed-off copy has no wording without the link.
+
+Note what is *absent*: there is no Headlamp URL and no per-env configuration. The setup-failed logs
+link rides the env snapshot ([ux/env-card.md](ux/env-card.md)).

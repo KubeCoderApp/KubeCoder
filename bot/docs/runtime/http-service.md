@@ -55,7 +55,8 @@ A restart therefore loses seven things, each with a defined recovery:
   time is adopted without an alert ([fleet-view.md](fleet-view.md)).
 - **Each UI chat's live message** ([live-message.md](live-message.md)). Nothing repaints until the
   operator acts: the next tap makes the tapped message live, the next send a fresh one, and the
-  message that was live before the restart stays in the chat as it was.
+  message that was live before the restart stays in the chat as it was. Nothing re-installs the
+  action bar: the carriers `/start` left still hold it ([../ux/navigation.md](../ux/navigation.md)).
 - **The held session sets.** Re-seeded by the next connect, one frame per env, empty sets included
   ([fleet-subscription.md](fleet-subscription.md)).
 - **The held timers.** Re-seeded by the next connect, one frame per timer, and adopted silently: a

@@ -54,6 +54,7 @@ from kubecoder_contracts import (
 from .conftest import (
     ALERT_CHAT_ID,
     CHAT_ID,
+    MANUAL_URL,
     OTHER_CHAT_ID,
     SENT_MESSAGE_ID,
     FakeController,
@@ -87,9 +88,11 @@ from .conftest import (
 
 # The serialized action-bar reply keyboard the keyboard carrier installs (BT-01).
 _ACTION_BAR_ROW = [{"text": "Create"}, {"text": "Envs"}, {"text": "Home"}]
-# A view sent fresh into a chat with no live message known goes out below the keyboard carrier
-# (spec §3.6), which took SENT_MESSAGE_ID.
-FIRST_VIEW = SENT_MESSAGE_ID + 1
+# A view sent fresh into a chat with no live message known is the chat's first send: nothing goes
+# out above it.
+FIRST_VIEW = SENT_MESSAGE_ID
+# /start sends the keyboard carrier first, which takes SENT_MESSAGE_ID, and Home below it.
+START_HOME = SENT_MESSAGE_ID + 1
 
 
 def _card(env_id: str, origin: EnvList = EnvList.active) -> EnvView:
@@ -197,20 +200,16 @@ def _sends_when_called(d, controller, method: str) -> list[list[dict]]:
 # --- AC6: authorisation -----------------------------------------------------------------
 
 
-def test_stray_text_with_no_live_view_sends_home_below_the_keyboard_carrier(controller) -> None:
-    # V16 / V23 — Home, as no live view is known; and with none known, the keyboard is installed
-    # by a carrier of its own, deleted once Home is sent, so the live message never carries it.
+def test_stray_text_with_no_live_view_sends_home_alone(controller) -> None:
+    # V16 / 242 V02 — Home, as no live view is known, and nothing above it: /start alone installs
+    # the action bar, so a chat's first message other than /start is answered by the view alone.
     async def body(d) -> None:
         await d.message("hello")
-        carrier, home = d.rec.of("sendMessage")
-        kb = RecordingRequest.reply_keyboard(carrier)
-        assert kb is not None
-        assert kb["keyboard"] == [_ACTION_BAR_ROW]
-        assert kb["is_persistent"] is True
-        assert kb["resize_keyboard"] is True
+        [home] = d.rec.of("sendMessage")
         assert "<b>Home</b>" in home["text"]
         assert RecordingRequest.reply_keyboard(home) is None
-        assert d.rec.of("deleteMessage") == [{"chat_id": CHAT_ID, "message_id": SENT_MESSAGE_ID}]
+        assert home["disable_notification"] is True
+        assert d.rec.of("deleteMessage") == []
         assert list(d.rec.held()) == [FIRST_VIEW]
         assert d.live() == Live(FIRST_VIEW, HOME)
 
@@ -375,8 +374,8 @@ def test_a_private_chat_in_both_lists_keeps_its_ui(controller) -> None:  # V10 /
 
     async def body(d) -> None:
         await d.message("/start")
-        assert d.live() == Live(FIRST_VIEW, HOME)
-        await d.tap("m:ls", message_id=FIRST_VIEW)
+        assert d.live() == Live(START_HOME, HOME)
+        await d.tap("m:ls", message_id=START_HOME)
         assert ("list_environments",) in controller.calls
 
     drive(controller, body, settings=settings)
@@ -403,22 +402,76 @@ def test_an_alert_tap_mid_rename_edits_the_alert_and_leaves_the_flow_waiting(con
 # --- AC1: menu UX -----------------------------------------------------------------------
 
 
-def test_start_renders_home_and_installs_the_keyboard(controller) -> None:  # V16 / V23
-    # /start installs the keyboard even with a live message known: a carrier of its own, sent and
-    # deleted, then Home below it, and the live message it replaces is deleted.
+@pytest.mark.parametrize("live_known", [True, False], ids=["live-known", "none-known"])
+def test_start_sends_the_carrier_and_keeps_it_above_home(controller, live_known: bool) -> None:
+    # V16 / V23 / 242 V01-V03 — /start sends the welcome that installs the action bar, silent and
+    # linking the manual, then Home below it, whether or not a live message is known. The welcome
+    # stays: the only message deleted is the live one Home replaces.
     async def body(d) -> None:
-        await d.tap(cb(render.CB_MENU, "home"), message_id=80)
+        if live_known:
+            await d.tap(cb(render.CB_MENU, "home"), message_id=80)
         await d.message("/start")
         carrier, home = d.rec.of("sendMessage")
-        assert RecordingRequest.reply_keyboard(carrier)["keyboard"] == [_ACTION_BAR_ROW]
+        assert carrier["text"] == render.keyboard_carrier(MANUAL_URL).text
+        assert f">{MANUAL_URL}</a>" in carrier["text"]
+        assert carrier["disable_notification"] is True
+        assert carrier["parse_mode"] == "HTML"
+        assert carrier["link_preview_options"] == {"is_disabled": True}
+        kb = RecordingRequest.reply_keyboard(carrier)
+        assert kb["keyboard"] == [_ACTION_BAR_ROW]
+        assert kb["is_persistent"] is True
+        assert kb["resize_keyboard"] is True
+        assert "inline_keyboard" not in carrier["reply_markup"]
         assert "<b>Home</b>" in home["text"]
         assert RecordingRequest.reply_keyboard(home) is None
-        assert [p["message_id"] for p in d.rec.of("deleteMessage")] == [SENT_MESSAGE_ID, 80]
-        assert list(d.rec.held()) == [FIRST_VIEW]
-        assert d.live() == Live(FIRST_VIEW, HOME)
+        assert _deleted(d) == ([80] if live_known else [])
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID, START_HOME]
+        assert d.rec.held()[SENT_MESSAGE_ID].reply_keyboard
+        assert d.live() == Live(START_HOME, HOME)
         assert controller.calls == []
 
     drive(controller, body)
+
+
+def test_a_repeat_start_keeps_every_carrier(controller) -> None:  # 242 V08
+    # Each /start adds a carrier and leaves the earlier ones where they are: nothing tidies, tracks
+    # or edits them. The Home the second /start replaces is deleted, as any live message is.
+    async def body(d) -> None:
+        await d.message("/start")
+        await d.message("/start")
+        first, _, second, _ = d.rec.of("sendMessage")
+        assert RecordingRequest.reply_keyboard(first) is not None
+        assert RecordingRequest.reply_keyboard(second) is not None
+        assert first["text"] == second["text"] == render.keyboard_carrier(MANUAL_URL).text
+        assert _deleted(d) == [START_HOME]
+        assert d.rec.of("editMessageText") == []
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID, START_HOME + 1, START_HOME + 2]
+        assert d.live() == Live(START_HOME + 2, HOME)
+
+    drive(controller, body)
+
+
+def test_after_a_bot_restart_a_fresh_send_carries_no_carrier(controller) -> None:  # 242 V02
+    # A restarted bot knows no live message and still sends the view alone: the carrier /start
+    # left before the restart is the chat's, and nothing re-installs, records or deletes it. Two
+    # applications driven over one transport are the bot before and after the restart.
+    controller.list_result = [make_env("e-1")]
+    rec = RecordingRequest()
+
+    async def before(d) -> None:
+        await d.message("/start")
+
+    async def after(d) -> None:
+        assert d.live() is None
+        await d.message("Envs")
+        assert d.live() == Live(START_HOME + 1, EnvListView(EnvList.active))
+
+    drive(controller, before, rec=rec)
+    drive(controller, after, rec=rec)
+    keyboards = [RecordingRequest.reply_keyboard(p) is not None for p in rec.of("sendMessage")]
+    assert keyboards == [True, False, False]
+    assert rec.of("deleteMessage") == []
+    assert list(rec.held()) == [SENT_MESSAGE_ID, START_HOME, START_HOME + 1]
 
 
 def test_start_mid_create_ends_the_flow_and_lands_on_home(controller) -> None:
@@ -429,6 +482,7 @@ def test_start_mid_create_ends_the_flow_and_lands_on_home(controller) -> None:
         await d.message("/start")  # exit it
         assert d.live().view == HOME
         assert RecordingRequest.reply_keyboard(d.rec.of("sendMessage")[-2]) is not None
+        assert d.rec.held()[d.live().message_id - 1].reply_keyboard  # the carrier, kept
         # workflow really ended: a typed name now re-sends Home, not a fuzzy search
         await d.message("desinassist")
         assert not any(c[0] == "search_repos" for c in controller.calls)
@@ -450,7 +504,7 @@ def test_input_naming_no_screen_re_sends_the_live_view_below_it(controller, text
         await d.tap(cb(render.CB_MENU, "ls"), message_id=80)
         controller.calls.clear()
         await d.message(text)
-        [resent] = d.rec.of("sendMessage")  # no carrier: a live message was known
+        [resent] = d.rec.of("sendMessage")
         assert resent["text"] == _edits_on(d, 80)[-1]["text"]
         assert _callback_data(resent) == _callback_data(_edits_on(d, 80)[-1])
         assert resent["disable_notification"] is True
@@ -577,7 +631,7 @@ def test_a_search_sends_the_match_picker_below_the_query_and_deletes_the_prompt(
         assert "0" in _pick_indices(_callback_data(picker))
         assert RecordingRequest.reply_keyboard(picker) is None
         assert picker["disable_notification"] is True
-        assert _deleted(d) == [SENT_MESSAGE_ID, prompt]  # the carrier, then the prompt
+        assert _deleted(d) == [prompt]
         assert list(d.rec.held()) == [d.live().message_id]
         assert d.live().view == CreateView(_gen_token(_callback_data(picker)))
         assert d.rec.of("editMessageText") == []
@@ -3352,7 +3406,7 @@ def test_send_or_edit_reply_markup_selection(controller) -> None:  # TS-05-06
     # InlineKeyboardMarkup, not a reply keyboard; (c) the edit path never carries a reply keyboard.
     async def body(d) -> None:
         # (a) the carrier, and Home below it
-        await d.message("hello")
+        await d.message("/start")
         carrier, home = d.rec.of("sendMessage")
         markup = carrier.get("reply_markup") or {}
         assert "keyboard" in markup  # a ReplyKeyboardMarkup
@@ -3773,7 +3827,7 @@ def test_an_unknown_command_mid_create_re_sends_the_picker_and_keeps_waiting(con
         await d.message("/frobnicate")
         resent = d.rec.of("sendMessage")[-1]
         assert (resent["text"], _callback_data(resent)) == (picker["text"], _callback_data(picker))
-        assert [p["message_id"] for p in d.rec.of("deleteMessage")] == [SENT_MESSAGE_ID, FIRST_VIEW]
+        assert [p["message_id"] for p in d.rec.of("deleteMessage")] == [FIRST_VIEW]
         token = _gen_token(_callback_data(resent))
         assert d.live() == Live(FIRST_VIEW + 1, CreateView(token))
         await d.tap(cb2(render.CB_REPO, token, "0"), message_id=FIRST_VIEW + 1)
@@ -5979,7 +6033,7 @@ def test_home_timers_opens_every_projects_timers_by_next_run(controller) -> None
         assert rows[0].startswith("🕒 Weekly · pvginkel/Other · ")
         assert rows[1].startswith("🕒 Nightly triage · pvginkel/KubeCoder · ")
         assert _callback_data(listing)[-1] == cb(render.CB_MENU, "home")
-        assert len(d.rec.of("sendMessage")) == 2  # the carrier and Home: the list is an edit
+        assert len(d.rec.of("sendMessage")) == 1  # Home: the list is an edit
 
     drive(controller, body)
 
@@ -6263,7 +6317,7 @@ def test_an_env_that_stops_moves_to_the_stopped_list_by_itself(controller) -> No
         await d.seed(_LIVE, _PARKED)
         await d.message("Envs")
         await d.message("Envs", chat_id=OTHER_CHAT_ID)
-        other_list = FIRST_VIEW + 2  # below the other chat's own keyboard carrier
+        other_list = FIRST_VIEW + 1  # the other chat's list, sent next
         await d.tap(_TO_STOPPED, message_id=other_list, chat_id=OTHER_CHAT_ID)
 
         await d.state_frame(make_env("e-live", status=EnvStatus.stopped))
@@ -6423,8 +6477,8 @@ def test_a_fresh_send_becomes_live(controller) -> None:  # V19
         await d.message("Envs")
         assert d.live() == Live(FIRST_VIEW, EnvListView(EnvList.active))
         await d.message("Home")
-        assert d.live() == Live(FIRST_VIEW + 1, HOME)  # no carrier: a live message was known
-        assert [p["message_id"] for p in d.rec.of("deleteMessage")] == [SENT_MESSAGE_ID, FIRST_VIEW]
+        assert d.live() == Live(FIRST_VIEW + 1, HOME)
+        assert [p["message_id"] for p in d.rec.of("deleteMessage")] == [FIRST_VIEW]
 
     drive(controller, body)
 
@@ -6830,7 +6884,7 @@ def test_a_keyboard_press_is_answered_below_and_the_live_message_it_replaces_is_
     async def body(d) -> None:
         await d.tap(cb(render.CB_MENU, "home"), message_id=80)
         await d.message("Envs")
-        [listing] = d.rec.of("sendMessage")  # no carrier: a live message was known
+        [listing] = d.rec.of("sendMessage")
         assert listing["disable_notification"] is True
         assert _deleted(d) == [80]
         assert list(d.rec.held()) == [SENT_MESSAGE_ID]
@@ -6858,9 +6912,10 @@ def test_the_bot_deletes_only_messages_it_sent(controller) -> None:  # V06
         sent = set(range(SENT_MESSAGE_ID, SENT_MESSAGE_ID + len(d.rec.of("sendMessage"))))
         written = sent | {p["message_id"] for p in d.rec.of("editMessageText")}
         assert not any("Something went wrong" in p["text"] for p in d.rec.sends)
-        assert len(_deleted(d)) >= 7
+        assert len(_deleted(d)) >= 6
         assert set(_deleted(d)) <= written
-        assert list(d.rec.held()) == [d.live().message_id]  # one bot message: the live one
+        assert SENT_MESSAGE_ID not in _deleted(d)  # the carrier /start sent
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID, d.live().message_id]
 
     drive(controller, body)
 
@@ -6894,7 +6949,7 @@ def test_an_edit_of_a_message_gone_falls_back_to_a_fresh_send(controller) -> Non
         [listing] = d.rec.of("sendMessage")
         assert "alpha" in str(listing["reply_markup"])
         assert listing["disable_notification"] is True
-        assert RecordingRequest.reply_keyboard(listing) is None  # a live message was known
+        assert RecordingRequest.reply_keyboard(listing) is None
         assert d.live() == Live(SENT_MESSAGE_ID, EnvView("e-1", EnvList.active, EnvScreen.sessions))
         await d.tap(cb2(render.CB_SESSION, tok, "0"), message_id=SENT_MESSAGE_ID)
         assert "alpha" in d.rec.held()[SENT_MESSAGE_ID].text
@@ -6930,26 +6985,29 @@ def test_a_failed_delete_is_logged_and_ignored(controller, caplog, refusal: str)
     drive(controller, body, rec=Refusing())
 
 
-def test_the_live_message_never_carries_the_reply_keyboard(controller) -> None:  # V23
-    # Every keyboard send is a carrier, deleted once the view below it is sent; a fresh send made
-    # with a live message known carries none.
+def test_the_live_message_never_carries_the_reply_keyboard(controller) -> None:  # V23 / 242 V09
+    # The carrier /start sends is the one keyboard send, and it never becomes live: a fresh send
+    # carries none, with or without a live message known, and the taps and repaints after /start
+    # edit the view below the carrier, never the carrier itself.
     controller.list_result = [make_env("e-1")]
 
     async def body(d) -> None:
-        await d.message("Envs")  # no live message known: a carrier
-        await d.message("Home")  # one known: none
-        await d.message("/start")  # always one
-        carriers = [p for p in d.rec.of("sendMessage") if RecordingRequest.reply_keyboard(p)]
-        assert [c["text"] for c in carriers] == ["KubeCoder", "KubeCoder"]
-        assert all(c["disable_notification"] is True for c in carriers)
-        assert all(not held.reply_keyboard for held in d.rec.held().values())
-        assert list(d.rec.held()) == [d.live().message_id]
-        assert _deleted(d) == [
-            SENT_MESSAGE_ID,  # the first carrier
-            FIRST_VIEW,  # the env list, replaced by Home
-            FIRST_VIEW + 2,  # the second carrier
-            FIRST_VIEW + 1,  # Home, replaced by Home
-        ]
+        await d.message("Envs")  # no live message known
+        await d.message("Home")  # one known
+        await d.message("/start")
+        carrier = FIRST_VIEW + 2
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=d.live().message_id)
+        await d.state_frame(make_env("e-1", status=EnvStatus.stopping))
+        keyboard_sends = [p for p in d.rec.of("sendMessage") if RecordingRequest.reply_keyboard(p)]
+        assert keyboard_sends == [d.rec.of("sendMessage")[2]]
+        assert keyboard_sends[0]["disable_notification"] is True
+        edited = [p["message_id"] for p in d.rec.of("editMessageText")]
+        assert len(edited) >= 2  # the tap, then the repaint
+        assert set(edited) == {d.live().message_id}
+        assert d.live().message_id != carrier
+        assert [mid for mid, held in d.rec.held().items() if held.reply_keyboard] == [carrier]
+        assert list(d.rec.held()) == [carrier, d.live().message_id]
+        assert _deleted(d) == [FIRST_VIEW, FIRST_VIEW + 1]  # the env list, then Home, each replaced
 
     drive(controller, body)
 
@@ -7238,13 +7296,13 @@ def test_an_internal_refusal_hides_its_detail_behind_the_retry_line(controller) 
 
 def test_a_refused_send_with_no_live_view_lands_on_home(controller) -> None:  # V25 / V23
     # With no live view known there is no view to re-render: Home renders under the banner, sent
-    # below the keyboard carrier as any fresh send with no live message known is.
+    # alone as any fresh send with no live message known is.
     controller.raise_on["list_environments"] = controller_down_error()
 
     async def body(d) -> None:
         await d.message("Envs")
-        carrier, home = d.rec.of("sendMessage")
-        assert RecordingRequest.reply_keyboard(carrier) is not None
+        [home] = d.rec.of("sendMessage")
+        assert RecordingRequest.reply_keyboard(home) is None
         assert home["text"] == _bannered(
             render.refusal(controller_down_error().problem), render.home().text
         )

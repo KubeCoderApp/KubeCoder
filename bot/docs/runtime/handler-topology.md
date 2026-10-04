@@ -21,8 +21,8 @@ lowest-first and, within a group, tries handlers in registration order.
    ([controller-client.md](controller-client.md)). It then raises `ApplicationHandlerStop`, so the
    tap reaches no conversation and leaves the chat's live message as it is.
 3. **The merged create + rename `ConversationHandler`** (below).
-4. **`/start`** → `start`: Home, sent below the command with the action bar installed. It is the
-   bot's one command.
+4. **`/start`** → `start`: the keyboard carrier, kept, then Home below it
+   ([../ux/navigation.md](../ux/navigation.md)). It is the bot's one command.
 5. **The idle action-bar hub presses** — `MessageHandler(Regex("^(Envs|Home)$"))` → `action_hub`,
    registered *before* the idle catch-all so a label routes to its hub action instead of re-sending
    the live view. `Create` from idle is claimed by the conversation's entry point instead.

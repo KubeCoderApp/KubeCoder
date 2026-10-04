@@ -321,11 +321,17 @@ def action_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
-def keyboard_carrier() -> RenderedMessage:
-    """The message that installs the action bar: sent on ``/start`` and before any
-    fresh send made with no live message known, then deleted. The live message never carries the
-    keyboard, since a message sent with one cannot be edited (#301)."""
-    return RenderedMessage("KubeCoder", reply_keyboard=action_keyboard())
+def keyboard_carrier(manual_url: str) -> RenderedMessage:
+    """The welcome that installs the action bar, linking the manual at ``manual_url``: what
+    ``/start`` sends above Home and leaves in the chat. It never becomes the live message, since a
+    message sent with a reply keyboard cannot be edited (#301)."""
+    url = esc(manual_url)
+    text = (
+        "I can help you create and manage your KubeCoder environments. If you're new to "
+        f'KubeCoder, please see the manual (<a href="{url}">{url}</a>).\n\n'
+        "You can use the bar below to get around."
+    )
+    return RenderedMessage(text, reply_keyboard=action_keyboard())
 
 
 def home() -> RenderedMessage:

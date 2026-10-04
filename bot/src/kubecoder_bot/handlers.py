@@ -22,7 +22,8 @@ Topology (registered by :func:`register_handlers`):
   view and the flow keeps waiting, and an edit is ignored; an alert landing in the chat
   while it waits on typed input ends nothing; a mid-rename ``Create`` tap is a reentry of the same
   conversation's Create entry_point (no cross-conversation handoff).
-- **``/start``** — Home, with the action bar installed. It is the bot's one command.
+- **``/start``** — the welcome that installs the action bar, kept in the chat, then Home below it.
+  It is the bot's one command.
 - **Env actions** — one :class:`~telegram.ext.CallbackQueryHandler` for the per-env detail
   buttons and the remaining menu taps.
 - **Anything else sent while idle** — an unknown command, stray text, a non-text message —
@@ -34,12 +35,12 @@ unreachable") and the last-resort error re-render the view the operator acted fr
 above it (:func:`_banner`); a stash miss renders the env list under one.
 
 Every view a handler renders is written through :func:`_show`, which makes the message it lands on
-the chat's live message (:mod:`kubecoder_bot.state`) and keeps the chat at that one message: a tap
-edits the tapped message, anything the operator sends is answered by a silent fresh send below it,
-and the live message either replaces is deleted. Every UI handler runs holding its
-chat's lock (:func:`_holding_chat`), so a stream repaint of the live message never interleaves with
-a handler resolving and writing it. An alert's own buttons record nothing: they edit the alert and
-stop there.
+the chat's live message (:mod:`kubecoder_bot.state`), the one view message the chat holds beside the
+carriers ``/start`` left: a tap edits the tapped message, anything the operator sends is answered by
+a silent fresh send below it, and the live message either replaces is deleted. Every UI handler runs
+holding its chat's lock (:func:`_holding_chat`), so a stream repaint of the live message never
+interleaves with a handler resolving and writing it. An alert's own buttons record nothing: they
+edit the alert and stop there.
 
 Every entry point that can reach the controller — typed or tapped — carries
 :func:`~kubecoder_bot.typing_indicator.with_typing`, which raises Telegram's typing action once the
@@ -217,14 +218,11 @@ async def _show(
     view: View,
     rendered: render.RenderedMessage,
     *,
-    keyboard: bool = False,
     banner: str | None = None,
 ) -> int:
     """Write ``rendered`` — ``view``, as the handler just resolved it — and make the message written
     the chat's live message. Returns its id. See :func:`_write`."""
-    sent = await _write(
-        context, chat_id, message_id, view, rendered, keyboard=keyboard, banner=banner
-    )
+    sent = await _write(context, chat_id, message_id, view, rendered, banner=banner)
     _state(context).chat(chat_id).handler_wrote()
     return sent
 
@@ -236,7 +234,6 @@ async def _write(
     view: View,
     rendered: render.RenderedMessage,
     *,
-    keyboard: bool = False,
     banner: str | None = None,
 ) -> int:
     """Write ``rendered``, with ``banner`` above it when one is given, and make the
@@ -245,10 +242,8 @@ async def _write(
 
     A tap edits ``message_id``, the tapped message. Without one, or with a :class:`Below`, the view
     is sent fresh and silent, below what the operator sent; so is an edit Telegram refuses because
-    the message is gone. A fresh send asked for ``keyboard``, or made with no live message known,
-    first installs the action bar with a carrier message, deleted once the view is sent: the
-    live message never carries the keyboard, since a message sent with one cannot be edited (#301).
-    The live message this one replaces is deleted.
+    the message is gone. A fresh send carries no action bar: :func:`start` alone installs it. The
+    live message this one replaces is deleted.
 
     Unlike :func:`_show`, it tells the chat's repaint nothing: a write of what the live message
     already showed leaves the stream's pending changes for the repaint to render."""
@@ -263,14 +258,7 @@ async def _write(
                 raise
             logger.info("message %s in chat %s is gone; sending fresh", message_id, chat_id)
     if sent is None:
-        carrier = None
-        if keyboard or _state(context).live(chat_id) is None:
-            carrier = await send_or_edit(
-                bot, chat_id, render.keyboard_carrier(), disable_notification=True
-            )
         sent = await send_or_edit(bot, chat_id, shown, disable_notification=True)
-        if carrier is not None:
-            await delete_message(bot, chat_id, carrier)
         if message_id is not None:
             _moved(context, message_id, sent)
     await _make_live(context, chat_id, sent, view, rendered)
@@ -495,9 +483,14 @@ async def _ack(query) -> None:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/start`` — what Telegram's Start button sends on first contact: Home, sent below it, with
-    the action bar installed."""
-    await _show(context, update.effective_chat.id, None, HOME, render.home(), keyboard=True)
+    """``/start`` — what Telegram's Start button sends on first contact: the welcome that installs
+    the action bar, then Home below it. The welcome stays in the chat, and a repeat ``/start`` adds
+    another beside the earlier ones: nothing records or deletes it, and it is the one send that
+    carries the bar."""
+    chat_id = update.effective_chat.id
+    carrier = render.keyboard_carrier(context.bot_data[_SETTINGS].manual_url)
+    await send_or_edit(context.bot, chat_id, carrier, disable_notification=True)
+    await _show(context, chat_id, None, HOME, render.home())
 
 
 @with_typing

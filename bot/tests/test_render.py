@@ -187,12 +187,30 @@ def test_view_expired_is_a_banner_naming_no_env() -> None:  # spec §3.7 / D146
 
 
 def test_the_keyboard_carrier_carries_the_action_bar_and_nothing_else() -> None:  # spec §3.6
-    msg = render.keyboard_carrier()
+    msg = render.keyboard_carrier("https://kubecoder-dev.home/help/")
     assert msg.buttons == []
     assert msg.reply_keyboard is not None
     labels = [b.text for row in msg.reply_keyboard.keyboard for b in row]
     assert labels == ["Create", "Envs", "Home"]
     assert msg.reply_keyboard.is_persistent
+
+
+def test_the_keyboard_carrier_is_the_signed_off_welcome_linking_the_manual() -> None:  # 242 V03
+    # The operator's signed-off copy, two paragraphs, with the configured link in place of the prd
+    # one: shown as written, as the text of an anchor to itself.
+    msg = render.keyboard_carrier("https://kubecoder-dev.home/help/")
+    assert msg.text == (
+        "I can help you create and manage your KubeCoder environments. If you're new to "
+        'KubeCoder, please see the manual (<a href="https://kubecoder-dev.home/help/">'
+        "https://kubecoder-dev.home/help/</a>).\n\n"
+        "You can use the bar below to get around."
+    )
+
+
+def test_the_keyboard_carrier_escapes_its_link() -> None:  # 242 V03
+    msg = render.keyboard_carrier('https://kc.example/help/?a=1&b="2"')
+    assert '<a href="https://kc.example/help/?a=1&amp;b=&quot;2&quot;">' in msg.text
+    assert ">https://kc.example/help/?a=1&amp;b=&quot;2&quot;</a>" in msg.text
 
 
 def test_home_hub_carries_the_five_routes_and_no_reply_keyboard() -> None:  # 211 V02/V03, 228 V06

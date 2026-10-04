@@ -110,6 +110,8 @@ ALERT_CHAT_ID = -5151
 # which one became the live message.
 SENT_MESSAGE_ID = 1
 TOKEN = "123456:TEST-TOKEN"  # dummy; RecordingRequest intercepts the transport
+# What the chart renders from the controller's externalBaseUrl onto the bot's Deployment.
+MANUAL_URL = "https://kubecoder-dev.home/help/"
 _UPDATE_IDS = itertools.count(1)
 _DATE = datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC)
 
@@ -119,6 +121,7 @@ def make_settings(**overrides: Any) -> Settings:
         "bot_token": TOKEN,
         "controller_url": "http://controller:8080",
         "client_token": "api-token",
+        "manual_url": MANUAL_URL,
         "allowed_chat_ids": frozenset({CHAT_ID}),
         "alert_chat_ids": frozenset({ALERT_CHAT_ID}),
     }

@@ -9,8 +9,7 @@ stream's renderer alike. Do not add a second path. It has three functions:
   both branches.
 - **`delete_message(bot, chat_id, message_id)`** deletes a message the bot sent, best effort: a
   message already gone, or one past Telegram's 48-hour delete limit, is logged and left. It deletes
-  two things: the live message a new one replaces, and the keyboard carrier once its view is sent
-  ([live-message.md](live-message.md)).
+  the live message a new one replaces, and nothing else ([live-message.md](live-message.md)).
 - **`send_alert(bot, chat_ids, rendered, *, degraded=None)`** sends one alert fresh to every chat
   given, isolating each chat's failure and retrying a refused send with `degraded` per chat
   ([event-rendering.md](event-rendering.md)). It is built on `send_or_edit`'s fresh send.
@@ -21,7 +20,7 @@ lets the live writer fall back to a fresh send.
 ## Edit in place, or send fresh
 
 With a `message_id`, `send_or_edit` edits; without one it sends. An edit is how a UI chat stays at
-one message: a tap and a stream repaint rewrite the live message the operator is already looking at.
+one live message: a tap and a stream repaint rewrite the live message the operator is already looking at.
 A fresh send is for the cases with nothing of the operator's to edit — the answer to something the
 operator sent, the keyboard carrier, an alert.
 
@@ -42,12 +41,12 @@ and it does not need re-sending anyway — it is chat-level state that persists 
 
 Stronger, and the constraint that shapes the live message: a message that was *sent* carrying a
 reply keyboard **cannot be edited at all**. Telegram answers `BadRequest: Message can't be edited`.
-So the bar rides a carrier message of its own, deleted once the view it precedes is sent, and the
-live message never carries it ([../ux/navigation.md](../ux/navigation.md)).
+So the bar rides a carrier message of its own, which `/start` sends and keeps, and the live message
+never carries it ([../ux/navigation.md](../ux/navigation.md)).
 
 ## Loudness
 
 `disable_notification` is **default-loud** and applies only to the fresh send — an edit never
 notifies, so the flag is ignored there. The UI chat's writer (`handlers._write`) sets it on every
-fresh send it makes, the view and the keyboard carrier alike; an alert keeps the default and is loud
+fresh send it makes, and `start` on the keyboard carrier; an alert keeps the default and is loud
 ([event-rendering.md](event-rendering.md), D107).

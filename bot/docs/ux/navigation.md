@@ -12,10 +12,10 @@ remember or type an argument.
 Two typed-text exceptions exist, and only two: the create flow's fuzzy search and the rename capture.
 Both are covered in [typed-input.md](typed-input.md).
 
-**The operator can always get un-stuck.** `/start` renders Home. Stray text, an unknown command (a
-bare `/` included) and a non-text message each re-send the current view below them, or Home when no
-live view is known (`resend_view`); an edited message is ignored. The action bar is always one tap
-away. What ends a half-finished flow is
+**The operator can always get un-stuck.** `/start` renders Home and puts the action bar back. Stray
+text, an unknown command (a bare `/` included) and a non-text message each re-send the current view
+below them, or Home when no live view is known (`resend_view`); an edited message is ignored. The
+action bar is always one tap away. What ends a half-finished flow is
 [a rule of its own](#a-live-create-or-rename-ends-when-the-operator-goes-elsewhere-d264).
 
 ## The entry surface (D093)
@@ -29,14 +29,29 @@ buttons in order: **Create**, **Envs**, **Home**. No emoji (the rule in
 way to act. A press arrives as the operator's own text message, so the screen it opens is sent below
 it: the bar is also how the operator brings the UI back into view.
 
-**A carrier message installs it.** A reply keyboard can only ride a fresh send, and a message sent
-with one cannot be edited ([../runtime/message-path.md](../runtime/message-path.md)), so the live
-message never carries it. `keyboard_carrier()` is a message of its own carrying the bar and nothing
-else: it is sent on `/start` and before any fresh send made with no live message known, and deleted
-once the view is sent. That the bar stays in the chat after its carrier is deleted is Telegram client
-behaviour the Bot API does not document and the in-process transport cannot prove. The suite pins the
-payloads, its fake Telegram refusing an edit of a bar-carrying message as Telegram does
-(`conftest.RecordingRequest`); the bar's survival is a hand-verified check on a live client.
+**`/start` installs it, with a carrier message that stays.** A reply keyboard can only ride a fresh
+send, and a message sent with one cannot be edited
+([../runtime/message-path.md](../runtime/message-path.md)), so the live message never carries it.
+`keyboard_carrier(manual_url)` is a message of its own carrying the bar and nothing else, its text
+the welcome the operator signed off:
+
+> I can help you create and manage your KubeCoder environments. If you're new to KubeCoder, please
+> see the manual (*manual link*).
+>
+> You can use the bar below to get around.
+
+The link is the deployment's own manual, `KUBECODER_MANUAL_URL`
+([../conventions.md](../conventions.md)): an anchor whose text is the address itself, HTML-escaped,
+with no preview. Every `/start` — with or without a live message known, and mid-flow too — sends the
+carrier silently and then Home below it. Nothing deletes, records or edits a carrier, so the welcome
+stays above the app's message, and a repeat `/start` adds one more and leaves the earlier ones where
+they are. `/start` is the only send that installs the bar. Any other fresh send — a chat's first
+message other than `/start`, the first send after a bot restart — is the view alone, under the bar
+the chat already shows; a chat that has lost the bar gets it back with `/start`.
+
+That the bar stays in a client is Telegram client behaviour the in-process transport cannot prove.
+The suite pins the payloads, its fake Telegram refusing an edit of a bar-carrying message as Telegram
+does (`conftest.RecordingRequest`); the bar staying is a hand-verified check on a live client.
 
 Create enters the create flow, as the hub's Create does; Envs opens the active env list, as the hub's
 Environments does; Home opens the hub below. The labels are routed by dedicated handlers so a press

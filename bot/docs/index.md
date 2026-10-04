@@ -8,9 +8,10 @@ the entry for the area you are changing.
 - [conventions.md](conventions.md) — the two rules everything else follows: the bot is a pure adapter
   over surface ①, holding no business config and nothing durable (D017/D062), and it — not the
   controller — decides what the operator is told; plus the module map, the `BotContext` wiring and its
-  five `bot_data` services, the token-less offline boot, and the six environment variables including
+  five `bot_data` services, the token-less offline boot, and the seven environment variables including
   the two chat roles from two static lists (D285) — the UI chats, also naming who may tap an alert's
-  buttons, and the alerts chats, empty refusing startup.
+  buttons, and the alerts chats, empty refusing startup — and the manual address the `/start` welcome
+  links, unset refusing startup too.
 
 ## The runtime (`runtime/`)
 
@@ -33,9 +34,10 @@ controller.
 - [runtime/message-path.md](runtime/message-path.md) — `messaging.py`, the one outbound module: send
   or edit, the best-effort delete and the per-chat alert send; edit vs. fresh send, the
   one-`reply_markup` rule, why a bar-carrying message can never be edited, and silent vs. loud.
-- [runtime/live-message.md](runtime/live-message.md) — the one live message a UI chat holds (D286):
-  the view record, `_show` the one writer — a tap edits, a send is answered below and the message it
-  replaces deleted, the keyboard carrier, the gone-edit fallback, stash slots moved with the view —
+- [runtime/live-message.md](runtime/live-message.md) — the one live message a UI chat holds, below
+  the carriers `/start` keeps (D286): the view record, `_show` the one writer — a tap edits, a send
+  is answered below and the message it replaces deleted, no carrier on any send of its own, the
+  gone-edit fallback, stash slots moved with the view —
   best effort by Telegram's limits, the chat lock and what a handler's write leaves the repaint, and
   the live view re-sent for anything that names no screen.
 - [runtime/controller-client.md](runtime/controller-client.md) — surface ①: verbatim wire models and
@@ -79,7 +81,7 @@ How messages and buttons read to the operator.
 
 - [ux/navigation.md](ux/navigation.md) — the click-first model with `/start` its one command and
   anything else sent re-sending the current view (D040), the entry surface — persistent
-  reply-keyboard action bar installed by a carrier message, the Home hub its third slot opens with
+  reply-keyboard action bar installed by the welcome `/start` sends and keeps, the Home hub its third slot opens with
   its five routes, and **no** native slash-command menu (D093) — the two env lists, every env not
   cleanly stopped and **Stopped** the rest, with the card, and every screen of an env gone, backing
   out to the one it came from (D273), the `« Back` word standard with its per-view routing table
