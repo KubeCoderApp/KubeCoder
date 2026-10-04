@@ -81,8 +81,8 @@ How messages and buttons read to the operator.
 
 - [ux/navigation.md](ux/navigation.md) — the click-first model with `/start` its one command and
   anything else sent re-sending the current view (D040), the entry surface — persistent
-  reply-keyboard action bar installed by the welcome `/start` sends and keeps, the Home hub its third slot opens with
-  its five routes, and **no** native slash-command menu (D093) — the two env lists, every env not
+  reply-keyboard action bar installed by the welcome `/start` sends and keeps, the Home hub its
+  third slot opens with its five routes, and **no** native slash-command menu (D093) — the two env lists, every env not
   cleanly stopped and **Stopped** the rest, with the card, and every screen of an env gone, backing
   out to the one it came from (D273), the `« Back` word standard with its per-view routing table
   (D094), and the rule that ends a live create or rename when the operator goes elsewhere, and on

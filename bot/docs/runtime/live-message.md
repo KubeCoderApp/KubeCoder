@@ -5,11 +5,11 @@ on — and, above it, the **keyboard carriers** `/start` left. The operator rule
 chat shows the UI reachable from Home and nothing else, its view kept to a single message by
 rewriting the last one or deleting the one before, best effort; the bot never deletes a message of
 the operator's, and the action bar is how the UI comes back into view when the operator has written
-below it. The carrier is the one bot message kept beside the live one: the welcome each `/start`
-leaves above the app's message, linking the manual and carrying the action bar, never deleted, so
-the bar it installed stays ([../ux/navigation.md](../ux/navigation.md), D093). Nothing else lands in
-a UI chat for long: alerts go to the alerts chats ([../conventions.md](../conventions.md), D285),
-and a refusal or an error is a banner on the view ([../ux/refusals.md](../ux/refusals.md)).
+below it. The carrier is the welcome each `/start` leaves above the app's message, linking the
+manual and carrying the action bar, never deleted, so the bar it installed stays
+([../ux/navigation.md](../ux/navigation.md), D093). Nothing else lands in a UI chat for long: alerts
+go to the alerts chats ([../conventions.md](../conventions.md), D285), and a refusal or an error is
+a banner on the view ([../ux/refusals.md](../ux/refusals.md)).
 
 ## The record
 

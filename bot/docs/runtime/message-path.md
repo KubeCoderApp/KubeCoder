@@ -20,9 +20,9 @@ lets the live writer fall back to a fresh send.
 ## Edit in place, or send fresh
 
 With a `message_id`, `send_or_edit` edits; without one it sends. An edit is how a UI chat stays at
-one live message: a tap and a stream repaint rewrite the live message the operator is already looking at.
-A fresh send is for the cases with nothing of the operator's to edit — the answer to something the
-operator sent, the keyboard carrier, an alert.
+one live message: a tap and a stream repaint rewrite the live message the operator is already
+looking at. A fresh send is for the cases with nothing of the operator's to edit — the answer to
+something the operator sent, the keyboard carrier, an alert.
 
 The edit branch **always** passes `reply_markup`, even when there are no buttons: an empty keyboard
 is what clears stale controls off a message — an answered enrollment prompt, a cleanup alert with
