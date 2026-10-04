@@ -2,9 +2,10 @@
 
 The bot is the remote control: everything an environment does over its life — created, started,
 stopped, restarted, deleted — can be driven from a chat on your phone. It works in two kinds of
-chat. In an **app chat** it is an app: an action bar, a Home screen and the screens under it, kept to
-a single message that redraws itself. In an **alerts chat** it posts what needs your attention: an
-environment that failed, an agent pinging you, a machine asking to be enrolled. One chat can be both.
+chat. In an **app chat** it is an app: a welcome message that carries the action bar, and below it a
+Home screen and the screens under it, kept to a single message that redraws itself. In an **alerts
+chat** it posts what needs your attention: an environment that failed, an agent pinging you, a
+machine asking to be enrolled. One chat can be both.
 
 Almost everything is a **button**. There is one command, `/start`, and it takes no argument: tapping a
 button shows you the next set of choices rather than acting directly, and you never type an
@@ -15,7 +16,7 @@ environment id at the bot.
 | | App chat | Alerts chat |
 | --- | --- | --- |
 | What it is | a private chat with the bot | a private chat, or a group the bot is a member of |
-| What you get | the action bar, Home and every screen under it, as one message | [the alerts](#messages-the-bot-sends-on-its-own), one message each |
+| What you get | a welcome carrying the action bar, and below it Home and every screen under it, as one message | [the alerts](#messages-the-bot-sends-on-its-own), one message each |
 | What it answers | every tap, and everything you send | a tap on an alert's own button, by someone allowed to use the app |
 | Notifications | none: nothing here makes your phone buzz | every alert arrives with a notification |
 
@@ -41,19 +42,24 @@ are half-way through a create or a rename does not interrupt it: type your answe
 
 ## One message in the app chat
 
-The app chat holds **one message from the bot**, and every screen is drawn into it:
+The app is **one message from the bot**, and every screen is drawn into it:
 
 - **A tap redraws the message you tapped**, in place. Tap a button on an older message of the bot's —
   one you scrolled back to — and that message becomes the app's message, and the other one is
   deleted.
 - **Anything you send is answered below it** — a press on the action bar, a name you type, a
   sticker. The answer arrives as a new message under yours, and the bot deletes its previous one.
-- **Your own messages stay.** The bot deletes only what it sent itself, so the chat is your messages
-  with one message of the bot's at the bottom.
+- **Your own messages stay.** The bot deletes only the app's previous message, so the chat is your
+  messages and the welcomes, with the app's message at the bottom.
 
 This is best effort. Telegram lets a bot delete its own messages for 48 hours only, so a message of
-the bot's older than that stays behind when a newer one replaces it. If you delete the bot's message
+the bot's older than that stays behind when a newer one replaces it. If you delete the app's message
 yourself, the next thing you send brings the screen back.
+
+**The welcome stays above it.** Each `/start` leaves a welcome message above the app's message,
+linking this manual and carrying the action bar ([its text is below](#getting-around)). It is not
+part of the app, and the bot never deletes it. `/start` is the only thing that installs the bar, and if
+the bar is ever gone from under the message box, `/start` brings it back.
 
 **Screens keep themselves current.** A screen that shows something that changes — the environment
 list, a card, the sessions, the timers — redraws itself in place as it changes, and never as a new
@@ -63,8 +69,9 @@ what you send arrive silently, and redraws never notify. What needs your attenti
 
 **When the bot restarts, it forgets which message is the app's.** The message on screen stops
 redrawing itself. Tap any button on it and it is the app again; send anything instead and Home
-arrives below, leaving the old message where it is. Its environment buttons keep working across the
-restart, because each one names its environment. A button that
+arrives below, leaving the old message where it is. The action bar stays where it was: the restart
+sends no welcome, and the one you have still carries the bar. Its environment buttons keep working
+across the restart, because each one names its environment. A button that
 needed what the bot remembered — a session row, a launch folder, a client, a repository in the
 create flow — [lands on a screen that is safe](#stale-taps) and acts on nothing.
 
@@ -88,12 +95,23 @@ primary way in:
   and a line per environment ([the view below](#the-capacity-view)) — and **Clients**
   ([the clients that hold a credential](#clients-that-hold-a-credential)).
 
-`/start` opens Home and installs the bar. Telegram's **Start** button sends it the first time you open
-the chat — until then the chat shows the bot's description, which says what the three buttons do.
-The bar arrives on a short *KubeCoder* message that the bot deletes as soon as Home is below it, and
-it stays under the message box for the chat. The bot also installs it whenever it answers with a new
-message while it has no message of its own on record — the first thing you send after the bot
-restarts, say.
+`/start` installs the bar and opens Home. Telegram's **Start** button sends it the first time you
+open the chat — until then the chat shows the bot's description, which says what the three buttons
+do. The bar arrives on a welcome message, sent silently, with Home below it:
+
+> I can help you create and manage your KubeCoder environments. If you're new to KubeCoder, please
+> see the manual (https://kubecoder.home/help/).
+>
+> You can use the bar below to get around.
+
+The link opens this manual. The welcome stays in the chat — the bot never deletes it — and the bar
+stays under the message box with it. Every `/start` sends a welcome — in the middle of a create or a
+rename too — so each one leaves its own above the app's message, and the earlier ones stay where
+they are.
+
+**`/start` is the only thing that installs the bar.** Nothing else the bot sends brings it: not the
+first thing it answers in a chat where you never sent `/start`, and not its first answer after it
+restarts. If the bar is ever gone from under the message box, send `/start` and it is back.
 
 Since a press on the bar is a message you send, the screen it opens arrives at the bottom of the
 chat. That is how you bring the app back into view after scrolling, or after alerts have landed
@@ -654,7 +672,8 @@ is away is held for it and delivered when it comes back, and an
   menu, and `/start` is the one command.
 - **Nothing in an alerts chat opens the app.** An alert names its environment and stops there: to
   look at the environment, open it from **Envs** in your app chat.
-- **The bot deletes none of your messages.** It deletes only its own, to keep the app chat to one.
+- **The bot deletes none of your messages.** It deletes only the app's previous message, to keep the
+  app to one; the welcomes `/start` leaves stay too.
 
 ### Stale taps
 
