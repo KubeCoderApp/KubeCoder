@@ -16,7 +16,35 @@ def test_defaults_when_only_the_alerts_list_is_set() -> None:
     assert s.alert_chat_ids == frozenset({-5386349851})
     assert s.controller_url == "http://kubecoder-controller:8080"
     assert s.telegram_api_base == "https://api.telegram.org"
-    assert s.manual_url is None  # no KUBECODER_MANUAL_URL ⇒ the intro renders no pointer
+
+
+class _Reads(dict):
+    """A pod environment that records every variable read from it."""
+
+    def __init__(self, values: dict[str, str]) -> None:
+        super().__init__(values)
+        self.read: set[str] = set()
+
+    def get(self, key, default=None):
+        self.read.add(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        self.read.add(key)
+        return super().__getitem__(key)
+
+
+def test_the_bot_reads_exactly_six_variables() -> None:
+    environ = _Reads(_ALERTS | {"KUBECODER_MANUAL_URL": "https://kc.example/help/"})
+    load_settings(environ)
+    assert environ.read == {
+        "KUBECODER_BOT_TOKEN",
+        "KUBECODER_CONTROLLER_URL",
+        "KUBECODER_CLIENT_TOKEN",
+        "KUBECODER_ALLOWED_CHAT_IDS",
+        "KUBECODER_ALERT_CHAT_IDS",
+        "KUBECODER_TELEGRAM_API_BASE",
+    }
 
 
 @pytest.mark.parametrize("value", [None, "", " , ,"])
@@ -68,10 +96,8 @@ def test_secret_and_token_passthrough() -> None:
             "KUBECODER_CLIENT_TOKEN": "api-tok",
             "KUBECODER_CONTROLLER_URL": "http://c:9",
             "KUBECODER_TELEGRAM_API_BASE": "http://tg.local",
-            "KUBECODER_MANUAL_URL": "https://kc.example/help/",
         }
     )
     assert (s.bot_token, s.client_token) == ("bot-tok", "api-tok")
     assert s.controller_url == "http://c:9"
     assert s.telegram_api_base == "http://tg.local"
-    assert s.manual_url == "https://kc.example/help/"

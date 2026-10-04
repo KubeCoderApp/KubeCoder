@@ -49,6 +49,22 @@ def screen_token(message_id: int, token: str) -> str:
     return f"{message_id}:{token}"
 
 
+def move_message(chat_data: dict, old: int, new: int) -> None:
+    """Re-address every slot scoped to message ``old`` to message ``new``: a view rendered for
+    ``old`` was written to ``new`` instead, and its controls resolve against the slot of the message
+    they sit on. ``old`` keeps none, so a control left on it misses rather than resolving."""
+    prefix = f"{old}:"
+    for key in (SESSION_STASH, HEADLESS_STASH, CWD_CANDIDATES):
+        stash = chat_data.get(key)
+        if not isinstance(stash, dict):
+            continue
+        for slot in [slot for slot in stash if slot.startswith(prefix)]:
+            stash_put(chat_data, key, f"{new}:{slot.removeprefix(prefix)}", stash.pop(slot))
+    timers = chat_data.get(TIMER_STASH)
+    if isinstance(timers, dict) and str(old) in timers:
+        stash_put(chat_data, TIMER_STASH, str(new), timers.pop(str(old)))
+
+
 def stash_put(chat_data: dict, key: str, token: str, value: tuple) -> None:
     """Store ``value`` under ``token`` in the ``key`` stash on ``chat_data``, bounding it LRU."""
     stash = chat_data.get(key)

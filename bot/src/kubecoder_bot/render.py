@@ -69,7 +69,7 @@ _ENVTOK_HEX = 8
 
 # --- callback_data verbs ----------------------------------------------------------------
 
-CB_MENU = "m"  # m:create | m:ls | m:stopped | m:tmr | m:cap | m:home | m:help
+CB_MENU = "m"  # m:create | m:ls | m:stopped | m:tmr | m:cap | m:home
 CB_REPO = "r"  # r:<gentoken>:<index> — pick a repo from the picker generation `gentoken`
 CB_REPO_OK = "rok"  # rok:<gentoken>:<index> — confirmed create of a picked repo
 CB_REPO_BACK = "rbk"  # rbk:<gentoken> — back from the confirm to the picker generation it came from
@@ -210,8 +210,8 @@ def url_button(text: str, url: str) -> InlineKeyboardButton:
 class RenderedMessage:
     text: str
     buttons: list[list[InlineKeyboardButton]] = field(default_factory=list)
-    # The persistent reply-keyboard action bar (BT-01). Set by :func:`intro` and by the two
-    # typed-input placeholders (:func:`renaming_placeholder` / :func:`searching_placeholder`) —
+    # The persistent reply-keyboard action bar (BT-01). Set by :func:`keyboard_carrier` and by the
+    # two typed-input placeholders (:func:`renaming_placeholder` / :func:`searching_placeholder`) —
     # every other producer leaves it ``None``. The fresh-send path attaches it (mutually exclusive
     # with the inline ``buttons``); an edit never carries a reply keyboard. See
     # ``messaging.send_or_edit``.
@@ -308,14 +308,14 @@ def _status_word(status: EnvStatus) -> str:
 _RECOVERY_WORD = "Recovery mode"
 
 
-# --- intro / menu -----------------------------------------------------------------------
+# --- the action bar + Home ---------------------------------------------------------------
 
 
 def action_keyboard() -> ReplyKeyboardMarkup:
     """The persistent reply-keyboard action bar (BT-01): one row of three plain-text buttons —
-    ``Create``, ``Envs``, ``Home`` — in that order, no emoji and no Help (the minimal-emoji
-    rule applies to reply-keyboard labels too; ``/start`` / ``/help`` stay typed commands).
-    ``is_persistent`` keeps it shown across messages; ``resize_keyboard`` sizes it to one row.
+    ``Create``, ``Envs``, ``Home`` — in that order, no emoji (the minimal-emoji rule applies to
+    reply-keyboard labels too). ``is_persistent`` keeps it shown across messages;
+    ``resize_keyboard`` sizes it to one row.
 
     ``Home`` opens :func:`home`, the hub that carries Capacity and Clients as inline buttons.
     ``Envs`` stays shortened to fit the row; the hub's button for the same screen spells it
@@ -325,48 +325,17 @@ def action_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
-def intro(manual_url: str | None) -> RenderedMessage:
-    """The intro / help view: guidance text carried by the persistent reply-keyboard action bar
-    (BT-04). It has **no** inline action buttons — the action bar is the primary navigation —
-    while the typed slash commands still work. The keyboard first appears on its first fresh send
-    (``/start`` / ``/help`` / idle text) and persists for the chat; the typed-input placeholders
-    below are the only other carriers.
-
-    The manual pointer carries ``manual_url`` — the deployment's own manual address, reaching the
-    bot as ``KUBECODER_MANUAL_URL`` — and is **omitted entirely** when that is None, so a bot whose
-    Deployment sets no such variable renders an intro without a pointer rather than a dead link.
-    The value is deployment configuration, never operator input, so it is written raw into the HTML
-    rather than through :func:`esc`. When present it is an **HTML anchor in the text**, not a
-    :func:`url_button` — deliberately. Telegram permits one ``reply_markup`` per message, and
-    ``send_or_edit`` prefers ``reply_keyboard`` over ``buttons`` when both are set, so an inline
-    button here would be silently dropped while the action bar survived. The anchor keeps both:
-    one message, action bar intact, link still tappable.
-
-    This is also what any unrecognised text gets (``idle_text``), so the copy reads as a friendly
-    **introduction** rather than a command reference (slice 085): it says what KubeCoder is, points
-    at the three action-bar buttons, and names ``/help`` as the way back to this screen. It
-    deliberately enumerates no other commands and does **not** name ``/start`` — the operator who
-    lands here by typing something unexpected needs an entry point, not a syntax list."""
-    text = (
-        "<b>KubeCoder</b>\n"
-        "Per-project dev environments running in Kubernetes.\n\n"
-        "Use the action bar below — <b>Create</b> a new environment, <b>Envs</b> to list the "
-        "ones you have, <b>Home</b> for everything else. It is the primary way to act.\n\n"
-        "/help brings this screen back whenever you want it."
-    )
-    if manual_url is not None:
-        text += f'\n\nFull manual: <a href="{manual_url}">{manual_url}</a>'
-    return RenderedMessage(text, reply_keyboard=action_keyboard())
+def keyboard_carrier() -> RenderedMessage:
+    """The message that installs the action bar (spec §3.6): sent on ``/start`` and before any
+    fresh send made with no live message known, then deleted. The live message never carries the
+    keyboard, since a message sent with one cannot be edited (#301)."""
+    return RenderedMessage("KubeCoder", reply_keyboard=action_keyboard())
 
 
 def home() -> RenderedMessage:
     """The Home hub: a short orienting line plus the five inline buttons the action bar has no room
-    for — ``Create``, ``Environments``, ``Timers``, ``Capacity``, ``Clients``.
-
-    It is its own screen rather than buttons bolted onto :func:`intro` because Telegram permits one
-    ``reply_markup`` per message: the intro carries the action bar and therefore cannot also carry
-    these. Splitting them gives the chat both — the bar on every intro/placeholder send, the five
-    routes on this screen — and gives the clients list an entry point that is not a typed command.
+    for — ``Create``, ``Environments``, ``Timers``, ``Capacity``, ``Clients``. ``/start`` lands
+    here.
 
     ``Environments`` carries the bar's own ``m:ls``, so the two labels are one screen. ``Timers``
     sits between ``Environments`` and ``Capacity``, the order the desktop's views take. The four
@@ -1223,40 +1192,18 @@ def rename_prompt(env_id: str, label: str) -> RenderedMessage:
 
 # --- retiring a spent rename prompt (D173) ----------------------------------------------
 #
-# Both of these replace a rename prompt whose conversation has ended, and both exist because the
-# prompt's ``Clear`` is **dead** by then: ``renclr:`` is registered only in the conversation's
-# AWAITING_NAME state, so after END it reaches the catch-all callback handler, which has no
-# ``renclr`` branch — it acks and does nothing. They differ on whether the prompt's ``« Back``
-# also has to go, and that turns on **whether the live view moved off this message**:
-#
-# - :func:`renamed_line` — a typed rename SUCCEEDED, so the live env card is now the edited
-#   placeholder BELOW the operator's typed message and this prompt is stranded above it. Here
-#   ``« Back`` (``e:<env_id>``) is not merely spare but harmful: it routes to the env detail,
-#   which makes the message it was tapped on live — one tap would re-point every later repaint at
-#   this stale message above the live card. So the superseded message is **consumed**:
-#   button-less, no dead control and nothing that can make it live again, by construction.
-# - :func:`rename_not_applied` — a terminal refusal created NO card, so this message is still the
-#   live one. Its ``« Back`` re-renders the detail onto it: a working recovery control, not a
-#   hazard. Dropping it too would leave the operator on a button-less dead end with no route back
-#   to the env, so only the dead ``Clear`` is retired and the navigation is kept.
-#
-# Nothing is deleted — the bot has no delete path.
-
-
-def renamed_line(label: str) -> RenderedMessage:
-    """The **consumed** rename prompt after a successful typed rename: what happened, and — because
-    the live card has moved below it — no controls at all (see the note above). ``label`` is the
-    env's new display label (its name when set, else the env_id — so a typed whitespace-only name,
-    which the controller treats as a clear, reads as the env_id)."""
-    return RenderedMessage(f"Renamed to <b>{esc(label)}</b>.")
+# A terminal rename refusal ends the conversation, and the prompt's ``Clear`` is **dead** by then:
+# ``renclr:`` is registered only in the conversation's AWAITING_NAME state, so after END it reaches
+# the catch-all callback handler, which has no ``renclr`` branch — it acks and does nothing. No card
+# was created, so the prompt is still the live message: its ``« Back`` re-renders the detail onto
+# it, a working recovery control, so only the dead ``Clear`` is retired and the navigation is kept.
 
 
 def rename_not_applied(env_id: str) -> RenderedMessage:
     """The rename prompt after a **terminal** rename refusal (anything but the ``name-conflict``
     retry, which leaves the prompt live). The refusal itself is rendered separately; this retires
-    the prompt's now-dead ``Clear`` while **keeping** its ``« Back`` → that env's detail. Nothing
-    superseded this message — no card was created — so it is still the live one, and stripping its
-    navigation would strand the operator (see the note above)."""
+    the prompt's now-dead ``Clear`` while **keeping** its ``« Back`` → that env's detail (see the
+    note above)."""
     return RenderedMessage("Rename not applied.", [[button("« Back", cb(CB_ENV, env_id))]])
 
 

@@ -34,7 +34,6 @@ from kubecoder_contracts import (
 )
 
 from .conftest import (
-    MANUAL_URL,
     dead_weight_issue,
     env_issue,
     make_client,
@@ -184,51 +183,13 @@ def test_view_expired_is_recovery_terminal_with_envs_button() -> None:  # R9 / D
     assert _flat_data(msg) == [cb(render.CB_MENU, "ls")]
 
 
-def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-04 / CT-20
-    # The intro no longer carries inline action buttons — it is guidance text carried by the
-    # persistent reply-keyboard action bar (the action bar is now the primary navigation).
-    msg = render.intro(MANUAL_URL)
-    assert "KubeCoder" in msg.text
-    assert msg.buttons == []  # no inline action buttons
-    assert msg.reply_keyboard is render_action_keyboard_shape(msg)
-    # the body states the action bar is the primary way to act, and names its three buttons
-    assert "action bar" in msg.text
-    assert "Create" in msg.text and "Envs" in msg.text and "Home" in msg.text
-    # The manual is reachable from the intro as an HTML anchor in the TEXT (CT-20). It must stay a
-    # text anchor and never become a url_button(): the assertions above are the point — the reply
-    # keyboard wins over inline buttons in send_or_edit, so a button here would be dropped and the
-    # link would go dead. If someone "upgrades" it to a button, one of these goes red.
-    assert f'<a href="{MANUAL_URL}">{MANUAL_URL}</a>' in msg.text
-
-
-def test_intro_renders_the_deployments_own_manual_url() -> None:  # slice 201
-    # The address is the deployment's, not a literal in the renderer: whatever the chart rendered
-    # from externalBaseUrl is what the anchor carries.
-    text = render.intro("https://kc.example/help/").text
-    assert '<a href="https://kc.example/help/">https://kc.example/help/</a>' in text
-    assert "kubecoder.home" not in text
-
-
-def test_intro_omits_the_manual_pointer_when_the_url_is_absent() -> None:  # slice 201
-    # A bot whose Deployment sets no KUBECODER_MANUAL_URL renders the intro without a pointer —
-    # never a dead link, never a crash — and the body it does carry is unchanged.
-    msg = render.intro(None)
-    assert "Full manual" not in msg.text
-    assert "<a href=" not in msg.text
-    assert msg.text.endswith("/help brings this screen back whenever you want it.")
+def test_the_keyboard_carrier_carries_the_action_bar_and_nothing_else() -> None:  # spec §3.6
+    msg = render.keyboard_carrier()
+    assert msg.buttons == []
     assert msg.reply_keyboard is not None
-
-
-def test_intro_reads_as_an_introduction_not_a_command_reference() -> None:  # slice 085 (§4b)
-    # The intro is also what any unrecognised text gets back, so its copy is a friendly
-    # introduction rather than a defensive command list: it names /help as the way back to this
-    # screen and enumerates nothing else — least of all /start, which an operator already in the
-    # chat has no reason to learn.
-    text = render.intro(MANUAL_URL).text
-    assert "/help" in text
-    assert "/start" not in text
-    assert "The typed commands still work" not in text
-    assert "/create" not in text and "/ls" not in text and "/capacity" not in text
+    labels = [b.text for row in msg.reply_keyboard.keyboard for b in row]
+    assert labels == ["Create", "Envs", "Home"]
+    assert msg.reply_keyboard.is_persistent
 
 
 def test_home_hub_carries_the_five_routes_and_no_reply_keyboard() -> None:  # 211 V02/V03, 228 V06
@@ -279,7 +240,7 @@ def test_top_level_screens_back_out_to_home(msg: render.RenderedMessage) -> None
     assert msg.buttons[-1][-1].callback_data == cb(render.CB_MENU, "home")
 
 
-def test_capacity_view_backs_out_to_home_not_the_intro() -> None:  # 211 V04
+def test_capacity_view_backs_out_to_home() -> None:  # 211 V04
     cap = CapacityView(
         node="srvk8s4",
         allocatable_memory="60Gi",
@@ -295,22 +256,12 @@ def test_capacity_view_backs_out_to_home_not_the_intro() -> None:  # 211 V04
 
 def test_repo_picker_back_exits_the_workflow_to_the_env_list() -> None:  # 211 V06 · 220 V08
     # Both picker shapes carry the shared env-list « Back (_BACK, m:ls) — not the hub the three
-    # TOP-LEVEL screens carry, and not the intro, which renders no inline button to tap.
+    # TOP-LEVEL screens carry.
     msg = render.repo_picker([repo_item("a/b")], title="Recents", token="gen1")
     assert msg.buttons[-1][-1].callback_data == cb(render.CB_MENU, "ls")
     assert render.repo_picker([], title="Recents", token="gen1").buttons[-1][-1].callback_data == (
         cb(render.CB_MENU, "ls")
     )
-
-
-def render_action_keyboard_shape(msg: render.RenderedMessage):
-    """Assert the intro's reply keyboard IS the action keyboard and return it for identity use."""
-    kb = msg.reply_keyboard
-    assert kb is not None
-    assert [[b.text for b in row] for row in kb.keyboard] == [["Create", "Envs", "Home"]]
-    assert kb.is_persistent is True
-    assert kb.resize_keyboard is True
-    return kb
 
 
 @pytest.mark.parametrize(
@@ -342,16 +293,6 @@ def test_searching_placeholder_names_and_escapes_the_query() -> None:  # slice 0
     assert "&lt;b&gt;arch&lt;/b&gt;" in msg.text
     assert "<b>arch</b>" not in msg.text
     assert msg.text != render.repo_picker([], title="<b>Matches</b> for “arch”", token="gen1").text
-
-
-def test_consumed_line_carries_no_buttons() -> None:  # slice 085 / D173
-    # A CONSUMED superseded message must have NO control: the live card has moved below it, so a
-    # surviving « Back would route to _show_env and re-capture the env's message tracking.
-    msg = render.renamed_line("My Env")
-    assert "My Env" in msg.text
-    assert msg.buttons == []
-    assert msg.reply_keyboard is None
-    assert "&lt;script&gt;" in render.renamed_line("<script>").text  # escaped like any label
 
 
 def test_rename_not_applied_keeps_navigation() -> None:  # slice 085 / D173
@@ -2778,8 +2719,8 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
     def _glyphs(text: str) -> set[str]:
         return {ch for ch in text if ord(ch) > 0x2000 and ch not in {"·", "—", "“", "”", "…"}}
 
-    # The intro no longer carries an inline keyboard; its action-bar labels live on the reply
-    # keyboard, scanned separately below so the no-emoji rule still pins them.
+    # The action-bar labels live on the reply keyboard, scanned separately so the no-emoji rule
+    # still pins them.
     action_bar_labels = [b.text for row in render.action_keyboard().keyboard for b in row]
     for label in action_bar_labels:
         assert _glyphs(label) <= allowed, label
@@ -2817,10 +2758,8 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
             assert _glyphs(label) <= allowed, label
 
 
-def test_intro_reply_keyboard_labels_are_plain_text() -> None:  # TS-01-03 / BT-06
-    # The intro's labels are now the reply-keyboard's, and they are plain text (no emoji).
-    kb = render.intro(MANUAL_URL).reply_keyboard
-    assert kb is not None
+def test_action_bar_labels_are_plain_text() -> None:  # TS-01-03 / BT-06
+    kb = render.action_keyboard()
     assert [b.text for row in kb.keyboard for b in row] == ["Create", "Envs", "Home"]
 
 

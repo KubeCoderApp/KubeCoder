@@ -15,8 +15,6 @@ needs is operational and secret-backed:
   operator's attention goes. Empty refuses startup: an alert with nowhere to go is lost. One id may
   sit in both lists, and that chat holds both roles.
 - ``KUBECODER_TELEGRAM_API_BASE`` — Telegram Bot API base (override for tests).
-- ``KUBECODER_MANUAL_URL`` — the operator manual's public address, which the chart renders
-  from the controller's ``externalBaseUrl``. Unset ⇒ the intro carries no manual pointer.
 
 Both chat-id lists parse strictly: an entry that is not an integer refuses startup and is named,
 since a list that skipped it would read as shorter — or empty — than the one configured. Group ids
@@ -44,8 +42,6 @@ class Settings:
     allowed_chat_ids: frozenset[int] = field(default_factory=frozenset)  # the UI chats
     alert_chat_ids: frozenset[int] = field(default_factory=frozenset)  # the alerts chats
     telegram_api_base: str = DEFAULT_TELEGRAM_API_BASE
-    # The manual's public address, delivered by the chart; None ⇒ no pointer is rendered.
-    manual_url: str | None = None
 
 
 class SettingsError(ValueError):
@@ -85,5 +81,4 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         ),
         alert_chat_ids=alert_chat_ids,
         telegram_api_base=environ.get("KUBECODER_TELEGRAM_API_BASE", DEFAULT_TELEGRAM_API_BASE),
-        manual_url=environ.get("KUBECODER_MANUAL_URL"),
     )

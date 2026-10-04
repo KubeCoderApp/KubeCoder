@@ -10,7 +10,7 @@ stream, and starts polling; on shutdown it stops the updater, the application, t
 the clients in order. The subscription is what pulls the fleet, once per connect, to seed the state
 the bot holds (``EventRenderer.seed``): the bot decides for itself what a pushed change means, and
 it can only do that against a baseline. D024 is untouched by that — the seed is a fetch, not a
-store, and the bot still reconciles on demand (``Envs`` / ``/ls``) and from each frame. The
+store, and the bot still reconciles on demand (``Envs``) and from each frame. The
 native slash-command menu is deliberately not registered — the persistent reply-keyboard action bar
 is the entry surface, and ``deleteMyCommands`` keeps any menu left by an earlier build cleared. A
 token-less boot skips all of that so tests and a no-token deploy start fully offline.

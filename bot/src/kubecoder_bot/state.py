@@ -28,17 +28,32 @@ class EnvScreen(StrEnum):
     """Which of an env's screens a view shows, and so what moves it.
 
     ``card`` follows the env's ``state`` frames. ``dialog`` — a lifecycle confirm, the rename
-    prompt, the launch-folder picker — is never repainted. ``sessions`` and ``headless`` follow the
-    env's ``sessions`` frames, each its own half of the set. ``session`` is one session's detail or
-    stop confirm: frozen, since each renders from what a list stashed. Every one of them backs out
-    to the env list its card came from once the env is gone, and a ``session`` view also backs out
-    to the list it came from once its session leaves the set."""
+    prompt, the launch-folder picker (:class:`Dialog` says which) — is never repainted.
+    ``sessions`` and ``headless`` follow the env's ``sessions`` frames, each its own half of the
+    set. ``session`` is one session's detail or stop confirm: frozen, since each renders from what
+    a list stashed. Every one of them backs out to the env list its card came from once the env is
+    gone, and a ``session`` view also backs out to the list it came from once its session leaves
+    the set."""
 
     card = "card"
     dialog = "dialog"
     sessions = "sessions"
     headless = "headless"
     session = "session"
+
+
+class Dialog(StrEnum):
+    """Which dialog a ``dialog`` screen shows, and on a ``session`` screen ``session_stop`` for the
+    stop confirm rather than the detail: what a re-send of the view renders again."""
+
+    stop = "stop"
+    kill = "kill"
+    delete = "delete"
+    reset = "reset"
+    restart = "restart"
+    rename = "rename"
+    launch = "launch"
+    session_stop = "session_stop"
 
 
 class TimerScreen(StrEnum):
@@ -68,6 +83,7 @@ class EnvView:
     screen: EnvScreen
     ref: str = ""
     session: str = ""
+    dialog: Dialog | None = None
 
 
 @dataclass(frozen=True)
@@ -82,22 +98,47 @@ class TimersView:
     index: str = ""
 
 
+class ClientScreen(StrEnum):
+    """Which of the Clients screens a view shows: the list, one client's detail, or its revoke
+    confirm."""
+
+    listing = "listing"
+    detail = "detail"
+    confirm = "confirm"
+
+
+@dataclass(frozen=True)
+class ClientsView:
+    """A Clients screen. A detail or confirm names the ``<gentoken>:<index>`` row address its
+    controls carry; the listing names neither. No frame moves one."""
+
+    screen: ClientScreen
+    token: str = ""
+    index: str = ""
+
+
+@dataclass(frozen=True)
+class CreateView:
+    """A screen of the create flow: the repo picker of candidate generation ``token``, or, naming
+    a row ``index``, the confirm of that repo. No frame moves one."""
+
+    token: str
+    index: str = ""
+
+
 @dataclass(frozen=True)
 class StaticView:
-    """A screen no frame moves: Home, Capacity, the Clients screens, the create flow, and the
-    terminals the handlers land on."""
+    """A screen no frame moves and nothing parameterises: Home, Capacity, and the terminal a stash
+    miss lands on."""
 
     screen: str
 
 
-View = EnvListView | EnvView | TimersView | StaticView
+View = EnvListView | EnvView | TimersView | ClientsView | CreateView | StaticView
 
 HOME = StaticView("home")
 CAPACITY = StaticView("capacity")
-CLIENTS = StaticView("clients")
-CREATE = StaticView("create")
 EXPIRED = StaticView("expired")
-INTRO = StaticView("intro")
 
 
 @dataclass(frozen=True)
