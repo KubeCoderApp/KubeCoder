@@ -42,9 +42,10 @@ def test_a_screen_of_an_env_carries_the_list_its_card_came_from() -> None:  # 22
     assert state.origin(10, 100, "env-1") is EnvList.active
 
 
-def test_a_handler_write_drops_the_changes_it_already_shows() -> None:  # 241 V20
+def test_a_handler_write_keeps_the_changes_it_took_over_for_a_back_out_only() -> None:  # V05, V20
     # A change marked before the handler took the lock was folded into what the bot holds before
-    # the handler resolved its view, so the handler's write shows it: no repaint follows it.
+    # the handler resolved its view: no repaint renders it again, while it still backs out a view
+    # whose subject it removed.
     chat = BotState().chat(10)
     chat.pending.add(Change(Feed.env, "env-1"))
     chat.marks += 1
@@ -52,6 +53,7 @@ def test_a_handler_write_drops_the_changes_it_already_shows() -> None:  # 241 V2
     chat.handler_wrote()
     chat.end_handler()
     assert chat.pending == set()
+    assert chat.shown == {Change(Feed.env, "env-1")}
 
 
 def test_a_change_marked_while_a_handler_ran_outlives_its_write() -> None:  # 241 V20

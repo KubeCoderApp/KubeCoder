@@ -299,17 +299,18 @@ class EventRenderer:
         :data:`REPAINT_INTERVAL_SECONDS`. Each write renders what the bot holds when it is made, so
         the latest frame wins and the changes marked while it waited collapse into it."""
         try:
-            while chat.pending:
+            while chat.pending or chat.shown:
                 wait = chat.repainted_at + REPAINT_INTERVAL_SECONDS - self._clock()
                 if wait > 0:
                     await self._sleep(wait)
                 async with chat.lock:
                     changes, chat.pending = chat.pending, set()
+                    shown, chat.shown = chat.shown, set()
                     if chat.live is None:
                         continue
                     live = chat.live
                     try:
-                        paint = self._paint(chat_id, live, changes)
+                        paint = self._paint(chat_id, live, changes, shown)
                     except Exception:  # noqa: BLE001 — a bad render must not end the chat's repaints
                         logger.exception("repainting the live message of chat %s failed", chat_id)
                         continue
@@ -322,40 +323,51 @@ class EventRenderer:
         finally:
             chat.repaint = None
 
-    def _paint(self, chat_id: int, live: Live, changes: set[Change]) -> Paint | None:
+    def _paint(
+        self, chat_id: int, live: Live, changes: set[Change], shown: set[Change]
+    ) -> Paint | None:
         """What ``changes`` make of the live view: the render and the view it then shows, or
-        ``None`` when the view does not depend on them."""
+        ``None`` when the view does not depend on them. ``shown`` — what a handler's write already
+        shows (``ChatLive.shown``) — only backs the view out."""
         view = live.view
         if isinstance(view, EnvListView):
             return self._env_list(view.which) if _changed(changes, Feed.env) else None
         if isinstance(view, EnvView):
-            return self._paint_env(chat_id, live.message_id, view, changes)
+            return self._paint_env(chat_id, live.message_id, view, changes, changes | shown)
         if isinstance(view, TimersView):
-            return self._paint_timers(chat_id, live.message_id, view, changes)
+            return self._paint_timers(chat_id, live.message_id, view, changes, changes | shown)
         return None
 
     def _env_list(self, which: EnvList) -> Paint:
         return render.env_list(self._fleet.environments(), view=which), EnvListView(which)
 
     def _paint_env(
-        self, chat_id: int, message_id: int, view: EnvView, changes: set[Change]
+        self,
+        chat_id: int,
+        message_id: int,
+        view: EnvView,
+        changes: set[Change],
+        departures: set[Change],
     ) -> Paint | None:
-        env_changed = _changed(changes, Feed.env, view.env_id)
         env = self._fleet.environment(view.env_id)
-        if env_changed and env is None:
+        if env is None and _changed(departures, Feed.env, view.env_id):
             # Every way an env leaves the fleet is ``handle_gone``, which marks it: an env change
             # for an env the fleet does not hold is its departure.
             return self._env_list(view.origin)
         if view.screen is EnvScreen.card:
-            if env is None or not env_changed:
+            if env is None or not _changed(changes, Feed.env, view.env_id):
                 return None
             return render.env_detail(env, origin=view.origin), view
-        if view.screen is EnvScreen.dialog or not _changed(changes, Feed.sessions, view.env_id):
+        if view.screen is EnvScreen.dialog:
             return None
         headless = view.screen is EnvScreen.headless or (
             view.screen is EnvScreen.session and render.parse_session_row_ref(view.ref)[0]
         )
-        if view.screen is EnvScreen.session and not self._session_left(view, headless=headless):
+        if view.screen is EnvScreen.session:
+            moved = _changed(departures, Feed.sessions, view.env_id)
+            if not moved or not self._session_left(view, headless=headless):
+                return None
+        elif not _changed(changes, Feed.sessions, view.env_id):
             return None
         chat_data = self._application.chat_data[chat_id]
         held = self._sessions.sessions(view.env_id)
@@ -388,7 +400,12 @@ class EventRenderer:
         return env is not None and (env.setup is not None or env.setup_running)
 
     def _paint_timers(
-        self, chat_id: int, message_id: int, view: TimersView, changes: set[Change]
+        self,
+        chat_id: int,
+        message_id: int,
+        view: TimersView,
+        changes: set[Change],
+        departures: set[Change],
     ) -> Paint | None:
         now = datetime.now(UTC)
         listing = TimersView(TimerScreen.listing)
@@ -397,12 +414,12 @@ class EventRenderer:
             if not _changed(changes, Feed.timer):
                 return None
             return render_timer_list(chat_data, message_id, self._timers.timers(), now=now), listing
-        if not _changed(changes, Feed.timer, view.timer_id):
+        if not _changed(departures, Feed.timer, view.timer_id):
             return None
         timer = self._timers.timer(view.timer_id)
         if timer is None:
             return render_timer_list(chat_data, message_id, self._timers.timers(), now=now), listing
-        if view.screen is TimerScreen.confirm:
+        if view.screen is TimerScreen.confirm or not _changed(changes, Feed.timer, view.timer_id):
             return None
         detail = render.timer_detail(
             timer, token=view.token, index=view.index, labels=self._fleet_labels(), now=now

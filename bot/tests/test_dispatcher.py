@@ -6402,6 +6402,58 @@ def test_a_tap_is_answered_at_once_and_no_repaint_lands_an_older_view(controller
     drive(controller, body)
 
 
+@pytest.mark.parametrize("verb", [render.CB_SESSIONS, render.CB_SESSIONS_HEADLESS])
+def test_a_tap_inside_the_repaint_window_keeps_the_departed_envs_back_out(
+    controller, verb
+) -> None:  # V05, V20
+    # The env left while its repaint was deferred, and the tap renders its session list from the
+    # set the departure dropped: that write shows no departure, so the repaint backs it out.
+    controller.by_id = {"e-1": make_env("e-1")}
+
+    async def body(d) -> None:
+        await d.seed(make_env("e-1"))
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        await d.state_frame(make_env("e-1", status=EnvStatus.stopping))  # a repaint just landed
+        d.clock.gate = asyncio.Event()
+        await d.events.handle_gone("e-1")  # deferred
+        await asyncio.sleep(0)
+
+        await d.tap(cb(verb, "e-1"), message_id=80)
+        d.clock.gate.set()
+        await d.settle()
+
+        assert d.live() == Live(80, EnvListView(EnvList.active))
+        assert _edits_on(d, 80)[-1]["text"] == "No active environments."
+
+    drive(controller, body)
+
+
+def test_a_tap_inside_the_repaint_window_keeps_the_ended_sessions_back_out(controller) -> None:
+    # V05, V20: the detail renders from the row the list stashed, not from the held set the frame
+    # already moved, so its write shows nothing of the session ending and the repaint backs it out.
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        both = [make_session("alpha"), make_session("beta")]
+        await d.seed(make_env("e-1"))
+        await d.sessions_frame("e-1", both)
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        await d.sessions_frame("e-1", both)  # a repaint just landed
+        d.clock.gate = asyncio.Event()
+        await d.events.handle_sessions(
+            EnvironmentSessions(env_id="e-1", sessions=[make_session("beta")])
+        )  # "alpha" ended; deferred
+        await asyncio.sleep(0)
+
+        await d.tap(cb2(render.CB_SESSION, tok, "0"), message_id=80)  # alpha's row
+        d.clock.gate.set()
+        await d.settle()
+
+        assert d.live() == Live(80, EnvView("e-1", EnvList.active, EnvScreen.sessions))
+        assert _edits_on(d, 80)[-1]["text"] == "<b>Sessions</b> (1)"
+
+    drive(controller, body)
+
+
 # --- 241 §3.5: a session's screens back out once it has left the set --------------------
 
 

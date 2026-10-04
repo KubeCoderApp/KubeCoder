@@ -136,12 +136,15 @@ class ChatLive:
 
     ``pending`` holds the changes the stream has marked and no repaint has rendered yet, and
     ``marks`` counts every change marked, so a handler can tell whether one landed while it held
-    the lock. ``repaint`` is the chat's deferred repaint task while one is scheduled, and
-    ``repainted_at`` when the stream last wrote the live message."""
+    the lock. ``shown`` holds the pending changes a handler's write took over: the repaint renders
+    none of them again, and still backs the view out on one whose subject is gone. ``repaint`` is
+    the chat's deferred repaint task while one is scheduled, and ``repainted_at`` when the stream
+    last wrote the live message."""
 
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     live: Live | None = None
     pending: set[Change] = field(default_factory=set)
+    shown: set[Change] = field(default_factory=set)
     marks: int = 0
     repaint: asyncio.Task[None] | None = None
     repainted_at: float = -math.inf
@@ -159,11 +162,14 @@ class ChatLive:
 
     def end_handler(self) -> None:
         """The handler is releasing the lock. When it wrote the live message and no change was
-        marked while it ran, every pending change was folded into the held state before the handler
-        resolved its view, so its write already shows them: they are dropped, and no repaint lands
-        a view older than the one it just wrote. A change marked meanwhile stays, for the repaint
-        to test against the view the handler left live."""
+        marked while it ran, the pending changes were folded into the held state before it resolved
+        its view: repainting that view from them lands nothing newer than the write, and an older
+        one when the handler read the controller. They move to ``shown``, which still backs the
+        view out — a view rendered from a stash or a dropped session set shows no departure. A
+        change marked meanwhile stays pending, for the repaint to test against the view the handler
+        left live."""
         if self._written and self.marks == self._marks_seen:
+            self.shown |= self.pending
             self.pending.clear()
 
 
