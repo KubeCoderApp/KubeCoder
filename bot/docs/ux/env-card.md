@@ -4,8 +4,9 @@ What `env_detail(env)` assembles, in order, and the rules that decide whether ea
 The header line and the display label are in [status-formatting.md](status-formatting.md); the
 keyboard is in [button-rows.md](button-rows.md).
 
-The card is composed from **the snapshot alone**. It takes no extra arguments beyond the optional
-header word, so every call site is identical and there is nothing to configure per view.
+The card is composed from **the snapshot alone**. Its one other argument is the env list its
+`« Back` returns to ([navigation.md](navigation.md)), so there is nothing else to configure per
+view.
 
 1. **The status header**, plus its recovery-mode and `status_reason` riders when present.
 2. **The bold display label**, and the `env_id` on a secondary line when a name is set.
@@ -122,41 +123,38 @@ Three gates, all required:
 The capability bit means *composed*, not *up*, which is why gates 2 and 3 sit on top of it rather than
 being folded into it.
 
-## The standalone issues notification
+## The three alerts built from an env
 
-`issues_notification(env)` reuses `_issues_section` under the env's display label, in the same
-`<b>{label}</b>` + body shape the agent notification uses. There is no bespoke per-mechanism copy, so
-an issue's own prose is the operator's only route to what is wrong and what to do about it; an env with
-nothing left to report renders `No outstanding issues.` rather than a bare label.
+Three of the alerts the bot sends its alerts chats are rendered from an env's snapshot
+([../runtime/event-rendering.md](../runtime/event-rendering.md) says when each is sent). None
+carries a control that opens the env: no alert navigates, since the alerts chat shows no env screen
+([../conventions.md](../conventions.md), D285).
 
-The one fact here that is not an issue is the env's **mode**, which takes the card's header slot —
-its own bold line between the label and the body. This message names an environment too, and the bot
-renders what it is handed rather than deciding which snapshots are allowed to be in recovery.
+**The repo-cleanup alert.** `issues_notification(env)` reuses `_issues_section` under the env's
+display label, in the same `<b>{label}</b>` + body shape the agent notification uses. There is no
+bespoke per-mechanism copy, so an issue's own prose is the operator's only route to what is wrong and
+what to do about it; an env with nothing left to report renders `No outstanding issues.` rather than
+a bare label. The one fact here that is not an issue is the env's **mode**, which takes the card's
+header slot — its own bold line between the label and the body: this message names an environment
+too, and the bot renders what it is handed rather than deciding which snapshots are allowed to be in
+recovery.
 
-It carries exactly **one** control, `Clean up`, and only while `cleanup_pending` — so the post-cleanup
-re-render is a terminal, button-less line. When it is posted and why it stays untracked are in
-[../runtime/event-rendering.md](../runtime/event-rendering.md); why it has no confirm dialog is in
+It carries exactly **one** control, `Clean up`, and only while `cleanup_pending` — so the
+post-cleanup re-render is a terminal, button-less line. Why it has no confirm dialog is in
 [confirmations.md](confirmations.md).
 
-## The standalone restart broadcast
+**The failed alert.** `env_failed_notification(env)` is one line, `❌ {label} failed: {reason}`, the
+reason the env's `status_reason`, clamped as on the card header and dropped with its `: ` when the
+env carries none — then, when the env carries an error-severity issue, the first one's line as the
+card renders it. No control.
 
-`restart_notification(env)` is the same `<b>{label}</b>` + body shape, one line long: `Restarted`,
-extended to `Restarted: {reason} (exit {code})` when the snapshot's pod carries them. The reason is
-the **raw Kubernetes token** the controller read off the pod (`OOMKilled`, `Evicted`, `Error`),
-rendered as-is: it is a fact about the pod rather than a producer's curated prose, and it is the word
-the operator would search for. The exit code is appended only when the pod reported one — an
-involuntary termination need not carry one. The reason is escaped and clamped like every other free
-string off the wire ([length-budgets.md](length-budgets.md)), the contract bounding neither field. The
-renderer degrades to the bare word for a projection with no reason — or no `pod` at all, which is what
-a stopped env projects — though the broadcast path never reaches that branch: a restart is announced
-only when a reason is there to announce ([../runtime/fleet-view.md](../runtime/fleet-view.md)).
-
-It carries exactly **one** control, `Open`, routing to that env's detail with the env id inline —
-`agent_notification`'s shape, not the issues notification's. The hazard that keeps an env-nav button
-off the issues notification is real here too: a tap re-points the env's tracking at this message
-(latest wins per chat), so the env's later lifecycle edits land on the broadcast rather than on the
-original card. It is **accepted** here rather than avoided, exactly as it already is on every agent
-ping — a message the operator tapped to see the env is a reasonable place for that env's card to
-live. When it is posted is in
-[../runtime/event-rendering.md](../runtime/event-rendering.md); what makes an observed restart
-announceable at all is [../runtime/fleet-view.md](../runtime/fleet-view.md).
+**The restart alert.** `restart_notification(env)` is one line, `🔁 {label} restarted: {reason}
+(exit {code})`. The reason is the **raw Kubernetes token** the controller read off the pod
+(`OOMKilled`, `Evicted`, `Error`), rendered as-is: it is a fact about the pod rather than a
+producer's curated prose, and it is the word the operator would search for. The exit code is
+appended only when the pod reported one — an involuntary termination need not carry one. The reason
+is escaped and clamped like every other free string off the wire
+([length-budgets.md](length-budgets.md)), the contract bounding neither field. The renderer degrades
+to the bare `🔁 {label} restarted` for a projection with no reason — or no `pod` at all, which is what
+a stopped env projects — though the alert never takes that branch: a restart is alerted only when a
+reason is there to report ([../runtime/fleet-view.md](../runtime/fleet-view.md)). No control.

@@ -82,7 +82,7 @@ under a bring-up op with **no** recorded error is one this same pass picks up ag
 one whose card says nothing — so the failure is written as the bring-up op and the error *together*
 under the store's per-env lock, the shape
 [upgrade-roll-failures.md](upgrade-roll-failures.md) settled: status then derives `error` and the
-reconciler publishes it, which is what makes the operator's card loud. That entry is the one text the pass may write saying
+reconciler publishes it, which is what sends the operator the bot's loud failed alert. That entry is the one text the pass may write saying
 KubeCoder **tried**, because it is written in the same call stack as the attempt. It names the
 refusal's own cause ([errors.md](../architecture/errors.md)) and asks for a Start once that is
 cleared rather than a Retry — a retry is precisely what just happened.

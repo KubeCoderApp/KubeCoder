@@ -15,13 +15,13 @@ An env's two session screens render into one message and so mint the same slot: 
 by holding **separate stashes**, one each, so a row ref naming its screen
 (:func:`kubecoder_bot.render.parse_session_row_ref`) is what picks the list an index runs into.
 
-The ``/create`` repo picker and the clients screen have no env to scope a token by and key their own
-stashes by a per-render generation token instead. The picker reuses :func:`stash_get` under its own
-key; the clients screen keeps a single-generation dict and hand-rolls its lookup, so it shares this
-module's addressing rule but none of its code. The Timers list has no env either: its rows carry a
-generation token too, but the stream re-renders the list under the operator, so its stash holds one
-generation per MESSAGE (:data:`TIMER_STASH`) — a list re-rendered in one message never re-addresses
-the timer detail open in another.
+The create flow's repo picker and the clients screen have no env to scope a token by and key their
+own stashes by a per-render generation token instead. The picker reuses :func:`stash_get` under its
+own key; the clients screen keeps a single-generation dict and hand-rolls its lookup, so it shares
+this module's addressing rule but none of its code. The Timers list has no env either: its rows
+carry a generation token too, but the stream repaints the list under the operator, so its stash
+holds one generation per MESSAGE (:data:`TIMER_STASH`) — a list re-rendered in one message never
+re-addresses the timer detail open in another.
 The whole addressing rule is ``docs/runtime/callback-data.md``.
 """
 
@@ -42,10 +42,10 @@ def screen_token(message_id: int, token: str) -> str:
     to the message showing it.
 
     Callback data carries the env's token alone, so without the message id a chat's two screens on
-    one env share one slot — an older Sessions list left behind by an ``/envs`` re-entry and the
-    detail the operator is actually on. Re-rendering either would then re-address the other's rows,
+    one env share one slot — an older Sessions list left behind in the chat and the detail the
+    operator is actually on. Re-rendering either would then re-address the other's rows,
     and its Stop would name a session the operator never opened. The message id is on every callback
-    query those rows arrive as, and on every message the stream re-renders."""
+    query those rows arrive as, and on the live message the stream repaints."""
     return f"{message_id}:{token}"
 
 

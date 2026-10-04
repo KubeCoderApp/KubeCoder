@@ -4,7 +4,7 @@ Every operator action is a call here — the bot has no business logic of its ow
 (D017/D040). The client returns the shared wire-contract models verbatim, and turns any
 non-2xx ``application/problem+json`` body into a :class:`ControllerError` carrying the
 parsed :class:`~kubecoder_contracts.Problem`, so the dispatcher can render synchronous
-admission/validation refusals inline (R6).
+admission/validation refusals as a banner on the view (R6).
 
 ``DELETE`` of an already-gone env is treated as success (the controller returns 404 and
 the bot treats 404-on-delete as done — controller-api.md), so :meth:`delete_environment`
@@ -48,7 +48,7 @@ STREAM_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)
 
 class ControllerError(Exception):
     """A controller call returned a problem+json error. Carries the parsed problem so the
-    bot can render the refusal inline (admission 409, namespace 403, validation 422, …)."""
+    bot can render the refusal as a banner (admission 409, namespace 403, validation 422, …)."""
 
     def __init__(self, status: int, problem: Problem) -> None:
         self.status = status
@@ -80,7 +80,7 @@ class ControllerClient:
             # A transport failure (connection refused, DNS failure, a read-timeout on the 15s
             # client timeout — the httpx.RequestError family) never produced an HTTP status, so
             # it can't go through _error. Wrap it here into a ControllerError so a controller that
-            # is down / unreachable renders inline via the same _refuse path as a genuine
+            # is down / unreachable renders via the same _refuse banner as a genuine
             # problem+json refusal (R1), rather than surfacing a bare httpx traceback. This client
             # is the single place HTTP-to-controller logic lives, so the wrap belongs here.
             raise self._transport_error() from exc
@@ -102,7 +102,7 @@ class ControllerClient:
     def _transport_error() -> ControllerError:
         """Synthesise the refusal for an ``httpx`` transport failure (controller down / unreachable
         / timed out) — no status was returned, so mirror :meth:`_error` with a synthesised
-        :class:`Problem` the ``refusal`` renderer can present inline (R1)."""
+        :class:`Problem` the ``refusal`` renderer can present as a banner (R1)."""
         problem = Problem(
             type="controller-unreachable",
             title="Controller unreachable",
@@ -209,7 +209,7 @@ class ControllerClient:
         copies no longer reported) with the copies removed; an env with no dead weight is also a
         ``200`` with the env unchanged, since "nothing to remove" is a success. A non-2xx raises a
         ``ControllerError`` (a ``409`` — at least one copy's location the controller refuses to
-        delete — is NOT swallowed here, so the dispatcher renders it inline)."""
+        delete — is NOT swallowed here, so it is bannered on the alert)."""
         resp = await self._request("POST", f"/environments/{env_id}/repos/cleanup")
         return RepoCleanupResult.model_validate(resp.json())
 
@@ -283,8 +283,8 @@ class ControllerClient:
     async def _answer_enrollment(self, request_id: str, answer: str) -> bool:
         """POST one of the two guarded answer routes. ``True`` when this call resolved the request;
         ``False`` on the ``404`` the controller answers once it no longer holds it as pending —
-        answered from another chat's copy of the same broadcast prompt, or expired past its TTL.
-        That is a terminal outcome of the flow, not a refusal to render inline, so it is translated
+        answered from another chat's copy of the same prompt, or expired past its TTL. That is a
+        terminal outcome of the flow, not a refusal to banner, so it is translated
         here rather than raised (the shape :meth:`delete_environment` uses for an already-gone env).
         Every other status raises."""
         try:

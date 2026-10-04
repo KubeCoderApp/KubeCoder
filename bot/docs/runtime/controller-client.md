@@ -60,11 +60,12 @@ render a refusal inline instead of raising. Three sources feed it:
 ## The two deliberate status special cases
 
 **`delete_environment` swallows a 404** and returns `None`. The controller treats delete-of-a-gone
-env as success, and the bot follows; the caller renders the terminal deleted line.
+env as success, and the bot follows; the caller backs out to the env list the card came from, as a
+`gone` frame does ([../ux/navigation.md](../ux/navigation.md)).
 
 **`approve_enrollment` / `deny_enrollment` translate a 404 into `False`** rather than raising. The
 controller answers `404` once it no longer holds the request as pending — answered from another
-chat's copy of the same broadcast prompt, or expired past its TTL — and that is a **terminal outcome
+chat's copy of the same prompt, or expired past its TTL — and that is a **terminal outcome
 of the flow, not a refusal**: the caller renders the closed prompt in place of the controls. Every
 other status still raises, which leaves the prompt's Approve and Deny in place to retry from when the
 controller is merely down.

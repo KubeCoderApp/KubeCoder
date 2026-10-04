@@ -617,9 +617,8 @@ act on the whole fleet. Nothing about the two tools below changes; the fleet too
 
 ### `notification` — reaching you
 
-The message is delivered to your Telegram chat as the agent wrote it, under the environment's name,
-with a button that jumps to that environment's card — see [messages the bot sends on its
-own](telegram.md#messages-the-bot-sends-on-its-own). It is the right tool for "this long job
+The message is delivered to the bot's alerts chats as the agent wrote it, under the environment's
+name — see [messages the bot sends on its own](telegram.md#messages-the-bot-sends-on-its-own). It is the right tool for "this long job
 finished" and "I am blocked and need you", and the wrong one for routine progress.
 
 Two failure modes are reported back to the agent rather than swallowed: an empty message is refused

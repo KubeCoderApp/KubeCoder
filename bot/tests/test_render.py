@@ -1646,7 +1646,7 @@ def test_issues_notification_renders_issues_with_one_cleanup_button() -> None:  
     # exactly ONE control — the env-level bulk cleanup, env id inline
     assert _flat_data(msg) == [cb(render.CB_CLEANUP, "e-1")]
     assert _flat_text(msg) == ["Clean up"]
-    # and NO env-detail nav: that would re-track the detail card onto this untracked broadcast
+    # and NO env-detail nav: no alert navigates
     assert cb(render.CB_ENV, "e-1") not in _flat_data(msg)
     # the body heads with the display label and carries the SAME generic issue lines as the card
     assert msg.text.splitlines()[0] == "<b>My Env</b>"
@@ -1693,7 +1693,7 @@ def test_issues_notification_escapes_operator_strings() -> None:
 
 
 def test_issues_notification_stays_under_the_message_limit() -> None:
-    # Bot-rendered broadcasts are escaped + budgeted at the source (there is no degrade path for
+    # Bot-rendered alerts are escaped + budgeted at the source (there is no degrade path for
     # them), so a flooded channel must not produce an unsendable notification.
     env = make_env(
         "e-1",
@@ -1945,7 +1945,7 @@ def test_no_detail_keyboard_offers_a_refresh() -> None:  # BT-02
 
 
 def test_env_detail_header_carries_single_status_icon_and_word() -> None:  # BT-04 / BT-06
-    # Tap-detail path (no event header): the header line is `{icon} {Word}`, the env-id line is
+    # The header line is `{icon} {Word}`, the env-id line is
     # de-iconed, and there is no separate `status:` line — so the status appears exactly once.
     msg = render.env_detail(make_env("e-1", status=EnvStatus.stopped))
     icon = render._STATUS_EMOJI[EnvStatus.stopped]
@@ -2099,7 +2099,7 @@ def test_env_detail_status_reason_rider_keeps_the_remedy() -> None:
 
 
 def test_env_detail_carries_no_restart_line() -> None:  # BT-02 / CT-05 / #349
-    # A restart reaches the operator as its own broadcast (`restart_notification`), never as a card
+    # A restart reaches the operator as its own alert (`restart_notification`), never as a card
     # line: the reason sits on `PodInfo`, which the card does not render, and the controller files
     # no issue for it — so a just-restarted env's card says nothing about the restart at all.
     restarted = render.env_detail(restarted_env("e-1", reason="OOMKilled", exit_code=137)).text
@@ -4109,7 +4109,7 @@ def _detail(timer, labels=_TIMER_LABELS) -> render.RenderedMessage:
 def test_the_timer_detail_splits_the_last_success_from_the_last_failure() -> None:  # 228 V06/V08
     # "The last-run record is split over successful and failed/skipped, like Jenkins does": each
     # record says when it started, where, and what the turn answered; the failure also says how it
-    # ended and why, in the broadcast's words, judged environments and all.
+    # ended and why, in the alert's words, judged environments and all.
     success = timer_success("e-1").model_copy(update={"started_at": _EARLIER})
     failure = timer_failure(
         judged=[("e-1", "session claude-2 is working"), ("e-2", "its setup is still running")]

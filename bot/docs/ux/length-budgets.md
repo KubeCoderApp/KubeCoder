@@ -60,7 +60,7 @@ out of the budget, never past it — which is what keeps this table's entry the 
 
 | Field                                   | Budget | Cut   |
 | --------------------------------------- | ------ | ----- |
-| `status_reason` rider                    | 200    | both  |
+| `status_reason` (card header, failed alert) | 200 | both  |
 | Each `repo` / `ref` / `profile` meta field | 100  | start |
 | Each issue title                         | 120    | start |
 | Each session title                       | 60     | start |
@@ -70,9 +70,9 @@ out of the budget, never past it — which is what keeps this table's entry the 
 | Each port link's label                   | 30     | start |
 | Each port link's url                     | 90     | start |
 | A degraded agent notification's body     | 3900   | start |
-| The restart broadcast's reason           | 200    | start |
-| Each judged environment's detail (timer message and detail) | 200 | start |
-| The sessions a timer's forced stop ended, joined (forced-stop message) | 1000 | start |
+| The restart alert's reason               | 200    | start |
+| Each judged environment's detail (timer alert and detail) | 200 | start |
+| The sessions a timer's forced stop ended, joined (forced-stop alert) | 1000 | start |
 | Each environment name on a timer's detail | 100   | start |
 | A timer's `cron` expression (detail)     | 100    | start |
 | Each run's result excerpt (timer detail) | 200    | start |

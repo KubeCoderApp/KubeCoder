@@ -2,7 +2,7 @@
 
 How the VS Code tunnel is presented on a running env. There is **no standalone tunnel screen** and no
 Stop-tunnel control — the whole feature collapses into one dynamic button on the env-detail keyboard,
-plus a one-off message for the rare device-login step.
+plus a one-off alert for the rare device-login step.
 
 The tunnel is not the only way into an env: the **Open** control opens the same pod over
 [SSH](../../../docs/platform/ssh-transport.md), and it is simpler because the transport has no
@@ -35,9 +35,10 @@ from it directly.
 
 Starting a tunnel can report `login_required` — a one-time device login shared across all envs. The
 detail card still shows `Start tunnel` at that point (the tunnel is not active yet), so the bot
-**additionally** posts a one-off message, not a navigable screen: only the live `TunnelStatus` carries
-the device `verification_uri`, the `user_code` and an optional expiry, none of which is on the env
-snapshot.
+**additionally** sends the login as an **alert** to every alerts chat
+([../runtime/event-rendering.md](../runtime/event-rendering.md)) — the one alert a tap causes. It is
+no part of the card: only the live `TunnelStatus` carries the device `verification_uri`, the
+`user_code` and an optional expiry, none of which is on the env snapshot.
 
-The message is **button-less** — there is no Refresh. After logging in the operator taps `Start
+The alert is **button-less** — there is no Refresh. After logging in the operator taps `Start
 tunnel` again. Every operator-facing value in it is HTML-escaped.

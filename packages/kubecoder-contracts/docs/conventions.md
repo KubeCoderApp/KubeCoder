@@ -21,7 +21,7 @@ decides what belongs on the wire at all. The base classes themselves are
   null is **no reading** — the metrics API did not answer, the env has no pod, the pod carries no
   sample — while `"0"` is a reading of zero. Three layers hold the two apart, each in its own idiom:
   the field declares it here, the controller's capacity projection leaves `None` where a metrics tier
-  did not answer instead of formatting a zero quantity, and the bot's `/capacity` view branches on
+  did not answer instead of formatting a zero quantity, and the bot's Capacity view branches on
   the null to report usage unavailable instead of rendering a figure. A producer that defaults such a
   field to zero, or a consumer that reads zero as absent, breaks the field at that layer.
   `CapacityView.max_environments` on the same view is the other flavour, where the mistakable value

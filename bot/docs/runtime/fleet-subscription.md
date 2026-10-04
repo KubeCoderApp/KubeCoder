@@ -13,12 +13,12 @@ with them.
 ([`EventRenderer.seed`](event-rendering.md)), and only then reads frames. The order is the point: a
 change landing between the two queues on the already-open socket and is applied against the baseline
 the seed established, rather than being lost. **No frame renders before the seed returns** — a bot
-announcing against an empty baseline would call the whole fleet new.
+alerting against an empty baseline would call the whole fleet new.
 
 A dropped stream repeats the whole sequence, so the same fetch is what reconciles whatever moved
 while the bot was away. That fetch **replaces** the held fleet rather than merging into it
-([fleet-view.md](fleet-view.md)), and the seed renders what it reconciled — silently and by edit
-alone, so the cards and lists already on screen follow it without anything being announced
+([fleet-view.md](fleet-view.md)), and the seed repaints what it reconciled — silently and by edit
+alone, so each chat's live message follows it without anything being alerted
 ([event-rendering.md](event-rendering.md)).
 
 ## Every failure is a reconnect (D142)
@@ -82,9 +82,9 @@ session set per environment, empty sets included, and one frame per timer. So a 
 inside a request's TTL posts a fresh prompt for it rather than leaving the operator with none, and
 the session sets and timers the bot renders its Sessions and Timers screens from are re-established
 by the reconnect rather than by a fetch. The timer seed has no end marker, which is why the renderer
-clears the held timers before it arrives ([timers.md](timers.md)). The bot does no de-duplication of its own
-— a second announcement of a request already on screen is expected, and the two prompts address the
-same request id, so whichever is answered second is told the request is closed.
+clears the held timers before it arrives ([timers.md](timers.md)). A reconnect re-announces every
+request the bot already posted, and the bot posts each request id once for the life of the process
+([event-rendering.md](event-rendering.md)).
 
 ## Every collaborator is injected
 

@@ -14,8 +14,9 @@ the ones it deliberately says nothing about — is [stuck-env.md](stuck-env.md).
 
 **Error and notify at once; never auto-re-drive.** The env reaches `error` within seconds and the
 operator re-drives with the Retry/Start they already have. The notification is what a client already
-does with an env it watches arrive at `error` — the one *loud* Telegram card (D107) — so there is no
-wire-contract change and no bot change ([change-reconciler.md](../surfaces/change-reconciler.md)). Auto-re-drive is
+does with an env it watches arrive at `error` — the bot sends an alert to its alerts chats, loud like
+every alert (D107) — so it needs nothing on the wire and nothing in the bot of its own
+([change-reconciler.md](../surfaces/change-reconciler.md)). Auto-re-drive is
 refused on the evidence: a manual `kubectl delete pod` and an eviction Kubernetes does not explain are
 indistinguishable at the watch, so re-driving would fight a deliberate delete and thrash against a
 pressured node. **This module creates no pod and submits no bring-up, ever** — where an env *is*
@@ -141,8 +142,8 @@ phase, and gains the recorded explanation on the first event that touches it onc
 cost a second, ungated path into the write half, which is the trade this module refuses everywhere
 else too.
 
-**The message is curated, never dumped** — the detail becomes the env's `status_reason` and the body
-of the bot's error card ([issues-channel.md](../state/issues-channel.md)), so it says what happened
+**The message is curated, never dumped** — the detail becomes the env's `status_reason`, the reason the
+bot's failed alert gives ([issues-channel.md](../state/issues-channel.md)), so it says what happened
 in words and the raw Kubernetes token goes only to the log. Two pod fields feed it: `restart_reason`
 is consulted for exactly one value, the pod-level `Evicted`, while `death_reason` carries the
 terminal cause of the instance that just died — keeping `Evicted` off the death field is what stops a
@@ -216,6 +217,6 @@ the operator's own Retry; the error is honest, and the epoch guard confines the 
 before the Retry takes the job slot, so the Retry's own issue-list clear erases it. Separately, a pod
 that reaches a failed phase without ever having been observed alive under the current op holds **no
 marker**, so gate 2 declines and no explanatory error is recorded — that env still derives `error`
-from the phase and still reaches the operator as one loud card, but that card carries no
+from the phase and still reaches the operator as one loud alert, but that alert carries no
 explanation. That is the marker's price, and it is **not** bought back by letting a terminating or
 failed pod stamp the marker, which would trade it for a false error on every restart and Retry.

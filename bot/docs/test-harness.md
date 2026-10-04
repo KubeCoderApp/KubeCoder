@@ -10,33 +10,58 @@ orderings this bot depends on.
   It records every outbound Bot API call as `(endpoint, payload)` — `payload` is the *decoded*
   request parameters, so a `reply_markup` is already a nested dict of `{text, callback_data}` — and
   answers with the minimal canned envelope PTB needs to parse a result (`getMe`, `sendMessage`,
-  `editMessageText`, else `True`). It can be constructed to raise on named endpoints, or to raise a
-  PTB `BadRequest` under a predicate, which is how the degrade paths are exercised.
+  `editMessageText`, else `True`). A `sendMessage` answers with the next sequential message id from
+  `SENT_MESSAGE_ID`; an edit echoes the id it targeted. It can be constructed to raise on named
+  endpoints, or to raise a PTB `BadRequest` under a predicate, which is how the degrade paths are
+  exercised.
+- **It models what each chat holds**, the way Telegram applies a call: `held(chat_id)` is every bot
+  message the chat holds, by id, as last written (`HeldMessage`: the payload, and whether it was sent
+  carrying a reply keyboard). An edit of a message sent with a reply keyboard is refused with
+  `Message can't be edited`, an edit or a delete of a deleted message with `… not found`, and a
+  message the bot never sent here — one a test taps, standing for a message from before the test —
+  is taken to exist when it is first edited or deleted. Assert on `held` for what the operator is
+  left looking at: a refused edit is still a recorded call.
 - **`build_application(..., request=rec)`** injects it. In production that slot holds PTB's HTTPX
   transport plus `AIORateLimiter`; the test path skips both, and *everything else* — routing, the auth
   gate, `ConversationHandler` state — runs for real.
 - **`Driver`** wraps an initialised `Application` together with its transport, `FakeController`,
-  `BotState`, `SessionSets`, `Settings` and `EventRenderer`. `message(text, …)` and `tap(callback_data, …)` build a
-  real `telegram.Update` (a genuine `BOT_COMMAND` entity is attached when the text starts with `/`, so
-  PTB's command filter fires) and feed it through `app.process_update`. Three more build the message
-  shapes that are *not* the operator typing an answer — a distinction the merged create/rename
-  conversation acts on ([ux/navigation.md](ux/navigation.md)): `photo()`, a message carrying no text
-  at all and standing for the whole sticker/voice/document/location class, plus `edited(text)` and
-  `forwarded(text)`. `state_frame(env)`,
-  `gone_frame(env_id)`, `sessions_frame(env_id, sessions)`, `notification_frame(env_id, message)`,
+  `BotState`, `Settings`, `EventRenderer`, `SessionSets`, `TimerSet` and `FakeClock`.
+  `message(text, …)` and `tap(callback_data, …)` build a real `telegram.Update` (a genuine
+  `BOT_COMMAND` entity is attached when the text starts with `/`, so PTB's command filter fires) and
+  feed it through `app.process_update`. Both take a `chat_type` and a `user_id` — the chat's own id
+  unless given, as in a private chat; a group needs the member named. `tap(…, on=payload)` hands the
+  tap the recorded send or edit of the message its button sits on, so the callback carries that
+  message's text, entities and keyboard as Telegram delivers them — what a banner on an alert, or on
+  a message that is not live, is rebuilt from. `live(chat_id)` is the chat's live message and its
+  view. Three more build the message shapes that are *not* the operator typing an answer — a
+  distinction the merged create/rename conversation acts on ([ux/navigation.md](ux/navigation.md)):
+  `photo()`, a message carrying no text at all and standing for the whole
+  sticker/voice/document/location class, plus `edited(text)` and `forwarded(text)`.
+  `state_frame(env)`, `gone_frame(env_id)`, `sessions_frame(env_id, sessions)`, `notification_frame(env_id, message)`,
   `timer_frame(timer)` and `timer_gone_frame(timer_id)` call six of the renderer's entry points
   directly — it is not a PTB handler, so it is driven on its own. The seventh, `handle_enrollment`,
   has no `Driver` shorthand: a test builds the payload with `make_enrollment` and calls the renderer
   or the subscriber with it.
+- **Every frame helper settles**: it returns once the repaints the frame scheduled have landed
+  (`settle()`). The repaints are paced by the `FakeClock` the renderer is built with
+  (`make_renderer`): a sleep advances the clock at once and is recorded, and a test that sets its
+  `gate` holds every sleep until it sets the event, so a deferred repaint stays deferred while the
+  test acts. A test of the coalescing calls the renderer's `handle_*` itself, back to back, and then
+  `settle()`. A frame delivered from inside a handler's Telegram call must not settle — the repaint
+  waits for the chat lock that handler holds, and the test deadlocks.
 - **`Driver.seed(*envs, unprojectable=[…])`** establishes the baseline the rest of the test is
   observed against, through the production entry point (`EventRenderer.seed`). It makes the same envs
   the `FakeController`'s answer to `list_environments`, so a handler rendering the list afterwards
   sees the fleet the bot adopted; `unprojectable` fills the same answer's second class, which is how
   a degraded fetch is driven from the production entry point. Seeding is silent, so a test that wants
-  an *announcement* seeds the before-state and then delivers a frame carrying the after-state. Silent
-  is not inert, though: the seed edits every tracked card and any list on screen
-  ([runtime/event-rendering.md](runtime/event-rendering.md)), so a test that tracks a card *before*
-  seeding sees those edits, while one that seeds first sees nothing at all.
+  an *alert* seeds the before-state and then delivers a frame carrying the after-state. Silent is not
+  inert, though: the seed marks every env it adopted, so a chat with a live message sees it repainted
+  ([runtime/event-rendering.md](runtime/event-rendering.md)), while a test that seeds before any
+  chat has one sees nothing at all.
+- **`make_settings(**overrides)`** is the `Settings` a harness app runs on unless a test passes its
+  own: `CHAT_ID` the one UI chat, and the alerts in `ALERT_CHAT_ID`, a group id in no UI list, so a
+  test proves an alert lands there and nowhere else. A test wanting one chat in both roles passes
+  `alert_chat_ids=frozenset({CHAT_ID})`.
 - **`bot_app(controller, …)`** is the async context manager that builds and initialises all of that;
   **`drive(controller, body, …)`** is the synchronous entry point that runs an `async def body(d)`
   inside `asyncio.run` against a fresh app. Almost every dispatcher test is a nested `async def body`
@@ -50,7 +75,8 @@ orderings this bot depends on.
   is driven. Its `dialed` / `drained` `threading.Event`s are what a `TestClient` body — running on
   another thread — waits on, `drained` being past the seed and past the last frame's render.
 
-Assertion helpers on the transport: `.sends` (every `sendMessage` + `editMessageText`, in order),
+Assertion helpers on the transport: `.held(chat_id)` (above), `.sends` (every `sendMessage` +
+`editMessageText`, in order),
 `.of(endpoint)`, `.answers`, `.endpoints`, `.last_text()`, `.last_callback_data()`,
 `.last_button_text()`, `.buttons_of()`, and the reply-keyboard accessors. Assert on what the operator
 would see — text and buttons — and on which `message_id` was edited in place. **Every** endpoint is
@@ -98,12 +124,12 @@ returns, so they observe the world as it was *during* the call.
   call is recorded and before its canned answer. It models the one thing the harness otherwise hides:
   another coroutine running while a Telegram round-trip is in flight, exactly as the fleet
   subscription's own task interleaves a render with any handler `await`. `_interleave_frame` in
-  `test_dispatcher.py` wraps it to deliver a frame from inside a chosen request, which is how the
-  send → track → consume ordering is pinned.
+  `test_dispatcher.py` wraps it to deliver a frame from inside a chosen request, which is how a
+  frame landing while a handler holds the chat's lock is driven.
 - **`FakeController.on_call`** — a sync observer fired at the instant a controller call is made.
   Snapshotting the transport from inside it proves what had *already* gone to Telegram when the
-  controller was called: the typed-input placeholder and the typing indicator both have to be up
-  **before** the call, which final ordering alone cannot show. Every fake method records through
+  controller was called: the typed-input flows send nothing before the call, and the typing indicator has to be up
+  **before** it, which final ordering alone cannot show. Every fake method records through
   `FakeController._record`, so a per-test override — one that adds an `await asyncio.sleep(...)` to
   fake a slow call, say — must call `self._record((...))` or it silently bypasses the observer.
 

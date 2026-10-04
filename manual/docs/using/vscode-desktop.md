@@ -38,9 +38,9 @@ buttons, because this machine holds no credential yet.
 Press **Enroll This Machine**. It asks for a name to enrol under — your computer's own name,
 pre-filled and editable — and then shows a **six-digit code** while it waits.
 
-Meanwhile a prompt arrives in Telegram carrying that same name and code, with **Approve** and
-**Deny** ([enrolling a machine](telegram.md#enrolling-a-machine)). Compare the two codes and
-approve only if they match; that comparison is the whole check. The moment you approve, the panel
+Meanwhile a prompt arrives in the Telegram bot's alerts chat carrying that same name and code, with
+**Approve** and **Deny** ([enrolling a machine](telegram.md#enrolling-a-machine)). Compare the two
+codes and approve only if they match; that comparison is the whole check. The moment you approve, the panel
 fills with the fleet.
 
 A few things worth knowing about that wait:
@@ -61,8 +61,8 @@ A few things worth knowing about that wait:
   if it asks you to unlock it, that prompt is what they are waiting on.
 
 **KubeCoder: Clear Credential** on the command palette forgets the credential on this machine. It
-does not revoke it — revoking is Telegram's
-[`/clients`](telegram.md#clients-that-hold-a-credential).
+does not revoke it — revoking is the Telegram bot's
+[**Clients**](telegram.md#clients-that-hold-a-credential) screen, on **Home**.
 
 ## The panel
 

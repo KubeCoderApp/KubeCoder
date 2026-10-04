@@ -161,7 +161,7 @@ VS Code window. Every entry is one of two kinds, and the line between them is ex
   nothing you wrote is in effect.
 - a **warning** is everything else. The environment is *running*, but something about it is not
   right: leftover repository copies sitting on disk (when an environment *comes up* with
-  copies left behind, the bot also posts a message of its own about them, carrying a
+  copies left behind, the bot also sends an alert about them, carrying a
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a `config.yaml` that
   has gone bad since the pod was built, ownership that could not be applied, an outdated worker, a
   setup command that failed, a tool container that restarted, an image builder or fleet reach the
@@ -243,8 +243,7 @@ nothing you could do anything about.
 
 **The dev container restarting is neither an error nor a warning.** When the dev container
 restarts without being asked to — an out-of-memory kill, say — and comes back up with a reason
-Kubernetes recorded, the bot sends you a message in Telegram naming that reason, with
-an **Open** button onto that environment's card
+Kubernetes recorded, the bot sends an alert to its Telegram alerts chats naming that reason
 ([messages the bot sends on its own](../using/telegram.md#messages-the-bot-sends-on-its-own)).
 It is a moment rather than a standing problem: it comes back with the environment's setup re-run, so
 nothing is left outstanding. It is reported once, when the bot sees it happen, and nothing about it

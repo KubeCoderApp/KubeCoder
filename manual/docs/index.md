@@ -10,8 +10,8 @@ drive it from wherever you happen to be.
 
 ## The seats you drive it from
 
-**Telegram.** The bot is the remote control. Create an environment, start and stop it, watch its
-lifecycle notifications arrive, manage its Claude sessions, run and delete
+**Telegram.** The bot is the remote control. Create an environment, start and stop it, be alerted when
+one fails or needs you, manage its Claude sessions, run and delete
 [timers](behavior/timers.md), and see what the cluster has room for — from your phone, without a
 terminal.
 

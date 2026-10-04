@@ -166,7 +166,7 @@ controllerConfig:
       description: an **elevated** read-write kubeconfig.
       grant: { name: kubeWrite, default: false }   # the `capabilities.<name>` an env sets
   github: { apiBaseUrl: https://api.github.com, cloneHost: github.com, token: <ref> }  # Gap 1 — token
-bot: { enabled: true, allowedChatIds: [123456789] }              # Gap 1 — `enabled`
+bot: { enabled: true, allowedChatIds: ["123456789"], alertChatIds: ["123456789"] }  # Gap 1 — `enabled`
 mcp: { enabled: true }                                           # Gap 1 — `enabled`
 ```
 

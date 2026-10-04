@@ -98,23 +98,23 @@ CB_RENAME = "ren"  # ren:<envId> — open the rename free-text capture prompt
 CB_RENAME_CLEAR = "renclr"  # renclr:<envId> — clear the display name (rename with an empty name)
 # The one control the issues notification carries (D165). Its action is the env-level BULK repo
 # cleanup, so there is nothing to select: the env id rides inline like every other single-arg verb,
-# and no per-chat stash addresses it. That is what lets the notification stay a fresh, untracked
-# broadcast while remaining cross-env safe — a stale tap carries its own env id, so it acts on the
-# env the operator saw or, the endpoint being idempotent, on an env with nothing left to remove.
-# Deliberately NOT CB_ENV: no alert navigates (spec §4).
+# and no per-chat stash addresses it. That is what keeps the alert cross-env safe and answerable
+# after a bot restart — a stale tap carries its own env id, so it acts on the env the operator saw
+# or, the endpoint being idempotent, on an env with nothing left to remove.
+# Deliberately NOT CB_ENV: no alert navigates.
 CB_CLEANUP = "cln"  # cln:<envId> — remove all of the env's dead-weight repo copies
 # The clients screen (187). A named client is not scoped by an env — there is none to derive a
 # token from — and its name is proposed by the enrolling machine, so it is neither bounded enough
 # to ride inline nor addressable by ``envtok``: the three verbs that address ONE client carry a
-# per-render GENERATION token plus an index into the list that render stashed, the /create picker's
+# per-render GENERATION token plus an index into the list that render stashed, the create picker's
 # form (D146 form 3). The list verb itself addresses nothing and carries no arg at all.
 CB_CLIENTS = "cl"  # cl — the clients list (bodyless: the whole named set, nothing to address)
 CB_CLIENT = "cld"  # cld:<gentoken>:<index> — one client's detail (render-only, by stash index)
 CB_CLIENT_REVOKE = "clrv"  # clrv:<gentoken>:<index> — ask to confirm a revoke
 CB_CLIENT_REVOKE_OK = "clrvok"  # clrvok:<gentoken>:<index> — confirmed revoke
 # The enrollment prompt's two answers (187). Unlike the clients screen above, these carry the
-# enrollment request id INLINE (D146 form 1): the prompt is an unsolicited broadcast that can sit on
-# screen across a bot restart, which drops the in-memory ``chat_data`` a stash lives in — and a
+# enrollment request id INLINE (D146 form 1): the prompt is an alert that can sit in an alerts
+# chat across a bot restart, which drops the in-memory ``chat_data`` a stash lives in — and a
 # stash miss degrades to the env list, stranding a request the operator is looking at and can still
 # answer. The id is bounded by the wire contract (22 chars), so ``<verb>:<id>`` is ~28
 # bytes of the 64 available.
@@ -252,10 +252,8 @@ _STATUS_EMOJI = {
     EnvStatus.error: "❌",
 }
 
-# The synthesized header word: what the card heads with when no caller supplies one — the
-# tap-detail path, and every pushed change the bot has no word of its own for (`fleet.Observation`
-# carries `None` then, including for the transient stopping/starting/deleting). The icon comes from
-# _env_icon either way — _STATUS_EMOJI, except that a running env carrying a warning heads ⚠️.
+# The card's header word: the env's own status, whatever change brought the card. The icon comes
+# from _env_icon — _STATUS_EMOJI, except that a running env carrying a warning heads ⚠️.
 _STATUS_WORD = {
     EnvStatus.provisioning: "Provisioning",
     EnvStatus.running: "Running",
@@ -301,8 +299,8 @@ def _status_word(status: EnvStatus) -> str:
 # CONSTANT FLOOR rather than the environment the operator declared. Keyed on `Environment.mode`,
 # never on the prose of the issue that carries the refusal — that entry renders through the generic
 # channel like any other (D165), and this word is what stops a floor pod from reading as a healthy
-# env whose services list happens to be empty. It rides after the header word, so a recovery env
-# cannot head a card as `Ready` with nothing qualifying it.
+# env whose services list happens to be empty. It rides after the header word, so a recovery env's
+# card never heads `Running` with nothing qualifying it.
 _RECOVERY_WORD = "Recovery mode"
 
 
@@ -324,7 +322,7 @@ def action_keyboard() -> ReplyKeyboardMarkup:
 
 
 def keyboard_carrier() -> RenderedMessage:
-    """The message that installs the action bar (spec §3.6): sent on ``/start`` and before any
+    """The message that installs the action bar: sent on ``/start`` and before any
     fresh send made with no live message known, then deleted. The live message never carries the
     keyboard, since a message sent with one cannot be edited (#301)."""
     return RenderedMessage("KubeCoder", reply_keyboard=action_keyboard())
@@ -351,7 +349,7 @@ def home() -> RenderedMessage:
     return RenderedMessage(text, rows)
 
 
-# --- repo pickers (the /create workflow) ------------------------------------------------
+# --- repo pickers (the create flow) -----------------------------------------------------
 
 
 def repo_picker(repos: list[RepoItem], *, title: str, token: str) -> RenderedMessage:

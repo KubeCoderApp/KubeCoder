@@ -50,7 +50,7 @@ this were a set.
 one is set and the env id otherwise. It compares the way an operator reads: case-insensitively, with
 runs of digits compared as numbers (`env2` before `env10`, `aRepo` before `Zed`), and with ties
 broken on the raw label, so the order is total and never depends on the order its input arrived in.
-The bot sorts its env list and `/capacity`'s rows by it
+The bot sorts its env list and its Capacity view's rows by it
 ([button-rows.md](../../../bot/docs/ux/button-rows.md)). The controller's timer scheduler picks a
 project's environments in that same order
 ([runs.md](../../../controller/docs/timers/runs.md)), so an environment sits in the same place

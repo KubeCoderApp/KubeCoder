@@ -15,19 +15,18 @@ Three consequences:
 - **It expires**, so one send covers only the first third of a long call. Hence the re-issue ticker
   at `TYPING_INTERVAL_SECONDS` (4 s), just inside the ~5 s window.
 - **There is no way to take it down early.** Only expiry or a *message* from the bot clears it — and
-  most flows answer by **editing** the tapped card, which is not a message arrival.
-- **A message from the bot clears it.** The typed-input flows fresh-send their placeholder
-  ([../ux/typed-input.md](../ux/typed-input.md)) *before* the controller call, so an action raised
-  ahead of that placeholder would be wiped by it within ~100 ms.
+  most flows answer by **editing** the tapped message, which is not a message arrival.
+- **A message from the bot clears it.** That costs the typed-input flows nothing: they send nothing
+  before their controller call ([../ux/typed-input.md](../ux/typed-input.md)), so the send that
+  clears the indicator is the answer it was standing in for.
 
 ## Hence the start delay
 
 Nothing is sent until the action has already run for `TYPING_START_DELAY_SECONDS` (0.75 s). A fast
 action finishes first and raises **no indicator at all**. That is Telegram's own "noticeable amount
-of time" guidance made concrete, and it settles all three consequences at once: a 200 ms tap strands
-nothing in the header for the rest of the ~5 s window; the placeholder has long since gone out before
-the first action is sent; and a tap's `answerCallbackQuery`, which dismisses the button spinner, is
-never held behind a chat-action round-trip.
+of time" guidance made concrete: a 200 ms tap strands nothing in the header for the rest of the ~5 s
+window, and a tap's `answerCallbackQuery`, which dismisses the button spinner, is never held behind a
+chat-action round-trip.
 
 Structurally, `_indicate` puts every one of its actions **after** a suspension point, so "a fast
 action sends nothing" is a property of the shape rather than a threshold check.
@@ -42,13 +41,12 @@ point inherits it with no new wrap. `on_callback` alone covers the entire `_disp
 table.
 
 **Decorated:** `create_entry`, `search_repos`, `pick_repo`, `confirm_create`, `confirm_back`,
-`rename_entry`, `rename_capture`, `rename_clear`, `rename_cancel`, `cmd_ls`, `cmd_capacity`,
-`action_hub` (which `action_hub_abandon` delegates to), and `on_callback`.
+`rename_entry`, `rename_capture`, `rename_clear`, `rename_cancel`, `action_hub` (which
+`action_hub_abandon` delegates to), `resend_view`, `alert_button` and `on_callback`.
 
-**Deliberately not:** `show_intro`, `idle_text`, `auth_gate`, `on_error` — none of them reaches the
-controller, so there is nothing to wait for. Nor the three `workflow_abandon_*` fallbacks: each either
-delegates straight to a handler that carries its own wrap (a `_COMMANDS` target, `on_callback`) or
-makes no controller call at all. Nor `events.py`: it is driven by the
+**Deliberately not:** `start`, `auth_gate`, `on_error` — none of them reaches the controller, so there
+is nothing to wait for. Nor the two other flow fallbacks: `workflow_command` delegates to `start` or
+`resend_view`, and `workflow_abandon_callback` to `on_callback`. Nor `events.py`: it is driven by the
 fleet subscription, not by an operator action, so nobody is waiting on it.
 
 ## Re-entrancy, and the flag you must not trust to be scoped

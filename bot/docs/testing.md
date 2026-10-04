@@ -13,19 +13,22 @@ All tests are flat under `bot/tests/`, and every one is a plain synchronous `def
 
 | File                             | Covers                                                                     |
 | -------------------------------- | -------------------------------------------------------------------------- |
-| `test_dispatcher.py`             | Operator-visible behaviour end to end: commands, taps, conversations, auth, frame rendering. The largest suite by far. |
+| `test_dispatcher.py`             | Operator-visible behaviour end to end: what each chat holds after a send or a tap, the conversations, the gate, refusals, repaints and alerts. The largest suite by far. |
 | `test_render.py`                 | The pure `render.py` functions — text, keyboards, callback data, budgets. No transport. |
 | `test_controller_client.py`      | The surface-① client's request shaping and error mapping against `httpx.MockTransport`. |
 | `test_controller_app_crossapp.py`| The same client against the **real controller app** in-process (below).     |
 | `test_issue_detail_budgets_crossapp.py` | Every `EnvIssue.detail` the **real controller producers** write, against the render budgets that clamp them (below). |
 | `test_stream.py`                 | `FleetSubscriber` — the connect sequence, frame parsing and dispatch, and the reconnect on every failure shape. |
-| `test_fleet.py`                  | `FleetView` — the silent replacing seed, the arrival words, and the restart gate's outcomes. |
-| `test_startup.py`                | The lifespan through FastAPI's `TestClient`: what boot starts and stops, and that nothing inbound answers but the probes. |
+| `test_fleet.py`                  | `FleetView` — the silent replacing seed, which observed changes alert, and the restart gate's outcomes. |
+| `test_startup.py`                | The lifespan through FastAPI's `TestClient`: what boot starts and stops, that it sends nothing to any chat, and that nothing inbound answers but the probes. |
+| `test_main.py`                   | The entrypoint: the bound on uvicorn's graceful shutdown, and a settings error refusing startup. |
 | `test_health.py`                 | `/healthz` and `/readyz`, including the token-less offline boot.            |
-| `test_state.py`                  | `BotState` — latest-wins env, list, session-screen and Timers-screen message tracking with their mutual exclusion, and Home's release of every claim. |
+| `test_state.py`                  | `BotState` — one live message per chat, latest wins, and what a handler's write leaves the repaint. |
+| `test_stash.py`                  | The message-scoped stash slots, and moving them when a view lands on another message. |
+| `test_harness.py`                | The fake Telegram itself: what a chat holds after sends, edits and deletes, and the edits it refuses. |
 | `test_sessions.py`               | `SessionSets` and the two render-and-stash functions behind the session screens. |
-| `test_timers.py`                 | `TimerSet` — which pushed change announces, the seed's clear, the forget — and the Timers list's render-and-stash and its row resolution. |
-| `test_config.py`                 | `load_settings` — defaults, the chat-id CSV and its junk-skipping, secret passthrough, the manual URL absent or passed through. |
+| `test_timers.py`                 | `TimerSet` — which pushed change alerts, the seed's clear, the forget — and the Timers list's render-and-stash and its row resolution. |
+| `test_config.py`                 | `load_settings` — defaults, the two chat-id lists and their strict parse, the refusal of an empty alerts list, secret passthrough. |
 
 `pytest` runs from the workspace root with `--import-mode=importlib`, so identically-named modules
 coexist across apps with no `__init__.py`. Run this app's tests with `uv run pytest bot`, the whole
@@ -37,16 +40,16 @@ traceable requirement is the one deleted by mistake later.
 
 ## Where a change gets its test
 
-- **Operator-visible behaviour** — a command, a tap, a pushed frame → a `Driver` test in
-  `test_dispatcher.py` asserting the resulting Telegram payload.
+- **Operator-visible behaviour** — a send, a tap, a pushed frame → a `Driver` test in
+  `test_dispatcher.py` asserting what the chat then holds, or the payload that put it there.
 - **Pure rendering** → a `test_render.py` test on the `RenderedMessage`.
 - **A new or changed controller call** → a `test_controller_client.py` case for its shaping *and* a
   `test_controller_app_crossapp.py` case for its route. A **removed** call takes its cases out of both,
   and out of `FakeController`.
 - **A new `EnvIssue` producer in the controller, or a reword of one's `detail`** → a case in
   `test_issue_detail_budgets_crossapp.py` (below). A producer added without one fails that suite.
-- **What a change *means* to the operator** — a header word, whether something announces at all →
-  `test_fleet.py`, where the decision is taken, rather than through a render.
+- **What a change *means* to the operator** — whether it alerts at all → `test_fleet.py`, where the
+  decision is taken, rather than through a render.
 - **The transport under the frames** — a reconnect condition → `test_stream.py`. A new frame *kind*
   needs both: a `test_stream.py` case that it parses and reaches its own handler, and a
   `test_dispatcher.py` case for what it renders.

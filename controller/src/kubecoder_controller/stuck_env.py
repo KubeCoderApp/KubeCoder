@@ -142,8 +142,8 @@ def _no_pod_error(time: datetime) -> EnvIssue:
       bring-up clears the stored issue list at the top of its own execution, so this entry does not
       outlive the attempt it was wrong about) — but the *sentence* says no such thing.
 
-    It is what the operator reads: the detail becomes the env's ``status_reason`` (store.py) and the
-    body of the bot's error card."""
+    It is what the operator reads: the detail becomes the env's ``status_reason`` (store.py), the
+    reason the bot's failed alert gives."""
     return EnvIssue(
         severity=IssueSeverity.error,
         title="the environment has no pod",

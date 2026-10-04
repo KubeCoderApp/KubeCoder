@@ -16,7 +16,7 @@ alert on an env arriving at ``error``, an involuntary restart, a repo cleanup pe
 at running, an agent notification, an enrollment request, a timer run that failed or was skipped,
 and a timer's forced stop that ended sessions.
 
-Everything else a frame does is a **repaint** (spec §3.5): each frame folds into the state the bot
+Everything else a frame does is a **repaint**: each frame folds into the state the bot
 holds — the fleet, the session sets, the timers — and marks what it changed on every UI chat. The
 chat's repaint then edits its live message (:mod:`kubecoder_bot.state`) when the live view depends
 on a marked change, rendered from what the bot holds at that moment. A repaint never sends, and it

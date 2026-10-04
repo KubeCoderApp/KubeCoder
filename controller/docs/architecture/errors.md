@@ -95,8 +95,8 @@ mapping.
 ## `title` and `detail` are operator-facing copy
 
 A problem's `title` and `detail` are **written for the operator**, not for whoever reads the pod
-log: the bot renders them straight into the chat message, printing the `title` in bold and appending
-the `detail` as its own line, HTML-escaped and otherwise unchanged. So a raw library exception must
+log: the bot renders them straight into the banner it sets above the operator's view, printing the
+`title` in bold and the `detail` as its own line under it, HTML-escaped and otherwise unchanged. So a raw library exception must
 never be passed into either. A `detail=str(exc)` on an `httpx` error reflects the env pod's IP, the
 internal worker URL and an MDN status link into a Telegram message.
 

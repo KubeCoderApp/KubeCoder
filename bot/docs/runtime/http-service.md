@@ -40,40 +40,36 @@ The subscription's own connect sequence fetches `GET /environments` once the str
 fetch is the **baseline** every later decision is taken against — not a restore. The bot keeps no
 durable store, so every connect re-reads the fleet whole rather than remembering it (D024,
 [fleet-view.md](fleet-view.md)). On a **re**connect that same fetch is also what repairs the screen:
-the seed edits the cards and lists it finds tracked onto the fleet it adopted
-([event-rendering.md](event-rendering.md)). What it does not restore is the announcements — a change
-that landed while the bot was away is adopted, rendered and never spoken. The envs' session sets and
+the seed marks what it adopted, and each UI chat's live message is repainted onto it
+([event-rendering.md](event-rendering.md)). What it does not restore is the alerts — a change that
+landed while the bot was away is adopted, rendered and never alerted. The envs' session sets and
 the timers ride the same connect, off the stream's own seed rather than off that fetch
 ([fleet-subscription.md](fleet-subscription.md)). There is no periodic
 reconcile either: PTB's `JobQueue` is disabled on the application the context builds, and the
-operator's `Envs` / `/ls` fetches for themselves. Nothing else fetches for itself — the Sessions
+operator's **Envs** fetches for itself. Nothing else fetches for itself — the Sessions
 and Timers screens render whatever the stream last pushed.
 
-A restart therefore loses eight things, each with a defined recovery:
+A restart therefore loses seven things, each with a defined recovery:
 
 - **The held fleet.** Re-seeded by the next connect's fetch, silently — an env already failed at seed
-  time is adopted without a message ([fleet-view.md](fleet-view.md)).
-- **Env → message tracking.** The first `state` frame for an env with no tracked message broadcasts a
-  fresh card to every allow-listed chat and tracks *that*, so the env re-attaches on its next change
-  ([event-rendering.md](event-rendering.md)).
-- **List → message tracking.** There is no fresh-broadcast path for the env list, so the one in a
-  chat's scrollback simply stops refreshing; the next `Envs` tap sends a list and tracks that
-  ([event-rendering.md](event-rendering.md)).
-- **Session-screen tracking.** A message left showing a Sessions or Headless screen holds no claim
-  after the restart, so the env's next `state` frame renders its card over it — which is what the
-  operator would have got by backing out ([event-rendering.md](event-rendering.md)).
-- **Timers-screen tracking.** A message left showing a Timers screen stops following the timers;
-  the next **Timers** tap renders a list that does ([timers.md](timers.md)).
+  time is adopted without an alert ([fleet-view.md](fleet-view.md)).
+- **Each UI chat's live message** ([live-message.md](live-message.md)). Nothing repaints until the
+  operator acts: the next tap makes the tapped message live, the next send a fresh one, and the
+  message that was live before the restart stays in the chat as it was.
 - **The held session sets.** Re-seeded by the next connect, one frame per env, empty sets included
   ([fleet-subscription.md](fleet-subscription.md)).
 - **The held timers.** Re-seeded by the next connect, one frame per timer, and adopted silently: a
-  skip or failure that landed while the bot was down is never announced ([timers.md](timers.md)).
+  skip or failure that landed while the bot was down is never alerted ([timers.md](timers.md)).
 - **The per-chat `chat_data` stashes.** A token-addressed tap made before the restart misses and
-  degrades to the recovery terminal — a Timers tap to the Timers list; a half-finished create or
-  rename restarts
+  degrades to the recovery terminal — the env list under the `That view expired` banner, a Timers tap
+  to the Timers list; a half-finished create or rename restarts
   ([callback-data.md](callback-data.md)).
+- **The live create and rename flows**, which PTB's `ConversationHandler` holds in memory: a typed
+  line after the restart reaches no flow, and re-sends the live view or Home.
+- **The enrollment requests already posted.** The controller re-announces every still-pending request
+  on connect, so each is posted once more ([event-rendering.md](event-rendering.md)).
 
-An agent notification emitted while the bot was down is the one thing a restart does **not** lose:
+An agent notification emitted while the bot was down is the one alert a restart does **not** lose:
 the controller holds this client's position in its notification log and replays from it on connect
 ([fleet-subscription.md](fleet-subscription.md)).
 

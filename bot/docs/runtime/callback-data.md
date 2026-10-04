@@ -63,7 +63,7 @@ recover it.
   on one env would share a slot: an older Sessions list left behind in the chat, and the screen the
   operator is actually on. Re-rendering either would then re-address the other's rows, and its Stop
   would name a session the operator never opened. The message id is on every callback query those
-  rows arrive as, and on every message a pushed frame re-renders.
+  rows arrive as, and on the live message a repaint rewrites.
 - **The stash.** Rendering a list and stashing `(env_id, items)` under that slot are **one act**
   (`sessions.render_sessions` / `render_headless` for the two session screens), in a per-flow
   `chat_data` dict — `SESSION_STASH`, `HEADLESS_STASH`, `CWD_CANDIDATES`, all in `stash.py` — bounded
@@ -91,7 +91,7 @@ and a stale env-A tap would then stop a session in env B.
 
 ## Form 3 — `<verb>:<gentoken>:<index>`, for a list with no env to scope by
 
-Three flows use it: the `/create` repo picker (`r:`, its confirm `rok:` and the confirm's back
+Three flows use it: the create flow's repo picker (`r:`, its confirm `rok:` and the confirm's back
 control `rbk:`), the clients screen (`cld:`, `clrv:`, `clrvok:`) and the Timers screens (`tmd:`,
 `tmrun:`, `tmdel:`, `tmdlok:`; the list itself is the menu route `m:tmr`). They use the same lookup
 and the same bounds guard as Form 2, but differ in what keys the stash and in how long it lives.

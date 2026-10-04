@@ -53,9 +53,9 @@ for that, and nothing to configure per environment.
 The first time a tunnel is started, VS Code needs a device login: a URL and a short code you enter in
 a browser to sign the tunnel in.
 
-The bot posts that as a **one-off message** carrying the verification link and the code. Complete the
-login in your browser, then tap **Start tunnel** again — the message has no button of its own,
-because it is not a screen, it is a note.
+The bot sends that as a **one-off alert** to its alerts chats, carrying the verification link and the
+code. Complete the login in your browser, then tap **Start tunnel** again — the alert has no button
+of its own, because it is not a screen, it is a note.
 
 **You do this once for the whole system, not once per environment.** The login is held centrally and
 referenced by every environment, so an environment created next month starts its tunnel already

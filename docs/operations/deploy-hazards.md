@@ -73,15 +73,15 @@ Three things make the window survivable instead.
 - **A frame the client cannot read is skipped, not fatal.** The bot's fleet subscription drops a
   frame whose payload fails validation, logs it, and keeps the stream
   ([fleet-subscription.md](../../bot/docs/runtime/fleet-subscription.md)) — so a skewed `Environment`
-  costs the cards it could not render, never the connection.
+  costs the repaint and the alert that frame would have brought, never the connection.
 - **Every failure on that subscription is a reconnect.** A new bot dialling a controller that does
   not yet serve the route takes a `4xx` and re-dials at the bounded backoff; an old bot with no
   subscriber simply hears nothing. Both halves close themselves the moment the second Deployment
   lands, and the reconnect's own `GET /environments` is what reconciles whatever moved meanwhile — the
-  seed then edits the cards and lists on screen onto it
+  seed then repaints each chat's live message onto it
   ([event-rendering.md](../../bot/docs/runtime/event-rendering.md)). In
-  between, per D024, the operator's `Envs` or `/ls` still fetches current truth. So a frame lost in
-  the window costs its **announcement**, which nothing replays, and not the card, which the next
+  between, per D024, the operator's **Envs** tap still fetches current truth. So a frame lost in
+  the window costs its **alert**, which nothing replays, and not the screen, which the next
   connect brings back up to date.
 
 ## App code and chart land as two commits — a half-landed pair takes dev down

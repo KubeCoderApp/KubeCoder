@@ -88,7 +88,7 @@ each announce the same change
 ([vscode-desktop/docs/conventions.md](../../vscode-desktop/docs/conventions.md)).
 
 Deciding it at the client is what makes alert-worthiness **per seat** — one observed failure is one
-Telegram message and a marker in each window attached to that env, rather than one broadcast whose
+Telegram alert in each of the bot's alerts chats and a marker in each window attached to that env, rather than one broadcast whose
 audience the controller would have to guess. It also leaves a client reachable without being
 addressable: no Service, no inbound route, no credential the controller holds.
 

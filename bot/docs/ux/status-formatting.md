@@ -30,20 +30,10 @@ having its own ❌ on the line that explains it ([env-card.md](env-card.md)). Th
 takes its icon from the same `_env_icon`, so the warning is visible from the list rather than only
 once the operator opens the card, and the two never disagree about one env; the row's ` · {status}`
 word beside it still names the plain status, so the row says both. `_env_icon` has exactly those two
-callers, and the per-status map is reached through it and nowhere else. The **word** comes from
-the caller when one is passed, else from `_STATUS_WORD`. Two things pass one: the bot's own reading of
-a change it observed ([../runtime/fleet-view.md](../runtime/fleet-view.md)) — the arrival words
-`Creating…` / `Ready` / `Stopped` / `Failed`, and `Restarted` for an observed involuntary restart —
-and the create handler, which passes `Creating…` for a fresh direct create. A caller-passed word never
-moves the icon, so an announced restart shows the running icon beside the word `Restarted`.
-
-A change that carries no word at all — a detail moving under an unchanged status, an env already held
-at the status it arrives at — heads the card with the env's own `_STATUS_WORD`. A caller-passed word
-is therefore transient: it stands from the pass that set it until that env's next such re-render,
-which replaces it with the status word. `Ready` and `Restarted` are both the `running` status and are
-carried by the word alone, so each lasts exactly that long — both re-head as `Running` — and the
-create handler's `Creating…` gives way to `Provisioning`. Only the word moves: the icon rule above is
-unchanged, and so is the rest of the card.
+callers, and the per-status map is reached through it and nowhere else. The **word** is always the
+env's own `_STATUS_WORD`: the card states what the env is, never what the bot watched happen to it —
+a failure or a restart the bot observed is an alert of its own
+([../runtime/fleet-view.md](../runtime/fleet-view.md)).
 
 ## The two header riders
 
@@ -55,9 +45,8 @@ separator either way:
    declared ([the controller's recovery-mode doc](../../../controller/docs/lifecycle/recovery-mode.md)).
    It is a plain branch on the wire field — never a match against the prose of the issue that
    explains it, which renders through the generic channel like any other entry
-   ([env-card.md](env-card.md)). Placing it **after** the caller's word is what stops an arrival at
-   `running` from heading a floor pod's card `✅ Ready` with nothing qualifying it: it
-   reads `✅ Ready · Recovery mode` instead.
+   ([env-card.md](env-card.md)). Placing it on the header line is what stops a floor pod's card from heading
+   `✅ Running` with nothing qualifying it: it reads `✅ Running · Recovery mode` instead.
 2. **The curated `status_reason`**, joined by ` — ` and clamped to `_STATUS_REASON_BUDGET`.
 
 The **env-list row** carries the mode too, as ` · recovery` appended to `{icon} {label} · {status}`.
@@ -72,9 +61,9 @@ An env is named by its **display label**: its operator-set display name when one
 else. Both `None` and the empty string count as unset.
 
 The label is the primary name in every view: the env list, the env-detail title, the confirm dialogs,
-the deleted line, the agent-notification scoping label and the capacity list.
-**Callback routing and message tracking always key on the `env_id`**, never the label — a rename never
-changes the `env_id`.
+every alert that names an env, and the capacity list.
+**Callback routing and the live message's view always key on the `env_id`**, never the label — a
+rename never changes the `env_id`.
 
 On the env-detail card the bold title is the label, and when a name is set the `env_id` rides a
 secondary identifier line directly below it (it stays the Headlamp / kubectl handle). When no name is
@@ -86,9 +75,9 @@ Three sites hold no `Environment` and resolve the label another way:
   and no dialog.
 - **The capacity view** is passed an `env_id → label` map the handler builds from `list_environments`,
   because a `CapacityEnvironment` carries no name. An unmapped row falls back to its `env_id`.
-- **The `gone` and `notification` frames** carry no name at all — just the env-id — so those resolve
-  the label from the env the bot holds ([../runtime/fleet-view.md](../runtime/fleet-view.md)), read
-  before a departure drops it. A frame for an env the bot never held falls back to the env-id.
+- **The `notification` frame** carries no name at all — just the env-id — so the agent notification
+  resolves the label from the env the bot holds ([../runtime/fleet-view.md](../runtime/fleet-view.md)).
+  A frame for an env the bot does not hold falls back to the env-id.
 
 ## Escaping
 
@@ -154,6 +143,6 @@ Free strings are additionally clamped — see [length-budgets.md](length-budgets
   so that figure gates nothing and the screen leaves it out. The per-env `committedMemory` still
   renders, as the limits half of an env row.
 - **A pod's restart reason is not formatted at all.** `PodInfo.restart_reason` is a raw Kubernetes
-  token (`OOMKilled`, `Error`), and the involuntary-restart broadcast escapes it and prints it
-  verbatim under its own clamp. The bot keeps no token→label map: inventing one would put the bot's
+  token (`OOMKilled`, `Error`), and the restart alert escapes it and prints it verbatim under
+  its own clamp. The bot keeps no token→label map: inventing one would put the bot's
   wording between the operator and what Kubernetes actually said.

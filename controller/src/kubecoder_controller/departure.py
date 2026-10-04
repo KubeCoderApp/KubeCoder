@@ -17,13 +17,13 @@ pass's 300 s grace, and was then handed an error claiming *"the controller resta
 mid-bring-up"* — which was untrue. This detector catches the departure **the moment the pod starts
 terminating**, while the pod is still there to prove it existed, and records an **honest** error.
 The corpse's failure was the mirror image — *loud but mute*: ``derive_status`` already read its
-failed phase as ``error`` — the one arrival the bot announces loudly — but nothing recorded
-**why**, so the operator's error card explained nothing. Now it does.
+failed phase as ``error`` — an arrival the bot alerts on, loudly — but nothing recorded
+**why**, so the operator's card and alert explained nothing. Now it does.
 
 **The policy for an UNPLANNED departure: error + notify at once, never auto-re-drive.** The env
 reaches ``error`` within seconds and the operator re-drives with the Retry they already have. The
-notification is the env's own arrival at ``error`` — already the only *loud* thing the bot announces
-(D107), so there is no contract change and no bot change.
+notification is the env's own arrival at ``error`` — an arrival the bot already alerts on, loud like
+every alert (D107), so it needs nothing on the wire and nothing in the bot of its own.
 
 **The one departure that is planned** (slice 217, overruling D154's *"no policy here branches on
 which one it was"*): the pod carries Kubernetes' own deliberate-disruption condition
@@ -240,8 +240,8 @@ def departure_error(time: datetime) -> EnvIssue:
     """The honest error text — **one** definition for the departure this detector records.
 
     It is what the operator actually reads: the detail becomes the env's ``status_reason``
-    (store.py) and the body of the bot's error card. So it says what happened — the pod went away
-    **without KubeCoder stopping it** — and what to do about it. It claims **no** controller
+    (store.py), the reason the bot's failed alert gives. So it says what happened — the pod went
+    away **without KubeCoder stopping it** — and what to do about it. It claims **no** controller
     restart (there was none) and does **not** suggest the pod was never created (it was: the marker
     proves the controller saw it alive under this very op)."""
     return EnvIssue(
@@ -263,10 +263,10 @@ def failed_pod_error(
 
     A node-pressure eviction does not remove the pod object — it leaves it in a ``Failed`` phase
     with ``status.reason=Evicted``. That env was already *loud* (``derive_status`` reads a failed
-    phase as ``error``, which the bot announces loudly) but **mute**: nothing recorded why, so
-    the operator's error card explained nothing. This is the explanation, and it is what the
-    operator reads — the detail becomes the env's ``status_reason`` (store.py) and the body of the
-    bot's error card.
+    phase as ``error``, which the bot alerts on, loudly) but **mute**: nothing recorded why, so
+    the operator's card and alert explained nothing. This is the explanation, and it is what the
+    operator reads — the detail becomes the env's ``status_reason`` (store.py), the reason the
+    bot's failed alert gives.
 
     Two inputs, two questions (see ``_EVICTED`` above). ``restart_reason`` is consulted for ONE
     value — ``Evicted`` — the pod-level eviction token ``live._restart_reason`` lifts

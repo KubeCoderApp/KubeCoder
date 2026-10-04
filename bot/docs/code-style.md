@@ -27,19 +27,21 @@ and applies here unchanged.
 ## Async
 
 Everything touching Telegram, the controller or httpx is `async`. There is exactly one outbound
-Telegram path (`messaging.send_or_edit`) and one controller path (`ControllerClient`) — do not add a
-second of either.
+Telegram module (`messaging.py`: send or edit, delete, alert) and one controller path
+(`ControllerClient`) — do not add a second of either.
 
 ## Error handling
 
 - A controller non-2xx or transport failure becomes a `ControllerError` carrying a parsed `Problem`;
-  handlers catch it and render the refusal inline through `_refuse` rather than letting it escape.
+  handlers catch it and set the refusal as a banner on the view through `_refuse` rather than
+  letting it escape.
 - A blanket `except Exception` is used **only** at the edges where one failure must not sink the whole
-  operation: the per-chat broadcast loops in `events.py`, the fleet subscriber's per-connect catch
-  (a failed seed or a bad frame must not end the subscription), the cosmetic startup chrome calls,
-  the best-effort callback-query ack, the typing chat action, and the last-resort
-  error handler's own send. Each such site carries a `# noqa: BLE001` with a one-line reason. Do not
-  add one anywhere else.
+  operation: the per-chat loop in `messaging.send_alert`, the stream repaint's render and its edit (a
+  bad render or a failed edit must not end the chat's repaints), the fleet subscriber's per-connect
+  catch (a failed seed or a bad frame must not end the subscription), the controller client's parse
+  of an error body that is not a problem, the cosmetic startup chrome calls, the best-effort
+  callback-query ack, the typing chat action, and the last-resort error handler's own banner. Each
+  such site carries a `# noqa: BLE001` with a one-line reason. Do not add one anywhere else.
 - `send_or_edit` swallows Telegram's benign "message is not modified" `BadRequest` and re-raises
   everything else.
 

@@ -1,4 +1,4 @@
-# Timers: the held set, the skip / failure and forced-stop messages and the Timers screens
+# Timers: the held set, the skip / failure and forced-stop alerts and the Timers screens
 
 `TimerSet` (`timers.py`) holds every timer the fleet stream's timer channel has pushed since the
 connect. The channel carries every timer of every project, whole and latest-wins, seeded on connect
@@ -43,14 +43,14 @@ with the run's outcome, so:
 on the new connection is read; the stream seeds the timers itself, one frame each, after `seed`
 returns. The channel's seed has no end marker, so the clear is what drops a timer deleted while the
 stream was down, and it makes every timer the seed pushes a first sighting: a reconnect announces
-nothing. The Timers screens follow the clear at once — every list empties and every detail or
-confirm becomes the list — and each seed frame refills them. A detail open across a reconnect
+nothing. The Timers screens follow the clear — a live list empties and a live detail or confirm backs
+out to the list — and the seed frames refill them. A detail open across a reconnect
 therefore lands on the list, since nothing tells a timer deleted in the gap from one whose frame is
 still to come.
 
 ## The words
 
-`render.timer_reason(failure, labels)` is the one rendering of a reason, shared by the broadcast
+`render.timer_reason(failure, labels)` is the one rendering of a reason, shared by the alert
 and the detail screen:
 
 | Reason | Words, with the record's `envId` / without |
@@ -72,11 +72,11 @@ record need not. A `timeout` states no duration, since nothing on the record bou
 `render.timer_judged_lines` adds `• <env>: <detail>` for each environment a record judged — any
 record with a non-empty `judged`, so a `start` failure lists its environment too — with the
 controller's own detail clamped at 200 rendered characters, five lines at most and then
-`… and N more`. The headline ends in `:` when lines follow. The broadcast reads
+`… and N more`. The headline ends in `:` when lines follow. The alert reads
 `⏭ Timer skipped` or `❌ Timer failed`, then `: <title> · <repo> — <reason>`. An environment is
 named by the display label of the env the bot holds, else by its env id.
 
-`render.timer_forced_stop_notification` is the forced-stop message, in the operator's words: `⏰
+`render.timer_forced_stop_notification` is the forced-stop alert, in the operator's words: `⏰
 <title>: stopped <env> after its run. It was started on an overflow slot, which is always freed
 when the run ends. Sessions ended: <s1>, <s2>.` — the joined names clamped at 1000 rendered
 characters, keeping the start. When the sessions could not be listed, the last sentence reads `Its
@@ -85,21 +85,22 @@ above.
 
 ## The Timers screens follow the channel
 
-The Timers list, a timer's detail and its delete confirm are claims in `BotState`, its fourth
-dimension: a `TimerClaim` keyed by message ([event-rendering.md](event-rendering.md)).
-`_refresh_timer_screens` re-renders them off the held set:
+The Timers list, a timer's detail and its delete confirm are `TimersView`s of the live message
+([live-message.md](live-message.md)), and the stream's repaint renders them off the held set
+([event-rendering.md](event-rendering.md)):
 
-- every list, on any `timer` or `timer-gone` frame, re-stashing its rows in the same act
+- the list, on any `timer` or `timer-gone` frame, re-stashing its rows in the same act
   ([callback-data.md](callback-data.md), Form 3);
 - a detail, on its own timer's frames;
 - never a confirm, which shows nothing a frame changes;
-- a detail or confirm whose timer the set no longer holds becomes the list, claimed as one.
+- a detail or confirm whose timer the set no longer holds backs out to the list.
 
 A `timer-gone` for a timer the bot does not hold renders nothing. Run now re-renders nothing either:
-the run's own frames move the detail. A confirmed delete lands on the list, which the timer leaves
-with its `timer-gone`. The detail a tap opens fetches the fleet for its labels, as the capacity view
-does, and resolves the timer only after that call, so a frame landing meanwhile is not rendered
-over; the stream's re-render labels from the fleet the renderer holds.
+it makes the tapped detail the live message as it stands, and the run's own frames move it. A
+confirmed delete lands on the list, which the timer leaves with its `timer-gone`. The detail a tap
+opens fetches the fleet for its labels, as the capacity view does, and resolves the timer only after
+that call, so a frame landing meanwhile is not rendered over; the stream's repaint labels from the
+fleet the renderer holds.
 
 ## Times, icons and order
 

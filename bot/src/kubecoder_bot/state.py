@@ -1,4 +1,4 @@
-"""The live message each UI chat holds (spec §3.4): which message is live, and which view it shows.
+"""The live message each UI chat holds: which message is live, and which view it shows.
 
 One fact per UI chat, in memory and disposable like everything else the bot holds (D024): a
 restart starts every chat with none, and the next thing the operator taps or sends makes one. Every
@@ -9,7 +9,7 @@ The fact also carries the per-chat bookkeeping both writers of the live message 
 around "resolve the view, then write it", and the changes a deferred stream repaint has yet to
 render.
 
-The per-chat ``/create`` workflow state (whether a chat is awaiting a repo, and its repo
+The per-chat create workflow state (whether a chat is awaiting a repo, and its repo
 candidate list) lives in the PTB :class:`~telegram.ext.ConversationHandler` and
 ``context.chat_data`` — not here.
 """

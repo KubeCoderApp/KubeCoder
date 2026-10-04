@@ -300,8 +300,8 @@ project with no environment has every run skipped until it has one, and the time
 
 ## How you hear about a skip, a failure or a forced stop
 
-When a run is skipped or fails, the [Telegram bot](../using/telegram.md) posts a message to every
-chat it serves, with a notification sound. It names the timer and its repository, says skipped or
+When a run is skipped or fails, the [Telegram bot](../using/telegram.md) sends an alert to each of
+its alerts chats, with a notification sound. It names the timer and its repository, says skipped or
 failed and why, and names the environment the run reached where it reached one. Below that comes
 one line for each environment the run looked at and could not use, with the reason: the first five,
 then *… and N more*.

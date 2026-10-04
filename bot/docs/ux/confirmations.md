@@ -65,7 +65,7 @@ the operator is never surprised:
 
 ### Confirm every create
 
-In `/create`, **every** repo pick raises `repo_create_confirm` naming the exact `owner/Name`, and
+In the create flow, **every** repo pick raises `repo_create_confirm` naming the exact `owner/Name`, and
 creates only on explicit confirm — from the recents list and from a typed fuzzy search alike, and even
 for a single match. `pick_repo` does not branch on where the candidate came from: it renders the
 confirm and stays in `AWAITING_REPO` so the affirmative resolves against the same candidate stash.
@@ -99,8 +99,8 @@ nothing to gate. Where the refreshed card lands, and what happens to the prompt 
 
 ### The enrollment prompt is the gate, and there is nothing behind it
 
-A machine holding no credential asks to be enrolled, and the bot broadcasts an approve/deny prompt
-([../runtime/event-rendering.md](../runtime/event-rendering.md)). **Approve** mints, immediately —
+A machine holding no credential asks to be enrolled, and the bot sends an approve/deny prompt to
+its alerts chats as an alert ([../runtime/event-rendering.md](../runtime/event-rendering.md)). **Approve** mints, immediately —
 there is no `Yes, …` step after it, because this message *is* the gate. It earns that by naming
 everything the operator needs before tapping: the name asking, the **verification code** to compare
 against the screen of the machine in front of them, and — when that name already holds a credential —
@@ -123,4 +123,5 @@ controller has already established are unused has nothing equivalent to name.
 
 A tap on an env whose copies are already gone is a `200` with the env unchanged, so it re-renders as
 the terminal, button-less line rather than an error. A `409` — a copy whose on-disk location the
-controller refuses to delete — renders inline through the refusal path.
+controller refuses to delete — sets the refusal as a banner above the alert, its button kept
+([refusals.md](refusals.md)).

@@ -114,7 +114,7 @@ Four shapes recur in that ladder and are worth naming, because a new verb should
   call. The env-level ones GET the env purely to resolve its display label for the dialog copy; the
   session and timer ones resolve their item from the stash their row ref names instead.
 - **Lifecycle verbs** (`stopok`, `killok`, `start`, `rstok`, `rtok`) call the controller, which
-  returns the updated `Environment`, then track the message and render the detail into it. Restart
+  returns the updated `Environment`, then render the detail from it onto the tapped message. Restart
   needs no shape of its own: it answers `202` + the env like the rest.
 - **Op → render verbs** (`tnl`, the session stop) exist because the operation's own result is not an
   `Environment`: they call the op, then GET or re-render, then render. A confirmed session stop
@@ -143,14 +143,16 @@ Four shapes recur in that ladder and are worth naming, because a new verb should
   The owning handler acks **exactly once** — a delegated restart re-entering `create_entry` passes
   `already_answered=True`, because Telegram invalidates a query on the first answer and a second
   would raise.
-- **`_refuse`** posts a controller refusal as a **fresh** message so the menu or detail it came from
-  stays put. `on_callback`, `cmd_ls`, `cmd_capacity`, `cmd_clients` and `action_hub` each wrap their
-  work in `except ControllerError → _refuse`, which is what makes a controller outage
-  operator-visible rather than a pod-log traceback. What the message says is in
+- **`_refuse`** sets a controller refusal as a banner over the view the operator acted from, its
+  buttons kept, rather than as a message of its own. The handlers that call the controller —
+  `on_callback`, `action_hub`, `resend_view` and the create and rename flows among them — catch
+  `ControllerError` and hand it there, which is what makes a controller outage operator-visible
+  rather than a pod-log traceback. Where the banner lands and what it says are in
   [../ux/refusals.md](../ux/refusals.md).
 - **`on_error`** is registered with `add_error_handler` and catches whatever the typed handlers
-  missed. It posts a generic "something went wrong" to the effective chat, and swallows a failure
-  posting *that* so PTB's error machinery cannot loop back into it.
+  missed. It sets a generic `Something went wrong` banner the same way — holding the chat's lock as
+  a UI handler does, or onto the tapped alert for an alert's button — and swallows a failure writing
+  *that* so PTB's error machinery cannot loop back into it.
 
 ## Where each entry point sends the operator
 
@@ -165,6 +167,5 @@ Refresh and every « Back into it alike.
 the view needs an `env_id → label` map.
 
 `_show_home` is the one hub action that cannot refuse: it renders a fixed screen and calls no
-controller, so `action_hub`'s `except ControllerError` covers the `Envs` half alone. It releases every
-claim on the message it lands on first ([event-rendering.md](event-rendering.md)). `_show_timers`
+controller, so `action_hub`'s `except ControllerError` covers the `Envs` half alone. `_show_timers`
 cannot refuse either: it renders the timers the bot holds.

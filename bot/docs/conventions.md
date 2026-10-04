@@ -24,19 +24,17 @@ It therefore holds:
   `RenderedMessage` out — so the whole presentation layer is testable without a transport.
 
 What the adapter rule does **not** forbid is deciding what the operator is told. The controller pushes
-state and no display decision (D225), so the header word, the loudness and the standalone messages are
-worked out here, against the fleet the bot holds.
+state and no display decision (D225), so which changes alert the operator, and how loudly, is worked
+out here, against the fleet the bot holds.
 
-The rest of the in-process state is ephemeral and disposable: in `BotState` (`state.py`), which
-Telegram message renders which env per chat and which env list its card backs out to, which renders
-an env list per chat and which of the two (plus the one lock every writer of that message holds),
-which is showing one of an env's session screens and which one of the Timers screens; in
-`SessionSets` (`sessions.py`), the session set the stream last pushed per env
+The rest of the in-process state is ephemeral and disposable: in `BotState` (`state.py`), each UI
+chat's live message, the view it shows and the lock its two writers share
+([runtime/live-message.md](runtime/live-message.md)); in `SessionSets` (`sessions.py`), the session set the stream last pushed per env
 ([runtime/event-rendering.md](runtime/event-rendering.md)); and in `TimerSet` (`timers.py`), every
 timer the stream pushed since the connect ([runtime/timers.md](runtime/timers.md)). Losing it on
 restart costs the operator nothing they cannot recover by tapping **Envs** — see
 [runtime/http-service.md](runtime/http-service.md) for what a restart does and does not restore. The
-per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler` and
+per-chat create and rename workflow state lives in PTB's `ConversationHandler` and
 `context.chat_data`, not in `BotState`.
 
 ## Module map
@@ -52,12 +50,12 @@ per-chat `/create` and rename workflow state lives in PTB's `ConversationHandler
 | `stream.py`            | The fleet subscription ([runtime/fleet-subscription.md](runtime/fleet-subscription.md)). |
 | `fleet.py`             | The held fleet and what a change means ([runtime/fleet-view.md](runtime/fleet-view.md)). |
 | `events.py`            | Rendering pushed state ([runtime/event-rendering.md](runtime/event-rendering.md)). |
-| `messaging.py`         | The single send/edit path ([runtime/message-path.md](runtime/message-path.md)). |
+| `messaging.py`         | The outbound path: send, edit, delete, alert ([runtime/message-path.md](runtime/message-path.md)). |
 | `render.py`            | Pure rendering — the whole `ux/` tree describes what it emits.           |
 | `sessions.py`          | The pushed session set per env, and the two screens that render it ([runtime/event-rendering.md](runtime/event-rendering.md)). |
 | `stash.py`             | The D146 stash primitives ([runtime/callback-data.md](runtime/callback-data.md)). |
-| `state.py`             | `BotState` and its `SessionScreen` and `TimerClaim` dimensions.         |
-| `timers.py`            | The held timers, which change announces, and the Timers list's render-and-stash ([runtime/timers.md](runtime/timers.md)). |
+| `state.py`             | `BotState`: each UI chat's live message and its view ([runtime/live-message.md](runtime/live-message.md)). |
+| `timers.py`            | The held timers, which change alerts, and the Timers list's render-and-stash ([runtime/timers.md](runtime/timers.md)). |
 | `typing_indicator.py`  | `with_typing` ([runtime/typing-indicator.md](runtime/typing-indicator.md)). |
 
 ## `BotContext` and the offline-boot rule
@@ -71,7 +69,8 @@ feeds, so nothing else holds one. `main.py` hands the result to `create_app` and
 
 **The `Application` and the subscription are built only when `bot_token` is set.** A token-less boot
 leaves both `None` and `enable_polling` `False`, so the service still starts — the health probes
-answer and nothing contacts Telegram or the controller. Tests and a no-token deploy rely on this, so
+answer and nothing contacts Telegram or the controller. The settings are read first all the same, so
+a token-less boot still needs its alerts list (below). Tests and a no-token deploy rely on this, so
 any new code reaching for `context.application` or `context.stream` must guard for `None`.
 
 `build_application` stashes the five shared services on `application.bot_data` under `"controller"`,
@@ -98,14 +97,23 @@ ESO-materialised env vars; they never appear in code or a config file.
 
 `Settings` is a frozen dataclass, so a value read at boot is the value for the process lifetime.
 
-### Two chat-id lists: the UI chats and the alerts chats
+### Two chat roles, two static lists (D285)
+
+The operator ruled that the bot serves two kinds of chat. A **UI chat** shows the UI that can be
+reached from Home and nothing else — one live message, repainted as the fleet moves
+([runtime/live-message.md](runtime/live-message.md), D286). An **alerts chat** gets every push that
+needs the operator's attention, as an alert, and no UI
+([runtime/event-rendering.md](runtime/event-rendering.md)): since it shows no env screen, no alert
+carries a control that opens one, and an env starting, stopping or coming up is no alert at all. The
+lists are the bot's static configuration — two chat-id lists in the pod environment, the chart's
+`bot.allowedChatIds` and `bot.alertChatIds`, with no in-bot flow that sets them. One id may sit in
+both lists, for an operator who would rather have one chat than two: a private chat there holds both
+roles, a group the alerts role only, since the UI gate admits private chats alone.
 
 `_parse_chat_ids` parses both lists the same way, strictly: blanks between commas are skipped, and
 any other entry that is not an integer raises `SettingsError` naming the variable and the entry, so
 the bot refuses to start rather than run on a list shorter than the one configured. Negative ids are
-kept: Telegram group ids are negative. One id may sit in both lists: a private chat there holds both
-roles, a group the alerts role only. Both lists are static: they come from the pod environment
-alone, and nothing in the bot changes them.
+kept: Telegram group ids are negative.
 
 **The allow-list is the UI gate.** An allow-listed private chat passes the input gate whole
 ([runtime/handler-topology.md](runtime/handler-topology.md)). The list also names who may tap an

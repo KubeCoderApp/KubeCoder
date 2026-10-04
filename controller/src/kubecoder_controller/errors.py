@@ -76,9 +76,9 @@ def _status_message(body: Any) -> str:
 def cause_text(exc: BaseException) -> str:
     """The failure as **one short, readable line** for an operator-facing message.
 
-    The recorded detail becomes the env's ``status_reason`` and the body of the bot's error card,
-    and the instruction the operator must act on sits *behind* this text — so it has to stay one
-    readable sentence's worth, whatever was raised.
+    The recorded detail becomes the env's ``status_reason`` and the reason the bot's failed alert
+    gives, and the instruction the operator must act on sits *behind* this text — so it has to stay
+    one readable sentence's worth, whatever was raised.
 
     Three classes, and only two contribute the exception's own words. A :class:`ProblemException`
     stringifies to its title (*"node srvk8s4 is at its environment limit"*) — prose this controller

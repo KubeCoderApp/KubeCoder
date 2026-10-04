@@ -9,7 +9,7 @@ button), `url_button()` (an `http(s)` link button), and the `cb()` / `cb2()` dat
 ## Two buttons to a row
 
 **No inline row holds more than two buttons.** The limit binds every inline keyboard the bot
-renders — the env card, the lists, the prompts and the broadcasts alike: controls sit in pairs, and a
+renders — the env card, the lists, the prompts and the alerts alike: controls sit in pairs, and a
 keyboard with more controls than one pair grows another row rather than widening one. That is why
 the active env list ends on `[Create, Stopped]` / `[« Back]` and not on a three-button row. The
 action bar is a reply keyboard, not an inline one, and keeps its own one-row shape
@@ -135,7 +135,7 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
   in ([shared-rules.md](../../../packages/kubecoder-contracts/docs/shared-rules.md)). The sort is in
   `render.py` and therefore covers both lists and every way in alike, and it replaces the
   controller's own list order. The key takes the **rendered label** rather than an `Environment`,
-  which is what lets `/capacity`'s per-env rows sort by the same comparison: those rows hold a
+  which is what lets the Capacity view's per-env rows sort by the same comparison: those rows hold a
   `CapacityEnvironment` joined to the handler's label map
   ([status-formatting.md](status-formatting.md)) — the handler builds it with the same
   `display_label`, so both screens compare the same strings — and a row missing from that map sorts
@@ -172,8 +172,8 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
   so it carries no affirmative button.
 - **Issues notification** (`issues_notification`): one single-button row, `Clean up`, and only while
   a cleanup is pending — once nothing is pending it re-renders to a terminal, button-less line. It
-  carries **no env-nav button**: this is a fresh, untracked broadcast, and a `CB_ENV` control on it
-  would re-track the env-detail card onto the notification and orphan the real one.
+  carries **no env-nav button**: it is an alert, and no alert navigates — the alerts chat shows no
+  env screen ([../conventions.md](../conventions.md), D285).
 - **Clients list** (`clients_view`): one single-button row per named client, labelled
   `{name} · {source}` — the wire's own word for where its credential comes from, beside the name the
   way an env row carries its status, so which clients can be revoked is legible before the operator
@@ -185,9 +185,9 @@ the same shape, and a confirmed Revoke re-lists for the same reason.
   ([confirmations.md](confirmations.md)). Both controls carry the `<gentoken>:<index>` pair the row
   that opened the screen did, so row, detail, confirm and confirmed revoke all address one stashed
   client.
-- **Enrollment prompt** (`enrollment_prompt`): one row, `[Approve, Deny]`, on a fresh untracked
-  broadcast. Like the issues notification it carries **no env-nav button** — it names no env at all —
-  and an answered prompt is edited into a button-less terminal.
+- **Enrollment prompt** (`enrollment_prompt`): one row, `[Approve, Deny]`, on an alert. Like the
+  issues notification it carries **no env-nav button** — it names no env at all — and an answered
+  prompt is edited into a button-less terminal.
 - **The action bar** (`action_keyboard`) is a `ReplyKeyboardMarkup`, not an inline keyboard — see
   [navigation.md](navigation.md). It carries no `« Back` (it *is* the always-available top level) and
   no Help.

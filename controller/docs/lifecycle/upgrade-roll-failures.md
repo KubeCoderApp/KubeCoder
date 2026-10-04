@@ -47,7 +47,7 @@ with `op=stop` it answers `stopping`/`stopped` *before* the error is ever read
 be invisible and the env would read as a plain, silent `stopped`. The failure path therefore writes
 `op=start` — the honest marker, since the env's *desired* state is running — **and** the error, as
 one unit under the store's per-env lock, then reconciles, so the env derives `error` and the
-reconciler publishes it, which is what makes the operator's card loud.
+reconciler publishes it, which is what sends the operator the bot's loud failed alert.
 
 **And it does not reach for `start()` to get to a bring-up op.** `start()` clears the error,
 re-checks admission and submits a bring-up which, against a still-alive stale pod, hits

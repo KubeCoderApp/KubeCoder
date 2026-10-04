@@ -39,7 +39,7 @@ first alone.
   state stream and advanced by the frames that stream pushes
   ([fleet-view.md](../../bot/docs/runtime/fleet-view.md)). It is never read back as truth by anything
   but the bot's own rendering, nothing of it is durable, and the next connect re-reads it whole. The
-  operator's `Envs` / `/ls` fetches for itself.
+  operator's **Envs** tap fetches for itself.
 - The **mcp-server** adapter has the same shape over surface ① alone (D151).
 
 The property to preserve: **no component is the sole memory of an environment.** Anything that must

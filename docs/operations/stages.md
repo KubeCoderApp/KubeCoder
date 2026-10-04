@@ -25,6 +25,7 @@ own `config/<stage>/` directory there plus an entry in Argo's application regist
 | `timers.overflowSlots` / `timers.queueMinutes` | 2 / 30 | 2 / 30 |
 | OpenBao ESO leaves | `eso/prd/kubecoder/dev/*` | `eso/prd/kubecoder/prd/*` |
 | Telegram bot identity | the `dev/bot-token` leaf | the `prd/bot-token` leaf |
+| Telegram alerts chats (`bot.alertChatIds`) | the operator's DM, also its app chat | the homelab alerts group |
 
 Namespace-local Secret *names* are identical in both (`kubecoder-bot-token`,
 `kubecoder-client-token-bot`, …) — isolation comes from the namespace, not from naming. The base URL appears twice per stage and

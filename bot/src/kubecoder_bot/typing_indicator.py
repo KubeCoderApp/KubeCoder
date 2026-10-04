@@ -15,21 +15,19 @@ Three consequences, each of which is a design constraint here:
 1. **It expires**, so one send covers only the first third of a fifteen-second call — hence the
    re-issue ticker at :data:`TYPING_INTERVAL_SECONDS`, just inside the 5s window.
 2. **There is no way to take it down early.** The only things that clear it are the expiry and a
-   *message* from the bot — and most flows here answer by **editing** the tapped card in place
+   *message* from the bot — and most flows here answer by **editing** the tapped message in place
    (``send_or_edit`` takes the ``edit_message_text`` branch when it has a ``message_id``), which is
    not a message arrival. So an action raised for a 200ms tap would sit in the header for the rest
    of the ~5s window with nothing running — the misleading-feedback class §3 exists to remove.
-3. **A message the bot sends clears it.** The typed-input flows fresh-send a D173 placeholder
-   ("Searching…" / "Renaming…") *before* their controller call, so an action raised before that
-   placeholder is wiped by it within ~100ms, leaving no animation until the next tick.
+3. **A message the bot sends clears it.** That costs the typed-input flows nothing: they send
+   nothing before their controller call (D173), so the send that clears the indicator is the answer
+   it was standing in for.
 
 **Hence the start delay** (:data:`TYPING_START_DELAY_SECONDS`): nothing is sent until the action
 has already been running for that long. A fast action finishes first and raises **no** indicator at
-all — which is exactly Telegram's own "noticeable amount of time" guidance, and which resolves (2)
-and (3) together: a quick tap leaves nothing lingering, and the typed flows' placeholder has long
-since gone out by the time the first action is sent, so there is nothing left to clear it. It also
-means a tap's ``answerCallbackQuery`` — which dismisses the client-side button spinner — is no
-longer held behind a chat-action round-trip.
+all — which is exactly Telegram's own "noticeable amount of time" guidance, and which resolves (2):
+a quick tap leaves nothing lingering. It also means a tap's ``answerCallbackQuery`` — which
+dismisses the client-side button spinner — is no longer held behind a chat-action round-trip.
 
 **The seam is the handler entry point, not the controller call.** ``_controller(context)`` returns
 a :class:`~kubecoder_bot.controller_client.ControllerClient` that holds neither the ``Bot`` nor a

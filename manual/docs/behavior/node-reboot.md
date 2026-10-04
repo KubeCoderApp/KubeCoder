@@ -63,7 +63,7 @@ and released while an environment is down is on
 ## No message reaches you while it happens
 
 The Telegram bot is on the node too, and it comes back a little after KubeCoder does. The bot
-announces the changes it *watches* happen, so everything that moved before it was up — including an
+alerts on the changes it *watches* happen, so everything that moved before it was up — including an
 environment that could not be brought back — is simply the state it finds when it connects, and it
 adopts that silently ([what you are told](../using/telegram.md#messages-the-bot-sends-on-its-own)).
 Nothing announces it afterwards.
