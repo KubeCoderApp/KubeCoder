@@ -70,10 +70,10 @@ what you send arrive silently, and redraws never notify. What needs your attenti
 **When the bot restarts, it forgets which message is the app's.** The message on screen stops
 redrawing itself. Tap any button on it and it is the app again; send anything instead and Home
 arrives below, leaving the old message where it is. The action bar stays where it was: the restart
-sends no welcome, and the one you have still carries the bar. Its environment buttons keep working
-across the restart, because each one names its environment. A button that
-needed what the bot remembered — a session row, a launch folder, a client, a repository in the
-create flow — [lands on a screen that is safe](#stale-taps) and acts on nothing.
+sends no welcome, and the one you have still carries the bar. The old message's environment buttons
+keep working across the restart, because each one names its environment. A button that needed what
+the bot remembered — a session row, a launch folder, a client, a repository in the create flow —
+[lands on a screen that is safe](#stale-taps) and acts on nothing.
 
 When something the bot has to ask KubeCoder for takes more than a moment — a repository search,
 which can run to a good many seconds, a session start, a button on an environment's card — it raises
