@@ -115,8 +115,8 @@ CB_CLIENT_REVOKE_OK = "clrvok"  # clrvok:<gentoken>:<index> — confirmed revoke
 # The enrollment prompt's two answers (187). Unlike the clients screen above, these carry the
 # enrollment request id INLINE (D146 form 1): the prompt is an unsolicited broadcast that can sit on
 # screen across a bot restart, which drops the in-memory ``chat_data`` a stash lives in — and a
-# stash miss degrades to :func:`view_expired`, stranding a request the operator is looking at and
-# can still answer. The id is bounded by the wire contract (22 chars), so ``<verb>:<id>`` is ~28
+# stash miss degrades to the env list, stranding a request the operator is looking at and can still
+# answer. The id is bounded by the wire contract (22 chars), so ``<verb>:<id>`` is ~28
 # bytes of the 64 available.
 CB_ENROLL_OK = "enrok"  # enrok:<requestId> — approve the enrollment (the controller mints)
 CB_ENROLL_NO = "enrno"  # enrno:<requestId> — deny it (nothing is minted)
@@ -210,11 +210,9 @@ def url_button(text: str, url: str) -> InlineKeyboardButton:
 class RenderedMessage:
     text: str
     buttons: list[list[InlineKeyboardButton]] = field(default_factory=list)
-    # The persistent reply-keyboard action bar (BT-01). Set by :func:`keyboard_carrier` and by the
-    # two typed-input placeholders (:func:`renaming_placeholder` / :func:`searching_placeholder`) —
-    # every other producer leaves it ``None``. The fresh-send path attaches it (mutually exclusive
-    # with the inline ``buttons``); an edit never carries a reply keyboard. See
-    # ``messaging.send_or_edit``.
+    # The persistent reply-keyboard action bar (BT-01). Set by :func:`keyboard_carrier` alone. The
+    # fresh-send path attaches it (mutually exclusive with the inline ``buttons``); an edit never
+    # carries a reply keyboard. See ``messaging.send_or_edit``.
     reply_keyboard: ReplyKeyboardMarkup | None = None
 
 
@@ -351,42 +349,6 @@ def home() -> RenderedMessage:
         [button("Clients", cb(CB_CLIENTS))],
     ]
     return RenderedMessage(text, rows)
-
-
-# --- typed-input placeholders (D173) ----------------------------------------------------
-#
-# The two flows that read **typed** operator text — the rename capture and the /create fuzzy
-# search — fresh-send one of these BEFORE the controller call, then fresh-send the result as a
-# NEW message below it; the placeholder is left in place. Two things fall out of its fresh send:
-#
-# 1. It carries the reply keyboard, so the action bar is back the moment the operator hits send
-#    (only a fresh send can carry one).
-# 2. It lands BELOW the operator's typed message, and the result sent after it lands lower
-#    still — instead of the result being edited into a card that has scrolled above what the
-#    operator just wrote.
-#
-# The result cannot land ON the placeholder: a message sent carrying a reply keyboard cannot be
-# edited at all (Telegram rejects ``editMessageText`` on it, #301), and Telegram permits one
-# ``reply_markup`` per message, so the result's inline keyboard could not share a message with
-# the bar anyway. Both placeholders therefore carry the keyboard and **no** inline buttons
-# (``send_or_edit`` prefers the reply keyboard, so an inline button here would be silently
-# dropped); the result's inline keyboard arrives with the result's own fresh send.
-#
-# This is a **typed-input-only** pattern: a button flow has a tapped card to edit in place and
-# gets no placeholder.
-
-
-def renaming_placeholder() -> RenderedMessage:
-    """The placeholder for a typed rename, sent before ``rename_environment`` and left in place;
-    the refreshed env card (or, on a refusal, the refusal) fresh-sends below it."""
-    return RenderedMessage("Renaming…", reply_keyboard=action_keyboard())
-
-
-def searching_placeholder(query: str) -> RenderedMessage:
-    """The placeholder for a typed /create fuzzy search, sent before ``search_repos`` and left in
-    place; the matches picker (or the refusal) fresh-sends below it. Names the query the same way
-    the picker's title does, so the search string reads identically across the two."""
-    return RenderedMessage(f"Searching for “{esc(query)}”…", reply_keyboard=action_keyboard())
 
 
 # --- repo pickers (the /create workflow) ------------------------------------------------
@@ -1188,23 +1150,6 @@ def rename_prompt(env_id: str, label: str) -> RenderedMessage:
         ]
     ]
     return RenderedMessage(text, buttons)
-
-
-# --- retiring a spent rename prompt (D173) ----------------------------------------------
-#
-# A terminal rename refusal ends the conversation, and the prompt's ``Clear`` is **dead** by then:
-# ``renclr:`` is registered only in the conversation's AWAITING_NAME state, so after END it reaches
-# the catch-all callback handler, which has no ``renclr`` branch — it acks and does nothing. No card
-# was created, so the prompt is still the live message: its ``« Back`` re-renders the detail onto
-# it, a working recovery control, so only the dead ``Clear`` is retired and the navigation is kept.
-
-
-def rename_not_applied(env_id: str) -> RenderedMessage:
-    """The rename prompt after a **terminal** rename refusal (anything but the ``name-conflict``
-    retry, which leaves the prompt live). The refusal itself is rendered separately; this retires
-    the prompt's now-dead ``Clear`` while **keeping** its ``« Back`` → that env's detail (see the
-    note above)."""
-    return RenderedMessage("Rename not applied.", [[button("« Back", cb(CB_ENV, env_id))]])
 
 
 def agent_notification(label: str, message: str) -> RenderedMessage:
@@ -2187,8 +2132,8 @@ _RETRY_LINE = "That action didn't go through. Please try again in a moment."
 
 
 def refusal(problem: Problem) -> str:
-    """Render a controller problem+json refusal inline (admission 409, namespace 403,
-    validation 422, …) directly from the response — not as a separate event.
+    """Render a controller problem+json refusal (admission 409, namespace 403, validation 422, …)
+    as the banner set above the view the operator acted from.
 
     Every problem type's ``detail`` is curated operator-facing copy and renders verbatim —
     except ``internal``, the one type whose detail describes what broke *inside* the controller
@@ -2243,41 +2188,17 @@ def without_banner(text: str) -> str:
 
 
 def something_went_wrong() -> str:
-    """The last-resort error notice (R1): the text the PTB error handler posts when an otherwise-
-    unhandled exception escapes a handler, so a failed action always yields operator-visible
-    feedback instead of a silently dismissed spinner. Deliberately generic — a genuine controller
-    refusal renders its specific problem via :func:`refusal`; this is only the net for the rest."""
+    """The last-resort error banner (R1): what the PTB error handler sets above the view the
+    operator acted from when an otherwise-unhandled exception escapes a handler, so a failed action
+    always yields operator-visible feedback instead of a silently dismissed spinner. Deliberately
+    generic — a genuine controller refusal renders its specific problem via :func:`refusal`; this is
+    only the net for the rest."""
     return f"<b>Something went wrong</b>\n{_RETRY_LINE}"
 
 
-def view_expired() -> RenderedMessage:
-    """The stale-tap recovery terminal for a token-addressed ``cb2`` action whose per-chat stash is
-    gone (D146). A two-argument session / launch-cwd button carries only
-    ``<envtok>:<index>`` — the env id is out of the inline data — so once the stash that keyed the
-    token is evicted or lost (a bot restart drops the in-memory ``chat_data``), the token can no
-    longer recover the env id. The tap therefore degrades to a **non-env-specific** recovery — a
-    terminal line + an Envs control back to the env list — and NEVER acts (it can't act on the
-    wrong env because it resolves to no env at all). This is the accepted 64-byte-fit tradeoff,
-    consistent with the bot's stale-tap-recovery posture (R4).
-
-    The clients screen (187) shares this terminal for the same reason: its buttons carry a
-    per-render generation token, which addresses no env either, so a miss resolves to nothing."""
-    return RenderedMessage(
-        "That view has expired — open Envs to continue.",
-        [[button("Envs", cb(CB_MENU, "ls"))]],
-    )
-
-
-def workflow_interrupted(flow: str) -> RenderedMessage:
-    """The terminal line for a ``/create`` or ``/rename`` ended by a message that is not its typed
-    answer — one carrying no text, an edit, a forward (R5's navigation rule) — ``flow`` is the word
-    for which, "create" or "rename". Said rather than swallowed: without it the operator would watch
-    what they sent do nothing.
-
-    Carries the same Envs control :func:`view_expired` does, and for the same reason — the flow is
-    over and the screen it left behind is spent, so the recovery is a route on rather than a
-    retry."""
-    return RenderedMessage(
-        f"Something else arrived, so the {flow} was cancelled — nothing was applied.",
-        [[button("Envs", cb(CB_MENU, "ls"))]],
-    )
+def view_expired() -> str:
+    """The banner a tap whose stash is gone lands under (D146): a token-addressed button —
+    ``<envtok>:<index>`` for a session or a launch folder, ``<gentoken>:<index>`` for a client —
+    carries no env id, so once the stash keying its token is evicted or lost with a restart the tap
+    resolves to nothing. It acts on nothing, and the env list renders under this banner."""
+    return "<b>That view expired</b>"

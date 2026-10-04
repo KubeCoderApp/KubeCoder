@@ -45,12 +45,12 @@ def test_a_deleted_message_is_gone_and_can_be_neither_edited_nor_deleted(control
 
 def test_a_message_sent_with_a_reply_keyboard_cannot_be_edited(controller) -> None:  # #301
     async def body(d) -> None:
-        bar = await send_or_edit(d.app.bot, CHAT_ID, render.renaming_placeholder())
+        bar = await send_or_edit(d.app.bot, CHAT_ID, render.keyboard_carrier())
         assert d.rec.held()[bar].reply_keyboard
 
         with pytest.raises(BadRequest, match="Message can't be edited"):
             await send_or_edit(d.app.bot, CHAT_ID, render.RenderedMessage("over it"), bar)
-        assert d.rec.held()[bar].text == render.renaming_placeholder().text
+        assert d.rec.held()[bar].text == render.keyboard_carrier().text
 
     drive(controller, body)
 

@@ -21,7 +21,6 @@ from kubecoder_bot.controller_client import ControllerError
 from kubecoder_bot.render import EnvList, cb, cb2
 from kubecoder_bot.state import (
     CAPACITY,
-    EXPIRED,
     HOME,
     ClientScreen,
     ClientsView,
@@ -113,9 +112,13 @@ def _list_on(
 
 def _edits_on(d, message_id: int) -> list[dict]:
     """Every editMessageText payload aimed at ``message_id``, in order. Flows that touch several
-    messages (a typed-input placeholder, the result fresh-sent below it — D173) need per-message
-    assertions rather than "the last edit"."""
+    messages need per-message assertions rather than "the last edit"."""
     return [p for p in d.rec.of("editMessageText") if p["message_id"] == message_id]
+
+
+def _bannered(banner: str, content: str) -> str:
+    """The text of a view rendered under ``banner`` (spec §3.7): a quote block above it."""
+    return f"<blockquote>{banner}</blockquote>\n{content}"
 
 
 def _callback_data(payload: dict) -> list[str]:
@@ -179,8 +182,8 @@ def _sends_when_called(d, controller, method: str) -> list[list[dict]]:
     """Arm the controller fake to snapshot the sendMessage payloads already recorded at the instant
     ``method`` is called, and return the (initially empty) list of snapshots. The controller fake's
     call log and the transport's log are separate ordered lists, so this is what makes their
-    interleaving assertable — specifically that a typed-input flow's placeholder goes out BEFORE
-    the controller call rather than after it (CT-07)."""
+    interleaving assertable — specifically that a typed-input flow sends nothing ahead of its
+    controller call (spec §3.8)."""
     snapshots: list[list[dict]] = []
 
     def observe(call: tuple) -> None:
@@ -555,72 +558,79 @@ def test_typed_text_during_create_triggers_fuzzy_search(controller) -> None:
     drive(controller, body)
 
 
-def test_search_sends_bar_carrying_placeholder_then_fresh_sends_the_picker_below(
+def test_a_search_sends_the_match_picker_below_the_query_and_deletes_the_prompt(
     controller,
-) -> None:
-    # §1 (D173, reshaped by #301): the repo-search query is the bot's other typed-input flow, so
-    # it takes the same shape as the rename — a fresh placeholder carrying only the reply
-    # keyboard, sent before the call, then the matches picker fresh-sent as a NEW message below it
-    # (bringing the inline keyboard). The placeholder is left in place: a bar-carrying message
-    # cannot be edited (Telegram rejects editMessageText on it — the #301 failure).
+) -> None:  # V26 / spec §3.8
+    # The matches picker is sent below the typed query, and the picker the query answered is
+    # deleted: no "Searching…" placeholder goes out, and the chat is left holding the one picker.
     controller.matches = [scored("pvginkel/DesignAssistant", 2)]
 
     async def body(d) -> None:
         await d.message("Create")
+        prompt = d.live().message_id
         sends_before = len(d.rec.of("sendMessage"))
         await d.message("desin")
 
-        placeholder, picker = d.rec.of("sendMessage")[-2:]
-        assert len(d.rec.of("sendMessage")) == sends_before + 2  # the placeholder + the picker
-        assert "Searching" in placeholder["text"]
-        assert "desin" in placeholder["text"]  # names the query, as the picker's title does
-        kb = RecordingRequest.reply_keyboard(placeholder)
-        assert kb is not None
-        assert kb["keyboard"] == [_ACTION_BAR_ROW]
-
-        assert "Matches" in picker["text"]  # the existing title, unchanged
-        assert "desin" in picker["text"]
+        assert len(d.rec.of("sendMessage")) == sends_before + 1  # the picker, and nothing else
+        picker = d.rec.of("sendMessage")[-1]
+        assert picker["text"].startswith("<b>Matches</b> for “desin”")
         assert "0" in _pick_indices(_callback_data(picker))
-        assert d.rec.of("editMessageText") == []  # nothing in this flow edits — the bar stays
+        assert RecordingRequest.reply_keyboard(picker) is None
+        assert picker["disable_notification"] is True
+        assert _deleted(d) == [SENT_MESSAGE_ID, prompt]  # the carrier, then the prompt
+        assert list(d.rec.held()) == [d.live().message_id]
+        assert d.live().view == CreateView(_gen_token(_callback_data(picker)))
+        assert d.rec.of("editMessageText") == []
 
     drive(controller, body)
 
 
-def test_search_placeholder_is_sent_before_the_controller_call(controller) -> None:  # CT-07
+def test_a_search_sends_nothing_before_the_controller_call(controller) -> None:  # V26
     controller.matches = [scored("pvginkel/DesignAssistant", 2)]
 
     async def body(d) -> None:
         await d.message("Create")
+        sends_before = list(d.rec.of("sendMessage"))
         at_call = _sends_when_called(d, controller, "search_repos")
         await d.message("desin")
 
-        assert len(at_call) == 1
-        assert "Searching" in at_call[0][-1]["text"]
-        assert RecordingRequest.reply_keyboard(at_call[0][-1]) is not None
+        assert at_call == [sends_before]  # no placeholder ahead of the search
 
     drive(controller, body)
 
 
-def test_search_refusal_fresh_sends_below_the_placeholder_and_stays_awaiting(controller) -> None:
-    # CT-07: a refusal must not touch the bar-carrying placeholder (it cannot be edited — #301):
-    # it arrives as a NEW message below it, the placeholder stays put with its wording untouched
-    # (the Q2 ruling), and the flow stays in AWAITING_REPO so the next typed text is a retry.
-    controller.raise_on["search_repos"] = controller_down_error()
+def test_a_search_refusal_re_sends_the_picker_under_the_banner_and_stays_awaiting(
+    controller,
+) -> None:  # V25 / V26
+    # The refusal re-renders the picker the query answered below it, under a banner, its buttons
+    # kept; the picker it replaces is deleted, and the flow stays in AWAITING_REPO so the next
+    # typed text is a retry. No refusal is a message of its own.
+    error = controller_down_error()
+    controller.raise_on["search_repos"] = error
 
     async def body(d) -> None:
         await d.message("Create")
-        sends_before = len(d.rec.of("sendMessage"))
+        prompt, view = d.live().message_id, d.live().view
+        recents = d.rec.held()[prompt].payload
         await d.message("desin")
-        placeholder, refusal = d.rec.of("sendMessage")[-2:]
-        assert len(d.rec.of("sendMessage")) == sends_before + 2  # the placeholder + the refusal
-        assert "Searching" in placeholder["text"]  # left in place, unchanged
-        assert "Controller unreachable" in refusal["text"]
-        assert d.rec.of("editMessageText") == []  # the placeholder is never edited
+
+        again = d.live().message_id
+        shown = d.rec.held()[again].payload
+        assert again != prompt
+        assert (
+            shown["text"]
+            == f"<blockquote>{render.refusal(error.problem)}</blockquote>\n" + (recents["text"])
+        )
+        assert shown["reply_markup"] == recents["reply_markup"]  # the picker's buttons stay
+        assert prompt in _deleted(d)
+        assert list(d.rec.held()) == [again]
+        assert d.live().view == view
 
         controller.raise_on.pop("search_repos")
         controller.matches = [scored("pvginkel/DesignAssistant", 2)]
         await d.message("desin2")  # still awaiting a repo → a retry, not an idle re-send
         assert ("search_repos", "desin2") in controller.calls
+        assert "<blockquote>" not in d.rec.held()[d.live().message_id].text  # the banner cleared
 
     drive(controller, body)
 
@@ -819,7 +829,7 @@ def test_action_bar_label_exclusion_does_not_break_normal_mid_create_search(cont
     drive(controller, body)
 
 
-# --- AC4: blocked create renders inline -------------------------------------------------
+# --- AC4: a blocked create renders under a banner ------------------------------------------
 
 
 def test_create_blocked_renders_refusal_and_creates_nothing(controller) -> None:
@@ -831,9 +841,10 @@ def test_create_blocked_renders_refusal_and_creates_nothing(controller) -> None:
         tok = _picker_token(d)
         await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
         await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)  # create is behind the confirm
-        # the refusal is a fresh message carrying the capacity numbers + a hint (R6)
-        assert "5/5" in d.rec.last_text()
-        assert "Stop or delete" in d.rec.last_text()
+        # the confirm re-renders under the refusal: the capacity numbers + a hint (R6)
+        assert "5/5" in d.rec.held()[70].text
+        assert "Stop or delete" in d.rec.held()[70].text
+        assert cb2(render.CB_REPO_OK, tok, "0") in _callback_data(d.rec.held()[70].payload)
 
     drive(controller, body)
 
@@ -1260,14 +1271,32 @@ def test_kill_cancel_returns_to_detail_with_no_action(controller) -> None:  # BT
     drive(controller, body)
 
 
-def test_kill_refusal_surfaces_inline(controller) -> None:  # BT-03 / RE-01
-    # A controller refusal on Kill surfaces inline via _refuse, like every other lifecycle refusal.
-    controller.raise_on["kill_environment"] = admission_error()
+def test_a_kill_refusal_re_renders_the_confirm_under_the_banner(controller) -> None:  # V25
+    # A controller refusal on Kill re-renders the view tapped — the confirm — in place, under the
+    # refusal as a banner, its buttons kept so a retry works; no message of its own is sent.
+    error = admission_error()
+    controller.raise_on["kill_environment"] = error
+    controller.by_id["e-1"] = make_env("e-1")
 
     async def body(d) -> None:
+        await d.tap(cb(render.CB_KILL, "e-1"), message_id=80)
+        confirm = d.rec.held()[80].payload
+        sends_before = len(d.rec.of("sendMessage"))
         await d.tap(cb(render.CB_KILL_OK, "e-1"), message_id=80)
+
         assert ("kill_environment", "e-1") in controller.calls
-        assert "capacity" in d.rec.last_text().lower()  # the refusal rendered inline
+        shown = d.rec.held()[80].payload
+        assert shown["text"] == _bannered(render.refusal(error.problem), confirm["text"])
+        assert "at capacity" in shown["text"]  # the admission-blocked extras ride the banner
+        assert shown["reply_markup"] == confirm["reply_markup"]
+        assert len(d.rec.of("sendMessage")) == sends_before
+        assert d.live() == Live(
+            80, EnvView("e-1", EnvList.active, EnvScreen.dialog, dialog=Dialog.kill)
+        )
+
+        del controller.raise_on["kill_environment"]
+        await d.tap(cb(render.CB_KILL_OK, "e-1"), message_id=80)  # the retry, from the banner
+        assert "<blockquote>" not in d.rec.held()[80].text  # the next render clears it
 
     drive(controller, body)
 
@@ -1360,19 +1389,22 @@ def test_tunnel_login_required_alerts_the_device_login(controller) -> None:  # B
     drive(controller, body)
 
 
-def test_tunnel_start_refusal_renders_inline(controller) -> None:  # BT-02 (refusal)
+def test_tunnel_start_refusal_renders_inline(controller) -> None:  # BT-02 (refusal) / V25
     from kubecoder_bot.controller_client import ControllerError
     from kubecoder_contracts import Problem
 
-    controller.raise_on["start_tunnel"] = ControllerError(
-        409, Problem(type="conflict", title="env is not running", status=409)
-    )
+    error = ControllerError(409, Problem(type="conflict", title="env is not running", status=409))
+    controller.raise_on["start_tunnel"] = error
+    controller.by_id["e-1"] = ready_env("e-1")
 
     async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        card = d.rec.held()[80].text
+        calls_before = len(controller.calls)
         await d.tap(cb(render.CB_TUNNEL, "e-1"), message_id=80)
-        # a start refusal renders inline via _refuse; no get_environment is reached
-        assert "not running" in d.rec.last_text()
-        assert not any(c[0] == "get_environment" for c in controller.calls)
+        # the card re-renders under the refusal; no get_environment is reached
+        assert d.rec.held()[80].text == _bannered(render.refusal(error.problem), card)
+        assert controller.calls[calls_before:] == [("start_tunnel", "e-1")]
 
     drive(controller, body)
 
@@ -1458,14 +1490,19 @@ def test_open_session_detail_renders_from_the_stash(controller) -> None:  # TD-0
     drive(controller, body)
 
 
-def test_session_detail_lost_token_recovers_never_acts(controller) -> None:  # D146 stale recovery
+def test_session_detail_lost_token_recovers_never_acts(controller) -> None:  # D146 / V25
     # A detail tap whose token has no stash (fresh chat / post-restart) can't recover the env id,
-    # so it degrades to the non-env-specific recovery terminal — no fetch, no action.
+    # so it acts on nothing: the env list renders in its place under the expired banner.
+    controller.list_result = [make_env("e-1")]
+
     async def body(d) -> None:
         await d.tap(cb2(render.CB_SESSION, render.envtok("e-1"), "0"), message_id=80)
-        assert controller.calls == []  # no call, no action
-        assert "expired" in d.rec.last_text().lower()
-        assert d.rec.last_callback_data() == [cb(render.CB_MENU, "ls")]  # Envs, not a session tap
+        assert controller.calls == [("list_environments",)]  # the list, and no action
+        assert d.rec.held()[80].text == _bannered(
+            render.view_expired(), render.env_list([make_env("e-1")]).text
+        )
+        assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()  # the list's own rows
+        assert d.live() == Live(80, EnvListView(EnvList.active))
 
     drive(controller, body)
 
@@ -1570,10 +1607,10 @@ def test_pick_folder_starts_with_cwd_then_relists(controller) -> None:  # BT-02
 
 
 def test_pick_folder_controller_refusal_renders_inline(controller) -> None:  # slice 049 (refusal)
-    # A controller refusal on the picker→tap start path surfaces inline via _refuse, like every
-    # other controller-call refusal: the picker renders with its candidate rows, then a folder tap
-    # raises on start_session → the refusal renders inline and the Sessions list is NOT re-rendered
-    # as a success.
+    # A controller refusal on the picker→tap start path takes the banner like every other
+    # controller-call refusal: the picker renders with its candidate rows, then a folder tap raises
+    # on start_session → the picker re-renders under the refusal and the Sessions list is NOT
+    # re-rendered as a success.
     from kubecoder_bot.controller_client import ControllerError
     from kubecoder_contracts import Problem
 
@@ -1598,9 +1635,10 @@ def test_pick_folder_controller_refusal_renders_inline(controller) -> None:  # s
         assert not any(c[0] == "start_session" for c in controller.calls)
 
         await d.tap(cb2(render.CB_SESSION_CWD, tok, "1"), message_id=80)  # pick index 1
-        # the start was attempted with the exact chosen cwd, then refused inline
+        # the start was attempted with the exact chosen cwd, then refused
         assert ("start_session", "e-1", "DesignAssistant/docs") in controller.calls
-        assert "worker unreachable" in d.rec.last_text()  # the inline refusal (_refuse)
+        assert "worker unreachable" in d.rec.last_text()  # the banner
+        assert cb2(render.CB_SESSION_CWD, tok, "1") in d.rec.last_callback_data()  # the picker
         # the refusal short-circuits before any success re-render of the Sessions list
         assert cb(render.CB_SESSION_START, "e-1") not in d.rec.last_callback_data()
 
@@ -1609,17 +1647,16 @@ def test_pick_folder_controller_refusal_renders_inline(controller) -> None:  # s
 
 def test_pick_folder_lost_token_recovers_never_acts(controller) -> None:  # D146 stale recovery
     # A folder tap whose token has no stash (fresh chat / post-restart — the in-memory chat_data is
-    # gone) can't recover the env id (it is out of the callback_data), so it degrades to the
-    # non-env-specific recovery terminal and starts NOTHING — never a re-fetch, never an action.
+    # gone) can't recover the env id (it is out of the callback_data), so it lands on the env list
+    # under the expired banner and starts NOTHING — never a re-fetch, never an action.
     controller.cwds = ["DesignAssistant", "Other"]
 
     async def body(d) -> None:
         await d.tap(cb2(render.CB_SESSION_CWD, render.envtok("e-1"), "0"), message_id=80)
         # a token miss doesn't even re-fetch — it can't know which env to fetch for
-        assert not any(c[0] == "list_session_cwds" for c in controller.calls)
-        assert not any(c[0] == "start_session" for c in controller.calls)
-        assert "expired" in d.rec.last_text().lower()  # the recovery terminal
-        assert d.rec.last_callback_data() == [cb(render.CB_MENU, "ls")]  # Envs, not a folder tap
+        assert controller.calls == [("list_environments",)]
+        assert d.rec.held()[80].text.startswith(_bannered(render.view_expired(), ""))
+        assert d.live() == Live(80, EnvListView(EnvList.active))
 
     drive(controller, body)
 
@@ -1705,17 +1742,23 @@ def test_cancel_on_confirm_makes_no_op_call_and_returns_to_the_detail(controller
     drive(controller, body)
 
 
-def test_session_op_refusal_renders_inline(controller) -> None:  # TD-07 (op path)
+def test_session_op_refusal_renders_inline(controller) -> None:  # TD-07 (op path) / V25
     from kubecoder_bot.controller_client import ControllerError
     from kubecoder_contracts import Problem
 
-    controller.raise_on["start_session"] = ControllerError(
+    error = ControllerError(
         502, Problem(type="worker-unreachable", title="worker unreachable", status=502)
     )
+    controller.raise_on["start_session"] = error
 
     async def body(d) -> None:
+        await d.sessions_frame("e-1", [])
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        listing = d.rec.held()[80].payload
         await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)
-        assert "worker unreachable" in d.rec.last_text()
+        shown = d.rec.held()[80].payload
+        assert shown["text"] == _bannered(render.refusal(error.problem), listing["text"])
+        assert shown["reply_markup"] == listing["reply_markup"]
 
     drive(controller, body)
 
@@ -1975,22 +2018,20 @@ def test_a_gone_frame_backs_an_open_sessions_screen_out_to_the_env_list(controll
     drive(controller, body)
 
 
-def test_the_recovery_terminal_follows_no_frame(controller) -> None:
-    # The recovery terminal is no screen of the env: a frame of the env must not render its card
-    # or its list there.
+def test_a_stash_miss_lands_on_the_env_list_which_frames_repaint(controller) -> None:  # V25/V27
+    # The expired view is no screen of its own any more: a stash miss renders the env list, which
+    # the next frame repaints like any other — clearing the banner, as every next render does.
     async def body(d) -> None:
+        await d.seed(make_env("e-1"))
         await d.sessions_frame("e-1", [make_session("claude")])
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
-        # a foreign token → the non-env-specific recovery terminal
+        # a foreign token → the env list under the expired banner
         await d.tap(cb2(render.CB_SESSION, render.envtok("e-2"), "0"), message_id=80)
-        assert "expired" in d.rec.last_text().lower()
-        assert d.live() == Live(80, EXPIRED)
-        edits_before = len(d.rec.of("editMessageText"))
+        assert d.rec.held()[80].text.startswith(_bannered(render.view_expired(), ""))
+        assert d.live() == Live(80, EnvListView(EnvList.active))
 
         await d.state_frame(ready_env("e-1"))
-        await d.sessions_frame("e-1", [])
-
-        assert len(d.rec.of("editMessageText")) == edits_before
+        assert d.rec.held()[80].text == render.env_list([ready_env("e-1")]).text
 
     drive(controller, body)
 
@@ -2265,17 +2306,20 @@ def test_restart_lifecycle_event_lands_the_card_in_place(controller) -> None:  #
 
 def test_restart_refusal_renders_the_composition_error_inline(controller) -> None:  # TS-02-09 / R9
     # The dev-recovery story at the bot: a faulty config is refused 422 with the full composition
-    # error, and the generic refusal renderer prints its TITLE AND DETAIL. The bot needs no
-    # branch of its own.
+    # error, and the generic refusal renderer prints its TITLE AND DETAIL in the banner. The bot
+    # needs no branch of its own.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.raise_on["restart_environment"] = invalid_config_error()
 
     async def body(d) -> None:
+        await d.tap(cb(render.CB_RESTART, "e-1"), message_id=80)
+        confirm = d.rec.held()[80].text
         await d.tap(cb(render.CB_RESTART_OK, "e-1"), message_id=80)
-        text = d.rec.last_text()
-        assert ".kubecoder/config.yaml is invalid" in text
-        assert "ports.0.port: input should be a valid integer" in text
-        assert d.rec.of("sendMessage")  # the refusal is a fresh send (R6 inline refusal)
+        text = d.rec.held()[80].text
+        banner = text.removesuffix(confirm)
+        assert ".kubecoder/config.yaml is invalid" in banner
+        assert "ports.0.port: input should be a valid integer" in banner
+        assert d.rec.of("sendMessage") == []  # the confirm re-rendered in place, no message
 
     drive(controller, body)
 
@@ -2284,15 +2328,16 @@ def test_restart_not_running_409_renders_inline_refusal(controller) -> None:  # 
     from kubecoder_bot.controller_client import ControllerError
     from kubecoder_contracts import Problem
 
+    error = ControllerError(409, Problem(type="conflict", title="env is not running", status=409))
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-    controller.raise_on["restart_environment"] = ControllerError(
-        409, Problem(type="conflict", title="env is not running", status=409)
-    )
+    controller.raise_on["restart_environment"] = error
 
     async def body(d) -> None:
+        await d.tap(cb(render.CB_RESTART, "e-1"), message_id=80)
+        confirm = d.rec.held()[80].text
         await d.tap(cb(render.CB_RESTART_OK, "e-1"), message_id=80)
-        assert "not running" in d.rec.last_text()
-        assert d.rec.of("sendMessage")  # the refusal is a fresh send
+        assert d.rec.held()[80].text == _bannered(render.refusal(error.problem), confirm)
+        assert d.rec.of("sendMessage") == []
 
     drive(controller, body)
 
@@ -2320,8 +2365,8 @@ def test_rename_typed_event_during_the_prompt_delete_leaves_one_card(controller)
         assert fired
 
         held = d.rec.held()
-        card_id = SENT_MESSAGE_ID + 1  # first send: the placeholder; second: the card
-        assert _live_cards(d, "e-1") == [card_id]  # the card fresh-sent below the placeholder
+        card_id = SENT_MESSAGE_ID  # the card, sent below the typed name
+        assert _live_cards(d, "e-1") == [card_id]
         assert 80 not in held  # the prompt is deleted
         assert "Stopped" in held[card_id].text  # the frame repainted the live card
         assert d.live() == Live(card_id, _card("e-1"))
@@ -3277,18 +3322,27 @@ def test_lifecycle_edit_path_stays_silent_no_flag(controller) -> None:  # TS-05-
     drive(controller, body)
 
 
-def test_refusal_fresh_send_stays_loud(controller) -> None:  # TS-05-05 (refusal path)
+def test_a_refusal_is_no_message_of_its_own(controller) -> None:  # V25 / spec §3.4, §3.7
+    # A refused tap re-renders the tapped view in place; a refused send re-sends the live view
+    # below it, silent like every fresh send in a UI chat. Neither is a loud message of its own.
     controller.recents = [repo_item("pvginkel/DesignAssistant")]
     controller.raise_on["create_environment"] = admission_error()
+    controller.raise_on["search_repos"] = admission_error()
 
     async def body(d) -> None:
         await d.message("Create")
         tok = _picker_token(d)
         await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        sends_before = len(d.rec.of("sendMessage"))
         await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)  # create is behind the confirm
-        refusal = d.rec.of("sendMessage")[-1]
-        assert "5/5" in refusal["text"]  # the refusal text
-        assert not refusal.get("disable_notification")  # _refuse stays loud
+        assert len(d.rec.of("sendMessage")) == sends_before
+        assert "5/5" in d.rec.held()[70].text  # the refusal, bannered onto the confirm
+        assert d.live().view == CreateView(tok, "0")  # still the confirm: a retry works
+
+        await d.message("desin")
+        refused = d.rec.of("sendMessage")[-1]
+        assert "5/5" in refused["text"]
+        assert refused["disable_notification"] is True
 
     drive(controller, body)
 
@@ -3392,8 +3446,8 @@ def test_rename_capture_then_set(controller) -> None:  # TS-05-01
 
         await d.message("My Env")  # the typed new name
         assert ("rename_environment", "e-1", "My Env") in controller.calls
-        # The typed path fresh-sends the new card below its placeholder (D173/#301); the prompt at
-        # 80 is then deleted, so its own render is the flow's only edit.
+        # The typed path sends the new card below the name; the prompt at 80 is then deleted, so
+        # its own render is the flow's only edit.
         assert "<b>My Env</b>" in d.rec.of("sendMessage")[-1]["text"]
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80
 
@@ -3462,36 +3516,44 @@ def test_rename_capture_without_active_state_is_no_op(controller) -> None:  # TS
 
 
 def test_rename_name_conflict_stays_awaiting_then_retry_succeeds(controller) -> None:  # TS-06
-    # A 409 name-conflict renders the refusal (bot line + problem detail) as a NEW message below
-    # the placeholder (#301 — the bar-carrying placeholder cannot be edited and is left in place),
-    # leaves the prompt on screen, and stays AWAITING_NAME — a second name retries (no re-tap of
-    # Rename) and succeeds.
+    # V26 — a 409 name-conflict re-sends the prompt below the typed name under the refusal (bot
+    # line + problem detail), deletes the prompt it replaces, and stays AWAITING_NAME — a second
+    # name retries (no re-tap of Rename) and succeeds.
+    error = name_conflict_error()
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-    controller.raise_on["rename_environment"] = name_conflict_error()
+    controller.raise_on["rename_environment"] = error
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        prompt = d.rec.held()[80].payload
         await d.message("Taken")  # first attempt → name-conflict
-        placeholder, refusal = d.rec.of("sendMessage")[-2:]
-        assert "Renaming" in placeholder["text"]  # left in place, unchanged
-        assert "already used by another environment" in refusal["text"]  # bot-authored line
-        assert "another environment already uses that name" in refusal["text"]  # problem detail
         assert ("rename_environment", "e-1", "Taken") in controller.calls
-        assert _edits_on(d, SENT_MESSAGE_ID) == []  # the placeholder is never edited
+        assert len(d.rec.of("sendMessage")) == 1  # the prompt again, and nothing else
+        again = d.rec.held()[SENT_MESSAGE_ID].payload
+        assert again["text"] == _bannered(render.refusal(error.problem), prompt["text"])
+        assert "already used by another environment" in again["text"]  # bot-authored line
+        assert "another environment already uses that name" in again["text"]  # problem detail
+        assert again["reply_markup"] == prompt["reply_markup"]  # Clear and « Back stay
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID]  # the first prompt is deleted
+        rename = EnvView("e-1", EnvList.active, EnvScreen.dialog, dialog=Dialog.rename)
+        assert d.live() == Live(SENT_MESSAGE_ID, rename)
 
         # still awaiting — a second name retries without re-tapping Rename
         controller.raise_on.pop("rename_environment")
         await d.message("Fresh Name")
         assert ("rename_environment", "e-1", "Fresh Name") in controller.calls
-        # the retry sends its own (second) placeholder and fresh-sends the new card below it
-        assert "<b>Fresh Name</b>" in d.rec.of("sendMessage")[-1]["text"]
+        card = d.rec.of("sendMessage")[-1]
+        assert "<b>Fresh Name</b>" in card["text"]
+        assert "<blockquote>" not in card["text"]
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID + 1]  # the re-sent prompt is deleted too
+        assert d.live() == Live(SENT_MESSAGE_ID + 1, _card("e-1"))
 
     drive(controller, body)
 
 
 def test_rename_other_refusal_renders_and_ends(controller) -> None:  # TS-06-03
-    # A non-name-conflict refusal (e.g. 422) renders via the standard inline _refuse and ENDS the
-    # conversation (not a retry loop) — a later typed text is no longer captured as a name.
+    # A non-name-conflict refusal (e.g. 422) takes the banner and ENDS the conversation (not a
+    # retry loop) — a later typed text is no longer captured as a name.
     from kubecoder_bot.controller_client import ControllerError
     from kubecoder_contracts import Problem
 
@@ -3503,9 +3565,7 @@ def test_rename_other_refusal_renders_and_ends(controller) -> None:  # TS-06-03
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
         await d.message("x" * 200)
-        # the refusal fresh-sends below the placeholder (#301); the placeholder is never edited
         assert "name too long" in d.rec.of("sendMessage")[-1]["text"]
-        assert _edits_on(d, SENT_MESSAGE_ID) == []
         # the conversation ended: a later typed text is no longer a rename
         controller.raise_on.pop("rename_environment")
         await d.message("Late Name")
@@ -3695,7 +3755,7 @@ def test_a_typed_name_after_a_re_sent_rename_prompt_replaces_it(controller) -> N
         await d.message("My Env")
         assert ("rename_environment", "e-1", "My Env") in controller.calls
         assert [p["message_id"] for p in d.rec.of("deleteMessage")] == [80, SENT_MESSAGE_ID]
-        card = SENT_MESSAGE_ID + 2  # below the re-sent prompt and the placeholder
+        card = SENT_MESSAGE_ID + 1  # below the re-sent prompt
         assert d.live() == Live(card, _card("e-1"))
 
     drive(controller, body)
@@ -3923,97 +3983,118 @@ def test_picker_back_mid_create_lands_on_the_list_and_ends_it(controller) -> Non
     drive(controller, body)
 
 
-# --- slice 220 (R5): a message that is not the operator typing the answer ends the flow ---
+# --- slice 220 (R5) / 241 §3.8: a message that is not the operator typing the answer ---------
 #
 # The navigation rule's message class — the doors the command and callback fallbacks cannot reach.
-# A message with no text matches no route at all and left the flow live holding its stash; an edit
-# arrives under `edited_message`, where `update.message` is None, and crashed the capture that read
-# it; a forward carries `.text`, so it was captured as the answer and posted as the new name. None
-# of the three is the operator entering the flow's answer and pressing send, so all three end the
-# flow and say so. The typed line's own routes are untouched — `test_rename_capture_then_set` and
-# `test_typed_text_during_create_triggers_fuzzy_search` are what pin that, through this same
-# registration; the action-bar labels likewise, in
+# None of a message with no text, a forward or an edit is the operator entering the flow's answer
+# and pressing send. A non-text message or a forward names no screen, so the live view — the flow's
+# prompt — is re-sent below it and the flow keeps waiting; a forward's text is never taken as the
+# answer. An edit is ignored. The typed line's own routes are untouched —
+# `test_rename_capture_then_set` and `test_typed_text_during_create_triggers_fuzzy_search` are what
+# pin that, through this same registration; the action-bar labels likewise, in
 # `test_action_bar_envs_mid_create_abandons_and_lists`.
 
 _FOREIGN_MESSAGES = [
     pytest.param(lambda d: d.photo(), id="non-text"),
-    pytest.param(lambda d: d.edited("an earlier line, corrected"), id="edit"),
     pytest.param(lambda d: d.forwarded("Forwarded Name"), id="forward"),
 ]
 
 
 @pytest.mark.parametrize("deliver", _FOREIGN_MESSAGES)
-def test_a_foreign_message_mid_rename_ends_it(controller, deliver) -> None:  # 220 V11/V14
-    # The forward is the worst of the three and the reason this is V14 too: it reached
-    # rename_environment with its own text as the new name, immediately, nothing in between.
+def test_a_foreign_message_mid_rename_re_sends_the_prompt_and_keeps_waiting(
+    controller, deliver
+) -> None:  # 220 V14 / 241 V26
+    # The forward is the reason this is V14: it once reached rename_environment with its own text
+    # as the new name, immediately, nothing in between.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        prompt = d.rec.held()[80].payload
         await deliver(d)
         assert not any(c[0] == "rename_environment" for c in controller.calls)
-        assert "the rename was cancelled" in d.rec.last_text()  # told, not swallowed or crashed
-        assert cb(render.CB_MENU, "ls") in d.rec.last_callback_data()  # and a route on
-        assert "rename_env" not in d.app.chat_data[CHAT_ID]
-        await d.message("late name")  # the flow is over, not merely refused once
-        assert not any(c[0] == "rename_environment" for c in controller.calls)
-        assert d.live().view == _card("e-1")  # the spent prompt re-sends as its card
+        again = d.rec.held()[SENT_MESSAGE_ID].payload
+        assert again["text"] == prompt["text"]  # the prompt again, below what arrived
+        assert again["reply_markup"] == prompt["reply_markup"]
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID]
+        assert not any("cancelled" in p["text"] for p in d.rec.sends)
+
+        await d.message("My Env")  # the flow kept waiting
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
+        assert d.live().view == _card("e-1")
 
     drive(controller, body)
 
 
 @pytest.mark.parametrize("deliver", _FOREIGN_MESSAGES)
-def test_a_foreign_message_mid_create_ends_it(controller, deliver) -> None:  # 220 V11
+def test_a_foreign_message_mid_create_re_sends_the_picker_and_keeps_waiting(
+    controller, deliver
+) -> None:  # 220 V11 / 241 V26
     controller.recents = [repo_item("a/b")]
 
     async def body(d) -> None:
         await d.message("Create")  # AWAITING_REPO
+        prompt = d.live().message_id
+        picker = d.rec.held()[prompt].payload
         await deliver(d)
         assert not any(c[0] == "search_repos" for c in controller.calls)
-        assert "the create was cancelled" in d.rec.last_text()
-        assert "candidates" not in d.app.chat_data[CHAT_ID]
-        await d.message("desinassist")
-        assert not any(c[0] == "search_repos" for c in controller.calls)
-        assert d.live().view == HOME  # the spent picker re-sends as Home
+        again = d.live().message_id
+        assert again != prompt
+        assert d.rec.held()[again].payload["text"] == picker["text"]
+        assert d.rec.held()[again].payload["reply_markup"] == picker["reply_markup"]
+        assert list(d.rec.held()) == [again]
+
+        await d.message("desinassist")  # the flow kept waiting
+        assert ("search_repos", "desinassist") in controller.calls
 
     drive(controller, body)
 
 
-def test_an_edited_hub_label_mid_rename_ends_it_too(controller) -> None:  # 220 V11
-    # The edit shard is not only in the two captures: the hub-label fallback matches on a Regex,
-    # which claims an edit as readily, and the hub action behind it reads `update.message.text` —
-    # so `Envs` edited into an older message died there, on the one door of the three that is not
-    # a capture. It ends the flow through the same net rather than running the hub action: an edit
-    # is not a tap on the action bar.
+@pytest.mark.parametrize("text", ["an earlier line, corrected", "Envs", "Home", "/start", "/x"])
+def test_an_edited_message_mid_flow_is_ignored(controller, text: str) -> None:  # 241 V26
+    # An edit reaches no route, inside a flow as outside one: not the capture, not the hub labels
+    # (an edit is not a tap on the action bar), not the command fallback. Nothing is called,
+    # nothing is written, and the flow keeps waiting.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.list_result = [make_env("e-1", status=EnvStatus.running)]
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
-        await d.edited("Envs")
-        assert "the rename was cancelled" in d.rec.last_text()
-        assert not any(c[0] == "list_environments" for c in controller.calls)
-        await d.message("late name")
-        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        calls, sent = len(controller.calls), len(d.rec.calls)
+        await d.edited(text)
+        assert len(controller.calls) == calls
+        assert d.rec.calls[sent:] == []
+        await d.message("My Env")
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
 
     drive(controller, body)
 
 
-# --- D173: placeholder-then-fresh-send ------------------------------------------------------
+def test_an_edited_message_mid_create_is_ignored(controller) -> None:  # 241 V26
+    controller.recents = [repo_item("a/b")]
+
+    async def body(d) -> None:
+        await d.message("Create")
+        sent = len(d.rec.calls)
+        await d.edited("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+        assert d.rec.calls[sent:] == []
+        await d.message("desinassist")
+        assert ("search_repos", "desinassist") in controller.calls
+
+    drive(controller, body)
+
+
+# --- 241 §3.8: typed input answered below, the prompt deleted --------------------------------
 #
-# NOTE on the premise these tests can and cannot settle. They pin the PAYLOADS: a sendMessage
-# carrying a ReplyKeyboardMarkup, then the result's own sendMessage below it. Whether the action
-# bar stays *visible* to the operator is Telegram CLIENT behaviour — the in-process transport
-# cannot prove it; that is a hand-verified live check on deploy (slice 085). What the transport
-# CAN model since #301 is Telegram's refusal to edit a bar-carrying message, which it applies to
-# every test (conftest's RecordingRequest) — the two regression pins below lean on it.
+# The transport refuses every edit of a message sent carrying the reply keyboard (#301, conftest's
+# RecordingRequest), which is what the two regression pins below lean on.
 
 
 def test_search_delivers_matches_even_when_bar_messages_reject_edits(controller) -> None:  # CT-08
     # The #301 regression pin: the transport REJECTS any editMessageText aimed at a message that
     # was sent carrying the reply keyboard — the live failure ("Message can't be edited"). The
-    # search must still deliver its matches, i.e. the fix must not edit the placeholder at all;
-    # the old shape died here and dumped the on_error "Something went wrong" instead of results.
+    # search must still deliver its matches, and nothing reaches on_error.
     controller.matches = [scored("pvginkel/DesignAssistant", 2)]
 
     async def body(d) -> None:
@@ -4029,10 +4110,8 @@ def test_search_delivers_matches_even_when_bar_messages_reject_edits(controller)
 
 def test_rename_delivers_the_card_even_when_bar_messages_reject_edits(controller) -> None:  # CT-08
     # The rename twin (#301's latent half, CT-05): with edits of bar-carrying messages rejected, a
-    # successful typed rename still fresh-sends the env card and deletes the prompt, and produces
-    # NO "Something went wrong" — under the old shape the result edit sat outside the try/except
-    # around the controller call, so the BadRequest propagated to on_error even though the rename
-    # had already succeeded server-side.
+    # successful typed rename still sends the env card and deletes the prompt, and nothing reaches
+    # on_error.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
@@ -4046,45 +4125,35 @@ def test_rename_delivers_the_card_even_when_bar_messages_reject_edits(controller
     drive(controller, body)
 
 
-def test_rename_typed_placeholder_then_card_fresh_sent_below(controller) -> None:  # CT-05/CT-06
-    # §1 (reshaped by #301): the typed rename fresh-sends a placeholder carrying ONLY the reply
-    # keyboard (no inline buttons — Telegram permits one reply_markup per message), then
-    # fresh-sends the refreshed env card as a NEW message below it — a bar-carrying message cannot
-    # be edited, so the placeholder is left in place. The card is therefore the bottom-most
-    # message (below the operator's typed name) and is the tracked one.
+def test_a_typed_rename_sends_the_card_below_the_name_and_deletes_the_prompt(
+    controller,
+) -> None:  # V26 / spec §3.8
+    # The card with the new name is sent below the typed name — silent, with no reply keyboard and
+    # no "Renaming…" placeholder ahead of it — and the prompt it replaces is deleted. The card is
+    # the live message, so a later frame edits it.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # prompt edited onto the detail
-        sends_before = len(d.rec.of("sendMessage"))
         await d.message("My Env")
 
-        placeholder, card = d.rec.of("sendMessage")[-2:]
-        assert len(d.rec.of("sendMessage")) == sends_before + 2  # the placeholder + the card
-        assert "Renaming" in placeholder["text"]
-        kb = RecordingRequest.reply_keyboard(placeholder)
-        assert kb is not None  # the bar rides the placeholder
-        assert kb["keyboard"] == [_ACTION_BAR_ROW]
-        assert kb["is_persistent"] is True
-
+        assert len(d.rec.of("sendMessage")) == 1  # the card, and nothing else
+        card = d.rec.of("sendMessage")[-1]
         assert "<b>My Env</b>" in card["text"]
+        assert "Renamed" not in card["text"]
         assert cb(render.CB_RENAME, "e-1") in _callback_data(card)  # the card's inline keyboard
-        placeholder_id = SENT_MESSAGE_ID + sends_before  # sends answer sequential ids (conftest)
-        card_id = placeholder_id + 1
-        assert _edits_on(d, placeholder_id) == []  # the bar-carrying placeholder is never edited
-        # tracking moved to the NEW card — a later frame edits it, not the placeholder
-        assert d.live() == Live(card_id, _card("e-1"))
+        assert RecordingRequest.reply_keyboard(card) is None
+        assert card["disable_notification"] is True
+        assert _deleted(d) == [80]
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID]
+        assert d.live() == Live(SENT_MESSAGE_ID, _card("e-1"))
         await d.state_frame(make_env("e-1", status=EnvStatus.stopped))
-        assert d.rec.of("editMessageText")[-1]["message_id"] == card_id
-        assert _edits_on(d, placeholder_id) == []
+        assert d.rec.of("editMessageText")[-1]["message_id"] == SENT_MESSAGE_ID
 
     drive(controller, body)
 
 
-def test_rename_typed_placeholder_is_sent_before_the_controller_call(controller) -> None:  # CT-07
-    # §1 rider 1: the placeholder goes out BEFORE rename_environment, not after it — otherwise the
-    # bar only returns once the controller has answered. Snapshot the transport at the instant the
-    # controller is called and assert the placeholder send is already in it.
+def test_a_typed_rename_sends_nothing_before_the_controller_call(controller) -> None:  # V26
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
@@ -4092,9 +4161,7 @@ def test_rename_typed_placeholder_is_sent_before_the_controller_call(controller)
         at_call = _sends_when_called(d, controller, "rename_environment")
         await d.message("My Env")
 
-        assert len(at_call) == 1  # the rename fired
-        assert "Renaming" in at_call[0][-1]["text"]  # ...with the placeholder already sent
-        assert RecordingRequest.reply_keyboard(at_call[0][-1]) is not None
+        assert at_call == [[]]  # the rename fired, with no placeholder sent ahead of it
 
     drive(controller, body)
 
@@ -4114,18 +4181,16 @@ def test_rename_typed_deletes_the_prompt_the_card_replaces(controller) -> None: 
         assert d.live() == Live(SENT_MESSAGE_ID + 1, _card("e-1"))
 
 
-def test_rename_clear_tap_gets_no_placeholder(controller) -> None:  # CT-08
-    # §1 rider 2: the placeholder is a TYPED-INPUT-only pattern. `Clear` is a tap that routes into
-    # the same _do_rename, and it must keep editing the tapped prompt in place — no extra message,
-    # nothing deleted (nothing was superseded).
+def test_rename_clear_edits_the_card_into_the_tapped_prompt(controller) -> None:  # CT-08 / V26
+    # `Clear` is a tap that routes into the same _do_rename, and it keeps editing the tapped prompt
+    # in place — no extra message, nothing deleted (nothing was superseded).
     controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
-        sends_before = len(d.rec.of("sendMessage"))
         await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)
         assert ("rename_environment", "e-1", "") in controller.calls
-        assert len(d.rec.of("sendMessage")) == sends_before  # NO placeholder on a tap
+        assert d.rec.of("sendMessage") == []
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # card edited in place
         assert d.live() == Live(80, _card("e-1"))  # the tapped card stays live
 
@@ -4136,10 +4201,9 @@ def test_rename_clear_tap_gets_no_placeholder(controller) -> None:  # CT-08
     "tap",
     [cb(render.CB_SESSIONS, "e-1"), cb(render.CB_START, "e-1"), cb(render.CB_ENV, "e-1")],
 )
-def test_button_flows_send_no_placeholder(controller, tap: str) -> None:  # CT-08
-    # The guard against the placeholder leaking into button flows: a representative lifecycle tap,
-    # a sub-view tap, and plain env-detail nav each still edit the tapped card in place and add no
-    # message of their own.
+def test_button_flows_send_no_message(controller, tap: str) -> None:  # CT-08
+    # A representative lifecycle tap, a sub-view tap, and plain env-detail nav each edit the tapped
+    # card in place and add no message of their own.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.stopped)}
 
     async def body(d) -> None:
@@ -4152,8 +4216,7 @@ def test_button_flows_send_no_placeholder(controller, tap: str) -> None:  # CT-0
 
 def test_rename_flow_posts_no_action_bar_workaround_message(controller) -> None:  # CT-09
     # The regression guard for the deleted workaround (render.action_bar / R11 / #112): the rename
-    # no longer posts a standalone "Use the action bar below." message anywhere — the placeholder
-    # carries the bar instead, and it is a real part of the flow rather than a nudge.
+    # posts no standalone "Use the action bar below." message anywhere.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
@@ -4164,55 +4227,102 @@ def test_rename_flow_posts_no_action_bar_workaround_message(controller) -> None:
     drive(controller, body)
 
 
-def test_rename_terminal_refusal_retires_clear_but_keeps_navigation(controller) -> None:
-    # A terminal (non-conflict) refusal ENDs the conversation: the refusal fresh-sends below the
-    # placeholder (#301 — the bar-carrying placeholder cannot be edited and is left in place), and
-    # the prompt's now-dead Clear must go. But NOTHING superseded the prompt here — no card was
-    # created, so it stays the live message — which is why its « Back is kept: it re-renders the
-    # detail onto it. Stripping it would leave the operator on a dead end with no route back.
+def test_any_other_rename_refusal_sends_the_card_below_under_the_banner_and_ends(
+    controller,
+) -> None:  # V25 / V26
+    # A refusal that is not a name-conflict ends the flow, and the env's card — fetched again — is
+    # sent below the typed name under the refusal, replacing the prompt: no "Rename not applied."
+    # is left behind, and a name typed afterwards is no rename.
+    error = invalid_config_error()
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
-    controller.raise_on["rename_environment"] = controller_down_error()
+    controller.raise_on["rename_environment"] = error
 
     async def body(d) -> None:
-        # reach the detail the way the operator does — via `e:`, which is what tracks message 80
         await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
-        assert d.live() == Live(80, _card("e-1"))
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
         await d.message("My Env")
 
-        placeholder, refusal = d.rec.of("sendMessage")[-2:]
-        assert "Renaming" in placeholder["text"]  # left in place, unchanged (the Q2 ruling)
-        assert "Controller unreachable" in refusal["text"]  # the reason, fresh below
-        assert _edits_on(d, SENT_MESSAGE_ID) == []  # the placeholder is never edited
-        retired = _edits_on(d, 80)[-1]
-        assert "not applied" in retired["text"]
-        assert _callback_data(retired) == [cb(render.CB_ENV, "e-1")]  # « Back kept, Clear gone
-        assert "« Back" in [b["text"] for b in RecordingRequest.buttons_of(retired)]
-        # no card was created, so the retired prompt is still the live message
-        assert d.live() == Live(
-            80, EnvView("e-1", EnvList.active, EnvScreen.dialog, dialog=Dialog.rename)
-        )
+        assert len(d.rec.of("sendMessage")) == 1
+        card = render.env_detail(make_env("e-1", status=EnvStatus.running))
+        shown = d.rec.held()[SENT_MESSAGE_ID].payload
+        assert shown["text"] == _bannered(render.refusal(error.problem), card.text)
+        assert _callback_data(shown) == [b.callback_data for row in card.buttons for b in row]
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID]  # the prompt is deleted
+        assert d.live() == Live(SENT_MESSAGE_ID, _card("e-1"))
+        assert "rename_env" not in d.app.chat_data[CHAT_ID]
+
+        await d.message("Another Name")  # the flow ended: an idle re-send, not a rename
+        assert ("rename_environment", "e-1", "Another Name") not in controller.calls
 
     drive(controller, body)
 
 
-def test_rename_terminal_refusal_back_control_recovers_the_env(controller) -> None:
-    # ...and that « Back genuinely works: it re-renders the env detail into the same message and
-    # leaves the tracking where it already was, so the operator is never stranded.
-    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
-    controller.raise_on["rename_environment"] = controller_down_error()
+def test_a_refused_clear_edits_the_card_into_the_prompt_under_the_banner(controller) -> None:
+    # V25 — the tapped twin: a Clear refused re-renders the env's card in place under the refusal
+    # and ends the flow.
+    error = invalid_config_error()
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["rename_environment"] = error
 
     async def body(d) -> None:
-        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # tracks 80
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
-        await d.message("Doomed Name")
-        controller.raise_on.pop("rename_environment")
-
-        sends_before = len(d.rec.of("sendMessage"))
-        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # the « Back the retired prompt kept
-        assert len(d.rec.of("sendMessage")) == sends_before  # recovery is an edit, not a new card
-        assert _live_cards(d, "e-1") == [80]  # back on the env detail, still exactly one card
+        await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)
+        card = render.env_detail(make_env("e-1", status=EnvStatus.running))
+        assert d.rec.held()[80].text == _bannered(render.refusal(error.problem), card.text)
+        assert d.rec.of("sendMessage") == []
         assert d.live() == Live(80, _card("e-1"))
+        assert "rename_env" not in d.app.chat_data[CHAT_ID]
+
+    drive(controller, body)
+
+
+def test_a_rename_refusal_whose_card_cannot_be_fetched_lands_on_home(controller) -> None:  # V25
+    # The card is fetched again, and the controller that refused the rename may refuse that too:
+    # the refusal then lands where any refusal lands whose view is spent — Home, below the name,
+    # since the flow has ended and the prompt's Clear would answer nothing.
+    error = controller_down_error()
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["rename_environment"] = error
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        controller.raise_on["get_environment"] = error
+        await d.message("My Env")
+        assert d.rec.held()[SENT_MESSAGE_ID].text == _bannered(
+            render.refusal(error.problem), render.home().text
+        )
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID]
+        assert d.live() == Live(SENT_MESSAGE_ID, HOME)
+        assert "rename_env" not in d.app.chat_data[CHAT_ID]
+
+    drive(controller, body)
+
+
+def test_a_rename_refused_for_an_env_gone_lands_on_the_env_list(controller) -> None:  # V05 / V26
+    # The env deleted under the rename: its gone frame has backed the prompt out onto the env list,
+    # so the refusal lands on that list — re-sent below the name — never on a card for an env that
+    # no longer exists.
+    error = ControllerError(404, Problem(type="not-found", title="No such environment", status=404))
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["rename_environment"] = error
+
+    async def body(d) -> None:
+        await d.seed(make_env("e-1", status=EnvStatus.running), make_env("e-2"))
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.gone_frame("e-1")
+        assert d.live() == Live(80, EnvListView(EnvList.active))
+        listing = d.rec.held()[80].text
+        calls_before = len(controller.calls)
+
+        await d.message("My Env")
+        assert controller.calls[calls_before:] == [("rename_environment", "e-1", "My Env")]
+        assert d.rec.held()[SENT_MESSAGE_ID].text == _bannered(
+            render.refusal(error.problem), listing
+        )
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID]
+        assert d.live() == Live(SENT_MESSAGE_ID, EnvListView(EnvList.active))
+        assert "rename_env" not in d.app.chat_data[CHAT_ID]
 
     drive(controller, body)
 
@@ -4235,29 +4345,34 @@ def test_rename_name_conflict_leaves_the_prompt_live(controller) -> None:
 # --- slice 052: GET-failure-before-confirm + capacity labels ----------------------------
 
 
-def test_confirm_get_failure_renders_inline_no_confirm(controller) -> None:  # TS-07-05
-    # A GET failure when resolving a confirm-dialog label refuses inline (fresh send) and shows no
-    # confirm (no lifecycle call either).
-    controller.raise_on["get_environment"] = admission_error()
+def test_confirm_get_failure_renders_inline_no_confirm(controller) -> None:  # TS-07-05 / V25
+    # A GET failure when resolving a confirm-dialog label re-renders the card tapped under the
+    # refusal and shows no confirm (no lifecycle call either).
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        card = d.rec.held()[80].payload
+        controller.raise_on["get_environment"] = admission_error()
         await d.tap(cb(render.CB_DELETE, "e-1"), message_id=80)
-        assert d.rec.of("sendMessage")  # the inline refusal is a fresh send
-        assert "5/5" in d.rec.of("sendMessage")[-1]["text"]
-        assert cb(render.CB_DELETE_OK, "e-1") not in d.rec.last_callback_data()  # no confirm
+        shown = d.rec.held()[80].payload
+        assert shown["text"] == _bannered(render.refusal(admission_error().problem), card["text"])
+        assert shown["reply_markup"] == card["reply_markup"]  # the card's own buttons, no confirm
+        assert d.rec.of("sendMessage") == []
+        assert d.live() == Live(80, _card("e-1"))
         assert not any(c[0] == "delete_environment" for c in controller.calls)
 
     drive(controller, body)
 
 
 def test_restart_get_failure_before_the_confirm_fires_no_restart(controller) -> None:  # TS-07-09
-    # A GET failure while labelling the restart confirm refuses inline and fires NO restart: the
-    # confirm is never shown, so nothing can be tapped through to the verb.
+    # A GET failure while labelling the restart confirm refuses and fires NO restart: the confirm
+    # is never shown, so nothing can be tapped through to the verb.
     controller.raise_on["get_environment"] = admission_error()
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RESTART, "e-1"), message_id=80)
-        assert "5/5" in d.rec.of("sendMessage")[-1]["text"]  # inline refusal
+        assert "5/5" in d.rec.held()[80].text  # the refusal's banner
         assert cb(render.CB_RESTART_OK, "e-1") not in d.rec.last_callback_data()  # no confirm
         assert not any(c[0] == "restart_environment" for c in controller.calls)
 
@@ -4746,14 +4861,14 @@ def test_sessions_stop_resolves_stash_not_a_fresh_reorder(controller) -> None:  
     drive(controller, body)
 
 
-def test_sessions_lost_token_recovers_never_acts(controller) -> None:  # D146 post-restart
+def test_sessions_lost_token_recovers_never_acts(controller) -> None:  # D146 post-restart / V25
     # A Stop confirmed with a token that has no stash (post-restart) can't recover the env, so it
-    # degrades to the non-env-specific recovery terminal and calls no controller op.
+    # lands on the env list under the expired banner and calls no controller op.
     async def body(d) -> None:
         await d.tap(cb2(render.CB_SESSION_STOP_OK, render.envtok("e-1"), "0"), message_id=80)
-        assert not any(c[0] == "stop_session" for c in controller.calls)
-        assert "expired" in d.rec.last_text().lower()
-        assert d.rec.last_callback_data() == [cb(render.CB_MENU, "ls")]
+        assert controller.calls == [("list_environments",)]
+        assert d.rec.held()[80].text.startswith(_bannered(render.view_expired(), ""))
+        assert d.live() == Live(80, EnvListView(EnvList.active))
 
     drive(controller, body)
 
@@ -4828,13 +4943,21 @@ def test_envs_controller_down_surfaces_feedback(controller) -> None:  # R1
     drive(controller, body)
 
 
-def test_capacity_controller_down_surfaces_feedback(controller) -> None:  # R1
+def test_capacity_controller_down_surfaces_feedback(controller) -> None:  # R1 / V25
+    # Home tapped, the controller down: Home re-renders under the refusal, its buttons kept.
     controller.raise_on["capacity"] = controller_down_error()
 
     async def body(d) -> None:
+        await d.tap(cb(render.CB_MENU, "home"), message_id=80)
         await d.tap(cb(render.CB_MENU, "cap"), message_id=80)
-        refusal = d.rec.of("sendMessage")[-1]
-        assert "Controller unreachable" in refusal["text"]
+        shown = d.rec.held()[80].payload
+        assert shown["text"] == _bannered(
+            render.refusal(controller_down_error().problem), render.home().text
+        )
+        assert _callback_data(shown) == [
+            b.callback_data for row in render.home().buttons for b in row
+        ]
+        assert d.live() == Live(80, HOME)
 
     drive(controller, body)
 
@@ -4853,32 +4976,71 @@ def test_action_hub_envs_controller_down_surfaces_feedback(controller) -> None: 
 
 
 def test_callback_controller_down_renders_inline(controller) -> None:  # R1 (callback path)
-    # The env-detail callback path (on_callback) already catches ControllerError; a controller-down
-    # (503) renders inline the same as any other refusal.
+    # The env-detail callback path (on_callback) catches ControllerError; a controller-down (503)
+    # takes the banner the same as any other refusal — on Home, where no view is known for the
+    # tapped message and Telegram handed back none of its content.
     controller.raise_on["list_environments"] = controller_down_error()
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_MENU, "ls"), message_id=50)
-        refusal = d.rec.of("sendMessage")[-1]
-        assert "Controller unreachable" in refusal["text"]
+        assert d.rec.held()[50].text == _bannered(
+            render.refusal(controller_down_error().problem), render.home().text
+        )
+        assert d.rec.of("sendMessage") == []
+        assert d.live() == Live(50, HOME)
 
     drive(controller, body)
 
 
-def test_last_resort_error_handler_posts_on_unhandled_exception(controller) -> None:  # R1/R7 CT-07
-    # An otherwise-unhandled exception (the tracked-message edit fails at the transport, a
-    # non-ControllerError) escapes on_callback; the last-resort PTB error handler posts a generic
-    # "something went wrong" so the operator still gets feedback rather than a silent failure.
+def test_last_resort_error_handler_banners_the_view_tapped(controller) -> None:  # R1/R7 / V25
+    # An otherwise-unhandled exception (a non-ControllerError) escapes on_callback; the last-resort
+    # PTB error handler sets the generic "something went wrong" banner above the view the operator
+    # tapped, its buttons kept, so the operator still gets feedback rather than a silent failure.
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=50)
+        listing = d.rec.held()[50].payload
+        controller.raise_on["list_environments"] = RuntimeError("a bug")
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=50)
+        shown = d.rec.held()[50].payload
+        assert shown["text"] == _bannered(render.something_went_wrong(), listing["text"])
+        assert shown["reply_markup"] == listing["reply_markup"]
+        assert d.rec.of("sendMessage") == []  # no message of its own
+        assert d.live() == Live(50, EnvListView(EnvList.active))
+
+    drive(controller, body)
+
+
+def test_the_last_resort_banner_after_a_send_goes_below_it(controller) -> None:  # V25
+    # From a keyboard press, the live view is re-sent below it under the banner, and the live
+    # message it replaces is deleted.
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=50)
+        listing = d.rec.held()[50].payload
+        controller.raise_on["list_environments"] = RuntimeError("a bug")
+        await d.message("Envs")
+        shown = d.rec.held()[SENT_MESSAGE_ID].payload
+        assert shown["text"] == _bannered(render.something_went_wrong(), listing["text"])
+        assert shown["disable_notification"] is True
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID]
+        assert d.live() == Live(SENT_MESSAGE_ID, EnvListView(EnvList.active))
+
+    drive(controller, body)
+
+
+def test_a_failure_writing_the_last_resort_banner_is_swallowed(controller) -> None:  # R1
+    # The banner is best-effort: with every edit failing at the transport, the handler's own write
+    # fails, so does the banner's, and nothing loops back into the error handler.
     controller.list_result = [make_env("e-1", status=EnvStatus.running)]
     rec = RecordingRequest(fail_endpoints=frozenset({"editMessageText"}))
 
     async def body(d) -> None:
-        # the menu:ls tap edits in place, so editMessageText fails at the transport
         await d.tap(cb(render.CB_MENU, "ls"), message_id=50)
-        assert d.rec.of("editMessageText")  # the edit was attempted
-        posted = d.rec.of("sendMessage")
-        assert posted, "the last-resort error handler must post feedback"
-        assert "Something went wrong" in posted[-1]["text"]
+        assert len(d.rec.of("editMessageText")) == 2  # the view, then the banner, both failed
+        assert d.rec.of("sendMessage") == []
 
     drive(controller, body, rec=rec)
 
@@ -5005,20 +5167,9 @@ def test_a_slow_typed_search_shows_the_typing_action(controller, monkeypatch) ->
     drive(controller, body)
 
 
-def test_the_typed_placeholder_goes_out_before_the_first_typing_action(
-    controller, monkeypatch
-) -> None:
-    # The D173 interaction that dictates the start delay (D174). A message from the bot CLEARS the
-    # typing status (Bot API, quoted in telegram/_bot.py), and the typed flows fresh-send their
-    # "Searching…" placeholder before the controller call — so an action raised ahead of that
-    # placeholder would be wiped by it ~100ms later, leaving the flagship 15-second search with no
-    # animation until the next tick. Ordering it the other way round is what makes it stick.
-    #
-    # This pins the OUTCOME, not the mechanism: in this harness the recorded order would hold even
-    # with the start delay deleted, because the transport records a call before it suspends and so
-    # the placeholder is logged first either way. What the delay actually buys in production — the
-    # action going out ~0.75s after the placeholder landed rather than racing its round-trip — is
-    # pinned by test_a_fast_action_raises_no_typing_action_at_all, which does discriminate it.
+def test_a_slow_search_is_covered_by_the_typing_action(controller, monkeypatch) -> None:  # V26
+    # Spec §3.8: no "Searching…" placeholder — the typing indicator is what covers a slow search,
+    # raised while the controller answers and before the picker it then sends.
     _fast_forward(monkeypatch, delay=0.03, interval=0.01)
     _slow_search(controller, delay=0.12)
 
@@ -5029,16 +5180,16 @@ def test_the_typed_placeholder_goes_out_before_the_first_typing_action(
 
         endpoints = d.rec.endpoints[base:]
         assert "sendChatAction" in endpoints  # the slow search did raise it
-        assert endpoints.index("sendMessage") < endpoints.index("sendChatAction")
+        assert endpoints.index("sendChatAction") < endpoints.index("sendMessage")
         first_send = next(p for ep, p in d.rec.calls[base:] if ep == "sendMessage")
-        assert "Searching" in first_send["text"]  # and that first send IS the placeholder
+        assert first_send["text"].startswith("<b>Matches</b>")  # the picker is the first send
 
     drive(controller, body)
 
 
 def test_a_slow_tapped_action_shows_the_typing_action_too(controller, monkeypatch) -> None:
-    # §3 (old #44): session start is a TAP, and a tap gets no placeholder (D173) — the indicator is
-    # the only feedback it has. This is the generalization ("always show it on long running
+    # §3 (old #44): session start is a TAP — the indicator is the only feedback it has while it
+    # runs. This is the generalization ("always show it on long running
     # operations"), and the guard against implementing only the two typed examples.
     _fast_forward(monkeypatch)
     controller.session_op = _op()
@@ -5108,7 +5259,7 @@ def test_the_typing_action_stops_when_the_result_renders(controller, monkeypatch
     # Nothing may outlive the call: no action after the result, and no ticker still firing once the
     # handler has returned. The result is anchored on the last sendMessage-OR-editMessageText so it
     # holds for both typed-flow shapes (the search's last write is the picker's fresh send, the
-    # rename's the card's fresh send — D173).
+    # rename's the card's fresh send).
     _fast_forward(monkeypatch)
     _slow_search(controller)
 
@@ -5213,7 +5364,7 @@ def test_an_unhandled_exception_still_stops_the_typing_action(controller, monkey
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_MENU, "cap"), message_id=80)
-        assert "Something went wrong" in d.rec.of("sendMessage")[-1]["text"]
+        assert "Something went wrong" in d.rec.held()[80].text
 
         settled = len(d.rec.of("sendChatAction"))
         await asyncio.sleep(0.05)
@@ -5419,8 +5570,7 @@ def test_client_negative_index_never_wraps_around(controller) -> None:  # D146 b
 
 def test_client_revoke_refusal_renders_inline(controller) -> None:  # TD-07 / 187 V26
     # A record already gone (404 — revoked from another chat, or replaced by a re-enrolment) is a
-    # refusal, not a silent success: it renders inline through the shared path, leaving the screen
-    # the operator tapped in place.
+    # refusal, not a silent success: the screen the operator tapped re-renders under it.
     controller.clients = [make_client("vscode-laptop")]
     controller.raise_on["revoke_client"] = client_gone_error()
 
@@ -5433,12 +5583,15 @@ def test_client_revoke_refusal_renders_inline(controller) -> None:  # TD-07 / 18
     drive(controller, body)
 
 
-def test_the_clients_screen_refusal_renders_inline(controller) -> None:  # TD-07
+def test_the_clients_screen_refusal_renders_inline(controller) -> None:  # TD-07 / V25
     controller.raise_on["list_clients"] = controller_down_error()
 
     async def body(d) -> None:
+        await d.tap(cb(render.CB_MENU, "home"), message_id=80)
         await d.tap(cb(render.CB_CLIENTS), message_id=80)
-        assert "Controller unreachable" in d.rec.last_text()
+        assert d.rec.held()[80].text == _bannered(
+            render.refusal(controller_down_error().problem), render.home().text
+        )
 
     drive(controller, body)
 
@@ -5871,16 +6024,21 @@ def test_delete_confirms_first_then_deletes_the_timer_the_operator_saw(controlle
     drive(controller, body)
 
 
-def test_a_refused_delete_renders_inline_and_the_confirm_stays(controller) -> None:  # V06
+def test_a_refused_delete_re_renders_the_confirm_under_the_banner(controller) -> None:  # V06/V25
     controller.raise_on["delete_timer"] = controller_down_error()
 
     async def body(d) -> None:
         token = await _open_timers(d, make_timer(_A))
         await d.tap(cb2(render.CB_TIMER_DELETE, token, "0"), message_id=_TIMERS_MSG)
-        edits = len(_edits_on(d, _TIMERS_MSG))
+        confirm = _screen(d)
         await d.tap(cb2(render.CB_TIMER_DELETE_OK, token, "0"), message_id=_TIMERS_MSG)
-        assert "Controller unreachable" in d.rec.of("sendMessage")[-1]["text"]
-        assert len(_edits_on(d, _TIMERS_MSG)) == edits
+        shown = _screen(d)
+        assert shown["text"] == _bannered(
+            render.refusal(controller_down_error().problem), confirm["text"]
+        )
+        assert shown["reply_markup"] == confirm["reply_markup"]
+        assert d.live() == Live(_TIMERS_MSG, TimersView(TimerScreen.confirm, _A, token, "0"))
+        assert d.rec.of("sendMessage") == []
 
     drive(controller, body)
 
@@ -5901,17 +6059,23 @@ def test_run_now_runs_the_timer_and_its_frames_move_the_detail(controller) -> No
     drive(controller, body)
 
 
-def test_run_now_while_a_run_is_in_flight_is_the_refusal(controller) -> None:  # V06
+def test_run_now_while_a_run_is_in_flight_is_the_refusal(controller) -> None:  # V06 / V25
     controller.raise_on["run_timer"] = timer_in_flight_error(_A)
 
     async def body(d) -> None:
         token = await _open_timers(d, make_timer(_A, running=timer_running()))
         await d.tap(cb2(render.CB_TIMER, token, "0"), message_id=_TIMERS_MSG)
-        edits = len(_edits_on(d, _TIMERS_MSG))
+        detail = _screen(d)
         await d.tap(cb2(render.CB_TIMER_RUN, token, "0"), message_id=_TIMERS_MSG)
-        refusal = d.rec.of("sendMessage")[-1]["text"]
-        assert refusal.startswith(f"<b>timer &#x27;{_A}&#x27; has a run in flight</b>")
-        assert len(_edits_on(d, _TIMERS_MSG)) == edits
+        shown = _screen(d)
+        assert shown["text"].startswith(
+            f"<blockquote><b>timer &#x27;{_A}&#x27; has a run in flight</b>"
+        )
+        assert shown["text"] == _bannered(
+            render.refusal(timer_in_flight_error(_A).problem), detail["text"]
+        )
+        assert shown["reply_markup"] == detail["reply_markup"]
+        assert d.rec.of("sendMessage") == []
 
     drive(controller, body)
 
@@ -6162,15 +6326,15 @@ def test_a_card_opened_from_the_stopped_list_backs_out_to_it(controller) -> None
 
 
 def test_a_renamed_card_keeps_the_list_its_card_came_from(controller) -> None:  # 229 V15
-    # A typed rename sends the card fresh below the placeholder: the new message takes over the
-    # origin the prompt's card held, and so does the Clear tap's in-place card.
+    # A typed rename sends the card fresh below the name: the new message takes over the origin
+    # the prompt's card held, and so does the Clear tap's in-place card.
     controller.by_id = {"e-parked": _PARKED}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_ENV_STOPPED, "e-parked"), message_id=80)
         await d.tap(cb(render.CB_RENAME, "e-parked"), message_id=80)
         await d.message("Parked")
-        card = SENT_MESSAGE_ID + 1  # below the placeholder
+        card = SENT_MESSAGE_ID  # below the name
         assert _back(d.rec.of("sendMessage")[-1]) == _TO_STOPPED
         await d.state_frame(make_env("e-parked", name="Parked", status=EnvStatus.stopped))
         assert _back(_edits_on(d, card)[-1]) == _TO_STOPPED
@@ -6867,7 +7031,6 @@ _RESENT_VIEWS = [
     pytest.param("timers", None, id="timers"),
     pytest.param("timer", None, id="timer-detail"),
     pytest.param("timer-delete", None, id="timer-delete"),
-    pytest.param([cb2(render.CB_SESSION, "deadbeef", "0")], None, id="expired"),
 ]
 
 
@@ -6936,6 +7099,21 @@ def test_every_live_view_re_sends_below_as_it_stood(controller, steps, control) 
     drive(controller, body)
 
 
+def test_a_re_send_of_a_bannered_view_clears_the_banner(controller) -> None:  # V25
+    # The banner clears on the next render: the live view re-sent below stray text is the view as
+    # the bot rendered it, without the banner it was shown under.
+    controller.list_result = [make_env("e-1")]
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_SESSION, "deadbeef", "0"), message_id=80)  # a stash miss
+        assert d.rec.held()[80].text.startswith(_bannered(render.view_expired(), ""))
+        await d.message("hello")
+        assert d.rec.held()[SENT_MESSAGE_ID].text == render.env_list([make_env("e-1")]).text
+        assert d.live() == Live(SENT_MESSAGE_ID, EnvListView(EnvList.active))
+
+    drive(controller, body)
+
+
 _READS = {
     "list_environments",
     "get_environment",
@@ -6975,5 +7153,193 @@ def test_a_re_sent_timers_list_and_detail_keep_their_rows(controller) -> None:  
         assert detail != listing
         await d.tap(cb2(render.CB_TIMER_RUN, token, "0"), message_id=detail)
         assert ("run_timer", _A) in controller.calls
+
+    drive(controller, body)
+
+
+# --- 241 §3.7: refusals and errors as a banner -------------------------------------------------
+
+
+def test_the_typed_input_bookkeeping_is_gone() -> None:  # 241 §3.9 / V27
+    for name in (
+        "searching_placeholder",
+        "renaming_placeholder",
+        "rename_not_applied",
+        "workflow_interrupted",
+    ):
+        assert not hasattr(render, name), name
+    assert not hasattr(handlers, "workflow_abandon_message")
+    assert not hasattr(handlers, "_retire_prompt")
+    for module in (handlers, render):
+        source = inspect.getsource(module)
+        assert "Rename not applied" not in source
+        assert "Something else arrived" not in source
+        assert "has expired — open Envs" not in source
+
+
+def test_a_refused_tap_on_a_message_that_is_not_live_banners_what_it_shows(controller) -> None:
+    # V25 — a tap on a message other than the live one acted from what that message shows, which
+    # Telegram hands back with the tap: it is edited under the refusal, its buttons kept, and the
+    # live message — whose view the bot knows — is left as it is.
+    error = admission_error()
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.stopped)}
+    controller.raise_on["start_environment"] = error
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        old_card = dict(d.rec.held()[80].payload, message_id=70)
+        await d.tap(cb(render.CB_MENU, "home"), message_id=80)  # 80 now shows Home
+        await d.tap(cb(render.CB_START, "e-1"), message_id=70, on=old_card)
+
+        shown = d.rec.held()[70].payload
+        assert shown["text"] == _bannered(render.refusal(error.problem), old_card["text"])
+        assert shown["reply_markup"] == old_card["reply_markup"]
+        assert d.live() == Live(80, HOME)
+        assert _deleted(d) == []
+
+    drive(controller, body)
+
+
+def test_a_repeated_refusal_replaces_the_banner(controller) -> None:  # V25
+    # The banner is no part of what the view records, so a second refusal swaps it rather than
+    # stacking a second one above the first.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.stopped)}
+    controller.raise_on["start_environment"] = admission_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        card = d.rec.held()[80].text
+        await d.tap(cb(render.CB_START, "e-1"), message_id=80)
+        controller.raise_on["start_environment"] = controller_down_error()
+        await d.tap(cb(render.CB_START, "e-1"), message_id=80)
+        assert d.rec.held()[80].text == _bannered(
+            render.refusal(controller_down_error().problem), card
+        )
+
+    drive(controller, body)
+
+
+def test_an_internal_refusal_hides_its_detail_behind_the_retry_line(controller) -> None:  # V25
+    problem = Problem(
+        type="internal", title="Internal error", status=500, detail="KeyError('pod') in reconcile"
+    )
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.stopped)}
+    controller.raise_on["start_environment"] = ControllerError(500, problem)
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_START, "e-1"), message_id=80)
+        text = d.rec.held()[80].text
+        assert text.startswith("<blockquote><b>Internal error</b>\nThat action didn't go through.")
+        assert "KeyError" not in text
+
+    drive(controller, body)
+
+
+def test_a_refused_send_with_no_live_view_lands_on_home(controller) -> None:  # V25 / V23
+    # With no live view known there is no view to re-render: Home renders under the banner, sent
+    # below the keyboard carrier as any fresh send with no live message known is.
+    controller.raise_on["list_environments"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.message("Envs")
+        carrier, home = d.rec.of("sendMessage")
+        assert RecordingRequest.reply_keyboard(carrier) is not None
+        assert home["text"] == _bannered(
+            render.refusal(controller_down_error().problem), render.home().text
+        )
+        assert list(d.rec.held()) == [FIRST_VIEW]
+        assert d.live() == Live(FIRST_VIEW, HOME)
+
+    drive(controller, body)
+
+
+@pytest.mark.parametrize(
+    "leave",
+    [
+        pytest.param(lambda d: d.message("Envs"), id="hub-label"),
+        pytest.param(lambda d: d.message("Create"), id="create-re-entry"),
+    ],
+)
+def test_a_refused_way_out_of_a_flow_lands_the_banner_on_home(controller, leave) -> None:  # V25
+    # Leaving a flow ends it whether or not the screen it leads to renders; refused, the banner
+    # cannot land on the flow's prompt, whose controls no longer answer, so it lands on Home.
+    error = controller_down_error()
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["list_environments"] = error
+    controller.raise_on["recent_repos"] = error
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await leave(d)
+        assert d.rec.held()[SENT_MESSAGE_ID].text == _bannered(
+            render.refusal(error.problem), render.home().text
+        )
+        assert list(d.rec.held()) == [SENT_MESSAGE_ID]
+        assert d.live() == Live(SENT_MESSAGE_ID, HOME)
+        assert "rename_env" not in d.app.chat_data[CHAT_ID]
+        await d.message("My Env")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_a_refused_way_out_of_a_create_lands_the_banner_on_home(controller) -> None:  # V25
+    controller.recents = [repo_item("a/b")]
+
+    async def body(d) -> None:
+        await d.message("Create")
+        controller.raise_on["recent_repos"] = controller_down_error()
+        await d.message("Create")  # re-entry, refused
+        assert d.live().view == HOME
+        assert d.rec.held()[d.live().message_id].text.startswith("<blockquote>")
+        assert "candidates" not in d.app.chat_data[CHAT_ID]
+        await d.message("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_a_refusal_inside_the_repaint_window_leaves_the_pending_repaint(controller) -> None:
+    # V20 / V25 — the banner re-renders the card as the bot last wrote it, which a frame pending in
+    # the repaint window has already moved past: the repaint still lands that frame, and clears the
+    # banner as the next render does.
+    stopped = make_env("e-1", status=EnvStatus.stopped)
+    controller.by_id = {"e-1": stopped}
+    controller.raise_on["start_environment"] = admission_error()
+
+    async def body(d) -> None:
+        await d.seed(stopped)
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        await d.state_frame(stopped)  # a repaint just landed
+        d.clock.gate = asyncio.Event()
+        moved = make_env("e-1", status=EnvStatus.stopped, name="Renamed elsewhere")
+        await d.events.handle_state(moved)  # deferred
+        await asyncio.sleep(0)
+
+        await d.tap(cb(render.CB_START, "e-1"), message_id=80)
+        assert d.rec.held()[80].text.startswith("<blockquote>")
+        d.clock.gate.set()
+        await d.settle()
+
+        assert d.rec.held()[80].text == render.env_detail(moved).text
+
+    drive(controller, body)
+
+
+def test_an_unhandled_error_on_an_alert_tap_banners_that_alert(controller) -> None:  # V25 / V30
+    # The last-resort banner goes onto the tapped alert, as a refusal there does — never into a
+    # fresh message in the alerts chat.
+    controller.raise_on["cleanup_repo"] = RuntimeError("a bug")
+
+    async def body(d) -> None:
+        await _open_issues(d)
+        alert = d.rec.of("sendMessage")[-1]
+        await _tap_alert(d, cb(render.CB_CLEANUP, "e-1"), on=alert)
+        [edit] = d.rec.of("editMessageText")
+        assert (edit["chat_id"], edit["message_id"]) == (ALERT_CHAT_ID, 90)
+        assert edit["text"] == _bannered(render.something_went_wrong(), alert["text"])
+        assert edit["reply_markup"] == alert["reply_markup"]
+        assert d.rec.of("sendMessage") == [alert]
 
     drive(controller, body)

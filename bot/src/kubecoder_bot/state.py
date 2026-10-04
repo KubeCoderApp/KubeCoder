@@ -21,7 +21,7 @@ import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from .render import EnvList
+from .render import EnvList, RenderedMessage
 
 
 class EnvScreen(StrEnum):
@@ -128,8 +128,7 @@ class CreateView:
 
 @dataclass(frozen=True)
 class StaticView:
-    """A screen no frame moves and nothing parameterises: Home, Capacity, and the terminal a stash
-    miss lands on."""
+    """A screen no frame moves and nothing parameterises: Home and Capacity."""
 
     screen: str
 
@@ -138,15 +137,16 @@ View = EnvListView | EnvView | TimersView | ClientsView | CreateView | StaticVie
 
 HOME = StaticView("home")
 CAPACITY = StaticView("capacity")
-EXPIRED = StaticView("expired")
 
 
 @dataclass(frozen=True)
 class Live:
-    """A chat's live message and the view it shows."""
+    """A chat's live message, the view it shows, and what the bot last wrote to it without any
+    banner — ``None`` when the bot made the message live without writing it."""
 
     message_id: int
     view: View
+    rendered: RenderedMessage | None = field(default=None, compare=False)
 
 
 class Feed(StrEnum):
@@ -230,9 +230,15 @@ class BotState:
         chat = self._chats.get(chat_id)
         return chat.live if chat is not None else None
 
-    def show(self, chat_id: int, message_id: int, view: View) -> None:
-        """Make ``message_id`` the chat's live message, showing ``view``."""
-        self.chat(chat_id).live = Live(message_id, view)
+    def show(
+        self,
+        chat_id: int,
+        message_id: int,
+        view: View,
+        rendered: RenderedMessage | None = None,
+    ) -> None:
+        """Make ``message_id`` the chat's live message, showing ``view`` as ``rendered``."""
+        self.chat(chat_id).live = Live(message_id, view, rendered)
 
     def origin(self, chat_id: int, message_id: int, env_id: str) -> EnvList:
         """The env list a screen of ``env_id`` rendered onto ``message_id`` returns to: the one the

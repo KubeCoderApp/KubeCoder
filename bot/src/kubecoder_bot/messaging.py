@@ -9,16 +9,14 @@ the one path an alert takes to the alerts chats, built on the same send. :func:`
 removes a message the bot sent, best effort.
 
 A fresh send carries **exactly one** of {a persistent reply keyboard, an inline keyboard,
-nothing}: a ``RenderedMessage`` that sets ``reply_keyboard`` (the keyboard carrier and the two
-typed-input placeholders) attaches that :class:`~telegram.ReplyKeyboardMarkup`; otherwise its
-button rows wrap in an :class:`~telegram.InlineKeyboardMarkup`. A reply keyboard is **invalid** on
-``editMessageText``, so the edit path never attaches one — it always passes only the inline
-keyboard (relying on the keyboard already being persistent in the chat). Stronger: a message
-that was *sent* carrying a reply keyboard cannot be edited at all — Telegram rejects
-``editMessageText`` on it with ``BadRequest: Message can't be edited`` (#301) — so a
-bar-carrying message must never be passed back here as ``message_id``: the live message never
-carries the keyboard, and the typed-input flows fresh-send their result below the placeholder
-(D173).
+nothing}: a ``RenderedMessage`` that sets ``reply_keyboard`` (the keyboard carrier) attaches that
+:class:`~telegram.ReplyKeyboardMarkup`; otherwise its button rows wrap in an
+:class:`~telegram.InlineKeyboardMarkup`. A reply keyboard is **invalid** on ``editMessageText``, so
+the edit path never attaches one — it always passes only the inline keyboard (relying on the
+keyboard already being persistent in the chat). Stronger: a message that was *sent* carrying a
+reply keyboard cannot be edited at all — Telegram rejects ``editMessageText`` on it with
+``BadRequest: Message can't be edited`` (#301) — so a bar-carrying message must never be passed
+back here as ``message_id``: the live message never carries the keyboard.
 
 The returned message id is what makes a fresh-sent result the chat's live message, so later
 stream frames repaint it in place.
@@ -56,8 +54,8 @@ async def send_or_edit(
 
     ``disable_notification`` is **default-loud** and applied **only on the fresh send** (BT-07);
     the edit path ignores it (edits never notify). A fresh send attaches a reply keyboard when the
-    rendered message carries one (the keyboard carrier, the typed-input placeholders), else its
-    inline keyboard, else nothing — never both; the edit path never attaches a reply keyboard."""
+    rendered message carries one (the keyboard carrier), else its inline keyboard, else nothing —
+    never both; the edit path never attaches a reply keyboard."""
     if message_id is not None:
         try:
             await bot.edit_message_text(

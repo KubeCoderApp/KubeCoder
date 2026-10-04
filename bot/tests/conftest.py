@@ -106,8 +106,8 @@ ALERT_CHAT_ID = -5151
 # The message_id the transport's canned answer reports for the FIRST sendMessage: fresh sends
 # consume sequential ids starting here (the k-th *recorded* send answers SENT_MESSAGE_ID + k - 1),
 # and an editMessageText echoes the id it targeted. Sequential ids are what let a test tell a
-# flow's fresh-sent messages apart — a typed-input placeholder and the result fresh-sent below it
-# (D173) — and prove which one became the live message.
+# flow's fresh-sent messages apart — the keyboard carrier and the view sent below it — and prove
+# which one became the live message.
 SENT_MESSAGE_ID = 1
 TOKEN = "123456:TEST-TOKEN"  # dummy; RecordingRequest intercepts the transport
 _UPDATE_IDS = itertools.count(1)
@@ -181,8 +181,8 @@ class RecordingRequest(BaseRequest):
         # order cannot: another coroutine running while a Telegram round-trip is in flight. The
         # fleet subscription dispatches its frames from its own task on this same loop, so a frame
         # genuinely interleaves with any ``await`` inside a handler — and a flow whose message
-        # bookkeeping is only correct between awaits (a consume racing the tracking, D173) is a bug
-        # the non-interleaved harness cannot see.
+        # bookkeeping is only correct between awaits is a bug the non-interleaved harness cannot
+        # see.
         self.on_request: Callable[[str, dict], Any] | None = None
         self._held: dict[int, dict[int, HeldMessage]] = {}
         self._deleted: set[tuple[int, int]] = set()
@@ -310,9 +310,7 @@ class RecordingRequest(BaseRequest):
     @staticmethod
     def buttons_of(payload: dict) -> list[dict]:
         """Every button the payload carries, whichever markup kind it is — empty when the message
-        has no tappable control at all. That emptiness is what a **consumed** superseded message
-        must show (D173): no buttons means no dead control and nothing that can re-capture the
-        env's message tracking."""
+        has no tappable control at all."""
         markup = payload.get("reply_markup") or {}
         rows = markup.get("inline_keyboard") or markup.get("keyboard") or []
         return [b for row in rows for b in row]
@@ -1104,8 +1102,8 @@ class FakeController:
         # Optional observer fired with each call tuple at the instant it is made, BEFORE the canned
         # answer. It exists to make interleaving assertable: ``calls`` and the transport's ``calls``
         # are two separate ordered logs, so neither alone shows what had already been sent to
-        # Telegram when the controller was called. A test that cares (the placeholder-before-call
-        # ordering, D173) sets this to snapshot the transport mid-flight.
+        # Telegram when the controller was called. A test that cares (nothing sent ahead of a typed
+        # flow's call) sets this to snapshot the transport mid-flight.
         self.on_call: Callable[[tuple], None] | None = None
 
     def _record(self, call: tuple) -> None:

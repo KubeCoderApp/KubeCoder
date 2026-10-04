@@ -318,7 +318,7 @@ class EventRenderer:
                         continue
                     rendered, view = paint
                     if await self._edit_safe(chat_id, live.message_id, rendered):
-                        self.state.show(chat_id, live.message_id, view)
+                        self.state.show(chat_id, live.message_id, view, rendered)
                     chat.repainted_at = self._clock()
         finally:
             chat.repaint = None

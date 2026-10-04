@@ -16,12 +16,12 @@ Topology (registered by :func:`register_handlers`):
   alert sits; they edit that alert and stop there, so they never reach the handlers below.
 - **rename + create** — one :class:`~telegram.ext.ConversationHandler` carrying both the
   ``AWAITING_REPO`` create flow (R3: recents → type-to-search → tap-to-create) and the
-  ``AWAITING_NAME`` rename free-text capture. Anything that is not the live state's own next
-  step ends the flow and then does what it says — or says only that it ended, when it names no
-  screen (a non-text message, an edit, a forward) — which is R5's navigation rule; a command other
-  than ``/start`` names no screen either, so it re-sends the live view and the flow keeps waiting;
-  an alert landing in the chat while it waits on typed input ends nothing; a mid-rename ``Create``
-  tap is a reentry of the same conversation's Create entry_point (no cross-conversation handoff).
+  ``AWAITING_NAME`` rename free-text capture. A keyboard press, an inline button the live state
+  does not own, or ``/start`` ends the flow and then does what it says, which is R5's navigation
+  rule. What names no screen — another command, a non-text message, a forward — re-sends the live
+  view and the flow keeps waiting, and an edit is ignored (spec §3.8); an alert landing in the chat
+  while it waits on typed input ends nothing; a mid-rename ``Create`` tap is a reentry of the same
+  conversation's Create entry_point (no cross-conversation handoff).
 - **``/start``** — Home, with the action bar installed. It is the bot's one command.
 - **Env actions** — one :class:`~telegram.ext.CallbackQueryHandler` for the per-env detail
   buttons and the remaining menu taps.
@@ -29,7 +29,9 @@ Topology (registered by :func:`register_handlers`):
   re-sends the live view below it, or Home when none is known (spec §3.1). An edited message
   reaches no handler.
 
-Synchronous controller refusals (admission/namespace/validation) render inline (R6).
+A synchronous controller refusal (admission/namespace/validation, the synthesised "Controller
+unreachable") and the last-resort error re-render the view the operator acted from with a banner
+above it (spec §3.7, :func:`_banner`); a stash miss renders the env list under one.
 
 Every view a handler renders is written through :func:`_show`, which makes the message it lands on
 the chat's live message (:mod:`kubecoder_bot.state`) and keeps the chat at that one message (spec
@@ -58,7 +60,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from telegram import MaybeInaccessibleMessage, Message, Update
-from telegram.constants import ChatType, ParseMode
+from telegram.constants import ChatType
 from telegram.error import BadRequest
 from telegram.ext import (
     ApplicationHandlerStop,
@@ -75,7 +77,7 @@ from kubecoder_contracts import ClientItem, Environment, SessionView, Timer, Tun
 
 from . import render
 from .controller_client import ControllerClient, ControllerError
-from .messaging import _NO_PREVIEW, delete_message, is_gone, send_alert, send_or_edit
+from .messaging import delete_message, is_gone, send_alert, send_or_edit
 from .sessions import SessionSets, render_headless, render_sessions
 from .stash import (
     CWD_CANDIDATES,
@@ -88,7 +90,6 @@ from .stash import (
 )
 from .state import (
     CAPACITY,
-    EXPIRED,
     HOME,
     BotState,
     ClientScreen,
@@ -128,10 +129,11 @@ _HUB_LABELS_RE = f"^({ACTION_ENVS}|{ACTION_HOME})$"
 # handlers read — is ``None`` on it) that was composed in this chat rather than forwarded in.
 # Every route that reads such a line carries this — both states' captures and the hub-label
 # fallback — because nothing else is the operator entering the flow's answer and pressing send
-# (R5); whatever fails it reaches the class net in ``fallbacks`` and ends the flow. The command
-# fallback is deliberately left wide: it reads ``effective_message``, so an edited command still
-# does what it names.
+# (R5); a forward reaches the message net in ``fallbacks``, which re-sends the live view.
 _OPERATOR_TYPED = filters.UpdateType.MESSAGE & ~filters.FORWARDED
+# A message as sent, not an edit of an earlier one: the only kind any route but a tap takes, so an
+# edit reaches no handler (spec §3.1, §3.8).
+_SENT = filters.UpdateType.MESSAGE
 
 # bot_data keys for the shared services.
 _CONTROLLER = "controller"
@@ -216,21 +218,46 @@ async def _show(
     rendered: render.RenderedMessage,
     *,
     keyboard: bool = False,
+    banner: str | None = None,
 ) -> int:
-    """Write ``rendered`` — ``view`` — and make the message written the chat's live message
-    (spec §3.4). Returns its id.
+    """Write ``rendered`` — ``view``, as the handler just resolved it — and make the message written
+    the chat's live message (spec §3.4). Returns its id. See :func:`_write`."""
+    sent = await _write(
+        context, chat_id, message_id, view, rendered, keyboard=keyboard, banner=banner
+    )
+    _state(context).chat(chat_id).handler_wrote()
+    return sent
+
+
+async def _write(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int | None,
+    view: View,
+    rendered: render.RenderedMessage,
+    *,
+    keyboard: bool = False,
+    banner: str | None = None,
+) -> int:
+    """Write ``rendered``, with ``banner`` above it when one is given (spec §3.7), and make the
+    message written the chat's live message, showing ``view``. Returns its id. The live message
+    records ``rendered`` without the banner, so the next render of it clears the banner.
 
     A tap edits ``message_id``, the tapped message. Without one, or with a :class:`Below`, the view
     is sent fresh and silent, below what the operator sent; so is an edit Telegram refuses because
     the message is gone. A fresh send asked for ``keyboard``, or made with no live message known,
     first installs the action bar with a carrier message, deleted once the view is sent (§3.6): the
     live message never carries the keyboard, since a message sent with one cannot be edited (#301).
-    The live message this one replaces is deleted."""
+    The live message this one replaces is deleted.
+
+    Unlike :func:`_show`, it tells the chat's repaint nothing: a write of what the live message
+    already showed leaves the stream's pending changes for the repaint to render."""
     bot = context.bot
+    shown = rendered if banner is None else render.with_banner(rendered, banner)
     sent = None
     if message_id is not None and not isinstance(message_id, Below):
         try:
-            sent = await send_or_edit(bot, chat_id, rendered, message_id)
+            sent = await send_or_edit(bot, chat_id, shown, message_id)
         except BadRequest as exc:
             if not is_gone(exc):
                 raise
@@ -241,24 +268,28 @@ async def _show(
             carrier = await send_or_edit(
                 bot, chat_id, render.keyboard_carrier(), disable_notification=True
             )
-        sent = await send_or_edit(bot, chat_id, rendered, disable_notification=True)
+        sent = await send_or_edit(bot, chat_id, shown, disable_notification=True)
         if carrier is not None:
             await delete_message(bot, chat_id, carrier)
         if message_id is not None:
             _moved(context, message_id, sent)
-    _state(context).chat(chat_id).handler_wrote()
-    await _make_live(context, chat_id, sent, view)
+    await _make_live(context, chat_id, sent, view, rendered)
     return sent
 
 
 async def _make_live(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, view: View
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    view: View,
+    rendered: render.RenderedMessage | None,
 ) -> None:
-    """Make ``message_id`` the chat's live message, showing ``view``, and delete the live message it
-    replaces. The bot deletes only what it sent: never anything the operator did."""
+    """Make ``message_id`` the chat's live message, showing ``view`` as ``rendered``, and delete the
+    live message it replaces. The bot deletes only what it sent: never anything the operator
+    did."""
     state = _state(context)
     previous = state.live(chat_id)
-    state.show(chat_id, message_id, view)
+    state.show(chat_id, message_id, view, rendered)
     if previous is not None and previous.message_id != message_id:
         await delete_message(context.bot, chat_id, previous.message_id)
 
@@ -352,60 +383,89 @@ async def alert_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     raise ApplicationHandlerStop
 
 
+def _content(message: MaybeInaccessibleMessage) -> render.RenderedMessage | None:
+    """What a tapped message shows, off the message Telegram hands back with the tap, any banner on
+    it taken off — ``None`` when Telegram withholds the content of a message it deems too old."""
+    if not isinstance(message, Message) or message.text is None:
+        return None
+    markup = message.reply_markup
+    return render.RenderedMessage(
+        render.without_banner(message.text_html),
+        [list(row) for row in markup.inline_keyboard] if markup else [],
+    )
+
+
 async def _banner_alert(
     context: ContextTypes.DEFAULT_TYPE, message: MaybeInaccessibleMessage, banner: str
 ) -> None:
     """Edit ``banner`` into the alert ``message`` above its content, its buttons kept so a retry
     works (spec §4.2). The content and the buttons come off the tapped message itself: an
     enrollment alert's content exists nowhere else the bot can reach, and the message survives a
-    bot restart and a controller outage. A banner an earlier refusal left there is replaced.
-
-    Telegram withholds the content of a message it deems too old; such an alert is left as it
-    is."""
-    if not isinstance(message, Message) or message.text is None:
+    bot restart and a controller outage. A banner an earlier refusal left there is replaced. An
+    alert whose content Telegram withholds is left as it is."""
+    content = _content(message)
+    if content is None:
         logger.warning("cannot banner alert %s: Telegram sent no content", message.message_id)
         return
-    markup = message.reply_markup
-    content = render.RenderedMessage(
-        render.without_banner(message.text_html),
-        [list(row) for row in markup.inline_keyboard] if markup else [],
-    )
     await send_or_edit(
         context.bot, message.chat.id, render.with_banner(content, banner), message.message_id
     )
 
 
-# --- refusal helper (R6) ----------------------------------------------------------------
+# --- refusals and errors as a banner (spec §3.7) -----------------------------------------
 
 
-async def _refuse(context: ContextTypes.DEFAULT_TYPE, chat_id: int, exc: ControllerError) -> None:
-    """Render a synchronous controller refusal inline, as a fresh message so the menu/detail
-    it came from stays put (the operator can immediately retry from there)."""
-    await context.bot.send_message(
-        chat_id,
-        render.refusal(exc.problem),
-        parse_mode=ParseMode.HTML,
-        link_preview_options=_NO_PREVIEW,
+async def _refuse(update: Update, context: ContextTypes.DEFAULT_TYPE, exc: ControllerError) -> None:
+    """A synchronous controller refusal: the view the operator acted from, under the refusal."""
+    await _banner(update, context, render.refusal(exc.problem))
+
+
+async def _banner(update: Update, context: ContextTypes.DEFAULT_TYPE, banner: str) -> None:
+    """Re-render the view the operator acted from with ``banner`` above it (spec §3.7): edited in
+    place for a tap, sent below for anything the operator sent (§3.4). Its buttons stay, so retry
+    and « Back work, and it renders as it was last shown: nothing here calls the controller, which
+    has just refused or failed.
+
+    A send acted from the live view, rendered again from what the bot last wrote to it. A tap acted
+    from the tapped message: the live one is rendered again the same way, any other from what
+    Telegram hands back with the tap, and left out of the live record, whose view the bot does not
+    know. Home renders under the banner where the content is not known, or the view is a create or
+    rename screen whose flow has ended (:func:`_spent`), whose controls would answer nothing."""
+    chat_id = update.effective_chat.id
+    live = _state(context).live(chat_id)
+    tapped = None if update.callback_query is None else update.callback_query.message
+    if tapped is None:
+        target = None if live is None else Below(live.message_id)
+    else:
+        target = tapped.message_id
+        if live is None or live.message_id != tapped.message_id:
+            content = _content(tapped)
+            if content is not None:
+                await send_or_edit(
+                    context.bot, chat_id, render.with_banner(content, banner), target
+                )
+                return
+            live = None
+    if live is not None and not _spent(context, live.view):
+        content = live.rendered
+        if content is None and tapped is not None:
+            content = _content(tapped)
+        if content is not None:
+            await _write(context, chat_id, target, live.view, content, banner=banner)
+            return
+    await _show(context, chat_id, target, HOME, render.home(), banner=banner)
+
+
+def _spent(context: ContextTypes.DEFAULT_TYPE, view: View) -> bool:
+    """Whether ``view`` is a create or rename screen whose flow has ended: the candidate generation
+    a create screen resolves against is gone, or the rename it prompts for is no longer awaited."""
+    if isinstance(view, CreateView):
+        return stash_get(context.chat_data, _CANDIDATES, view.token) is None
+    return (
+        isinstance(view, EnvView)
+        and view.dialog is Dialog.rename
+        and context.chat_data.get(_RENAME_ENV) != view.env_id
     )
-
-
-async def _retire_prompt(
-    context: ContextTypes.DEFAULT_TYPE,
-    chat_id: int,
-    env_id: str,
-    message_id: int | None,
-    rendered: render.RenderedMessage,
-) -> None:
-    """Replace a spent prompt that **nothing superseded** — the terminal-rename-refusal path, where
-    no env card was created and this message therefore stays the live one, a screen of ``env_id``
-    (D173). Only the prompt's dead ``Clear`` has to go; its ``« Back`` re-renders the detail, so
-    ``rendered`` keeps it rather than leaving the operator on a dead end. A missing ``message_id``
-    (a lost stash after a restart mid-capture) degrades to doing nothing."""
-    if message_id is None:
-        return
-    origin = _state(context).origin(chat_id, message_id, env_id)
-    view = EnvView(env_id, origin, EnvScreen.dialog, dialog=Dialog.rename)
-    await _show(context, chat_id, message_id, view, rendered)
 
 
 def _drop_workflow_stashes(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -445,11 +505,10 @@ async def resend_view(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     """Anything the operator sends that names no screen — an unknown command, stray text, a sticker
     or any other non-text message — re-sends the live view below it, or Home when no live view is
     known. The keyboard is the way to any other screen."""
-    chat_id = update.effective_chat.id
     try:
-        await _resend(context, chat_id)
+        await _resend(context, update.effective_chat.id)
     except ControllerError as exc:
-        await _refuse(context, chat_id, exc)
+        await _refuse(update, context, exc)
 
 
 async def _resend(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
@@ -481,8 +540,6 @@ async def _resend(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
             await _resend_create(context, chat_id, below, view)
         case view if view == CAPACITY:
             await _show_capacity(context, chat_id, below)
-        case view if view == EXPIRED:
-            await _show(context, chat_id, below, EXPIRED, render.view_expired())
         case _:
             await _show_home(context, chat_id, below)
 
@@ -566,7 +623,8 @@ async def create_entry(
     try:
         recents = await _controller(context).recent_repos()
     except ControllerError as exc:
-        await _refuse(context, chat_id, exc)
+        context.chat_data.pop(_CANDIDATES, None)
+        await _refuse(update, context, exc)
         return ConversationHandler.END
     token = _stash_candidates(context, recents, _RECENTS_TITLE)
     picker = render.repo_picker(recents, title=_RECENTS_TITLE, token=token)
@@ -576,22 +634,16 @@ async def create_entry(
 
 @with_typing
 async def search_repos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Typed text during /create → controller fuzzy match (R3.2), rendered by the
-    placeholder-then-fresh-send pattern (D173): fresh-send the bar-carrying "Searching…"
-    placeholder **before** the call, then fresh-send the ranked-matches picker as a NEW message
-    below it. The placeholder's fresh send re-summons the action bar (only a fresh send can carry
-    a reply keyboard) and lands below the operator's typed message; it is left in place because a
-    bar-carrying message cannot be edited — Telegram rejects ``editMessageText`` on it (#301) —
-    and the picker's inline keyboard could not ride it anyway (one ``reply_markup`` per message).
-    A refusal likewise fresh-sends below the placeholder and stays in AWAITING_REPO so the next
-    typed text retries."""
+    """Typed text during /create → controller fuzzy match (R3.2): the ranked-matches picker is sent
+    below the query, and the picker it answers — the live message — is deleted (spec §3.8). The
+    typing indicator covers a slow search. A refusal re-renders the picker the query answered below
+    it, under the refusal, and stays in AWAITING_REPO so the next typed text retries."""
     chat_id = update.effective_chat.id
     text = (update.message.text or "").strip()
-    await send_or_edit(context.bot, chat_id, render.searching_placeholder(text))
     try:
         matches = await _controller(context).search_repos(text)
     except ControllerError as exc:
-        await _refuse(context, chat_id, exc)
+        await _refuse(update, context, exc)
         return AWAITING_REPO
     title = f"<b>Matches</b> for “{render.esc(text)}”"
     token = _stash_candidates(context, matches, title)
@@ -658,13 +710,11 @@ async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     the newer list happens to hold at that index (the load-bearing #269 site)."""
     query = update.callback_query
     await _ack(query)
-    chat_id = query.message.chat.id
-    message_id = query.message.message_id
     token, _, idx_str = _candidate_addr(query.data)
     repo = _candidate(context, token, idx_str)
     if repo is None:  # superseded generation / lost list (e.g. bot restart) → restart the workflow
         return await create_entry(update, context, already_answered=True)
-    return await _do_create(context, chat_id, message_id, repo.repo)
+    return await _do_create(update, context, repo.repo)
 
 
 @with_typing
@@ -688,18 +738,17 @@ async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     return AWAITING_REPO
 
 
-async def _do_create(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, repo: str
-) -> int:
+async def _do_create(update: Update, context: ContextTypes.DEFAULT_TYPE, repo: str) -> int:
     """POST /environments → render the new env's card in place, live so later state frames repaint
-    it, and end the conversation. A blocked create renders the refusal inline and stays in the
-    workflow so the operator can retry (R6)."""
+    it, and end the conversation. A blocked create re-renders the confirm under the refusal and
+    stays in the workflow so the operator can retry (R6)."""
+    message = update.callback_query.message
     try:
         env = await _controller(context).create_environment(repo)
     except ControllerError as exc:
-        await _refuse(context, chat_id, exc)
+        await _refuse(update, context, exc)
         return AWAITING_REPO
-    await _render_card(context, chat_id, message_id, env)
+    await _render_card(context, message.chat.id, message.message_id, env)
     context.chat_data.pop(_CANDIDATES, None)
     return ConversationHandler.END
 
@@ -719,7 +768,7 @@ async def action_hub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         else:
             await _show_env_list(context, chat_id)
     except ControllerError as exc:  # controller down / refusal → operator-visible feedback (R1)
-        await _refuse(context, chat_id, exc)
+        await _refuse(update, context, exc)
 
 
 async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -767,27 +816,6 @@ async def workflow_abandon_callback(update: Update, context: ContextTypes.DEFAUL
     return ConversationHandler.END
 
 
-def _live_flow(context: ContextTypes.DEFAULT_TYPE) -> str:
-    """Which of the merged conversation's two flows a cancellation names: the rename stashes the
-    env it targets, the create never does."""
-    return "rename" if _RENAME_ENV in context.chat_data else "create"
-
-
-async def workflow_abandon_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Any message reaching a live create/rename that is **not** the operator typing its answer —
-    one carrying no text at all (a photo, sticker, voice note, document, location), an in-place
-    edit of an earlier message, or a forward: end the flow, drop what it holds and say so (R5's
-    navigation rule). Registered last among the fallbacks, so it sees only what the flow's own
-    typed-line routes, the hub labels and the command fallback all declined.
-
-    There is nothing to do afterwards — none of these shapes names a screen the way a command or a
-    button does — so the answer IS the screen."""
-    flow = _live_flow(context)
-    _drop_workflow_stashes(context)
-    await send_or_edit(context.bot, update.effective_chat.id, render.workflow_interrupted(flow))
-    return ConversationHandler.END
-
-
 # --- rename capture (BT-01/02/03/05) ----------------------------------------------------
 
 
@@ -797,7 +825,7 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     detail message in place into the rename prompt (a Clear control + « Back), and stash the
     target env_id + the prompt's message_id — which is what the ``Clear`` tap edits the new env
     card into (D173). Only the bounded env_id is stashed — never the name (BT-05). A GET failure
-    renders the refusal inline and ENDs (no prompt).
+    re-renders the card under the refusal and ENDs (no prompt).
 
     Entering the rename abandons any in-progress create, the mirror of ``create_entry``: a Rename
     tap mid-create reenters this same merged conversation through this entry_point (allow_reentry
@@ -812,7 +840,7 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     try:
         prompt_id = await _rename_prompt(context, chat_id, message_id, env_id)
     except ControllerError as exc:
-        await _refuse(context, chat_id, exc)
+        await _refuse(update, context, exc)
         return ConversationHandler.END
     context.chat_data[_RENAME_ENV] = env_id
     context.chat_data[_RENAME_MSG] = prompt_id
@@ -833,28 +861,26 @@ async def _rename_prompt(
 @with_typing
 async def rename_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The typed new name (free text in AWAITING_NAME). Sent verbatim — the controller trims,
-    validates, and treats whitespace-only as a clear. This is one of the bot's two typed-input
-    flows, so it takes the placeholder-then-fresh-send path (``typed=True``, D173). A lost stash
-    (bot restart) ENDs with no controller call — and therefore no placeholder either."""
+    validates, and treats whitespace-only as a clear. A lost stash (bot restart) ENDs with no
+    controller call."""
     env_id = context.chat_data.get(_RENAME_ENV)
     if env_id is None:
         return ConversationHandler.END
-    return await _do_rename(update, context, env_id, update.message.text or "", typed=True)
+    return await _do_rename(update, context, env_id, update.message.text or "")
 
 
 @with_typing
 async def rename_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The Clear control (the ``renclr:`` tap): rename with an empty name (a clear → the title
     falls back to env_id). Resolves the env_id from the callback arg, with the stash as a
-    fallback. A **tap**, not typed input, so it gets no placeholder (``typed=False``, D173) — it
-    keeps editing the prompt message it was tapped on straight into the new env card."""
+    fallback."""
     query = update.callback_query
     await _ack(query)
     _, _, arg = (query.data or "").partition(":")
     env_id = arg or context.chat_data.get(_RENAME_ENV)
     if env_id is None:
         return ConversationHandler.END
-    return await _do_rename(update, context, env_id, "", typed=False)
+    return await _do_rename(update, context, env_id, "")
 
 
 @with_typing
@@ -876,50 +902,24 @@ async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     try:
         await _show_env(context, chat_id, message_id, env_id)
     except ControllerError as exc:
-        await _refuse(context, chat_id, exc)
+        await _refuse(update, context, exc)
     return ConversationHandler.END
 
 
 async def _do_rename(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, env_id: str, name: str, *, typed: bool
+    update: Update, context: ContextTypes.DEFAULT_TYPE, env_id: str, name: str
 ) -> int:
     """POST the rename and render the refreshed env card, shared by the typed capture and the
-    ``Clear`` tap. ``typed`` selects between the two shapes (D173) — it is the whole difference:
-
-    - **typed** (``rename_capture``): fresh-send the bar-carrying "Renaming…" placeholder BEFORE
-      the call, then fresh-send the env card as a NEW message below it, so the bar returns on send
-      and the card lands below the operator's typed message. The placeholder is left in place — a
-      bar-carrying message cannot be edited (Telegram rejects ``editMessageText`` on it, #301).
-      The card replaces the prompt as the live message, so the prompt is deleted (:func:`_show`).
-    - **tapped** (``rename_clear``): no placeholder — a tap has a card on screen to edit in place,
-      which is exactly what the prompt message becomes. Nothing is superseded, so nothing is
-      deleted.
-
-    A ``name-conflict`` refusal stays in AWAITING_NAME so the next typed text is a retry: the
-    prompt is still live, so it is left alone entirely, and the next attempt sends its own
-    placeholder. Any OTHER refusal ENDs, which kills the prompt's ``Clear`` — but creates no card,
-    so the prompt remains the live message and keeps its ``« Back`` (:func:`_retire_prompt`).
-    Retiring it in place rather than re-rendering the env detail into it needs no controller call,
-    and the terminal refusals reaching here include ``controller-unreachable`` and 5xx — precisely
-    the cases where a second GET would also fail and dump a spurious "Something went wrong" on top
-    of the real reason."""
+    ``Clear`` tap (spec §3.8): a typed name's card is sent below it, a Clear's is edited into the
+    prompt tapped. The card replaces the prompt as the live message, so a prompt left above the
+    typed name is deleted (:func:`_show`)."""
     chat_id = update.effective_chat.id
     prompt_id = context.chat_data.get(_RENAME_MSG)
-    if typed:
-        await send_or_edit(context.bot, chat_id, render.renaming_placeholder())
     try:
         env = await _controller(context).rename_environment(env_id, name)
     except ControllerError as exc:
-        await _refuse(context, chat_id, exc)
-        if exc.problem.type == "name-conflict":
-            return AWAITING_NAME
-        # No card was created, so the prompt stays live: retire its dead Clear but keep its « Back
-        # (see _retire_prompt).
-        await _retire_prompt(context, chat_id, env_id, prompt_id, render.rename_not_applied(env_id))
-        context.chat_data.pop(_RENAME_ENV, None)
-        context.chat_data.pop(_RENAME_MSG, None)
-        return ConversationHandler.END
-    if typed:
+        return await _rename_refused(update, context, env_id, exc)
+    if update.callback_query is None:
         # The new card returns to the list the prompt's card came from.
         origin = (
             render.EnvList.active
@@ -936,6 +936,49 @@ async def _do_rename(
     return ConversationHandler.END
 
 
+async def _rename_refused(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, env_id: str, exc: ControllerError
+) -> int:
+    """A refused rename (spec §3.8). A ``name-conflict`` re-renders the prompt under the refusal —
+    below a typed name — and stays in AWAITING_NAME, so the next name is a retry. Any other refusal
+    ends the flow and renders the env's card under it in the prompt's place.
+
+    The card is fetched again, so a refusal whose card cannot be fetched lands where every other
+    refusal does (:func:`_banner`); so does one whose prompt is no longer live — its env gone, the
+    prompt backed out onto the env list — never on a card for an env that no longer exists."""
+    chat_id = update.effective_chat.id
+    banner = render.refusal(exc.problem)
+    prompt_id = context.chat_data.get(_RENAME_MSG)
+    live = _state(context).live(chat_id)
+    prompt = (
+        live.view
+        if live is not None
+        and live.message_id == prompt_id
+        and isinstance(live.view, EnvView)
+        and live.view.env_id == env_id
+        and live.view.dialog is Dialog.rename
+        else None
+    )
+    if prompt is not None and exc.problem.type == "name-conflict":
+        await _banner(update, context, banner)
+        return AWAITING_NAME
+    context.chat_data.pop(_RENAME_ENV, None)
+    context.chat_data.pop(_RENAME_MSG, None)
+    if prompt is not None:
+        target = None if update.callback_query is None else prompt_id
+        try:
+            env = await _controller(context).get_environment(env_id)
+        except ControllerError:
+            logger.info("the card of env %s could not be fetched after its rename refusal", env_id)
+        else:
+            card = render.env_detail(env, origin=prompt.origin)
+            view = EnvView(env_id, prompt.origin, EnvScreen.card)
+            await _show(context, chat_id, target, view, card, banner=banner)
+            return ConversationHandler.END
+    await _banner(update, context, banner)
+    return ConversationHandler.END
+
+
 # --- env actions (callback buttons) -----------------------------------------------------
 
 
@@ -945,7 +988,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     merged conversation's entry points and never reach here; a button tapped mid-flow arrives
     through :func:`workflow_abandon_callback`, which ends the flow before delegating here.) Each
     tap is acked first to dismiss the client-side spinner, then acted on; a controller refusal
-    renders inline (R6)."""
+    re-renders the tapped view under it (R6)."""
     query = update.callback_query
     await _ack(query)
     chat_id = query.message.chat.id
@@ -954,7 +997,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     try:
         await _dispatch_callback(context, chat_id, message_id, verb, arg)
     except ControllerError as exc:
-        await _refuse(context, chat_id, exc)
+        await _refuse(update, context, exc)
 
 
 async def _dispatch_callback(
@@ -1067,11 +1110,13 @@ async def _show_env_list(
     chat_id: int,
     message_id: int | None = None,
     view: render.EnvList = render.EnvList.active,
+    *,
+    banner: str | None = None,
 ) -> None:
     """Render the ``view`` env list, live so every later frame repaints it in place."""
     fleet = await _controller(context).list_environments()
     rendered = render.env_list(fleet.items, fleet.unprojectable, view=view)
-    await _show(context, chat_id, message_id, EnvListView(view), rendered)
+    await _show(context, chat_id, message_id, EnvListView(view), rendered, banner=banner)
 
 
 async def _render_card(
@@ -1236,12 +1281,10 @@ async def _session_screen(
         await _sessions(context, chat_id, message_id, env_id)
 
 
-async def _session_expired(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int
-) -> None:
-    """A session verb whose stash token missed: retire the screen to the non-env-specific recovery
-    terminal."""
-    await _show(context, chat_id, message_id, EXPIRED, render.view_expired())
+async def _expired(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int) -> None:
+    """A tap whose stash token missed acts on nothing: the env list renders under the expired
+    banner (spec §3.7)."""
+    await _show_env_list(context, chat_id, message_id, banner=render.view_expired())
 
 
 async def _session_start(
@@ -1295,13 +1338,13 @@ async def _session_start_cwd(
 ) -> None:
     """Tap a launch folder → start a new session **with that cwd**, then land back on the Sessions
     list. Resolves ``(env_id, cwds)`` from the token-keyed stash: a token **miss** (stale /
-    evicted / post-restart) can't recover the env id, so it degrades to the non-env-specific
-    recovery terminal and starts nothing (D146); a token **hit** whose index is out of range
-    (candidates shrank) re-opens the picker for **that** env via ``_session_start`` (which
-    self-corrects to a direct cwd-less start if discovery now returns nothing)."""
+    evicted / post-restart) can't recover the env id, so it degrades to the env list and starts
+    nothing (D146); a token **hit** whose index is out of range (candidates shrank) re-opens the
+    picker for **that** env via ``_session_start`` (which self-corrects to a direct cwd-less start
+    if discovery now returns nothing)."""
     stashed = stash_get(context.chat_data, CWD_CANDIDATES, screen_token(message_id, token))
     if stashed is None:  # token miss → non-env-specific recovery, never an action
-        await _session_expired(context, chat_id, message_id)
+        await _expired(context, chat_id, message_id)
         return
     env_id, cwds = stashed
     try:
@@ -1344,8 +1387,8 @@ def _session_ref(
 ) -> tuple[str, SessionView | None] | None:
     """Resolve a session tap's ``(env_id, session)`` off the token-keyed session stash — the single
     resolver behind every ``<envtok>:<ref>`` session verb (detail, confirm, op). ``None`` on a
-    token **miss** (→ non-env-specific recovery); ``(env_id, None)`` on a **hit** whose index is out
-    of range (the list shrank → re-render that env's screen). The session comes from the stash —
+    token **miss** (→ :func:`_expired`); ``(env_id, None)`` on a **hit** whose index is out of
+    range (the list shrank → re-render that env's screen). The session comes from the stash —
     the exact row the operator saw — so its name reaches the controller intact and its fields
     render without a second GET.
 
@@ -1384,7 +1427,7 @@ async def _session_detail(
     ref is handed to the render unchanged, so the detail's own « Back leads back to that screen."""
     resolved = _session_ref(context, message_id, token, ref)
     if resolved is None:
-        await _session_expired(context, chat_id, message_id)
+        await _expired(context, chat_id, message_id)
         return
     env_id, session = resolved
     if session is None:
@@ -1412,13 +1455,13 @@ async def _session_confirm(
     render_fn,
 ) -> None:
     """Render a session stop confirm in place (no controller call). Resolves the session off
-    the token-keyed stash: a token miss recovers (``view_expired``); a hit whose session is gone
+    the token-keyed stash: a token miss recovers (:func:`_expired`); a hit whose session is gone
     re-renders the screen the row came from; otherwise the confirm names the exact session and
     re-uses the same ``<envtok>:<ref>`` addressing so the affirmative resolves the item the
     operator saw (D146) and its « Back returns to that row's detail."""
     resolved = _session_ref(context, message_id, token, ref)
     if resolved is None:
-        await _session_expired(context, chat_id, message_id)
+        await _expired(context, chat_id, message_id)
         return
     env_id, session = resolved
     # Env known but the session is gone (list shrank, or its screen backed out) → its list again.
@@ -1454,7 +1497,7 @@ async def _session_op(
     recovers; a hit whose session is already gone re-renders the screen and calls nothing."""
     resolved = _session_ref(context, message_id, token, ref)
     if resolved is None:
-        await _session_expired(context, chat_id, message_id)
+        await _expired(context, chat_id, message_id)
         return
     env_id, session = resolved
     if session is None or not _shows_session(context, chat_id, message_id, session.name):
@@ -1545,8 +1588,8 @@ async def _timer_delete(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
 ) -> None:
     """The confirmed Delete: delete the exact timer, then land on the list. It re-lists nothing —
-    the deleted timer leaves the list when its ``timer-gone`` frame arrives. A refusal propagates to
-    the dispatcher's ``_refuse`` and the confirm stays put."""
+    the deleted timer leaves the list when its ``timer-gone`` frame arrives. A refusal re-renders
+    the confirm under it (:func:`_refuse`)."""
     timer = _timer_ref(context, message_id, token, idx_str)
     if timer is not None:
         await _controller(context).delete_timer(timer.timer_id)
@@ -1558,14 +1601,16 @@ async def _timer_run(
 ) -> None:
     """Run now: start an extra run of the exact timer and leave the detail where it is — the tapped
     message is made live as that detail without a write (the live message it replaces is deleted),
-    and the run's frames repaint it. A run already in flight is the controller's ``409``, which the
-    dispatcher's ``_refuse`` renders as the refusal."""
+    and the run's frames repaint it. A run already in flight is the controller's ``409``, which
+    re-renders the detail under the refusal (:func:`_refuse`)."""
     timer = _timer_ref(context, message_id, token, idx_str)
     if timer is None:
         await _show_timers(context, chat_id, message_id)
         return
     view = TimersView(TimerScreen.detail, timer.timer_id, token, idx_str)
-    await _make_live(context, chat_id, message_id, view)
+    live = _state(context).live(chat_id)
+    shown = live.rendered if live is not None and live.message_id == message_id else None
+    await _make_live(context, chat_id, message_id, view, shown)
     await _controller(context).run_timer(timer.timer_id)
 
 
@@ -1600,10 +1645,11 @@ def _client_ref(context: ContextTypes.DEFAULT_TYPE, token: str, idx_str: str) ->
     """Resolve a client tap off the generation-keyed stash — the single resolver behind every
     ``<gentoken>:<index>`` client verb (detail, confirm, revoke). ``None`` on a token **miss**
     (superseded generation / bot restart) and on an out-of-range index alike: unlike the env
-    stashes there is no env to degrade *within*, so both recover to the same terminal and act on
-    nothing. The bounds check is explicit (``0 <= i < len``), never a bare ``IndexError``: Python
-    wraps a negative index to the last element, so a never-legitimately-emitted ``-1`` would
-    otherwise revoke the last client in the list instead of degrading."""
+    stashes there is no env to degrade *within*, so both recover to the env list
+    (:func:`_expired`) and act on nothing. The bounds check is explicit (``0 <= i < len``), never a
+    bare ``IndexError``: Python wraps a negative index to the last element, so a
+    never-legitimately-emitted ``-1`` would otherwise revoke the last client in the list instead of
+    degrading."""
     stash = context.chat_data.get(_CLIENT_STASH)
     clients = stash.get(token) if isinstance(stash, dict) else None
     if clients is None:
@@ -1622,7 +1668,7 @@ async def _client_detail(
     the stashed row itself, name and source both, and surface ① has no per-client GET."""
     client = _client_ref(context, token, idx_str)
     if client is None:
-        await _show(context, chat_id, message_id, EXPIRED, render.view_expired())
+        await _expired(context, chat_id, message_id)
         return
     view = ClientsView(ClientScreen.detail, token, idx_str)
     await _show(context, chat_id, message_id, view, render.client_detail(token, idx_str, client))
@@ -1636,7 +1682,7 @@ async def _client_revoke_confirm(
     saw. Only a minted client's detail offers the control that reaches here."""
     client = _client_ref(context, token, idx_str)
     if client is None:
-        await _show(context, chat_id, message_id, EXPIRED, render.view_expired())
+        await _expired(context, chat_id, message_id)
         return
     confirm = render.client_revoke_confirm(token, idx_str, client.name)
     view = ClientsView(ClientScreen.confirm, token, idx_str)
@@ -1648,11 +1694,11 @@ async def _client_revoke(
 ) -> None:
     """The confirmed Revoke: resolve the exact client off the stash, revoke its credential by name,
     then re-render the list from a fresh fetch — the revoked client is gone from it, so the list is
-    the screen the operator lands on. A refusal (404 gone, 409 chart-provisioned) propagates to the
-    dispatcher's ``_refuse`` and renders inline, leaving the screen put."""
+    the screen the operator lands on. A refusal (404 gone, 409 chart-provisioned) re-renders the
+    confirm under it (:func:`_refuse`)."""
     client = _client_ref(context, token, idx_str)
     if client is None:
-        await _show(context, chat_id, message_id, EXPIRED, render.view_expired())
+        await _expired(context, chat_id, message_id)
         return
     await _controller(context).revoke_client(client.name)
     await _show_clients(context, chat_id, message_id)
@@ -1663,24 +1709,26 @@ async def _client_revoke(
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Last-resort net (R1): PTB routes any exception a handler let escape to here — anything the
-    typed ``ControllerError`` catches missed (a transport slip on a non-guarded path, a bug). Post
-    a generic "something went wrong" message to the effective chat so a failed action never leaves
-    the operator with a dismissed spinner and only a pod-log traceback. Best-effort: a failure
-    posting the notice (e.g. the send itself failing) is swallowed so PTB's error machinery never
-    loops back into this handler."""
+    typed ``ControllerError`` catches missed (a transport slip on a non-guarded path, a bug). The
+    generic "something went wrong" banner goes above the view the operator acted from (spec §3.7)
+    — onto the alert itself for a tap on an alert's button — so a failed action never leaves the
+    operator with a dismissed spinner and only a pod-log traceback. Best-effort: a failure writing
+    the banner is swallowed so PTB's error machinery never loops back into this handler."""
     logger.error("unhandled error while processing an update", exc_info=context.error)
-    chat = update.effective_chat if isinstance(update, Update) else None
-    if chat is None:
+    if not isinstance(update, Update) or update.effective_chat is None:
         return
+    query = update.callback_query
     try:
-        await context.bot.send_message(
-            chat.id,
-            render.something_went_wrong(),
-            parse_mode=ParseMode.HTML,
-            link_preview_options=_NO_PREVIEW,
-        )
-    except Exception:  # noqa: BLE001 — the last-resort notice is best-effort; never re-raise
-        logger.warning("failed to post the last-resort error notice", exc_info=True)
+        if query is not None and _ALERT_BUTTON.match(query.data or ""):
+            await _banner_alert(context, query.message, render.something_went_wrong())
+        else:
+            await _holding_chat(_error_banner)(update, context)
+    except Exception:  # noqa: BLE001 — the last-resort banner is best-effort; never re-raise
+        logger.warning("failed to write the last-resort error banner", exc_info=True)
+
+
+async def _error_banner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _banner(update, context, render.something_went_wrong())
 
 
 # --- registration -----------------------------------------------------------------------
@@ -1713,8 +1761,7 @@ def register_handlers(application) -> None:
                 # re-enters it mid-create AND ends-and-enters it mid-rename (BT-02/BT-05). An edit
                 # of an earlier Create is not a tap.
                 MessageHandler(
-                    filters.UpdateType.MESSAGE & filters.Regex(f"^{ACTION_CREATE}$"),
-                    _holding_chat(create_entry),
+                    _SENT & filters.Regex(f"^{ACTION_CREATE}$"), _holding_chat(create_entry)
                 ),
                 # The Rename tap opens the free-text capture (→ AWAITING_NAME).
                 CallbackQueryHandler(_holding_chat(rename_entry), pattern="^ren:"),
@@ -1760,34 +1807,31 @@ def register_handlers(application) -> None:
                     _OPERATOR_TYPED & filters.Regex(_HUB_LABELS_RE),
                     _holding_chat(action_hub_abandon),
                 ),
-                # R5's navigation rule as a class: leaving a live flow by any other door ends it
-                # and still does what the door says. These three match everything of their kind, so
-                # they are LAST — PTB takes the first matching fallback, and the hub labels above
-                # keep their own behaviour. A command other than /start ends nothing.
-                MessageHandler(filters.COMMAND, _holding_chat(workflow_command)),
+                # These three match everything of their kind, so they are LAST — PTB takes the
+                # first matching fallback, and the hub labels above keep their own behaviour. A
+                # button the live state does not own ends the flow and does what it says (R5's
+                # navigation rule); a command other than /start ends nothing.
+                MessageHandler(_SENT & filters.COMMAND, _holding_chat(workflow_command)),
                 CallbackQueryHandler(_holding_chat(workflow_abandon_callback)),
-                # The message class: every shape the routes above declined — a non-text message,
-                # an edit, a forward. filters.ALL only ever sees a message-ish update, so this
-                # claims no callback query.
-                MessageHandler(filters.ALL, _holding_chat(workflow_abandon_message)),
+                # Every message the routes above declined — a non-text message, a forward —
+                # re-sends the live view, and the flow keeps waiting. An edit matches no route.
+                MessageHandler(_SENT, _holding_chat(resend_view)),
             ],
             allow_reentry=True,
             per_message=False,
             name="rename_create",
         )
     application.add_handler(conversation)
-    # The idle routes take a fresh message only: an edit of an earlier one reaches no handler.
-    sent = filters.UpdateType.MESSAGE
-    application.add_handler(CommandHandler("start", _holding_chat(start), filters=sent))
+    application.add_handler(CommandHandler("start", _holding_chat(start), filters=_SENT))
     # The idle action-bar hub taps (Envs/Home) — registered before the catch-all so the labels
     # route to their hub action. Create from idle is the conversation entry_point above.
     application.add_handler(
-        MessageHandler(sent & filters.Regex(_HUB_LABELS_RE), _holding_chat(action_hub))
+        MessageHandler(_SENT & filters.Regex(_HUB_LABELS_RE), _holding_chat(action_hub))
     )
     application.add_handler(CallbackQueryHandler(_holding_chat(on_callback)))
     # Everything else sent while idle — an unknown command (a bare "/" included), stray text, a
     # non-text message — re-sends the live view.
-    application.add_handler(MessageHandler(sent, _holding_chat(resend_view)))
+    application.add_handler(MessageHandler(_SENT, _holding_chat(resend_view)))
     # Last-resort net (R1): anything a handler let escape (a transport slip on a non-guarded path,
-    # a bug) posts an operator-visible "something went wrong" instead of dying silently.
+    # a bug) sets an operator-visible "something went wrong" banner instead of dying silently.
     application.add_error_handler(on_error)

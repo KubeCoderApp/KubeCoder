@@ -176,11 +176,14 @@ def test_every_env_sub_item_view_fits_64_bytes_at_max_slug_env() -> None:  # R9 
             assert len(d.encode()) <= render.CALLBACK_DATA_MAX, (d, len(d.encode()))
 
 
-def test_view_expired_is_recovery_terminal_with_envs_button() -> None:  # R9 / D146
-    # The stale-tap recovery: a terminal line + an env-list control, and NO env-specific action.
-    msg = render.view_expired()
-    assert "expired" in msg.text.lower()
-    assert _flat_data(msg) == [cb(render.CB_MENU, "ls")]
+def test_view_expired_is_a_banner_naming_no_env() -> None:  # spec §3.7 / D146
+    # The stale-tap recovery is a banner over the env list, not a screen of its own: it names no
+    # env, since the tap it answers resolved to none.
+    banner = render.view_expired()
+    assert banner == "<b>That view expired</b>"
+    shown = render.with_banner(render.env_list([make_env("e-1")]), banner)
+    assert shown.text.startswith(f"<blockquote>{banner}</blockquote>\n")
+    assert shown.buttons == render.env_list([make_env("e-1")]).buttons
 
 
 def test_the_keyboard_carrier_carries_the_action_bar_and_nothing_else() -> None:  # spec §3.6
@@ -262,51 +265,6 @@ def test_repo_picker_back_exits_the_workflow_to_the_env_list() -> None:  # 211 V
     assert render.repo_picker([], title="Recents", token="gen1").buttons[-1][-1].callback_data == (
         cb(render.CB_MENU, "ls")
     )
-
-
-@pytest.mark.parametrize(
-    ("msg", "expected"),
-    [
-        (render.renaming_placeholder(), "Renaming"),
-        (render.searching_placeholder("arch"), "Searching"),
-    ],
-)
-def test_typed_input_placeholder_carries_only_the_reply_keyboard(
-    msg: render.RenderedMessage, expected: str
-) -> None:  # slice 085 / D173
-    # A typed-input placeholder must carry the action bar and NO inline buttons: Telegram permits
-    # one reply_markup per message and send_or_edit prefers the reply keyboard, so an inline button
-    # here would be silently dropped. The result's inline keyboard arrives with the later edit.
-    assert expected in msg.text  # non-empty, and says what is happening
-    assert msg.buttons == []
-    kb = msg.reply_keyboard
-    assert kb is not None
-    assert [[b.text for b in row] for row in kb.keyboard] == [["Create", "Envs", "Home"]]
-    assert kb.is_persistent is True
-
-
-def test_searching_placeholder_names_and_escapes_the_query() -> None:  # slice 085 / D173
-    # The query is operator input, so it is escaped like every other operator string; and the
-    # placeholder must never render the same text as the picker it is edited into — an edit to
-    # identical text is Telegram's "not modified" no-op, which would strand the placeholder.
-    msg = render.searching_placeholder("<b>arch</b>")
-    assert "&lt;b&gt;arch&lt;/b&gt;" in msg.text
-    assert "<b>arch</b>" not in msg.text
-    assert msg.text != render.repo_picker([], title="<b>Matches</b> for “arch”", token="gen1").text
-
-
-def test_rename_not_applied_keeps_navigation() -> None:  # slice 085 / D173
-    # The counterpart, and the distinction that matters: a terminal refusal creates NO card, so
-    # this message is still the env's only, tracked view. Only the dead Clear is retired — the
-    # « Back stays, because there is no stale-card hazard to close and dropping it would strand
-    # the operator with no route back to the env.
-    msg = render.rename_not_applied("e-1")
-    assert msg.text
-    assert msg.reply_keyboard is None
-    assert [[b.callback_data for b in row] for row in msg.buttons] == [[cb(render.CB_ENV, "e-1")]]
-    assert cb(render.CB_RENAME_CLEAR, "e-1") not in [
-        b.callback_data for row in msg.buttons for b in row
-    ]
 
 
 def test_action_keyboard_shape_persistence_no_emoji_no_help() -> None:  # TS-01-01 / BT-01
@@ -2621,7 +2579,6 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.stop_confirm("e-1", "e-1"),  # stop-confirm cancel
         render.kill_confirm("e-1", "e-1"),  # kill-confirm cancel
         render.rename_prompt("e-1", "e-1"),  # rename-prompt « Back (slice 052)
-        render.rename_not_applied("e-1"),  # retired rename prompt « Back (slice 085)
         render.sessions_view("e-1", [make_session("claude")], headless_count=0),  # sessions back
         render.sessions_view("e-1", [], headless_count=0),  # empty sessions-list back
         render.sessions_view("e-1", [make_session("claude")], headless_count=1),  # with Headless
@@ -2665,8 +2622,6 @@ def test_back_button_navigation_targets() -> None:  # BT-04
         (render.stop_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.kill_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.rename_prompt("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail (slice 052)
-        # the retired prompt keeps the SAME target — it is still that env's tracked view (slice 085)
-        (render.rename_not_applied("e-1"), cb(render.CB_ENV, "e-1")),
         (
             render.sessions_view("e-1", [make_session("claude")], headless_count=0),
             cb(render.CB_ENV, "e-1"),
