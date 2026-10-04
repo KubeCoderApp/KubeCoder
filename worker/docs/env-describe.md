@@ -3,8 +3,9 @@
 `kc env describe` is the read-only command an agent runs to learn what its environment is and what it
 can do (D186). It **joins two halves, split by nature rather than by convenience**: every fact the
 pod was *composed* with comes off the pod's own mounted `env.json`, and only what the controller
-alone knows is self-read — that, and the repos the environment declares. It adds **no new route** —
-it reuses the controller's existing env self-read.
+alone knows is self-read — that, and the repos the environment declares. Beside that self-read it
+makes one more read, the controller's image drift, which only ever adds a warning
+([below](#the-image-warning-a-container-on-an-older-digest)).
 
 That split is what makes the rundown a uniform picture of **this pod**. The env ConfigMap is written
 only immediately before the pod that mounts it is created (D260,
@@ -105,6 +106,21 @@ The record is written only when absent, on the per-pod `/run/kubecoder` emptyDir
 inside the same pod keeps the hash the pod started with, and a new pod records afresh. A
 `config.yaml` missing at startup records nothing, and with no record there is no warning; one
 recorded and since removed counts as changed. `--output=json` does not carry the warning.
+
+## The image warning: a container on an older digest
+
+An environment's facility images are composed by the digest their tag resolved to at the pod's start
+(D274), so a build pushed since then reaches it only at its next start. After a good self-read, the
+human render also asks the controller's `GET /environments/{envId}/image-drift` with the same token
+([controller-api.md](../../docs/api/controller-api.md)), and prints one line above `issues:`, under
+the config.yaml warning, for each container it names as stale —
+`The <container> container runs an older image than <image> now resolves to. Run kc env restart to pick it up.`
+The controller asks the registry as the call comes in, under its 5 s lookup budget, so a describe in an
+environment whose registry does not answer takes about that much longer.
+
+Any answer short of a decoded `200` prints nothing: a registry that does not answer (the containers
+come back `unchecked`), an older controller's `404`, a fault, or the client's 10 s timeout. The
+warning is a hint, never a reason for describe to fail. `--output=json` does not ask for it at all.
 
 ## Output
 

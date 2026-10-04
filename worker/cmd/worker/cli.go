@@ -648,9 +648,11 @@ func newEnvDescribeCmd() *cobra.Command {
 			"is config.yaml as it stands now, so after an edit it can run ahead of a restart and list a " +
 			"repo the pod does not check out yet. When the primary repo's .kubecoder/config.yaml no " +
 			"longer matches the hash the worker recorded as the pod started, the rundown warns above " +
-			"issues that the file has changed and kc env restart applies it. --output=json emits kc's " +
-			"own projected describe view, the repos as repos: [{url, dir, shared, ref}], and carries " +
-			"no such warning.",
+			"issues that the file has changed and kc env restart applies it. Each container the " +
+			"controller finds running an older image than its tag resolves to in the registry now gets " +
+			"one line there too, suggesting kc env restart; the registry is asked as describe runs, and " +
+			"when it does not answer nothing is printed. --output=json emits kc's own projected describe " +
+			"view, the repos as repos: [{url, dir, shared, ref}], and carries neither warning.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !checkOutputValue(cmd, output) {

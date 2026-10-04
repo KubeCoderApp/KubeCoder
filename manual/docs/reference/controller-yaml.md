@@ -80,8 +80,9 @@ where it declares none, Kubernetes' default applies — `Always` for `:latest` o
 - **An image on a registry [`digestRegistries`](#digestregistries) names declares no policy.** At
   every environment start the controller asks that registry for the tag's current digest and runs
   the image by it, so a node that already holds that build does not pull it again, and a new build
-  of the tag reaches each environment at its next start. A policy you declare is kept: `Always`
-  there sends every start back to the registry.
+  of the tag reaches each environment at its next start. Until then, `kc env describe` in a running
+  environment names each container whose tag has moved on and suggests `kc env restart`. A policy
+  you declare is kept: `Always` there sends every start back to the registry.
 - **An image elsewhere, on a tag that moves** — a major or major.minor tag such as `:18` — declares
   `imagePullPolicy: Always`. Without it, a node that already holds the tag keeps running the build
   it pulled first. `:latest` and an untagged image get `Always` by default.

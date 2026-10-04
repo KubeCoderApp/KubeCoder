@@ -25,6 +25,10 @@
 //
 // One local fact is neither: whether the primary repo's config.yaml still matches the hash the worker
 // recorded as the pod started (internal/confighash). It only ever adds a warning to the human rundown.
+// So does a third read, the controller's image drift (`GET /environments/{envId}/image-drift`): the
+// containers that run an older image than their tag resolves to now. It is asked for only for the
+// human rundown and only after a good self-read, and any failure of it — an unreachable or slow
+// registry, an older controller's 404 — leaves the rundown without the warning, never without exit 0.
 //
 // The self-read is required either way: an unreachable controller is exit 1 with no output, even
 // though most of the rundown is local.
@@ -49,9 +53,16 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
+// Client is the pair of authenticated reads describe makes: the env self-read and its image drift.
+// *controllerclient.HTTPClient satisfies it.
+type Client interface {
+	controllerclient.EnvReadClient
+	controllerclient.ImageDriftClient
+}
+
 // Deps are the injectable seams Run depends on. Production wires the local instruction fields + the
-// authenticated self-read client (NewDeps); tests inject the fields, a faked EnvReadClient, buffer
-// writers and (for the precondition path) an explicit LoadErr with a nil Client.
+// authenticated self-read client (NewDeps); tests inject the fields, a faked Client, buffer writers and
+// (for the precondition path) an explicit LoadErr with a nil Client.
 type Deps struct {
 	// EnvId is the pod's OWN env-id (cfg.Env.EnvId); the {env-id} in the self-read route and the
 	// display fall-back for a null name.
@@ -79,8 +90,8 @@ type Deps struct {
 	// recorded when this pod started (confighash.Changed); the human rundown then warns that a restart
 	// is needed to apply it.
 	ConfigChanged bool
-	// Client is the authenticated env self-read. It is nil when LoadErr != "".
-	Client controllerclient.EnvReadClient
+	// Client is the authenticated env self-read and image-drift read. It is nil when LoadErr != "".
+	Client Client
 	// Out is the rendered-rundown sink; Err is every non-zero exit's sink.
 	Out io.Writer
 	Err io.Writer
@@ -120,6 +131,9 @@ type describeView struct {
 	// ConfigChanged is the local config.yaml-vs-startup-hash comparison; the human rundown alone
 	// carries it.
 	ConfigChanged bool `json:"-"`
+	// StaleImages are the containers the image-drift read names, each warned about; the human rundown
+	// alone carries them.
+	StaleImages []controllerclient.StaleImage `json:"-"`
 }
 
 // issueView is one entry of the env's error/warning channel (D165), projected verbatim.
@@ -206,6 +220,9 @@ func Run(d Deps, jsonOutput bool) int {
 				return 1
 			}
 			return 0
+		}
+		if drift := d.Client.ImageDrift(d.EnvId); drift.OK {
+			view.StaleImages = drift.Stale
 		}
 		renderHuman(d.Out, view)
 		return 0
@@ -327,6 +344,12 @@ func toPortViews(ports []contracts.ExposedPort) []portView {
 	return out
 }
 
+// staleImageWarning is the one line the human rundown prints for a container the image-drift read
+// names.
+func staleImageWarning(s controllerclient.StaleImage) string {
+	return fmt.Sprintf("The %s container runs an older image than %s now resolves to. Run kc env restart to pick it up.", s.Container, s.Image)
+}
+
 // derefURL flattens the env file's optional URL (absent for the L4 port types, which are addressed as
 // a bare host:port) to the empty string the views carry.
 func derefURL(u *string) string {
@@ -354,10 +377,17 @@ func renderHuman(out io.Writer, v describeView) {
 
 	// The issues channel rides directly under the header, ahead of the rundown it explains: on a
 	// recovery env every section below but the primary repo is empty, and this is the only thing
-	// that says why. A config.yaml edit not yet applied is warned about just above it.
+	// that says why. A config.yaml edit not yet applied, and a container on an older image than its
+	// tag names now, are warned about just above it.
 	fmt.Fprintln(out)
 	if v.ConfigChanged {
 		fmt.Fprintln(out, confighash.Warning)
+		fmt.Fprintln(out)
+	}
+	for _, s := range v.StaleImages {
+		fmt.Fprintln(out, staleImageWarning(s))
+	}
+	if len(v.StaleImages) > 0 {
 		fmt.Fprintln(out)
 	}
 	fmt.Fprintln(out, "issues:")

@@ -16,18 +16,28 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
 )
 
-// fakeEnvReadClient is a scripted controllerclient.EnvReadClient: it returns a canned EnvResponse and
-// records the env-id it received and whether it was called at all.
+// fakeEnvReadClient is a scripted Client: it returns a canned EnvResponse and records the env-id it
+// received and whether it was called at all; the image-drift read answers drift, counted the same way.
 type fakeEnvReadClient struct {
 	resp     controllerclient.EnvResponse
 	calls    int
 	gotEnvId string
+
+	drift      controllerclient.ImageDriftResponse
+	driftCalls int
+	driftEnvId string
 }
 
 func (f *fakeEnvReadClient) SelfRead(envId string) controllerclient.EnvResponse {
 	f.calls++
 	f.gotEnvId = envId
 	return f.resp
+}
+
+func (f *fakeEnvReadClient) ImageDrift(envId string) controllerclient.ImageDriftResponse {
+	f.driftCalls++
+	f.driftEnvId = envId
+	return f.drift
 }
 
 func strptr(s string) *string { return &s }
@@ -963,5 +973,79 @@ func TestConfigChangedWarnsAboveIssuesInHumanOnly(t *testing.T) {
 	}
 	if strings.Contains(outu.String(), confighash.Warning) {
 		t.Errorf("an unchanged config.yaml must print no warning; got:\n%s", outu.String())
+	}
+}
+
+// Each container the image-drift read names gets one restart line, under the config.yaml warning and
+// above the issues channel, in the human rundown only: --output=json neither asks for the drift nor
+// carries it.
+func TestStaleImagesWarnOneLinePerContainerAboveIssuesInHumanOnly(t *testing.T) {
+	stale := []controllerclient.StaleImage{
+		{Container: "aac-tools", Image: "registry:5000/aac-tools:latest"},
+		{Container: "iac", Image: "registry:5000/kube-coder-iac-toolchain:latest"},
+	}
+	d, fc, out, _ := depsFor(fullEnv(), "", nil)
+	d.ConfigChanged = true
+	fc.drift = controllerclient.ImageDriftResponse{OK: true, Stale: stale}
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("human exit = %d, want 0", code)
+	}
+	if fc.driftCalls != 1 || fc.driftEnvId != "env-abc" {
+		t.Errorf("image drift asked %d time(s) for %q, want once for env-abc", fc.driftCalls, fc.driftEnvId)
+	}
+	want := "\n" + confighash.Warning + "\n\n" +
+		"The aac-tools container runs an older image than registry:5000/aac-tools:latest now resolves to. Run kc env restart to pick it up.\n" +
+		"The iac container runs an older image than registry:5000/kube-coder-iac-toolchain:latest now resolves to. Run kc env restart to pick it up.\n" +
+		"\nissues:\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("rundown missing the stale-image lines above issues:; got:\n%s", out.String())
+	}
+
+	dj, fcj, outj, _ := depsFor(fullEnv(), "", nil)
+	fcj.drift = controllerclient.ImageDriftResponse{OK: true, Stale: stale}
+	if code := Run(dj, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0", code)
+	}
+	if fcj.driftCalls != 0 {
+		t.Errorf("--output=json asked for the image drift %d time(s), want never", fcj.driftCalls)
+	}
+	if strings.Contains(outj.String(), "aac-tools") {
+		t.Errorf("--output=json must not carry the stale images; got:\n%s", outj.String())
+	}
+}
+
+// A drift read that did not answer — an unreachable or slow registry is the controller's to absorb,
+// but a 404 from an older controller, a fault or no answer at all reach describe as not OK — prints
+// nothing about images, and describe still renders and exits 0. So does an answer naming nothing.
+func TestNoImageDriftAnswerPrintsNothingAndStillSucceeds(t *testing.T) {
+	for name, drift := range map[string]controllerclient.ImageDriftResponse{
+		"not ok":     {},
+		"none stale": {OK: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, fc, out, _ := depsFor(fullEnv(), "", nil)
+			fc.drift = drift
+			if code := Run(d, false); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if strings.Contains(out.String(), "older image") {
+				t.Errorf("no stale image must print no warning; got:\n%s", out.String())
+			}
+			if !strings.Contains(out.String(), "dns name:     my-env.home\n\nissues:\n") {
+				t.Errorf("issues: must follow the header directly; got:\n%s", out.String())
+			}
+		})
+	}
+}
+
+// A self-read that failed ends describe before the drift read is ever asked.
+func TestFailedSelfReadNeverAsksForImageDrift(t *testing.T) {
+	d, fc, _, _ := depsFor(fullEnv(), "", nil)
+	fc.resp = controllerclient.EnvResponse{Status: controllerclient.EnvReadTransport, Err: errors.New("dial refused")}
+	if code := Run(d, false); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if fc.driftCalls != 0 {
+		t.Errorf("image drift asked %d time(s) after a failed self-read, want never", fc.driftCalls)
 	}
 }
