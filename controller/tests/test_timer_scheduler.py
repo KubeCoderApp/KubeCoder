@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
+import threading
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -322,6 +324,7 @@ class Harness:
             self,  # type: ignore[arg-type]
             self.sessions,
             (timers or self.context.timers).record_forced_stop,
+            (timers or self.context.timers).exists,
             run_timeout=run_timeout,
             queue=queue,
             clock=self.clock,
@@ -1626,6 +1629,126 @@ def test_a_newly_fired_run_with_nothing_to_start_is_skipped_in_use_though_runs_w
     failure = h.timer(busy.timer_id).last_failure
     assert failure is not None
     assert failure.reason is TimerFailureReason.in_use
+
+
+ENDS_UNSTARTED = "timer deleted while waiting; ends unstarted"
+
+
+def test_a_waiting_run_whose_timer_is_deleted_ends_at_its_next_attempt_unstarted(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # KC-130: the timer is deleted and a slot frees as the waiting run's attempt is refused; its
+    # next attempt ends it, and it starts nothing and sends nothing. Only the log tells.
+    caplog.set_level(logging.INFO)
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    refusing = h.context.env_service.start
+    timer = h.create()
+
+    def start(env_id: str, *, overflow_timer: str | None = None) -> Environment:
+        try:
+            return refusing(env_id, overflow_timer=overflow_timer)
+        except ProblemException:
+            if slots.refused == 2:
+                h.context.timers.delete(timer.timer_id)
+                slots.free = 1
+            raise
+
+    h.context.env_service.start = start  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(AT)
+        async with asyncio.timeout(5):
+            await run
+
+    asyncio.run(scenario())
+
+    assert (slots.refused, slots.free) == (2, 1)
+    assert h.started == []
+    assert h.worker.created == []
+    assert h.context.timers.list() == []
+    assert h.published(timer.timer_id) is None
+    assert f"timer {timer.timer_id}: {ENDS_UNSTARTED}" in [r.getMessage() for r in caplog.records]
+
+
+def test_a_waiting_run_whose_timer_is_deleted_holds_no_run_behind_it_back(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # KC-130: the run ahead in the queue is held inside an attempt when its timer is deleted, so
+    # it has not yet reached the attempt that ends it; the run behind it takes the freed slot
+    # meanwhile. That attempt is then refused, and the next one ends the run.
+    h = make_harness(config, settings, metadata_store, queue=QUEUE)
+    h.add_env(FOREIGN, repo=OTHER_REPO, running=False)
+    h.add_env(BETA, running=False)
+    slots = Slots(h)
+    refusing = h.context.env_service.start
+    hold, entered, release = threading.Event(), threading.Event(), threading.Event()
+
+    def start(env_id: str, *, overflow_timer: str | None = None) -> Environment:
+        if env_id == FOREIGN and hold.is_set():
+            hold.clear()
+            entered.set()
+            release.wait(5)
+        return refusing(env_id, overflow_timer=overflow_timer)
+
+    h.context.env_service.start = start  # type: ignore[method-assign]
+    deleted = h.create(repo=OTHER_REPO)
+    behind = h.create(at=AT + timedelta(minutes=1))
+    h.streams.default = [result_frame()]
+
+    async def scenario() -> None:
+        [ahead] = await h.tick_at(AT)
+        await _until(lambda: _queued_until(h, deleted.timer_id) is not None)
+        [fired] = await h.tick_at(AT + timedelta(minutes=1))
+        await _until(lambda: _queued_until(h, behind.timer_id) is not None)
+        hold.set()
+        await _until(entered.is_set)
+        h.context.timers.delete(deleted.timer_id)
+        slots.free = 1
+        await _until(lambda: h.started == [BETA])
+        release.set()
+        async with asyncio.timeout(5):
+            await asyncio.gather(ahead, fired)
+
+    asyncio.run(scenario())
+
+    assert h.started == [BETA]
+    success = h.timer(behind.timer_id).last_success
+    assert success is not None
+    assert success.env_id == BETA
+    assert [t.timer_id for t in h.context.timers.list()] == [behind.timer_id]
+
+
+def test_a_scheduled_run_whose_timer_is_deleted_before_its_first_attempt_ends_unstarted(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # KC-130: with no wait configured too, a run fired for a timer deleted before it picks ends
+    # at its first attempt; the environment available to it is never read.
+    caplog.set_level(logging.INFO)
+    h = make_harness(config, settings, metadata_store)
+    h.scheduler = h.new_scheduler(h.context.timers, recovered=False)
+    h.add_env(ALPHA)
+    timer = h.create()
+
+    async def scenario() -> None:
+        [run] = await h.tick_at(AT)
+        h.context.timers.delete(timer.timer_id)
+        await h.scheduler._runner.recover()
+        await run
+
+    asyncio.run(scenario())
+
+    assert h.worker.calls == []
+    assert h.started == []
+    assert h.context.timers.list() == []
+    assert f"timer {timer.timer_id}: {ENDS_UNSTARTED}" in [r.getMessage() for r in caplog.records]
 
 
 def test_queued_time_is_not_run_time(

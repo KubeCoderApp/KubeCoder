@@ -24,6 +24,11 @@ effort — and a label naming the run in log lines and in another run's judged d
    has one too, and a scheduled run that would start one while such a run waits joins the back of
    the queue instead. A run whose wait runs out is ``skipped / no-capacity``. A run now and a prompt
    run never wait.
+
+   **A scheduled run whose timer is deleted** before one of its attempts, the first included, ends
+   ``skipped / no-capacity`` at that attempt, ahead of its pick: it starts nothing and sends
+   nothing, and no run behind it in the queue gives way to it meanwhile. A run past its pick is not
+   touched.
 3. **drives** a headless session there: create it with the request's ``model`` /
    ``reasoningEffort``, send the prompt, and read the response stream to its terminal result,
    reopening the stream when it ends short of one. ``timers.runTimeoutMinutes`` bounds the turn
@@ -293,6 +298,7 @@ class PromptRunner:
         env_waiter: EnvWaitService,
         sessions: SessionService,
         record_forced_stop: Callable[[str, TimerForcedStop], None],
+        timer_exists: Callable[[str], bool],
         *,
         run_timeout: timedelta,
         queue: timedelta,
@@ -306,6 +312,7 @@ class PromptRunner:
         self._waiter = env_waiter
         self._sessions = sessions
         self._record_forced_stop = record_forced_stop  # (timer id, record); blocking
+        self._timer_exists = timer_exists  # (timer id); an in-memory read, safe on the loop
         self._run_timeout = run_timeout
         self._queue = queue  # how long a scheduled run waits for a slot
         self._clock = clock
@@ -402,6 +409,9 @@ class PromptRunner:
         deadline: float | None = None  # the loop time the run's wait runs out, once it waits
         while True:
             async with self._pick_lock:
+                if self._timer_deleted(run):
+                    logger.info("%s: timer deleted while waiting; ends unstarted", run.label)
+                    return self._failure(TimerFailureReason.no_capacity)
                 candidates = await anyio.to_thread.run_sync(self._candidates, run.request.repo)
                 if not candidates:
                     return self._failure(TimerFailureReason.no_environment)
@@ -445,9 +455,14 @@ class PromptRunner:
         for other in self._waiting:
             if other is run:
                 return False
-            if other.wants_slot:
+            if other.wants_slot and not self._timer_deleted(other):
                 return True
         return False
+
+    def _timer_deleted(self, run: _Run) -> bool:
+        """Whether ``run`` is a scheduled run whose timer has been deleted."""
+        timer_id = run.request.scheduled_timer
+        return timer_id is not None and not self._timer_exists(timer_id)
 
     async def _enqueue(self, run: _Run) -> float:
         """Put ``run`` at the back of the queue and report it waiting; the loop time its wait runs

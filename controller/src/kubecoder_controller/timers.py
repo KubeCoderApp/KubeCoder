@@ -252,8 +252,14 @@ class TimerService:
         return self.project(timer)
 
     def delete(self, timer_id: str) -> None:
-        """Drop the timer and its logs; it runs no more. A run already in flight is not touched."""
+        """Drop the timer and its logs; it runs no more. A run that has picked or started an
+        environment is not touched; a scheduled run that has not ends at its next attempt
+        (``prompt_run.py``)."""
         self._delete(timer_id, lambda _timer: True)
+
+    def exists(self, timer_id: str) -> bool:
+        """Whether the timer is in the store: an in-memory read, which never blocks."""
+        return self._store.get(timer_id) is not None
 
     def log(self, timer_id: str, kind: TimerLogRecord | None = None) -> TimerLog:
         """The condensed log of the run behind the timer's ``kind`` record, else behind its later

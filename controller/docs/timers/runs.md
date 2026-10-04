@@ -92,8 +92,15 @@ start is still `skipped / in-use` at once.
 
 The wait does not count toward `timers.runTimeoutMinutes`, which starts at the send. The run counts
 as running while it waits, so an occurrence due meanwhile is consumed as an overlap; a controller
-restart during the wait ends it `failed / controller-restarted`, like any run in flight. Deleting
-the timer does not end a waiting run.
+restart during the wait ends it `failed / controller-restarted`, like any run in flight.
+
+**A deleted timer's run ends before it picks.** Each attempt of a scheduled run, the first included,
+starts under `_pick_lock` by asking `timer_exists` — `TimerService.exists`, an in-memory read —
+whether its timer is still there (`_timer_deleted`). A run whose timer is gone ends
+`skipped / no-capacity` at that attempt, logged at Info: it starts nothing and sends nothing. The
+end is the owner's to record, and the owner of a deleted timer discards it. Until that attempt,
+`_behind` passes over the run, so no run behind it in `_waiting` gives way to it. A run past its
+pick goes on to its end; a run now names no scheduled timer, so it is never asked.
 
 ## The pick
 

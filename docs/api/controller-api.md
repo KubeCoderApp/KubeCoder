@@ -1441,9 +1441,12 @@ how late it started. A one-off's occurrence is its `at`.
   whose run left no log — a skip, a start that failed, a run a controller restart lost, a log that
   could not be read — has none, never an earlier run's.
   [`GET /timers/{timerId}/log`](#get-timerstimeridlog--a-runs-log) reads it.
-- **Deleting a timer whose run is in flight** stops its later occurrences only. The run finishes
-  and ends its session, and its outcome and log are discarded: no read or frame shows the timer
-  again.
+- **Deleting a timer whose run is in flight** stops its later occurrences. A run started for a due
+  occurrence that has not yet picked or started an environment — one waiting for a slot, or one not
+  yet at its first attempt — ends at its next attempt, before the pick: it starts no environment
+  and sends no prompt, and no waiting run gives way to it meanwhile. A run that has picked or
+  started one finishes and ends its session. Either way its outcome and log are discarded: no read
+  or frame shows the timer again.
 - **A controller restart loses a run in flight**, and nothing re-attaches to it. Every overflow
   lease has therefore lost its run: at start, before its upgrade roll of running environments, the
   controller stops every environment whose pod carries a lease, alive or dead, whatever its
@@ -1488,7 +1491,9 @@ how late it started. A one-off's occurrence is its `at`.
 `200` → the `Timer`; `404 not-found` for an unknown id.
 
 ### `DELETE /timers/{timerId}` — delete
-No body. `204`: the timer is gone, its run logs with it, and none of its later occurrences runs.
+No body. `204`: the timer is gone, its run logs with it, and none of its later occurrences runs. A
+run of a due occurrence that has not yet picked or started an environment ends without starting
+one ([How a timer runs](#how-a-timer-runs)); a run that has goes on to its end.
 
 - `404 not-found` for an unknown id.
 - `409 conflict` iff the timer store is unreadable — ahead of the `404`, which would deny a timer out

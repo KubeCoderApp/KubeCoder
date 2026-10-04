@@ -349,11 +349,13 @@ flight.
 
 ## Deleting a timer
 
-Deleting a timer stops its later runs and deletes its logs, and does nothing to a run in flight.
-That run finishes, ends its session and stops an environment it started, under the same guard, or
-always on an overflow slot. A run still waiting for a slot keeps waiting, and may still start an
-environment. Its outcome and log are dropped, because the timer is gone, and a forced stop is
-recorded nowhere and announced by nothing.
+Deleting a timer stops its later runs and deletes its logs. A scheduled run that has not yet
+reached an environment, such as one still waiting for a slot, ends at its next attempt, within
+about 30 seconds: it starts no environment and sends no prompt, and the runs queued behind it no
+longer wait for it. A run that has picked or started an environment is left alone. It finishes,
+ends its session and stops an environment it started, under the same guard, or always on an
+overflow slot. Either way its outcome and log are dropped, because the timer is gone, and a forced
+stop is recorded nowhere and announced by nothing.
 
 ## When KubeCoder restarts
 

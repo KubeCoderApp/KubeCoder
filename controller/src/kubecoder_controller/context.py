@@ -302,6 +302,7 @@ def build_context(
         env_waiter,
         session_service,
         timers.record_forced_stop,
+        timers.exists,
         run_timeout=timedelta(minutes=config.timers.run_timeout_minutes),
         queue=timedelta(minutes=config.timers.queue_minutes),
     )
