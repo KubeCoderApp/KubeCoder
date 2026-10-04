@@ -2,8 +2,8 @@
 
 A machine holding no surface-① credential cannot call `POST /clients` to mint one — it has no bearer
 to present. Enrollment is the bootstrap: it posts an **unauthenticated** request naming itself, the
-controller parks it and announces it, and **an operator approves it in Telegram**. Only that approval
-mints. The routes and their status codes are the contract's
+controller parks it and announces it, and **an operator approves it from the bot's alerts chats**.
+Only that approval mints. The routes and their status codes are the contract's
 (`../../../docs/api/controller-api.md`, §Clients → Enrollment); the store the approval writes to
 is [client-credentials.md](client-credentials.md); the operator's side of it is the bot's
 ([event-rendering.md](../../../bot/docs/runtime/event-rendering.md)).
@@ -30,7 +30,9 @@ protecting the one-time handoff, so it is random rather than derived from anythi
 guess (a counter, a timestamp, the requested name). It is also the token the bot addresses its
 Approve/Deny buttons with, so its width is a wire-contract fact rather than an implementation
 detail: `<verb>:<id>` is ~26 bytes against Telegram's 64-byte `callback_data` cap
-([callback-data.md](../../../bot/docs/runtime/callback-data.md)).
+([callback-data.md](../../../bot/docs/runtime/callback-data.md)). The buttons carry it inline in an
+alerts group too, so every member's client receives it with the prompt. That exposure is accepted:
+carrying the id inline is what keeps a prompt answerable after a bot restart.
 
 The **verification code** is six digits and is *not* a secret — it guards nothing on its own, since
 the approval it rides is already operator-guarded. It is read off one screen and matched on another:
@@ -101,6 +103,6 @@ nothing settled raises a second prompt. The seam and the one-frame-not-two prope
 stream's ([fleet-stream.md](../surfaces/fleet-stream.md)).
 
 The consequence the operator sees: after a bot restart, a request still inside its TTL raises a
-**fresh** prompt, and a request answered from another chat's copy of the same broadcast answers `404`
-on the second tap — a terminal outcome of the flow rather than a refusal, which the bot renders as a
-closed prompt rather than a silent no-op.
+**fresh** prompt in the alerts chats, and a request answered from another alerts chat's copy of the
+same prompt answers `404` on the second tap — a terminal outcome of the flow rather than a refusal,
+which the bot renders as a closed prompt rather than a silent no-op.

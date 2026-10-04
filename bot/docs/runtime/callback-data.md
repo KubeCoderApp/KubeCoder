@@ -27,23 +27,23 @@ round-trips unambiguously.
 
 `e:<envId>`, `es:<envId>`, `stop:<envId>`, `rt:<envId>`, `ses:<envId>`, `cln:<envId>`, … Anything
 acting on a **whole env** carries the env id in the data. It fits, and it makes a stale tap safe by
-construction: the button names the env the operator was looking at, so an old broadcast's button
+construction: the button names the env the operator was looking at, so an old message's button
 acts on that env or on nothing.
 
 The env card has two openers: `es:` from the Stopped list, and `e:` from everywhere else, so the
 card knows which list its `« Back` returns to ([../ux/navigation.md](../ux/navigation.md), D273).
 
-This is why the issues notification's `Clean up` is a plain `cln:<envId>` — the cleanup is env-level
+This is why the repo-cleanup alert's `Clean up` is a plain `cln:<envId>` — the cleanup is env-level
 and bulk, so there is nothing to select and nothing to stash.
 
 **The enrollment prompt is the other user, and its id is not an env's.** `enrok:<requestId>` /
 `enrno:<requestId>` address a parked
 [client-enrollment request](../../../controller/docs/architecture/client-enrollment.md). Inline is
-not the cheap choice here, it is the safe one: the prompt is an **unsolicited broadcast**
-that can sit on screen across a bot restart, which drops the in-memory `chat_data` a stash lives in
-— and a stash miss degrades to `view_expired`, which for a request still inside its TTL would strand
-an enrollment the operator is looking at and can still answer. The id is unguessable by construction
-on the controller side, so it is safe to carry and safe to receive back.
+not the cheap choice here, it is the safe one: the prompt is an **alert** that can sit in an alerts
+chat across a bot restart, which drops the in-memory `chat_data` a stash lives in — and a stash miss
+acts on nothing, which for a request still inside its TTL would strand an enrollment the operator is
+looking at and can still answer. The id is unguessable by construction on the controller side, so
+it is safe to carry and safe to receive back.
 
 ## Form 2 — `<verb>:<envtok>:<ref>`, resolved through a message-scoped stash
 
@@ -60,10 +60,10 @@ recover it.
   two envs can legitimately share — is deliberately not used.
 - **The slot is the token scoped to the message showing the screen** — `stash.screen_token(message_id,
   envtok)`. Callback data carries the env token alone, so without the message id a chat's two screens
-  on one env would share a slot: an older Sessions list left behind by an `/envs` re-entry, and the
-  screen the operator is actually on. Re-rendering either would then re-address the other's rows, and
-  its Stop would name a session the operator never opened. The message id is on every callback query
-  those rows arrive as, and on every message a pushed frame re-renders.
+  on one env would share a slot: an older Sessions list left behind in the chat, and the screen the
+  operator is actually on. Re-rendering either would then re-address the other's rows, and its Stop
+  would name a session the operator never opened. The message id is on every callback query those
+  rows arrive as, and on every message a pushed frame re-renders.
 - **The stash.** Rendering a list and stashing `(env_id, items)` under that slot are **one act**
   (`sessions.render_sessions` / `render_headless` for the two session screens), in a per-flow
   `chat_data` dict — `SESSION_STASH`, `HEADLESS_STASH`, `CWD_CANDIDATES`, all in `stash.py` — bounded
@@ -77,8 +77,8 @@ recover it.
   list's fourth row, `h3` the Headless screen's. The ref rides the detail and the confirm verbatim, so
   the whole round trip knows which screen it came from and every `« Back` lands there.
 - **Resolution and its two degrades.** A token **miss** — stale, LRU-evicted, or the whole `chat_data`
-  lost to a bot restart — cannot recover an env id at all, so it degrades to the non-env-specific
-  `render.view_expired()` terminal, releases the message's session-screen claim and acts on nothing. A
+  lost to a bot restart — cannot recover an env id at all, so it acts on nothing and renders the env
+  list under the `That view expired` banner (`render.view_expired()`, `handlers._expired`). A
   **hit** whose index is out of range means the list shrank: that degrades *within* the known env,
   re-rendering the screen the ref came from or re-opening its picker. Neither path can act on a
   different env.
@@ -114,8 +114,8 @@ candidates, so `confirm_back` re-renders the exact picker the operator came from
 
 The two flows differ in how a miss recovers, and both recover to something that acts on nothing. The
 picker restarts the create flow. A client tap — a superseded generation **or** an out-of-range index,
-which are one case here because there is no env to degrade *within* — lands on `view_expired`, the
-same terminal a Form-2 token miss takes.
+which are one case here because there is no env to degrade *within* — lands on the env list under the
+banner a Form-2 token miss takes.
 
 **The Timers list keeps one generation per message instead** (`TIMER_STASH`, keyed by the message
 id), because the stream re-renders it under the operator on every timer frame
@@ -125,8 +125,7 @@ re-render replaces its message's slot, keeping the token when the row order is u
 racing an unchanged re-render still resolves the timer its row showed. The detail, its confirm and
 both actions carry the row's `<gentoken>:<index>` on. A miss — a superseded generation, a restart, a
 bad index — and a hit whose timer has since departed both land on the Timers list as it now stands
-and act on nothing: the list is always there to return to, so there is no terminal to strand the
-operator on.
+and act on nothing: the list is always there to return to.
 
 ## What a new action should do
 

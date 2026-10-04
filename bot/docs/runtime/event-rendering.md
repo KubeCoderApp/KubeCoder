@@ -49,10 +49,15 @@ those would cancel a rename on background churn. What the flag does when the flo
 ## Ordering is the subscription's, not this module's (D142)
 
 Frames arrive on one connection and are dispatched one at a time in arrival order, so nothing here
-serializes per env and nothing compares timestamps: `stopping` → `stopped` renders in that order
-because it arrived in that order, and a state frame is idempotent, so a redelivered one renders the
-same card. The concurrency that remains is a Telegram handler rendering beside the subscription — a
-separate task — which is what `BotState.list_lock` covers.
+serializes per env and nothing compares timestamps: `stopping` → `stopped` folds into the held fleet
+in that order because it arrived in that order, and a state frame is idempotent, so a redelivered one
+folds to the same state. The concurrency that remains is a Telegram handler writing a UI chat's live
+message beside the stream's repaint of it, each on a task of its own, and the chat's lock
+(`ChatLive.lock`, one per UI chat) covers it. A handler holds it for its whole run, so the controller
+read it renders from is inside it; a repaint holds it across resolving the live view and writing it.
+Whichever writer goes second resolved later, so its write is the one that lands last. A repaint runs
+deferred, on its chat's own task, so it never holds up the dispatch of later frames, another chat's
+repaint or an alert.
 
 ## The env list refreshes itself, under its own lock
 
@@ -163,17 +168,13 @@ lands on a dead session screen like on any of the env's other messages, and drop
 
 ## Notification loudness (D107)
 
-`disable_notification` is computed here and nowhere else
-([message-path.md](message-path.md)). Loudness splits by **path**. On the **card** path a fresh
-broadcast is silent for every change except one the bot watched arrive at `error` — the observation
-that earns the `Failed` word ([fleet-view.md](fleet-view.md)) is the same one that earns the buzz, so
-an env already failed when the bot seeded, or one re-rendering while still failed, posts silently.
-Edits inherently never notify, so the flag is irrelevant there. The six standalone broadcasts below
-are all **loud**: a standalone message exists because the operator should see the thing now, and none
-of them opts out of `send_or_edit`'s default.
-
-The decision is made in `handle_state` and passed down as an opaque bool, keeping `_render_frame`
-ignorant of what was observed.
+Loudness splits by **chat role**. Every alert is **loud**: it goes to the alerts chats because the
+operator should see the thing now, and `messaging.send_alert` keeps `send_or_edit`'s default — the
+tunnel device login a handler sends included. Nothing in a **UI chat** buzzes: a stream frame only
+ever edits the live message there, and edits never notify, while every fresh send the UI makes —
+the answer to the operator's own input, the keyboard carrier — is silent, since the operator is
+already looking ([message-path.md](message-path.md)). In a chat in both lists, the alerts are loud
+and the UI's sends silent.
 
 ## The six standalone broadcasts
 

@@ -42,5 +42,6 @@ So a bar-carrying message id must never be handed back here. See
 ## Loudness
 
 `disable_notification` is **default-loud** and applies only to the fresh send — an edit never
-notifies, so the flag is ignored there. Only [event-rendering.md](event-rendering.md) ever computes a
-value for it; every handler-driven send keeps the default and stays loud.
+notifies, so the flag is ignored there. The UI chat's writer (`handlers._write`) sets it on every
+fresh send it makes, the view and the keyboard carrier alike; an alert keeps the default and is loud
+([event-rendering.md](event-rendering.md), D107).

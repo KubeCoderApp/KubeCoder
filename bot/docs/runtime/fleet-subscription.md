@@ -40,10 +40,10 @@ idle stream never does.
 
 That single-task, in-order dispatch is the whole ordering guarantee the renderer needs, and it is why
 nothing in the bot serializes per env. A `state` frame carries the whole environment and is
-idempotent, so a redelivered frame renders the same card and there is nothing to de-duplicate — no
-frame ids, no seen-set, no high-water mark by time. The concurrency that does remain is a Telegram
-handler rendering beside the subscription, which is what `BotState.list_lock` covers
-([event-rendering.md](event-rendering.md)).
+idempotent, so a redelivered frame folds to the same state and there is nothing to de-duplicate —
+no frame ids, no seen-set, no high-water mark by time. The concurrency that does remain is a Telegram
+handler writing a UI chat's live message beside the stream's deferred repaint of it, which is what
+that chat's lock, `ChatLive.lock`, covers ([event-rendering.md](event-rendering.md)).
 
 The parser is deliberately forgiving in two places, both because dropping the connection would cost
 more than dropping the frame: a frame kind this build does not know is logged and skipped, and one

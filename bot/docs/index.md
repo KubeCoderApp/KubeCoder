@@ -9,7 +9,8 @@ the entry for the area you are changing.
   over surface ①, holding no business config and nothing durable (D017/D062), and it — not the
   controller — decides what the operator is told; plus the module map, the `BotContext` wiring and its
   four `bot_data` services, the token-less offline boot, and the six environment variables including
-  the chat-id allow-list and the manual address the intro points at.
+  the two chat-id lists — the UI chats, also naming who may tap an alert's buttons, and the alerts
+  chats, empty refusing startup.
 
 ## The runtime (`runtime/`)
 
@@ -17,11 +18,12 @@ The structural mechanics — what claims an update, what leaves for Telegram, wh
 controller.
 
 - [runtime/handler-topology.md](runtime/handler-topology.md) — the registration order and why it is
-  load-bearing: the group `-1` auth gate, the single merged create+rename `ConversationHandler`, its
-  four narrow-to-wide fallbacks and the two wrappers that carry D264's rule, the message filter that
-  says which shape is the operator answering, the callback dispatcher's five verb shapes, the ack /
-  refuse / last-resort-error trio, and where each entry point — the bar, the Home hub and the typed
-  commands alike — sends the operator.
+  load-bearing: the group `-2` input gate that passes a UI chat whole and an alerts chat's alert-button
+  taps alone, the group `-1` alert buttons, the chat lock every UI handler holds, the single merged
+  create+rename `ConversationHandler` and the four narrow-to-wide fallbacks that carry D264's rule,
+  the message filters that say which shape is the operator answering and ignore an edit, the callback
+  dispatcher's four verb shapes, the ack / refuse / last-resort-error trio, and where each entry
+  point — the bar and the Home hub alike — sends the operator.
 - [runtime/callback-data.md](runtime/callback-data.md) — the three `callback_data` addressing forms
   under Telegram's 64-byte cap (D146): the target's own id inline (an env, or an enrollment request
   whose width the wire contract settles), the message-scoped `envtok` stash for env sub-items with the
@@ -51,13 +53,13 @@ controller.
   vs. broadcast-fresh, why ordering is the subscription's and not this module's (D142), the four
   tracking dimensions, the session screen a `state` frame leaves alone and the Home hub that drops
   every claim, the pushed session set that re-renders those screens and re-stashes in the same act,
-  notification loudness (D107) splitting by path, the six untracked standalone broadcasts —
+  notification loudness (D107) splitting by chat role, the six untracked standalone broadcasts —
   including the enrollment prompt and the two timer messages, none of them an env card — the
   env-list refresh off the held fleet, each list message as the list it shows, with the one lock
   that orders every writer of it, the card's origin riding its claim, and the connect-time seed that
   converges the screen silently and by edit alone.
 - [runtime/timers.md](runtime/timers.md) — the timers held off the timer channel (the bot lists
-  none), the loud message for a skip, a failure or a forced stop that ended someone's sessions it
+  none), the loud alert for a skip, a failure or a forced stop that ended someone's sessions it
   watched happen and the silence for everything else (D271), the seed that clears them, each
   reason's words and the judged lines, the forced-stop message's words, the Timers screens that
   follow the channel and a run waiting for a slot, and times read in the timer's own zone with no
@@ -70,16 +72,17 @@ controller.
 
 How messages and buttons read to the operator.
 
-- [ux/navigation.md](ux/navigation.md) — the click-first model (D040), the entry surface — persistent
-  reply-keyboard action bar, the Home hub its third slot opens with its five routes, guidance-only
-  intro, and **no** native slash-command menu (D093) — the two env lists, every env not cleanly
-  stopped and **Stopped** the rest, with the card backing out to the one it came from (D273), the
-  `« Back` word standard with its per-view routing table (D094), and
-  the rule that ends a live create or rename the moment anything but its own next step happens
-  (D264).
-- [ux/typed-input.md](ux/typed-input.md) — the two typed flows (D173): the bar-carrying placeholder
-  sent before the controller call, and the consume-vs-keep-navigation rule for the message it
-  supersedes, including why the tracking must move first.
+- [ux/navigation.md](ux/navigation.md) — the click-first model with `/start` its one command and
+  anything else sent re-sending the current view (D040), the entry surface — persistent
+  reply-keyboard action bar installed by a carrier message, the Home hub its third slot opens with
+  its five routes, and **no** native slash-command menu (D093) — the two env lists, every env not
+  cleanly stopped and **Stopped** the rest, with the card, and every screen of an env gone, backing
+  out to the one it came from (D273), the `« Back` word standard with its per-view routing table
+  (D094), and the rule that ends a live create or rename when the operator goes elsewhere, and on
+  nothing the bot sends (D264).
+- [ux/typed-input.md](ux/typed-input.md) — the two typed flows (D173): the answer sent below the
+  operator's input, the bot's prompt it replaces deleted and nothing left in place, and where a
+  refused search or rename lands.
 - [ux/button-rows.md](ux/button-rows.md) — the per-status env-detail keyboards including the three
   running variants the two conditional entry controls produce, the two-buttons-to-a-row limit
   every inline keyboard keeps, the two env-detail row-shaping rules and who is exempt, Refresh as

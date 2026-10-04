@@ -92,23 +92,30 @@ ESO-materialised env vars; they never appear in code or a config file.
 | `KUBECODER_BOT_TOKEN`          | The Telegram bot token. Unset ⇒ the offline boot above.        |
 | `KUBECODER_CONTROLLER_URL`     | Surface ① base URL; defaults to `http://kubecoder-controller:8080`. |
 | `KUBECODER_CLIENT_TOKEN`       | The bot's own surface ① credential, which the controller resolves to the named `bot` client. |
-| `KUBECODER_ALLOWED_CHAT_IDS`   | CSV of authorised Telegram chat ids.                           |
+| `KUBECODER_ALLOWED_CHAT_IDS`   | CSV of the UI chats' ids.                                      |
+| `KUBECODER_ALERT_CHAT_IDS`     | CSV of the alerts chats' ids. Empty ⇒ the bot refuses to start. |
 | `KUBECODER_TELEGRAM_API_BASE`  | Telegram Bot API base; defaults to `https://api.telegram.org`.  |
-| `KUBECODER_MANUAL_URL`         | The operator manual's public address, rendered onto the Deployment by the chart. Unset ⇒ the intro carries no manual pointer ([ux/navigation.md](ux/navigation.md)). |
 
 `Settings` is a frozen dataclass, so a value read at boot is the value for the process lifetime.
 
-### The chat-id allow-list is the single authority on who the bot talks to
+### Two chat-id lists: the UI chats and the alerts chats
 
-`_parse_chat_ids` splits the CSV leniently: blanks and non-numeric junk are skipped, negative ids are
-kept (Telegram group ids are negative, though only private chats pass the gate). The resulting
-`frozenset` is used in exactly two places — the auth gate that admits an inbound update
-([runtime/handler-topology.md](runtime/handler-topology.md)) and the broadcast target list for
-everything the stream renders ([runtime/event-rendering.md](runtime/event-rendering.md)).
+`_parse_chat_ids` parses both lists the same way, strictly: blanks between commas are skipped, and
+any other entry that is not an integer raises `SettingsError` naming the variable and the entry, so
+the bot refuses to start rather than run on a list shorter than the one configured. Negative ids are
+kept: Telegram group ids are negative. One id may sit in both lists, and that chat holds both roles.
+Both lists are static: they come from the pod environment alone, and nothing in the bot changes
+them.
 
-**Empty ⇒ the bot answers nobody and broadcasts to nobody.** That is the intended safe default for a
-misconfigured deploy, not an edge case.
+**The allow-list is the UI gate.** An allow-listed private chat passes the input gate whole
+([runtime/handler-topology.md](runtime/handler-topology.md)). The list also names who may tap an
+alert's buttons — a private chat's id is its user's id — so an alerts chat, a group included, passes
+the gate for an allow-listed user's tap on an alert button and for nothing else. **Empty ⇒ the bot
+answers nobody.** That is the intended safe default for a misconfigured deploy, not an edge case.
 
-Note what is *absent*: there is no Headlamp URL and no per-env configuration. The setup-failed logs
-link rides the env snapshot ([ux/env-card.md](ux/env-card.md)); what the intro does with the manual
-address is [ux/navigation.md](ux/navigation.md).
+**The alerts list is where every alert goes** ([runtime/event-rendering.md](runtime/event-rendering.md)).
+**Empty ⇒ the bot refuses to start** (`load_settings` raises, and `main.py` exits
+`refusing to start: …`): an alert with nowhere to go would be lost.
+
+Note what is *absent*: there is no Headlamp URL, no manual address and no per-env configuration. The
+setup-failed logs link rides the env snapshot ([ux/env-card.md](ux/env-card.md)).

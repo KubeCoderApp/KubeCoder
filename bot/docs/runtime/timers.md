@@ -18,14 +18,14 @@ environment started on a timer overflow slot is stopped when its run ends whoeve
 ([runs.md](../../../controller/docs/timers/runs.md#the-forced-stop)), and the operator ruled that
 the bot says so when that stop ended someone's sessions: the controller records every forced stop on
 the timer as `lastForcedStop`, and the bot alone decides which to announce. All three messages are
-fresh, untracked, loud and buttonless, sent through `_broadcast_fresh` to every allow-listed chat
-([event-rendering.md](event-rendering.md)).
+alerts — fresh, untracked, loud and buttonless, sent through `messaging.send_alert` to every alerts
+chat ([event-rendering.md](event-rendering.md)).
 
 `TimerSet.observe` adopts a pushed timer, replacing what was held, and answers a `TimerNews`: the
 new `lastFailure` when it differs from the held one as a whole record, and the new
 `lastForcedStop` when it differs from the held one and its `sessionsEnded` is not empty — a list
 naming sessions besides the run's own, or `null` when they could not be listed. That answer is what
-the renderer broadcasts, both from one frame when a slow drain coalesced the forced stop's commit
+the renderer alerts on, both from one frame when a slow drain coalesced the forced stop's commit
 with the run's outcome, so:
 
 - only a new `lastFailure` or such a `lastForcedStop` announces. A success, a run starting, an
