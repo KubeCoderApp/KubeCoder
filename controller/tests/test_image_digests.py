@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
+from kubecoder_contracts import ImageDrift, StaleImage
 from kubecoder_controller.config import DigestRegistryConfig
 from kubecoder_controller.constants import LABEL_MANAGED_BY
 from kubecoder_controller.image_digests import (
@@ -328,3 +329,65 @@ def test_a_cached_entry_that_is_no_sha256_digest_is_never_composed() -> None:
     _seed_cache(core, {DEV: "latest"})
     pinned = _resolver(core, _down().http).resolve("env-1", [DEV])
     assert pinned == {DEV: PinnedImage(DEV, FALLBACK_PULL_POLICY)}
+
+
+# --- the image-drift read ---------------------------------------------------------------
+
+
+def test_current_answers_each_tag_once_and_touches_no_cache() -> None:
+    core = FakeCoreV1()
+    registry = FakeRegistry({DEV: DEV_DIGEST, LOCAL: LOCAL_DIGEST})
+    current = _resolver(core, registry.http).current([DEV, LOCAL, DEV, OTHER])
+    assert current == {DEV: DEV_DIGEST, LOCAL: LOCAL_DIGEST}
+    assert sorted(registry.asked()) == sorted([DEV, LOCAL])
+    assert CACHE_CONFIG_MAP not in core.config_maps
+
+
+def test_drift_names_each_container_whose_tag_has_moved_on() -> None:
+    registry = FakeRegistry({DEV: DEV_DIGEST, LOCAL: LOCAL_DIGEST})
+    drift = _resolver(FakeCoreV1(), registry.http).drift(
+        [
+            ("dev", DEV, sample_digest("dev-before")),
+            ("home-seed", DEV, sample_digest("dev-before")),
+            ("local-home", LOCAL, LOCAL_DIGEST),
+        ]
+    )
+    assert drift == ImageDrift(
+        stale=[
+            StaleImage(container="dev", image=DEV),
+            StaleImage(container="home-seed", image=DEV),
+        ]
+    )
+    # The dev container and the home-seed init share one tag, asked about once.
+    assert sorted(registry.asked()) == sorted([DEV, LOCAL])
+
+
+def test_a_tag_the_registry_does_not_answer_for_is_unchecked_not_stale() -> None:
+    # A cached digest is no answer here: the read is about the tag now, not what a bring-up would
+    # fall back to.
+    core = FakeCoreV1()
+    _seed_cache(core, {DEV: DEV_DIGEST})
+    drift = _resolver(core, _down().http).drift([("dev", DEV, sample_digest("dev-before"))])
+    assert drift == ImageDrift(unchecked=["dev"])
+    assert _cache(core) == {DEV: DEV_DIGEST}
+
+
+def test_a_registry_that_does_not_answer_costs_the_drift_read_one_budget() -> None:
+    now = [0.0]
+
+    def hang(request: httpx.Request) -> httpx.Response:
+        now[0] += LOOKUP_BUDGET_SECONDS
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    resolver = _resolver(
+        FakeCoreV1(), httpx.Client(transport=httpx.MockTransport(hang)), clock=lambda: now[0]
+    )
+    drift = resolver.drift([("dev", DEV, DEV_DIGEST), ("local-home", LOCAL, LOCAL_DIGEST)])
+    assert now[0] == LOOKUP_BUDGET_SECONDS
+    assert drift == ImageDrift(unchecked=["dev", "local-home"])
+
+
+def test_a_pod_with_nothing_pinned_asks_nothing() -> None:
+    registry = FakeRegistry({DEV: DEV_DIGEST})
+    assert _resolver(FakeCoreV1(), registry.http).drift([]) == ImageDrift()
+    assert registry.requests == []

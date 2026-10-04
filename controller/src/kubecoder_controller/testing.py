@@ -1115,6 +1115,13 @@ def make_context(
         max_tunnels=config.max_tunnels,
     )
     tunnel_reservation_loop = TunnelReservationLoop(tunnel_reservations)
+    # 231 — the registry lookups over a FakeRegistry (no network), wired as the production root.
+    image_digests = ImageDigestResolver(
+        config.digest_registries,
+        deployment_facility_images(config),
+        k8s,
+        (registry or FakeRegistry()).http,
+    )
     env_service = EnvironmentService(
         config=config,
         settings=settings,
@@ -1128,13 +1135,7 @@ def make_context(
         reconciler=reconciler,
         executor=executor,
         reservations=tunnel_reservations,
-        # 231 — the registry lookups over a FakeRegistry (no network), wired as the production root.
-        image_digests=ImageDigestResolver(
-            config.digest_registries,
-            deployment_facility_images(config),
-            k8s,
-            (registry or FakeRegistry()).http,
-        ),
+        image_digests=image_digests,
     )
     # 216 — ①'s held lifecycle calls, wired exactly as the production root (context.py).
     env_waiter = EnvWaitService(env_state_hub, env_service.job_pending)
@@ -1318,6 +1319,7 @@ def make_context(
         standalone_runs=standalone_runs,
         timer_loop=timer_loop,
         env_service=env_service,
+        image_digests=image_digests,
         tunnel_service=tunnel_service,
         session_service=session_service,
         project_service=project_service,

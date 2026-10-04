@@ -55,6 +55,7 @@ from kubecoder_contracts import (
     EnvWait,
     HeadlessCreateRequest,
     HeadlessSendRequest,
+    ImageDrift,
     ListResponse,
     MintClientCredentialRequest,
     MintedClientCredential,
@@ -332,6 +333,23 @@ def create_app(context: ControllerContext) -> FastAPI:
             # of the stream is written.
             raise await _unprojectable_problem(context, env_id)
         return StreamingResponse(frames, media_type="text/event-stream")
+
+    @app.get(
+        "/environments/{env_id}/image-drift", response_model=ImageDrift, dependencies=read_auth
+    )
+    async def get_image_drift(env_id: str) -> ImageDrift:
+        # Which of the live pod's digest-composed containers run an older image than their
+        # tag resolves to now; `kc env describe` warns from it. A read of the same env, so the same
+        # `read` self-action as the self-read. The registry is asked on every call, under the
+        # bring-up's lookup budget; nothing is cached.
+        env = await anyio.to_thread.run_sync(context.store.get, env_id)
+        if env is None:
+            raise await _unprojectable_problem(context, env_id)
+        pod = context.cache.get_pod(env_id)
+        resolver = context.image_digests
+        if pod is None or resolver is None:
+            return ImageDrift()
+        return await anyio.to_thread.run_sync(resolver.drift, pod.pinned_images)
 
     @app.get("/stream", dependencies=operator_only)
     async def stream_fleet_state(

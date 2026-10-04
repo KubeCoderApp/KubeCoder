@@ -229,6 +229,13 @@ composed with, so the composer records each digest-composed container's catalog 
 `kubecoder.local/catalog-images` annotation, and `live` reads it: "Downloading <image>" and "Image
 pull failed: <image>" name the repository and tag, never a digest.
 
+**A running pod's drift is reported, never acted on.** The same annotation, joined with the digest
+each container's spec carries (`LivePod.pinned_images`), is what
+`GET /environments/{envId}/image-drift` compares with the registry: `ImageDigestResolver.drift` asks
+each tag again under the same budget, reading and writing no cache, and names the containers whose
+tag has moved on, which `kc env describe` turns into a restart suggestion. Nothing restarts an
+environment onto a new digest unasked.
+
 **What this supersedes, and why.** D274 supersedes D145, which pinned cluster images by version
 number and, until pins existed, forced `Always` on every image the controller config supplies. It
 knowingly revives two things D145 rejected when it replaced the digest pinning designed as

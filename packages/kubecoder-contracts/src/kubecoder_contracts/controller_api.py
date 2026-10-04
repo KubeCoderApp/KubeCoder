@@ -232,6 +232,24 @@ class RepoCleanupResult(Environment):
     removed_copies: list[DeadWeightCopy]
 
 
+class StaleImage(CamelModel):
+    """One container of a running env whose image tag now resolves to a different digest than the
+    one its pod was composed at."""
+
+    container: str
+    # The image as its catalog entry wrote it — repository and tag, never a digest.
+    image: str
+
+
+class ImageDrift(CamelModel):
+    """`GET /environments/{envId}/image-drift`'s `200`: the env's digest-composed containers whose
+    tag has moved on (`stale`), and those whose tag the registry did not answer for (`unchecked`).
+    Both are empty for an env with no pod."""
+
+    stale: list[StaleImage] = Field(default_factory=list)
+    unchecked: list[str] = Field(default_factory=list)
+
+
 class RepoItem(CamelModel):
     repo: str  # owner/Name
     namespace: str

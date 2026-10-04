@@ -629,6 +629,41 @@ def test_client_self_read_unrestricted_and_unknown_env_404(
     assert client.get("/environments/ghost-000000", headers=BOT).status_code == 404
 
 
+# --- the image-drift read rides the same `read` self-action ------------------------------
+
+
+def test_env_token_own_image_drift_allowed(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `kc env describe` reads its own env's image drift with the pod's self-action token: the same
+    # `read` whitelist entry as the self-read, so no new self-action.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.get(f"/environments/{ENV_ID}/image-drift", headers=_bearer(_env_token(ENV_ID)))
+    assert resp.status_code == 200
+    assert resp.json() == {"stale": [], "unchecked": []}
+
+
+def test_env_token_cross_env_image_drift_403(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, OTHER_ENV_ID, _env_token(OTHER_ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.get(
+        f"/environments/{ENV_ID}/image-drift", headers=_bearer(_env_token(OTHER_ENV_ID))
+    )
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "forbidden"
+
+
 # --- slice 164: the pushed state stream rides the same `read` self-action ----------------
 
 

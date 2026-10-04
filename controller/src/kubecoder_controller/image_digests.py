@@ -7,6 +7,9 @@ pulls ``IfNotPresent``. A reference the registry does not resolve is composed at
 cache last recorded for it, and one with no cached digest as written, pulling ``Always``. No other
 registry is ever contacted, and nothing here fails a bring-up.
 
+The same lookup answers the image-drift read: :meth:`ImageDigestResolver.drift` compares
+the digests a running pod was composed at with what their tags resolve to now, touching no cache.
+
 The cache is one ConfigMap in the controller's namespace (:data:`CACHE_CONFIG_MAP`), labelled
 managed-by and carrying no env-id: the watch lists pods and Services only, so it is never read as an
 environment's state.
@@ -24,6 +27,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import httpx
+
+from kubecoder_contracts import ImageDrift, StaleImage
 
 from .constants import LABEL_MANAGED_BY, MANAGED_BY
 
@@ -149,19 +154,7 @@ class ImageDigestResolver:
         wanted = sorted({ref for ref in references if ref not in pinned and self._resolvable(ref)})
         if not wanted:
             return pinned
-        resolved: dict[str, str] = {}
-        failures: dict[str, str] = {}
-        deadline = self._clock() + LOOKUP_BUDGET_SECONDS
-        for ref in wanted:
-            remaining = deadline - self._clock()
-            if remaining <= 0:
-                failures[ref] = "lookup budget spent"
-                continue
-            digest, failure = self._lookup(ref, remaining)
-            if digest is not None:
-                resolved[ref] = digest
-            else:
-                failures[ref] = failure
+        resolved, failures = self._lookup_all(wanted)
         cached = self._record(resolved)
         fell_back: list[str] = []
         for ref in wanted:
@@ -227,6 +220,51 @@ class ImageDigestResolver:
                 except Exception as exc:  # noqa: BLE001 — the cache never fails a bring-up
                     logger.warning("image digest cache %s not written: %s", CACHE_CONFIG_MAP, exc)
             return cached
+
+    def current(self, references: Iterable[str]) -> dict[str, str]:
+        """Map each resolvable reference in ``references`` to the digest its registry reports for
+        its tag now, under one lookup budget. A reference that does not resolve is absent. Unlike
+        :meth:`resolve` it neither reads nor writes the cache: it answers what the tag is, not what
+        a pod would be composed with."""
+        wanted = sorted({ref for ref in references if self._resolvable(ref)})
+        if not wanted:
+            return {}
+        resolved, _failures = self._lookup_all(wanted)
+        return resolved
+
+    def drift(self, pinned: Iterable[tuple[str, str, str]]) -> ImageDrift:
+        """Compare each ``(container, catalog image, digest)`` a running pod was composed with
+        (``LivePod.pinned_images``) with the digest its catalog image's tag resolves to now. A
+        container whose tag did not resolve is ``unchecked``, never ``stale``."""
+        rows = sorted(pinned)
+        now = self.current(image for _container, image, _digest in rows)
+        stale: list[StaleImage] = []
+        unchecked: list[str] = []
+        for container, image, digest in rows:
+            if image not in now:
+                unchecked.append(container)
+            elif now[image] != digest:
+                stale.append(StaleImage(container=container, image=image))
+        return ImageDrift(stale=stale, unchecked=unchecked)
+
+    def _lookup_all(self, wanted: Sequence[str]) -> tuple[dict[str, str], dict[str, str]]:
+        """Ask for each of ``wanted`` in sequence under one :data:`LOOKUP_BUDGET_SECONDS` budget:
+        ``(resolved, failures)``, each reference landing in exactly one, a reference reached after
+        the budget is spent not asked at all."""
+        resolved: dict[str, str] = {}
+        failures: dict[str, str] = {}
+        deadline = self._clock() + LOOKUP_BUDGET_SECONDS
+        for ref in wanted:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                failures[ref] = "lookup budget spent"
+                continue
+            digest, failure = self._lookup(ref, remaining)
+            if digest is not None:
+                resolved[ref] = digest
+            else:
+                failures[ref] = failure
+        return resolved, failures
 
     def _cache_body(self, digests: Mapping[str, str]) -> dict[str, Any]:
         return {

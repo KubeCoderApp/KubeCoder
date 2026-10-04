@@ -31,7 +31,7 @@ from kubecoder_contracts import (
 from kubecoder_controller.app import create_app
 from kubecoder_controller.auth import credential_digest
 from kubecoder_controller.client_enrollment import PendingEnrollments
-from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.config import ControllerConfig, DigestRegistryConfig, Settings
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import INTERNAL_DETAIL, INTERNAL_TITLE, ProblemException
 from kubecoder_controller.live import LivePod
@@ -53,11 +53,13 @@ from .conftest import (
     DeferredExecutor,
     FakeCoreV1,
     FakeMetricsV1,
+    FakeRegistry,
     _api_exception,
     drive_sse,
     fake_secret_catalog,
     make_context,
     parked_watch,
+    sample_digest,
     seed_secret_catalog,
     seed_worker_status,
     session_view,
@@ -173,6 +175,77 @@ def test_get_unreadable_environment_is_a_retryable_fault_not_a_404(
     assert "pvginkel-da-abc" in body["title"]
     assert resp.headers["content-type"].startswith("application/problem+json")
     assert client.get("/environments/pvginkel-da-abc", headers=AUTH).status_code == 200
+
+
+# --- the image-drift read: which containers run an older image than their tag now names ------
+
+_DRIFT_DEV = "registry:5000/kube-coder-dev:latest"
+_DRIFT_PG = "registry:5000/postgres:16"
+
+
+def _drift_client(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    tags: dict[str, str],
+) -> tuple[TestClient, ControllerContext]:
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    resolving = config.model_copy(
+        update={"digest_registries": [DigestRegistryConfig(host="registry:5000", plain_http=True)]}
+    )
+    context = make_context(
+        resolving, settings, metadata_store, core_v1=FakeCoreV1(), registry=FakeRegistry(tags)
+    )
+    return TestClient(create_app(context)), context
+
+
+def test_image_drift_names_the_containers_whose_tag_has_moved_on(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, context = _drift_client(
+        config,
+        settings,
+        metadata_store,
+        {_DRIFT_DEV: sample_digest("dev-now"), _DRIFT_PG: sample_digest("pg")},
+    )
+    context.cache.set_pod(
+        "pvginkel-da-abc",
+        LivePod(
+            phase="Running",
+            ready=True,
+            pinned_images=frozenset(
+                {
+                    ("dev", _DRIFT_DEV, sample_digest("dev-then")),
+                    ("postgres", _DRIFT_PG, sample_digest("pg")),
+                    ("samba", "registry:5000/samba:latest", sample_digest("samba")),
+                }
+            ),
+        ),
+    )
+    resp = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
+    assert resp.status_code == 200
+    # samba's tag is not in the registry: no answer is no verdict.
+    assert resp.json() == {
+        "stale": [{"container": "dev", "image": _DRIFT_DEV}],
+        "unchecked": ["samba"],
+    }
+
+
+def test_image_drift_of_an_env_with_no_pod_is_empty(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, _context = _drift_client(config, settings, metadata_store, {})
+    resp = client.get("/environments/pvginkel-da-abc/image-drift", headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json() == {"stale": [], "unchecked": []}
+
+
+def test_image_drift_of_an_unknown_environment_404(client: TestClient) -> None:
+    resp = client.get("/environments/ghost/image-drift", headers=AUTH)
+    assert resp.status_code == 404
+    assert resp.json()["type"] == "not-found"
 
 
 def test_filter_environments_by_status(client: TestClient) -> None:

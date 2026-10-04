@@ -112,6 +112,12 @@ class LivePod:
     # as ``container_names``: the on-disk config can name shared repos this pod was not composed
     # with, and the project listing of a running env walks what the pod was composed with.
     shared_repo_mounts: frozenset[tuple[str, str]] = frozenset()
+    # Each container composed at a digest (D274), as ``(container, catalog image, digest)`` —
+    # ``("aac-tools", "registry:5000/aac-tools:latest", "sha256:…")``: the CATALOG_IMAGES_ANNOTATION
+    # entry joined with the digest the spec's own ``image`` carries. What the image-drift read
+    # compares with the digest each tag resolves to now. A container composed as written carries no
+    # digest and is absent.
+    pinned_images: frozenset[tuple[str, str, str]] = frozenset()
     # ``metadata.uid`` — the apiserver's identity for this pod OBJECT, which a same-named
     # replacement never inherits (slice 184). It is what lets a durable fact about a pod say which
     # pod it is about: the last-Ready watermark records it, and a reader holding a different pod
@@ -567,6 +573,19 @@ def _shared_repo_mounts(obj: Any) -> frozenset[tuple[str, str]]:
     return frozenset(found)
 
 
+def _pinned_images(obj: Any, catalog_images: dict[str, str]) -> frozenset[tuple[str, str, str]]:
+    """Each ``(container, catalog image, digest)`` of a container ``catalog_images`` names whose
+    spec ``image`` is a ``<repository>@sha256:…`` reference."""
+    found: set[tuple[str, str, str]] = set()
+    for container in _spec_containers(obj):
+        name = _get(container, "name")
+        catalog_image = catalog_images.get(name) if name else None
+        _, sep, digest = (_get(container, "image") or "").partition("@")
+        if isinstance(catalog_image, str) and sep and digest.startswith("sha256:"):
+            found.add((name, catalog_image, digest))
+    return frozenset(found)
+
+
 def live_pod_from_obj(obj: Any) -> LivePod:
     conditions = _get(obj, "status", "conditions") or []
     ready = _get(_condition(obj, "Ready"), "status") == "True"
@@ -588,7 +607,8 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     # ``V1Pod`` model object (production) and a plain dict (``FakeCoreV1``) alike, and a pod with
     # no annotations at all yields None rather than raising.
     annotations = _get(obj, "metadata", "annotations") or {}
-    waiting_reason, waiting_image = _waiting(obj, _catalog_images(annotations))
+    catalog_images = _catalog_images(annotations)
+    waiting_reason, waiting_image = _waiting(obj, catalog_images)
     return LivePod(
         phase=_get(obj, "status", "phase") or "Unknown",
         ready=ready,
@@ -611,6 +631,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         overflow_lease=annotations.get(OVERFLOW_LEASE_ANNOTATION),
         container_names=_container_names(obj),
         shared_repo_mounts=_shared_repo_mounts(obj),
+        pinned_images=_pinned_images(obj, catalog_images),
         uid=_get(obj, "metadata", "uid"),
     )
 

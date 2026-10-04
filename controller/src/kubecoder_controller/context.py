@@ -131,7 +131,8 @@ class ControllerContext:
     # The sync httpx client behind the reclaim sidecar actuator — closed by the lifespan.
     # ``None`` in tests, whose fake reclaim client owns no connection pool.
     tunnel_reclaim_client: ReclaimSidecarClient | None = None
-    # The sync httpx client behind the bring-up's registry lookups (D274) — closed by the lifespan.
+    # The sync httpx client behind the registry lookups (D274) — the bring-up's and the image-drift
+    # read's — closed by the lifespan.
     image_digests: ImageDigestResolver | None = None
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None

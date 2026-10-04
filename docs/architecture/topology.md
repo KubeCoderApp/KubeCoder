@@ -129,6 +129,7 @@ runs on the operator's machine, holds no per-env token, and calls ① as a named
 the fleet-wide reach that principal has. Between them they reach
 `POST /environments/{envId}/restart`, `POST /environments/{envId}/stop`,
 `POST /environments/{envId}/rename`, `GET /environments/{envId}`, `GET /environments/{envId}/state`,
+`GET /environments/{envId}/image-drift`,
 `GET` and `POST /environments/{envId}/timers`, `DELETE /environments/{envId}/timers/{timerId}` and
 `GET /catalog`.
 

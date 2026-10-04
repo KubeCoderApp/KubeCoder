@@ -30,6 +30,7 @@ from kubecoder_controller.constants import (
     OVERFLOW_LEASE_ANNOTATION,
 )
 from kubecoder_controller.gitclient import repo_slug
+from kubecoder_controller.image_digests import PinnedImage
 from kubecoder_controller.live import (
     FAILED_PHASES,
     CrashLoop,
@@ -1502,3 +1503,81 @@ def test_the_two_halves_share_the_gates_and_the_never_ready_one_answers_first() 
     )
     never_ready["metadata"]["uid"] = _SERVED_UID
     assert crash_loop_kind(live_pod_from_obj(never_ready), at_ready) is CrashLoop.never_ready
+
+
+# --- the digests the pod was composed at -------------------------------------------------
+#
+# What the image-drift read compares with each tag's digest now, so a container this extraction
+# misses is one whose stale image goes unreported.
+
+_PINNED = "sha256:" + "b" * 64
+_DEV_PINNED = "sha256:" + "c" * 64
+
+
+@pytest.mark.parametrize("init_key", ["initContainers", "init_containers"])
+def test_pinned_images_join_the_annotation_with_the_spec_digest(init_key: str) -> None:
+    pod = _pod()
+    pod["metadata"]["annotations"] = {
+        CATALOG_IMAGES_ANNOTATION: json.dumps(
+            {"dev": "registry:5000/dev:latest", "aac-tools": "registry:5000/aac-tools:latest"}
+        )
+    }
+    pod["spec"] = {
+        "containers": [{"name": "dev", "image": f"registry:5000/dev@{_DEV_PINNED}"}],
+        init_key: [
+            {"name": "aac-tools", "image": f"registry:5000/aac-tools@{_PINNED}"},
+            # Composed as written (the fallback): no digest to compare.
+            {"name": "postgres", "image": "registry:5000/postgres:16"},
+            # Not named by the annotation (an inline tool, an upstream image).
+            {"name": "kaniko", "image": f"upstream.example/kaniko@{_PINNED}"},
+        ],
+    }
+    assert live_pod_from_obj(pod).pinned_images == {
+        ("dev", "registry:5000/dev:latest", _DEV_PINNED),
+        ("aac-tools", "registry:5000/aac-tools:latest", _PINNED),
+    }
+
+
+@pytest.mark.parametrize("annotation", [None, "{not json"])
+def test_a_pod_without_a_readable_annotation_pins_nothing(annotation: str | None) -> None:
+    pod = _pod()
+    if annotation is not None:
+        pod["metadata"]["annotations"] = {CATALOG_IMAGES_ANNOTATION: annotation}
+    pod["spec"] = {"containers": [{"name": "dev", "image": f"registry:5000/dev@{_PINNED}"}]}
+    assert live_pod_from_obj(pod).pinned_images == frozenset()
+
+
+def test_pinned_images_lifted_from_the_model_object_shape() -> None:
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(
+            annotations={CATALOG_IMAGES_ANNOTATION: json.dumps({"go": "registry:5000/go:latest"})}
+        ),
+        status=SimpleNamespace(phase="Running", conditions=[]),
+        spec=SimpleNamespace(
+            node_name="srvk8s4",
+            containers=[SimpleNamespace(name="dev", image="registry:5000/dev:latest")],
+            init_containers=[SimpleNamespace(name="go", image=f"registry:5000/go@{_PINNED}")],
+        ),
+    )
+    assert live_pod_from_obj(as_model).pinned_images == {("go", "registry:5000/go:latest", _PINNED)}
+
+
+def test_pinned_images_read_back_what_the_composer_pinned() -> None:
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+    dev = "registry:5000/kube-coder-dev:latest"
+    composed = composer.compose(
+        "pvginkel-da-abc123",
+        "pvginkel/DA",
+        Manifest.model_validate({"cwd": "DA"}),
+        "control-tok",
+        "self-tok",
+        None,
+        catalog_names=composer.catalog_names(),
+        images={dev: PinnedImage(f"registry:5000/kube-coder-dev@{_PINNED}")},
+    )
+    # The dev container and the home-seed init run the one dev image, and both are reported.
+    assert live_pod_from_obj(composed.pod).pinned_images == {
+        ("dev", dev, _PINNED),
+        ("home-seed", dev, _PINNED),
+    }
