@@ -1,12 +1,14 @@
 package execsock
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The builder is exercised against a REAL socket, a REAL child process and a REAL directory standing
@@ -33,6 +35,10 @@ echo "argv $*"
 echo "cwd $(pwd -P)"
 echo "path $PATH"
 echo "$phase start" >> "$root/../trace"
+if [ "$phase" = reset ] && [ -n "$RESET_HANG" ] && [ ! -e "$root/../reset-hung" ]; then
+	: > "$root/../reset-hung"
+	sleep 300
+fi
 sleep "${EXECUTOR_SLEEP:-0}"
 echo "$phase end" >> "$root/../trace"
 mkdir -p "$root/buildcontext/sub" "$root/1"
@@ -217,6 +223,39 @@ func TestBuildRunsAfterAResetThatFailed(t *testing.T) {
 	}
 	if entries := rootEntries(t, got.stdout); !slices.Equal(entries, bootEntries) {
 		t.Errorf("the build after a failed reset started with %v, want the boot snapshot %v", entries, bootEntries)
+	}
+}
+
+// A reset that never returns holds the build slot, so the client that gave up on it has to take it
+// down: its --timeout closes the connection, the daemon kills the reset's whole process group, and
+// the next build gets the slot. The stand-in's first reset forks a `sleep` and waits on it, so killing
+// only the executor would leave the sleep holding the reset's output pipe until resetWaitDelay — which
+// the second build's deadline is shorter than.
+func TestClientThatGivesUpOnAHungResetFreesTheSlot(t *testing.T) {
+	t.Setenv("RESET_HANG", "1")
+	root := newFakeKaniko(t)
+	sock := newBuildDaemon(t, root, nil)
+
+	stdio := devNull(t)
+	_, err := Start(sock, Command{
+		Argv:          []string{"--no-push"},
+		Stdin:         stdio,
+		Stdout:        stdio,
+		Stderr:        stdio,
+		StartDeadline: time.Now().Add(time.Second),
+	})
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Start error = %v, want the wait on the hung reset to expire", err)
+	}
+
+	got := run(t, sock, Command{Argv: []string{"--no-push"}, StartDeadline: time.Now().Add(4 * time.Second)}, "")
+
+	if got.status != (Status{}) {
+		t.Errorf("the build after a hung reset reported %+v, want a clean exit; stderr %q", got.status, got.stderr)
+	}
+	// The abandoned request ran its reset and nothing past it: no build of the client that left.
+	if trace := readTrace(t, root); trace != "reset start\n"+oneBuild {
+		t.Errorf("the requests ran as %q, want the hung reset and then one whole build", trace)
 	}
 }
 

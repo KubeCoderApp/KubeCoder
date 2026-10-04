@@ -68,6 +68,11 @@ there (an executor that exits non-zero says nothing about how far `--cleanup` go
 residue in it is a root most builds still build on: the failure is the daemon's to report, not the
 build's to pay.
 
+The reset is bounded the way the build is: by its client, with no server-side timer. The disconnect
+watcher starts as soon as a request holds the build slot, before its reset, so a client whose
+`--timeout` gives up on a reset that never returns kills the reset's whole process group, builds
+nothing, and hands the slot to the next build.
+
 Pointing `--cleanup` at the root of a running daemon is safe because of three facts that hold
 together, and it stops being safe if any one of them changes:
 

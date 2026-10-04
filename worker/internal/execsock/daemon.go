@@ -1,6 +1,7 @@
 package execsock
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -162,7 +163,33 @@ func (s *Server) serveConn(c *net.UnixConn) {
 		// share one directory, so the next build cannot begin until this one has ended.
 		s.builder.acquire()
 		defer s.builder.release()
-		if fail := s.builder.prepare(&req); fail != nil {
+	}
+
+	// The client disconnecting ends the command, and ctx with it. Nothing is sent after the request,
+	// so this read exists only to observe the connection ending; anything that does arrive is
+	// discarded. It starts before a build's prepare, because the reset in there runs inside the build
+	// slot: a client whose --timeout gave up on it has to take that reset down with it, or a reset
+	// that never returns holds the slot for the life of the container.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer cancel()
+		buf := make([]byte, 64)
+		for {
+			if _, err := c.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	if s.builder != nil {
+		fail := s.builder.prepare(ctx, &req)
+		if ctx.Err() != nil {
+			closeFDs(fds)
+			slog.Info("build client disconnected before its build started; not building")
+			return
+		}
+		if fail != nil {
 			closeFDs(fds)
 			slog.Warn("build request refused", "reason", fail.Reason, "error", fail.Message)
 			if err := writeFrame(c, Reply{Kind: ReplyFailed, Reason: fail.Reason, Error: fail.Message}, nil); err != nil {
@@ -209,19 +236,6 @@ func (s *Server) serveConn(c *net.UnixConn) {
 		_ = proc.cmd.Wait()
 	}()
 
-	// The client disconnecting ends the command. Nothing is sent after the request, so this read
-	// exists only to observe the connection ending; anything that does arrive is discarded.
-	gone := make(chan struct{})
-	go func() {
-		defer close(gone)
-		buf := make([]byte, 64)
-		for {
-			if _, err := c.Read(buf); err != nil {
-				return
-			}
-		}
-	}()
-
 	select {
 	case <-exited:
 		st := status(proc.cmd.ProcessState)
@@ -230,7 +244,7 @@ func (s *Server) serveConn(c *net.UnixConn) {
 		if err := writeFrame(c, rep, nil); err != nil {
 			slog.Warn("exec status reply could not be sent", "error", err)
 		}
-	case <-gone:
+	case <-ctx.Done():
 		slog.Info("exec client disconnected; killing the command's process group", "pid", proc.cmd.Process.Pid)
 		killGroup(proc.cmd.Process.Pid)
 		<-exited

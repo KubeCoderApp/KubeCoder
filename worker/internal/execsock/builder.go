@@ -1,12 +1,15 @@
 package execsock
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // kanikoRoot is kaniko's own directory in the builder container, and the only path in this file that
@@ -46,6 +49,9 @@ const (
 	// runs that does not read its context off stdin, because the stdin it was handed belongs to the
 	// build that follows.
 	dirContext = "dir://"
+	// resetWaitDelay is how long the reset's Wait holds on, once the executor has exited or been
+	// killed, for a pipe a straggler still holds: past it the reset returns rather than hold the slot.
+	resetWaitDelay = 5 * time.Second
 )
 
 // Builder is the `kanikod` mode of this transport: a serialize gate plus a request transform over the
@@ -92,7 +98,8 @@ func WithBuilder(b *Builder) Option { return func(s *Server) { s.builder = b } }
 
 // acquire takes the single build slot, blocking until the build ahead of it has ended. A connection
 // queued here holds its descriptors, which arrived close-on-exec and sit inert until they reach a
-// child; a client that gives up meanwhile is caught by the existing started-reply EPIPE path.
+// child; a client that gives up meanwhile is caught by the disconnect watcher the moment it holds the
+// slot, before its reset has started.
 func (b *Builder) acquire() { b.gate <- struct{}{} }
 
 // release hands the build slot to the next waiter.
@@ -100,8 +107,9 @@ func (b *Builder) release() { <-b.gate }
 
 // prepare validates one request and rewrites it into the build it is allowed to be. It runs inside
 // the build slot, because the reset and the sweep it performs would otherwise reclaim a running
-// build's root and delete its context.
-func (b *Builder) prepare(req *Request) *failure {
+// build's root and delete its context. ctx ends when the client goes away, and takes the reset with
+// it.
+func (b *Builder) prepare(ctx context.Context, req *Request) *failure {
 	if req.TTY {
 		return failf(FailSetup, "a build request passes stdin, stdout and stderr; it cannot ask for a terminal")
 	}
@@ -119,10 +127,11 @@ func (b *Builder) prepare(req *Request) *failure {
 	if fail != nil {
 		return fail
 	}
-	if err := b.reset(); err != nil {
+	if err := b.reset(ctx); err != nil && ctx.Err() == nil {
 		// What a failed reset left behind is not knowable from here — an executor that exits non-zero
 		// says nothing about how far --cleanup got — but a root with residue in it is a root most
-		// builds still build on: the failure is the daemon's to report, not the build's to pay.
+		// builds still build on: the failure is the daemon's to report, not the build's to pay. A
+		// reset killed because its client left is no failure: no build follows it.
 		slog.Warn("resetting the container root failed; running the build anyway", "error", err)
 	}
 	if err := b.sweep(); err != nil {
@@ -159,7 +168,11 @@ func (b *Builder) prepare(req *Request) *failure {
 //
 // The flags are the reset's own, not b.flags: `--cleanup` rides the chart's executor flags today, but
 // an empty list is legal there, so borrowing it would rest this guarantee on chart configuration.
-func (b *Builder) reset() error {
+//
+// The reset has no timer of its own, any more than the build does: ctx is the client's lifetime, and
+// a client that gives up on its --timeout kills the reset's whole process group exactly as it would
+// the build's, which is what hands the slot to the next build when a reset never returns.
+func (b *Builder) reset(ctx context.Context) error {
 	slog.Info("reclaiming the container root before this build")
 	dir := filepath.Join(b.root, resetDirName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -171,7 +184,14 @@ func (b *Builder) reset() error {
 	argv := resetArgv(b.root)
 	// What the reset has to say goes to the daemon's log; the client's streams carry the build it
 	// asked for and nothing else.
-	out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		killGroup(cmd.Process.Pid)
+		return nil
+	}
+	cmd.WaitDelay = resetWaitDelay
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
