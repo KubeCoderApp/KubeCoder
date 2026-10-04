@@ -630,8 +630,9 @@ the picture; after a restart of the bot itself, the app's message waits for your
 left exactly as it stands: a storage hiccup never takes you off a live environment's screen. Timers
 work the same way: a run that was skipped or failed while
 the bot was away is not alerted, and its timer's screen shows it; nor is an environment a timer run
-stopped meanwhile. An **agent notification** is the one exception: while the bot alone is away, one
-is held for it and delivered when it comes back.
+stopped meanwhile. Two things are the exception: an **agent notification** sent while the bot alone
+is away is held for it and delivered when it comes back, and an
+[enrollment request](#enrolling-a-machine) still waiting arrives when the bot does.
 
 ## What the bot does not do
 

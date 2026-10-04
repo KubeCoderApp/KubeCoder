@@ -13,7 +13,7 @@ needs is operational and secret-backed:
   Empty ⇒ the bot answers nobody (safe default).
 - ``KUBECODER_ALERT_CHAT_IDS`` — CSV of the alerts chats' ids, where every push that needs the
   operator's attention goes. Empty refuses startup: an alert with nowhere to go is lost. One id may
-  sit in both lists, and that chat holds both roles.
+  sit in both lists: a private chat there holds both roles, a group the alerts role only.
 - ``KUBECODER_TELEGRAM_API_BASE`` — Telegram Bot API base (override for tests).
 
 Both chat-id lists parse strictly: an entry that is not an integer refuses startup and is named,

@@ -103,9 +103,9 @@ ESO-materialised env vars; they never appear in code or a config file.
 `_parse_chat_ids` parses both lists the same way, strictly: blanks between commas are skipped, and
 any other entry that is not an integer raises `SettingsError` naming the variable and the entry, so
 the bot refuses to start rather than run on a list shorter than the one configured. Negative ids are
-kept: Telegram group ids are negative. One id may sit in both lists, and that chat holds both roles.
-Both lists are static: they come from the pod environment alone, and nothing in the bot changes
-them.
+kept: Telegram group ids are negative. One id may sit in both lists: a private chat there holds both
+roles, a group the alerts role only. Both lists are static: they come from the pod environment
+alone, and nothing in the bot changes them.
 
 **The allow-list is the UI gate.** An allow-listed private chat passes the input gate whole
 ([runtime/handler-topology.md](runtime/handler-topology.md)). The list also names who may tap an
