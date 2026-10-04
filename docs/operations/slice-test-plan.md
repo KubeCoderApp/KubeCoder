@@ -69,8 +69,10 @@ image changes (§2 step 4), never a permission one.
    `origin/main` — the pin commit moved it — and push the chart commit on top. Removing a config
    key inverts the order, and [config-key-rollout.md](config-key-rollout.md) has the orderings per
    direction (for a required, no-default key none closes the window on dev; it is real and
-   accepted). Once dev syncs, look at dev's controller pod: a half-landed pair crashloops it with a
-   green build over it ([deploy-hazards.md](deploy-hazards.md)).
+   accepted). So does a new image that refuses to start without an environment variable the chart
+   adds: push KubeCoderDeploy first, since the running image ignores a variable it does not read,
+   then KubeCoder. Once dev syncs, look at dev's controller pod: a half-landed pair crashloops it
+   with a green build over it ([deploy-hazards.md](deploy-hazards.md)).
 
    **The DockerImages push is the one that reaches prd**, per the preamble: prd's running envs keep
    the image they started with, but every prd env started after the build runs the new one. Take
