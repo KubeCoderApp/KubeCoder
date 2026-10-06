@@ -30,7 +30,7 @@ pipeline {
                 // bounds how many test binaries run at once. worker/go.mod's `go 1.26` does the same
                 // for each test binary's own P count.
                 [image: 'registry:5000/kube-coder-go-toolchain:latest', name: 'golang',
-                    resources: [requests: [cpu: '2', memory: '2Gi'], limits: [cpu: '4', memory: '4Gi']]],
+                    resources: [requests: [cpu: '2'], limits: [cpu: '4', memory: '4Gi']]],
                 [image: 'node:24-bookworm', name: 'node'],
             ])
         }
