@@ -162,8 +162,8 @@ the build the operator's own editor self-updates to from that stage's origin
 force-moves `prd`: revert the commit on KubeCoderDeploy `main`, which dev follows by auto-sync, then
 promote the revert. Reverting a pin commit moves all seven images back together, the worker
 included, so the controller and the worker binary stay in agreement. The emergency lever outside the
-job, force-moving `prd` back to an earlier `release-<m>`, is WB-3 of
-`/work/Ansible/docs/runbooks/kubecoder-cutover.md`.
+job, force-moving `prd` back to an earlier `release-<m>`, is WB-3 on the SOP
+[Promote KubeCoder to prd, or roll it back](https://github.com/pvginkel/SOPs/blob/main/sops/kubecoder-promote-prd.md).
 
 The worker and vsix reach env pods at their `prd-<n>` pins in `controllerConfig.images`, composed as
 written and never resolved to a digest ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md)),
