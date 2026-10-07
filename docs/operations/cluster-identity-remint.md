@@ -67,7 +67,7 @@ does — so it is written down here:
 
 | Cluster | `server` | Where it comes from |
 | --- | --- | --- |
-| prd | `https://10.1.0.27:16443` | srvk8s1's static node address (`ansible/inventories/prd/host_vars/srvk8s1.yml`), not the four-node cluster's `kubernetes-api.home` API VIP |
+| prd | `https://10.1.0.37:16443` | the four-node cluster's API VIP (`ansible/inventories/prd/group_vars/all/vips.yml`), by address: under its name, `kubernetes-api.home`, the VIP presents a homelab-CA certificate that the cluster CA below does not verify |
 | dev | `https://10.1.3.3:16443` | srvk8sdev, the dev cluster's only node |
 
 Which files exist and what each grants is this deployment's declaration —
@@ -190,12 +190,23 @@ the `base64 -w0` below produces — the ConfigMap it reads holds plain PEM:
 RO_TOKEN=$(kubectl -n kube-system get secret kubecoder-ro-token -o jsonpath='{.data.token}' | base64 -d)
 RW_TOKEN=$(kubectl -n kube-system get secret kubecoder-rw-token -o jsonpath='{.data.token}' | base64 -d)
 CA=$(kubectl -n kube-system get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}' | base64 -w0)
-SERVER=https://10.1.0.27:16443   # prd; dev is https://10.1.3.3:16443
+SERVER=https://10.1.0.37:16443   # prd; dev is https://10.1.3.3:16443
 ```
 
 `SERVER` is set from the table above, not read: do not lift it out of the kubeconfig you are
 bootstrapping under, which is one node's own admin config. Every other value in the block comes
 from the cluster being restored.
+
+Hold the table against the leaf before you use it. The leaf lives in OpenBao, outside both
+clusters, so a rebuild leaves the addresses the fleet runs on in it (`bao` access as in step 5):
+
+```bash
+bao kv get -field=kubeconfig kv/eso/prd/kubecoder/prd/catalog | grep server:
+```
+
+One `server:` line per cluster. A line that differs from the table means an address moved after the
+table was written: settle which is right before step 5 overwrites the leaf. A stale address that
+still answers fails nothing, so nothing later catches it.
 
 The `kube-root-ca.crt` ConfigMap is the CA source that works on **both** clusters. prd's token
 Secrets also carry a `ca.crt` key holding the same certificate already base64-encoded; dev's do not,
@@ -250,6 +261,10 @@ against the same pair. Writing one leaf leaves the other stage's environments br
 
 Neither leaf is kubeconfig-only — the deployment's other catalog keys sit beside them — so `patch`,
 never `put`: `bao kv put` replaces a leaf whole and destroys every other key in it.
+
+`bao` runs where OpenBao access is given: the Ansible project's environment after
+`. scripts/bao-login.sh` in `/work/Ansible`, or a host with `/usr/bin/bao`
+(`/work/Ansible/docs/runbooks/openbao.md`). No other environment is meant to reach OpenBao.
 
 ```bash
 for stage in prd dev; do
