@@ -6,6 +6,7 @@ import shutil
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.env_state_stream import EnvStateHub
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache, live_pod_from_obj
 from kubecoder_controller.metadata import QUARANTINE_FILENAME, EnvOp, MetadataStore
-from kubecoder_controller.store import EnvironmentStore
+from kubecoder_controller.store import EnvironmentStore, Projection
 
 from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
@@ -257,6 +258,126 @@ def test_an_involuntary_restart_rides_the_state_and_nothing_else(
     assert pod is not None
     assert (pod.restart_count, pod.restart_reason, pod.restart_exit_code) == (1, "OOMKilled", 137)
     assert fleet.notifications == []
+
+
+# --- last_env_activity: "now" moves no frame (slice 243) -----------------------------------
+
+_RECORDED = datetime(2026, 10, 8, 21, 14, 3, tzinfo=UTC)
+_CREATED = datetime(2026, 10, 1, 9, 0, tzinfo=UTC)
+
+
+def _in_use_env(
+    metadata_store: MetadataStore, cache: LiveCache, wsc: WorkerStatusCache, env_id: str
+) -> None:
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.create, created_at=_CREATED)
+    cache.set_pod(env_id, _ready_pod())
+    seed_worker_status(wsc, env_id, in_use=True)
+
+
+def test_an_env_staying_in_use_rides_no_frame_however_often_it_is_reconciled(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # In use, every projection carries its own instant, so the hubs' whole-projection gate would
+    # let each one through. The reconciler holds them back before either hub — repeat reconciles
+    # and a watch resync's baseline alike — so a frame never goes out because time passed.
+    rec, cache, wsc, hub, fleet = _reconciler(config, settings, metadata_store)
+    _in_use_env(metadata_store, cache, wsc, "u-1")
+
+    rec.reconcile("u-1")
+    rec.reconcile("u-1")
+    rec.baseline()
+    seed_worker_status(wsc, "u-1", in_use=True)  # a pull that changed nothing
+    rec.reconcile("u-1")
+
+    assert len(fleet.handed) == 1
+    assert len(hub.published) == 1
+    assert len(fleet.published) == 1
+    assert fleet.published[0].last_env_activity is not None
+
+
+def test_a_baseline_before_any_reconcile_seeds_the_in_use_gate(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    rec, cache, wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    _in_use_env(metadata_store, cache, wsc, "u-2")
+
+    rec.baseline()
+    rec.reconcile("u-2")
+
+    assert len(fleet.published) == 1
+
+
+def test_another_field_moving_while_in_use_rides_a_frame_with_a_fresh_instant(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    rec, cache, wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    _in_use_env(metadata_store, cache, wsc, "u-3")
+    rec.reconcile("u-3")
+
+    seed_worker_status(wsc, "u-3", in_use=True, tunnel_state="active")
+    rec.reconcile("u-3")
+
+    first, second = (e.last_env_activity for e in fleet.published)
+    assert first is not None and second is not None and first < second
+    assert fleet.published[1].capabilities.code_tunnel.state == TunnelState.active
+
+
+def test_going_out_of_use_and_back_each_ride_a_frame(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The transitions are what the stream carries: out of use the frame holds the recorded value,
+    # back in use it holds the instant again.
+    rec, cache, wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    _in_use_env(metadata_store, cache, wsc, "u-4")
+    rec.reconcile("u-4")
+
+    metadata_store.record_activity("u-4", _RECORDED)
+    seed_worker_status(wsc, "u-4", in_use=False)
+    rec.reconcile("u-4")
+    seed_worker_status(wsc, "u-4", in_use=True)
+    rec.reconcile("u-4")
+
+    stamps = [e.last_env_activity for e in fleet.published]
+    assert len(stamps) == 3
+    assert stamps[1] == _RECORDED
+    assert stamps[2] is not None and stamps[2] > _RECORDED
+
+
+def test_the_recorded_value_moving_out_of_use_rides_a_frame(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    rec, cache, _wsc, _hub, fleet = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "u-5", "pvginkel/DA", op=EnvOp.stop)
+    rec.reconcile("u-5")
+
+    metadata_store.record_activity("u-5", _RECORDED)
+    rec.reconcile("u-5")
+    rec.reconcile("u-5")
+
+    assert [e.last_env_activity for e in fleet.published] == [None, _RECORDED]
+
+
+@pytest.mark.parametrize("departure", ["forget", "vanish"])
+def test_an_env_forgotten_while_in_use_is_handed_over_afresh(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, departure: str
+) -> None:
+    # Both vanish paths drop the hubs' gates, so they drop the reconciler's memory with them: an
+    # env projected again after a departure reaches both hubs rather than being held back against
+    # a projection neither hub still holds.
+    rec, cache, wsc, hub, fleet = _reconciler(config, settings, metadata_store)
+    _in_use_env(metadata_store, cache, wsc, "u-6")
+    rec.reconcile("u-6")
+
+    if departure == "forget":
+        rec.forget("u-6")
+    else:
+        shutil.rmtree(metadata_store.env_dir("u-6"))
+        rec.reconcile("u-6")
+        write_env(metadata_store, "u-6", "pvginkel/DA", op=EnvOp.create, created_at=_CREATED)
+    rec.reconcile("u-6")
+
+    assert len(hub.published) == 2
+    assert len(fleet.published) == 2
 
 
 def test_the_baseline_seeds_the_fleet_streams_change_gate(
@@ -636,14 +757,15 @@ def test_a_mid_life_corruption_publishes_the_repaired_projection_once(
 
 
 class ParkingStore:
-    """An ``EnvironmentStore``-shaped stub whose FIRST ``get`` parks the calling thread inside the
-    derive and then hands back the STALE snapshot; every later ``get`` returns the fresh one.
+    """An ``EnvironmentStore``-shaped stub whose FIRST ``project`` parks the calling thread inside
+    the derive and then hands back the STALE snapshot; every later ``project`` returns the fresh
+    one.
 
     Two REAL threads, deliberately: the reconciler's ``_lock`` is a plain non-reentrant
     ``threading.Lock``, so a same-thread re-entrant hook (a nested reconcile fired from inside
-    ``get``) would deadlock rather than reproduce the interleaving under test."""
+    ``project``) would deadlock rather than reproduce the interleaving under test."""
 
-    def __init__(self, stale: Environment, fresh: Environment) -> None:
+    def __init__(self, stale: Projection, fresh: Projection) -> None:
         self._stale = stale
         self._fresh = fresh
         self._calls = 0
@@ -651,7 +773,7 @@ class ParkingStore:
         self.parked = threading.Event()
         self.release = threading.Event()
 
-    def get(self, _env_id: str) -> Environment:
+    def project(self, _env_id: str) -> Projection:
         with self._calls_lock:
             self._calls += 1
             first = self._calls == 1
@@ -676,14 +798,16 @@ def test_a_stale_snapshot_can_never_publish_after_a_newer_one(
     write_env(metadata_store, "e-1", "pvginkel/DA", op=EnvOp.create)
     cache = LiveCache()
     real = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
-    provisioning = real.get("e-1")
+    provisioning = real.project("e-1")
     cache.set_pod("e-1", _ready_pod())
-    running = real.get("e-1")
-    assert (provisioning.status, running.status) == (EnvStatus.provisioning, EnvStatus.running)
+    running = real.project("e-1")
+    assert provisioning is not None and running is not None
+    statuses = (provisioning.environment.status, running.environment.status)
+    assert statuses == (EnvStatus.provisioning, EnvStatus.running)
 
     store = ParkingStore(provisioning, running)
     fleet = RecordingFleetHub(metadata_store.root)
-    rec = ChangeReconciler(store, EnvStateHub(store.get), fleet)  # type: ignore[arg-type]
+    rec = ChangeReconciler(store, EnvStateHub(real.get), fleet)  # type: ignore[arg-type]
     fresh_done = threading.Event()
 
     def _fresh_reconcile() -> None:

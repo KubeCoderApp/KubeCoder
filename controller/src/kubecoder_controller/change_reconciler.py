@@ -16,6 +16,11 @@ projection because it moves on every Claude turn, and a turn must not re-render 
 What the controller pushes is state: no display word, no typed event, no judgement about whether a
 human should be told. That decision belongs to the client, which derives it from the state it
 holds.
+
+One field is not compared by value alone: an env in use projects ``last_env_activity`` as the
+instant of assembly (slice 243), so two projections of an unchanged in-use env always differ in it.
+This class holds back a projection whose only change is that instant, so a state frame moves when an
+env goes in or out of use or its recorded value moves, and never because time passed.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ import threading
 
 from .env_state_stream import EnvStateHub
 from .fleet_stream import FleetStreamHub
-from .store import EnvironmentStore
+from .store import EnvironmentStore, Projection
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +38,8 @@ logger = logging.getLogger(__name__)
 class ChangeReconciler:
     """Turns a change to an env into the projection its subscribers see — and, being the single
     change chokepoint, the single feed of both surface ① state streams. Every projection it derives
-    is handed to both hubs, and every env it confirms gone is forgotten by both."""
+    is handed to both hubs — save one that differs from the last one it handed over only in an
+    in-use env's instant — and every env it confirms gone is forgotten by both."""
 
     def __init__(
         self,
@@ -45,6 +51,9 @@ class ChangeReconciler:
         self._state_hub = state_hub
         self._fleet_hub = fleet_hub
         self._lock = threading.Lock()
+        # The projection last handed to both hubs, per env — what an in-use env's next projection
+        # is compared against with its instant set aside. Written under ``_lock`` only.
+        self._handed: dict[str, Projection] = {}
 
     def baseline(self) -> None:
         """Publish every env's current projection (post-restart, post-resync).
@@ -53,10 +62,11 @@ class ChangeReconciler:
         connect snapshot, and that seeds the fleet stream's change gate — so the first post-startup
         reconcile of an env that has not moved pushes nothing to a client attached since."""
         with self._lock:
-            for env in self._store.list().items:
-                self._state_hub.publish(env.env_id, env)
-                self._fleet_hub.publish(env.env_id, env)
-                self._fleet_hub.publish_sessions(env.env_id, self._store.sessions(env.env_id))
+            for projection in self._store.projections():
+                env_id = projection.environment.env_id
+                if self._moved(env_id, projection):
+                    self._hand_over(env_id, projection)
+                self._fleet_hub.publish_sessions(env_id, self._store.sessions(env_id))
 
     def reconcile(self, env_id: str) -> None:
         """Derive and publish as ONE unit under ``_lock``.
@@ -93,8 +103,8 @@ class ChangeReconciler:
         The one call a lock holder does make into this class is the quarantine's
         :meth:`publish_repaired`, which takes no lock here."""
         with self._lock:
-            env = self._store.get(env_id)
-            if env is None:
+            projection = self._store.project(env_id)
+            if projection is None:
                 if self._store.has_record(env_id):
                     logger.error(
                         "env %s: the record is still on the share but did not project; keeping the "
@@ -102,12 +112,33 @@ class ChangeReconciler:
                         env_id,
                     )
                     return
+                self._handed.pop(env_id, None)
                 self._state_hub.forget(env_id)
                 self._fleet_hub.forget(env_id)
                 return
-            self._state_hub.publish(env_id, env)
-            self._fleet_hub.publish(env_id, env)
+            if self._moved(env_id, projection):
+                self._hand_over(env_id, projection)
             self._fleet_hub.publish_sessions(env_id, self._store.sessions(env_id))
+
+    def _moved(self, env_id: str, projection: Projection) -> bool:
+        """Whether ``projection`` is a change from the one last handed over for ``env_id``, as far
+        as this class can tell before the hubs compare it whole.
+
+        Only an env in use at both projections is compared here, with ``last_env_activity`` set
+        aside: there it is the instant of assembly, which moves on every read. Everything else is
+        left to the hubs' own whole-projection gate."""
+        handed = self._handed.get(env_id)
+        if handed is None or not (handed.in_use and projection.in_use):
+            return True
+        last = handed.environment.last_env_activity
+        return projection.environment.model_copy(update={"last_env_activity": last}) != (
+            handed.environment
+        )
+
+    def _hand_over(self, env_id: str, projection: Projection) -> None:
+        self._handed[env_id] = projection
+        self._state_hub.publish(env_id, projection.environment)
+        self._fleet_hub.publish(env_id, projection.environment)
 
     def forget(self, env_id: str) -> None:
         """The delete path's own vanish: the env folder is gone, so nothing can re-derive it.
@@ -115,6 +146,7 @@ class ChangeReconciler:
         Serialized against :meth:`reconcile` under ``_lock``, so a concurrent reconcile holding a
         pre-delete projection cannot publish it back behind the departure."""
         with self._lock:
+            self._handed.pop(env_id, None)
             self._state_hub.forget(env_id)
             self._fleet_hub.forget(env_id)
 

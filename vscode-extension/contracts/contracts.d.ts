@@ -187,6 +187,7 @@ export interface Environment {
   storage: Storage;
   createdAt: string;
   updatedAt: string;
+  lastEnvActivity: string | null;
 }
 
 /**

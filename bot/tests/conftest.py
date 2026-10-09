@@ -755,6 +755,7 @@ def make_env(
         setup_running=setup_running,
         created_at=datetime(2026, 6, 16, 18, 24, 55, tzinfo=UTC),
         updated_at=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
+        last_env_activity=None,
     )
 
 

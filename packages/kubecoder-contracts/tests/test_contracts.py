@@ -159,6 +159,7 @@ def _sample_environment() -> Environment:
         storage=Storage(env_folder="/zpool-dev/pvginkel-designassistant-a3efb1"),
         created_at=datetime(2026, 6, 16, 18, 24, 55, tzinfo=UTC),
         updated_at=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
+        last_env_activity=datetime(2026, 6, 16, 18, 30, 0, tzinfo=UTC),
     )
 
 
@@ -175,6 +176,24 @@ def test_environment_round_trips_from_camel_case() -> None:
     wire = env.model_dump(by_alias=True)
     again = Environment.model_validate(wire)
     assert again == env
+
+
+def test_environment_last_env_activity_is_required_and_may_be_null() -> None:
+    # Slice 243: always present, null when nothing is recorded yet. Required rather than
+    # optional-with-default (D170), so a construction that forgot it fails instead of claiming the
+    # env was never used.
+    env = _sample_environment()
+    wire = env.model_dump(by_alias=True, mode="json")
+    assert wire["lastEnvActivity"] == "2026-06-16T18:30:00Z"
+    assert Environment.model_validate(wire) == env
+
+    never = env.model_copy(update={"last_env_activity": None})
+    assert never.model_dump(by_alias=True)["lastEnvActivity"] is None
+    assert Environment.model_validate(never.model_dump(by_alias=True)) == never
+
+    del wire["lastEnvActivity"]
+    with pytest.raises(ValidationError):
+        Environment.model_validate(wire)
 
 
 def test_environment_mode_is_required_and_closed() -> None:

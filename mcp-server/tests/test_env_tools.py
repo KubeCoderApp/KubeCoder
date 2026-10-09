@@ -135,6 +135,33 @@ def test_environment_mode_reaches_the_agent_verbatim() -> None:  # slice 151 (D2
     assert schema["$defs"]["EnvMode"]["enum"] == ["normal", "recovery"]
 
 
+def test_last_env_activity_reaches_the_agent_on_both_reads() -> None:  # slice 243 (R1–R3)
+    # The sweep filters on one field in one call: `list_environments` carries it on every row, and
+    # `get_environment` returns it with the rest of the contracts model. Both declared output
+    # schemas name it — a required field that may be null, so its absence is never a reading.
+    when = "2026-10-08T21:14:03Z"
+    listing = {
+        "items": [env_json("e-1", lastEnvActivity=when), env_json("e-2", status="stopped")],
+        "unprojectable": [],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/environments":
+            return httpx.Response(200, json=listing)
+        return httpx.Response(200, json=env_json("e-1", lastEnvActivity=when))
+
+    context = make_context(handler)
+
+    rows = call_tool(context, "list_environments", {}).structuredContent["items"]
+    got = call_tool(context, "get_environment", {"env": "e-1"}).structuredContent
+
+    assert [row["last_env_activity"] for row in rows] == [when, None]
+    assert got["lastEnvActivity"] == when
+    row_schema = _tool_output_schema(context, "list_environments")["$defs"]["EnvironmentRow"]
+    assert "last_env_activity" in row_schema["required"]
+    assert "lastEnvActivity" in _tool_output_schema(context, "get_environment")["required"]
+
+
 def test_ssh_capability_reaches_the_agent_verbatim() -> None:  # slice 170 (V24)
     # The env tools return the contracts model verbatim, so the ssh transport costs the adapter no
     # mapping code — what it owes is the proof that the capability the controller projects is the
@@ -768,6 +795,7 @@ def test_list_environments_rows_are_headlines() -> None:
         issues=ISSUES,
         pod={"phase": "Running", "ready": True},
         logsUrl="https://logs.home/e-1",
+        lastEnvActivity="2026-10-08T21:14:03Z",
     )
     response = httpx.Response(
         200, json={"items": [full, env_json("e-2", status="stopped")], "unprojectable": ["e-3"]}
@@ -790,6 +818,7 @@ def test_list_environments_rows_are_headlines() -> None:
                     {"severity": "error", "title": "Image pull failed"},
                     {"severity": "warning", "title": "Leftover repository copies"},
                 ],
+                "last_env_activity": "2026-10-08T21:14:03Z",
             },
             {
                 "env_id": "e-2",
@@ -799,6 +828,7 @@ def test_list_environments_rows_are_headlines() -> None:
                 "status_reason": None,
                 "setup": None,
                 "issues": [],
+                "last_env_activity": None,
             },
         ],
         "unprojectable": ["e-3"],
@@ -846,7 +876,13 @@ LEFT_COPIES = [{"kind": "shadowed", "repo": "pvginkel/App", "location": "App-esc
 # place it learns the reply's shape before it calls.
 _RESULT_FIELDS = ["wait_ended", "failed_setup_steps", "error_issues", "get_environment"]
 RESHAPED_DESCRIPTIONS = {
-    "list_environments": ["env_id", "status_reason", "failed_steps", "get_environment"],
+    "list_environments": [
+        "env_id",
+        "status_reason",
+        "failed_steps",
+        "last_env_activity",
+        "get_environment",
+    ],
     "create_environment": _RESULT_FIELDS,
     "start_environment": _RESULT_FIELDS,
     "reset_environment": _RESULT_FIELDS,

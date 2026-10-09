@@ -364,6 +364,8 @@ def seed_worker_status(
     setup: dict[str, Any] | None = None,
     setup_final: bool = False,
     sessions: list[SessionView] | None = None,
+    in_use: bool = False,
+    last_used_at: datetime | None = None,
 ) -> WorkerStatus:
     """Seed the in-memory worker-status cache with a hand-built ``WorkerStatus`` for ``env_id``
     (slice 044): the projection reads session/tunnel/setup from cache-entry presence, so this
@@ -384,7 +386,7 @@ def seed_worker_status(
         setup=SetupStatus.model_validate(setup) if setup is not None else None,
         setup_final=setup_final,
         sessions=sessions or [],
-        activity=EnvActivity(in_use=False),
+        activity=EnvActivity(in_use=in_use, last_used_at=last_used_at),
     )
     cache.set(env_id, status)
     return status

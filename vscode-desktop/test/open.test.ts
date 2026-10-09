@@ -32,6 +32,7 @@ function environment(envId: string, overrides: Partial<Environment> = {}): Envir
     storage: { envFolder: '/envs/' + envId },
     createdAt: '2026-08-01T09:00:00Z',
     updatedAt: '2026-08-01T09:00:00Z',
+    lastEnvActivity: null,
     ...overrides,
   };
 }

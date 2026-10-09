@@ -1095,6 +1095,87 @@ def test_updated_at_is_max_created_and_started_no_worker_term(
     assert env.updated_at == started  # the later of created_at / started_at, no worker term
 
 
+# --- last_env_activity (slice 243) -------------------------------------------------------
+
+_LAST_USED = datetime(2026, 10, 8, 21, 14, 3, tzinfo=UTC)
+
+
+def test_last_env_activity_reads_now_while_the_worker_says_in_use(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # In use, the field is the instant of this projection — not the recorded value, not the
+    # worker's own `lastUsedAt` — and the projection says it was in use.
+    env_id = "e-in-use"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.record_activity(env_id, _LAST_USED)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, in_use=True, last_used_at=_LAST_USED)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    before = datetime.now(UTC)
+    projection = store.project(env_id)
+    after = datetime.now(UTC)
+
+    assert projection is not None and projection.in_use is True
+    stamp = projection.environment.last_env_activity
+    assert stamp is not None and before <= stamp <= after
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["out-of-use", "stopped"])
+@pytest.mark.parametrize("recorded", [_LAST_USED, None], ids=["recorded", "nothing-recorded"])
+def test_last_env_activity_out_of_use_is_the_recorded_value(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    live: bool,
+    recorded: datetime | None,
+) -> None:
+    # Out of use — a live status saying so, or none at all, as a stopped env has — the field is
+    # the metadata record's value, null when nothing is recorded. The worker's own `lastUsedAt`
+    # does not feed the projection: the record does, once a pull has folded it in.
+    env_id = "e-idle"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    if recorded is not None:
+        metadata_store.record_activity(env_id, recorded)
+    store, _cache, wsc = _store(config, settings, metadata_store)
+    if live:
+        seed_worker_status(wsc, env_id, last_used_at=_LAST_USED + timedelta(hours=1))
+
+    projection = store.project(env_id)
+
+    assert projection is not None and projection.in_use is False
+    assert projection.environment.last_env_activity == recorded
+    assert store.get(env_id) == projection.environment
+
+
+def test_the_listing_carries_last_env_activity_and_updated_at_ignores_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The list rows the fleet tools read carry the same field a single read does, and `updatedAt`
+    # stays the pod/creation stamp it was: a recorded use never moves it.
+    created = datetime(2026, 6, 18, 9, 0, tzinfo=UTC)
+    write_env(metadata_store, "e-l1", "pvginkel/DA", manifest=SAMPLE_MANIFEST, created_at=created)
+    write_env(
+        metadata_store,
+        "e-l2",
+        "pvginkel/DA",
+        manifest=SAMPLE_MANIFEST,
+        created_at=created + timedelta(minutes=1),
+    )
+    metadata_store.record_activity("e-l1", _LAST_USED)
+    store, _cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, "e-l2", in_use=True)
+
+    items = store.list().items
+    by_id = {p.environment.env_id: p for p in store.projections()}
+
+    assert [e.env_id for e in items] == ["e-l1", "e-l2"]
+    assert items[0].last_env_activity == _LAST_USED
+    assert items[0].updated_at == created
+    assert items[1].last_env_activity is not None and items[1].last_env_activity > _LAST_USED
+    assert (by_id["e-l1"].in_use, by_id["e-l2"].in_use) == (False, True)
+
+
 def test_no_disk_worker_status_read_path_remains() -> None:
     # TS-02-05 (CT-01): the off-disk read path is fully deleted — no constant, dataclass, or
     # loader symbols survive on the store module.

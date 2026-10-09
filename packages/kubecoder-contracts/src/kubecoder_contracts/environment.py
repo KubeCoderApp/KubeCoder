@@ -378,3 +378,10 @@ class Environment(CamelModel):
 
     created_at: datetime
     updated_at: datetime
+    # When the environment was last used (slice 243). While the controller's live worker status
+    # says it is in use — a window or SSH session connected, or a Claude turn running — the instant
+    # this projection was assembled; otherwise the newest use the controller has recorded in the
+    # env's metadata record, which is all a stopped env has. Null when nothing is recorded yet.
+    # Required, no default (D170): a defaulted null reads as "never used" from a construction that
+    # forgot to fill it.
+    last_env_activity: datetime | None

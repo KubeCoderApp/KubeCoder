@@ -751,6 +751,7 @@ function environment(overrides: Partial<Environment> = {}): Environment {
     storage: { envFolder: '/envs/env-a' },
     createdAt: '2026-08-01T09:00:00Z',
     updatedAt: '2026-08-01T09:00:00Z',
+    lastEnvActivity: null,
     ...overrides,
   };
 }

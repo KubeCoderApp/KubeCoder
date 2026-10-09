@@ -10,6 +10,7 @@ surface ① (CT-19) — the client never dials the worker.
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any
 
@@ -119,6 +120,7 @@ class EnvironmentRow(BaseModel):
     status_reason: str | None
     setup: SetupHeadline | None
     issues: list[IssueHeadline]
+    last_env_activity: datetime | None
 
 
 class EnvironmentList(BaseModel):
@@ -202,6 +204,7 @@ def _row(env: Environment) -> EnvironmentRow:
         status_reason=env.status_reason,
         setup=setup,
         issues=[IssueHeadline(severity=i.severity, title=i.title) for i in env.issues],
+        last_env_activity=env.last_env_activity,
     )
 
 
@@ -269,9 +272,12 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
     ) -> EnvironmentList:
         """List the dev environments, optionally filtered by status and/or repo — headlines only.
         Returns `{items, unprojectable}`. Each item is
-        `{env_id, name, repo, status, status_reason, setup, issues}`: `setup` is
+        `{env_id, name, repo, status, status_reason, setup, issues, last_env_activity}`: `setup` is
         `{overall, failed_steps}` (the names of the steps that failed; null until the environment
-        reports a setup), and `issues` is each open issue's `{severity, title}`. Everything else —
+        reports a setup), `issues` is each open issue's `{severity, title}`, and `last_env_activity`
+        is when the environment was last used — the time of this call while it is in use (a VS Code
+        window or SSH session connected, or a Claude turn running), otherwise the last use
+        recorded, and null when none has been recorded yet. Everything else —
         pod, services, ports, endpoints, capabilities, setup steps and their output, issue detail,
         the logs link — is `get_environment`'s. `unprojectable` holds the ids of environments whose
         record is present but could not be read on this call — they are missing from `items` and

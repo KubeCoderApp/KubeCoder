@@ -45,6 +45,7 @@ def _env_json(env_id: str = "e-1", status: str = "provisioning") -> dict:
         "storage": {"envFolder": f"/zfs/{env_id}"},
         "createdAt": "2026-06-16T18:24:55Z",
         "updatedAt": "2026-06-16T18:25:40Z",
+        "lastEnvActivity": None,
     }
 
 

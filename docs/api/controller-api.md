@@ -160,7 +160,8 @@ reconstructs it from k8s objects labelled `homelab.local/env-id` — there is no
   "storage": { "envFolder": "/zpool-dev/pvginkel-designassistant/envs/a3efb1" },  // <zfsHostPath>/<slug>/envs/<hash>
 
   "createdAt": "2026-06-16T18:24:55Z",
-  "updatedAt": "2026-06-16T18:25:40Z"
+  "updatedAt": "2026-06-16T18:25:40Z",
+  "lastEnvActivity": "2026-06-16T21:14:03Z"   // when the env was last used — the instant of this read while it is in use, else the newest use recorded; ALWAYS PRESENT, null when nothing is recorded yet. See below
 }
 ```
 
@@ -258,6 +259,30 @@ never the raw `vscode://vscode-remote/ssh-remote+…` deep link that route targe
 ([D089](../../../KubeCoderSpecs/decisions.md#d089)). A `failed` sshd, one stuck `awaiting-identity`, and one running
 without a certificate while `stepCa` is configured ride `issues` as warnings like any other
 advisory — they touch neither pod readiness nor lifecycle, and carry no discriminator to branch on.
+
+**Last activity (`lastEnvActivity`):** when the environment was last used, the staleness a sweep
+stops idle environments on. The env is **in use** while its worker reports it so (surface ③
+`GET /status`'s `activity`, [worker-api.md](worker-api.md)): a VS Code window connected, an open
+authenticated SSH or SFTP session — VS Code's own Remote-SSH connection included — or a Claude turn
+running in any session, headless included. While the controller's live worker status says the env
+is in use, the field is the **instant the projection was assembled**, so a read answers "now".
+Otherwise it is the newest use the controller has **recorded** in the env's metadata record, which
+is all a stopped env has. The record moves forward only, and in two ways: every `/status` pull folds
+in the worker's newest instant of use, and when the controller lets go of a live status that said
+the env was in use — a stop, a pod lost or restarted, a dropped stream, a failed pull, a controller
+shutdown — it records that moment, because the use ran at least that long. Nothing else moves it: a
+stop, a start, a pod restart or a session restore leaves it where real use put it, so a restart is
+never read as use. `null` means nothing is recorded yet. It is **not** `updatedAt`, which moves on
+every pod start.
+- **On the state streams** (this resource's `/state` and the fleet stream) a frame carries the field
+  like any other, but a frame moves only when the env goes in or out of use or its recorded value
+  moves — **never** because time passed or a heartbeat arrived. An in-use env's frame therefore
+  holds the instant *that frame* was assembled, and it ages in the client's hands; a consumer that
+  needs the value as of now reads the env (`GET /environments/{envId}` or `GET /environments`).
+- *Live migration:* none is performed and none is owed. A `metadata.json` that predates the field
+  reads `null`, and the first write of an activity adds the key. After the rollout the Claude half
+  fills in from the env's existing transcripts at its next `/status` pull; window and SSH use from
+  before the rollout was never recorded and does not exist.
 
 ### `status` state machine ([D012](../../../KubeCoderSpecs/decisions.md#d012))
 

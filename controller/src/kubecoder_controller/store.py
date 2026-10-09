@@ -3,14 +3,16 @@ the durable + live sources, with no database (D019/D046).
 
 Sources, per env:
 
-- ``metadata.json`` on ZFS → identity (``envId``/``repo``), ``createdAt``, desired ``op``.
+- ``metadata.json`` on ZFS → identity (``envId``/``repo``), ``createdAt``, desired ``op``, the
+  recorded last activity.
 - the on-disk ``.kubecoder/config.yaml`` → the env's *shape* (profile, services, ports,
   capabilities, ref, the declared repos) — read fresh every time (D045), so an ad-hoc edit
   takes effect on the next read.
 - the live pod/service (from the watch cache) → pod phase/ready/node, the LB IP.
 - the in-memory :class:`~kubecoder_controller.live.WorkerStatusCache`, holding the last
   ``WorkerStatus`` the SSE subscriber pulled from the env's worker ``GET /status`` (surface
-  ③) → Claude session state + tunnel state + advisory setup. Worker-derived detail is
+  ③) → Claude session state + tunnel state + advisory setup + whether the env is in use.
+  Worker-derived detail is
   derived from cache-entry *presence*: a stopped/unreachable env has no entry and projects
   none. Pulling ``/status`` (controller → worker, on the SSE channel) is consistent with
   D002 — D002 only forbids a *worker → controller* surface, not the controller reading the
@@ -839,6 +841,7 @@ class EnvironmentBuilder:
         service: LiveService | None,
         worker_status: WorkerStatus | None,
         dead_weight_copies: list[DeadWeightCopy],
+        last_env_activity: datetime | None,
     ) -> Environment:
         status = derive_status(meta.op, pod, meta.restarts_at_last_ready, errored=meta.has_error)
         profile_name = _composed_profile_name(manifest, self._config)
@@ -1013,6 +1016,7 @@ class EnvironmentBuilder:
             cleanup_pending=bool(dead_weight_copies),
             setup=setup,
             setup_running=setup_running,
+            last_env_activity=last_env_activity,
         )
 
     def _build_services(
@@ -1087,6 +1091,19 @@ def _registry_row_view(row: SessionEntry) -> SessionView:
         last_activity_at=row.last_activity_at,
         working=False,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Projection:
+    """One env's projected ``Environment`` beside whether it projected as in use.
+
+    ``in_use`` is read off the same worker-status cache entry the projection was built from, so the
+    two cannot disagree: when it holds, ``environment.last_env_activity`` is the instant of
+    assembly rather than a recorded value, and two projections of one unchanged in-use env differ
+    in that instant alone."""
+
+    environment: Environment
+    in_use: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1185,10 +1202,21 @@ class EnvironmentStore:
         return [eid for eid in self._meta.list_env_ids() if naming.split_env_id(eid)[0] == slug]
 
     def get(self, env_id: str, index: dict[str, ProjectShare] | None = None) -> Environment | None:
-        """Project one ``Environment``. ``index`` is the pre-built project shared-union (passed by
+        """Project one ``Environment`` — :meth:`project`'s, without the in-use bit."""
+        projection = self.project(env_id, index)
+        return None if projection is None else projection.environment
+
+    def project(
+        self, env_id: str, index: dict[str, ProjectShare] | None = None
+    ) -> Projection | None:
+        """Project one env. ``index`` is the pre-built project shared-union (passed by
         :meth:`list` so it is computed ONCE across all envs, Q5); when ``None`` (a single get) it is
         built over this env's project. The detected dead-weight copies are gathered here (impure)
-        and passed into the pure builder."""
+        and passed into the pure builder.
+
+        ``last_env_activity`` (slice 243) is decided here, off the one worker-status entry the
+        projection reads: the env is in use while that entry says so, and then it reads the instant
+        of this projection; otherwise it reads the metadata record's recorded value."""
         meta = self._meta.read(env_id)
         if meta is None:
             return None
@@ -1196,15 +1224,19 @@ class EnvironmentStore:
         if index is None:
             index = self._detector.build_index(self._project_env_ids(env_id))
         dead_weight_copies = self._detector.detect(env_id, meta, index)
-        return self._builder.build(
+        worker_status = self._worker_status_cache.get(env_id)
+        in_use = worker_status is not None and worker_status.activity.in_use
+        environment = self._builder.build(
             meta,
             manifest,
             manifest_invalid,
             self._cache.get_pod(env_id),
             self._cache.get_service(env_id),
-            self._worker_status_cache.get(env_id),
+            worker_status,
             dead_weight_copies,
+            datetime.now(UTC) if in_use else meta.last_env_activity,
         )
+        return Projection(environment, in_use)
 
     def has_record(self, env_id: str) -> bool:
         """Whether ``env_id``'s ``metadata.json`` is still on the share — the discriminator
@@ -1245,36 +1277,46 @@ class EnvironmentStore:
         :meth:`has_record` is the discriminator, and it is only consulted on the ``None`` path.
 
         ``unprojectable`` ignores ``status`` and ``repo``: an env that did not project carries no
-        field either filter could read.
-
-        Every withheld env is named in the log with the class it was assigned — this is the
-        decision point, and nothing downstream of it can still tell the two apart."""
-        # Build the per-project shared-union ONCE across every env (Q5: the list stays O(envs), not
-        # O(envs²)); each get reuses it for its own project's slug.
-        env_ids = self._meta.list_env_ids()
-        index = self._detector.build_index(env_ids)
-        envs: list[Environment] = []
-        unprojectable: list[str] = []
-        for env_id in env_ids:
-            env = self.get(env_id, index=index)
-            if env is None:
-                if self.has_record(env_id):
-                    unprojectable.append(env_id)
-                    logger.warning(
-                        "env %s is still on the share but did not project; withholding it from "
-                        "the list as unprojectable, NOT as gone",
-                        env_id,
-                    )
-                else:
-                    logger.info(
-                        "env %s has no record on the share; withholding it from the list as absent",
-                        env_id,
-                    )
-                continue
-            if status is not None and env.status != status:
-                continue
-            if repo is not None and env.repo != repo:
-                continue
-            envs.append(env)
+        field either filter could read."""
+        projections, unprojectable = self._project_all()
+        envs = [
+            p.environment
+            for p in projections
+            if (status is None or p.environment.status == status)
+            and (repo is None or p.environment.repo == repo)
+        ]
         envs.sort(key=lambda e: e.created_at)
         return EnvironmentListing(items=envs, unprojectable=unprojectable)
+
+    def projections(self) -> list[Projection]:
+        """Every env this store can project, each with its in-use bit — the change reconciler's
+        baseline. An env that did not project is left out, logged as :meth:`list` logs it."""
+        return self._project_all()[0]
+
+    def _project_all(self) -> tuple[list[Projection], list[str]]:
+        """Project every env on the share: the projections, and the ids still on the share that did
+        not project. Every withheld env is named in the log with the class it was assigned — this
+        is the decision point, and nothing downstream of it can still tell the two apart."""
+        # Build the per-project shared-union ONCE across every env (Q5: the list stays O(envs), not
+        # O(envs²)); each projection reuses it for its own project's slug.
+        env_ids = self._meta.list_env_ids()
+        index = self._detector.build_index(env_ids)
+        projections: list[Projection] = []
+        unprojectable: list[str] = []
+        for env_id in env_ids:
+            projection = self.project(env_id, index=index)
+            if projection is not None:
+                projections.append(projection)
+            elif self.has_record(env_id):
+                unprojectable.append(env_id)
+                logger.warning(
+                    "env %s is still on the share but did not project; withholding it from "
+                    "the list as unprojectable, NOT as gone",
+                    env_id,
+                )
+            else:
+                logger.info(
+                    "env %s has no record on the share; withholding it from the list as absent",
+                    env_id,
+                )
+        return projections, unprojectable

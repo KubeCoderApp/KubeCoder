@@ -22,7 +22,8 @@ The env's last activity (slice 243) is the one thing this path writes to disk, i
 ``metadata.json`` through :meth:`~kubecoder_controller.metadata.MetadataStore.record_activity`:
 each pull folds in the worker's ``activity.lastUsedAt``, and each eviction of an entry that said
 the env was in use records the eviction's own moment — the controller can no longer see that use,
-and it ran at least that long.
+and it ran at least that long. That eviction then reconciles the env, because it takes the env out
+of use: nothing else would publish the projection that says so.
 
 Two collaborators:
 
@@ -92,7 +93,7 @@ ReconcileSink = Callable[[str], None]
 RefreshSink = Callable[[str], Awaitable[None]]
 # An ``evict`` drops the env's worker-status cache entry — called on the subscriber's stream-down
 # path (chokepoint B) so a dropped SSE stream never leaves stale detail. Async: an entry that said
-# the env was in use records its last activity off-thread on the way out.
+# the env was in use records its last activity and reconciles, both off-thread, on the way out.
 EvictSink = Callable[[str], Awaitable[None]]
 # The refresh's second consumer (slice 170): a worker that just reported ``awaiting-identity`` is
 # handed its SSH host identity here rather than waiting for the renewal loop's tick. Async, and
@@ -410,10 +411,23 @@ class NotificationSubscriptionManager:
         """Drop the env's worker-status entry — every exit from running-and-reachable comes here.
         An entry that said the env was in use records this moment as its last activity (slice
         243): the use ran at least this long, and the controller can no longer see it. An entry
-        that did not records nothing, so a restart is never read as use."""
+        that did not records nothing, so a restart is never read as use.
+
+        An in-use eviction then reconciles: the env has just gone out of use, and no reconcile
+        follows any eviction site on its own — ``_drop`` runs after the watch's reconcile, and the
+        others reconcile nothing. The reconcile reads the record this eviction moved, and runs
+        whether or not the share took the write.
+
+        Never raises: the subscriber evicts outside its own failure handling, so a reconcile that
+        raises here is logged rather than ending the env's subscriber task."""
         status = self._worker_status_cache.pop(env_id)
-        if status is not None and status.activity.in_use:
-            await self._record_activity(env_id, datetime.now(UTC))
+        if status is None or not status.activity.in_use:
+            return
+        await self._record_activity(env_id, datetime.now(UTC))
+        try:
+            await anyio.to_thread.run_sync(self._reconcile, env_id)
+        except Exception:  # noqa: BLE001 — never let a subscriber task die while the env runs
+            logger.exception("env %s: the reconcile after an in-use eviction raised", env_id)
 
     async def _record_activity(self, env_id: str, at: datetime) -> None:
         """Fold ``at`` into the env's recorded last activity, off the loop. A share that refuses

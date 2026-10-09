@@ -1204,7 +1204,8 @@ def test_an_env_in_use_when_its_status_is_evicted_records_that_moment(
 ) -> None:
     # Every site the controller lets go of a live status at, it lets go of the env's use with it:
     # an entry that said "in use" records the eviction's own moment, newer than anything the
-    # worker had reported — the use ran at least that long.
+    # worker had reported — the use ran at least that long. The env has just gone out of use, so
+    # the eviction reconciles it once, after the write: no site reconciles on its own afterwards.
     async def scenario() -> None:
         manager, _reconcile = _manager_for_refresh(
             config, settings, metadata_store, worker_client=FakeWorkerClient()
@@ -1214,6 +1215,10 @@ def test_an_env_in_use_when_its_status_is_evicted_records_that_moment(
         manager._worker_status_cache.set(
             "e-use", _worker_status("e-use", in_use=True, last_used_at=RECORDED)
         )
+        seen_at_reconcile: list[datetime | None] = []
+        manager._reconcile = lambda env_id: seen_at_reconcile.append(
+            _recorded(metadata_store, env_id)
+        )
         before = datetime.now(UTC)
 
         await EVICTIONS[site](manager, "e-use")
@@ -1221,6 +1226,7 @@ def test_an_env_in_use_when_its_status_is_evicted_records_that_moment(
         assert manager._worker_status_cache.get("e-use") is None
         recorded = _recorded(metadata_store, "e-use")
         assert recorded is not None and before <= recorded <= datetime.now(UTC)
+        assert seen_at_reconcile == [recorded]
 
     asyncio.run(scenario())
 
@@ -1230,9 +1236,10 @@ def test_an_env_out_of_use_when_its_status_is_evicted_records_nothing(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, site: str
 ) -> None:
     # The other half of the rule, and what keeps a restart from reading as use: losing sight of
-    # an env nobody was using moves nothing and writes nothing.
+    # an env nobody was using moves nothing and writes nothing — and, its use unchanged, the
+    # eviction reconciles nothing either.
     async def scenario() -> None:
-        manager, _reconcile = _manager_for_refresh(
+        manager, reconcile = _manager_for_refresh(
             config, settings, metadata_store, worker_client=FakeWorkerClient()
         )
         _seed_running(metadata_store, manager, "e-idle")
@@ -1246,6 +1253,87 @@ def test_an_env_out_of_use_when_its_status_is_evicted_records_nothing(
 
         assert manager._worker_status_cache.get("e-idle") is None
         assert metadata_store.metadata_path("e-idle").read_bytes() == before
+        assert reconcile.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_a_refused_eviction_write_still_takes_the_env_out_of_use(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The projection leaves "in use" with the cache entry, not with the write: a share that refuses
+    # the eviction's instant still gets the reconcile that publishes the env out of use.
+    async def scenario() -> None:
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=FakeWorkerClient()
+        )
+        _seed_running(metadata_store, manager, "e-ro")
+        manager._worker_status_cache.set("e-ro", _worker_status("e-ro", in_use=True))
+
+        def refuse(_env_id: str, _at: datetime) -> bool:
+            raise OSError(30, "Read-only file system")
+
+        monkeypatch.setattr(metadata_store, "record_activity", refuse)
+
+        await manager._drop("e-ro")
+
+        assert reconcile.calls == ["e-ro"]
+
+    asyncio.run(scenario())
+
+
+def test_a_reconcile_raising_at_an_in_use_stream_drop_leaves_the_subscriber_running(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The subscriber evicts after its own failure handling, so the eviction's reconcile is the one
+    # call that could end the task. A reconcile that raises there is logged, and the subscriber
+    # re-dials as it would after any drop.
+    async def scenario() -> None:
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=FakeWorkerClient()
+        )
+        _seed_running(metadata_store, manager, "e-boom")
+        manager._worker_status_cache.set("e-boom", _worker_status("e-boom", in_use=True))
+
+        def boom(_env_id: str) -> None:
+            raise OSError(5, "Input/output error")
+
+        manager._reconcile = boom
+        with caplog.at_level(logging.ERROR, logger="kubecoder_controller.notifications"):
+            await _evict_by_dropped_stream(manager, "e-boom")
+
+        assert "the reconcile after an in-use eviction raised" in caplog.text
+
+    asyncio.run(scenario())
+
+
+def test_an_eviction_takes_an_env_out_of_use_on_the_fleet_stream(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The whole path through the composed controller: an env in use reads "now" on the stream, and
+    # the eviction that lets go of its status pushes the frame that takes it out of use, carrying
+    # the moment the eviction recorded.
+    async def scenario() -> None:
+        fleet = RecordingFleetHub(metadata_store.root)
+        ctx = make_context(config, settings, metadata_store, fleet_hub=fleet)
+        manager = ctx.notifications
+        _seed_running(metadata_store, manager, "e-out")
+        manager._worker_status_cache.set("e-out", _worker_status("e-out", in_use=True))
+        manager._reconcile("e-out")  # the wired reconciler's own reconcile
+        in_use = fleet.published[-1].last_env_activity
+        fleet.published.clear()
+
+        await manager._drop("e-out")
+
+        recorded = _recorded(metadata_store, "e-out")
+        assert in_use is not None and recorded is not None and in_use <= recorded
+        assert [e.last_env_activity for e in fleet.published] == [recorded]
 
     asyncio.run(scenario())
 
