@@ -112,6 +112,11 @@ func TestSSHSessionHoldsUseAndItsEndIsTheLastUse(t *testing.T) {
 	h.heartbeat()
 	h.ssh.open = 1
 	h.expect(t, "window and ssh", 1, true)
+	h.advance(Interval)
+	h.expect(t, "window still connected, ssh open", 1, true)
+	if a := h.m.Activity(); a.LastUsedAt == nil || !a.LastUsedAt.Equal(h.clock) {
+		t.Errorf("lastUsedAt under a connected window = %v, want the tick that saw the session %v", a.LastUsedAt, h.clock)
+	}
 
 	h.advance(30 * time.Second)
 	h.lapse()
