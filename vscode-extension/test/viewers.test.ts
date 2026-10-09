@@ -414,7 +414,7 @@ test('a refused connection names its cause once and does not stop the heartbeat'
     await waitFor(() => collects >= 4);
     await waitFor(() => warn.lines.length >= 1);
     assert.match(warn.lines[0], /viewer report failed: request error: /);
-    assert.strictEqual(warn.lines.length, 1);
+    assert.strictEqual(warn.lines.length, 1, JSON.stringify(warn.lines));
   } finally {
     reporter.stop();
     warn.restore();
