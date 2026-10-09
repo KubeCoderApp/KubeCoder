@@ -1142,7 +1142,7 @@ def make_context(
         image_digests=image_digests,
     )
     # 216 — ①'s held lifecycle calls, wired exactly as the production root (context.py).
-    env_waiter = EnvWaitService(env_state_hub, env_service.job_pending)
+    env_waiter = EnvWaitService(env_state_hub, env_service.job_pending, store.get)
     worker_client = WorkerClient(httpx.AsyncClient())
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
     session_service = SessionService(

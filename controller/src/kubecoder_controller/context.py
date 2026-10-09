@@ -261,7 +261,7 @@ def build_context(
     )
     # 216 — the wait subscribes to the pushed-state hub and anchors on the lifecycle gate's
     # outstanding-job count; the testing.py composition root must stay identical.
-    env_waiter = EnvWaitService(env_state_hub, env_service.job_pending)
+    env_waiter = EnvWaitService(env_state_hub, env_service.job_pending, store.get)
 
     worker_http_client = httpx.AsyncClient(timeout=WORKER_TIMEOUT_SECONDS)
     worker_client = WorkerClient(worker_http_client)

@@ -1107,6 +1107,34 @@ def test_get_with_a_wait_answers_at_once_when_the_environment_is_there(
     assert "KubeCoder-Wait" not in resp.headers  # the report is the four op routes' alone
 
 
+def test_a_held_get_of_an_env_in_use_answers_its_last_activity_as_of_the_reply(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A held read answers the hub's frame, and the reconciler leaves an in-use env's frame at the
+    # instant it was handed over for as long as nothing else about the env moves. Published here by
+    # hand, as the reconciler would have hours ago.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    context.cache.set_pod(
+        "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
+    )
+    seed_worker_status(context.worker_status_cache, "pvginkel-da-abc", in_use=True)
+    handed = context.store.get("pvginkel-da-abc")
+    assert handed is not None
+    hours_ago = datetime(2026, 10, 8, 9, 0, tzinfo=UTC)
+    context.env_state_hub.publish(
+        "pvginkel-da-abc", handed.model_copy(update={"last_env_activity": hours_ago})
+    )
+    before = datetime.now(UTC)
+
+    resp = client.get("/environments/pvginkel-da-abc?wait=ready", headers=AUTH)
+
+    assert resp.status_code == 200
+    assert datetime.fromisoformat(resp.json()["lastEnvActivity"]) >= before
+
+
 def test_an_expired_wait_answers_the_snapshot_with_the_predicate_unmet(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

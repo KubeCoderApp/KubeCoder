@@ -34,6 +34,8 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import anyio.to_thread
+
 from kubecoder_contracts import Environment, EnvStatus, EnvWait, EnvWaitOutcome
 
 from .env_state_stream import EnvStateHub
@@ -89,9 +91,15 @@ class Held:
 class EnvWaitService:
     """Holds a route's response open until the env answers the caller's ``wait``."""
 
-    def __init__(self, hub: EnvStateHub, job_pending: Callable[[str], bool]) -> None:
+    def __init__(
+        self,
+        hub: EnvStateHub,
+        job_pending: Callable[[str], bool],
+        read: Callable[[str], Environment | None],
+    ) -> None:
         self._hub = hub
         self._job_pending = job_pending
+        self._read = read
 
     async def hold(
         self,
@@ -106,7 +114,8 @@ class EnvWaitService:
         with ``anchored`` — the bring-up the calling route scheduled has finished and left it
         satisfied, together with whether that projection answered the wait. ``wait=none`` answers
         ``env``, the caller's own snapshot, having subscribed to nothing: absent a wait every route
-        behaves exactly as it did before this existed."""
+        behaves exactly as it did before this existed. A projection taken from the hub answers
+        ``last_env_activity`` as a read at the reply does (:meth:`_activity_now`)."""
         if wait is EnvWait.none:
             return Held(env, None)
         attached = await self._hub.subscribe(env_id)
@@ -136,7 +145,19 @@ class EnvWaitService:
             answered = self._settled(env_id, state, wait, anchored=anchored)
         finally:
             self._hub.unsubscribe(sub)
-        return Held(state, EnvWaitOutcome.answered if answered else EnvWaitOutcome.not_answered)
+        return Held(
+            await self._activity_now(env_id, state),
+            EnvWaitOutcome.answered if answered else EnvWaitOutcome.not_answered,
+        )
+
+    async def _activity_now(self, env_id: str, state: Environment) -> Environment:
+        """``state`` with ``last_env_activity`` read now: the hub keeps an in-use env's frame at the
+        instant it was handed over until something else about the env moves
+        (``ChangeReconciler``)."""
+        fresh = await anyio.to_thread.run_sync(self._read, env_id)
+        if fresh is None:
+            return state
+        return state.model_copy(update={"last_env_activity": fresh.last_env_activity})
 
     def _settled(self, env_id: str, state: Environment, wait: EnvWait, *, anchored: bool) -> bool:
         if anchored and self._job_pending(env_id):
