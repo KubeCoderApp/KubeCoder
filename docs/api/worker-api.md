@@ -255,10 +255,13 @@ no consumer re-declares it.
   transcript (keyed by session id + absolute cwd, D041), falling back to the registry row's stored
   `lastActivityAt` when none resolves — an id the SessionStart hook has not reported yet (D157),
   an absent/unreadable file, or a window with no timestamped record. A
-  **headless** session derives it from the engine's own per-message clock. It is **not** the start
-  time and **not the transcript file's mtime** (D164 — Claude Code appends untimestamped bookkeeping
-  records, notably on every resume). An older instant is returned **as-is, never clamped** to a
-  resume; a most-recently-active-first list orders on this derived value.
+  **headless** session derives it from the engine's idle clock, which every request to the session
+  resets, reads included
+  ([headless-engine.md](../../worker/docs/sessions/headless-engine.md#the-1-hour-idle-reaper)). It
+  is **not** the start time and **not the transcript file's mtime** (D164 — Claude Code appends
+  untimestamped bookkeeping records, notably on every resume). An older instant is returned
+  **as-is, never clamped** to a resume; a most-recently-active-first list orders on this derived
+  value.
 - `working` — **required**: whether the session is working right now, computed when the list (or the
   `/status` document) is served, never cached. An **interactive** session is working when Claude
   Code's own status for its conversation is `busy` (mid-turn) or `shell` (a finished turn with a
