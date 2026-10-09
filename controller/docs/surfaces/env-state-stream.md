@@ -110,7 +110,10 @@ The subscription and the SSE framing are two things. `subscribe()` attaches a su
 back it and its connect snapshot; `open()` is that plus the byte generator, and it is what the route
 takes. A held ① [`wait=ready|settled`](../../../docs/api/controller-api.md) call takes `subscribe()`
 directly (`env_wait.py`): it reads each projection off the coalescing slot with `take()` and answers
-with the projection itself rather than writing frames, so it owns its own `unsubscribe()` where the
+with the projection itself rather than writing frames — its `lastEnvActivity` re-read at the reply,
+because an in-use env's projection holds the instant it was handed over
+([change-reconciler.md](change-reconciler.md#an-in-use-envs-instant-is-not-a-change)) — so it owns
+its own `unsubscribe()` where the
 generator does its own detach. A held wait is therefore one more subscriber in the fan-out above,
 and a stream and a wait watching one env read the same projections from the same publisher.
 

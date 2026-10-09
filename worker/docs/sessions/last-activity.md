@@ -28,8 +28,9 @@ helper, so the two derivations can never disagree about where a transcript lives
   last message predates the resume reports that message's instant. The field means the last message,
   and a `max()` against the row would silently substitute the resume time for it.
 - **Headless sessions are not part of this.** They are not in the registry and have no transcript; the
-  engine keeps its own per-message clock ([headless-engine.md](headless-engine.md)), and the cross-kind
-  merge leaves a headless view's value exactly as the engine produced it.
+  engine's value is its idle clock, which every request to the session resets, reads included
+  ([headless-engine.md](headless-engine.md#the-1-hour-idle-reaper)), and the cross-kind merge leaves a
+  headless view's value exactly as the engine produced it.
 
 ## One derivation, every surface
 
@@ -37,7 +38,9 @@ The field cannot mean one thing on the bot's list and another in `kc session sta
 list, the localhost list and the status snapshot all enrich through the manager. The session set on
 `/status` is the surface-③ list's own merge under another front door
 ([../api/surface-3.md](../api/surface-3.md#get-status-carries-the-session-set)), so it inherits the
-derivation rather than adding one.
+derivation rather than adding one. The environment's last use reads the same derivation with **no**
+fallback ([../env-use.md](../env-use.md)): the stored value can carry a restore's or a hook's
+wall-clock, and a restart is not use.
 
 ## The cost, and where the read runs
 

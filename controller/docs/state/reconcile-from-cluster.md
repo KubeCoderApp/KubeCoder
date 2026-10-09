@@ -11,10 +11,11 @@ controller's gathering seam — the sources, the join key, and what the projecti
 
 1. **`metadata.json`** on the share → identity (`envId`/`repo`), `createdAt`, the display name, and
    the desired-op marker (`create|start|stop|delete`), the only controller-managed lifecycle state
-   ([metadata-record.md](metadata-record.md)). It carries no worker-derived value at all: the one
-   piece of worker detail that outlives a pod is the env's session set, and that is read from the
-   worker's own registry beside this file rather than copied into it
-   ([status-derivation.md](status-derivation.md)).
+   ([metadata-record.md](metadata-record.md)). It carries one worker-derived value, the env's
+   recorded last activity, which the controller folds in from each `/status` pull
+   ([notifications.md](../surfaces/notifications.md#the-environments-last-activity)). The env's
+   session set outlives a pod too, but is read from the worker's own registry beside this file
+   rather than copied into it ([status-derivation.md](status-derivation.md)).
 2. the on-disk **`.kubecoder/config.yaml`** manifest in the primary checkout → the env's *shape*
    (profile, services, ports, capabilities, ref, the declared `repos`). Read **fresh every time**
    (D045), so an ad-hoc edit takes effect on the next read. The one env whose file is *not* read is
@@ -27,15 +28,20 @@ controller's gathering seam — the sources, the join key, and what the projecti
    name is **not** among them — it is derived from the env-id and the deployment's suffix, never read
    back off a live object ([env-exposure.md](../kubernetes/env-exposure.md)).
 4. the worker's **`GET /status`** (surface ③), held in the in-memory `WorkerStatusCache` keyed by
-   env-id → tunnel state, advisory setup, and the env's whole Claude Code session set — which alone
-   of these does not ride the projection. The controller **pulls** it — the cache is fed on the SSE
+   env-id → tunnel state, advisory setup, whether the env is in use, and the env's whole Claude Code
+   session set — which alone of these does not ride the projection. The controller **pulls** it — the cache is fed on the SSE
    path ([notifications.md](../surfaces/notifications.md)) and read
    synchronously here, exactly like the pod cache — and the worker never dials out (D002). This detail
    is projected from cache-entry **presence** ([status-derivation.md](status-derivation.md)).
 
 `EnvironmentBuilder.build` is a pure function of those inputs. The store is the impure half: it
 gathers them, and detects the env's dead-weight repo copies ([shared-repos.md](shared-repos.md)) before
-handing everything to the builder. `status` itself is a pure derivation
+handing everything to the builder. It also decides `lastEnvActivity` before the call, off the one
+worker-status entry the projection reads: the instant of this projection while that entry says the
+env is in use, the record's value otherwise (D287,
+[env-activity.md](../../../docs/architecture/env-activity.md)). `project` hands that in-use bit back
+beside the `Environment` for the [change reconciler](../surfaces/change-reconciler.md#an-in-use-envs-instant-is-not-a-change),
+and `get` is its `Environment` alone. `status` itself is a pure derivation
 ([status-derivation.md](status-derivation.md)), so a restart or a missed watch event always re-derives
 the same value.
 

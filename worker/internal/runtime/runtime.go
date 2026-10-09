@@ -123,8 +123,7 @@ type Viewers interface {
 // EnvUse is the environment's use as the pod sees it, which GET /status carries as `activity`. The
 // concrete impl is envuse.Monitor (wired in main.go).
 type EnvUse interface {
-	// Activity returns whether the environment is in use now and the newest instant it was. Reading it
-	// changes nothing.
+	// Activity returns whether the environment is in use now and the newest instant it was.
 	Activity() contracts.EnvActivity
 }
 

@@ -42,6 +42,10 @@ asserted exactly rather than slept through.
   PIDs cannot close and where the whole cost is one detach.
 - `Unclaimed()` returns the adopted PIDs, ascending, silent for at least `ViewerGrace`. It names
   candidates only; the fence and the detach are the reaper's, and it is the read's only caller.
+- **Every report is also a heartbeat.** `Claim` stamps the report's arrival whatever it names, and
+  `LastReport` answers with that instant and whether it falls within `ViewerGrace`: the window
+  presence the environment's use reads ([../env-use.md](../env-use.md)). An empty snapshot, which
+  touches no claim, still stamps it.
 
 ## The reap rule
 

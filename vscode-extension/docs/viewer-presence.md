@@ -67,7 +67,10 @@ Two consequences worth holding on to:
   reporter that fired on open alone would leave that panel unadopted. Reporting the pid early costs
   nothing — the worker matches every report against tmux, which is authoritative.
 - **An empty snapshot is still posted.** Claims union in the worker, so a report naming nothing
-  clears nothing; the claims it does not name simply age out.
+  clears nothing; the claims it does not name simply age out. It is still the window's heartbeat:
+  the worker counts the environment in use while any report arrives within its grace window, so a
+  window with no session panel open counts too
+  ([worker/docs/env-use.md](../../worker/docs/env-use.md)).
 
 ## One panel cannot silence the window
 

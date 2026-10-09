@@ -18,6 +18,9 @@ working in.
   credential that is not surface ① at all (D258) — the daemon's on-disk state is private bar the one
   registry read (D099), the
   north adapters reach everything through ① alone.
+- [architecture/env-activity.md](architecture/env-activity.md) — an environment's last activity
+  (D287): what counts as use and what never does (a restart, a waiting turn, a background-shell
+  nudge), and which component samples, records, projects and carries it.
 - [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the two wire surfaces (① and ③)
   split by direction × trust, the bearer on every hop, the shared REST conventions, and the in-pod
   channels that are additions to the worker surface rather than new ones.

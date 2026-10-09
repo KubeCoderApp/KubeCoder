@@ -43,7 +43,7 @@ no caller to answer to, and a dropped one self-heals, because the controller pul
 as the stream establishes (D126).
 
 It is **fired from inside the producers' state-writers** (D126), so a `/status`-visible change and its
-signal are one operation and cannot drift apart. Six producers, fourteen sites:
+signal are one operation and cannot drift apart. Seven producers, sixteen sites:
 
 - the **session registry writer** — the single write funnel, firing only after a successful persist,
   under the manager lock;
@@ -61,6 +61,9 @@ signal are one operation and cannot drift apart. Six producers, fourteen sites:
   actually reaped**, a payload-less poke needing no more than one for a batch. `appendLog` fires
   nothing: a poke per streamed chunk would be a storm
   ([../sessions/headless-engine.md](../sessions/headless-engine.md)).
+- the **environment-use monitor's** two — its sample, only when the in-use verdict flips, and an
+  sshd login while the environment is out of use. The window heartbeat behind the verdict pokes
+  nothing of its own ([../env-use.md](../env-use.md)).
 
 The two setup producers are different types with confusingly similar names: the *advisory* holder
 ([../setup/advisory.md](../setup/advisory.md)) gates nothing, while the gating machine

@@ -16,8 +16,9 @@ entry ([D099 as narrowed](../../../docs/architecture/topology.md)).
 Two occupants, and only one is durable:
 
 - **`runtime-state.json`** at the root — the registry of session entries (name, session id, cwd,
-  last-activity, status, the two optional nudge fields — `wasWorking` and `nudgeQueued`,
-  [restore-nudge.md](restore-nudge.md) — and the three optional display fields the turn boundary
+  last-activity, status, the optional nudge fields — `wasWorking` with its `wasWorkingShell`
+  qualifier, `nudgeQueued` and `nudgeExclusion`, [restore-nudge.md](restore-nudge.md) — and the three
+  optional display fields the turn boundary
   folds: `title` plus the `transcriptMtime`/`transcriptSize` pair its derivation was taken under
   ([session-title.md](session-title.md))). The **worker is its sole writer**, persisting it
   atomically with 2-space-indented JSON written to a `.tmp` sibling and renamed, so a reader or the
@@ -88,7 +89,8 @@ sub-path drive the same primitives:
 place a failed persist is *observed*. On success it fires the status-changed freshness poke (never on
 failure, WK-08); on failure it emits **exactly one** `slog.Error` — `failed to persist session
 registry` — carrying the **registry path**, the error, and the caller's `op` (`launch` / `stop` /
-`reap` / `restore` / `restore-capture` / `queue-nudge` / `fold-report` / `sigterm-flip`) and `name`,
+`reap` / `restore` / `restore-capture` / `queue-nudge` / `fold-report` / `fold-display` /
+`nudge-exclusion-end` / `sigterm-flip`) and `name`,
 then returns the error unchanged.
 **No caller of `write` logs the write failure itself**: a caller-side log would double-log it, and a
 caller that forgot one would be silent — which is exactly how a state-dir `EACCES` reached prd as a

@@ -127,6 +127,13 @@ Eight assertions carry more than they appear to:
   clean report. The per-panel pid reads carry the same shape of teeth: one that never settles and one
   that rejects are both asserted to leave the other panels' pids in the payload, because a joined
   read would have silenced the whole window — the exact state the worker reads as a departed viewer.
+- **The window probe is driven against every way a call can fail to answer.** `windowProbe` is run
+  against a call that never answers, one that answers late, one that answers, one that rejects and
+  one that throws, and the reporter is asserted to post nothing on the silent and the late ones and
+  to send one call for reports that join it. The wiring test pins the probe's command, key and value,
+  and holds the call open through the fake host's `executeCommandAnswer`, which answers one call
+  while the same command answers every other caller: a held probe sends no report and no second
+  call, and the reports go out on its answer.
 - **The once-per-panel read is counted, not inferred.** A payload cannot show how many times a panel
   was read, so the counting is explicit on both sides: a thenable that tallies its own subscriptions
   pins one across many heartbeats, a closing panel pins that its read is dropped with it, and a pid

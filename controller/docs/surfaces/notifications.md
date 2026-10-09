@@ -22,10 +22,10 @@ The refreshed status has **one more consumer**, after the reconcile and on its o
 a worker reporting `awaiting-identity` is handed its SSH host identity there and then, so a pod that
 came up without a key is reachable within a poke rather than within the renewal loop's tick
 ([ssh-host-identity.md](../state/ssh-host-identity.md)). It reads the entry the refresh just seeded
-and acts on nothing else, so a poke about a session or a setup step costs no CA call. The refresh
-writes nothing to disk: a pulled session set lands in the cache and nowhere else, and what a stopped
-env reports instead is the worker's own registry
-([status-derivation.md](../state/status-derivation.md)).
+and acts on nothing else, so a poke about a session or a setup step costs no CA call. A pulled
+session set lands in the cache and nowhere else, and what a stopped env reports instead is the
+worker's own registry ([status-derivation.md](../state/status-derivation.md)). The one thing this
+path writes to disk is the env's last activity ([below](#the-environments-last-activity)).
 
 Like every other step on this path they are contained — the refresh never raises.
 
@@ -56,10 +56,35 @@ which walks the entry set precisely because it is the running-and-reachable set:
   published and pushes a frame on a difference ([change-reconciler.md](change-reconciler.md), D166); a pull that changes
   nothing pushes nothing.
 - **Evicted whenever the env leaves running-and-reachable** — the env stops, the pod goes away, the
-  stream drops, the target stops resolving, or the pull itself fails. Eviction on env departure is
+  stream drops, the target stops resolving, the pull itself fails, or the controller shuts down.
+  Eviction on env departure is
   unconditional, even when no subscriber task exists, so an env that went unreachable before ever
   establishing a stream leaves nothing behind. Stale worker detail projected as fresh is worse than
   no detail at all.
+
+## The environment's last activity
+
+This path records each env's last use (D287,
+[env-activity.md](../../../docs/architecture/env-activity.md)) into its `metadata.json`, through
+`MetadataStore.record_activity`, which only ever moves it forward
+([metadata-record.md](../state/metadata-record.md#the-last-activity)):
+
+- **Every pull folds in the worker's `activity.lastUsedAt`**, before the entry is set and before the
+  reconcile, so the reconcile projects the record the pull moved. The worker's value is process
+  memory and can move back; the record cannot.
+- **Every eviction of an entry that said the env was in use records the eviction's own moment**: the
+  use ran at least that long, and the controller can no longer see it. Every eviction site comes
+  through one `_evict` — the env leaving running (`_drop`, which cancels the env's subscriber task
+  before its first await, so the task cannot re-seed the entry behind it), the stream dropping, the
+  target not resolving, the pull failing, and the shutdown, which covers an env in use whose pod the
+  boot upgrade roll restarts before the next controller's first pull. An entry that was not in use
+  records nothing, so a restart is never read as use.
+- **An in-use eviction then reconciles**, because it has taken the env out of use and no eviction
+  site reconciles after it on its own. The reconcile runs whether or not the share took the write,
+  and is contained: the subscriber evicts outside its own failure handling, and a raise there would
+  end the env's subscriber task.
+- **A write the share refuses is logged** and costs that one instant; the pull or the eviction it
+  rides on carries on.
 
 ## The subscriber, and the manager that owns one per env
 
@@ -74,8 +99,8 @@ hanging forever.
 `NotificationSubscriptionManager` owns one subscriber `asyncio` task per running env on the lifespan
 loop. It learns of running-env changes from the watch's single `on_change` hook, which only hops
 onto the loop thread-safely — all task-map mutation and dialing happen on that one loop, so the map
-needs no lock. It actively re-dials every already-running env at startup, and cancels and joins
-every task under a bounded wait at shutdown.
+needs no lock. It actively re-dials every already-running env at startup, and at shutdown cancels
+and joins every task under a bounded wait, then evicts every entry left.
 
 A change that arrives with no live loop to hop onto — before the manager has started, or once the
 lifespan's loop has closed — is dropped, and so is one whose loop closes in the window between that

@@ -89,7 +89,9 @@ config line at all, so it is dropped with a warning rather than corrupting the f
 2. **Render, spawn, watch.** `authorized_keys` and `sshd_config` are written, then
    `/usr/sbin/sshd -D -e -f <config>` is spawned by **absolute** path (sshd re-execs `argv[0]` on
    SIGHUP, so a relative one would break the host-identity re-read) and its stderr is drained into
-   the worker log. `Server listening on ` flips the state to `running`.
+   the worker log. `Server listening on ` flips the state to `running`, and every line opening
+   `Accepted ` — the authentication sshd logs, which its forked session processes write to the same
+   stderr — fires the login signal ([below](#open-sessions)).
 3. **Restart with backoff.** Any exit — clean or not — is `failed`, then a sleep of 1s doubling to
    30s. A child that ever reached `running` resets the delay, so a long-lived daemon that crashes
    once comes straight back.
@@ -99,6 +101,24 @@ sequence against a concurrent host-identity push (write → render → SIGHUP), 
 signal a process the supervisor is replacing and sshd never reads a half-rendered config. A short
 field guard covers the status and the process handle, which the supervisor goroutine writes and an
 HTTP handler reads. The order is always op-lock → field guard.
+
+## Open sessions
+
+`OpenSessions` counts the authenticated SSH and SFTP sessions the daemon holds right now, for the
+environment's use ([../env-use.md](../env-use.md)). It reads `/proc/<pid>/stat` for every process's
+executable name and parent, and counts each `sshd-session` whose parent is an `sshd-session` the
+listener forked. That is OpenSSH 10.0's layout: the listener forks one `sshd-session` per connection,
+which runs `sshd-auth` while the client authenticates and forks a second `sshd-session` only once it
+has — for a shell, an `sftp` transfer and a forward-only `ssh -N` alike, so a connection still
+authenticating is none. Older releases lay their processes out differently and are miscounted, which
+makes OpenSSH 10.0 or later a requirement on the dev image
+([image-requirements.md](../../../docs/platform/image-requirements.md)). With no daemon running the
+count is zero, and a session a crashed listener left behind is reparented away from it and no longer
+counted.
+
+A count is a sample, and a session can open and close between two. So each `Accepted ` line also
+fires the **login signal**, wired in `main.go` to the use monitor's `Login`, and a session too short
+to be sampled is still seen once.
 
 ## The host identity is pushed, never generated here
 

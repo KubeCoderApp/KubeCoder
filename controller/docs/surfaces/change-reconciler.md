@@ -16,7 +16,8 @@ re-render mid-run is [notifications.md](notifications.md).
 service, the [stuck-env pass](../lifecycle/stuck-env.md), the
 [upgrade roll](../lifecycle/upgrade-roll.md), the [notification manager](notifications.md), the
 rename service and the repo-cleanup service — after any of them changes an env or learns that it
-changed. It re-reads the projected `Environment` and hands it over. **Publish only through the
+changed. It re-reads the projected `Environment` and hands it over, save the one change it holds
+back ([below](#an-in-use-envs-instant-is-not-a-change)). **Publish only through the
 reconciler**: a service that pushes for itself escapes the comparison below and double-renders or
 renders nothing. Neither hub observes the cluster, so "did it change?" has exactly one answer per
 process.
@@ -59,6 +60,20 @@ running setup (`false`). Absence is a state, not a missing observation. The sess
 value that does not degrade to absence with the cache entry: `EnvironmentStore.sessions` falls back to
 the worker's own session registry on the share, so a stopped env publishes the interactive sessions
 its next boot restores (D234, [../state/status-derivation.md](../state/status-derivation.md)).
+
+### An in-use env's instant is not a change
+
+One projected field cannot be compared by value: an env in use projects `lastEnvActivity` as the
+instant of assembly (D287, [env-activity.md](../../../docs/architecture/env-activity.md)), so two
+projections of an unchanged in-use env always differ in it, and the hubs' gate would push a frame on
+every reconcile. So the reconciler remembers the projection it last handed over for each env, with
+its in-use bit (`EnvironmentStore.project`'s `Projection`), and holds back one that is in use at both
+ends and differs from it in that instant alone — on `reconcile` and `baseline` alike. A frame
+therefore moves when the env goes in or out of use, when its recorded value moves or when another
+field does, and never because time passed; an in-use frame carries the instant it was handed over
+and ages in the client's hands. The memory goes with the env on `forget` and on the vanish arm.
+`publish_repaired` hands over without the lock or the memory, which costs at most one extra frame
+for an in-use env.
 
 ## Derive and publish are one unit (D130)
 

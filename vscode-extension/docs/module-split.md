@@ -41,7 +41,8 @@ Three flavours of `vscode`-free, by what they are allowed to touch:
   (`startViewerReporter`, the heartbeat POSTing this
   window's session-panel pids to the same surface — never throws, warns once per cause, cancellable;
   the panel pids themselves are `vscode` values the caller's `collect()` hands in, one keyed and
-  deferred read per panel: [viewer-presence.md](viewer-presence.md)) and `lib/controller.ts`
+  deferred read per panel — and `windowProbe`, which races the caller's round trip to the window
+  against its timeout before every report: [viewer-presence.md](viewer-presence.md)) and `lib/controller.ts`
   (`readControllerConfig`, `requestRestart`, `requestStop` and `openEnvStateRequest` — the client of
   the controller's surface ①, over `node:http` or `node:https` by the origin's scheme, resolving a
   decoded body, a controller problem carrying its `type` slug, or a named failure. Both writes are
@@ -83,8 +84,9 @@ it, and `offerProjectManifest`, which shows the offer and opens the written file
 terminal half of the launch-id correlation (`openSessionName` and the `openSessionNames` /
 `openSessionPanel` readers over it, `launchedPanelIds` over `vscode.window.terminals`, and the map
 the recorded names live in), the viewer reporter's wiring
-(`collectViewerPanels` over that same terminal set, and the two `onDid*Terminal` subscriptions that
-fire an off-heartbeat report), and the title-variable registrations.
+(`collectViewerPanels` over that same terminal set, the two `onDid*Terminal` subscriptions that
+fire an off-heartbeat report, and the window probe, a `setContext` of `kubecoder.windowProbe`), and
+the title-variable registrations.
 
 None of that is untested: the harness in `test/support/` drives the real `activate()` against a
 recording fake host ([testing.md](testing.md)). What it pins is the **wiring** — what was registered,

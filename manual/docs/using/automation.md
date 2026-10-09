@@ -133,7 +133,31 @@ filter for.
 An item is a headline, enough to pick the environment you want without a call per environment:
 `env_id`, `name`, `repo`, `status`, `status_reason`, `setup` — its `overall` state and the names of
 the steps that failed (`failed_steps`), null until the environment has reported a setup — and
-`issues`, each open issue's `severity` and `title`. Everything else is `get_environment`'s.
+`issues`, each open issue's `severity` and `title` — and `last_env_activity`, below. Everything
+else is `get_environment`'s.
+
+**`last_env_activity` is when the environment was last used**, the field to filter on when you look
+for environments nobody is using. `get_environment` carries it too, as `lastEnvActivity`.
+
+- **While the environment is in use, it is the time of your call.** In use means a VS Code window is
+  connected to it, an SSH or SFTP session is open on it, or a Claude turn is running in any of its
+  sessions — a headless one, such as a timer run's, as much as yours.
+- **Otherwise it is the last time the environment was in use**: the last moment a window was
+  connected, the end of the last SSH session, or the newest message in any of its sessions.
+- **A restart is not use.** Stopping, starting or restarting the environment moves nothing, and
+  neither does a session coming back after a restart — unless it comes back to finish a turn that
+  was running when the environment went down, or to carry on after a restart it asked to be resumed
+  from.
+- **A turn waiting on you is not use.** A session parked on a question or a permission prompt counts
+  only through its last message.
+- **A window that goes away without closing stops counting after about half a minute**, whether
+  the laptop went into standby or the network dropped. A Remote-SSH window is an SSH session as
+  well, though, and an SSH connection that dropped uncleanly can stay open for several minutes —
+  around a quarter of an hour — before the environment notices it is gone. Until then the
+  environment reads as in use, and the moment the connection drops is then its last use.
+- **What the environment cannot see does not count**: a `kubectl exec` shell, or files reached over
+  the file share.
+- **`null` means no use has been recorded yet.**
 
 **An operation answers with what it did, not with the environment.** Read the environment with
 `get_environment` when you need it; the operations answer tersely:

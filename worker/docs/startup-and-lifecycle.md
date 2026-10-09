@@ -37,9 +37,11 @@ declaratively, so the worker never clones (D045), and the **serve path originate
    ([sessions/session-title.md](sessions/session-title.md)).
 8. **Two hubs** are created, deliberately distinct: the notification hub and the open-session hub
    ([api/notifications.md](api/notifications.md)).
-9. One shared payload-less `status-changed` closure is built and injected into the five `/status`
+9. One shared payload-less `status-changed` closure is built and injected into the six `/status`
    producers that already exist — the session registry writer, the tunnel status setters, the sshd
-   status setter, the advisory setup-status holder and the headless engine. It is also stored on the
+   status setter, the advisory setup-status holder, the headless engine and the environment-use
+   monitor ([env-use.md](env-use.md)), which is built over the viewer claim table, the sshd
+   capability and both session kinds, and takes sshd's login signal. It is also stored on the
    runtime itself as `Runtime.StatusSignal`, so the localhost turn-boundary route can fire it on the
    boundaries where its own fold wrote nothing and the registry writer therefore did not
    ([api/notifications.md](api/notifications.md)); like `Drive`,
@@ -47,7 +49,7 @@ declaratively, so the worker never clones (D045), and the **serve path originate
    `runtime.New` so no route can call nil. The sshd capability is constructed here too
    and injected onto the runtime as a public field, so `runtime.New`'s signature stays stable.
 10. `setup.BuildSteps` derives the ordered gating steps and seeds the state from their names
-    ([setup/state-machine.md](setup/state-machine.md)). The machine is the **sixth** `/status`
+    ([setup/state-machine.md](setup/state-machine.md)). The machine is the **seventh** `/status`
     producer, so the same closure is injected here rather than in step 9: `runtime.New` leaves it nil
     until the step list is known, and it must be wired before setup runs or the first transitions poke
     nothing.
@@ -57,7 +59,7 @@ bad tool definition kills the process at startup rather than surfacing as a brok
 
 ## The background goroutines
 
-Seven things run off the request path:
+Eight things run off the request path:
 
 - **The gating setup run** — drives `/readyz` to ready
   ([setup/state-machine.md](setup/state-machine.md)). It takes no context; it is bounded by its own
@@ -68,6 +70,8 @@ Seven things run off the request path:
 - **The headless idle reaper** ([sessions/headless-engine.md](sessions/headless-engine.md)).
 - **The phantom-attach reaper** ([sessions/phantom-attach-reaper.md](sessions/phantom-attach-reaper.md)),
   inert until a VS Code window reports the panels it is showing.
+- **The environment-use monitor** ([env-use.md](env-use.md)) — a 5 s sample of whether the
+  environment is in use, poking the controller when that flips.
 - **The sshd supervisor** ([capabilities/sshd.md](capabilities/sshd.md)) — it waits for the
   controller's host-identity push, then keeps the daemon running, restarting it with backoff. It
   returns at once where the capability is not composed.
@@ -76,7 +80,7 @@ Seven things run off the request path:
   attempt per pod, not a standing loop. It returns at once where the image ships no vsix.
 
 Neither of the last two is a setup step and neither gates `/readyz`: an env is Ready whether or not
-its sshd is up and whether or not a window ever connects. The last six share the one background
+its sshd is up and whether or not a window ever connects. The last seven share the one background
 context cancelled on shutdown.
 
 ## The three listeners

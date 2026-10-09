@@ -25,7 +25,7 @@
     },
     "EnvActivity": {
       "additionalProperties": false,
-      "description": "The environment's use as the worker sees it (slice 243).\n\n``inUse`` says whether the environment is in use right now: a VS Code window connected, an SSH\nor SFTP session open, or a Claude turn in flight in any session, interactive or headless. It is\nnot any session's ``working`` (D269), the timers' verdict, which counts a background shell after\na finished turn.\n\n``lastUsedAt`` is the newest instant of real use the worker has seen, in or out of use: the\nlast window report, the end of the last SSH or SFTP session, or the newest session message.\nNull when the worker has seen none. Presence history is the worker's process memory, so a fresh\npod reports only what its sessions' messages carry.",
+      "description": "The environment's use as the worker sees it (slice 243).\n\n``inUse`` says whether the environment is in use right now: a VS Code window connected, an SSH\nor SFTP session open, or a Claude turn in flight in any session, interactive or headless, save\none whose registry row carries a ``nudgeExclusion``. It is not any session's ``working`` (D269),\nthe timers' verdict, which counts a background shell after a finished turn.\n\n``lastUsedAt`` is the newest instant of real use the worker has seen, in or out of use: the\nlast window report, the end of the last SSH or SFTP session, or the newest session message \u2014\nfor a session under a ``nudgeExclusion``, the use the exclusion records instead. Null when the\nworker has seen none. Presence history is the worker's process memory, so a fresh\npod reports only what its sessions' messages carry.",
       "properties": {
         "inUse": {
           "title": "Inuse",

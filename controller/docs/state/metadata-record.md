@@ -23,6 +23,7 @@ be kept in step with a file the operator edits.
 | `restartsAtLastReady` | the last-Ready restart watermark — [ready-watermark.md](ready-watermark.md) |
 | `quarantinedAt` | the repair's stand-in marker — [metadata-repair.md](metadata-repair.md) |
 | `mode`, `recoveryRefusal` | the env's declared `normal`/`recovery` mode and the refusal behind it — [recovery-mode.md](../lifecycle/recovery-mode.md) |
+| `lastEnvActivity` | the newest real use the controller has learned of, forward only — [below](#the-last-activity) |
 
 `op` and `restartsAtLastReady`, plus the live pod, are the whole input to
 [status derivation](status-derivation.md); the record stores no status of its own.
@@ -69,12 +70,13 @@ of scope.
 ## Mutations are serialised per env
 
 Every mutator — `set_op`, `append_issue`, `clear_issues`, `clear_error_issues`, `set_mode`,
-`set_name` — is a **read-modify-write**: `read()` → `model_copy(update=…)` →
+`set_name`, `record_activity` — is a **read-modify-write**: `read()` → `model_copy(update=…)` →
 atomic write, where `model_copy` carries the writer's *whole* snapshot of the record. The atomic
 write makes each **write** atomic; it does not serialise the **pair**, so two interleaved mutators
-lose an update. Four kinds of thread mutate
-this store concurrently — the API thread, the bring-up/teardown pool threads, the stuck-env thread
-and the watch thread — and the losses are not cosmetic: an
+lose an update. Five kinds of thread mutate
+this store concurrently — the API thread, the bring-up/teardown pool threads, the stuck-env thread,
+the watch thread and the worker threads the notification subscribers hop to — and the losses are not
+cosmetic: an
 `append_issue` that read before a concurrent `set_op(stop)` landed writes the old op straight back, and the env then never derives `stopped`; a
 lost `set_op(delete)` defeats the stuck-env pass's delete-resume.
 
@@ -105,3 +107,16 @@ reconciles, and no mutator here calls into the reconciler
 The scope is **in-process**, which is the right scope: the controller is a single replica whose other
 coordination (the `LiveCache`, the `EnvGate`) is in-memory too, so an in-process lock covers every
 writer. A second replica would need file locking on the share.
+
+## The last activity
+
+`lastEnvActivity` is the newest instant of real use the controller has learned of (D287,
+[env-activity.md](../../../docs/architecture/env-activity.md)): a worker's reported last use, or the
+moment the controller let go of a live status that said the env was in use
+([notifications.md](../surfaces/notifications.md#the-environments-last-activity)). Its one writer is
+`record_activity`, which moves it forward only and writes only when it moves. No lifecycle op
+touches it — `set_op` leaves it, unlike the pod-alive marker — so a stop, a start and a pod restart
+all leave it where real use put it. It declines a missing record and one recorded `op=delete`:
+`Storage.remove_env` unlinks the file without this lock, after `set_op(delete)` landed under it, so
+declining that op inside the lock is what keeps a late write from putting back the record of an env
+being torn down. A record from before the field reads `null`, and the first write adds the key.

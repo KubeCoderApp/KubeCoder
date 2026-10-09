@@ -142,7 +142,9 @@ delivery still pending ([prompt-runs.md](../timers/prompt-runs.md)). Both go ear
 drives the worker clients the teardown closes, and a delivery the webhook client. The SSH
 host-identity loop is cancelled next, **ahead of the notification subscribers**, because an
 in-flight pass holds the worker client the teardown goes on to close. The notification subscribers are then cancelled and joined under a bounded
-wait. The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
+wait, and every worker-status entry left is evicted, which records the last activity of an env
+still in use ([notifications.md](../surfaces/notifications.md#the-environments-last-activity)).
+The bring-up executor is then shut down **without waiting**: a half-finished bring-up is recoverable on the next boot, and
 blocking the pod's termination grace on one is not worth it. Last, the six async `httpx` clients are closed, followed by the
 two synchronous ones — the tunnel-reclaim sidecar's, then the registry digest lookup's — which are
 closed rather than awaited ([wiring.md](wiring.md)).

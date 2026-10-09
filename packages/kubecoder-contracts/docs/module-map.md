@@ -27,9 +27,9 @@ module rather than being filed under whichever surface came first.
 
 ## Surface ③ — worker REST
 
-- **`worker_api.py`** — `/readyz` and `/status`, plus the tunnel and sshd status blocks and the env's
-  whole session set, which `/status` carries beside them as a plain `list[SessionView]` rather than
-  as a status block of its own. It also carries the one **request body** on this surface,
+- **`worker_api.py`** — `/readyz` and `/status`, plus the tunnel and sshd status blocks, the env's
+  use (`EnvActivity`) and the env's whole session set, which `/status` carries beside them as a plain
+  `list[SessionView]` rather than as a status block of its own. It also carries the one **request body** on this surface,
   `SshdHostIdentity`: the module is where the sshd shapes already live, and splitting one write body
   out would put two halves of one capability in two files.
 - **`session.py`** — the session shapes, spanning surface ③, the surface-① proxy of it, and the

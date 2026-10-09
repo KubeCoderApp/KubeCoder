@@ -35,8 +35,9 @@ no second registry/tmux implementation.
     one call. Interactive views sort on the **derived** `lastActivityAt` (the last message RECORD in
     the transcript, not the file's mtime; see
     [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md#the-last-activity-derivation));
-    a headless view keeps the engine's own per-message clock — the transcript derivation is the
-    interactive kind's answer only. The sort spans **both** kinds, so a recently-driven headless
+    a headless view keeps the engine's own clock, which every request to the session resets
+    ([../sessions/headless-engine.md](../sessions/headless-engine.md#the-1-hour-idle-reaper)) — the
+    transcript derivation is the interactive kind's answer only. The sort spans **both** kinds, so a recently-driven headless
     session outranks every interactive one.
 
   **Both** transcript reads — the title derivation and the last-activity read — run **off** the
@@ -160,7 +161,9 @@ no second registry/tmux implementation.
   writes above — a malformed or absent body claims nothing and is never a 4xx, so a garbled report can
   never make the worker refuse — and answered **`204`**, since the reporter has nothing to read back.
   It is the one route here whose client is the **VS Code extension** rather than the connect CLI; what
-  reads the claims is [the phantom-attach reaper](../sessions/phantom-attach-reaper.md).
+  reads the claims is [the phantom-attach reaper](../sessions/phantom-attach-reaper.md). Every report,
+  an empty or malformed one included, is also its window's heartbeat: the environment counts as in
+  use while one arrived within the reaper's grace window ([../env-use.md](../env-use.md)).
 - **The headless drive ops** — `POST /local/sessions/headless` (create), `POST
   /local/sessions/headless/{name}/messages` (send → 202; 409 `session-busy` if busy), `GET
   /local/sessions/headless/{name}/response` (the response SSE; the CLI opens it unbounded and

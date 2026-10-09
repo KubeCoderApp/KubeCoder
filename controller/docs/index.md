@@ -195,8 +195,8 @@ changing. Plan-writers assemble a slice's required reading from here.
   mountpoints pre-created there, the empty-root-owned stub sweep, and why a mountpoint that cannot
   be created is logged rather than raised.
 - [state/metadata-record.md](state/metadata-record.md) — the per-env `metadata.json`: its fields,
-  how `opSetAt` turns an op into an op *instance*, the atomic write and its fixed temp name, and
-  per-env serialization of mutations (D129).
+  how `opSetAt` turns an op into an op *instance*, the atomic write and its fixed temp name,
+  per-env serialization of mutations (D129), and the forward-only last activity (D287).
 - [state/metadata-repair.md](state/metadata-repair.md) — a record that does not validate is
   quarantined and reseeded rather than raised (D129): why the seam is the read, corruption vs an IO
   failure, what the reseed salvages and what it refuses to invent, the one consumer that may not
@@ -286,7 +286,8 @@ changing. Plan-writers assemble a slice's required reading from here.
 - [surfaces/change-reconciler.md](surfaces/change-reconciler.md) — the change chokepoint:
   `ChangeReconciler` as the single answer to "did this env change?" and the seven producers that
   call it, why the controller publishes state and no display decision (D225), the one
-  whole-`Environment` change gate each hub holds instead of per-field triggers (D166),
+  whole-`Environment` change gate each hub holds instead of per-field triggers (D166) and the
+  in-use instant the reconciler holds back from it (D287),
   derive-and-publish as one unit under the single global lock and the one-way lock-ordering
   invariant it rests on (D130), and the two vanish paths — the reconcile one confirming the record is
   off the share before it announces a departure — plus the two publishes reached from outside the
@@ -317,8 +318,9 @@ changing. Plan-writers assemble a slice's required reading from here.
   repos, and a `project.yaml` reader that follows `kc`'s.
 - [surfaces/notifications.md](surfaces/notifications.md) — the worker's server→client SSE stream
   (D074): the two forwards and the refresh's one further consumer (the pod-start SSH host-identity
-  push), this channel's ownership of the worker-status cache entry (D097/D099),
-  and the per-env subscriber and its manager.
+  push), this channel's ownership of the worker-status cache entry (D097/D099), the env's last
+  activity it records on every pull and in-use eviction (D287), and the per-env subscriber and its
+  manager.
 
 ## Timers (`timers/`)
 

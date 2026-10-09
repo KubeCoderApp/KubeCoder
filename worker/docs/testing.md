@@ -141,9 +141,10 @@ What stays faked is what sits *above* those binaries, or outside the pod:
   unexported line handler and asserting the resulting state. The process is never spawned; the
   re-entry guard and the poll loop go through an injectable spawner and clock.
 - **sshd** — the same shape: a fake process yields the daemon's log lines, so the banner parse, the
-  state transitions, the restart backoff and the SIGHUP a host-identity push sends are driven
-  without OpenSSH. The rendered `sshd_config` and `authorized_keys` are asserted as real files under
-  a `t.TempDir()` the config's `SshdDir` points at.
+  login line, the state transitions, the restart backoff and the SIGHUP a host-identity push sends
+  are driven without OpenSSH. The rendered `sshd_config` and `authorized_keys` are asserted as real
+  files under a `t.TempDir()` the config's `SshdDir` points at, and the open-session count reads a
+  `/proc` fixture laid out under one, a process tree in OpenSSH 10.0's layout.
 - **the headless engine's spawn seam**, for the interleavings a real process cannot be asked for — a
   cancel landing inside the spawn, an orphaned turn, a torn line. Those tests drive a fake process,
   and that fake **honours the turn context exactly as the real spawn does**: it installs the

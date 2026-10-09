@@ -4,8 +4,7 @@
 //
 // In use means a VS Code window connected, an authenticated SSH or SFTP session open, or a Claude
 // turn in flight in any session. The verdict is sampled on a tick and pokes the controller only when
-// it flips, so a window's 5 s heartbeat never pokes; /status reads the sampled verdict and changes
-// nothing.
+// it flips, so a window's 5 s heartbeat never pokes; /status reads the sampled verdict.
 package envuse
 
 import (

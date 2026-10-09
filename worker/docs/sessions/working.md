@@ -2,7 +2,7 @@
 
 Every `SessionView` carries a required `working`: whether the session is working right now. It is
 one verdict for both session kinds, taken when the list is served and never cached, and it is what a
-caller asking "is this environment in use?" reads. The controller's timer run is one such caller
+caller asking "is this environment busy?" reads. The controller's timer run is one such caller
 ([runs.md](../../../controller/docs/timers/runs.md)). The field's wire rule is the contract's
 ([worker-api.md](../../../docs/api/worker-api.md#sessions-surface-③)).
 
@@ -33,7 +33,7 @@ miss.
 two wrappers:
 
 - **The restore path's `readClaudeActivity`** logs each degradation at Warn and a summary at Info,
-  and `wasWorking` logs each row's verdict.
+  and `evidence` logs each row's verdicts.
 - **The list path's `listClaudeActivity`** logs each degradation at Debug with no summary, and
   `isWorking` logs nothing. A status-less file is a shape live `claude` processes write, and the
   directory is the fleet's shared one, so a Warn per degraded file would repeat on every list
@@ -50,6 +50,18 @@ every env pod. So the cost grows with the fleet's live processes, not with this 
 
 `Engine.ListViews` sets `working` while the session's status is `busy` or `interrupting`: a turn in
 flight, including one being interrupted ([headless-engine.md](headless-engine.md)).
+
+## Mid-turn: the environment's narrower verdict
+
+Whether anyone is using the environment at all is a different question, and its answer counts a turn
+only while it is **in flight** ([../env-use.md](../env-use.md), D287). So `claudestatus.go` reduces
+each session's newest status file to two verdicts, `claudeVerdict{working, midTurn}`: `working` for
+`busy` or `shell`, `midTurn` for `busy` alone. A background shell its finished turn left running is
+working and not mid-turn; `waiting` is neither. The capture points record the pair on the registry
+row as `wasWorking` and `wasWorkingShell`
+([restore-nudge.md](restore-nudge.md#the-two-capture-points)), and `Manager.TurnInFlight` reads
+`isMidTurn` off one status-directory snapshot, asking tmux only about a row whose status claims a
+turn. A headless session's turn in flight is the same `busy` or `interrupting` for both questions.
 
 ## The verdict north of the worker
 

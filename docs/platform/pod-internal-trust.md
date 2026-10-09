@@ -89,7 +89,8 @@ Two things are shared pod-wide and deliberately so, and they are what make the w
   caller ([ssh-transport.md](ssh-transport.md)). Neither surface hands back a projected secret — the session routes
   return session and cwd data, the MCP tools answer with fixed status strings — but a co-pod
   caller can drive session lifecycle, claim tmux clients as VS Code viewers (which decides whether
-  the phantom-attach reaper may detach them), forge a turn-boundary poke that costs the controller a
+  the phantom-attach reaper may detach them, and holds the environment in use for as long as it keeps
+  reporting), forge a turn-boundary poke that costs the controller a
   `/status` pull, forge notification forwards, and queue a resume nudge onto a session's registry row
   ([localhost-subpath.md](../../worker/docs/api/localhost-subpath.md),
   [mcp-server.md](../../worker/docs/api/mcp-server.md)).

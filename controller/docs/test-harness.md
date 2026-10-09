@@ -89,10 +89,12 @@ limits-only and an explicit request ([pod-composition.md](kubernetes/pod-composi
   label, both of which the reader falls back to the name for. The state dir is the worker's, so the
   helper creates it; its absence is the fresh-env case, which answers no sessions.
 - **`seed_worker_status(cache, env_id, *, tunnel_state=, tunnel_url=, sshd_state=, sshd_url=,
-  sshd_certificate_not_after=, setup=, setup_final=, sessions=)`** is that seam: it builds
+  sshd_certificate_not_after=, setup=, setup_final=, sessions=, in_use=, last_used_at=)`** is that
+  seam: it builds
   a `WorkerStatus` and puts it in the `WorkerStatusCache`, which is what makes worker-derived detail
-  appear in the projection. `sessions` is the one field here a test reads back through the fleet
-  stream rather than through `Environment`; `session_view(...)` builds a row for it.
+  appear in the projection. `in_use` defaults to `False`, so a seeded env projects its recorded last
+  activity unless a test says otherwise. `sessions` is the one field here a test reads back through
+  the fleet stream rather than through `Environment`; `session_view(...)` builds a row for it.
 - **`seed_pod(core, env_id, *, phase=, ready=, deleting=, reason=, deployment_id=, uid=,
   container_statuses=, init_container_statuses=, disrupted_by=)`** puts a pod in
   the fake cluster as the apiserver would hold it — labelled `homelab.local/env-id` and named after

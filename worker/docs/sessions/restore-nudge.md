@@ -14,7 +14,7 @@ plumbed down from the controller and nothing branches on one.
 `claude` maintains one `~/.claude/sessions/<pid>.json` per live process, carrying that process's
 `sessionId` and its live `status`. That file is **private and undocumented** — no contract covers it
 and its shape is pinned to whatever `claude` the image ships — so `internal/session/claudestatus.go`
-is the single place in the worker that knows it exists, and only a boolean verdict leaves that file.
+is the single place in the worker that knows it exists, and only boolean verdicts leave that file.
 The same reader, logging quietly, also feeds every session list's live [`working`](working.md).
 
 - **Match on the `sessionId` inside the file, never on the pid in its name.** `~/.claude` is the
@@ -51,6 +51,12 @@ it clear of the unrelated headless `ResultEvent.interrupted` on surface ③.
   no flip ran, so its verdict is inferred here from the status file; a `was-running` row already
   holds the flip's verdict, which is read back off the row rather than re-inferred.
 
+Each records the verdict as `wasWorking` and, for a working session, `wasWorkingShell`: whether its
+turn had already finished with a background shell still running (`shell`) rather than being in flight
+(`busy`). A working verdict with no qualifier reads as a turn in flight. The qualifier picks no
+prompt; it decides whether the nudge counts as the environment's use
+([below](#a-background-shell-nudge-is-not-use)).
+
 The boot capture takes **one snapshot of the whole status directory, before the first session is
 relaunched**. A status file is named by its process's pid, and a new pod's pid namespace hands out
 the previous pod's numbers again, so a relaunched `claude` can overwrite the leftover of a row still
@@ -70,8 +76,8 @@ re-read exists to avoid.
 `persistCapture` puts the crash-path half of that in-memory capture straight back on disk, under the
 restore's opening acquisition and still ahead of any launch: every row a crash left `running` is
 persisted `was-running` carrying the verdict just inferred for it, which is what a `was-running` row
-means on any other path too. It moves `status` and `wasWorking` only — a queued nudge is left
-standing — and writes nothing at all when no row is on the crash path.
+means on any other path too. It moves `status`, `wasWorking` and `wasWorkingShell` only — a queued
+nudge is left standing — and writes nothing at all when no row is on the crash path.
 
 Two things rest on it:
 
@@ -108,16 +114,18 @@ The queued flag **outranks** the evidence deliberately: a session that asked to 
 own rollout has the better account of why the pod went down, and the interrupted wording denies that
 account outright.
 
-`Manager.restoreOne` makes the selection and clears **both** the row's `wasWorking` and its
-`nudgeQueued` in the same two lines, above the skip-if-alive branch, so the clear is owed on
+`Manager.restoreOne` makes the selection and clears the row's `wasWorking`, `wasWorkingShell` and
+`nudgeQueued` together, above the skip-if-alive branch, so the clear is owed on
 **every** restore path — including the one that launches nothing because the session is already
 alive, and whatever was selected. Nothing records that a nudge was delivered and nothing judges
 whether a session has resumed yet: the evidence is recomputed at the next shutdown or boot, so a
 session interrupted twice is nudged twice, while a queued request fires once and is gone.
 
-The manager decides **whether**; `internal/setup` owns **what**. The launcher seam carries the
+The manager decides **whether**, and owns **what** too: `Nudge.Wording` returns each selection's
+prompt, kept in package `session` because the manager reads the interrupted one back out of a
+transcript ([below](#a-background-shell-nudge-is-not-use)). The launcher seam carries the
 selection rather than a prompt, so no second call site can invent a wording, and `BuildClaudeCommand`
-honours it on a `--resume` alone ([../setup/claude-launch.md](../setup/claude-launch.md)) — which
+appends its wording on a `--resume` alone ([../setup/claude-launch.md](../setup/claude-launch.md)) — which
 makes "never on a fresh launch" structural rather than a call-site convention. Two paths are
 therefore un-nudged by construction:
 
@@ -130,12 +138,37 @@ therefore un-nudged by construction:
 Headless sessions never see either wording — they are not in the tmux registry and are not restored
 at boot ([headless-engine.md](headless-engine.md)).
 
-Like the persisted `was-running` status, both fields are internal restore signals: neither is
+Like the persisted `was-running` status, these row fields are internal restore signals: none is
 projected onto a session view, a status snapshot, a `kc` rendering or any northbound field.
+
+## A background-shell nudge is not use
+
+The environment's use (D287, [../env-use.md](../env-use.md)) counts a restore nudge only where it
+resumes real work. A session mid-turn at the pod's death, or one that queued its own nudge, counts
+like the work it resumes. A session whose turn had finished with a background shell still running
+had nobody working in it: the interrupted nudge starts a turn the restart caused, and counting that
+turn and its messages would read every restart of such an environment as use.
+
+So the restore that sends the interrupted nudge on `shell` evidence sets the row's `nudgeExclusion`
+(`nudgeexclusion.go`), recording as its `lastUsedAt` the session's newest transcript message before
+the nudge, or none when no message resolves. While it holds, `Manager.TurnInFlight` skips the session
+and `Manager.LastMessage` answers with that `lastUsedAt`, nothing when it records none. The session's
+own `lastActivityAt` (D164) is not narrowed. It lives on the row, so it holds across later pods:
+
+- **A turn of the session's own ends it**: a prompt or a slash command timestamped after `lastUsedAt`
+  that is not the interrupted wording, read off the transcript's bounded tail — a prompt typed while
+  a turn runs included, which Claude records only as a `queued_command` attachment. A tool result, a
+  task notification, a meta record or an interruption marker is not one. Both use reads end it on the
+  row as they find such a turn, writing only over the same conversation and exclusion and never under
+  the shutdown mark, and every restore ends it too, its transcript facts read before it locks the
+  row. A prompt that leaves the tail before any read sees it is missed until the next.
+- **A later restore keeps one in effect** with its first `lastUsedAt`, whatever nudge it sends, none
+  included — except a queued nudge, which drops it. A shell nudge starts one where none holds, and
+  the skip-if-alive path starts none.
 
 ## The wordings are fixed
 
-Both ship character for character from `internal/setup/claude.go`, and both are built against
+Both ship character for character from `internal/session/manager.go`, and both are built against
 constraints that are not obvious from reading them. Do not reword either.
 
 **`restoreNudge`**, the interrupted case. A model told only that it was interrupted **adopts the

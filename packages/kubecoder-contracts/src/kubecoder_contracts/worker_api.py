@@ -101,13 +101,14 @@ class EnvActivity(CamelModel):
     """The environment's use as the worker sees it (slice 243).
 
     ``inUse`` says whether the environment is in use right now: a VS Code window connected, an SSH
-    or SFTP session open, or a Claude turn in flight in any session, interactive or headless. It is
-    not any session's ``working`` (D269), the timers' verdict, which counts a background shell after
-    a finished turn.
+    or SFTP session open, or a Claude turn in flight in any session, interactive or headless, save
+    one whose registry row carries a ``nudgeExclusion``. It is not any session's ``working`` (D269),
+    the timers' verdict, which counts a background shell after a finished turn.
 
     ``lastUsedAt`` is the newest instant of real use the worker has seen, in or out of use: the
-    last window report, the end of the last SSH or SFTP session, or the newest session message.
-    Null when the worker has seen none. Presence history is the worker's process memory, so a fresh
+    last window report, the end of the last SSH or SFTP session, or the newest session message —
+    for a session under a ``nudgeExclusion``, the use the exclusion records instead. Null when the
+    worker has seen none. Presence history is the worker's process memory, so a fresh
     pod reports only what its sessions' messages carry.
     """
 

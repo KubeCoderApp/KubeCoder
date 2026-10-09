@@ -99,7 +99,10 @@ reply shape, because the description is all a caller reads before it calls.
   joins them, null when the run left none. `record` defaults to the later of the two records.
 - **Lists.** `list_environments` returns `{items, unprojectable}`. An item is a headline: env id,
   name, repo, status, status reason, setup's overall state with the names of the steps that failed,
-  and each open issue's severity and title. Everything else is `get_environment`'s.
+  each open issue's severity and title, and when the environment was last used
+  (`last_env_activity`, [D287](../../docs/architecture/env-activity.md)), which earns its place
+  because a sweep for idle environments filters the fleet on it in one call rather than a get per
+  environment. Everything else is `get_environment`'s.
   `unprojectable` stays beside the items: the ids whose record the controller holds but could not
   read on that call (D248). `list_sessions` returns the session row. `list_projects` returns
   `{project, description, cwd}` rows and adds `ProjectView.repo` back **only** to rows whose

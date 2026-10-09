@@ -35,8 +35,11 @@ the root [`docs/`](../../docs/index.md).
   sites, what the CLI sends, and the tmux-only missing-dir fallback.
 - [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
   the three families of shape deliberately kept worker-local.
-- [startup-and-lifecycle.md](startup-and-lifecycle.md) — the boot wiring chain, the seven background
+- [startup-and-lifecycle.md](startup-and-lifecycle.md) — the boot wiring chain, the eight background
   goroutines, the three listeners, and the SIGTERM shutdown order (no preStop).
+- [env-use.md](env-use.md) — the environment-use monitor behind `/status`'s `activity` (D287): the
+  window, SSH and turn halves, the 5 s sample that pokes only on a flip, the login poke, why `/status`
+  serves the sample, and why `lastUsedAt` is process memory.
 
 ## The tools it runs
 
@@ -107,7 +110,7 @@ the root [`docs/`](../../docs/index.md).
   the open-session push channel with its
   window-id routing and its non-routing launch id (D071/D082/D103/D143/D201/D202).
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
-  best-effort hub, the six producers the `status-changed` poke fires from and the one route that
+  best-effort hub, the seven producers the `status-changed` poke fires from and the one route that
   fires only where its own fold wrote nothing, and what stays reaper-sampled (D074/D126).
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server (root handler, no mux), its two
   tools — forward-only `notification` and the pod-acting `queue_resume_nudge` — how a call's identity
@@ -145,11 +148,12 @@ the root [`docs/`](../../docs/index.md).
   restore takes the mutex per row rather than across the loop, and exact-match tmux targeting
   (D069/D070).
 - [sessions/last-activity.md](sessions/last-activity.md) — why `lastActivityAt` comes from transcript
-  message **records** and never the file mtime, the discriminator, and the read cost (D164).
+  message **records** and never the file mtime, the discriminator, the fallback the environment's use
+  never takes, and the read cost (D164).
 - [sessions/working.md](sessions/working.md) — the required `working` on every session view (D269):
   what counts as use and what does not (an attached client), the interactive verdict off one quiet
-  status-directory snapshot per list and its cost, the headless verdict, and why the controller's
-  cached copy can lag the live one.
+  status-directory snapshot per list and its cost, the headless verdict, the narrower mid-turn
+  verdict the environment's use reads, and why the controller's cached copy can lag the live one.
 - [sessions/session-title.md](sessions/session-title.md) — the required, never-empty `title` on every
   view and snapshot: Claude's own resume-list algorithm over an `(mtime, size)`-memoized whole-file
   read, the memo folded onto the registry and seeded back from it at boot, one derivation on every
@@ -164,8 +168,9 @@ the root [`docs/`](../../docs/index.md).
 - [sessions/restore-nudge.md](sessions/restore-nudge.md) — the two prompts a resumed session can
   come back with: Claude's private status file as the was-working evidence, the `{busy, shell}`
   allowlist, the capture points and the crash-path persist that precedes the first relaunch, the
-  session's own queued nudge and why it outranks the evidence, and the launch paths deliberately
-  left un-nudged (D200).
+  session's own queued nudge and why it outranks the evidence, the launch paths deliberately left
+  un-nudged, and the exclusion that keeps a background-shell nudge out of the environment's use
+  (D200).
 - [sessions/headless-engine.md](sessions/headless-engine.md) — the headless session kind: the
   queue-less status machine, the one conversation id a session is bound to, how a turn is counted
   terminal and the single bounded wait behind that, the one nudge a task the model left running
@@ -212,7 +217,8 @@ the root [`docs/`](../../docs/index.md).
   deep-link URL, shared auth and server retention.
 - [capabilities/sshd.md](capabilities/sshd.md) — the unprivileged in-pod OpenSSH daemon: its state
   machine, the rendered config and its one `SetEnv` line, the render→spawn→restart supervisor, the
-  pushed host identity applied over SIGHUP, and the Remote-SSH deep link.
+  open-session count off `/proc` and the login line (OpenSSH 10.0 or later), the pushed host identity
+  applied over SIGHUP, and the Remote-SSH deep link.
 
 ## The `claude` shim (`claude-shim/`)
 

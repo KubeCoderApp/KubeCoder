@@ -238,7 +238,9 @@ once and asserts both surface.
 session idle for **≥ 1 hour**: process teardown + drop the list entry + delete the on-disk log +
 release its name. **Any request resets the idle clock** (create / send / open the response stream /
 get_log / status / interrupt), as does turn activity; a `busy`/`interrupting` session is **never
-reaped mid-turn**. Errors are logged-and-continued (a background-loop swallow, per code-style).
+reaped mid-turn**. The same clock is the session's `lastActivityAt` on every view and snapshot, and
+its half of the environment's last use ([../env-use.md](../env-use.md)), so a read moves both.
+Errors are logged-and-continued (a background-loop swallow, per code-style).
 
 ## The engine pokes the controller
 

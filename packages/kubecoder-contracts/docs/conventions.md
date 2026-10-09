@@ -38,11 +38,13 @@ decides what belongs on the wire at all. The base classes themselves are
   ([the controller's kubeconfig projection](../../../controller/docs/kubernetes/secrets-and-kubeconfig.md)).
   That is why an authored `false` is carried rather than dropped, and why a non-boolean value is
   refused rather than coerced ([manifest-validation.md](manifest-validation.md)).
-- On the worker's persisted registry `bool | None` reads the opposite way — the absent state
-  deliberately collapses onto `False`, so that a row missing the key degrades to the safe answer.
-  `SessionEntry.was_working` and `SessionEntry.nudge_queued` both read as "no" when absent, so a
-  row written before the field existed, or one whose evidence could not be established, ends in
-  *no* restore nudge rather than a false one.
+- On the worker's persisted registry an absent optional reads as the safe answer, so that a row
+  written before the field existed degrades to it. `SessionEntry.was_working` and
+  `SessionEntry.nudge_queued` both read as "no" when absent, so such a row, or one whose evidence
+  could not be established, ends in *no* restore nudge rather than a false one.
+  `SessionEntry.was_working_shell` absent beside a true `was_working` reads as a turn in flight,
+  the reading a worker that could not tell the two apart always gave, and an absent
+  `SessionEntry.nudge_exclusion` is no exclusion in effect.
 
 A field is left **required** when a default would let a wrong value pass quietly.
 `Capabilities.samba.enabled` (D170) has no default anywhere on its path for exactly that reason: a
