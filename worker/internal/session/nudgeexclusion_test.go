@@ -30,6 +30,17 @@ func promptRecord(ts time.Time, text string) string {
 	return userRecord(ts, mustJSONString(text), "")
 }
 
+// queuedPromptRecord renders a prompt Claude was given while a turn ran: an attachment record it injects
+// into the running turn, with no user record of its own. mode is its commandMode, origin the raw JSON of
+// its origin ("" for none, as older versions write it).
+func queuedPromptRecord(ts time.Time, prompt, mode, origin string) string {
+	attachment := `{"type":"queued_command","prompt":` + mustJSONString(prompt) + `,"commandMode":"` + mode + `"`
+	if origin != "" {
+		attachment += `,"origin":` + origin
+	}
+	return `{"type":"attachment","attachment":` + attachment + `},"timestamp":"` + ts.UTC().Format("2006-01-02T15:04:05.000Z") + `"}` + "\n"
+}
+
 // The transcripts a nudged session goes through: its own work up to the pod's death, then the
 // restore nudge and its reply, then a turn of its own.
 var (
@@ -294,6 +305,23 @@ func TestExcludedTurnIsNotInFlightUntilATurnOfItsOwn(t *testing.T) {
 	assertExclusion(t, "claude", false, nil)
 }
 
+// A prompt the operator types while the excluded nudge's turn runs is a turn of the session's own: the
+// turn they now direct is in flight and its messages count, and the exclusion ends on the row.
+func TestPromptTypedIntoAnExcludedTurnEndsTheExclusion(t *testing.T) {
+	m, l, home, dir := newExclusionManager(t)
+	excludedRunningRow(t, l, dir, timePtr(priorUseTs))
+	writeTranscriptAt(t, home, testAbsCwd, "sess-a", nudgedTranscript+
+		queuedPromptRecord(ownTurnTs, "stop that and write the docs instead", "prompt", `{"kind":"human"}`)+messageRecord(ownReply, "writing them"))
+
+	if !m.TurnInFlight() {
+		t.Error("TurnInFlight after the operator steered the turn = false, want true")
+	}
+	if got := m.LastMessage(); !got.Equal(ownReply) {
+		t.Errorf("LastMessage after the operator steered the turn = %v, want %v", got, ownReply)
+	}
+	assertExclusion(t, "claude", false, nil)
+}
+
 // An excluded session answers LastMessage with the prior use its exclusion records, never the nudge's
 // messages, and with nothing when it records none. Its own view's lastActivityAt (D164) is not
 // narrowed. A turn of its own makes its newest message count again and ends the exclusion on the row.
@@ -330,8 +358,9 @@ func TestExcludedSessionAnswersLastMessageWithItsPriorUse(t *testing.T) {
 
 // A turn of the session's own is a prompt it was given that is not the interrupted nudge: typed text,
 // text blocks, a slash command, a `!` command, and the queued nudge, which only the session can have
-// asked for. The nudge itself, a tool result, a meta record, a task notification and an interruption
-// marker open none.
+// asked for; a prompt typed while a turn ran is read from its queued_command attachment on the same
+// terms. The nudge itself, a tool result, a meta record, a task notification, an interruption marker,
+// another session's message and a coordinator's note open none.
 func TestOwnPrompt(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -350,6 +379,12 @@ func TestOwnPrompt(t *testing.T) {
 		{"task-notification", promptRecord(ownTurnTs, "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>"), false},
 		{"interruption", promptRecord(ownTurnTs, "[Request interrupted by user]"), false},
 		{"assistant", messageRecord(ownTurnTs, "now write the docs"), false},
+		{"typed-mid-turn", queuedPromptRecord(ownTurnTs, "now write the docs", "prompt", `{"kind":"human"}`), true},
+		{"typed-mid-turn-no-origin", queuedPromptRecord(ownTurnTs, "now write the docs", "prompt", ""), true},
+		{"interrupted-nudge-mid-turn", queuedPromptRecord(ownTurnTs, restoreNudge, "prompt", ""), false},
+		{"task-notification-mid-turn", queuedPromptRecord(ownTurnTs, "<task-notification>\n<task-id>b1</task-id>\n</task-notification>", "task-notification", `{"kind":"task-notification"}`), false},
+		{"peer-mid-turn", queuedPromptRecord(ownTurnTs, "<cross-session-message from-name=\"kubecoder\">\nhas a response\n</cross-session-message>", "prompt", `{"kind":"peer"}`), false},
+		{"coordinator-mid-turn", `{"type":"attachment","attachment":{"type":"queued_command","prompt":"use the corrected spelling","origin":{"kind":"coordinator"},"isMeta":true},"timestamp":"2026-10-09T11:00:00.000Z"}` + "\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()

@@ -299,6 +299,11 @@ func normalizePrompt(rec titleRecord, commandFallback *string) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	return normalizeCandidates(candidates, commandFallback)
+}
+
+// normalizeCandidates is normalizePrompt's per-candidate pass over one record's candidates.
+func normalizeCandidates(candidates []string, commandFallback *string) (string, bool) {
 	for _, cand := range candidates {
 		s := strings.TrimSpace(strings.ReplaceAll(cand, "\n", " "))
 		if s == "" {
@@ -340,11 +345,17 @@ func promptCandidates(message json.RawMessage) ([]string, bool) {
 	if err := json.Unmarshal(message, &msg); err != nil {
 		return nil, false
 	}
-	if s, ok := jsonString(msg.Content); ok {
+	return contentCandidates(msg.Content)
+}
+
+// contentCandidates extracts the candidate strings from a content value, a string or an array of
+// blocks, on promptCandidates' terms.
+func contentCandidates(content json.RawMessage) ([]string, bool) {
+	if s, ok := jsonString(content); ok {
 		return []string{s}, true
 	}
 	var blocks []json.RawMessage
-	if err := json.Unmarshal(msg.Content, &blocks); err != nil {
+	if err := json.Unmarshal(content, &blocks); err != nil {
 		return nil, true
 	}
 	var candidates []string

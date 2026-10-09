@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"time"
@@ -138,10 +139,11 @@ func sameExclusion(a, b *contracts.NudgeExclusion) bool {
 	return a.LastUsedAt.Equal(*b.LastUsedAt)
 }
 
-// turnRecord is the own-turn scan's projection of one transcript record: its timestamp, and the
-// fields the title chain reads a prompt from.
+// turnRecord is the own-turn scan's projection of one transcript record: its timestamp, its
+// attachment, and the fields the title chain reads a prompt from.
 type turnRecord struct {
-	Timestamp string `json:"timestamp"`
+	Timestamp  string          `json:"timestamp"`
+	Attachment json.RawMessage `json:"attachment"`
 	titleRecord
 }
 
@@ -150,7 +152,7 @@ type turnRecord struct {
 func ownTurnSince(home, sessionId, cwd string, since *time.Time) bool {
 	own := false
 	scanTranscriptTail(home, sessionId, cwd, func(rec turnRecord) {
-		if own || !ownPrompt(rec.titleRecord) {
+		if own || !ownPrompt(rec) {
 			return
 		}
 		if since == nil {
@@ -164,19 +166,51 @@ func ownTurnSince(home, sessionId, cwd string, since *time.Time) bool {
 }
 
 // ownPrompt reports whether rec opens a turn of the session's own: a prompt as Claude's resume list
-// reads one (normalizePrompt), or a slash command, other than the interrupted nudge's wording. A tool
-// result, a meta record, a task notification and an interruption marker open none.
-func ownPrompt(rec titleRecord) bool {
+// reads one (normalizePrompt), or a slash command, other than the interrupted nudge's wording. A prompt
+// typed while a turn ran is read on the same terms from its queued_command attachment, as Claude writes
+// no user record for it. A tool result, a meta record, a task notification and an interruption marker
+// open none.
+func ownPrompt(rec turnRecord) bool {
 	var command string
-	_, prompt := normalizePrompt(rec, &command)
+	var prompt bool
+	candidates, queued := queuedPrompt(rec)
+	if queued {
+		_, prompt = normalizeCandidates(candidates, &command)
+	} else {
+		_, prompt = normalizePrompt(rec.titleRecord, &command)
+		candidates, _ = promptCandidates(rec.Message)
+	}
 	if !prompt && command == "" {
 		return false
 	}
-	candidates, _ := promptCandidates(rec.Message)
 	for _, c := range candidates {
 		if strings.TrimSpace(c) == restoreNudge {
 			return false
 		}
 	}
 	return true
+}
+
+// queuedPrompt returns the candidates of a prompt Claude was given while a turn ran: an attachment
+// record of type queued_command in prompt mode.
+func queuedPrompt(rec turnRecord) ([]string, bool) {
+	if s, _ := jsonString(rec.Type); s != "attachment" {
+		return nil, false
+	}
+	var a struct {
+		Type        json.RawMessage `json:"type"`
+		CommandMode json.RawMessage `json:"commandMode"`
+		Prompt      json.RawMessage `json:"prompt"`
+	}
+	if json.Unmarshal(rec.Attachment, &a) != nil {
+		return nil, false
+	}
+	if t, _ := jsonString(a.Type); t != "queued_command" {
+		return nil, false
+	}
+	if mode, _ := jsonString(a.CommandMode); mode != "prompt" {
+		return nil, false
+	}
+	candidates, _ := contentCandidates(a.Prompt)
+	return candidates, true
 }
