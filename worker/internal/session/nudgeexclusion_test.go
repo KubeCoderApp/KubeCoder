@@ -209,6 +209,26 @@ func TestOnlyAShellNudgeStartsAnExclusion(t *testing.T) {
 	}
 }
 
+// A restore that finds the session already alive launches nothing, so shell evidence on its row starts
+// no exclusion: there is no nudge to exclude.
+func TestSkipIfAliveRestoreStartsNoExclusion(t *testing.T) {
+	m, l, home, _ := newExclusionManager(t)
+	writeTranscriptAt(t, home, testAbsCwd, "sess-a", priorTranscript)
+	l.setAlive("claude", true)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", SessionId: "sess-a", Cwd: testAbsCwd, Status: contracts.SessionRegistryStatusWasRunning,
+			WasWorking: boolPtr(true), WasWorkingShell: boolPtr(true)},
+	}})
+
+	if err := m.RestoreAll(); err != nil {
+		t.Fatalf("RestoreAll: %v", err)
+	}
+	if calls := l.calls(); len(calls) != 0 {
+		t.Errorf("launches = %+v, want none (the session was already alive)", calls)
+	}
+	assertExclusion(t, "claude", false, nil)
+}
+
 // A registry row an earlier worker wrote, carrying neither new field, restores as it did: its
 // was-working verdict reads as a turn in flight, so its nudge counts.
 func TestPreviousWorkerRowRestoresAsAMidTurnNudge(t *testing.T) {
