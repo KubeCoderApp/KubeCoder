@@ -13,6 +13,16 @@ The claim channel is `POST /local/viewers` ([../api/localhost-subpath.md](../api
 the window half is
 [vscode-extension/docs/viewer-presence.md](../../../vscode-extension/docs/viewer-presence.md).
 
+**The silence is the window's, not the extension host's.** VS Code keeps a remote extension host
+running through its reconnection grace — 3 h, or 5 min once another window connects — so the
+extension's heartbeat outlives a window closed uncleanly, a standby or a dropped network. Observed
+live on 2026-10-08: with a Remote-SSH window's client machine killed, its extension host went on
+reporting for the 18+ minutes watched, and the panel's client stayed claimed. What makes the silence
+is the extension's **window probe**: a report goes out only once the window has answered a round
+trip through VS Code's own extension-host→renderer channel within the probe timeout
+([viewer-presence.md](../../../vscode-extension/docs/viewer-presence.md#the-window-answers-first)).
+This side reads claims and their age, and nothing else.
+
 ## The claim table
 
 `session.ViewerPresence` (`internal/session/presence.go`) records, per tmux client PID, when a window
@@ -85,8 +95,9 @@ and a daemon loop must not be able to spin on one.
 **A reap disposes the VS Code panel behind the client.** The detach makes `tmux attach` exit, and that
 process *is* the panel
 ([vscode-extension/docs/panel-lifecycle.md](../../../vscode-extension/docs/panel-lifecycle.md)), so
-any disconnect longer than the grace window costs the open panels and reopening them is a manual act.
-What is lost is the tab, not the work: a detach leaves the tmux session, the agent and the scrollback
+any disconnect longer than the grace window costs the open panels and reopening them is a manual act:
+a closed window, a standby, a killed client machine and a dropped network alike, since none of them
+answers the window probe. What is lost is the tab, not the work: a detach leaves the tmux session, the agent and the scrollback
 untouched, so reopening the session returns the operator to it. Do not soften the reap, stretch the
 grace window or add a resurrect path to protect the panel — a longer window only delays the
 reconnect this exists to fix.

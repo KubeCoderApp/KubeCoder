@@ -5,10 +5,15 @@
 // open/close through report(). The worker stamps each pid as claimed now; a client that
 // was claimed and then goes unclaimed past its grace window is a phantom and is detached.
 //
-// **The silence is the signal.** When the window goes away — tab closed, laptop asleep,
-// network blip — the extension host stops running and the reports simply stop. There is
-// no goodbye to send, and a failed report is not worth retrying: the next heartbeat is
-// one interval away and the worker's grace window is six of them.
+// **The silence is the signal, and the window probe is what makes it.** VS Code keeps a
+// remote extension host running through its reconnection grace — 3 h, or 5 min once
+// another window connects — timers included, so a window that was closed uncleanly, went
+// to sleep or lost its network would go on reporting from here for hours. So every report
+// first asks the window itself: a round trip through VS Code's extension-host→renderer
+// channel, the call extension.ts hands in, raced against the probe timeout. Only an
+// answer in time lets the report go out. There is no goodbye to send, and a failed report
+// is not worth retrying: the next heartbeat is one interval away and the worker's grace
+// window is six of them.
 //
 // The pid set is the whole payload (`{"pids":[…]}`). The extension reports what it alone
 // knows — which panels its window has open — and the worker resolves the client and its
@@ -46,9 +51,14 @@ export interface ViewerPanel {
   read: () => unknown;
 }
 
+// `probe` is the window round trip, the host call itself: any answer it settles with is
+// the window answering, a rejection is not. extension.ts passes a `setContext` of a
+// private context key, which crosses to the renderer with a payload of a few bytes.
 export interface ViewerReporterOptions extends ViewerPostOptions {
   collect: () => ViewerPanel[] | PromiseLike<ViewerPanel[]>;
+  probe: () => unknown;
   intervalMs?: number;
+  probeTimeoutMs?: number;
 }
 
 // The disposable the caller pushes into context.subscriptions, plus the off-heartbeat
@@ -68,6 +78,11 @@ function timeoutOf(options: ViewerPostOptions): number {
 // which is well past any event-loop stall and still stops a session falsely reporting
 // itself connected within half a minute of a real disconnect.
 export const DEFAULT_INTERVAL_MS = 5000;
+
+// How long a report waits for the window to answer its probe. Well above the 3 s after
+// which VS Code's RPC layer counts a peer unresponsive, so a busy window still answers in
+// time, and under the worker's 30s grace window.
+export const DEFAULT_PROBE_TIMEOUT_MS = 8000;
 
 // The pids a report may carry. `Terminal.processId` resolves to a number; anything that
 // is not a positive integer is dropped rather than reported. A snapshot that names nothing is
@@ -165,6 +180,64 @@ export function panelPid(read: () => unknown): PanelPidReader {
   return pid;
 }
 
+// One report's question to the window: resolves null when the window answered, and the
+// cause otherwise. It NEVER rejects.
+export type WindowProbe = () => Promise<string | null>;
+
+// The call in flight. `waiters` are the reports waiting on its answer, and it is null once
+// the call is past its deadline or settled — nothing waits on it then.
+interface ProbeCall {
+  waiters: Array<(cause: string | null) => void> | null;
+}
+
+// A call to a window that is gone is neither answered nor rejected: VS Code queues it,
+// resends it on reconnect and answers it then. So at most one call is ever outstanding —
+// a report that finds one in flight waits on that call's answer up to the call's own
+// deadline, and one that finds it past its deadline gives up at once — and an answer
+// that lands after the deadline, the replay on reconnect included, settles nothing; the
+// report after it asks again.
+export function windowProbe(call: () => unknown, timeoutMs: number): WindowProbe {
+  const unanswered = 'window did not answer within ' + timeoutMs + 'ms';
+  let current: ProbeCall | null = null;
+
+  function issue(): ProbeCall {
+    const pending: ProbeCall = { waiters: [] };
+    current = pending;
+
+    function finish(cause: string | null): void {
+      const waiters = pending.waiters;
+      pending.waiters = null;
+      for (const waiter of waiters || []) {
+        waiter(cause);
+      }
+    }
+
+    const timer = setTimeout(() => finish(unanswered), timeoutMs);
+    function settle(cause: string | null): void {
+      clearTimeout(timer);
+      current = null;
+      finish(cause);
+    }
+
+    // The executor turns a call that throws into a rejection, so this never throws either.
+    new Promise<unknown>((resolve) => resolve(call())).then(
+      () => settle(null),
+      (err: unknown) => settle('window probe failed: ' + describe(err))
+    );
+    return pending;
+  }
+
+  return function probe(): Promise<string | null> {
+    const waiters = (current || issue()).waiters;
+    if (!waiters) {
+      return Promise.resolve(unanswered);
+    }
+    return new Promise<string | null>((resolve) => {
+      waiters.push(resolve);
+    });
+  };
+}
+
 // One report. Resolves with the failure cause, or null on the worker's 204 — the caller
 // logs, so this stays a pure statement of what happened. It NEVER rejects.
 //
@@ -234,11 +307,12 @@ function postViewers(options: ViewerPostOptions, pids: number[]): Promise<string
   });
 }
 
-// startViewerReporter begins the heartbeat and returns { report, stop }. `collect()`
-// yields one entry per open panel — `{ key, read }`, where `key` identifies the panel
-// across reports and `read()` hands over its pid thenable — and it is re-run per report,
-// so nothing here caches a panel set that a close event has already retired. Each
-// panel's `read()` is invoked on the first report that names it and never again.
+// startViewerReporter begins the heartbeat and returns { report, stop }. Each report asks
+// the window through `probe` before it does anything else. `collect()` yields one entry
+// per open panel — `{ key, read }`, where `key` identifies the panel across reports and
+// `read()` hands over its pid thenable — and it is re-run per report, so nothing here
+// caches a panel set that a close event has already retired. Each panel's `read()` is
+// invoked on the first report that names it and never again.
 //
 // Reports are idempotent full snapshots, so two in flight at once need no coalescing:
 // the later claim simply re-stamps pids the earlier one named, and a pid neither names
@@ -248,6 +322,10 @@ export function startViewerReporter(options: ViewerReporterOptions): ViewerRepor
   const intervalMs =
     typeof options.intervalMs === 'number' ? options.intervalMs : DEFAULT_INTERVAL_MS;
   const timeoutMs = timeoutOf(options);
+  const probe = windowProbe(
+    options.probe,
+    typeof options.probeTimeoutMs === 'number' ? options.probeTimeoutMs : DEFAULT_PROBE_TIMEOUT_MS
+  );
 
   let stopped = false;
   // The cause last warned. A clean report clears it, so a cause that returns is named
@@ -278,10 +356,7 @@ export function startViewerReporter(options: ViewerReporterOptions): ViewerRepor
     }
   }
 
-  function report(): Promise<void> {
-    if (stopped) {
-      return Promise.resolve();
-    }
+  function claim(): Promise<string | null> {
     return Promise.resolve()
       .then(() => collect())
       .then((panels) => Promise.all(readPanels(panels).map((pid) => pid(timeoutMs))))
@@ -300,7 +375,22 @@ export function startViewerReporter(options: ViewerReporterOptions): ViewerRepor
               ' panels unclaimed: pid read did not answer';
         return postViewers(options, viewerPids(values)).then((failure) => failure || dropped);
       })
-      .catch((err: unknown) => 'panel read failed: ' + describe(err))
+      .catch((err: unknown) => 'panel read failed: ' + describe(err));
+  }
+
+  // The window answers first: an unanswered probe posts nothing, and the panels are not
+  // even collected.
+  function report(): Promise<void> {
+    if (stopped) {
+      return Promise.resolve();
+    }
+    return probe()
+      .then((unanswered) => {
+        if (stopped) {
+          return null;
+        }
+        return unanswered === null ? claim() : unanswered;
+      })
       .then(note);
   }
 

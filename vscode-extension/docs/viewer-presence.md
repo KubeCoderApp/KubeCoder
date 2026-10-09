@@ -6,16 +6,47 @@ in this window to the worker's localhost surface (`POST http://127.0.0.1:44556/l
 no credential), and **the silence when it stops is the signal**: the reaper on the other side detaches
 a client that was claimed and then went unclaimed past its grace window
 ([worker/docs/sessions/phantom-attach-reaper.md](../../worker/docs/sessions/phantom-attach-reaper.md)).
-There is no goodbye to send — a closing tab, a sleeping laptop and a dropped network all stop the
-extension host the same way — and a failed report is not worth retrying: the next heartbeat is one
-interval away and the grace window is six of them.
+There is no goodbye to send, and a failed report is not worth retrying: the next heartbeat is one
+interval away and the grace window is six of them. The extension host outlives its window, though, so
+the silence has to be made: every report waits for the window to answer first
+([below](#the-window-answers-first)).
 
-`startViewerReporter({host, port, path, timeoutMs, collect})` returns `{report, stop}`.
+`startViewerReporter({host, port, path, timeoutMs, collect, probe})` returns `{report, stop}`.
 `extension.ts` starts it beside the SSE consumer, fires `report()` from `onDidOpenTerminal` and
 `onDidCloseTerminal`, and stops it from both the subscription disposable and `deactivate`, the
 consumer's belt-and-braces shape. The **5 s heartbeat has one home**, `DEFAULT_INTERVAL_MS` in
 `lib/viewers.ts`; `extension.ts` passes no interval. The first report goes out immediately rather
 than one interval late.
+
+## The window answers first
+
+VS Code keeps a remote extension host running through its reconnection grace — 3 h, or 5 min once
+another window connects to the same server — and its timers with it. A window closed uncleanly, a
+laptop in standby or a dropped network leaves this extension beating on: in a live test (2026-10-08,
+Remote-SSH, the client machine killed) it went on reporting for the 18+ minutes watched, and the
+panel's tmux client stayed claimed. Nor can the host see the window go. No API exposes the
+connection, `vscode.window.state` is a host-side cache, and a call the host makes to a window that is
+away is queued, resent on reconnect and never rejected.
+
+So every report asks the window first — the heartbeat's and the panel open/close events' alike.
+`extension.ts` hands `startViewerReporter` a `probe`: a `setContext` of the private key
+`kubecoder.windowProbe`, which the renderer executes and answers. Its payload is a few bytes, and it
+sets the same value every time, so the workbench shows no change. `windowProbe` in `lib/viewers.ts`
+races it against `DEFAULT_PROBE_TIMEOUT_MS`, 8 s: well above the 3 s after which VS Code's RPC layer
+counts a peer unresponsive, and under the worker's 30 s grace window. Only an answer in time lets the
+report collect its panels and post. No answer, or a rejection, posts nothing.
+
+- **At most one probe is outstanding.** A report that finds a call in flight waits on that call's
+  answer, up to the call's own deadline, so a panel opened beside a heartbeat is still claimed at
+  once. A report that finds the call past its deadline gives up at once. Hours away cost one queued
+  call, not one per heartbeat.
+- **A late answer posts nothing.** An answer that lands after its deadline — the replay on reconnect
+  — settles no report. The next report sends a fresh probe and posts on its answer.
+
+The silence therefore begins at the last report the window answered, and the reaper detaches the
+window's panels once the grace window has passed. A standby or a killed client machine closes the
+open session panels just as a closed window does, reopening them is by hand, and the sessions are
+untouched ([the accepted cost](../../worker/docs/sessions/phantom-attach-reaper.md#the-two-costs-both-accepted)).
 
 ## What is claimed
 
@@ -76,11 +107,12 @@ once, so a second read could tell this window nothing new.
 ## Failure is one warning per cause
 
 The reporter never throws (EX-03/EX-08): the worker may not be serving yet, or may be an older build
-that 404s the route. A refused connection, a non-204, a timeout, a failed panel read and a dropped
-panel each name their cause on `console.warn` and leave the heartbeat running — and a cause that
-**repeats** is not logged again until it changes, since those two conditions persist and would
-otherwise cost twelve lines a minute for the life of the window. A clean report clears the memo, so a
-cause that returns is named again.
+that 404s the route. A refused connection, a non-204, a timeout, an unanswered or failed window
+probe, a failed panel read and a dropped panel each name their cause on `console.warn` and leave the
+heartbeat running — and a cause that **repeats** is not logged again until it changes, since those
+conditions persist (a window away for hours is named once) and would otherwise cost twelve lines a
+minute for the life of the window. A clean report clears the memo, so a cause that returns is named
+again.
 
 `stop()` clears the timer and makes every later report a no-op. Reports are idempotent full snapshots,
 so two in flight need no coalescing: the later claim re-stamps what the earlier one named.

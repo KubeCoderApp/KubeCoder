@@ -98,6 +98,10 @@ const SESSIONS_EVENTS_PATH = '/local/sessions/events';
 const VIEWERS_PATH = '/local/viewers';
 const SESSIONS_TIMEOUT_MS = 1500;
 
+// The context key the viewer reporter's window probe sets. No `when` clause reads it, and
+// it is always set to the same value, so the probe changes nothing the workbench shows.
+const WINDOW_PROBE_CONTEXT_KEY = 'kubecoder.windowProbe';
+
 // The env var carrying this window's id into the terminals it creates, read back by
 // `kc` and put on the open-session signal (KUBECODER_ prefix per D106).
 const WINDOW_ID_ENV_VAR = 'KUBECODER_VSCODE_WINDOW_ID';
@@ -1113,8 +1117,10 @@ export function activate(context: vscode.ExtensionContext): Promise<unknown> {
   // Start the viewer-presence reporter (slice 108). While this window is connected it
   // claims the tmux clients behind its own panels; when the window goes away the reports
   // stop, and that silence is what lets the worker detach a phantom client instead of
-  // leaving the session reporting itself connected to nobody. It is background work whose
-  // only consequence is a state change in the worker, which is what D095 admits —
+  // leaving the session reporting itself connected to nobody. This extension host runs on
+  // after its window is gone, so what stops the reports is `probe`: a command the renderer
+  // executes, which each report waits for the window to answer. It is background work
+  // whose only consequence is a state change in the worker, which is what D095 admits —
   // reporting carrying no operator-visible action of its own (docs/conventions.md).
   viewerReporter = startViewerReporter({
     host: SESSIONS_HOST,
@@ -1122,6 +1128,7 @@ export function activate(context: vscode.ExtensionContext): Promise<unknown> {
     path: VIEWERS_PATH,
     timeoutMs: SESSIONS_TIMEOUT_MS,
     collect: collectViewerPanels,
+    probe: () => vscode.commands.executeCommand('setContext', WINDOW_PROBE_CONTEXT_KEY, true),
   });
   context.subscriptions.push({
     dispose() {

@@ -69,6 +69,24 @@ const ENV_ID = 'kubecodertestrepo-a1b2c3';
 const TITLE_CONTEXT_KEY = 'kubecoder.rootName';
 const ENV_NAME_CONTEXT_KEY = 'kubecoder.environmentName';
 
+// The context key the viewer reporter's window probe sets before every report.
+const WINDOW_PROBE_CONTEXT_KEY = 'kubecoder.windowProbe';
+
+function isWindowProbe(command: string, args: unknown[]): boolean {
+  return command === 'setContext' && args[0] === WINDOW_PROBE_CONTEXT_KEY;
+}
+
+// Every command activation executed but the viewer reporter's window probes, which run on
+// their own clock.
+function commandsBesideProbes(harness: Harness): Array<{ command: string; args: unknown[] }> {
+  return harness.host.executedCommands.filter((entry) => !isWindowProbe(entry.command, entry.args));
+}
+
+function windowProbes(harness: Harness): number {
+  return harness.host.executedCommands.filter((entry) => isWindowProbe(entry.command, entry.args))
+    .length;
+}
+
 // Every value the title's context key was set to, in order — the window's render trail.
 function titleValues(harness: Harness): unknown[] {
   return harness.host.executedCommands
@@ -226,26 +244,24 @@ test('both title context keys are set before either variable is registered', asy
   await withHarness({}, async (harness) => {
     await harness.activate();
 
+    const executed = commandsBesideProbes(harness);
     assert.deepStrictEqual(
-      harness.host.executedCommands.map((entry) => entry.command),
+      executed.map((entry) => entry.command),
       ['setContext', 'setContext', 'registerWindowTitleVariable', 'registerWindowTitleVariable']
     );
     // An empty window with no name written: the identity variable is the bracketed
     // suffix alone, and the name variable is the env-id fallback — the name alone, with
     // no lead and no brackets.
-    assert.deepStrictEqual(harness.host.executedCommands[0].args, [
+    assert.deepStrictEqual(executed[0].args, [
       'kubecoder.rootName',
       '[KubeCoder: kubecodertestrepo-a1b2c3]',
     ]);
-    assert.deepStrictEqual(harness.host.executedCommands[1].args, [
+    assert.deepStrictEqual(executed[1].args, [
       'kubecoder.environmentName',
       'kubecodertestrepo-a1b2c3',
     ]);
-    assert.deepStrictEqual(harness.host.executedCommands[2].args, [
-      'kubecoderRootName',
-      'kubecoder.rootName',
-    ]);
-    assert.deepStrictEqual(harness.host.executedCommands[3].args, [
+    assert.deepStrictEqual(executed[2].args, ['kubecoderRootName', 'kubecoder.rootName']);
+    assert.deepStrictEqual(executed[3].args, [
       'kubecoderEnvironmentName',
       'kubecoder.environmentName',
     ]);
@@ -2188,13 +2204,51 @@ test('the viewer reporter is wired to the worker localhost surface', async () =>
     assert.strictEqual(options.port, 44556);
     assert.strictEqual(options.path, '/local/viewers');
     assert.strictEqual(options.timeoutMs, 1500);
-    // The ruled 5s heartbeat is lib/viewers.ts's own, not a second home for it here.
+    // The ruled 5s heartbeat and 8s probe timeout are lib/viewers.ts's own, not a second
+    // home for them here.
     assert.strictEqual(options.intervalMs, undefined);
+    assert.strictEqual(options.probeTimeoutMs, undefined);
 
     // Activation reports at once rather than one heartbeat late. This window has no
     // panels open yet, and an empty snapshot claims nothing.
     await waitFor(() => harness.worker.viewerReports.length >= 1);
     assert.deepStrictEqual(harness.worker.viewerReports[0], { pids: [] });
+
+    // The probe that report waited on is a command the window itself executes.
+    const probe = harness.host.executedCommands.find((entry) =>
+      isWindowProbe(entry.command, entry.args)
+    );
+    assert.ok(probe);
+    assert.deepStrictEqual(probe.args, [WINDOW_PROBE_CONTEXT_KEY, true]);
+  });
+});
+
+// The extension host keeps running while its window is gone, so the window's own answer
+// is what each report waits on: unanswered, neither the heartbeat nor the panel open
+// event posts, and the reports wait on the one probe already sent rather than sending
+// more.
+test('a window that has not answered its probe sends no viewer report', async () => {
+  await withHarness({}, async (harness) => {
+    let answer: (() => void) | null = null;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    harness.host.executeCommandAnswer = (command, args) =>
+      isWindowProbe(command, args) ? held : undefined;
+    await harness.activate();
+    await harness.settle();
+
+    await harness.host.runCommand('kubecoder.startSession');
+    const panel = harness.host.liveTerminals[0];
+    await sleep(200);
+    assert.deepStrictEqual(harness.worker.viewerReports, []);
+    assert.strictEqual(windowProbes(harness), 1);
+
+    // The window answers inside the probe's bound, and the reports waiting on it go out.
+    assert.ok(answer);
+    (answer as () => void)();
+    await waitFor(() => harness.worker.viewerReports.length >= 1);
+    assert.deepStrictEqual(harness.worker.viewerReports.at(-1), { pids: [panel.pid] });
   });
 });
 

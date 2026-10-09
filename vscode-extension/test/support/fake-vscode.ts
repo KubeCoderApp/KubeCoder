@@ -223,6 +223,9 @@ export interface FakeHost {
   modalResponses: ScriptedAnswer[];
   errorResponses: ScriptedAnswer[];
   executeCommandErrors: Map<string, unknown>;
+  executeCommandAnswer:
+    | ((command: string, args: unknown[]) => Promise<void> | undefined)
+    | undefined;
   onCreateTerminal: (() => void) | undefined;
   readonly logLines: string[];
   readonly item: FakeStatusBarItem | null;
@@ -460,6 +463,11 @@ export function createFakeVscode(): { vscode: FakeVscode; host: FakeHost } {
     // executeCommand rejects for the commands named here. The title-variable
     // registration is the one call activation is deliberately allowed to fail on.
     executeCommandErrors: new Map(),
+    // A test's own answer to an executed command, consulted first: a promise it returns is
+    // the answer, undefined falls through to executeCommandErrors. It is what holds one
+    // call — the viewer reporter's window probe — unanswered while the same command
+    // answers every other caller.
+    executeCommandAnswer: undefined,
     // A test's reaction to a create, run once that terminal is recorded. It is what puts a
     // terminal into the live set BETWEEN a planner's snapshot and a later create — the
     // window in which openPanel's own re-read is the only guard left
@@ -557,6 +565,10 @@ export function createFakeVscode(): { vscode: FakeVscode; host: FakeHost } {
       },
       executeCommand(command, ...args) {
         host.executedCommands.push({ command, args });
+        const answer = host.executeCommandAnswer && host.executeCommandAnswer(command, args);
+        if (answer) {
+          return answer;
+        }
         const scripted = host.executeCommandErrors.get(command);
         return scripted ? Promise.reject(scripted) : Promise.resolve();
       },

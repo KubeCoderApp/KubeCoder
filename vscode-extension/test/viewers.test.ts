@@ -1,12 +1,20 @@
 // Unit coverage over lib/viewers.ts (slice 108): the viewer-presence reporter's payload,
-// its heartbeat, its disposal, and every failure path it has to survive. Real localhost
-// servers on ephemeral ports, the fixture pattern the rest of the suite uses.
+// its heartbeat, its window probe, its disposal, and every failure path it has to
+// survive. Real localhost servers on ephemeral ports, the fixture pattern the rest of the
+// suite uses.
 
 import { test } from 'node:test';
 import * as assert from 'node:assert';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { startViewerReporter, viewerPids, panelPid, DEFAULT_INTERVAL_MS } from '../lib/viewers';
+import {
+  startViewerReporter,
+  viewerPids,
+  panelPid,
+  windowProbe,
+  DEFAULT_INTERVAL_MS,
+  DEFAULT_PROBE_TIMEOUT_MS,
+} from '../lib/viewers';
 import type { ViewerPanel, ViewerReport } from '../lib/viewers';
 
 // A server one test owns: the ephemeral port it bound, and the shutdown that lets the
@@ -129,6 +137,41 @@ function announcer(resolve: ((pid: number) => void) | null): (pid: number) => vo
   return resolve;
 }
 
+// The window probe of a connected window: answered at once.
+function answers(): Promise<void> {
+  return Promise.resolve();
+}
+
+// A window probe the test answers by hand. `calls` counts the host calls made; `answer()`
+// answers every call made so far, and `answering` makes every later call answer at once.
+interface HeldProbe {
+  calls: number;
+  answering: boolean;
+  call(): Promise<void>;
+  answer(): void;
+}
+
+function heldProbe(): HeldProbe {
+  const held: Array<() => void> = [];
+  const probe: HeldProbe = {
+    calls: 0,
+    answering: false,
+    call() {
+      probe.calls++;
+      if (probe.answering) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        held.push(resolve);
+      });
+    },
+    answer() {
+      held.splice(0).forEach((resolve) => resolve());
+    },
+  };
+  return probe;
+}
+
 // Capture console.warn so a deliberate failure path does not pollute the test output, and
 // so the "did it name the cause" half of quiet-failure logging is assertable.
 interface WarnCapture {
@@ -166,12 +209,18 @@ test('the default heartbeat is 5s — six reports inside the worker grace window
   assert.strictEqual(DEFAULT_INTERVAL_MS, 5000);
 });
 
+// Above VS Code's 3 s unresponsive threshold, under the worker's 30 s grace window.
+test('the window probe waits 8s for its answer', () => {
+  assert.strictEqual(DEFAULT_PROBE_TIMEOUT_MS, 8000);
+});
+
 // The wire shape: POST {"pids":[…]} and no credential.
 test('posts the collected pids as {pids:[…]} carrying no bearer token', async () => {
   const reports: ViewerReport[] = [];
   const requests: RecordedRequest[] = [];
   const srv = await startViewerServer(reports, requests);
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     path: '/local/viewers',
@@ -198,6 +247,7 @@ test('reports an empty pid set when the window has no panels open', async () => 
   const reports: ViewerReport[] = [];
   const srv = await startViewerServer(reports, []);
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 60000,
@@ -219,6 +269,7 @@ test('the heartbeat re-collects and re-posts on every tick', async () => {
   const sets: number[][] = [[4102], [4102, 4103], [4103]];
   let call = 0;
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 20,
@@ -244,6 +295,7 @@ test('report() posts immediately, off the heartbeat', async () => {
   const srv = await startViewerServer(reports, []);
   let pids: number[] = [4102];
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 60000,
@@ -287,6 +339,7 @@ test('stop() halts the heartbeat and makes a later report a no-op', async () => 
     });
   };
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     intervalMs,
@@ -346,6 +399,7 @@ test('a refused connection names its cause once and does not stop the heartbeat'
   const warn = captureWarn();
   let collects = 0;
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: deadPort,
     intervalMs: 20,
@@ -376,6 +430,7 @@ test('a non-204 answer names the status', async () => {
   });
   const warn = captureWarn();
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 60000,
@@ -399,6 +454,7 @@ test('a stalled worker times out and names the timeout', async () => {
   });
   const warn = captureWarn();
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     timeoutMs: 30,
@@ -428,6 +484,7 @@ test('a failing collect posts nothing, names the cause and survives', async () =
   const warn = captureWarn();
   let fail = true;
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 20,
@@ -460,6 +517,7 @@ test('a panel whose pid never answers drops out; the rest of the window still re
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     timeoutMs: 30,
@@ -492,6 +550,7 @@ test('a panel whose pid never settles is subscribed once, whatever the report co
   // The same thenable on every read, as `Terminal.processId` is for a given panel.
   const stuck = neverSettles();
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     timeoutMs: 20,
@@ -522,6 +581,7 @@ test('a panel that closes takes its read with it', async () => {
     return Promise.resolve(4102);
   });
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 60000,
@@ -558,6 +618,7 @@ test('a pid that arrives after a report gave up is claimed by the next report', 
     announce = resolve;
   });
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     timeoutMs: 20,
@@ -582,6 +643,7 @@ test('a panel whose pid read rejects drops out of the report', async () => {
   const srv = await startViewerServer(reports, []);
   const warn = captureWarn();
   const reporter = startViewerReporter({
+    probe: answers,
     host: '127.0.0.1',
     port: srv.port,
     intervalMs: 60000,
@@ -620,4 +682,170 @@ test('a report that gives up on a slow panel drops its waiter', async () => {
 
   await pid(20);
   assert.strictEqual(pid.waiterCount(), 0); // a later report leaves nothing behind either
+});
+
+// ---------------------------------------------------------------------------
+// The window probe (slice 243)
+// ---------------------------------------------------------------------------
+
+test('a window that answers its probe answers the report', async () => {
+  const probe = windowProbe(answers, 50);
+  assert.strictEqual(await probe(), null);
+});
+
+// A window that is gone never answers and never rejects: VS Code holds the call and
+// resends it on reconnect. Hours of heartbeats must not each add a call to that queue.
+test('a probe the window never answers gives up at its deadline and is sent once', async () => {
+  const held = heldProbe();
+  const probe = windowProbe(held.call, 20);
+  const first = probe();
+  const second = probe();
+  assert.strictEqual(held.calls, 1);
+  assert.deepStrictEqual(await Promise.all([first, second]), [
+    'window did not answer within 20ms',
+    'window did not answer within 20ms',
+  ]);
+
+  // Past its deadline the call is still outstanding, so a later report gives up at once
+  // rather than sending a second.
+  assert.strictEqual(await probe(), 'window did not answer within 20ms');
+  await sleep(40);
+  assert.strictEqual(await probe(), 'window did not answer within 20ms');
+  assert.strictEqual(held.calls, 1);
+});
+
+// The replay on reconnect answers a call whose reports have all given up. It answers
+// none of them, and the report after it asks the window afresh.
+test('an answer after the deadline settles nothing; the next report asks again', async () => {
+  const held = heldProbe();
+  const probe = windowProbe(held.call, 20);
+  assert.strictEqual(await probe(), 'window did not answer within 20ms');
+
+  held.answer();
+  held.answering = true;
+  await sleep(0);
+  assert.strictEqual(await probe(), null);
+  assert.strictEqual(held.calls, 2);
+});
+
+// The panel open/close reports land beside a heartbeat: they wait on the call in flight
+// rather than sending their own, and its answer answers all of them.
+test('reports in flight together share one call and its answer', async () => {
+  const held = heldProbe();
+  const probe = windowProbe(held.call, 1000);
+  const waiting = [probe(), probe(), probe()];
+  assert.strictEqual(held.calls, 1);
+  held.answer();
+  assert.deepStrictEqual(await Promise.all(waiting), [null, null, null]);
+});
+
+test('a probe call that rejects or throws is not an answer, and never throws', async () => {
+  let fail: () => unknown = () => Promise.reject(new Error('host disposed'));
+  let calls = 0;
+  const probe = windowProbe(() => {
+    calls++;
+    return fail();
+  }, 1000);
+  assert.strictEqual(await probe(), 'window probe failed: host disposed');
+
+  fail = () => {
+    throw new Error('no host');
+  };
+  assert.strictEqual(await probe(), 'window probe failed: no host');
+  assert.strictEqual(calls, 2);
+});
+
+// Every report is gated, the heartbeat's and report()'s alike: a window that does not
+// answer posts nothing, collects nothing, and is named once however long it is gone.
+test('a window that never answers its probe sends no report', async () => {
+  const reports: ViewerReport[] = [];
+  const srv = await startViewerServer(reports, []);
+  const warn = captureWarn();
+  const held = heldProbe();
+  let collects = 0;
+  const reporter = startViewerReporter({
+    probe: held.call,
+    host: '127.0.0.1',
+    port: srv.port,
+    probeTimeoutMs: 20,
+    intervalMs: 10,
+    collect: () => {
+      collects++;
+      return [pidPanel(4102)];
+    },
+  });
+  try {
+    await reporter.report();
+    await reporter.report();
+    await sleep(100);
+    assert.deepStrictEqual(reports, []);
+    assert.strictEqual(collects, 0);
+    assert.strictEqual(held.calls, 1);
+    assert.deepStrictEqual(warn.lines, [
+      '[kubecoder-session-restore] viewer report failed: window did not answer within 20ms',
+    ]);
+  } finally {
+    reporter.stop();
+    warn.restore();
+    await srv.close();
+  }
+});
+
+// The replay on reconnect lands after the report that sent the probe gave up: it posts
+// nothing on its own, and the next report sends a fresh probe and posts on its answer.
+test('a late answer to the probe sends no report; the next report does', async () => {
+  const reports: ViewerReport[] = [];
+  const srv = await startViewerServer(reports, []);
+  const warn = captureWarn();
+  const held = heldProbe();
+  const reporter = startViewerReporter({
+    probe: held.call,
+    host: '127.0.0.1',
+    port: srv.port,
+    probeTimeoutMs: 20,
+    intervalMs: 60000,
+    collect: () => [pidPanel(4102)],
+  });
+  try {
+    await waitFor(() => warn.lines.length >= 1);
+    held.answer();
+    await sleep(50);
+    assert.deepStrictEqual(reports, []);
+
+    held.answering = true;
+    await reporter.report();
+    assert.deepStrictEqual(reports, [{ pids: [4102] }]);
+    assert.strictEqual(held.calls, 2);
+  } finally {
+    reporter.stop();
+    warn.restore();
+    await srv.close();
+  }
+});
+
+// A panel opening while the heartbeat's probe is in flight is reported on that probe's
+// answer — the open is claimed at once, and still only one call is outstanding.
+test('a report() beside a heartbeat in flight posts on the shared answer', async () => {
+  const reports: ViewerReport[] = [];
+  const srv = await startViewerServer(reports, []);
+  const held = heldProbe();
+  const reporter = startViewerReporter({
+    probe: held.call,
+    host: '127.0.0.1',
+    port: srv.port,
+    intervalMs: 60000,
+    collect: () => [pidPanel(4102)],
+  });
+  try {
+    const opened = reporter.report();
+    assert.strictEqual(held.calls, 1);
+    held.answer();
+    await opened;
+    await waitFor(() => reports.length >= 2);
+    assert.deepStrictEqual(reports, [{ pids: [4102] }, { pids: [4102] }]);
+    assert.strictEqual(held.calls, 1);
+  } finally {
+    reporter.stop();
+    await srv.close();
+  }
 });
