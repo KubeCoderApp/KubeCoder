@@ -340,6 +340,7 @@ def build_context(
     notifications_http_client = httpx.AsyncClient(timeout=STREAM_TIMEOUT)
     notifications = NotificationSubscriptionManager(
         store,
+        metadata_store,
         cache,
         worker_status_cache,
         k8s,

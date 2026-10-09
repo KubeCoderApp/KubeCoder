@@ -248,6 +248,16 @@ class EnvMetadata(BaseModel):
     # (``extra="ignore"`` plus these defaults), which is what it was.
     mode: EnvMode = EnvMode.normal
     recovery_refusal: str | None = None
+    # THE LAST ENV ACTIVITY (slice 243): the newest instant of real use the controller has learned
+    # of — what the worker's ``/status`` reports as its ``activity.lastUsedAt``, or the moment the
+    # controller let go of a live status that said the env was in use (``notifications.py``). None
+    # until one is learned.
+    #
+    # ONE writer, :meth:`MetadataStore.record_activity`, and it only moves the value forward. No
+    # lifecycle op touches it — not ``set_op``, unlike the markers above — so a stop, a start and a
+    # pod restart all leave it where real use put it: a restart is not use. An old
+    # ``metadata.json`` loads as None (``extra="ignore"``), which is what it was.
+    last_env_activity: datetime | None = None
 
     @property
     def op_instance(self) -> tuple[EnvOp, datetime]:
@@ -382,12 +392,13 @@ class MetadataStore:
     snapshot of the record. The tmp+rename write makes each *write* atomic; it does NOT serialise
     the *pair*, so two mutators that interleave lose an update: an ``append_issue`` from a bring-up
     pool thread that read before a concurrent ``set_op(stop)`` landed writes the old op straight
-    back, and the env then never derives ``stopped``. Four threads mutate this store — the API
-    thread (``set_op`` / ``clear_issues`` / ``set_name``), the bring-up pool threads
+    back, and the env then never derives ``stopped``. Five kinds of thread mutate this store — the
+    API thread (``set_op`` / ``clear_issues`` / ``set_name``), the bring-up pool threads
     (``append_issue`` / ``clear_issues`` / ``clear_error_issues``), the stuck-env thread
-    (``append_issue``) and the watch thread (the pod-alive marker and the last-Ready restart
-    watermark) — so each read-modify-write is held under the env's own lock and is one indivisible
-    unit against that record. The lock is **per env** (an ``EnvGate``-style
+    (``append_issue``), the watch thread (the pod-alive marker and the last-Ready restart
+    watermark) and the notification subscribers' worker threads (``record_activity``) — so each
+    read-modify-write is held under the env's own lock and is one indivisible unit against that
+    record. The lock is **per env** (an ``EnvGate``-style
     registry: the registry lock guards only find-or-create, never the work), so one env's file IO
     never serialises another's, and it is held across the store's own file IO and nothing else —
     never a k8s call and never a reconcile (the §6.6 lock-ordering rule, ``env_gate.py``). The one
@@ -792,6 +803,23 @@ class MetadataStore:
             updated = meta.model_copy(update={"mode": mode, "recovery_refusal": refusal})
             self.write(updated)
             return updated
+
+    def record_activity(self, env_id: str, at: datetime) -> bool:
+        """Fold ``at`` into the env's :attr:`EnvMetadata.last_env_activity` — the ONE writer of it
+        (slice 243). Forward only, and written only when it moves; answers whether it moved.
+
+        A missing record takes nothing, and neither does one recorded ``op=delete``: the teardown's
+        ``Storage.remove_env`` unlinks ``metadata.json`` without this lock, and only after
+        ``set_op(delete)`` has landed under it. Declining that op inside the lock is what keeps
+        this write from putting back the record of an env being torn down."""
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None or meta.op is EnvOp.delete:
+                return False
+            if meta.last_env_activity is not None and meta.last_env_activity >= at:
+                return False
+            self.write(meta.model_copy(update={"last_env_activity": at}))
+            return True
 
     def set_name(self, env_id: str, name: str | None) -> EnvMetadata:
         """Set (``name``) or clear (``None``) the env's display name (slice 052). Stores exactly

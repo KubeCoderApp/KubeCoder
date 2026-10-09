@@ -6,7 +6,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -343,7 +343,9 @@ def test_concurrent_append_issue_does_not_roll_back_a_set_op(tmp_path: Path, op:
     assert final.latest_error == BRINGUP_ERROR  # and the error survives too — both mutations landed
 
 
-@pytest.mark.parametrize("mutator", ["set_op", "append_issue", "clear_issues", "set_name"])
+@pytest.mark.parametrize(
+    "mutator", ["set_op", "append_issue", "clear_issues", "set_name", "record_activity"]
+)
 def test_every_mutator_serialises_its_read_modify_write(tmp_path: Path, mutator: str) -> None:
     # CT-03: each mutator in turn plays the slow writer against a concurrent set_op(stop). If it did
     # not hold the env lock across its read-modify-write, its stale snapshot would roll the op back.
@@ -357,6 +359,7 @@ def test_every_mutator_serialises_its_read_modify_write(tmp_path: Path, mutator:
         "append_issue": lambda: store.append_issue("e-1", BRINGUP_ERROR),
         "clear_issues": lambda: store.clear_issues("e-1"),
         "set_name": lambda: store.set_name("e-1", "renamed"),
+        "record_activity": lambda: store.record_activity("e-1", NOW),
     }
 
     race(slow[mutator], lambda: store.set_op("e-1", EnvOp.stop))
@@ -1346,3 +1349,95 @@ def test_two_readers_meeting_one_poison_record_quarantine_it_once(tmp_path: Path
     assert results["a"].op_set_at == results["b"].op_set_at  # ONE reseed, read by both
     preserved = store.env_dir("e-bad") / QUARANTINE_FILENAME
     assert preserved.read_text(encoding="utf-8") == "{ not json"
+
+
+# --- slice 243: the env's last activity ---------------------------------------------------
+
+
+def test_a_new_record_carries_no_last_activity() -> None:
+    # Null is "nothing recorded yet" — a fresh env has seen no use.
+    assert new_metadata("e-1", "ns/Repo").last_env_activity is None
+
+
+def test_a_record_written_before_the_last_activity_existed_reads_as_none(tmp_path: Path) -> None:
+    # The storage-layout half of change-discipline: a live metadata.json predating the field loads
+    # as nothing recorded (extra="ignore" plus the default), and the first fold writes it.
+    store = MetadataStore(tmp_path)
+    path = store.metadata_path("e-old")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "envId": "e-old",
+                "repo": "ns/Repo",
+                "op": "start",
+                "createdAt": "2026-07-01T12:00:00Z",
+                "opSetAt": "2026-07-01T12:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert store.read("e-old").last_env_activity is None
+    assert store.record_activity("e-old", NOW) is True
+    assert '"lastEnvActivity"' in path.read_text(encoding="utf-8")
+    assert store.read("e-old").last_env_activity == NOW
+
+
+def test_record_activity_moves_the_value_forward_only(tmp_path: Path) -> None:
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    later = NOW + timedelta(minutes=1)
+
+    assert store.record_activity("e-1", NOW) is True
+    assert store.record_activity("e-1", later) is True
+    assert store.record_activity("e-1", NOW) is False  # never back
+    assert store.read("e-1").last_env_activity == later
+
+
+@pytest.mark.parametrize("offset", [timedelta(0), -timedelta(seconds=1)], ids=["equal", "older"])
+def test_record_activity_writes_nothing_when_the_value_does_not_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offset: timedelta
+) -> None:
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.record_activity("e-1", NOW)
+
+    def no_write(_meta: object) -> None:
+        raise AssertionError("record_activity wrote a record whose value did not move")
+
+    monkeypatch.setattr(store, "write", no_write)
+
+    assert store.record_activity("e-1", NOW + offset) is False
+
+
+def test_record_activity_creates_no_record_for_an_env_that_has_none(tmp_path: Path) -> None:
+    # A torn-down env's folder is gone: a late fold must not put a record back.
+    store = MetadataStore(tmp_path)
+
+    assert store.record_activity("proj-abc123", NOW) is False
+    assert not store.env_dir("proj-abc123").exists()
+
+
+def test_record_activity_declines_an_env_being_deleted(tmp_path: Path) -> None:
+    # remove_env unlinks metadata.json without the env lock, after set_op(delete) — so the
+    # in-lock op check is what keeps a fold racing the teardown from resurrecting the record.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.set_op("e-1", EnvOp.delete)
+    before = store.metadata_path("e-1").read_bytes()
+
+    assert store.record_activity("e-1", NOW) is False
+    assert store.metadata_path("e-1").read_bytes() == before
+
+
+@pytest.mark.parametrize("op", [EnvOp.start, EnvOp.stop, EnvOp.delete, EnvOp.create])
+def test_no_op_moves_or_clears_the_last_activity(tmp_path: Path, op: EnvOp) -> None:
+    # A stop, a start and a restart leave the value where real use put it — the inverse of the
+    # pod-alive marker, which set_op clears.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.record_activity("e-1", NOW)
+
+    assert store.set_op("e-1", op).last_env_activity == NOW
+    assert store.read("e-1").last_env_activity == NOW

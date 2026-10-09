@@ -743,6 +743,8 @@ class WorkerStatusCache:
         with self._lock:
             return set(self._statuses)
 
-    def pop(self, env_id: str) -> None:
+    def pop(self, env_id: str) -> WorkerStatus | None:
+        """Drop the env's entry and hand back what it held — the status the controller last saw,
+        which the eviction reads as one atomic step with the drop."""
         with self._lock:
-            self._statuses.pop(env_id, None)
+            return self._statuses.pop(env_id, None)

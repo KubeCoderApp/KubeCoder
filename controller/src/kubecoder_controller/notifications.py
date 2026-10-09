@@ -11,12 +11,18 @@ introduced) and acts on the forwards the worker pushes:
   invalidate + re-pull the worker's ``GET /status`` into the in-memory
   :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044)
   and hand a worker still reporting ``awaiting-identity`` its SSH host identity (slice 170).
-  The refresh writes nothing to disk: the pulled session set lands in the cache and nowhere else.
-  The poke is payload-less and is never the data source — the data is the ``/status`` pull. The
-  same pull seeds the cache on subscriber connect; the entry is evicted on every exit from
-  running-and-reachable (a failed pull, a dropped stream, or the env leaving running). Pulling
+  The pulled session set lands in the cache and nowhere else. The poke is payload-less and is
+  never the data source — the data is the ``/status`` pull. The same pull seeds the cache on
+  subscriber connect; the entry is evicted on every exit from running-and-reachable (a failed
+  pull, a dropped stream, the env leaving running, or the controller shutting down). Pulling
   ``/status`` (controller → worker) is still consistent with D002, which only forbids a
   *worker → controller* surface.
+
+The env's last activity (slice 243) is the one thing this path writes to disk, into the env's
+``metadata.json`` through :meth:`~kubecoder_controller.metadata.MetadataStore.record_activity`:
+each pull folds in the worker's ``activity.lastUsedAt``, and each eviction of an entry that said
+the env was in use records the eviction's own moment — the controller can no longer see that use,
+and it ran at least that long.
 
 Two collaborators:
 
@@ -40,6 +46,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
+from datetime import UTC, datetime
 
 import anyio.to_thread
 import httpx
@@ -54,6 +61,7 @@ from kubecoder_contracts import (
 from .auth import read_control_token
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
+from .metadata import MetadataStore
 from .store import EnvironmentStore
 from .worker_client import CONTROL_PORT, WorkerClient, WorkerUnreachable
 
@@ -82,9 +90,10 @@ ReconcileSink = Callable[[str], None]
 # 044). Async: the pull runs on the loop; resolve + reconcile hop off-thread inside it. A failed
 # pull / unresolvable env evicts the entry (no stale data survives), never raising.
 RefreshSink = Callable[[str], Awaitable[None]]
-# An ``evict`` synchronously drops the env's worker-status cache entry — called on the
-# subscriber's stream-down path (chokepoint B) so a dropped SSE stream never leaves stale detail.
-EvictSink = Callable[[str], None]
+# An ``evict`` drops the env's worker-status cache entry — called on the subscriber's stream-down
+# path (chokepoint B) so a dropped SSE stream never leaves stale detail. Async: an entry that said
+# the env was in use records its last activity off-thread on the way out.
+EvictSink = Callable[[str], Awaitable[None]]
 # The refresh's second consumer (slice 170): a worker that just reported ``awaiting-identity`` is
 # handed its SSH host identity here rather than waiting for the renewal loop's tick. Async, and
 # contained on its own side — ``_refresh`` never raises.
@@ -185,7 +194,7 @@ class NotificationSubscriber:
         # ``target is None`` early-return above does NOT reach here — there is nothing to evict for
         # an env that never established a stream; the refresh sink owns resolve-None eviction.)
         logger.debug("cleared worker status env=%s (stream down)", self._env_id)
-        self._evict(self._env_id)
+        await self._evict(self._env_id)
         await self._sleep(self._backoff.next())
 
     async def _consume(self, pod_ip: str, token: str) -> None:
@@ -279,6 +288,7 @@ class NotificationSubscriptionManager:
     def __init__(
         self,
         store: EnvironmentStore,
+        metadata_store: MetadataStore,
         cache: LiveCache,
         worker_status_cache: WorkerStatusCache,
         k8s: K8sClient,
@@ -291,6 +301,7 @@ class NotificationSubscriptionManager:
         open_stream: StreamSource | None = None,
     ) -> None:
         self._store = store
+        self._metadata_store = metadata_store
         self._cache = cache
         self._worker_status_cache = worker_status_cache
         self._k8s = k8s
@@ -329,22 +340,25 @@ class NotificationSubscriptionManager:
             return
 
     async def stop(self) -> None:
-        """Cancel + join every subscriber task under a bounded wait (lifespan shutdown)."""
+        """Cancel + join every subscriber task under a bounded wait (lifespan shutdown), then
+        evict every entry left: the controller lets go of each live status here as surely as at
+        any other eviction, so an env still in use records that moment."""
         self._stopped = True
         tasks = list(self._tasks.values()) + list(self._reconcile_tasks)
         self._tasks.clear()
         self._reconcile_tasks.clear()
         for task in tasks:
             task.cancel()
-        if not tasks:
-            return
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*tasks, return_exceptions=True),
-                timeout=STOP_JOIN_TIMEOUT_SECONDS,
-            )
-        except TimeoutError:
-            logger.warning("notification subscribers did not stop within the join timeout")
+        if tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=STOP_JOIN_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                logger.warning("notification subscribers did not stop within the join timeout")
+        for env_id in sorted(self._worker_status_cache.env_ids()):
+            await self._evict(env_id)
 
     # --- internals (loop thread only) --------------------------------------------------
 
@@ -364,7 +378,7 @@ class NotificationSubscriptionManager:
         if running:
             self._ensure(env_id)
         else:
-            self._drop(env_id)
+            await self._drop(env_id)
 
     def _ensure(self, env_id: str) -> None:
         if self._stopped:
@@ -377,24 +391,51 @@ class NotificationSubscriptionManager:
             resolve=self._resolve,
             emit=self._emit,
             refresh=self._refresh,
-            evict=self._worker_status_cache.pop,
+            evict=self._evict,
         )
         self._tasks[env_id] = asyncio.create_task(subscriber.run())
 
-    def _drop(self, env_id: str) -> None:
+    async def _drop(self, env_id: str) -> None:
         # Chokepoint A (slice 044): an env that left running-and-reachable (stop/kill/delete/
         # reset-stop/crash-pod-gone, all observed via the watch) drops its worker-status entry —
         # UNCONDITIONALLY, even when no subscriber task exists (an env that went unreachable
-        # before ever establishing a stream), so a stale entry never lingers.
-        self._worker_status_cache.pop(env_id)
+        # before ever establishing a stream), so a stale entry never lingers. The task is
+        # cancelled before the eviction's first await, so it cannot re-seed the entry behind it.
         task = self._tasks.pop(env_id, None)
         if task is not None:
             task.cancel()
+        await self._evict(env_id)
+
+    async def _evict(self, env_id: str) -> None:
+        """Drop the env's worker-status entry — every exit from running-and-reachable comes here.
+        An entry that said the env was in use records this moment as its last activity (slice
+        243): the use ran at least this long, and the controller can no longer see it. An entry
+        that did not records nothing, so a restart is never read as use."""
+        status = self._worker_status_cache.pop(env_id)
+        if status is not None and status.activity.in_use:
+            await self._record_activity(env_id, datetime.now(UTC))
+
+    async def _record_activity(self, env_id: str, at: datetime) -> None:
+        """Fold ``at`` into the env's recorded last activity, off the loop. A share that refuses
+        the write is logged and costs this one instant: the refresh and the eviction it rides on
+        must not fail with it."""
+        try:
+            await anyio.to_thread.run_sync(self._metadata_store.record_activity, env_id, at)
+        except OSError:
+            logger.error(
+                "env %s: could not record its last activity %s",
+                env_id,
+                at.isoformat(),
+                exc_info=True,
+            )
 
     async def _refresh(self, env_id: str) -> None:
         """Invalidate + re-pull the env's worker ``GET /status`` into the cache, reconcile, then
         push the SSH host identity to a worker still awaiting one (slice 044, slice 170). The async
         pull runs on the loop; resolve and reconcile each hop off-thread.
+
+        A pulled ``activity.lastUsedAt`` is folded into the env's record before the entry is set
+        and before the reconcile, so the reconcile reads the record the pull moved.
 
         Resolve-None (pod IP / Secret not yet available) or any pull failure — transport
         (``WorkerUnreachable``/``httpx.HTTPError``), a wrong-shape body (``ValidationError``),
@@ -403,7 +444,7 @@ class NotificationSubscriptionManager:
         must keep running)."""
         target = await anyio.to_thread.run_sync(self._resolve, env_id)
         if target is None:
-            self._worker_status_cache.pop(env_id)
+            await self._evict(env_id)
             return
         pod_ip, token = target
         try:
@@ -412,8 +453,10 @@ class NotificationSubscriptionManager:
             logger.warning(
                 "worker /status pull failed env=%s: %s; clearing worker status", env_id, exc
             )
-            self._worker_status_cache.pop(env_id)
+            await self._evict(env_id)
             return
+        if status.activity.last_used_at is not None:
+            await self._record_activity(env_id, status.activity.last_used_at)
         self._worker_status_cache.set(env_id, status)
         logger.debug("seeded worker status env=%s", env_id)
         await anyio.to_thread.run_sync(self._reconcile, env_id)

@@ -16,7 +16,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -60,6 +61,8 @@ def _worker_status(
     *,
     setup_final: bool = False,
     sessions: list[SessionView] | None = None,
+    in_use: bool = False,
+    last_used_at: datetime | None = None,
 ) -> WorkerStatus:
     return WorkerStatus(
         env_id=env_id,
@@ -68,7 +71,7 @@ def _worker_status(
         sshd=SshdStatus(state=SshdState.disabled),
         setup_final=setup_final,
         sessions=sessions or [],
-        activity=EnvActivity(in_use=False),
+        activity=EnvActivity(in_use=in_use, last_used_at=last_used_at),
     )
 
 
@@ -159,13 +162,13 @@ class RecordingRefresh:
 
 
 class RecordingEvict:
-    """An injectable sync ``evict`` sink: records every env-id whose cache entry was dropped on
+    """An injectable async ``evict`` sink: records every env-id whose cache entry was dropped on
     a stream-down (chokepoint B)."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    def __call__(self, env_id: str) -> None:
+    async def __call__(self, env_id: str) -> None:
         self.calls.append(env_id)
 
 
@@ -908,7 +911,7 @@ def test_seed_on_connect_pulls_and_reconciles(
             resolve=manager._resolve,
             emit=RecordingEmit(),
             refresh=manager._refresh,
-            evict=manager._worker_status_cache.pop,
+            evict=manager._evict,
             sleep=_instant_sleep,
         )
         task = asyncio.create_task(sub.run())
@@ -1011,7 +1014,7 @@ def test_pull_failure_evicts_for_transport_and_malformed_body(
             resolve=lambda _e: ("10.0.0.1", "tok"),
             emit=emit,
             refresh=manager._refresh,  # the same failing refresh on connect
-            evict=manager._worker_status_cache.pop,
+            evict=manager._evict,
             sleep=_instant_sleep,
         )
         task = asyncio.create_task(sub.run())
@@ -1026,19 +1029,41 @@ def test_pull_failure_evicts_for_transport_and_malformed_body(
     asyncio.run(scenario())
 
 
-def test_the_refresh_takes_no_disk_write_at_all(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+# --- slice 243: the env's last activity on its record -----------------------------------
+
+RECORDED = datetime(2026, 10, 8, 12, 0, tzinfo=UTC)
+
+
+def _recorded(metadata_store: MetadataStore, env_id: str) -> datetime | None:
+    meta = metadata_store.read(env_id)
+    assert meta is not None
+    return meta.last_env_activity
+
+
+@pytest.mark.parametrize(
+    "last_used_at",
+    [None, RECORDED - timedelta(hours=1), RECORDED],
+    ids=["none-seen", "older", "equal"],
+)
+def test_a_pull_that_does_not_move_the_last_activity_writes_nothing(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    last_used_at: datetime | None,
 ) -> None:
-    # The refresh takes NO disk write at all: it seeds the cache, reconciles and pushes the
-    # identity, and leaves the env's record byte-identical. That is what keeps a full or read-only
-    # share off this path entirely — there is nothing here for it to fail.
+    # The value only moves forward, and the record is written only when it moves: a fresh pod
+    # reports what its sessions' messages carry, often older than what an earlier pod's window
+    # put on record, and its pull must neither move the value back nor rewrite the record.
     async def scenario() -> None:
-        status = _worker_status("e-nowrite", sessions=[session_view("claude")])
+        status = _worker_status(
+            "e-nowrite", sessions=[session_view("claude")], last_used_at=last_used_at
+        )
         worker_client = FakeWorkerClient(status=status)
         manager, reconcile = _manager_for_refresh(
             config, settings, metadata_store, worker_client=worker_client
         )
         _seed_running(metadata_store, manager, "e-nowrite")
+        metadata_store.record_activity("e-nowrite", RECORDED)
         before = metadata_store.metadata_path("e-nowrite").read_bytes()
         pushed: list[str] = []
 
@@ -1053,6 +1078,199 @@ def test_the_refresh_takes_no_disk_write_at_all(
         assert reconcile.calls == ["e-nowrite"]
         assert pushed == ["e-nowrite"]
         assert metadata_store.metadata_path("e-nowrite").read_bytes() == before
+
+    asyncio.run(scenario())
+
+
+def test_a_pull_folds_the_workers_last_use_into_the_record_before_it_reconciles(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Every pull folds the worker's newest instant of use in, whether or not the env is in use
+    # right now, and it lands before the reconcile: the reconcile reads the record the pull moved.
+    async def scenario() -> None:
+        newer = RECORDED + timedelta(minutes=5)
+        worker_client = FakeWorkerClient(status=_worker_status("e-fold", last_used_at=newer))
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-fold")
+        metadata_store.record_activity("e-fold", RECORDED)
+        seen_at_reconcile: list[datetime | None] = []
+        manager._reconcile = lambda env_id: seen_at_reconcile.append(
+            _recorded(metadata_store, env_id)
+        )
+
+        await manager._refresh("e-fold")
+
+        assert seen_at_reconcile == [newer]
+        assert _recorded(metadata_store, "e-fold") == newer
+
+    asyncio.run(scenario())
+
+
+def test_a_share_refusing_the_activity_write_leaves_the_refresh_whole(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The refresh never raises. A full or read-only share costs the one instant it could not
+    # record, loudly, and the cache, the reconcile and the identity push all still happen.
+    async def scenario() -> None:
+        status = _worker_status("e-ro", last_used_at=RECORDED)
+        worker_client = FakeWorkerClient(status=status)
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-ro")
+        pushed: list[str] = []
+
+        async def push(env_id: str) -> None:
+            pushed.append(env_id)
+
+        def refuse(_env_id: str, _at: datetime) -> bool:
+            raise OSError(30, "Read-only file system")
+
+        manager._push_ssh_identity = push
+        monkeypatch.setattr(metadata_store, "record_activity", refuse)
+
+        with caplog.at_level(logging.ERROR, logger="kubecoder_controller.notifications"):
+            await manager._refresh("e-ro")
+
+        assert manager._worker_status_cache.get("e-ro") is status
+        assert reconcile.calls == ["e-ro"]
+        assert pushed == ["e-ro"]
+        assert "could not record its last activity" in caplog.text
+        assert _recorded(metadata_store, "e-ro") is None
+
+    asyncio.run(scenario())
+
+
+async def _evict_by_failed_pull(manager: NotificationSubscriptionManager, env_id: str) -> None:
+    manager._worker_client = FakeWorkerClient(raises=WorkerUnreachable("pod gone"))
+    await manager._refresh(env_id)
+
+
+async def _evict_by_unresolvable_env(manager: NotificationSubscriptionManager, env_id: str) -> None:
+    manager._cache.set_pod(env_id, None)
+    await manager._refresh(env_id)
+
+
+async def _evict_by_leaving_running(manager: NotificationSubscriptionManager, env_id: str) -> None:
+    await manager._drop(env_id)
+
+
+async def _evict_by_dropped_stream(manager: NotificationSubscriptionManager, env_id: str) -> None:
+    # Dial 1 establishes and then stalls; the re-dial after its eviction is the witness that the
+    # eviction (and any write it takes) finished first.
+    stream = FakeStream([[httpx.ReadTimeout("stalled")], httpx.ConnectError("hold")])
+    sub = NotificationSubscriber(
+        env_id,
+        open_stream=stream,
+        resolve=lambda _e: ("10.0.0.1", "tok"),
+        emit=RecordingEmit(),
+        refresh=RecordingRefresh(),
+        evict=manager._evict,
+        sleep=_instant_sleep,
+    )
+    task = asyncio.create_task(sub.run())
+    await _wait_for(lambda: len(stream.opened) >= 2)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+async def _evict_by_controller_shutdown(
+    manager: NotificationSubscriptionManager, env_id: str
+) -> None:
+    await manager.stop()
+
+
+EVICTIONS: dict[str, Callable[[NotificationSubscriptionManager, str], Awaitable[None]]] = {
+    "failed-pull": _evict_by_failed_pull,
+    "unresolvable": _evict_by_unresolvable_env,
+    "left-running": _evict_by_leaving_running,
+    "dropped-stream": _evict_by_dropped_stream,
+    "shutdown": _evict_by_controller_shutdown,
+}
+
+
+@pytest.mark.parametrize("site", sorted(EVICTIONS))
+def test_an_env_in_use_when_its_status_is_evicted_records_that_moment(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, site: str
+) -> None:
+    # Every site the controller lets go of a live status at, it lets go of the env's use with it:
+    # an entry that said "in use" records the eviction's own moment, newer than anything the
+    # worker had reported — the use ran at least that long.
+    async def scenario() -> None:
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=FakeWorkerClient()
+        )
+        _seed_running(metadata_store, manager, "e-use")
+        metadata_store.record_activity("e-use", RECORDED)
+        manager._worker_status_cache.set(
+            "e-use", _worker_status("e-use", in_use=True, last_used_at=RECORDED)
+        )
+        before = datetime.now(UTC)
+
+        await EVICTIONS[site](manager, "e-use")
+
+        assert manager._worker_status_cache.get("e-use") is None
+        recorded = _recorded(metadata_store, "e-use")
+        assert recorded is not None and before <= recorded <= datetime.now(UTC)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("site", sorted(EVICTIONS))
+def test_an_env_out_of_use_when_its_status_is_evicted_records_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, site: str
+) -> None:
+    # The other half of the rule, and what keeps a restart from reading as use: losing sight of
+    # an env nobody was using moves nothing and writes nothing.
+    async def scenario() -> None:
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=FakeWorkerClient()
+        )
+        _seed_running(metadata_store, manager, "e-idle")
+        metadata_store.record_activity("e-idle", RECORDED)
+        manager._worker_status_cache.set(
+            "e-idle", _worker_status("e-idle", in_use=False, last_used_at=RECORDED)
+        )
+        before = metadata_store.metadata_path("e-idle").read_bytes()
+
+        await EVICTIONS[site](manager, "e-idle")
+
+        assert manager._worker_status_cache.get("e-idle") is None
+        assert metadata_store.metadata_path("e-idle").read_bytes() == before
+
+    asyncio.run(scenario())
+
+
+def test_a_restart_of_an_env_out_of_use_leaves_its_last_activity_where_use_put_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The whole restart, end to end: the old pod's stream drops with the env out of use, and the
+    # new pod's first pull reports only what its sessions' messages carry (here: nothing). The
+    # record still holds the instant real use put there.
+    async def scenario() -> None:
+        manager, _reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=FakeWorkerClient()
+        )
+        _seed_running(metadata_store, manager, "e-rs")
+        manager._worker_status_cache.set(
+            "e-rs", _worker_status("e-rs", in_use=False, last_used_at=RECORDED)
+        )
+        metadata_store.record_activity("e-rs", RECORDED)
+
+        await manager._drop("e-rs")
+        manager._worker_client = FakeWorkerClient(status=_worker_status("e-rs"))
+        await manager._refresh("e-rs")
+
+        assert _recorded(metadata_store, "e-rs") == RECORDED
 
     asyncio.run(scenario())
 

@@ -776,8 +776,9 @@ def test_worker_status_cache_set_get_roundtrip() -> None:
 def test_worker_status_cache_pop_removes_entry() -> None:
     # TS-01-02: pop then get returns None.
     cache = WorkerStatusCache()
-    cache.set("e-1", _status("e-1"))
-    cache.pop("e-1")
+    status = _status("e-1")
+    cache.set("e-1", status)
+    assert cache.pop("e-1") is status  # hands back what it dropped — the eviction reads it
     assert cache.get("e-1") is None
 
 
@@ -788,7 +789,7 @@ def test_worker_status_cache_pop_missing_is_noop_and_isolated() -> None:
     b = _status("env-b")
     cache.set("env-a", a)
     cache.set("env-b", b)
-    cache.pop("env-missing")  # no error
+    assert cache.pop("env-missing") is None  # no error
     cache.pop("env-a")
     assert cache.get("env-a") is None
     assert cache.get("env-b") is b  # untouched

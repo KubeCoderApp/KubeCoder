@@ -1206,6 +1206,7 @@ def make_context(
 
     notifications = NotificationSubscriptionManager(
         store,
+        metadata_store,
         cache,
         worker_status_cache,
         k8s,
