@@ -85,7 +85,8 @@ func (m *Monitor) SetStatusSignal(signal func()) {
 // Activity is /status's `activity`: the sampled verdict, and the newest instant of use the sources
 // hold now — the last window report, the last instant an SSH session was known open, and the newest
 // session message. It is nil where none holds one, and it is the newest real use whether or not the
-// environment is in use now. Reading it changes nothing.
+// environment is in use now. Reading it changes nothing but a nudge exclusion it finds a session's
+// own turn past, which it ends (session.Manager.LastMessage).
 func (m *Monitor) Activity() contracts.EnvActivity {
 	newest, _ := m.window.LastReport()
 	for _, t := range m.turns {

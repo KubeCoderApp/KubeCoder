@@ -141,8 +141,10 @@ The worker pokes `status-changed` when `inUse` flips, and when sshd authenticate
 the environment is out of use, so a session shorter than a sample still reaches the reader. It never
 pokes per heartbeat.
 
-Serving this response changes **nothing** in the pod: the worker is told nothing back and holds no
-state about who has read what.
+Serving this response changes **nothing** in the pod but one thing: a read that finds a
+nudge-excluded session's own turn ends that exclusion, which rewrites the session's registry row and
+pokes `status-changed` once. The worker is told nothing back and holds no state about who has read
+what.
 
 ---
 
