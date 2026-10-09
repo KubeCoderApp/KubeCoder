@@ -89,8 +89,8 @@ func onlySession(t *testing.T, activity claudeActivity) (string, bool) {
 	if len(activity) != 1 {
 		t.Fatalf("the reader took %d sessions from the status directory, want exactly one", len(activity))
 	}
-	for id, working := range activity {
-		return id, working
+	for id, verdict := range activity {
+		return id, verdict.working
 	}
 	return "", false
 }

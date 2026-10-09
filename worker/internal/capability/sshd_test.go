@@ -76,6 +76,7 @@ type fakeSshdProc struct {
 	w       *io.PipeWriter
 	hups    int
 	running bool
+	pid     int
 }
 
 func newFakeSshdProc() *fakeSshdProc {
@@ -95,6 +96,8 @@ func (p *fakeSshdProc) Hup() error {
 	p.hups++
 	return nil
 }
+func (p *fakeSshdProc) Pid() int { return p.pid }
+
 func (p *fakeSshdProc) hupCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -47,6 +47,9 @@ func New(rt *runtime.Runtime) http.Handler {
 	// producer's lock like every other caller of that merge, and it is the title / last-activity
 	// enrichment that runs off both locks (WK-08). A session-less worker sends no `sessions` key at
 	// all (`omitempty`), the same absence-is-the-empty-list rule GET /sessions states.
+	//
+	// `activity` is the environment's use: the verdict the use monitor last sampled, which pokes only
+	// when it flips, and the newest instant of use its sources hold now.
 	mux.HandleFunc("GET /status", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
 		setup, final := rt.SetupSnapshot()
 		writeJSON(w, http.StatusOK, contracts.WorkerStatus{
@@ -55,6 +58,7 @@ func New(rt *runtime.Runtime) http.Handler {
 			CodeTunnel: rt.CodeTunnel.Status(),
 			Sshd:       rt.Sshd.Status(),
 			Sessions:   rt.Drive.List().Sessions,
+			Activity:   rt.EnvUse.Activity(),
 			Setup:      setup,
 			SetupFinal: final,
 		})

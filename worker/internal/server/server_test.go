@@ -185,6 +185,27 @@ func TestStatusServesNoClaudeCodeBlockAndStillReportsTheCapabilities(t *testing.
 	}
 }
 
+// /status carries the environment's use exactly as the use seam reports it, camelCase on the wire,
+// and an environment with nothing recorded sends no lastUsedAt key at all.
+func TestStatusCarriesTheEnvironmentsUse(t *testing.T) {
+	at := time.Date(2026, 10, 9, 8, 30, 0, 0, time.UTC)
+	rt := readyRuntime(defaultOpts())
+	rt.EnvUse = &internaltest.FakeEnvUse{Report: contracts.EnvActivity{InUse: true, LastUsedAt: &at}}
+	rec := do(t, server.New(rt), "GET", "/status", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"activity":{"inUse":true,"lastUsedAt":"2026-10-09T08:30:00Z"}`) {
+		t.Errorf("body carries no activity as reported: %s", rec.Body.String())
+	}
+
+	rt.EnvUse = &internaltest.FakeEnvUse{}
+	rec = do(t, server.New(rt), "GET", "/status", authToken)
+	if !strings.Contains(rec.Body.String(), `"activity":{"inUse":false}`) {
+		t.Errorf("body for an environment with nothing recorded: %s", rec.Body.String())
+	}
+}
+
 func TestStatusCarriesSetupBlock(t *testing.T) { // TS-04-01
 	rt := readyRuntime(defaultOpts())
 	want := &contracts.SetupStatus{

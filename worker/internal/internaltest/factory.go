@@ -612,6 +612,15 @@ type FakeViewers struct {
 
 func (f *FakeViewers) Claim(pids []int) { f.Claims = append(f.Claims, pids) }
 
+// FakeEnvUse is a scripted runtime.EnvUse: Activity returns Report. The factory defaults one reading
+// not in use with nothing recorded, so every /status call site is drivable; the monitor's own
+// semantics are unit-tested against envuse.Monitor, not this fake.
+type FakeEnvUse struct {
+	Report contracts.EnvActivity
+}
+
+func (f *FakeEnvUse) Activity() contracts.EnvActivity { return f.Report }
+
 // MakeRuntime builds a Runtime from opts with fake capabilities matching the tunnel flag.
 func MakeRuntime(opts SettingsOpts) *runtime.Runtime {
 	return MakeRuntimeWith(opts, &FakeSessions{})
@@ -657,6 +666,8 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 	// Default the sshd capability so every route/status call site is drivable; a test that inspects
 	// the pushes or scripts a rejection injects its own FakeSshd.
 	rt.Sshd = &FakeSshd{IsEnabled: opts.Sshd, Report: contracts.SshdStatus{State: contracts.SshdStateDisabled}}
+	// Default the environment's use so /status is drivable; a test that scripts it injects its own.
+	rt.EnvUse = &FakeEnvUse{}
 	return rt
 }
 

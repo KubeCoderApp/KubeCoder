@@ -65,6 +65,8 @@ type sshdProc interface {
 	// Hup sends SIGHUP, which makes sshd re-exec itself and re-read its config, host key and host
 	// certificate WITHOUT touching the sessions its forked children own.
 	Hup() error
+	// Pid is the listener's process id, which a SIGHUP re-exec keeps: every connection is its child.
+	Pid() int
 }
 
 // Sshd is the unprivileged OpenSSH daemon the worker supervises inside the dev container. It renders
@@ -102,6 +104,12 @@ type Sshd struct {
 	// transition pokes the controller without a call at each site. It defaults to a no-op so NewSshd's
 	// signature stays stable; main.go wires the shared closure via SetStatusSignal.
 	statusSignal func()
+	// loginSignal fires on every authentication sshd logs, so a session too short for a sampled count
+	// to see still reaches the environment's use. It defaults to a no-op; main.go wires it via
+	// SetLoginSignal.
+	loginSignal func()
+	// procRoot is the process filesystem OpenSessions reads; tests point it at a fixture tree.
+	procRoot string
 }
 
 // NewSshd builds an Sshd for the given config wired to the production seams. A config that carries no
@@ -114,6 +122,8 @@ func NewSshd(cfg *config.Config) *Sshd {
 		sleep:        sleepUntil,
 		environ:      os.Environ,
 		statusSignal: func() {},
+		loginSignal:  func() {},
+		procRoot:     "/proc",
 	}
 	if s.Enabled() {
 		s.status.State = contracts.SshdStateAwaitingIdentity
@@ -126,6 +136,12 @@ func NewSshd(cfg *config.Config) *Sshd {
 // NewSshd). In-package tests set the field directly.
 func (s *Sshd) SetStatusSignal(signal func()) {
 	s.statusSignal = signal
+}
+
+// SetLoginSignal wires the callback fired on each authentication sshd logs (called once from main.go
+// after NewSshd). It runs on the supervisor's log reader.
+func (s *Sshd) SetLoginSignal(signal func()) {
+	s.loginSignal = signal
 }
 
 // Enabled reports whether the env carries an sshd capability.
@@ -448,9 +464,10 @@ func (s *Sshd) startProc() (sshdProc, error) {
 }
 
 // readOutput drains sshd's log into the worker log until the child exits, flipping the status to
-// running on the listening banner. It reports whether that banner was ever seen. A SIGHUP re-exec
-// prints the banner again; only the first flips the state, and the identity push that caused the
-// re-exec is what republishes the certificate expiry.
+// running on the listening banner and firing the login signal on each authentication — the session
+// processes sshd forks share its stderr, so their lines arrive here too. It reports whether that
+// banner was ever seen. A SIGHUP re-exec prints the banner again; only the first flips the state,
+// and the identity push that caused the re-exec is what republishes the certificate expiry.
 func (s *Sshd) readOutput(proc sshdProc) bool {
 	reachedRunning := false
 	reader := bufio.NewReader(proc.Log())
@@ -461,6 +478,9 @@ func (s *Sshd) readOutput(proc sshdProc) bool {
 			if !reachedRunning && strings.HasPrefix(line, sshdListeningPrefix) {
 				reachedRunning = true
 				s.setState(contracts.SshdStateRunning)
+			}
+			if strings.HasPrefix(line, sshdAcceptedPrefix) {
+				s.loginSignal()
 			}
 		}
 		if err != nil {
@@ -515,6 +535,7 @@ func (p *osSshdProc) Running() bool {
 	}
 }
 func (p *osSshdProc) Hup() error { return p.cmd.Process.Signal(syscall.SIGHUP) }
+func (p *osSshdProc) Pid() int   { return p.cmd.Process.Pid }
 
 // sshdArgs builds the daemon's argv: no fork into the background (-D) and the log on stderr (-e)
 // rather than syslog, which the pod has none of. Pure, so the flags are unit-tested directly — the

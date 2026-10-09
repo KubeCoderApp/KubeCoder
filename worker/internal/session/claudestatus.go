@@ -4,9 +4,9 @@ package session
 // file: where it lives, what it holds, and which of its status values mean the session was still
 // working. That file is PRIVATE and undocumented — no contract covers it and its shape is pinned to
 // whatever `claude` the image ships (it has already drifted between versions) — so nothing outside
-// this file may come to depend on it. Everything else consumes only the boolean verdict produced
-// here: the registry row's optional `wasWorking` records it, and every session list projects it live
-// as the view's `working`.
+// this file may come to depend on it. Everything else consumes only the boolean verdicts produced
+// here: the registry row's optional `wasWorking` records the working one, every session list projects
+// it live as the view's `working`, and the environment's use reads the mid-turn one.
 
 import (
 	"context"
@@ -32,6 +32,11 @@ const claudeStatusSubdir = "sessions"
 // no evidence, never to a false claim.
 var workingStatuses = map[string]bool{"busy": true, "shell": true}
 
+// midTurnStatus is the one status value that means a turn is in flight. `shell` is working but not
+// mid-turn: its turn has ended, and counting the background shell it left running would hold the
+// environment in use for as long as that shell runs.
+const midTurnStatus = "busy"
+
 // claudeStatusFile is the minimal projection of one status file: the id to match on, the status to
 // judge, and the file's own epoch-millisecond stamps that order it against other files for the same
 // session. Status is a POINTER because "no status field at all" is a real shape seen live (subagent
@@ -50,15 +55,22 @@ func (f claudeStatusFile) recency() int64 {
 	return max(f.UpdatedAt, f.StatusUpdatedAt)
 }
 
-// sessionEvidence is the newest file seen so far for one sessionId: its recency and its verdict.
+// sessionEvidence is the newest file seen so far for one sessionId: its recency and its verdicts.
 type sessionEvidence struct {
 	at      int64
-	working bool
+	verdict claudeVerdict
 }
 
-// claudeActivity is a snapshot of the status directory reduced to what the registry needs:
-// sessionId -> was that session still working. A raw status string never escapes this file.
-type claudeActivity map[string]bool
+// claudeVerdict is what one session's newest status file says: whether the session was still working
+// (busy or shell), and whether it was mid-turn (busy alone).
+type claudeVerdict struct {
+	working bool
+	midTurn bool
+}
+
+// claudeActivity is a snapshot of the status directory reduced to the verdicts the worker needs, per
+// sessionId. A raw status string never escapes this file.
+type claudeActivity map[string]claudeVerdict
 
 // claudeStatusDir is Claude's status directory under home.
 func claudeStatusDir(home string) string {
@@ -132,19 +144,23 @@ func scanClaudeActivity(home string, degraded slog.Level) claudeActivity {
 		}
 		// A pod killed mid-turn leaves its file behind at its last status, carrying the same sessionId
 		// as every later file for that conversation: only the newest file speaks for the session.
-		// Files tied on recency cannot be told apart, so any of them claiming work wins — the verdict
-		// never depends on the listing order.
-		at, working := f.recency(), workingStatuses[*f.Status]
+		// Files tied on recency cannot be told apart, so any of them claiming work (or a turn) wins —
+		// the verdicts never depend on the listing order.
+		at := f.recency()
+		verdict := claudeVerdict{working: workingStatuses[*f.Status], midTurn: *f.Status == midTurnStatus}
 		seen, ok := newest[f.SessionId]
 		switch {
 		case !ok || at > seen.at:
-			newest[f.SessionId] = sessionEvidence{at: at, working: working}
+			newest[f.SessionId] = sessionEvidence{at: at, verdict: verdict}
 		case at == seen.at:
-			newest[f.SessionId] = sessionEvidence{at: at, working: seen.working || working}
+			newest[f.SessionId] = sessionEvidence{at: at, verdict: claudeVerdict{
+				working: seen.verdict.working || verdict.working,
+				midTurn: seen.verdict.midTurn || verdict.midTurn,
+			}}
 		}
 	}
 	for id, e := range newest {
-		activity[id] = e.working
+		activity[id] = e.verdict
 	}
 	return activity
 }
@@ -158,18 +174,25 @@ func (a claudeActivity) wasWorking(name, sessionID string) bool {
 		slog.Warn("session has no recorded sessionId; recording it as not working", "name", name)
 		return false
 	}
-	working, ok := a[sessionID]
+	verdict, ok := a[sessionID]
 	if !ok {
 		slog.Warn("no usable Claude status for session; recording it as not working",
 			"name", name, "sessionId", sessionID)
 		return false
 	}
-	slog.Info("recorded session activity evidence", "name", name, "sessionId", sessionID, "wasWorking", working)
-	return working
+	slog.Info("recorded session activity evidence", "name", name, "sessionId", sessionID, "wasWorking", verdict.working)
+	return verdict.working
 }
 
 // isWorking is the list path's per-row verdict: wasWorking without its per-row log. A row with no
 // recorded sessionId, or whose sessionId has no usable status file, is not working.
 func (a claudeActivity) isWorking(sessionID string) bool {
-	return a[sessionID]
+	return a[sessionID].working
+}
+
+// isMidTurn reports whether the session has a turn in flight. A turn parked on the operator
+// (`waiting`), a finished one (`idle`, `shell`), no usable file and no recorded sessionId all read as
+// not mid-turn.
+func (a claudeActivity) isMidTurn(sessionID string) bool {
+	return a[sessionID].midTurn
 }

@@ -723,6 +723,34 @@ func (e *Engine) ListViews() []contracts.SessionView {
 	return views
 }
 
+// TurnInFlight reports whether any headless session has a turn in flight — status busy or
+// interrupting, the verdict ListViews projects as each row's `working`. It is the headless half of the
+// environment's use.
+func (e *Engine) TurnInFlight() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, s := range e.sessions {
+		if s.status == contracts.HeadlessStatusBusy || s.status == contracts.HeadlessStatusInterrupting {
+			return true
+		}
+	}
+	return false
+}
+
+// LastMessage returns the newest of the sessions' own clocks — the instant each view carries as its
+// lastActivityAt — zero with no session. A reaped session takes its clock with it.
+func (e *Engine) LastMessage() time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var newest time.Time
+	for _, s := range e.sessions {
+		if s.lastRequest.After(newest) {
+			newest = s.lastRequest
+		}
+	}
+	return newest.UTC()
+}
+
 // snapshot builds a status snapshot for a session — the base under the lock, the title derived
 // after it is released.
 func (e *Engine) snapshot(s *sessionState) contracts.StatusSnapshot {

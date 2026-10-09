@@ -86,7 +86,9 @@ never holds the env back and leaves this `ReadyzReport` shape and its `status` v
         "status": "succeeded", "outputTail": "Resolved 42 packages" }
     ]
   },
-  "setupFinal": true                          // is this `setup` the advisory sequence's LAST status?
+  "setupFinal": true,                         // is this `setup` the advisory sequence's LAST status?
+  "activity": { "inUse": false,               // the environment's use; always present
+                "lastUsedAt": "2026-06-16T18:40:11Z" }   // absent when the worker holds no instant
 }
 ```
 `sessions` is the env's **whole** Claude session set — the same [session view](#sessions-surface-③)
@@ -115,6 +117,27 @@ the worker states it separately, written under the same lock as the status it de
 worker→controller detail: it does **not** ride the `SetupStatus` shape the controller republishes
 verbatim on `Environment.setup` ([controller-api.md](controller-api.md)); it is the sole input to
 that resource's `setupRunning` flag, which the controller derives from it.
+
+`activity` is **required**: the environment's use as the pod sees it.
+
+- `inUse` — whether the environment is in use now: a VS Code window connected (a
+  [viewer report](#viewer-presence-claim-channel-d202) within the last 30 s), an authenticated SSH or
+  SFTP session open on the worker's own sshd (VS Code's Remote-SSH connection among them), or a
+  Claude turn in flight in any session, interactive or headless. A turn parked on the operator
+  (Claude status `waiting`) is not in flight, and neither is a background shell a finished turn left
+  running, which is where it parts from the sessions' `working`. It is the worker's last sample,
+  taken every 5 s.
+- `lastUsedAt` — the newest instant of use the worker's sources hold, whether or not `inUse` holds:
+  the last viewer report, the last instant an SSH session was seen open (its end, to within a
+  sample), and the newest session message. For an interactive session that is its newest transcript
+  message, never the registry's stored `lastActivityAt`, which a restore seeds; for a headless one,
+  its own clock. **Absent** when no source holds one. Window and SSH history is the worker's process
+  memory and a session that ends takes its messages with it, so a fresh pod reports neither and the
+  value can move back: a reader that needs it forward-only keeps its own maximum.
+
+The worker pokes `status-changed` when `inUse` flips, and when sshd authenticates a session while
+the environment is out of use, so a session shorter than a sample still reaches the reader. It never
+pokes per heartbeat.
 
 Serving this response changes **nothing** in the pod: the worker is told nothing back and holds no
 state about who has read what.
@@ -489,7 +512,9 @@ its own window's panels and an empty one clears nothing. Decoded **forgivingly**
 malformed/empty body claims nothing — never a `4xx`, so a garbled report can never make the worker
 refuse) and answered **`204`**, no body. The worker detaches a client that was claimed and then went
 unclaimed past a grace window; the rule and its jurisdiction fence are the worker's
-(`worker/docs/sessions/phantom-attach-reaper.md`).
+(`worker/docs/sessions/phantom-attach-reaper.md`). Every report, an empty or garbled one included, is
+also its window's heartbeat: it holds `/status`'s [`activity`](#get-status--detail) in use for the
+same 30 s grace.
 
 ### SessionStart report ([D099](../../../KubeCoderSpecs/decisions.md#d099))
 **`POST /local/sessions/started`** — the Claude **SessionStart hook** reports a started session here
@@ -613,7 +638,8 @@ server — **D002 holds**; this adds to the worker's surface, it does not supers
 - The stream carries the MCP tool-call forward (`notification`), emitted when the in-pod Claude
   invokes **that** tool — the worker's other MCP tool acts in the pod and forwards nothing — plus the
   `status-changed` re-render poke the worker emits whenever any part of the worker-status document —
-  `phase`, advisory setup, the **session set**, tunnel, or `sshd` — changes. A Claude **turn
+  `phase`, advisory setup, the **session set**, tunnel, `sshd`, or the environment's `activity`
+  going in or out of use — changes. A Claude **turn
   boundary** is one of those changes, because a session's derived `title` and `lastActivityAt` move
   with it: an interactive session pokes on its
   prompt-submit and answer-complete hooks ([Turn-boundary poke](#turn-boundary-poke)), a headless one
@@ -634,8 +660,8 @@ data: { "envId": "pvginkel-designassistant-a3efb1", "kind": "notification",
         "message": "build is green — deploying" }
 
 // status-changed — payload-less poke: any part of the env's worker-status document (phase,
-// advisory setup, the session set, tunnel, or sshd) changed, re-project it — a Claude turn boundary
-// is one such change. Only envId + kind; message is absent.
+// advisory setup, the session set, tunnel, sshd, or activity) changed, re-project it — a Claude turn
+// boundary is one such change. Only envId + kind; message is absent.
 data: { "envId": "pvginkel-designassistant-a3efb1", "kind": "status-changed" }
 ```
 The worker **forwards, it does not act**: it sends no Telegram message. The controller branches on

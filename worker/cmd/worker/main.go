@@ -53,6 +53,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/cwds"
 	"github.com/pvginkel/KubeCoder/worker/internal/drive"
 	"github.com/pvginkel/KubeCoder/worker/internal/envname"
+	"github.com/pvginkel/KubeCoder/worker/internal/envuse"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/headless"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
@@ -325,6 +326,14 @@ func run() error {
 	// claims through.
 	viewers := session.NewViewerPresence()
 	rt.Viewers = viewers
+	// The environment's use (/status `activity`): a connected window, an open SSH session, or a turn in
+	// flight in either session kind — the in-memory engine first. It samples on its own tick and pokes
+	// the shared closure only when the verdict flips; sshd's authentications reach it directly, so a
+	// session shorter than a tick still counts.
+	use := envuse.New(viewers, sshd, headlessEngine, sessions)
+	use.SetStatusSignal(sig)
+	sshd.SetLoginSignal(use.Login)
+	rt.EnvUse = use
 	// The setup-status holder is created inside runtime.New; wire its status-changed fire so every
 	// advisory publish pokes the controller (the fire now lives in the holder, not in RunAdvisorySetup).
 	rt.SetupStatus.SetSignal(sig)
@@ -380,6 +389,9 @@ func run() error {
 	// 108), so a disconnected session stops reporting itself connected. It reaps only ptyHost-parented
 	// clients some window once claimed, so it stays inert until viewer reports arrive.
 	go session.NewReaper(viewers).Run(bgCtx)
+
+	// The use monitor samples the environment's use for the pod's life.
+	go use.Run(bgCtx)
 
 	// Surface ③ on the pod IP (token-protected) + the unauthenticated localhost sub-path on a
 	// SECOND listener bound to 127.0.0.1:44556 only (the bind is the security boundary, BND-02) +

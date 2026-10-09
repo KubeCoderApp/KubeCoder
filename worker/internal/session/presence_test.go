@@ -157,3 +157,36 @@ func TestViewerPresenceRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Every report is a window's heartbeat, the empty snapshot included: it stamps the last report and
+// holds the window connected for exactly the grace window the reaper also uses, and an empty one
+// still claims nothing.
+func TestViewerPresenceEveryReportIsAHeartbeat(t *testing.T) {
+	p, advance := newTestPresence()
+	if last, connected := p.LastReport(); !last.IsZero() || connected {
+		t.Fatalf("LastReport before any report = %v, %v; want zero, not connected", last, connected)
+	}
+
+	p.Claim(nil)
+	at := p.now()
+	if last, connected := p.LastReport(); !last.Equal(at) || !connected {
+		t.Fatalf("LastReport after an empty report = %v, %v; want %v, connected", last, connected, at)
+	}
+	if !p.Empty() {
+		t.Error("an empty report claimed a client")
+	}
+
+	advance(ViewerGrace - time.Second)
+	if _, connected := p.LastReport(); !connected {
+		t.Error("a window silent just inside the grace window reads as gone")
+	}
+	advance(time.Second)
+	if last, connected := p.LastReport(); connected || !last.Equal(at) {
+		t.Errorf("LastReport at the grace window = %v, %v; want %v, not connected", last, connected, at)
+	}
+
+	p.Claim([]int{100})
+	if last, connected := p.LastReport(); !last.Equal(p.now()) || !connected {
+		t.Errorf("LastReport after a panel report = %v, %v; want now, connected", last, connected)
+	}
+}

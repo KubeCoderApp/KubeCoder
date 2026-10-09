@@ -120,6 +120,14 @@ type Viewers interface {
 	Claim(pids []int)
 }
 
+// EnvUse is the environment's use as the pod sees it, which GET /status carries as `activity`. The
+// concrete impl is envuse.Monitor (wired in main.go).
+type EnvUse interface {
+	// Activity returns whether the environment is in use now and the newest instant it was. Reading it
+	// changes nothing.
+	Activity() contracts.EnvActivity
+}
+
 // StartOutcome is the worker-internal result of a session create (Sessions.Start): the wire
 // SessionOpResult the surface-③ POST /sessions returns verbatim, PLUS whether the open-session
 // signal was deliverable (a connected subscriber would have ACCEPTED it at emit time) so the
@@ -299,8 +307,12 @@ type Runtime struct {
 	// the session's derived title and lastActivityAt. A PUBLIC field set after construction, like
 	// Drive and Projects; New defaults it to a no-op so a route never calls nil.
 	StatusSignal func()
-	SetupState   *setupstate.SetupState
-	SetupStatus  *setupstatus.Holder
+	// EnvUse is the environment's use the /status projection carries. A PUBLIC field set after
+	// construction, like Drive and Projects — main.go injects the envuse.Monitor over the SAME viewer
+	// presence, sshd and session kinds it samples; the test factory defaults a fake.
+	EnvUse      EnvUse
+	SetupState  *setupstate.SetupState
+	SetupStatus *setupstatus.Holder
 }
 
 // New builds a Runtime from its config + capabilities. SetupState is set later by the

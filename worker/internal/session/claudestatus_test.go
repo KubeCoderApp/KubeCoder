@@ -72,6 +72,43 @@ func TestClaudeActivityAllowlist(t *testing.T) {
 	}
 }
 
+// Only busy is mid-turn: a finished turn's background shell, a turn parked on the operator, an idle
+// session, an unknown value, no file and no recorded id all hold no turn. Ties go to the turn, and
+// the newest file speaks for its session.
+func TestClaudeActivityMidTurnIsBusyAlone(t *testing.T) {
+	cfg := &config.Config{}
+	dir := useClaudeHome(t, cfg)
+	writeStatusFile(t, dir, "11.json", `{"sessionId":"sess-busy","status":"busy"}`)
+	writeStatusFile(t, dir, "12.json", `{"sessionId":"sess-shell","status":"shell"}`)
+	writeStatusFile(t, dir, "13.json", `{"sessionId":"sess-idle","status":"idle"}`)
+	writeStatusFile(t, dir, "14.json", `{"sessionId":"sess-waiting","status":"waiting","waitingFor":"input needed"}`)
+	writeStatusFile(t, dir, "15.json", `{"sessionId":"sess-future","status":"compacting"}`)
+	writeStatusFile(t, dir, "16.json", `{"sessionId":"sess-tie","status":"idle","updatedAt":1000}`)
+	writeStatusFile(t, dir, "17.json", `{"sessionId":"sess-tie","status":"busy","updatedAt":1000}`)
+	writeStatusFile(t, dir, "18.json", `{"sessionId":"sess-parked","status":"busy","updatedAt":1000}`)
+	writeStatusFile(t, dir, "19.json", `{"sessionId":"sess-parked","status":"waiting","updatedAt":2000}`)
+
+	activity := listClaudeActivity(cfg.Home)
+	for id, want := range map[string]bool{
+		"sess-busy":    true,
+		"sess-shell":   false,
+		"sess-idle":    false,
+		"sess-waiting": false,
+		"sess-future":  false,
+		"sess-tie":     true,
+		"sess-parked":  false,
+		"sess-no-file": false,
+		"":             false,
+	} {
+		if got := activity.isMidTurn(id); got != want {
+			t.Errorf("isMidTurn(%q) = %v, want %v", id, got, want)
+		}
+	}
+	if !activity.isWorking("sess-shell") {
+		t.Error("a background shell is still working (D269)")
+	}
+}
+
 // Every broken shape degrades to "not working" and says so in the log: an absent directory, an
 // unreadable file, unparseable JSON, a file with no sessionId, and the live shape that carries no
 // status field at all.

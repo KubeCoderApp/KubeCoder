@@ -33,6 +33,9 @@ type ViewerPresence struct {
 	mu sync.Mutex
 	// lastClaimed maps a tmux client PID to the instant a window last named it.
 	lastClaimed map[int]time.Time
+	// lastReport is the instant the last report arrived from any window, an empty one included: the
+	// environment's window presence, which unlike the claims needs no panel open.
+	lastReport time.Time
 	// now is the clock seam (the manager's `now` idiom) so the grace window is asserted exactly
 	// rather than slept through; in-package tests set it directly.
 	now func() time.Time
@@ -43,16 +46,29 @@ func NewViewerPresence() *ViewerPresence {
 	return &ViewerPresence{lastClaimed: map[int]time.Time{}, now: time.Now}
 }
 
-// Claim records one window's snapshot of the client PIDs it is showing, each claimed as of now.
-// An empty snapshot (a window with no session panel open) claims nothing and clears nothing — a
-// window can only ever add to the union, never speak for another window's panels.
+// Claim records one window's snapshot of the client PIDs it is showing, each claimed as of now, and
+// the report itself as that window's heartbeat. An empty snapshot (a window with no session panel
+// open) claims nothing and clears nothing — a window can only ever add to the union, never speak for
+// another window's panels — but it is a heartbeat all the same.
 func (p *ViewerPresence) Claim(pids []int) {
 	at := p.now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.lastReport = at
 	for _, pid := range pids {
 		p.lastClaimed[pid] = at
 	}
+}
+
+// LastReport returns when the last report arrived from any window — zero when none has since the
+// worker started — and whether a window is connected: one reported within ViewerGrace, the silence
+// the reaper also reads as a departed viewer. Any window counts, and a report carries no identity to
+// tell them apart.
+func (p *ViewerPresence) LastReport() (time.Time, bool) {
+	cutoff := p.now().Add(-ViewerGrace)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastReport, p.lastReport.After(cutoff)
 }
 
 // Empty reports whether nothing is claimed at all — no window has ever named a client, or every
