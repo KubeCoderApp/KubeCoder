@@ -29,6 +29,7 @@ import yaml
 from fastapi import FastAPI
 
 from kubecoder_contracts import (
+    EnvActivity,
     RepoItem,
     RuntimeState,
     SessionEntry,
@@ -383,6 +384,7 @@ def seed_worker_status(
         setup=SetupStatus.model_validate(setup) if setup is not None else None,
         setup_final=setup_final,
         sessions=sessions or [],
+        activity=EnvActivity(in_use=False),
     )
     cache.set(env_id, status)
     return status

@@ -26,6 +26,31 @@ type AgentNotificationForward struct {
 	Message *string `json:"message,omitempty"`
 }
 
+// The environment's use as the worker sees it (slice 243).
+//
+// “inUse“ says whether the environment is in use right now: a VS Code window
+// connected, an SSH
+// or SFTP session open, or a Claude turn in flight in any session, interactive or
+// headless. It is
+// not any session's “working“ (D269), the timers' verdict, which counts a
+// background shell after
+// a finished turn.
+//
+// “lastUsedAt“ is the newest instant of real use the worker has seen, in or out
+// of use: the
+// last window report, the end of the last SSH or SFTP session, or the newest
+// session message.
+// Null when the worker has seen none. Presence history is the worker's process
+// memory, so a fresh
+// pod reports only what its sessions' messages carry.
+type EnvActivity struct {
+	// InUse corresponds to the JSON schema field "inUse".
+	InUse bool `json:"inUse"`
+
+	// LastUsedAt corresponds to the JSON schema field "lastUsedAt".
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+}
+
 type ExposedPort struct {
 	// Port corresponds to the JSON schema field "port".
 	Port int `json:"port"`
@@ -181,6 +206,19 @@ type NotificationKind string
 
 const NotificationKindNotification NotificationKind = "notification"
 const NotificationKindStatusChanged NotificationKind = "status-changed"
+
+// A registry row's exclusion of a background-shell restore nudge from the
+// environment's use.
+//
+// “lastUsedAt“ is the newest use the session had before the excluded nudge: what
+// the session
+// contributes to the environment's use while the exclusion holds. Null when that
+// use is unknown,
+// in which case the session contributes none.
+type NudgeExclusion struct {
+	// LastUsedAt corresponds to the JSON schema field "lastUsedAt".
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+}
 
 type Port struct {
 	// Name corresponds to the JSON schema field "name".
@@ -412,6 +450,22 @@ type SessionCwdsResponse struct {
 // Absent means the row cannot be qualified and is re-derived. Worker-internal like
 // the evidence
 // fields: never projected northbound.
+//
+// “wasWorkingShell“ qualifies a true “wasWorking“ (slice 243): true when the
+// evidence was a
+// finished turn with a background shell still running, false when it was a turn in
+// flight. Absent
+// reads as a turn in flight, so a verdict written before the field existed, or by
+// a worker that
+// could not tell the two apart, counts like the work it resumes.
+//
+// “nudgeExclusion“ is present while a restore nudge for a background shell is
+// kept out of the
+// environment's use (slice 243), from that nudge until the session's next turn of
+// its own. Absent
+// means no exclusion is in effect. Both are worker-internal like the evidence
+// fields: never
+// projected northbound.
 type SessionEntry struct {
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd string `json:"cwd"`
@@ -421,6 +475,9 @@ type SessionEntry struct {
 
 	// Name corresponds to the JSON schema field "name".
 	Name string `json:"name"`
+
+	// NudgeExclusion corresponds to the JSON schema field "nudgeExclusion".
+	NudgeExclusion *NudgeExclusion `json:"nudgeExclusion,omitempty"`
 
 	// NudgeQueued corresponds to the JSON schema field "nudgeQueued".
 	NudgeQueued *bool `json:"nudgeQueued,omitempty"`
@@ -442,6 +499,9 @@ type SessionEntry struct {
 
 	// WasWorking corresponds to the JSON schema field "wasWorking".
 	WasWorking *bool `json:"wasWorking,omitempty"`
+
+	// WasWorkingShell corresponds to the JSON schema field "wasWorkingShell".
+	WasWorkingShell *bool `json:"wasWorkingShell,omitempty"`
 }
 
 // Concrete (non-generic) list envelope — generics do not project to Go.
@@ -865,6 +925,9 @@ type WorkerSshd struct {
 }
 
 type WorkerStatus struct {
+	// Activity corresponds to the JSON schema field "activity".
+	Activity EnvActivity `json:"activity"`
+
 	// CodeTunnel corresponds to the JSON schema field "codeTunnel".
 	CodeTunnel TunnelStatus `json:"codeTunnel"`
 

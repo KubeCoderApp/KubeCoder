@@ -23,6 +23,26 @@
       "title": "AgentNotificationForward",
       "type": "object"
     },
+    "EnvActivity": {
+      "additionalProperties": false,
+      "description": "The environment's use as the worker sees it (slice 243).\n\n``inUse`` says whether the environment is in use right now: a VS Code window connected, an SSH\nor SFTP session open, or a Claude turn in flight in any session, interactive or headless. It is\nnot any session's ``working`` (D269), the timers' verdict, which counts a background shell after\na finished turn.\n\n``lastUsedAt`` is the newest instant of real use the worker has seen, in or out of use: the\nlast window report, the end of the last SSH or SFTP session, or the newest session message.\nNull when the worker has seen none. Presence history is the worker's process memory, so a fresh\npod reports only what its sessions' messages carry.",
+      "properties": {
+        "inUse": {
+          "title": "Inuse",
+          "type": "boolean"
+        },
+        "lastUsedAt": {
+          "format": "date-time",
+          "title": "Lastusedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "inUse"
+      ],
+      "title": "EnvActivity",
+      "type": "object"
+    },
     "ExposedPort": {
       "additionalProperties": false,
       "properties": {
@@ -186,6 +206,19 @@
       ],
       "title": "NotificationKind",
       "type": "string"
+    },
+    "NudgeExclusion": {
+      "additionalProperties": false,
+      "description": "A registry row's exclusion of a background-shell restore nudge from the environment's use.\n\n``lastUsedAt`` is the newest use the session had before the excluded nudge: what the session\ncontributes to the environment's use while the exclusion holds. Null when that use is unknown,\nin which case the session contributes none.",
+      "properties": {
+        "lastUsedAt": {
+          "format": "date-time",
+          "title": "Lastusedat",
+          "type": "string"
+        }
+      },
+      "title": "NudgeExclusion",
+      "type": "object"
     },
     "Port": {
       "additionalProperties": false,
@@ -431,7 +464,7 @@
     },
     "SessionEntry": {
       "additionalProperties": false,
-      "description": "One persisted registry row (the worker owns the file path + IO).\n\n``wasWorking`` is the restore-nudge evidence (slice 133): true when the session was\nstill working at the moment the pod went down. It names the evidence, not the\nconsequence \u2014 the restore applies a second condition before it actually nudges. It is\noptional because absence is a real value rather than a compatibility concession \u2014 a row\nwritten before the field existed and a row whose evidence could not be established both\nread as \"was not working\", which is what makes every failure mode degrade to *no* nudge\ninstead of a false one. Worker-internal like ``status`` itself: never projected onto\n``SessionView`` or any other northbound shape.\n\n``nudgeQueued`` is the session's own request for a nudge at the next boot (slice 200),\nset ahead of a restart it expects to cause. It is optional on the same terms as\n``wasWorking``: absent means no nudge is queued, so a row written before the field\nexisted degrades to no nudge. The boot restore consumes and clears both; it is\nworker-internal and never projected northbound either.\n\n``title`` is the row's derived display label (slice 217) \u2014 the durable copy of what the live\n``SessionView.title`` carries, and unlike the two evidence fields it *is* read north of the\nregistry: it is what a stopped env's rows are titled by. Optional on the same terms \u2014\nabsent means no title has been established, and the reader falls back to ``name``, the\nworker's own never-empty rule \u2014 so a row written before the field existed reads as\nname-titled until the worker rewrites it.\n\n``transcriptMtime`` / ``transcriptSize`` are the transcript file's modification time and byte\nsize as of the derivation this row's ``title`` came out of \u2014 the same pair the worker's\nin-memory title memo is keyed on, so a stored title can be told stale against a stat alone\nrather than by re-parsing a transcript that has no size bound. They date the derivation, not\nthe title, so they are meaningful beside an absent ``title`` too: a derivation that resolved\nno label is still a derivation, and re-running it at the same stat resolves no label again.\nAbsent means the row cannot be qualified and is re-derived. Worker-internal like the evidence\nfields: never projected northbound.",
+      "description": "One persisted registry row (the worker owns the file path + IO).\n\n``wasWorking`` is the restore-nudge evidence (slice 133): true when the session was\nstill working at the moment the pod went down. It names the evidence, not the\nconsequence \u2014 the restore applies a second condition before it actually nudges. It is\noptional because absence is a real value rather than a compatibility concession \u2014 a row\nwritten before the field existed and a row whose evidence could not be established both\nread as \"was not working\", which is what makes every failure mode degrade to *no* nudge\ninstead of a false one. Worker-internal like ``status`` itself: never projected onto\n``SessionView`` or any other northbound shape.\n\n``nudgeQueued`` is the session's own request for a nudge at the next boot (slice 200),\nset ahead of a restart it expects to cause. It is optional on the same terms as\n``wasWorking``: absent means no nudge is queued, so a row written before the field\nexisted degrades to no nudge. The boot restore consumes and clears both; it is\nworker-internal and never projected northbound either.\n\n``title`` is the row's derived display label (slice 217) \u2014 the durable copy of what the live\n``SessionView.title`` carries, and unlike the two evidence fields it *is* read north of the\nregistry: it is what a stopped env's rows are titled by. Optional on the same terms \u2014\nabsent means no title has been established, and the reader falls back to ``name``, the\nworker's own never-empty rule \u2014 so a row written before the field existed reads as\nname-titled until the worker rewrites it.\n\n``transcriptMtime`` / ``transcriptSize`` are the transcript file's modification time and byte\nsize as of the derivation this row's ``title`` came out of \u2014 the same pair the worker's\nin-memory title memo is keyed on, so a stored title can be told stale against a stat alone\nrather than by re-parsing a transcript that has no size bound. They date the derivation, not\nthe title, so they are meaningful beside an absent ``title`` too: a derivation that resolved\nno label is still a derivation, and re-running it at the same stat resolves no label again.\nAbsent means the row cannot be qualified and is re-derived. Worker-internal like the evidence\nfields: never projected northbound.\n\n``wasWorkingShell`` qualifies a true ``wasWorking`` (slice 243): true when the evidence was a\nfinished turn with a background shell still running, false when it was a turn in flight. Absent\nreads as a turn in flight, so a verdict written before the field existed, or by a worker that\ncould not tell the two apart, counts like the work it resumes.\n\n``nudgeExclusion`` is present while a restore nudge for a background shell is kept out of the\nenvironment's use (slice 243), from that nudge until the session's next turn of its own. Absent\nmeans no exclusion is in effect. Both are worker-internal like the evidence fields: never\nprojected northbound.",
       "properties": {
         "cwd": {
           "title": "Cwd",
@@ -445,6 +478,9 @@
         "name": {
           "title": "Name",
           "type": "string"
+        },
+        "nudgeExclusion": {
+          "$ref": "#/$defs/NudgeExclusion"
         },
         "nudgeQueued": {
           "title": "Nudgequeued",
@@ -472,6 +508,10 @@
         },
         "wasWorking": {
           "title": "Wasworking",
+          "type": "boolean"
+        },
+        "wasWorkingShell": {
+          "title": "Wasworkingshell",
           "type": "boolean"
         }
       },
@@ -1082,6 +1122,9 @@
     "WorkerStatus": {
       "additionalProperties": false,
       "properties": {
+        "activity": {
+          "$ref": "#/$defs/EnvActivity"
+        },
         "codeTunnel": {
           "$ref": "#/$defs/TunnelStatus"
         },
@@ -1116,7 +1159,8 @@
         "phase",
         "codeTunnel",
         "sshd",
-        "setupFinal"
+        "setupFinal",
+        "activity"
       ],
       "title": "WorkerStatus",
       "type": "object"

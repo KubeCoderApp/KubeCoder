@@ -45,6 +45,7 @@ from kubecoder_contracts import (
     ClientEnrollmentTicket,
     CreateEnvironmentRequest,
     EnrollClientRequest,
+    EnvActivity,
     Environment,
     EnvironmentGone,
     EnvironmentListResponse,
@@ -58,6 +59,7 @@ from kubecoder_contracts import (
     ListResponse,
     LogEvent,
     NotificationKind,
+    NudgeExclusion,
     Port,
     PortType,
     Problem,
@@ -218,6 +220,9 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         private_key=_HOST_KEY_PEM,
         certificate="ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5 host\n",
     ),
+    # `inUse` MUST be True here: a False would be a Go zero leaf the `_assert_no_zero_values`
+    # guard rejects. The required False stays on the wire in the minimal fixture.
+    "EnvActivity": EnvActivity(in_use=True, last_used_at=_DT),  # type: ignore[arg-type]
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
@@ -259,6 +264,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                 session_id="sess-abc123",
             ),
         ],
+        activity=EnvActivity(in_use=True, last_used_at=_DT),  # type: ignore[arg-type]
     ),
     "WorkerGithub": WorkerGithub(level=GithubLevel.rw),
     "WorkerCodeTunnel": WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
@@ -355,10 +361,12 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         status=409,
         detail="the code-tunnel capability is not enabled for this env",
     ),
-    # `was_working` (slice 133) and `nudge_queued` (slice 200) MUST be True here: a False
-    # would be a Go zero leaf the `_assert_no_zero_values` guard rejects. The absent shape is
-    # the minimal fixture; the False case lives in the pytest tests (test_contracts.py).
-    # The slice-217 display fields carry non-zero values for the same reason.
+    "NudgeExclusion": NudgeExclusion(last_used_at=_DT),  # type: ignore[arg-type]
+    # `was_working` (slice 133), `nudge_queued` (slice 200) and `was_working_shell` (slice 243)
+    # MUST be True here: a False would be a Go zero leaf the `_assert_no_zero_values` guard
+    # rejects. The absent shape is the minimal fixture; the False case lives in the pytest tests
+    # (test_contracts.py). The slice-217 display fields and the slice-243 exclusion carry
+    # non-zero values for the same reason.
     "SessionEntry": SessionEntry(
         name="claude",
         session_id="sess-abc123",
@@ -370,6 +378,8 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         title="Investigating the failing round-trip test",
         transcript_mtime=_DT,  # type: ignore[arg-type]
         transcript_size=48123,
+        was_working_shell=True,
+        nudge_exclusion=NudgeExclusion(last_used_at=_DT),  # type: ignore[arg-type]
     ),
     "RuntimeState": RuntimeState(
         sessions=[
@@ -384,6 +394,8 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
                 title="Investigating the failing round-trip test",
                 transcript_mtime=_DT,  # type: ignore[arg-type]
                 transcript_size=48123,
+                was_working_shell=True,
+                nudge_exclusion=NudgeExclusion(last_used_at=_DT),  # type: ignore[arg-type]
             ),
         ],
     ),
@@ -528,12 +540,15 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "SshdHostIdentity": SshdHostIdentity(
         private_key=_HOST_KEY_PEM,
     ),
+    # Required-only: `inUse` is required, so its `false` stays on the wire.
+    "EnvActivity": EnvActivity(in_use=False),
     "WorkerStatus": WorkerStatus(
         env_id="ns-proj-abc123",
         phase="ready",
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.running),
         setup_final=False,
+        activity=EnvActivity(in_use=False),
     ),
     "WorkerGithub": WorkerGithub(level=GithubLevel.rw),
     "WorkerCodeTunnel": WorkerCodeTunnel(tunnel_name="ns-proj-abc123"),
@@ -577,7 +592,9 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
         title="Capability unavailable",
         status=409,
     ),
-    # Required-only (every optional — the two evidence flags and the three display fields —
+    # All-optional → minimal is the empty object {}: an exclusion whose prior use is unknown.
+    "NudgeExclusion": NudgeExclusion(),
+    # Required-only (every optional — the evidence flags, the display fields and the exclusion —
     # absent ⇒ omitted).
     "SessionEntry": SessionEntry(
         name="claude",

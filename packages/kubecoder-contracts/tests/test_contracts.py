@@ -32,6 +32,7 @@ from kubecoder_contracts import (
     DeadWeightKind,
     DeclaredRepo,
     Endpoints,
+    EnvActivity,
     Environment,
     EnvironmentGone,
     EnvironmentListResponse,
@@ -58,6 +59,7 @@ from kubecoder_contracts import (
     ManifestTool,
     McpToolDefinition,
     NotificationKind,
+    NudgeExclusion,
     PendingClientEnrollment,
     PodInfo,
     Port,
@@ -2386,6 +2388,7 @@ def _sample_worker_status(
         ),
         setup=setup,
         setup_final=setup_final,
+        activity=EnvActivity(in_use=False),
     )
 
 
@@ -2456,6 +2459,32 @@ def test_worker_status_no_sessions_is_the_empty_list() -> None:
     assert wire["sessions"] == []
     del wire["sessions"]
     assert WorkerStatus.model_validate(wire).sessions == []
+
+
+def test_worker_status_activity_is_required_and_round_trips() -> None:
+    # slice 243: `/status` always carries the environment's use — a payload omitting it is
+    # rejected rather than read as "not in use" — and both members ride camelCase.
+    status = _sample_worker_status()
+    status.activity = EnvActivity(
+        in_use=True, last_used_at=datetime(2026, 10, 9, 7, 12, 0, tzinfo=UTC)
+    )
+    wire = status.model_dump(by_alias=True, mode="json")
+    assert wire["activity"] == {"inUse": True, "lastUsedAt": "2026-10-09T07:12:00Z"}
+    assert WorkerStatus.model_validate(wire) == status
+
+    del wire["activity"]
+    with pytest.raises(ValidationError):
+        WorkerStatus.model_validate(wire)
+
+
+def test_env_activity_in_use_is_required_and_an_absent_last_use_is_none() -> None:
+    # slice 243: `inUse` has no default, so a producer that omits it is a parse error; an absent
+    # `lastUsedAt` — what the Go side sends for a worker that has seen no use — reads as none.
+    activity = EnvActivity.model_validate({"inUse": False})
+    assert activity.in_use is False
+    assert activity.last_used_at is None
+    with pytest.raises(ValidationError):
+        EnvActivity.model_validate({"lastUsedAt": "2026-10-09T07:12:00Z"})
 
 
 def test_worker_status_sshd_is_required_and_round_trips() -> None:
@@ -2736,6 +2765,47 @@ def test_session_entry_title_survives_without_the_transcript_stat() -> None:
     assert entry.title == "Fixing the drain"
     assert entry.transcript_mtime is None
     assert entry.transcript_size is None
+
+
+def test_session_entry_without_the_slice_243_fields_keeps_todays_meaning() -> None:
+    # slice 243: a registry row written before the fields parses, its was-working verdict reads as
+    # a turn in flight (no shell qualifier), and no nudge exclusion is in effect.
+    entry = SessionEntry.model_validate({**_pre_133_registry_row(), "wasWorking": True})
+    assert entry.was_working is True
+    assert entry.was_working_shell is None
+    assert entry.nudge_exclusion is None
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_session_entry_was_working_shell_round_trips(value: bool) -> None:
+    # slice 243: both qualifiers survive the persist/parse hop — `false` (a turn in flight) stays
+    # distinguishable from `true` (a background shell after a finished turn).
+    entry = SessionEntry.model_validate(
+        {**_pre_133_registry_row(), "wasWorking": True, "wasWorkingShell": value}
+    )
+    assert entry.was_working_shell is value
+    assert SessionEntry.model_validate(entry.model_dump(by_alias=True, mode="json")) == entry
+
+
+def test_session_entry_nudge_exclusion_round_trips_with_and_without_its_prior_use() -> None:
+    # slice 243: the prior use an exclusion carries survives the persist/parse hop, and an
+    # exclusion whose prior use is unknown (`{}`) is still present — distinct from no exclusion.
+    known = SessionEntry.model_validate(
+        {**_pre_133_registry_row(), "nudgeExclusion": {"lastUsedAt": "2026-06-19T12:30:00Z"}}
+    )
+    assert known.nudge_exclusion == NudgeExclusion(
+        last_used_at=datetime(2026, 6, 19, 12, 30, 0, tzinfo=UTC)
+    )
+    unknown = SessionEntry.model_validate({**_pre_133_registry_row(), "nudgeExclusion": {}})
+    assert unknown.nudge_exclusion == NudgeExclusion()
+    for entry in (known, unknown):
+        assert SessionEntry.model_validate(entry.model_dump(by_alias=True, mode="json")) == entry
+
+
+def test_registry_nudge_facts_stay_off_the_session_view() -> None:
+    # slice 243: the two additions are worker-internal, like the evidence fields they sit beside.
+    assert "was_working_shell" not in SessionView.model_fields
+    assert "nudge_exclusion" not in SessionView.model_fields
 
 
 def _sample_session_view() -> SessionView:

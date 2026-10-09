@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from kubecoder_contracts import (
+    EnvActivity,
     Manifest,
     SshdState,
     SshdStatus,
@@ -55,6 +56,7 @@ def _status(env_id: str) -> WorkerStatus:
         code_tunnel=TunnelStatus(state=TunnelState.inactive),
         sshd=SshdStatus(state=SshdState.disabled),
         setup_final=False,
+        activity=EnvActivity(in_use=False),
     )
 
 

@@ -39,6 +39,7 @@ var cases = map[string]func(t *testing.T, data []byte) []byte{
 	"ReadyStep":          roundTrip[ReadyStep],
 	"ReadyzReport":       roundTrip[ReadyzReport],
 	"TunnelStatus":       roundTrip[TunnelStatus],
+	"EnvActivity":        roundTrip[EnvActivity],
 	"WorkerStatus":       roundTrip[WorkerStatus],
 	"WorkerGithub":       roundTrip[WorkerGithub],
 	"WorkerCodeTunnel":   roundTrip[WorkerCodeTunnel],
@@ -54,6 +55,7 @@ var cases = map[string]func(t *testing.T, data []byte) []byte{
 	"WorkerEnvConfig":    roundTrip[WorkerEnvConfig],
 	"Problem":            roundTrip[Problem],
 
+	"NudgeExclusion":      roundTrip[NudgeExclusion],
 	"SessionEntry":        roundTrip[SessionEntry],
 	"RuntimeState":        roundTrip[RuntimeState],
 	"SessionView":         roundTrip[SessionView],

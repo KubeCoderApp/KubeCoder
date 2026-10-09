@@ -1,1 +1,1 @@
-{"codeTunnel":{"state":"inactive"},"envId":"ns-proj-abc123","phase":"ready","setupFinal":false,"sshd":{"state":"running"}}
+{"activity":{"inUse":false},"codeTunnel":{"state":"inactive"},"envId":"ns-proj-abc123","phase":"ready","setupFinal":false,"sshd":{"state":"running"}}

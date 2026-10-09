@@ -121,6 +121,7 @@ from .session import (
     HeadlessSendRequest,
     HeadlessStatus,
     LogEvent,
+    NudgeExclusion,
     ResultEvent,
     RuntimeState,
     SessionCwdsResponse,
@@ -137,6 +138,7 @@ from .session import (
 )
 from .setup_status import SetupStatus, SetupStep, SetupStepStatus
 from .worker_api import (
+    EnvActivity,
     ReadyStep,
     ReadyzReport,
     SshdHostIdentity,
@@ -274,6 +276,7 @@ __all__ = [
     "HeadlessSendRequest",
     "HeadlessStatus",
     "LogEvent",
+    "NudgeExclusion",
     "ResultEvent",
     "RuntimeState",
     "SessionCwdsResponse",
@@ -292,6 +295,7 @@ __all__ = [
     "SetupStep",
     "SetupStepStatus",
     # worker_api
+    "EnvActivity",
     "ReadyStep",
     "ReadyzReport",
     "SshdHostIdentity",

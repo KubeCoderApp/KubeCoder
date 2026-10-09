@@ -30,6 +30,7 @@ _WORKER_STATUS_BODY = {
     "codeTunnel": {"state": "inactive"},
     "sshd": {"state": "disabled"},
     "setupFinal": False,
+    "activity": {"inUse": False},
 }
 _SESSION_LIST_BODY = {
     "sessions": [

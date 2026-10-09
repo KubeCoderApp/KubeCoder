@@ -97,6 +97,24 @@ class ReadyzReport(CamelModel):
     steps: list[ReadyStep] = Field(default_factory=list)
 
 
+class EnvActivity(CamelModel):
+    """The environment's use as the worker sees it (slice 243).
+
+    ``inUse`` says whether the environment is in use right now: a VS Code window connected, an SSH
+    or SFTP session open, or a Claude turn in flight in any session, interactive or headless. It is
+    not any session's ``working`` (D269), the timers' verdict, which counts a background shell after
+    a finished turn.
+
+    ``lastUsedAt`` is the newest instant of real use the worker has seen, in or out of use: the
+    last window report, the end of the last SSH or SFTP session, or the newest session message.
+    Null when the worker has seen none. Presence history is the worker's process memory, so a fresh
+    pod reports only what its sessions' messages carry.
+    """
+
+    in_use: bool
+    last_used_at: datetime | None = None
+
+
 class WorkerStatus(CamelModel):
     env_id: str
     phase: str
@@ -112,3 +130,4 @@ class WorkerStatus(CamelModel):
     # the empty list (`omitempty`), the same absence-is-the-empty-list rule `GET /sessions`
     # states, and the absent key reads back here as `[]`.
     sessions: list[SessionView] = Field(default_factory=list)
+    activity: EnvActivity

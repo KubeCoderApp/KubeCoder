@@ -5,8 +5,10 @@ See docs/api/worker-api.md and docs/api/controller-api.md.
 KubeCoder tracks **many** Claude sessions per env, all restored on the next boot.
 The persisted ``runtime-state.json`` registry (``RuntimeState`` / ``SessionEntry``)
 carries the restore-disambiguating ``status`` ({running, was-running}), the optional
-``wasWorking`` restore-nudge evidence (slice 133) and the optional display fields a stopped
-env's rows are read from (slice 217: ``title`` plus the transcript stat that dates it); the
+``wasWorking`` restore-nudge evidence (slice 133) with its ``wasWorkingShell`` qualifier and the
+``nudgeExclusion`` that keeps a background-shell nudge out of the environment's use (slice 243),
+and the optional display fields a stopped env's rows are read from (slice 217: ``title`` plus the
+transcript stat that dates it); the
 live wire view (``SessionView``) reports the derived liveness ``state`` ({running, stopped}) — the
 two are deliberately disjoint closed sets (D2): ``was-running`` must never surface on a
 live list. The shared ``SessionView`` is reused by both the surface-③ list and the
@@ -87,6 +89,17 @@ class HeadlessStatus(StrEnum):
     error = "error"
 
 
+class NudgeExclusion(CamelModel):
+    """A registry row's exclusion of a background-shell restore nudge from the environment's use.
+
+    ``lastUsedAt`` is the newest use the session had before the excluded nudge: what the session
+    contributes to the environment's use while the exclusion holds. Null when that use is unknown,
+    in which case the session contributes none.
+    """
+
+    last_used_at: datetime | None = None
+
+
 class SessionEntry(CamelModel):
     """One persisted registry row (the worker owns the file path + IO).
 
@@ -120,6 +133,16 @@ class SessionEntry(CamelModel):
     no label is still a derivation, and re-running it at the same stat resolves no label again.
     Absent means the row cannot be qualified and is re-derived. Worker-internal like the evidence
     fields: never projected northbound.
+
+    ``wasWorkingShell`` qualifies a true ``wasWorking`` (slice 243): true when the evidence was a
+    finished turn with a background shell still running, false when it was a turn in flight. Absent
+    reads as a turn in flight, so a verdict written before the field existed, or by a worker that
+    could not tell the two apart, counts like the work it resumes.
+
+    ``nudgeExclusion`` is present while a restore nudge for a background shell is kept out of the
+    environment's use (slice 243), from that nudge until the session's next turn of its own. Absent
+    means no exclusion is in effect. Both are worker-internal like the evidence fields: never
+    projected northbound.
     """
 
     name: str  # stable key: claude, claude-2, …
@@ -132,6 +155,8 @@ class SessionEntry(CamelModel):
     title: str | None = None  # derived display label; absent ⇒ the reader falls back to `name`
     transcript_mtime: datetime | None = None  # the transcript stat `title` was derived at …
     transcript_size: int | None = None  # … both absent ⇒ the title cannot be told fresh
+    was_working_shell: bool | None = None  # evidence was a background shell; absent ⇒ a turn
+    nudge_exclusion: NudgeExclusion | None = None  # absent ⇒ no exclusion in effect
 
 
 class RuntimeState(CamelModel):
