@@ -39,9 +39,10 @@ func encodeCwd(cwd string) string {
 }
 
 // scanTranscriptTail reads only the last transcriptTailBytes of the located transcript and hands
-// every successfully-parsed record to visit, in file order. It is the single bounded tail reader,
-// consumed by the last-activity derivation (lastactivity.go); the title derivation reads the whole
-// file through its own cached path instead (title.go), sharing only transcriptPath.
+// every record that parses as R to visit, in file order. It is the single bounded tail reader,
+// consumed by the last-activity derivation (lastactivity.go) and the nudge exclusion's own-turn scan
+// (nudgeexclusion.go), each through its own projection; the title derivation reads the whole file
+// through its own cached path instead (title.go), sharing only transcriptPath.
 //
 // When the file exceeds the window it seeks to size-window and drops the (likely partial) leading
 // line so the parse starts on a record boundary; a file within the window is read from the start.
@@ -51,7 +52,7 @@ func encodeCwd(cwd string) string {
 // bounded regardless of the transcript's total size. It never errors and never panics: every miss
 // (empty sessionId, no transcript, an unreadable file, a window with no complete record) simply
 // yields no visits, and the consumer renders that as its own documented fallback.
-func scanTranscriptTail(home, sessionId, cwd string, visit func(rec transcriptRecord)) {
+func scanTranscriptTail[R any](home, sessionId, cwd string, visit func(rec R)) {
 	if sessionId == "" {
 		return
 	}
@@ -90,7 +91,7 @@ func scanTranscriptTail(home, sessionId, cwd string, visit func(rec transcriptRe
 	for {
 		raw, err := reader.ReadString('\n')
 		if line := strings.TrimSpace(raw); line != "" {
-			var rec transcriptRecord
+			var rec R
 			if json.Unmarshal([]byte(line), &rec) == nil {
 				visit(rec)
 			}
@@ -101,7 +102,7 @@ func scanTranscriptTail(home, sessionId, cwd string, visit func(rec transcriptRe
 	}
 }
 
-// transcriptRecord is the tail scan's minimal projection of one transcript .jsonl record. A
+// transcriptRecord is the last-activity derivation's projection of one transcript .jsonl record. A
 // MESSAGE record carries a `timestamp`; a bookkeeping record carries none — which is what tells
 // them apart (see lastactivity.go). Only the field the consumer reads is declared (unknown fields
 // are ignored), so a forward-compatible transcript shape never breaks the parse.

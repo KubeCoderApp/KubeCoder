@@ -125,15 +125,17 @@ that resource's `setupRunning` flag, which the controller derives from it.
   SFTP session open on the worker's own sshd (VS Code's Remote-SSH connection among them), or a
   Claude turn in flight in any session, interactive or headless. A turn parked on the operator
   (Claude status `waiting`) is not in flight, and neither is a background shell a finished turn left
-  running, which is where it parts from the sessions' `working`. It is the worker's last sample,
-  taken every 5 s.
+  running, which is where it parts from the sessions' `working`. Nor is the turn of an interactive
+  session whose registry row carries a [`nudgeExclusion`](#pod-spec-env-vars). It is the worker's
+  last sample, taken every 5 s.
 - `lastUsedAt` — the newest instant of use the worker's sources hold, whether or not `inUse` holds:
   the last viewer report, the last instant an SSH session was seen open (its end, to within a
   sample), and the newest session message. For an interactive session that is its newest transcript
-  message, never the registry's stored `lastActivityAt`, which a restore seeds; for a headless one,
-  its own clock. **Absent** when no source holds one. Window and SSH history is the worker's process
-  memory and a session that ends takes its messages with it, so a fresh pod reports neither and the
-  value can move back: a reader that needs it forward-only keeps its own maximum.
+  message, never the registry's stored `lastActivityAt`, which a restore seeds, and for one carrying
+  a `nudgeExclusion` the exclusion's `lastUsedAt` instead (nothing when it records none); for a
+  headless one, its own clock. **Absent** when no source holds one. Window and SSH history is the
+  worker's process memory and a session that ends takes its messages with it, so a fresh pod reports
+  neither and the value can move back: a reader that needs it forward-only keeps its own maximum.
 
 The worker pokes `status-changed` when `inUse` flips, and when sshd authenticates a session while
 the environment is out of use, so a session shorter than a sample still reaches the reader. It never
@@ -889,20 +891,31 @@ with no flag, and any other file is reached with an explicit `--kubeconfig`. The
   **runtime-state registry** `runtime-state.json`, carrying the
   multi-session `RuntimeState` shape (`{ "sessions": [ <SessionEntry>, … ] }`, each entry `name` /
   `sessionId` / `cwd` / `lastActivityAt` / `status ∈ {running, was-running}` / optional
-  `wasWorking` / optional `nudgeQueued` / optional `title` / optional `transcriptMtime` /
-  optional `transcriptSize`). `lastActivityAt` stores the **last folded derivation, else the seed**:
-  every Claude turn boundary folds the derived last-message instant onto the row
-  ([Turn-boundary poke](#turn-boundary-poke)), and a row no boundary has reached yet still carries
+  `wasWorking` / optional `wasWorkingShell` / optional `nudgeQueued` / optional
+  `nudgeExclusion` / optional `title` / optional `transcriptMtime` / optional `transcriptSize`).
+  `lastActivityAt` stores the **last folded derivation, else the seed**: every Claude turn boundary
+  folds the derived last-message instant onto the row ([Turn-boundary poke](#turn-boundary-poke)),
+  and a row no boundary has reached yet still carries
   what it was seeded with — the create's wall-clock, replaced by the `SessionStart` hook's stamp when
   that reports. It is the durable **copy** of the live view's field, never its source: the surfaces
   derive per call and fall back to this only where no transcript resolves. `wasWorking` is the
   worker-internal **restore-nudge evidence**: `true` when the session was still working at the moment
   the pod went down. **Absent means it was not working** — a row written before the field existed and a row whose evidence could
-  not be established read alike, so the miss is always the harmless one. `nudgeQueued` is the
+  not be established read alike, so the miss is always the harmless one. `wasWorkingShell` qualifies
+  a `true` `wasWorking`: `true` when the session's turn had finished with a background shell still
+  running, `false` when a turn was in flight. **Absent reads as a turn in flight**, so a verdict a
+  worker from before the field recorded nudges and counts as it always did. `nudgeQueued` is the
   session's own **queued nudge**: `true` when the session asked, ahead of a restart it expected to
   cause, to be nudged at the next boot. **Absent means no nudge is queued**, so a row written before
   the field existed degrades to no nudge on the same terms. The boot restore consumes and clears
-  both; neither ever surfaces north of the registry (no `SessionView`, no status snapshot).
+  all three; none ever surfaces north of the registry (no `SessionView`, no status snapshot).
+  `nudgeExclusion` (`{ "lastUsedAt"?: <datetime> }`) is present while a restore nudge sent on
+  background-shell evidence is kept out of the environment's [`activity`](#get-status--detail): the
+  restore that sends that nudge sets it, recording the session's newest transcript message before it
+  as `lastUsedAt` (absent when none resolves). It holds across later restores until the session has a
+  turn of its own — a prompt after `lastUsedAt` other than the interrupted nudge's wording — which
+  clears it; a queued nudge clears it too. **Absent means no exclusion is in effect.** It is
+  worker-internal like the evidence fields.
   `title` is the row's **derived display label** — the durable copy of what `SessionView.title`
   carries on the live list. **Absent means no title has been established**, and the reader falls
   back to the entry's `name`, matching the worker's own never-empty rule; a registry file written

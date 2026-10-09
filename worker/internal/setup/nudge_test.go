@@ -65,8 +65,8 @@ func TestBuildClaudeCommandResumeCarriesTheQueuedNudge(t *testing.T) {
 // was not caused by the agent's work, and that its cause is known and handled — are both wrong here.
 func TestQueuedNudgeMakesNoClaimAboutTheCause(t *testing.T) {
 	for _, phrase := range []string{"not caused by your work", "already known and handled"} {
-		if strings.Contains(queuedNudge, phrase) {
-			t.Errorf("the queued nudge must not say %q: %s", phrase, queuedNudge)
+		if strings.Contains(session.NudgeQueued.Wording(), phrase) {
+			t.Errorf("the queued nudge must not say %q: %s", phrase, session.NudgeQueued.Wording())
 		}
 	}
 }

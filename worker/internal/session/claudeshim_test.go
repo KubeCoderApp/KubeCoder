@@ -116,8 +116,8 @@ func TestShimStatusFileReadsAsTheCaptureDoes(t *testing.T) {
 	if shimID == captureID {
 		t.Errorf("the shim replayed the capture's session id %q", shimID)
 	}
-	if readClaudeActivity(session.statusHome).wasWorking("interactive-1", shimID) {
-		t.Error("wasWorking said the session was working")
+	if readClaudeActivity(session.statusHome).evidence("interactive-1", shimID).working {
+		t.Error("the capture's evidence said the session was working")
 	}
 }
 

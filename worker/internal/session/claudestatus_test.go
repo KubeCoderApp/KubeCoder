@@ -66,7 +66,7 @@ func TestClaudeActivityAllowlist(t *testing.T) {
 		"sess-waiting": false,
 		"sess-future":  false,
 	} {
-		if got := activity.wasWorking("claude", id); got != want {
+		if got := activity.evidence("claude", id).working; got != want {
 			t.Errorf("wasWorking(%q) = %v, want %v", id, got, want)
 		}
 	}
@@ -116,7 +116,7 @@ func TestClaudeActivityDegradesOnEveryBrokenShape(t *testing.T) {
 	t.Run("no directory", func(t *testing.T) {
 		h := captureLogs(t)
 		activity := readClaudeActivity(filepath.Join(t.TempDir(), "nothing-here"))
-		if activity.wasWorking("claude", "sess-1") {
+		if activity.evidence("claude", "sess-1").working {
 			t.Error("a missing status directory must read as not working")
 		}
 		if len(h.warnings()) == 0 {
@@ -141,7 +141,7 @@ func TestClaudeActivityDegradesOnEveryBrokenShape(t *testing.T) {
 		h := captureLogs(t)
 		activity := readClaudeActivity(cfg.Home)
 		for _, id := range []string{"sess-torn", "sess-nostatus", "sess-txt", "sess-absent"} {
-			if activity.wasWorking("claude", id) {
+			if activity.evidence("claude", id).working {
 				t.Errorf("%q must read as not working", id)
 			}
 		}
@@ -158,7 +158,7 @@ func TestClaudeActivityDegradesOnEveryBrokenShape(t *testing.T) {
 		writeStatusFile(t, dir, "31.json", `{"sessionId":"sess-1","status":"busy"}`)
 
 		h := captureLogs(t)
-		if readClaudeActivity(cfg.Home).wasWorking("claude", "") {
+		if readClaudeActivity(cfg.Home).evidence("claude", "").working {
 			t.Error("a row with no recorded sessionId must read as not working")
 		}
 		if len(h.warnings()) != 1 {
@@ -204,7 +204,7 @@ func TestClaudeActivityDuplicateSessionIdJudgesNewestFile(t *testing.T) {
 		"sess-unstamped":     false,
 		"sess-tie":           true,
 	} {
-		if got := activity.wasWorking("claude", id); got != want {
+		if got := activity.evidence("claude", id).working; got != want {
 			t.Errorf("wasWorking(%q) = %v, want %v", id, got, want)
 		}
 	}
@@ -218,10 +218,10 @@ func TestClaudeActivityMatchesOnSessionIdNotFilename(t *testing.T) {
 	writeStatusFile(t, dir, "51.json", `{"pid":51,"sessionId":"other-pods-session","status":"busy"}`)
 
 	activity := readClaudeActivity(cfg.Home)
-	if activity.wasWorking("claude", "sess-1") {
+	if activity.evidence("claude", "sess-1").working {
 		t.Error("a foreign session's status file must not answer for this row")
 	}
-	if !activity.wasWorking("claude", "other-pods-session") {
+	if !activity.evidence("claude", "other-pods-session").working {
 		t.Error("the id inside the file is the key")
 	}
 }

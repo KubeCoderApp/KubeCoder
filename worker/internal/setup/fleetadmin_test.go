@@ -163,7 +163,7 @@ func TestLaunchLineCarriesTheFleetRegistration(t *testing.T) {
 	}{
 		{"fresh", "claude --mcp-config " + path + " --dangerously-skip-permissions"},
 		{"fresh with a first instruction", "claude --mcp-config " + path + " --dangerously-skip-permissions 'do the thing'"},
-		{"resume with the nudge", "claude --mcp-config " + path + " --resume 8c1f-abc --dangerously-skip-permissions " + shellQuote(restoreNudge)},
+		{"resume with the nudge", "claude --mcp-config " + path + " --resume 8c1f-abc --dangerously-skip-permissions " + shellQuote(session.NudgeInterrupted.Wording())},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessionID, prompt, nudge := "", "", session.NudgeNone

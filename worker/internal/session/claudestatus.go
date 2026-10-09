@@ -5,8 +5,9 @@ package session
 // working. That file is PRIVATE and undocumented — no contract covers it and its shape is pinned to
 // whatever `claude` the image ships (it has already drifted between versions) — so nothing outside
 // this file may come to depend on it. Everything else consumes only the boolean verdicts produced
-// here: the registry row's optional `wasWorking` records the working one, every session list projects
-// it live as the view's `working`, and the environment's use reads the mid-turn one.
+// here: the registry row's optional `wasWorking` records the working one and `wasWorkingShell` whether
+// it was working without a turn in flight, every session list projects the working one live as the
+// view's `working`, and the environment's use reads the mid-turn one.
 
 import (
 	"context"
@@ -165,27 +166,28 @@ func scanClaudeActivity(home string, degraded slog.Level) claudeActivity {
 	return activity
 }
 
-// wasWorking reports whether the named session was still working, and LOGS the outcome for every
+// evidence returns the named session's verdicts for a capture point, and LOGS the outcome for every
 // row it is asked about so a silent "not working" is always visible. A row with no recorded
 // sessionId, and a sessionId with no usable status file (never written, overwritten by a later
-// `claude` that drew the same pid, or dropped by readClaudeActivity), both resolve to false.
-func (a claudeActivity) wasWorking(name, sessionID string) bool {
+// `claude` that drew the same pid, or dropped by readClaudeActivity), both resolve to not working.
+func (a claudeActivity) evidence(name, sessionID string) claudeVerdict {
 	if sessionID == "" {
 		slog.Warn("session has no recorded sessionId; recording it as not working", "name", name)
-		return false
+		return claudeVerdict{}
 	}
 	verdict, ok := a[sessionID]
 	if !ok {
 		slog.Warn("no usable Claude status for session; recording it as not working",
 			"name", name, "sessionId", sessionID)
-		return false
+		return claudeVerdict{}
 	}
-	slog.Info("recorded session activity evidence", "name", name, "sessionId", sessionID, "wasWorking", verdict.working)
-	return verdict.working
+	slog.Info("recorded session activity evidence", "name", name, "sessionId", sessionID,
+		"wasWorking", verdict.working, "midTurn", verdict.midTurn)
+	return verdict
 }
 
-// isWorking is the list path's per-row verdict: wasWorking without its per-row log. A row with no
-// recorded sessionId, or whose sessionId has no usable status file, is not working.
+// isWorking is the list path's per-row verdict: evidence's working one, without its per-row log. A
+// row with no recorded sessionId, or whose sessionId has no usable status file, is not working.
 func (a claudeActivity) isWorking(sessionID string) bool {
 	return a[sessionID].working
 }

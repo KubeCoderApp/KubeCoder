@@ -21,8 +21,8 @@ const MonitorInterval = 3 * time.Second
 
 // Nudge selects which initial prompt a RESUMED session is launched with: none, the one a session
 // interrupted mid-work gets, or the one a session that queued a nudge for a restart it expected gets.
-// The wordings live with the launcher (package setup); this is the choice between them, and it lives
-// here because the launcher interface below is typed with it and the import direction is
+// The launcher (package setup) ships the wording; it lives here because the manager reads the
+// interrupted one back out of a transcript (nudgeexclusion.go) and the import direction is
 // setup -> session.
 type Nudge string
 
@@ -31,6 +31,32 @@ const (
 	NudgeInterrupted Nudge = "interrupted"
 	NudgeQueued      Nudge = "queued"
 )
+
+// restoreNudge is the initial prompt a RESUMED session receives when the registry says it was still
+// working when the pod went down. The wording is settled by operator ruling and ships character for
+// character: a model told only that it was interrupted adopts the interruption as its new task, so
+// the text both removes the open question that motivates diagnosis and forbids the concrete
+// behaviours outright, and points at the transcript rather than at itself. Do not reword it.
+const restoreNudge = "Automated platform notice: your environment was restarted mid-task — routine infrastructure, not the operator stopping you, and not caused by your work. The cause is already known and handled; do not investigate the restart or check logs or events. Continue your original task from where the transcript leaves off."
+
+// queuedNudge is the initial prompt a RESUMED session receives when its registry row carries a nudge
+// the session queued for itself, ahead of a restart it expected to cause. It ships character for
+// character like restoreNudge and says LESS than it: this restart is the one the session asked to be
+// woken after, so the text must not tell it the restart was not caused by its work, nor that the
+// cause is known and handled. Do not reword it.
+const queuedNudge = "Automated platform notice: the environment restart you queued a resume nudge for has happened. Continue your original task from where the transcript leaves off."
+
+// Wording is the prompt each nudge selection ships. NudgeNone carries none; so does any launch that
+// is not a resume, which the launcher decides before it asks.
+func (n Nudge) Wording() string {
+	switch n {
+	case NudgeInterrupted:
+		return restoreNudge
+	case NudgeQueued:
+		return queuedNudge
+	}
+	return ""
+}
 
 // launcher is the per-named-session launch primitive the manager drives for start / restore. It is
 // an interface so the manager (package session) never imports package setup (which holds the
@@ -627,7 +653,7 @@ func (m *Manager) restoreAll() error {
 // registry untouched and leaves the restore doing nothing at all, and a flip that lands SECOND
 // finds every crash-path row already was-running and so skips it, which is what preserves the
 // verdict captured here.
-func (m *Manager) beginRestore() ([]string, map[string]bool, error) {
+func (m *Manager) beginRestore() ([]string, map[string]claudeVerdict, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -670,15 +696,14 @@ func (m *Manager) beginRestore() ([]string, map[string]bool, error) {
 //
 // The state it mutates is not threaded onward: every row is re-read fresh under its own lock in
 // restoreRow. Caller must hold the mutex.
-func (m *Manager) persistCapture(state contracts.RuntimeState, nudges map[string]bool) error {
+func (m *Manager) persistCapture(state contracts.RuntimeState, nudges map[string]claudeVerdict) error {
 	captured := 0
 	for i := range state.Sessions {
 		if state.Sessions[i].Status != contracts.SessionRegistryStatusRunning {
 			continue
 		}
-		working := nudges[state.Sessions[i].Name]
 		state.Sessions[i].Status = contracts.SessionRegistryStatusWasRunning
-		state.Sessions[i].WasWorking = &working
+		recordEvidence(&state.Sessions[i], nudges[state.Sessions[i].Name])
 		captured++
 	}
 	if captured == 0 {
@@ -692,13 +717,16 @@ func (m *Manager) persistCapture(state contracts.RuntimeState, nudges map[string
 // INSIDE that lock so every iteration is a whole read-modify-write cycle (registry-and-tmux.md): an
 // operation that landed in the gap between two iterations is carried forward instead of being
 // clobbered by a snapshot read before it, and a row a mid-boot Stop removed is skipped instead of
-// being resurrected. nudge is the verdict captured before the first relaunch, handed over by name.
+// being resurrected. evidence is the verdict captured before the first relaunch, handed over by name.
+// The transcript facts the row's nudge exclusion rests on are read first, off the lock (WK-08).
 // Caller must NOT hold the mutex.
 //
 // It reports whether the restore may CARRY ON. A false means the SIGTERM flip has landed: this row
 // and every row behind it are left untouched and unlaunched — the pod is exiting — each keeping the
 // status and verdict the flip or beginRestore's capture gave it.
-func (m *Manager) restoreRow(name string, nudge bool) (bool, error) {
+func (m *Manager) restoreRow(name string, evidence claudeVerdict) (bool, error) {
+	facts := m.readExclusionFacts(name, evidence)
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -713,7 +741,7 @@ func (m *Manager) restoreRow(name string, nudge bool) (bool, error) {
 		slog.Info("session no longer tracked; skipping restore", "name", name)
 		return true, nil
 	}
-	_, err := m.restoreOne(&state, state.Sessions[idx], nudge)
+	_, err := m.restoreOne(&state, state.Sessions[idx], evidence, facts)
 	return true, err
 }
 
@@ -729,17 +757,38 @@ func (m *Manager) restoreRow(name string, nudge bool) (bool, error) {
 // NAME rather than stamped on a snapshot the loop threads through, because each row is re-read fresh
 // under its own lock — a stamped snapshot would be exactly the stale write that re-read exists to
 // avoid. Caller must hold the mutex.
-func (m *Manager) captureRestoreNudges(state contracts.RuntimeState) map[string]bool {
+func (m *Manager) captureRestoreNudges(state contracts.RuntimeState) map[string]claudeVerdict {
 	activity := readClaudeActivity(m.cfg.Home)
-	nudges := make(map[string]bool, len(state.Sessions))
+	nudges := make(map[string]claudeVerdict, len(state.Sessions))
 	for _, s := range state.Sessions {
 		if s.Status == contracts.SessionRegistryStatusRunning {
-			nudges[s.Name] = activity.wasWorking(s.Name, s.SessionId)
+			nudges[s.Name] = activity.evidence(s.Name, s.SessionId)
 			continue
 		}
-		nudges[s.Name] = s.WasWorking != nil && *s.WasWorking
+		nudges[s.Name] = recordedEvidence(s)
 	}
 	return nudges
+}
+
+// recordEvidence stamps a capture point's verdict on a row: wasWorking, and for a working session
+// wasWorkingShell, whether its turn had finished with a background shell still running.
+func recordEvidence(e *contracts.SessionEntry, v claudeVerdict) {
+	working := v.working
+	e.WasWorking = &working
+	e.WasWorkingShell = nil
+	if working {
+		shell := !v.midTurn
+		e.WasWorkingShell = &shell
+	}
+}
+
+// recordedEvidence reads back the verdict a capture point stamped on a row. A working verdict with no
+// wasWorkingShell reads as a turn in flight: a worker from before the qualifier recorded it, and it
+// cannot tell the two apart.
+func recordedEvidence(e contracts.SessionEntry) claudeVerdict {
+	working := e.WasWorking != nil && *e.WasWorking
+	shell := working && e.WasWorkingShell != nil && *e.WasWorkingShell
+	return claudeVerdict{working: working, midTurn: working && !shell}
 }
 
 // chooseNudge picks the prompt this restore resumes the row with. A queued nudge OUTRANKS the
@@ -773,11 +822,20 @@ func chooseNudge(entry contracts.SessionEntry, wasWorking bool) Nudge {
 // recomputes the evidence from scratch, so a session cut off a second time is nudged again, while a
 // queued request fires once and is gone. The clear is owed on every path, the skip-if-alive one
 // (which launches nothing) included.
-func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.SessionEntry, wasWorking bool) (contracts.SessionEntry, error) {
+//
+// And it is where the row's nudge exclusion is decided (nudgeexclusion.go): ended once facts show a
+// turn of the session's own since it was set, then carried, dropped or started by the nudge this
+// restore launches with.
+func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.SessionEntry, evidence claudeVerdict, facts exclusionFacts) (contracts.SessionEntry, error) {
 	name := entry.Name
-	nudge := chooseNudge(entry, wasWorking)
+	nudge := chooseNudge(entry, evidence.working)
 	entry.WasWorking = nil
+	entry.WasWorkingShell = nil
 	entry.NudgeQueued = nil
+	facts = facts.of(entry)
+	if facts.ownTurn {
+		entry.NudgeExclusion = nil
+	}
 
 	if m.launcher.TmuxAlive(name) {
 		slog.Info("session already alive; skipping restore", "name", name)
@@ -789,7 +847,9 @@ func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.Sess
 	if entry.SessionId != "" {
 		mode = "resume"
 	}
-	slog.Info("restoring session", "name", name, "mode", mode, "cwd", entry.Cwd, "nudge", nudge)
+	entry.NudgeExclusion = exclusionAfter(entry.NudgeExclusion, nudge, evidence, facts)
+	slog.Info("restoring session", "name", name, "mode", mode, "cwd", entry.Cwd, "nudge", nudge,
+		"nudgeExcluded", entry.NudgeExclusion != nil)
 	// Launch in the row's recorded absolute cwd, routed through resolveCwd: an absolute recorded
 	// cwd is returned verbatim (the normal path), while an (unexpected) empty recorded cwd falls
 	// back to the env.cwd default rather than launching in "", keeping resolveCwd the single
@@ -1206,8 +1266,7 @@ func (m *Manager) FlipRunningToWasRunning() error {
 	for i := range state.Sessions {
 		if state.Sessions[i].Status == contracts.SessionRegistryStatusRunning {
 			state.Sessions[i].Status = contracts.SessionRegistryStatusWasRunning
-			working := activity.wasWorking(state.Sessions[i].Name, state.Sessions[i].SessionId)
-			state.Sessions[i].WasWorking = &working
+			recordEvidence(&state.Sessions[i], activity.evidence(state.Sessions[i].Name, state.Sessions[i].SessionId))
 			count++
 		}
 	}

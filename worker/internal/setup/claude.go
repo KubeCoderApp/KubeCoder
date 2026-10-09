@@ -377,39 +377,13 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 	return nil
 }
 
-// restoreNudge is the initial prompt a RESUMED session receives when the registry says it was still
-// working when the pod went down. The wording is settled by operator ruling and ships character for
-// character: a model told only that it was interrupted adopts the interruption as its new task, so
-// the text both removes the open question that motivates diagnosis and forbids the concrete
-// behaviours outright, and points at the transcript rather than at itself. Do not reword it.
-const restoreNudge = "Automated platform notice: your environment was restarted mid-task — routine infrastructure, not the operator stopping you, and not caused by your work. The cause is already known and handled; do not investigate the restart or check logs or events. Continue your original task from where the transcript leaves off."
-
-// queuedNudge is the initial prompt a RESUMED session receives when its registry row carries a nudge
-// the session queued for itself, ahead of a restart it expected to cause. It ships character for
-// character like restoreNudge and says LESS than it: this restart is the one the session asked to be
-// woken after, so the text must not tell it the restart was not caused by its work, nor that the
-// cause is known and handled. Do not reword it.
-const queuedNudge = "Automated platform notice: the environment restart you queued a resume nudge for has happened. Continue your original task from where the transcript leaves off."
-
-// nudgeText is the prompt each nudge selection ships. NudgeNone carries none; so does any launch
-// that is not a resume, which BuildClaudeCommand decides before it asks.
-func nudgeText(nudge session.Nudge) string {
-	switch nudge {
-	case session.NudgeInterrupted:
-		return restoreNudge
-	case session.NudgeQueued:
-		return queuedNudge
-	}
-	return ""
-}
-
 // BuildClaudeCommand builds the tmux command that launches (or resumes) the named Claude
 // session in the resolved absolute cwd. The cwd is the launch cd target used VERBATIM (no
 // WorkRoot join — the manager resolved it; D081). The session name is both the tmux session name
 // and the value the inner command exports as $KUBECODER_SESSION_NAME, so each session's hook keys
 // its started-session report by its own name regardless of the tmux server's global environment.
 //
-// nudge appends its wording (nudgeText) as the resumed session's positional prompt, which Claude
+// nudge appends its wording (Nudge.Wording) as the resumed session's positional prompt, which Claude
 // SUBMITS as a user turn (measured) rather than leaving in the composer — so the model reads it as
 // its next turn. It is honoured on a RESUME only: a fresh launch has no transcript to carry on from.
 //
@@ -430,7 +404,7 @@ func BuildClaudeCommand(name, sessionID, cwd string, nudge session.Nudge, initia
 	claude := "claude " + fleet + "--dangerously-skip-permissions"
 	if sessionID != "" {
 		claude = fmt.Sprintf("claude %s--resume %s --dangerously-skip-permissions", fleet, shellQuote(sessionID))
-		if text := nudgeText(nudge); text != "" {
+		if text := nudge.Wording(); text != "" {
 			claude += " " + shellQuote(text)
 		}
 	} else if initialPrompt != "" {
