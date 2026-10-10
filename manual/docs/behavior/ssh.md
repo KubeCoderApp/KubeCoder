@@ -162,6 +162,15 @@ one, both or neither; where it offers both, take whichever suits.
 - **An environment built before the transport was turned on has none of it** until its pod is next
   built — the deploy's own roll, or a [restart](restart.md).
 
+## When a connection drops
+
+Ending a connection — `exit`, or closing the VS Code window — ends its session on the environment
+at once. A client that vanishes without ending it — a workstation that crashed or was switched off,
+a network that went away — leaves its session open for about 15 to 16 minutes. The server's check
+for a dead client runs only while the connection is quiet, and a Remote-SSH connection rarely is, so
+the session lasts until the environment's network stack gives up retrying. Until then it counts as
+an open session, and the environment as in use.
+
 ## A word on exposure
 
 Port 22 on the environment's own address, reachable to anything that can reach it on your network,

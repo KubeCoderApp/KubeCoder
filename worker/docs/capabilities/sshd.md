@@ -62,6 +62,14 @@ fixes:
 - **`StrictModes no`**, because the volume is a kubelet-made emptyDir whose ownership sshd would
   otherwise reject; `PidFile none`, since nothing reads one; `UseDNS no`; `internal-sftp` as the
   SFTP subsystem; and a 30s × 3 client-alive probe.
+- **The client-alive probe misses a client that vanishes mid-stream.** OpenSSH sends it only when
+  its `ppoll()` loop times out with nothing ready, so activity on any channel within each 30s window
+  postpones it — and a Remote-SSH connection's forwarded VS Code server stream is that activity —
+  while `TCPKeepAlive` probes only idle connections, never one with unacknowledged data in flight.
+  After an unclean disconnect the session, and the [open-session count](#open-sessions) with it,
+  therefore lasts until the pod's kernel stops retransmitting: `net.ipv4.tcp_retries2 = 15`, about
+  15–16 minutes. A clean disconnect is unaffected, and upstream OpenSSH has the same loop, so an
+  upgrade does not change it.
 - **`HostCertificate` appears with the file.** The line is emitted only when a certificate is on the
   volume, which is why the config is re-rendered before a running daemon is told to re-read it.
 
