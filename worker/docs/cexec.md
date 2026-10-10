@@ -127,7 +127,9 @@ activation wrapper composes with it, so a tool declaring one runs the wrapper **
 
 `-s` reads the script body from stdin and is mutually exclusive with a remote command and with `-t`;
 `-T` plus `-s` is legal. PTY is forced on by `-t` and off by `-T` and by `-s`; otherwise it defaults on
-iff **both** stdin and stdout are TTYs — the ssh default.
+iff **both** stdin and stdout are TTYs — the ssh default. Off a PTY the child gets the caller's own
+descriptors, so `-T` allocates no PTY but hides no terminal the caller has: a stdout that is the
+caller's terminal is still a tty in the child, and a piped stream arrives byte-exact.
 
 ### The remote command is argv-exact (D214)
 

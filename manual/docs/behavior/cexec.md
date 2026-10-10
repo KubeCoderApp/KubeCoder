@@ -244,6 +244,13 @@ keystroke handling left to your own terminal.
 `kc cexec <container> go build ./... 2>build.err` splits them, and the command reads **your** stdin:
 `kc cexec <container> python - < script.py` feeds it the file.
 
+**Without a PTY the command gets your own streams**, not copies of them: your stdin, stdout and
+stderr are handed to it as they are. A pipe or a file stays that pipe or file and its bytes arrive
+unchanged, line endings included, so `printf '%s' "$value" | kc cexec <container> <command>` hands
+the command exactly what you piped. A stream that is your terminal stays your terminal: with `-T`,
+or with only stdin piped, a stdout on your terminal is still a tty to the command. Only a PTY — `-t`, or both
+streams on a terminal — puts a terminal between you and the command, and its carriage returns with it.
+
 ## When the command ends
 
 *On a terminal* below means the **session** got one, which [the table above](#when-you-get-a-terminal)
