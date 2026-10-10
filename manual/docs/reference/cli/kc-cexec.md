@@ -12,9 +12,15 @@ Usage:
 
 Flags:
   -t  force a PTY on (interactive TUIs); the local terminal goes raw and is restored on exit.
-  -T  force a PTY off.
+  -T  force a PTY off, even with both streams on a terminal.
   -s  read the script body from stdin (mutually exclusive with a command).
   --  terminate cexec's flags so a remote command may start with a dash.
+
+By default cexec allocates a PTY exactly when both its stdin and its stdout are terminals, as ssh
+does; -s never allocates one. Without a PTY the command gets your own stdin, stdout and stderr, not
+copies: a pipe or a file stays that pipe or file and its bytes arrive unchanged, and a stream that is
+your terminal stays your terminal — so under -T, or with only stdin piped, a stdout on your terminal
+is still a tty to the command.
 
 With no command, cexec opens a shell in the tool the way ssh host does: the remote command defaults
 to bash and the PTY rule is unchanged, so at a terminal you get an interactive shell and with stdin

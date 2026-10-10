@@ -446,6 +446,44 @@ func TestAttachTerminalDrainsOutputArrivingAfterTheCommandExits(t *testing.T) {
 	}
 }
 
+// -T at a terminal, the case a byte-exact pipe through cexec turns on: stdin piped, stdout the
+// operator's terminal. No PTY is allocated, so the child gets the caller's OWN streams: its stdin is
+// the pipe with every byte unchanged, a carriage return included, and its stdout is the very terminal
+// the test opened — not one the daemon made — so it is still a tty to the command.
+func TestForcedOffAtATerminalHandsTheChildTheCallersOwnStreams(t *testing.T) {
+	local := redirectTerminal(t)
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = inR.Close() })
+	go func() {
+		_, _ = inW.WriteString("one\r\ntwo\n")
+		_ = inW.Close()
+	}()
+	swapStdio(t, inR, local.slave, local.slave)
+	d, errb := terminalDeps(t)
+
+	code := Run(d, []string{"-T", "tool", "sh", "-c", `printf 'stdin='; readlink /proc/self/fd/0; ` +
+		`printf 'stdout='; readlink /proc/self/fd/1; [ -t 1 ] && echo stdout-is-a-tty; ` +
+		`echo "bytes=$(od -An -tx1 | tr -d ' \n')"; echo end-of-report`})
+	if code != 0 {
+		t.Fatalf("Run = %d, want 0 (stderr %q)", code, errb.String())
+	}
+
+	out := strings.ReplaceAll(local.waitFor(t, "end-of-report"), "\r", "")
+	for _, want := range []string{
+		"stdin=pipe:",
+		"stdout=" + local.slave.Name() + "\n",
+		"stdout-is-a-tty\n",
+		"bytes=6f6e650d0a74776f0a\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the local terminal carried %q, want %q in it", out, want)
+		}
+	}
+}
+
 // survivorPID reads the pid the deliberately-surviving descendant wrote before it took over the
 // terminal.
 func survivorPID(t *testing.T, pidFile string) int {

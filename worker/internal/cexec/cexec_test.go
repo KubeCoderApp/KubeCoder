@@ -139,6 +139,7 @@ func TestDecidePTY(t *testing.T) {
 		{"-t forces on, no TTY", boolPtr(true), TermState{}, false, true},
 		// TS-02-05: -T forces off even with both TTYs.
 		{"-T forces off, both TTY", boolPtr(false), TermState{StdinTTY: true, StdoutTTY: true}, false, false},
+		{"-T forces off, stdin piped, stdout TTY", boolPtr(false), TermState{StdinTTY: false, StdoutTTY: true}, false, false},
 		// TS-02-06: -s forces off regardless (stdin is the script).
 		{"-s forces off, both TTY", nil, TermState{StdinTTY: true, StdoutTTY: true}, true, false},
 	}
