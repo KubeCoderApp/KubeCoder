@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/charmbracelet/colorprofile"
 	"golang.org/x/term"
@@ -22,7 +23,8 @@ const ProjectYAMLEnvOverride = "KUBECODER_PROJECT_YAML"
 
 // NewDeps wires the production seams: the on-disk byte source, the real subprocess runner, the
 // process working directory as the repo root, os.Stdout/os.Stderr, the real terminal width the
-// status markers are right-aligned at, and whether os.Stdout renders colour. This is the only file
+// status markers are right-aligned at, whether os.Stdout renders colour, and the run log (its
+// directory, the default tail, and the clock and pid that name the file). This is the only file
 // that touches the real filesystem, terminal, or environment — the reader and runner logic are pure
 // over the Deps seams.
 func NewDeps() Deps {
@@ -34,6 +36,10 @@ func NewDeps() Deps {
 		Err:    os.Stderr,
 		Width:  stdoutWidth(),
 		Color:  stdoutColor(),
+		LogDir: DefaultLogDir,
+		Tail:   DefaultTail,
+		Now:    time.Now,
+		Pid:    os.Getpid(),
 	}
 }
 
@@ -82,7 +88,9 @@ func colorEnabled(w io.Writer, env []string) bool {
 // It deliberately leaves Deps.Width and Deps.Color at their zero values: the fan-out's transcript is
 // captured into a buffer and returned as the surface-③ POST /projects/{verb} body, a WIRE payload —
 // so it renders the fixed-gap no-TTY layout, uncoloured, ALWAYS, by construction, and can never
-// become dependent on whatever terminal (if any) the daemon happens to have been started with.
+// become dependent on whatever terminal (if any) the daemon happens to have been started with. It
+// leaves Deps.LogDir and Deps.Tail at zero for the same reason: the transcript stays the status lines
+// and failure dumps, with no tail and no footer naming a file its fleet callers cannot open.
 func NewDepsForRepo(repoRoot string, out, errW io.Writer) Deps {
 	path := filepath.Join(repoRoot, DefaultProjectYAML)
 	return Deps{

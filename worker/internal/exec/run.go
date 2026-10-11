@@ -5,6 +5,7 @@ package exec
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"os/exec"
 	"strings"
@@ -18,10 +19,14 @@ type Spec struct {
 	Env  []string
 	// Shell runs Args[0] via `sh -c` (mirrors subprocess shell=True with a single command).
 	Shell bool
+	// Output, when set, receives the combined stdout+stderr as the command writes it, instead of
+	// it being captured: Run then returns empty output, and its error names the command alone.
+	Output io.Writer
 }
 
 // Runner runs a command spec, returning the captured combined stdout+stderr (on both success
-// and failure) and a non-nil error on a non-zero exit.
+// and failure) — or streaming it to Spec.Output when that is set — and a non-nil error on a
+// non-zero exit.
 type Runner interface {
 	Run(spec Spec) (string, error)
 }
@@ -29,8 +34,9 @@ type Runner interface {
 // OSRunner runs commands via os/exec.
 type OSRunner struct{}
 
-// Run executes spec, returning the captured combined stdout+stderr. On a non-zero exit it
-// returns the output plus an error including the trimmed output.
+// Run executes spec, returning the captured combined stdout+stderr, or streaming it to spec.Output
+// when that is set. On a non-zero exit it returns the output plus an error including the trimmed
+// output; a streamed command's error names the command and its exit status alone.
 func (OSRunner) Run(spec Spec) (string, error) {
 	var cmd *exec.Cmd
 	var printable string
@@ -48,6 +54,15 @@ func (OSRunner) Run(spec Spec) (string, error) {
 		slog.Info("run", "cmd", printable, "cwd", spec.Cwd)
 	} else {
 		slog.Info("run", "cmd", printable)
+	}
+
+	if spec.Output != nil {
+		cmd.Stdout = spec.Output
+		cmd.Stderr = spec.Output
+		if err := cmd.Run(); err != nil {
+			return "", fmt.Errorf("command failed: %s: %w", printable, err)
+		}
+		return "", nil
 	}
 
 	out, err := cmd.CombinedOutput()

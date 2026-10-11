@@ -921,7 +921,10 @@ func newProjectCmd() *cobra.Command {
 			"verbs (setup/build/test/lint) run each selected component's statements in file order " +
 			"with terse init.d-style output: setup and build stop at the first failing statement, " +
 			"test and lint run every statement and exit non-zero if any failed; build, test and lint " +
-			"exit 3 when no statement ran in the requested scope; `list` and `info` " +
+			"exit 3 when no statement ran in the requested scope. A passing statement prints the last " +
+			"lines of its output under its status line (--tail), and every run streams its full output " +
+			"into a log file under " + projectcli.DefaultLogDir + ", which the run's last line names; " +
+			"the directory keeps the newest 20 runs. `list` and `info` " +
 			"introspect the manifest without running anything. It is pure-local: it reads the file " +
 			"and runs subprocesses, with no worker daemon, controller, or Kubernetes contact.",
 		Args: cobra.NoArgs,
@@ -990,7 +993,7 @@ func newProjectInfoCmd() *cobra.Command {
 // StringSlice, giving WK-06's union of repeatable AND comma-list values for free. A positional
 // argument names a component exactly as a `--project` value does, and the two join one selection, so
 // cobra rejects no positional here: the runner owns the unknown-component and manifest-error exit
-// codes via the `exit` seam.
+// codes via the `exit` seam. `--tail` sets Deps.Tail over the constructor's default.
 //
 // `--project`'s completion is registered here for the same reason — once in source, on all four
 // commands. Its error is discarded because the flag it names is registered on the line above, so the
@@ -998,18 +1001,22 @@ func newProjectInfoCmd() *cobra.Command {
 func newProjectVerbCmd(verb, short string) *cobra.Command {
 	var projects []string
 	var verbose bool
+	var tail int
 	cmd := &cobra.Command{
 		Use:               verb + " [component...]",
 		Short:             short,
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: projectComponentArgCompletion,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(projectRun(projectDeps(), verb, append(args, projects...), verbose))
+			d := projectDeps()
+			d.Tail = tail
+			exit(projectRun(d, verb, append(args, projects...), verbose))
 			return nil
 		},
 	}
 	cmd.Flags().StringSliceVar(&projects, "project", nil, "component(s) to run (repeatable and/or comma-separated); default all")
 	_ = cmd.RegisterFlagCompletionFunc("project", projectComponentCompletion)
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "stream raw output for every command (debugging aid; discouraged)")
+	cmd.Flags().IntVar(&tail, "tail", projectcli.DefaultTail, "lines of a passing command's output to print under its status line; 0 prints none")
 	return cmd
 }

@@ -12,5 +12,6 @@ Usage:
 Flags:
   -h, --help              help for test
       --project strings   component(s) to run (repeatable and/or comma-separated); default all
+      --tail int          lines of a passing command's output to print under its status line; 0 prints none (default 5)
   -v, --verbose           stream raw output for every command (debugging aid; discouraged)
 ```

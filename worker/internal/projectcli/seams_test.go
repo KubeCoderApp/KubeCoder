@@ -117,3 +117,19 @@ func TestNeitherConstructorSetsTheStatementEnvironment(t *testing.T) {
 		t.Errorf("NewDepsForRepo().Env = %v, want nil (the fan-out's statements inherit the daemon's)", env)
 	}
 }
+
+// NewDeps keeps a run log with the default tail, its file named by the real clock and pid; the
+// fan-out constructor keeps neither, so its wire transcript carries no tail and no footer.
+func TestNewDepsWiresTheRunLogAndNewDepsForRepoDoesNot(t *testing.T) {
+	d := NewDeps()
+	if d.LogDir != DefaultLogDir || d.Tail != DefaultTail {
+		t.Errorf("NewDeps() LogDir=%q Tail=%d, want %q and %d", d.LogDir, d.Tail, DefaultLogDir, DefaultTail)
+	}
+	if d.Now == nil || d.Pid != os.Getpid() {
+		t.Errorf("NewDeps() must wire the clock and the process id (Now nil=%v, Pid=%d)", d.Now == nil, d.Pid)
+	}
+	r := NewDepsForRepo("/repo", io.Discard, io.Discard)
+	if r.LogDir != "" || r.Tail != 0 {
+		t.Errorf("NewDepsForRepo() LogDir=%q Tail=%d, want both zero — the wire transcript stays the status lines", r.LogDir, r.Tail)
+	}
+}

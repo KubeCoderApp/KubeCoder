@@ -3,14 +3,16 @@ package projectcli
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 )
 
-// fakeRunner records every spec it is asked to run and scripts failure + captured output per
-// statement — no real subprocess. It is the injected wexec.Runner seam.
+// fakeRunner records every spec it is asked to run and scripts failure + combined output per
+// statement — no real subprocess. It is the injected wexec.Runner seam; like the real runner it
+// streams the output to Spec.Output when that is set and returns none.
 type fakeRunner struct {
 	specs []wexec.Spec
 	fail  map[string]bool   // statement -> return a non-zero (error) result
@@ -21,6 +23,10 @@ func (f *fakeRunner) Run(spec wexec.Spec) (string, error) {
 	f.specs = append(f.specs, spec)
 	stmt := spec.Args[0]
 	out := f.out[stmt]
+	if spec.Output != nil {
+		io.WriteString(spec.Output, out)
+		out = ""
+	}
 	if f.fail[stmt] {
 		return out, fmt.Errorf("command failed: %s", stmt)
 	}
@@ -61,8 +67,8 @@ projects:
 `, verb)
 }
 
-// Success prints one terse [  OK  ] line per statement and DISCARDS the command output — for every
-// verb, including the two that carry on past a failure.
+// With no tail (the fan-out's Deps), success prints one terse [  OK  ] line per statement and
+// DISCARDS the command output — for every verb, including the two that carry on past a failure.
 func TestRunVerbSuccessDiscardsOutput(t *testing.T) {
 	for _, verb := range []string{VerbSetup, VerbBuild, VerbTest, VerbLint} {
 		t.Run(verb, func(t *testing.T) {

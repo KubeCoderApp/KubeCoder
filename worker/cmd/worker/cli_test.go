@@ -920,6 +920,35 @@ func TestProjectSelectionAndVerboseThreaded(t *testing.T) {
 	}
 }
 
+// --tail N threads into the Deps the runner gets, over the constructor's default; without it the
+// default tail stands. Every execution verb carries the flag.
+func TestProjectTailThreaded(t *testing.T) {
+	orig := projectRun
+	t.Cleanup(func() { projectRun = orig })
+
+	gotTail := -1
+	projectRun = func(d projectcli.Deps, _ string, _ []string, _ bool) int { gotTail = d.Tail; return 0 }
+
+	for _, verb := range []string{"setup", "build", "test", "lint"} {
+		gotTail = -1
+		if code, _, stderr := runCLI(t, []string{"project", verb, "--tail", "12"}); code != 0 {
+			t.Fatalf("%s --tail 12 exit = %d; stderr:\n%s", verb, code, stderr)
+		}
+		if gotTail != 12 {
+			t.Errorf("%s --tail 12 threaded Tail=%d, want 12", verb, gotTail)
+		}
+	}
+	if code, _, _ := runCLI(t, []string{"project", "test"}); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if gotTail != projectcli.DefaultTail {
+		t.Errorf("default threaded Tail=%d, want %d", gotTail, projectcli.DefaultTail)
+	}
+	if code, _, _ := runCLI(t, []string{"project", "test", "--tail", "0"}); code != 0 || gotTail != 0 {
+		t.Errorf("--tail 0: exit %d, Tail=%d; want 0 and 0", code, gotTail)
+	}
+}
+
 // an unknown flag on an execution verb is a cobra usage error (exit 2), raised before the seam runs.
 // (A positional is a component name; an unknown one is the runner's rejection —
 // TestProjectVerbUnknownPositionalComponent.)

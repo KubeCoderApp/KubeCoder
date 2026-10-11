@@ -9,8 +9,9 @@
 // This package owns the reader + parsed-manifest shape (manifest.go) and the execution runner
 // (this file); the `list`/`info` introspection verbs (slice 074 task 03) reuse Load, Manifest, and
 // ResolveCwd from here. Every external effect — the project.yaml byte source, the subprocess
-// runner, the working directory — is an injectable seam on Deps so the runner is unit-tested with
-// fakes: no real filesystem, no real subprocesses.
+// runner, the working directory, the run-log directory and the clock and pid that name its file — is
+// an injectable seam on Deps so the runner is unit-tested with fakes and a temporary log directory:
+// no real subprocesses.
 package projectcli
 
 import (
@@ -18,6 +19,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
@@ -146,8 +148,9 @@ type Deps struct {
 	// mirroring cexec's Activation seam.
 	Source func() (data []byte, ok bool)
 	// Runner runs one statement per call (Shell:true, cwd = the component's resolved cwd) and
-	// returns the combined captured output plus a non-nil error on a non-zero exit — exactly what
-	// discard-on-success + dump-on-failure needs (the advisory setup runner's seam).
+	// returns the combined captured output plus a non-nil error on a non-zero exit (the advisory
+	// setup runner's seam). When the run keeps a log (LogDir), the spec carries the log file as
+	// Spec.Output and the output is streamed there instead.
 	Runner wexec.Runner
 	// Pwd is the repo root (the process working directory), the base ResolveCwd joins relative
 	// component cwds against.
@@ -159,8 +162,9 @@ type Deps struct {
 	// sets it: it runs inside the daemon, so it pins HOME to the env's home, which is what decides
 	// where a walked checkout's caches and configs land.
 	Env []string
-	// Out is the terse init.d transcript sink (status lines, skip notes, dumped command output);
-	// Err is the hard-error sink (absent/malformed/unknown-component).
+	// Out is the terse init.d transcript sink (status lines, skip notes, tails, dumped command
+	// output, the log footer); Err is the hard-error sink (absent/malformed/unknown-component) and
+	// takes the warning of a log file that cannot be written.
 	Out io.Writer
 	Err io.Writer
 	// Width is the terminal width (columns) the status markers are right-aligned at (WK-04). It is
@@ -178,6 +182,20 @@ type Deps struct {
 	// /projects fan-out, whose transcript is a wire payload) never sets it, and neither does a test's
 	// Deps literal.
 	Color bool
+	// LogDir is where each run streams its statements' full output, one
+	// `<verb>-<UTC timestamp>-<pid>.log` per run, pruned after the run to the newest 20 files and
+	// named in the run's footer (runLog). Its zero value keeps no log: each statement's output is
+	// buffered, and no footer is printed. Only NewDeps sets it — the fan-out's transcript is a wire
+	// payload whose callers cannot open a file in this pod, and the pod-start setup walk keeps its
+	// own transcript.
+	LogDir string
+	// Tail is how many trailing lines of a passing statement's output are printed under its status
+	// line, indented; zero prints none. NewDeps sets DefaultTail and the CLI's `--tail` overrides it;
+	// NewDepsForRepo leaves it zero, so the wire transcript stays the status lines alone.
+	Tail int
+	// Now and Pid name the run's log file; NewDeps wires the clock and the process id.
+	Now func() time.Time
+	Pid int
 }
 
 // Load reads and strict-parses the manifest. It returns (manifest, found, err): found=false means
@@ -244,10 +262,19 @@ func RunManifest(d Deps, m *Manifest, verb string, selected []string) int {
 // one terse status line (WK-04) and, on failure, dumps that command's output. A failure ends the run
 // unless ContinuesAfterFailure(verb), in which case every remaining statement of this and every
 // later component still runs and the accumulated exit code is non-zero. The success path is
-// untouched by that choice: a passing statement prints its marker and nothing else. When every
-// component skipped, the code is ExitNothingRan where ReportsNothingRan(verb); otherwise it comes
-// from the components that ran.
+// untouched by that choice: a passing statement prints its marker and the last Deps.Tail lines of
+// its output (all of it under verbose). When the run keeps a log, its footer names the file, on
+// every exit path. When every component skipped, the code is ExitNothingRan where
+// ReportsNothingRan(verb); otherwise it comes from the components that ran.
 func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
+	log := newRunLog(d, verb)
+	code := runStatements(d, verb, comps, verbose, log)
+	log.finish()
+	return code
+}
+
+// runStatements is runComponents' statement loop, each statement's output going through log.
+func runStatements(d Deps, verb string, comps []Component, verbose bool, log *runLog) int {
 	code := 0
 	ran := false
 	for _, c := range comps {
@@ -259,10 +286,10 @@ func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 		ran = true
 		cwd := ResolveCwd(d.Pwd, c)
 		for _, stmt := range stmts {
-			out, err := d.Runner.Run(wexec.Spec{Args: []string{stmt}, Cwd: cwd, Env: d.Env, Shell: true})
+			out, err := log.run(c.Name+": "+stmt, wexec.Spec{Args: []string{stmt}, Cwd: cwd, Env: d.Env, Shell: true})
 			if err != nil {
 				writeStatus(d, c.Name, stmt, statusFailed)
-				writeOutput(d.Out, out)
+				out.dump(d.Out)
 				if !ContinuesAfterFailure(verb) {
 					return exitError
 				}
@@ -271,7 +298,9 @@ func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 			}
 			writeStatus(d, c.Name, stmt, statusOK)
 			if verbose {
-				writeOutput(d.Out, out)
+				out.dump(d.Out)
+			} else {
+				writeTail(d.Out, out.tail(d.Tail))
 			}
 		}
 	}
@@ -374,17 +403,4 @@ func statusLine(width int, color bool, name, stmt string, tag statusTag) string 
 		return prefix + statusGap + tag.render(color)
 	}
 	return prefix + strings.Repeat(" ", pad) + tag.render(color) + strings.Repeat(" ", statusTrailing)
-}
-
-// writeOutput dumps a command's captured combined output verbatim, guaranteeing a trailing newline
-// so a status line never runs onto the same line as the previous command's output. Empty output is
-// nothing to dump.
-func writeOutput(w io.Writer, out string) {
-	if out == "" {
-		return
-	}
-	io.WriteString(w, out)
-	if !strings.HasSuffix(out, "\n") {
-		io.WriteString(w, "\n")
-	}
 }
