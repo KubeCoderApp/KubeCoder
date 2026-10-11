@@ -2,11 +2,11 @@
 # mirrors the Jenkinsfile's stage order: the Python workspace, then the Go worker,
 # then the two VS Code extensions — the in-pod one, then the desktop one — then the manual.
 #
-# Why the four Python subprojects are NOT separate components: they are members of
+# Why the five Python subprojects are NOT separate components: they are members of
 # one uv workspace under one pytest config, whose `testpaths` already covers every
 # member, the tools/ contracts-codegen suite and the manual image's entrypoint
 # suite. Splitting them into components
-# would make a full `kc project test` run the same suite five times over — so
+# would make a full `kc project test` run the same suite six times over — so
 # `root` owns the whole Python gate, exactly as tools/run_tests.py does today. To
 # run one app's tests alone, use the command its own CLAUDE.md documents
 # (`uv run pytest controller`).
@@ -15,8 +15,8 @@
 # these verbs call (the two package-extension.sh scripts) stay cexec-free, because
 # Jenkins runs the same scripts and has neither `cexec` nor `kc`.
 #
-# Not wired up on purpose: the eight container images. CI builds them with
-# `helmCharts.kaniko2(...)`, there is no local docker-build chain to port, and eight
+# Not wired up on purpose: the nine container images. CI builds them with
+# `helmCharts.kaniko2(...)`, there is no local docker-build chain to port, and nine
 # kaniko builds in the default `kc project build` sweep would make the sweep too
 # slow to be a per-task gate. Build one by hand when a Dockerfile changes — the
 # context is the repository root, as it is in CI, and `kaniko` streams it to the
@@ -33,8 +33,9 @@ projects:
   root:
     description: >-
       The uv workspace — the FastAPI controller, the Telegram bot, the MCP adapter,
-      the shared kubecoder-contracts package, and the tools/ contracts-codegen
-      suite. One ruff config and one pytest config cover the whole Python tree.
+      the controller pod's tunnel-reclaim actuator, the shared kubecoder-contracts
+      package, and the tools/ contracts-codegen suite. One ruff config and one
+      pytest config cover the whole Python tree.
     jenkins: KubeCoder/Build-Main
     # --all-packages: the workspace root is package = false, so a plain `uv sync`
     # installs only the root dev group and none of the members.

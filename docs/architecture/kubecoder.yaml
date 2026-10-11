@@ -1,17 +1,18 @@
 # KubeCoder — hand-authored producer artifact.
 #
-# The logical control plane: the six in-house «SoftwareProduct» identities
-# (controller, bot, mcp, worker, the desktop VS Code extension, and the operator
-# manual), the wire surface each realizes, and the dependency edges between them
-# and out to third-party SaaS. KubeCoderDeploy (producer kubecoder-deploy)
-# deploys the prd instances and owns those and the interfaces they expose; its
-# architecture.yaml maps the controller, bot, mcp and manual images to these
-# product ids (by hint, resolved to UUID from the published dataset), so the hints
-# kubecoder-{controller,bot,mcp,manual} are load-bearing — do not rename.
+# The logical control plane: the seven in-house «SoftwareProduct» identities
+# (controller, bot, mcp, worker, the desktop VS Code extension, the operator
+# manual, and the controller pod's tunnel-reclaim actuator), the wire surface each
+# realizes, and the dependency edges between them and out to third-party SaaS.
+# KubeCoderDeploy (producer kubecoder-deploy) deploys the prd instances and owns
+# those and the interfaces they expose; its architecture.yaml maps the controller,
+# bot, mcp, manual and tunnel-reclaim images to these product ids (by hint,
+# resolved to UUID from the published dataset), so the ids
+# kubecoder-{controller,bot,mcp,manual} and kube-coder-tunnel-reclaim are
+# load-bearing — do not rename.
 #
-# The controller pod's other two sidecars get no product here: kubecoder-ingress
-# is stock nginx with a baked routing config (it is ss:nginx, not a KubeCoder
-# product), and kube-coder-tunnel-reclaim is built and owned by DockerImages.
+# The controller pod's ingress sidecar gets no product here: kubecoder-ingress is
+# stock nginx with a baked routing config (it is ss:nginx, not a KubeCoder product).
 #
 # External SaaS (GitHub, Anthropic, Telegram, VS Code Dev Tunnels) live in the
 # Architecture repo's external-services.yaml and are referenced by UUID; the
@@ -102,6 +103,19 @@ applicationComponents:
     sourceRepository: git:pvginkel/KubeCoder
     logo: kubecoder
 
+  - id: app:kube-coder-tunnel-reclaim,2febafe3-ac93-449f-855a-3c853df5f0b5
+    label: KubeCoder Tunnel Reclaim
+    summary: >-
+      Reclaim-actuator sidecar for KubeCoder dev tunnels, in the controller pod:
+      given an env's code_tunnel.json it runs `code tunnel unregister` with the
+      shared account login and reports success or failure. The controller is its
+      sole caller, over pod loopback.
+    introduced: 2026-07-23
+    lifecycle: active
+    stereotype: SoftwareProduct
+    sourceRepository: git:pvginkel/KubeCoder
+    logo: kubecoder
+
 applicationServices:
   - id: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
     label: Controller REST API
@@ -134,6 +148,12 @@ applicationServices:
       set — as prd sets it — a second Service publishes the same pod on the
       internet, behind the adapter's own north gate.
     introduced: 2026-07-11
+    lifecycle: active
+
+  - id: svc:kube-coder-tunnel-reclaim,e2e57255-5d40-41ef-a58c-7e5e28442167
+    label: Tunnel reclaim API
+    summary: Unregisters one dev-tunnel reservation from a posted code_tunnel.json.
+    introduced: 2026-07-23
     lifecycle: active
 
 applicationInterfaces:
@@ -171,6 +191,14 @@ applicationInterfaces:
     introduced: 2026-07-11
     lifecycle: active
 
+  - id: if:kube-coder-tunnel-reclaim-unregister,a1e5f685-c459-427e-a8ac-227307ce60a4
+    label: POST /unregister
+    summary: >-
+      Pod-loopback endpoint taking one env's code_tunnel.json and running
+      `code tunnel unregister`.
+    introduced: 2026-07-23
+    lifecycle: active
+
 relations:
   # ---- each product realizes its wire surface ----
   - id: rel:kubecoder-controller-realizes-api
@@ -184,6 +212,10 @@ relations:
   - id: rel:kubecoder-mcp-realizes-api
     source: app:kubecoder-mcp,2ecc48f5-6fae-4bec-bc10-51a84dfb006e
     target: svc:kubecoder-mcp-api,704619ac-11c1-4fe6-8245-66b5d12e8784
+    type: Realization
+  - id: rel:kube-coder-tunnel-reclaim-provides-api
+    source: app:kube-coder-tunnel-reclaim,2febafe3-ac93-449f-855a-3c853df5f0b5
+    target: svc:kube-coder-tunnel-reclaim,e2e57255-5d40-41ef-a58c-7e5e28442167
     type: Realization
 
   # ---- interfaces assigned to their service ----
@@ -202,6 +234,10 @@ relations:
   - id: rel:kubecoder-mcp-if
     source: if:kubecoder-mcp,625f947b-df38-4870-9c1c-c6983b4e2344
     target: svc:kubecoder-mcp-api,704619ac-11c1-4fe6-8245-66b5d12e8784
+    type: Assignment
+  - id: rel:kube-coder-tunnel-reclaim-unregister-endpoint
+    source: if:kube-coder-tunnel-reclaim-unregister,a1e5f685-c459-427e-a8ac-227307ce60a4
+    target: svc:kube-coder-tunnel-reclaim,e2e57255-5d40-41ef-a58c-7e5e28442167
     type: Assignment
 
   # ---- capabilities ----
@@ -252,6 +288,12 @@ relations:
     source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
     target: svc:kubecoder-worker-control,8d3037a5-7e5a-4455-89d3-97cacf6aef38
     type: Association
+  # controller -> the tunnel-reclaim sidecar in its own pod. Located by a fixed
+  # pod-loopback URL in code, not an env var, so no boundBy recipe.
+  - id: rel:kubecoder-controller-consumes-tunnel-reclaim
+    source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
+    target: svc:kube-coder-tunnel-reclaim,e2e57255-5d40-41ef-a58c-7e5e28442167
+    type: Association
 
   # ---- external SaaS (provider -> consumer Serving; refs into external-services.yaml) ----
   - id: rel:telegram-serves-kubecoder-bot
@@ -273,4 +315,8 @@ relations:
   - id: rel:vscode-dev-tunnels-serves-kubecoder-worker
     source: svc:vscode-dev-tunnels,64867b93-91bf-406f-8427-2001475f43f0
     target: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504
+    type: Serving
+  - id: rel:vscode-dev-tunnels-serves-kube-coder-tunnel-reclaim
+    source: svc:vscode-dev-tunnels,64867b93-91bf-406f-8427-2001475f43f0
+    target: app:kube-coder-tunnel-reclaim,2febafe3-ac93-449f-855a-3c853df5f0b5
     type: Serving

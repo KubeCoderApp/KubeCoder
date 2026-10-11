@@ -64,7 +64,7 @@ RECLAIM_DELAY = 600.0
 # ``stuck_env.TICK`` — deliberately not a controller-config field.
 TICK = 60.0
 
-# The reclaim sidecar (the kube-coder-tunnel-reclaim container in the controller pod): pod-loopback
+# The reclaim sidecar (the tunnel-reclaim container in the controller pod): pod-loopback
 # only, no auth (§10c). Request body = one env's raw ``code_tunnel.json`` bytes; response
 # ``{"ok": bool}``.
 SIDECAR_UNREGISTER_URL = "http://127.0.0.1:8092/unregister"

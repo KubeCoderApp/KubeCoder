@@ -12,7 +12,7 @@ requires-python = ">=3.13"
 package = false
 
 [tool.uv.workspace]
-members = ["packages/*", "controller", "bot", "mcp-server"]
+members = ["packages/*", "controller", "bot", "mcp-server", "tunnel-reclaim"]
 
 [tool.uv.sources]
 kubecoder-contracts = { workspace = true }
@@ -46,6 +46,7 @@ testpaths = [
     "controller",
     "bot",
     "mcp-server",
+    "tunnel-reclaim",
     "tools/contracts_codegen/tests",
     # The manual is not a workspace member, so nothing else here reaches it: this entry is what
     # collects the test that executes the manual image's entrypoint script.
@@ -68,6 +69,7 @@ known-first-party = [
     "kubecoder_controller",
     "kubecoder_bot",
     "kubecoder_mcp",
+    "kubecoder_tunnel_reclaim",
 ]
 
 # Stated at defaults: `ruff format` runs the whole Python tree at ruff's own

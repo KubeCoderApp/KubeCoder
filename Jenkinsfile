@@ -1,5 +1,5 @@
 // Lints and tests KubeCoder, validates its generated contracts and CLI reference, and builds its
-// eight images. It pins seven of them into KubeCoderDeploy's main, which Argo CD syncs to
+// nine images. It pins eight of them into KubeCoderDeploy's main, which Argo CD syncs to
 // kubecoder-dev. The prd pins it writes there take effect when KubeCoder/Promote-PRD advances prd.
 //
 // Controller config:
@@ -416,8 +416,22 @@ pipeline {
             }
         }
 
+        // The controller pod's dev-tunnel reclaim actuator, a loopback-only sidecar.
+        stage('Build kubecoder-tunnel-reclaim image') {
+            steps {
+                container('kaniko') {
+                    script {
+                        helmCharts.kaniko2(dockerfile: 'tunnel-reclaim/Dockerfile', destinations: [
+                            "registry:5000/kubecoder-tunnel-reclaim:dev-${currentBuild.number}",
+                            'registry:5000/kubecoder-tunnel-reclaim:dev-latest',
+                        ])
+                    }
+                }
+            }
+        }
+
         // Hand the build to CD (slice 012, D1): one commit on KubeCoderDeploy's `main` pins the
-        // seven images the chart deploys at this build. Argo CD syncs dev from `main`, so the
+        // eight images the chart deploys at this build. Argo CD syncs dev from `main`, so the
         // commit is what rolls dev. prd follows only when KubeCoder/Promote-PRD retags `dev-<n>`
         // as `prd-<n>` and fast-forwards `prd` to the commit, which is why the prd pins are
         // written now, as a forward reference. claude-shim is built above but not pinned: the
@@ -432,13 +446,15 @@ pipeline {
                                 'images.controller': ":dev-${n}", 'images.bot': ":dev-${n}", 'images.mcp': ":dev-${n}",
                                 'images.ingress': ":dev-${n}", 'images.manual': ":dev-${n}",
                                 'controllerConfig.images.worker': "registry:5000/kubecoder-worker:dev-${n}",
-                                'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:dev-${n}"
+                                'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:dev-${n}",
+                                'images.tunnelReclaim': "registry:5000/kubecoder-tunnel-reclaim:dev-${n}"
                             ],
                             'config/prd/values.yaml': [
                                 'images.controller': ":prd-${n}", 'images.bot': ":prd-${n}", 'images.mcp': ":prd-${n}",
                                 'images.ingress': ":prd-${n}", 'images.manual': ":prd-${n}",
                                 'controllerConfig.images.worker': "registry:5000/kubecoder-worker:prd-${n}",
-                                'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:prd-${n}"
+                                'controllerConfig.images.vsix': "registry:5000/kubecoder-vsix:prd-${n}",
+                                'images.tunnelReclaim': "registry:5000/kubecoder-tunnel-reclaim:prd-${n}"
                             ]
                         ])
                     }
