@@ -16,7 +16,7 @@ dirty-checks there (the dev plugin's `run-loop.md`). What a chart or image chang
   gates through `kc project test` from its own root, and the driver sweeps that repo at loop tail
   the same way. **KubeCoderDeploy and Ansible carry one.** KubeCoderDeploy's is a single `root`
   project whose `test` renders both stages the way Argo CD does and asserts on the rendered objects
-  (`tests/render-chart.py`), plans the Terraform against mocked providers (`tests/terraform.sh`),
+  (`tests/render-chart.py`), plans the Terraform against mocked providers (`tests/terraform-test.sh`),
   and generates and validates the repo's architecture artifact — two `cexec aac-tools` statements,
   so the environment declares `- use: aac-tools` beside `- use: iac`. Ansible's names four
   components: `root`, `ansible` (yamllint + ansible-lint), `terraform` (`terraform fmt -check`) and
