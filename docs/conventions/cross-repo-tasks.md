@@ -77,7 +77,7 @@ stage file, and the four `hook.*` values from KubeCoderDeploy's `.kubecoder/proj
 
 ```bash
 cd /work/KubeCoderDeploy
-cexec iac tests/build-deps.sh
+cexec aac-tools chart-deps
 cexec iac helm template kubecoder-prd chart --namespace kubecoder-prd \
   --values config/prd/values.yaml \
   --set hook.repo=https://github.com/pvginkel/KubeCoderDeploy.git,hook.revision=0123456789abcdef0123456789abcdef01234567,hook.stage=prd,hook.namespace=kubecoder-prd \
