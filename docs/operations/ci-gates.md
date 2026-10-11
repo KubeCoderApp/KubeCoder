@@ -1,6 +1,6 @@
 # CI gates — what `Build-Main` checks before it builds an image
 
-`Jenkinsfile` runs its gates ahead of the eight kaniko image builds, then writes the build's pins. Every
+`Jenkinsfile` runs its gates ahead of the nine kaniko image builds, then writes the build's pins. Every
 one of them fails the build *before* anything is tagged or rolled, so a red `KubeCoder/Build-Main`
 never leaves a half-published image behind. Two more checks ride inside the image builds themselves.
 The pipeline around them is [deploy-operations.md](deploy-operations.md).

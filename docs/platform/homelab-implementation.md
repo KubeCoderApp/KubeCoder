@@ -8,7 +8,7 @@ running deployment, or to tell a homelab artifact apart from a real dependency.
 Four sibling repos hold KubeCoder's part of it: **`/work/KubeCoderDeploy`** (the chart, each stage's
 config, and the Terraform beside them, which Argo CD syncs to both stages —
 [deploy-operations.md](../operations/deploy-operations.md)), **`/work/DockerImages`** (the dev,
-toolchain, samba and tunnel-reclaim images), **`/work/Ansible`** (the node), and
+toolchain, samba and `terraform-backend-git` images), **`/work/Ansible`** (the node), and
 **`/work/KubeCoderConfig`** (the Claude Code plugin marketplace whose skills and agents reach an
 environment as operator content — [operator-skills.md](operator-skills.md)). A change landing in
 one of them follows [cross-repo-tasks.md](../conventions/cross-repo-tasks.md). The homelab services
@@ -32,7 +32,7 @@ KubeCoder leans on — MetalLB, nginxmanager, dnsmasq — are charts of their ow
 | SSH host-certificate CA | step-ca at `https://ca.home`, provisioner `kubecoder-jwk`, one for both stages; the chart mounts its root into the controller pod rather than the image baking it, and a configured `stepCa` refuses startup without it | `config/{dev,prd}/values.yaml`'s `controllerConfig.sshd.stepCa`; chart `controller-ca-configmap.yaml` renders `files/ca/homelab-root.crt` (a copy of the homelab root certificate) and `controller-deployment.yaml` hands the mounted path over as `KUBECODER_STEP_CA_ROOT` |
 | Pod-log deep links | Headlamp | `config/{dev,prd}/values.yaml`'s `controllerConfig.headlampLogsUrl` |
 | Build and deploy | Jenkins builds and promotes; Argo CD syncs each stage from its KubeCoderDeploy branch | [pipeline-dependencies.md](../operations/pipeline-dependencies.md); the operator runbook `/work/Ansible/docs/runbooks/argocd.md` |
-| Dev image, toolchain images, samba, tunnel-reclaim | `/work/DockerImages` — `kube-coder-dev`, `kube-coder-dev-local-home`, the `kube-coder-*-toolchain` set, `samba`, `kube-coder-tunnel-reclaim` | chart `controllerConfig.images` / `toolchains` / `samba`; what KubeCoder may say about their contents is [toolchain-scope.md](../conventions/toolchain-scope.md) (D217) |
+| Dev image, toolchain images, samba, the `terraform-backend-git` service | `/work/DockerImages` — `kube-coder-dev`, `kube-coder-dev-local-home`, the `kube-coder-*-toolchain` set, `samba`, `terraform-backend-git` | chart `controllerConfig.images` / `toolchains` / `samba` / `services`; what KubeCoder may say about their contents is [toolchain-scope.md](../conventions/toolchain-scope.md) (D217) |
 | Operator agent content | `/work/KubeCoderConfig`, installed into the shared `~/.claude` tier | [operator-skills.md](operator-skills.md) (D162) |
 
 ## Where the product still hard-codes this implementation

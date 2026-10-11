@@ -65,8 +65,8 @@ It holds only the operator's own images — their apps plus a few custom base im
 is simply not there: `registry:5000/busybox` returns `NAME_UNKNOWN`, and the catalog
 (`curl http://registry:5000/v2/_catalog` from an in-cluster pod) is all homelab-specific repos.
 KubeCoder's own images come from it — the four controller-pod containers, the bot, the MCP adapter,
-the worker and vsix ship images, the dev and local-home images, the toolchain images and samba are
-all `registry:5000/<image>`.
+the worker and vsix ship images, the dev and local-home images, the toolchain images, samba and the
+`terraform-backend-git` service are all `registry:5000/<image>`.
 
 The node **can** reach upstream registries directly, so the rule when authoring any pod spec, catalog
 entry or env manifest is: **reference a general base image by its upstream source, never through

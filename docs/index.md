@@ -11,7 +11,7 @@ working in.
 
 ## Architecture (`architecture/`)
 
-- [architecture/topology.md](architecture/topology.md) — the seven components, the call graph, and the
+- [architecture/topology.md](architecture/topology.md) — the eight components, the call graph, and the
   six directional rules: the worker daemon originates nothing (D002), nothing is pushed north and
   the client decides what a human is told (D225), a withheld environment is never rendered as gone
   (D248), an in-pod client calls surface ① for its own env (D101) — and may hold a second, fleet-wide
@@ -27,7 +27,8 @@ working in.
 
 `architecture/kubecoder.yaml` is not a topic doc: it is the hand-authored architecture artifact
 (component identities, wire surfaces, dependency edges) that `Jenkinsfile.architecture` validates and
-archives for the homelab federation. Its `kubecoder-{controller,bot,mcp,manual}` id hints are load-bearing.
+archives for the homelab federation. Its `kubecoder-{controller,bot,mcp,manual}` and
+`kube-coder-tunnel-reclaim` id hints are load-bearing.
 
 ## Wire contracts (`api/`)
 
@@ -82,11 +83,11 @@ KubeCoder-specific:
 
 Code and product conventions:
 
-- [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: the four uv workspace
+- [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: the five uv workspace
   members, what sits outside it (the Go worker, the two VS Code extensions, the manual, `tools/`
   and the repo-root `assets/`),
   the root-only lint/test config — `ruff format` owning layout, gated beside `ruff check` (D240) —
-  and the eight images CI builds: seven deployables, two of which bake a subproject's packaged VSIX,
+  and the nine images CI builds: eight deployables, two of which bake a subproject's packaged VSIX,
   plus the `claude` shim that is not one.
 - [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes with
   no external consumers: no compat shims, no API versioning, no tombstones; what the external

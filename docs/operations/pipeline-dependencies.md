@@ -15,11 +15,12 @@ a fork that swaps the whole CI system changes nothing the product does. What eac
 | `JenkinsPipelineUtils` — a shared Groovy library defined outside every repo, so the pipeline is not readable from any checkout | Required by the Jenkins path — homelab-bound | `Jenkinsfile`'s `library identifier` directive |
 | Agent pod templates `jenkins-agent kaniko`, plus the `k8s` and `modern-app-toolchain` sidecars the library's `podYaml` supplies | Required by the Jenkins path — homelab-bound | `Jenkinsfile`'s `agent` (`inheritFrom`; `podYaml`'s `templates`) |
 | `registry:5000/kube-coder-go-toolchain:latest` — the image the Go stage runs, the one the local `go` sidecar runs; it must carry tmux, `jq`, `curl` and a C compiler, and a `DockerImages` build of it reaches CI ungated | Required by the Jenkins path — built in `/work/DockerImages` | `Jenkinsfile`'s `agent`, the `golang` entry of `podYaml`'s `images` |
-| kaniko — all eight image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile`'s `helmCharts.kaniko2` calls (the `stage('Build kubecoder-* image')` blocks) |
+| kaniko — all nine image builds, daemonless, in-cluster | Pluggable, seam: aspirational | `Jenkinsfile`'s `helmCharts.kaniko2` calls (the `stage('Build kubecoder-* image')` blocks) |
 | `crane` on the promotion agent — `Promote-PRD` retags each pinned `dev-<n>` as `prd-<n>` and rebuilds nothing | Required by the promotion path | KubeCoderDeploy's `Jenkinsfile.promote`, its `crane --insecure tag` call |
 | KubeCoderDeploy (`pvginkel/KubeCoderDeploy`) — the chart, each stage's values and Terraform, and the pins Build-Main commits to its `main` | Required by the deploy path — homelab-bound | `Jenkinsfile`'s `stage('Write image pins')` (`cicd.writeVersionPins`) |
 | A pushable OCI registry the cluster can pull from | Required | chart `images.*` values |
 | Egress to the public registries the image bases come from — `docker.io`, and `ghcr.io` for `uv` | Required | every `Dockerfile`'s `FROM`; the pins are below |
+| Egress to `update.code.visualstudio.com` — the tunnel-reclaim image fetches the latest stable `code` CLI there on every build, unpinned, so each build takes whatever release is current | Required | `tunnel-reclaim/Dockerfile`'s CLI download step |
 | Argo CD on the prd cluster — auto-syncs `kubecoder-dev` from KubeCoderDeploy's `main` and `kubecoder-prd` from its `prd` branch, told of a push by the repository's webhook; its PreSync hook applies the stage's Terraform, with state in `pvginkel/TerraformState` under sops+age | Required by the deploy path — homelab-bound | KubeCoderDeploy's `chart/templates/tf-presync-hook.yaml` and `terraform/webhook.tf`; `/work/Ansible/docs/runbooks/argocd.md` |
 | GitHub — the push to `main` is the only build trigger | Required by the Jenkins path | [deploy-operations.md](deploy-operations.md) |
 | The devlock — a cooperative `flock` lease serialising the sessions that roll `kubecoder@dev` (D179) | Required by the run loop | `../KubeCoderSpecs/scripts/devlock.sh`, `.aiworkflowrc`'s `[devlock]` `lease` key |
@@ -35,8 +36,8 @@ re-checked against the new version.
 | --- | --- | --- |
 | Go | `1.26.0` — the module's language version. The Go stage's toolchain is not pinned here: it floats with the shared image above | `worker/go.mod`'s `go` directive |
 | Python | `>=3.13`, driven by uv | every `pyproject.toml` `requires-python` |
-| The Python images' base | `python:3.14-slim` — the interpreter those images actually run, above the workspace floor rather than equal to it | `controller/Dockerfile`'s `FROM`, `bot/Dockerfile`'s `FROM`, `mcp-server/Dockerfile`'s `FROM`, `manual/Dockerfile`'s `FROM` (build stage) |
-| `uv` | `ghcr.io/astral-sh/uv:0.12.5`, copied in from its own image because that base carries none | the same four Dockerfiles, one `COPY --from` each |
+| The Python images' base | `python:3.14-slim` — the interpreter those images actually run, above the workspace floor rather than equal to it | `controller/Dockerfile`'s `FROM`, `bot/Dockerfile`'s `FROM`, `mcp-server/Dockerfile`'s `FROM`, `tunnel-reclaim/Dockerfile`'s `FROM`, `manual/Dockerfile`'s `FROM` (build stage) |
+| `uv` | `ghcr.io/astral-sh/uv:0.12.5`, copied in from its own image because that base carries none | the same five Dockerfiles, one `COPY --from` each |
 | Node | `node:24-bookworm`, plus the library's `modern-app-toolchain` container (`registry:5000/kube-coder-modern-app-toolchain:node-24`) | `Jenkinsfile`'s `agent`: `podYaml`'s `node:24-bookworm` image and its `modern-app-toolchain` template |
 | `go-jsonschema` | `v0.22.0` — the contracts drift gate's generator | `Jenkinsfile`'s `go install github.com/atombender/go-jsonschema` step |
 

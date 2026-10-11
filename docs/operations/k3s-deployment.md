@@ -63,9 +63,9 @@ makes controller and env pods see one coherent filesystem.
 Any registry the node can pull from and CI can push to: in-cluster `registry:2`, one on the VM, or an
 external one. For plain HTTP, declare it in `/etc/rancher/k3s/registries.yaml` with an `http://`
 endpoint and restart k3s — k3s's embedded distributed mirror is **read-only** and no substitute. Push
-the seven component images the chart needs — controller, worker, vsix, bot, mcp, manual, ingress,
-all built by this repo's `Jenkinsfile` — plus your own **dev container**, **toolchain** and
-**localHome** images; what KubeCoder requires *of* those images — never what they contain (D217) —
+the eight component images the chart needs — controller, worker, vsix, bot, mcp, manual, ingress,
+tunnel-reclaim, all built by this repo's `Jenkinsfile` — plus your own **dev container**,
+**toolchain** and **localHome** images; what KubeCoder requires *of* those images — never what they contain (D217) —
 is [image-requirements.md](../platform/image-requirements.md). Name the registry in
 `controllerConfig.digestRegistries` — `plainHttp: true` for a plain-HTTP one — and every environment
 start runs those last three by their current digest, so a node that already holds a build does not
@@ -73,10 +73,11 @@ pull it again. The controller pod asks the registry for each digest itself, so i
 registry too; left unset, every image runs as written
 ([pod-composition.md](../../controller/docs/kubernetes/pod-composition.md#facility-images-are-composed-by-digest-and-no-pull-policy-is-forced-d274)).
 
-Building the seven needs egress beyond your own registry: their bases are upstream references on
+Building the eight needs egress beyond your own registry: their bases are upstream references on
 `docker.io`, plus `ghcr.io` for the pinned `uv`, and the builds fetch dependencies from Debian's
 repositories, PyPI and the Go module proxy — the controller's from smallstep's package repository as
-well ([pipeline-dependencies.md](pipeline-dependencies.md)). The manual image needs no build argument
+well, and tunnel-reclaim's `code` CLI from `update.code.visualstudio.com`
+([pipeline-dependencies.md](pipeline-dependencies.md)). The manual image needs no build argument
 for your host: it bakes a sentinel origin and stamps your `controllerConfig.externalBaseUrl` over it
 at container start ([operator-manual.md](../conventions/operator-manual.md)).
 

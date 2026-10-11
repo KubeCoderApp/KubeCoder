@@ -9,7 +9,7 @@ entirely, reachable only over pod loopback.
 | `ingress` | `kubecoder-ingress` | 8090 | the pure-routing nginx that owns the Service's `targetPort` |
 | `kubecoder-controller` | `kubecoder-controller` | 8080 | the FastAPI control plane |
 | `manual` | `kubecoder-manual` | 8081 | static nginx over the built [operator manual](../conventions/operator-manual.md), plus the desktop extension's published VSIX and version manifest on a path of their own ([vscode-desktop/docs/packaging.md](../../vscode-desktop/docs/packaging.md)) |
-| `tunnel-reclaim` | `kube-coder-tunnel-reclaim` | 8092, loopback | the dev-tunnel reclaim actuator |
+| `tunnel-reclaim` | `kubecoder-tunnel-reclaim` | 8092, loopback | the dev-tunnel reclaim actuator |
 
 All four are `registry:5000` images and all four must be in the registry **before** the chart rolls.
 They share one pod, so a missing sidecar image is not a missing feature — it is a control-plane
@@ -44,9 +44,9 @@ which container gets a readiness probe:
 
 `tunnel-reclaim` is a private actuator, not a front-door concern: it binds **`127.0.0.1:8092` only**
 — no Service, no ingress route, no published port — and runs the stock `code` CLI behind a small
-Flask app. The controller's reaper POSTs an env's `code_tunnel.json` to
-`http://127.0.0.1:8092/unregister` over pod loopback and the sidecar runs `code tunnel unregister` to
-release that tunnel reservation. The ledger, the cap and the confirmation gating are the controller's
+Flask app ([tunnel-reclaim/docs/index.md](../../tunnel-reclaim/docs/index.md)). The controller's
+reaper POSTs an env's `code_tunnel.json` to `http://127.0.0.1:8092/unregister` over pod loopback and
+the sidecar runs `code tunnel unregister` to release that tunnel reservation. The ledger, the cap and the confirmation gating are the controller's
 [tunnel reservations](../../controller/docs/lifecycle/tunnel-reservations.md).
 
 Its only mount is the shared account `token.json`, read-only

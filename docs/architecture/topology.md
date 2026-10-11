@@ -11,6 +11,7 @@ graph legible. The surfaces those calls ride are [wire-surfaces.md](wire-surface
 | **worker** | The in-pod agent, one per env pod, serving the control API ③ (D001) — one static **Go** binary that is six programs selected by its own argv[0] basename: the **env daemon** (`worker`) serving surface ③, the **exec daemon** (`cexecd`) every tool sidecar runs as its container command, the **build daemon** (`kanikod`) the image-builder sidecar runs as its own, the operator/agent **`kc`** CLI, and the `cexec` and `kaniko` clients that reach those two socket daemons ([binary-modes.md](../../worker/docs/binary-modes.md)). |
 | **bot** | The Telegram menu adapter (python-telegram-bot). Holds no business logic; renders a click-first menu over the fleet it holds in memory, seeded from the controller and advanced by the state stream it subscribes to. |
 | **mcp-server** | The north-facing **MCP adapter** (D151) — a Python sibling of the bot that turns an autonomous MCP client's tool calls into the same surface-① calls the bot makes ([adapter-shape.md](../../mcp-server/docs/adapter-shape.md)). Its own chart Deployment. Not the in-pod loopback MCP server (D074), which faces south. |
+| **tunnel-reclaim** | The controller pod's dev-tunnel **reclaim actuator**: a loopback-only sidecar that runs `code tunnel unregister` for the one env's `code_tunnel.json` the controller posts it, and decides nothing itself ([controller-pod-containers.md](../platform/controller-pod-containers.md), [tunnel-reclaim/docs/index.md](../../tunnel-reclaim/docs/index.md)). |
 | **kubecoder-contracts** | The shared Pydantic wire models — the executable counterpart of the `api/*.md` contracts. Imported directly by the controller, bot and adapter; projected into Go for the worker ([go-codegen.md](../../packages/kubecoder-contracts/docs/go-codegen.md)) and into TypeScript for both extensions ([typescript-codegen.md](../../packages/kubecoder-contracts/docs/typescript-codegen.md)). |
 | **vscode-extension** | A KubeCoder-owned VS Code **workspace** extension. It carries the env pod's state into the window attached to it — the pod's sessions off the worker's localhost surface, this env's warnings off surface ①, which it also calls to restart or stop the environment when the operator asks (D101). |
 | **vscode-desktop** | A KubeCoder-owned VS Code **UI** extension, running on the operator's own machine. It holds the whole fleet in its own Activity Bar panel and carries its verbs, calling surface ① as a named client bearing an operator credential — so unlike every other in-window client it is not scoped to one environment, and it works in a window attached to none ([vscode-desktop/docs/index.md](../../vscode-desktop/docs/index.md)). |
@@ -43,7 +44,9 @@ fleet-wide stream from the operator's own machine rather than from the cluster; 
 client that is neither a chart Deployment nor in-pod. The mcp-server is a third north client of ①
 that opens no stream, its caller polling for outcomes instead. Inside the pod, `kc` and the in-pod
 VS Code extension reach the daemon over its unauthenticated loopback listeners — and both also call
-① for the environment they run in.
+① for the environment they run in. The controller also calls tunnel-reclaim, a sidecar in its own
+pod, over pod loopback — a private exchange, not a wire surface
+([tunnel-reservations.md](../../controller/docs/lifecycle/tunnel-reservations.md)).
 
 The two extensions can share one window, and one call crosses between them there: the desktop
 extension's session attach invokes a command the in-pod extension contributes, routed by VS Code

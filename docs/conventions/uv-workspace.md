@@ -10,7 +10,8 @@ mirroring the operator's `/work/DockerImages` convention (D037). What each compo
 
 The Python side is a single **uv workspace** (`requires-python = ">=3.13"`). The root
 `pyproject.toml` is `package = false`: it coordinates members and owns the shared tool config, and is
-not itself installable. `members = ["packages/*", "controller", "bot", "mcp-server"]` resolves to four:
+not itself installable. `members = ["packages/*", "controller", "bot", "mcp-server", "tunnel-reclaim"]`
+resolves to five:
 
 | Member | Distribution | What it is |
 | --- | --- | --- |
@@ -18,10 +19,12 @@ not itself installable. `members = ["packages/*", "controller", "bot", "mcp-serv
 | `controller/` | `kubecoder-controller` | the FastAPI control plane |
 | `bot/` | `kubecoder-bot` | the Telegram adapter |
 | `mcp-server/` | `kubecoder-mcp` | the north-facing MCP adapter (D151) |
+| `tunnel-reclaim/` | `kubecoder-tunnel-reclaim` | the controller pod's dev-tunnel reclaim actuator |
 
-The three apps take contracts as a **workspace source**
+The controller, the bot and the MCP adapter take contracts as a **workspace source**
 (`[tool.uv.sources] kubecoder-contracts = { workspace = true }`), so a model edit is live in all three
-with no publish step.
+with no publish step. tunnel-reclaim takes no contracts dependency: its one caller is the controller,
+over pod loopback, and that exchange is no wire contract.
 
 Because the root is `package = false`, a bare `uv sync` installs only the root `dev` group and **none
 of the members**. Install the real environment with **`uv sync --all-packages --frozen`** — what CI's
@@ -54,8 +57,9 @@ and what `Test root`'s `uv run --no-sync pytest` then runs in.
 - **`tools/`** — repo-root tooling: the contracts codegen and the root `run_tests.py` sweep. Not
   a member either, but `pythonpath = ["."]` puts the workspace root on `sys.path`
   and `testpaths` names the codegen's suite, so one `uv run pytest` covers it alongside
-  `packages`, `controller`, `bot` and `mcp-server`. No image build names a path inside it — the app
-  images take the workspace root whole — so a file moved here breaks an import and nothing else.
+  `packages`, `controller`, `bot`, `mcp-server` and `tunnel-reclaim`. No image build names a path
+  inside it — the app images take the workspace root whole — so a file moved here breaks an import
+  and nothing else.
 - **`assets/`** — the repo's one committed copy of the logo, `kubecoder.png`. Nothing imports it and
   it is on no package path, yet two builds elsewhere in the tree reach it, each through a committed
   relative symlink rather than a second copy: `manual/docs/assets/kubecoder.png`, which MkDocs copies
@@ -73,7 +77,7 @@ and what `Test root`'s `uv run --no-sync pytest` then runs in.
 There is no per-member ruff or pytest section to keep in sync:
 
 - **ruff** — `target-version = "py313"`, `line-length = 100`,
-  `select = ["E","W","F","I","B","C4","UP"]`, an isort `known-first-party` naming all four import
+  `select = ["E","W","F","I","B","C4","UP"]`, an isort `known-first-party` naming all five import
   packages, and a `[tool.ruff.format]` section carrying no keys of its own. Run both from the root:
   `uv run ruff check .` and `uv run ruff format --check .`.
 - **pytest** — `--import-mode=importlib`, so identically-named test modules (`test_health.py`) coexist
@@ -83,7 +87,7 @@ There is no per-member ruff or pytest section to keep in sync:
 **`ruff format` owns wrapping and layout (D240).** It runs over the whole Python tree at ruff's own
 defaults under the `line-length` above, and `ruff format --check .` is a gate everywhere
 `ruff check .` is — the root project's `lint:`, CI's `Lint` stage
-([ci-gates.md](../operations/ci-gates.md)) and the five Python `tools/run_tests.py` scripts, the
+([ci-gates.md](../operations/ci-gates.md)) and the six Python `tools/run_tests.py` scripts, the
 root sweep plus one per workspace member — so layout drift reds a build instead of accumulating.
 Those scripts name the two ruff gates separately, so a red says which of them failed. Neither gate
 rewrites anything; `ruff format .` is the fix. The empty `[tool.ruff.format]` section is stated
@@ -97,8 +101,8 @@ read as the key they stand in for.
 
 ## One image per deployable
 
-CI builds **eight images** with kaniko, one stage each. Seven are deployables, one per app as D053
-has it, and five of those have a workspace member, the Go module or the in-pod extension subproject
+CI builds **nine images** with kaniko, one stage each. Eight are deployables, one per app as D053
+has it, and six of those have a workspace member, the Go module or the in-pod extension subproject
 behind them:
 
 | Image | Dockerfile | Ships as |
@@ -106,12 +110,13 @@ behind them:
 | `kubecoder-controller` | `controller/Dockerfile` | the `kubecoder-controller` Deployment's main container |
 | `kubecoder-bot` | `bot/Dockerfile` | the `kubecoder-bot` Deployment |
 | `kubecoder-mcp` | `mcp-server/Dockerfile` | the `kubecoder-mcp` Deployment |
+| `kubecoder-tunnel-reclaim` | `tunnel-reclaim/Dockerfile` | the controller pod's `tunnel-reclaim` sidecar ([controller-pod-containers.md](../platform/controller-pod-containers.md)) |
 | `kubecoder-worker` | `worker/Dockerfile` | **not** a Deployment — a read-only ImageVolume mounted into every env pod ([worker-delivery.md](../../controller/docs/kubernetes/worker-delivery.md), D121) |
 | `kubecoder-vsix` | `vscode-extension/Dockerfile` | likewise an ImageVolume, carrying the packaged extension and nothing else, on the dev container only |
 
-The three that install a workspace member — controller, bot, mcp — build on the upstream `python`
-image, as does the manual image's build stage, and each copies `uv` in from its own published image
-because that base carries none. What both references are pinned at is
+The four that install a workspace member — controller, bot, mcp, tunnel-reclaim — build on the
+upstream `python` image, as does the manual image's build stage, and each copies `uv` in from its own
+published image because that base carries none. What both references are pinned at is
 [pipeline-dependencies.md](../operations/pipeline-dependencies.md).
 
 Two carry no application code and no workspace member:
@@ -127,8 +132,8 @@ Two carry no application code and no workspace member:
   [controller-ingress.md](../platform/controller-ingress.md).
 
 Both ride *in* the controller's pod as sidecars, so both must be in the registry before the chart
-rolls. So must that pod's fourth container, `kube-coder-tunnel-reclaim` — which is **not** built
-here: it, the env-pod dev image and the toolchain images are built in `/work/DockerImages`.
+rolls, as must that pod's fourth container, tunnel-reclaim. The env-pod dev image and the toolchain
+images are **not** built here: they are built in `/work/DockerImages`.
 
 The **vscode-extension**'s image is packaged in two steps by two subprojects: CI runs
 `worker/scripts/package-extension.sh` (versioned from the build number) to stage a VSIX under
@@ -148,13 +153,13 @@ build's artifact rather than failing.
 Building an image does not by itself roll a release; the deploy paths and their hazards are
 [deploy-operations.md](../operations/deploy-operations.md).
 
-## The eighth image is not a deployable
+## The ninth image is not a deployable
 
-`kubecoder-claude-shim` (`worker/Dockerfile.claude-shim`) is built alongside the seven and ships
+`kubecoder-claude-shim` (`worker/Dockerfile.claude-shim`) is built alongside the eight and ships
 nothing the product runs (D244). It is a `FROM scratch` ImageVolume built out of the **same** Go
 module as `kubecoder-worker` — a second `package main` in it — carrying the stand-in
 `claude` the worker's own suite drives, laid out so the image root is a home directory's `.local`
 ([worker/docs/claude-shim/image.md](../../worker/docs/claude-shim/image.md)). No chart deploys it,
 so Build-Main pins it nowhere and `KubeCoder/Promote-PRD`, which retags only the pins, never
-promotes it: a build publishes all eight images under `dev-*` tags and pins seven
+promotes it: a build publishes all nine images under `dev-*` tags and pins eight
 ([deploy-operations.md](../operations/deploy-operations.md)).

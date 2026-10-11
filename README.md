@@ -25,6 +25,11 @@ Three ship as chart Deployments:
   project, Claude-session and timer tools to an autonomous MCP client — including the
   agent inside an environment granted the `fleetAdmin` capability.
 
+One rides in the controller's pod as a sidecar:
+
+- **tunnel-reclaim** — a loopback-only actuator that runs the VS Code `code` CLI's
+  `tunnel unregister` to release a dev-tunnel reservation the controller's reaper picks.
+
 Two ship inside the environment pod:
 
 - **worker** — a Go in-pod agent (its own `scratch` image, mounted read-only as an
@@ -42,9 +47,9 @@ One runs on the operator's own machine:
   verbs on the rows. It works in a window attached to nothing, is installed from
   `kubecoder.home` rather than a marketplace, and keeps itself current from there.
 
-They share **`packages/kubecoder-contracts`**, the Pydantic wire models projected into
-Go for the worker and into TypeScript for both extensions — generated, committed and
-drift-gated on every side.
+All but tunnel-reclaim share **`packages/kubecoder-contracts`**, the Pydantic wire
+models projected into Go for the worker and into TypeScript for both extensions —
+generated, committed and drift-gated on every side.
 
 ```
 operator ─(Telegram)─▶ bot ────────────────┐
@@ -56,12 +61,12 @@ MCP client ─▶ mcp-server ─────────────────
 
 Mirrors the [`../DockerImages`](../DockerImages) layout — one directory per
 deployable. The Python side is a single **uv** workspace; the worker is a standalone
-Go module and each extension its own Node project. All seven component images build
+Go module and each extension its own Node project. All eight component images build
 **here**, from this repo's own `Jenkinsfile` (controller, worker, vscode-extension,
-bot, mcp-server, manual, controller ingress) — the desktop extension gets none of its
-own, riding into the manual image, which publishes it. An eighth image beside them is
-no component at all: the stand-in `claude` the worker's suite drives, built for CI
-environments to mount. The environment-side images — the dev container and the
+bot, mcp-server, manual, controller ingress, tunnel-reclaim) — the desktop extension
+gets none of its own, riding into the manual image, which publishes it. A ninth image
+beside them is no component at all: the stand-in `claude` the worker's suite drives,
+built for CI environments to mount. The environment-side images — the dev container and the
 toolchain sidecars — are the ones in [`../DockerImages`](../DockerImages). The chart
 that deploys the components, with each stage's config, lives in
 [`../KubeCoderDeploy`](../KubeCoderDeploy), which Argo CD syncs to both stages

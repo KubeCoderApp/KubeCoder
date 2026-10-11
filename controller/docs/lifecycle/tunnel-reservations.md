@@ -32,9 +32,11 @@ shapes the user experience, so it is a considered, baked-in default.
 
 The controller cannot unregister a reservation itself — `code tunnel unregister` takes no target and
 acts only on a local data dir's `code_tunnel.json`. The actuator is the `tunnel-reclaim` sidecar
-container in the controller pod: `ReclaimSidecarClient` POSTs a file's raw bytes to
-`http://127.0.0.1:8092/unregister` (pod loopback only, no auth) and the sidecar runs the CLI against
-the shared account login, answering `{"ok": bool}`. The client's 15 s timeout deliberately outlives
+container in the controller pod
+([tunnel-reclaim/docs/actuator.md](../../../tunnel-reclaim/docs/actuator.md)):
+`ReclaimSidecarClient` POSTs a file's raw bytes to `http://127.0.0.1:8092/unregister` (pod loopback
+only, no auth) and the sidecar runs the CLI against the shared account login, answering
+`{"ok": bool}`. The client's 15 s timeout deliberately outlives
 the sidecar's own cap on the CLI invocation, so a slow unregister is decided by the sidecar's
 verdict rather than by the client giving up. Anything that is not a `200 {"ok": true}` — transport
 error, non-200, `ok: false`, a garbled body — is "not confirmed".
