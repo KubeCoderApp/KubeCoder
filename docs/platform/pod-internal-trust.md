@@ -153,12 +153,12 @@ container running as uid 0:
   `opensearchproject/opensearch:2`, `rabbitmq:4.3-management` (root) and `rustfs/rustfs:latest`
   declare `imagePullPolicy: Always`, so a re-pushed tag reaches the next start. Residual 1 stays open
   through the two root ones.
-- **Version-pinned upstream images hold it.** `ghcr.io/plumber-cd/terraform-backend-git:v0.1.11`
-  (root) and the image builder's kaniko (root), on a versioned debug tag, carry no policy and pull
-  `IfNotPresent`.
-- **KubeCoder's own facility images do not hold it, by design.** The dev container and home-seed
-  init, the toolchains, samba (root) and the local-home volume are composed by digest at each start:
-  a running pod keeps the digest it started on, and the next start takes the operator's newest build.
+- **A version-pinned upstream image holds it.** The image builder's kaniko (root), on a versioned
+  debug tag, carries no policy and pulls `IfNotPresent`.
+- **The `registry:5000` facility images do not hold it, by design.** The dev container and home-seed
+  init, the toolchains, the `terraform-backend-git` service (root), samba (root) and the local-home
+  volume are composed by digest at each start: a running pod keeps the digest it started on, and the
+  next start takes the operator's newest build.
 - **The worker and vsix volumes hold it.** They are Build-Main pins, moved only by a Build-Main or a
   promotion.
 - **Author-supplied inline tool images are outside it**: they are composed as their author wrote

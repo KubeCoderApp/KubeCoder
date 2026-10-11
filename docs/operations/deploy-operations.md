@@ -37,11 +37,12 @@ rather than of whatever was last applied by hand. What runs on the stages falls 
 they move differently ([pod-composition.md](../../controller/docs/kubernetes/pod-composition.md),
 D274):
 
-- **KubeCoder, the app** — the seven images Build-Main pins (controller, bot, mcp, ingress, manual,
-  worker, vsix), the chart and the stage config. It reaches dev with each commit on KubeCoderDeploy
-  `main`, and **advances on prd only by running `KubeCoder/Promote-PRD`, which promotes a validated
-  commit on KubeCoderDeploy `main`**. No push builds a prd image and no commit on `main` reaches prd,
-  so the green light is structural for the whole app: images, chart and config alike.
+- **KubeCoder, the app** — the eight images Build-Main pins (controller, bot, mcp, ingress, manual,
+  tunnel-reclaim, worker, vsix), the chart and the stage config. It reaches dev with each commit on
+  KubeCoderDeploy `main`, and **advances on prd only by running `KubeCoder/Promote-PRD`, which
+  promotes a validated commit on KubeCoderDeploy `main`**. No push builds a prd image and no commit
+  on `main` reaches prd, so the green light is structural for the whole app: images, chart and
+  config alike.
 - **The environment facility** — the images an environment is built from: the dev image and the
   home-seed init that runs it, the toolchains, the services, samba, the image builder and the
   local-home volume. The shared `chart/values.yaml` names them for both stages. Those on the registry
@@ -53,21 +54,18 @@ D274):
 - **The worker and vsix volumes follow the app.** They are mounted into every environment, but they
   are Build-Main's pins, composed as written, and they move only with a Build-Main on dev or a
   promotion on prd.
-- **tunnel-reclaim is the one exception**: an app container, on the controller Deployment, that
-  DockerImages builds on `:latest` and that pulls `Always`, so a new build of it reaches a stage when
-  that stage's controller next restarts.
 
 ## Path 1 — push to `main` rolls dev
 
 `Jenkinsfile` (job `KubeCoder/Build-Main`) validates, runs its drift gates
-([ci-gates.md](ci-gates.md)), and builds eight images — `kubecoder-controller`, `-worker`, `-vsix`,
-`-claude-shim`, `-bot`, `-mcp`, `-manual`, `-ingress` — each tagged `dev-<n>` **and** `dev-latest`,
-`<n>` the build number. Its last stage writes the seven the chart deploys into KubeCoderDeploy's
-`main` as one commit, `ci: image pins from KubeCoder/Build-Main #<n>`: `dev-<n>` into
-`config/dev/values.yaml`, and `prd-<n>` into `config/prd/values.yaml`, a forward reference to a tag
-only a promotion creates. Argo syncing that commit to `kubecoder-dev` is what rolls dev: Build-Main
-deploys nothing, and neither stage deploys from `dev-latest`. `kubecoder-claude-shim` is built but
-never pinned, since nothing the chart deploys mounts it
+([ci-gates.md](ci-gates.md)), and builds nine images — `kubecoder-controller`, `-worker`, `-vsix`,
+`-claude-shim`, `-bot`, `-mcp`, `-manual`, `-ingress`, `-tunnel-reclaim` — each tagged `dev-<n>`
+**and** `dev-latest`, `<n>` the build number. Its last stage writes the eight the chart deploys into
+KubeCoderDeploy's `main` as one commit, `ci: image pins from KubeCoder/Build-Main #<n>`: `dev-<n>`
+into `config/dev/values.yaml`, and `prd-<n>` into `config/prd/values.yaml`, a forward reference to a
+tag only a promotion creates. Argo syncing that commit to `kubecoder-dev` is what rolls dev:
+Build-Main deploys nothing, and neither stage deploys from `dev-latest`. `kubecoder-claude-shim` is
+built but never pinned, since nothing the chart deploys mounts it
 ([uv-workspace.md](../conventions/uv-workspace.md)).
 
 `gh` is not installed, so push with a one-shot inline credential helper over `$GH_TOKEN` — the
@@ -151,7 +149,7 @@ commit, with Path 1's exit statuses. A re-run that only records the release tag 
 already moved `prd`: it is red, so the tracker follows nothing, and Argo syncs `kubecoder-prd` all
 the same.
 
-One promotion carries everything the commit renders for prd — the seven pins, the chart and
+One promotion carries everything the commit renders for prd — the eight pins, the chart and
 `config/prd/values.yaml` — into one sync, so a chart change reaches prd together with the image it
 was written for ([config-key-rollout.md](config-key-rollout.md)). The desktop VS Code extension's
 published VSIX rides the `-manual` pin, so promoting or rolling back that image is also what moves
@@ -160,7 +158,7 @@ the build the operator's own editor self-updates to from that stage's origin
 
 **Rollback is a `git revert` on `main`, then a promote.** The job has no rollback parameter and never
 force-moves `prd`: revert the commit on KubeCoderDeploy `main`, which dev follows by auto-sync, then
-promote the revert. Reverting a pin commit moves all seven images back together, the worker
+promote the revert. Reverting a pin commit moves all eight images back together, the worker
 included, so the controller and the worker binary stay in agreement. The emergency lever outside the
 job, force-moving `prd` back to an earlier `release-<m>`, is WB-3 on the SOP
 [Promote KubeCoder to prd, or roll it back](https://github.com/pvginkel/SOPs/blob/main/sops/kubecoder-promote-prd.md).

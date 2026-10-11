@@ -171,8 +171,8 @@ if enough envs run near their limits at once — is weighed in
 
 An env pod runs images of two classes, and they move differently.
 
-- **KubeCoder, the app** — the seven Build-Main images (controller, bot, mcp, ingress, manual,
-  worker, vsix), the chart and the stage config. It changes on prd only through
+- **KubeCoder, the app** — the eight Build-Main images (controller, bot, mcp, ingress, manual,
+  tunnel-reclaim, worker, vsix), the chart and the stage config. It changes on prd only through
   `KubeCoder/Promote-PRD` ([deploy-operations.md](../../../docs/operations/deploy-operations.md),
   D178). **The worker and vsix image volumes are its special case**: app images mounted into an
   environment. They are composed at their Build-Main pins as written, never resolved to a digest,
@@ -182,10 +182,6 @@ An env pod runs images of two classes, and they move differently.
   image builder and the local-home volume. `PodComposer.facility_images` is that set for one
   manifest. It is volatile by design: a new build reaches both stages at the next environment start,
   with no promotion, no commit to KubeCoderDeploy and no restart of a running environment.
-
-**tunnel-reclaim is the one exception.** It is an app container on the controller Deployment, which
-the controller does not compose, and it floats on `:latest`, pulling `Always` at each controller
-restart ([controller-pod-containers.md](../../../docs/platform/controller-pod-containers.md)).
 
 **The controller forces no pull policy.** A catalog entry's declared `imagePullPolicy` reaches its
 container unchanged, and the home-seed init takes its profile `mainContainer`'s policy along with

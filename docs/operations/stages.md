@@ -72,13 +72,13 @@ hand-written `nodeSelector` ([node-placement.md](../platform/node-placement.md))
   stage whose values left the node uncapped would refuse every create and start
   ([admission.md](../../controller/docs/lifecycle/admission.md)).
 - **The environment facility's images** — the dev image, the toolchains, the local-home
-  ImageVolume and samba among them — and the controller pod's `kube-coder-tunnel-reclaim` sidecar.
-  None of them is stage-split: KubeCoderDeploy's shared `chart/values.yaml` names each once, on a
-  floating tag, and the controller composes a facility image on `registry:5000` by the digest it
-  resolves at environment start (D274). **A DockerImages build reaches dev and prd at their next
-  environment start, with no promotion gate**, and tunnel-reclaim at each controller's next restart.
-  The dev→prd staging covers the app: the seven images `KubeCoder/Build-Main` pins, the chart and
-  the stage config ([deploy-operations.md](deploy-operations.md)).
+  ImageVolume and samba among them. None of them is stage-split: KubeCoderDeploy's shared
+  `chart/values.yaml` names each once, on a floating tag, and the controller composes a facility
+  image on `registry:5000` by the digest it resolves at environment start (D274). **A DockerImages
+  build reaches dev and prd at their next environment start, with no promotion gate.** The dev→prd
+  staging covers the app: the eight images `KubeCoder/Build-Main` pins, the controller pod's
+  tunnel-reclaim sidecar among them, the chart and the stage config
+  ([deploy-operations.md](deploy-operations.md)).
 - **The samba credential**, `shared/samba/users#pvginkel` — stage-independent, with no dev twin.
 - **The step-ca provisioner.** One JWK provisioner, `kubecoder-jwk`, serves both stages, so its
   password is one secret behind two stage-pathed leaves
