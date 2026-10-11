@@ -246,7 +246,8 @@ that verb in the scope you asked for — is a normal result too: `nothingRan: tr
 `ok: false`, which is neither a pass nor a failure. Where some repositories ran, the result is
 theirs. The result's `output` is the same terse `[  OK  ]` / `[FAILED]` transcript
 [`kc project`](../reference/cli/kc-project.md) prints, and it is always plain text: the colour and
-the screen-width alignment a terminal gets are never in it, whatever the environment is running.
+the screen-width alignment a terminal gets are never in it, whatever the environment is running, and
+neither are the output tails under passing commands or the footer naming the run's log file.
 
 **Sessions** — the lifecycle both kinds share, plus the headless drive:
 

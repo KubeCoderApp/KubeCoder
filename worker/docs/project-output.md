@@ -2,10 +2,11 @@
 
 Output is deliberately spare — the primary consumer is an agent, so token count matters (WK-04). One
 status line per statement of the run ([project.md](project.md)), ending `[  OK  ]` or `[FAILED]`;
-**on success the command's output is discarded**, on failure the `[FAILED]` line is printed and that
-command's captured output is dumped in full — so a `test` or `lint` run, which carries on past a
-failure ([project.md](project.md)), dumps every failing command's output in turn. Nothing else is
-emitted on the success path.
+**on success only the last lines of the command's output follow** ([the tail](#the-tail-under-a-passing-statement)),
+on failure the `[FAILED]` line is printed and that command's output is dumped in full — so a `test` or
+`lint` run, which carries on past a failure ([project.md](project.md)), dumps every failing command's
+output in turn. The whole output of every statement is kept on disk instead
+([the run log](#the-run-log)), and the run's last line names the file.
 The shared subprocess runner *does* log every command it runs, but under a CLI arm that handler is
 dead, so the line never appears (D155,
 [binary-modes.md](binary-modes.md#slog-is-the-daemons-channel-d155)).
@@ -59,4 +60,43 @@ bytes without asking for them.
 ## `-v` streams everything
 
 `-v`/`--verbose` additionally streams every command's raw output (passing ones too). It is a
-**debugging aid and discouraged** — it defeats the terse, token-lean default (WK-05).
+**debugging aid and discouraged** — it defeats the terse, token-lean default (WK-05). Under it no tail is
+printed: the passing command's whole output already is.
+
+## The tail under a passing statement
+
+A passing statement's `[  OK  ]` line is followed by the last `Deps.Tail` lines of its output, each
+indented four spaces so the marker grid stays scannable. `NewDeps` sets the default of 5 and `--tail N`
+overrides it (`0` prints none). Trailing blank lines are dropped first, a blank line inside the tail
+stays blank (no trailing indent), and a line that redraws itself with carriage returns — a progress bar
+— keeps only its last redraw, the part a terminal would show, so it cannot overwrite its own indent. The
+tail reads back at most the output's last 64 KiB, so one enormous line never loads in full.
+
+```
+backend: poetry run pytest -q               [  OK  ] 
+    ........                                          [100%]
+    412 passed in 9.81s
+full output: /tmp/kc/project/test-20261011T020506Z-4242.log
+```
+
+## The run log
+
+Each run streams every statement's combined output into **one file**,
+`/tmp/kc/project/<verb>-<UTC timestamp>-<pid>.log` (`Deps.LogDir`), each statement behind a
+`==> <component>: <statement> <==` header, and **the tail and the failure dump are read back from that
+file** — the output is never held in memory, however much a suite prints. The file is opened at the
+run's first statement, so a run that runs nothing leaves none, and the run's last line,
+`full output: <path>`, names it on every exit path, a fail-fast stop included. An agent reads the whole
+output there instead of re-running the suite.
+
+The timestamp and pid keep **parallel sessions** in one env from clobbering each other's file. After
+the run the directory is **pruned to the newest 20 logs** by modification time, across every verb,
+never removing the file the run just named — so a pod that is up for days under unattended runs never
+grows the directory toward its ephemeral-storage limit. A log that cannot be opened is one warning on
+stderr; the run carries on with each statement's output buffered, prints its tails and dumps as usual,
+and prints no footer.
+
+The log, like the tail, is the CLI's alone. `NewDepsForRepo` leaves `Deps.LogDir` and `Deps.Tail` at
+zero, so the remote `/projects` fan-out and the pod-start setup walk buffer each statement as before
+and their transcript stays the status lines and failure dumps — no tail, and no footer naming a file
+the fleet callers cannot open ([api/surface-3.md](api/surface-3.md#the-remote-project-command-surface)).

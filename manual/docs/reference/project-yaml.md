@@ -159,15 +159,20 @@ kc project lint frontend backend              # several
 kc project lint --project frontend,backend    # the same, as a flag
 ```
 
-The output is deliberately terse — one status line per statement, `[  OK  ]` or `[FAILED]`, and on
-failure that command's output — so a `test` or `lint` run that carries on past a failure prints each
-failing command's output in turn. On a colour-capable terminal the two markers are **coloured**,
+The output is deliberately terse — one status line per statement, `[  OK  ]` or `[FAILED]`; under a
+passing one the last five lines of its output, indented (`--tail N` changes the count, `--tail 0`
+prints none); and on failure that command's whole output — so a `test` or `lint` run that carries on
+past a failure prints each failing command's output in turn. Every run also writes **all** of its
+output to a log file under `/tmp/kc/project/`, and its last line names it — `full output: <path>` —
+so you can read what a passing command printed without running it again. The directory keeps the
+newest 20 runs, of every verb and every session in the environment, and removes older ones. On a colour-capable terminal the two markers are **coloured**,
 green and red. Nothing else moves with the colour: the marker sits in the same column either way,
 and without it the line is exactly the text it always was. KubeCoder makes no colour decision of
 its own here — it follows the usual terminal conventions, so `NO_COLOR` turns colour off everywhere,
 `TERM=dumb` counts as no colour, and `CLICOLOR_FORCE` turns it on even where the output is not a
 terminal. The transcript the [remote project tools](../using/automation.md#the-tools) hand back is
-plain text regardless, whatever the environment sets. Full flag reference:
+plain text regardless, whatever the environment sets, and carries neither the tails nor the log
+footer. Full flag reference:
 [`kc project`](cli/kc-project.md).
 
 ### `cwd`

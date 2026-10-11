@@ -109,7 +109,8 @@ env's home ([setup/advisory.md](setup/advisory.md)).
   ([api/surface-3.md](api/surface-3.md#the-remote-project-command-surface)). An absent manifest is
   exit 1, not 3: standing in the wrong directory is red.
 - **Output (WK-04/05).** The terse init.d status line each statement prints, its two layouts, the
-  colour seam and the `-v` escape hatch: [project-output.md](project-output.md).
+  colour seam, the success tail, the run log and the `-v` escape hatch:
+  [project-output.md](project-output.md).
 
 ## The introspection verbs
 
